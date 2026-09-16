@@ -213,6 +213,10 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - `surface` card with `border`, radius 12.
   - Placeholder "Ask Claude to change something…" (13.5 text-3).
   - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a round 28 px `primary` send button with an up-arrow. While running it becomes a stop square.
+  - **Drag-to-upload (MuxCode addition; ARCHITECTURE §6):** dragging files over the card reveals a dashed `primary` drop zone filling it, with
+    "Drop files to attach" (13 text-2) centred over a `surface-2` wash (~92% opacity; both themes). Dropped files become **file chips** under the
+    textarea — the same chips `@`-mentions use (mono filename, an `x` to remove) — de-duped against existing attachments. The overlay appears only
+    for a file drag, never a text selection.
 - **Permission mode chip** (MuxCode addition, composer footer left of the AccountLabel; ARCHITECTURE §6, TF 5.9):
   - `surface-2` + `border` pill, radius 6, a 12 px lucide icon plus the mode's short label 11/500 (icon + label from `permissionModes.MODE_META`).
   - Colour by mode: **Ask** (default) muted text-2; **Accept edits** / **Auto** / **Don't ask** in a `warning` tint; **Plan** in `purple`;
@@ -232,11 +236,26 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - The popover lists the account's CLI models (name + description, the running model marked) and an **Effort control** — the levels the model
     accepts as a segmented row, the rest disabled with a reason tooltip, plus a **Default** option — with a one-line note under it (the level's
     description, or a warning when the org caps or the model lowers it).
+  - **"Use a specific model…" row** (MuxCode addition, at the bottom of the model list): a row that reveals a small text input (radius 6,
+    `surface-2` fill, `input-border` hairline, mono value) with the muted helper "e.g. claude-opus-4-8". A non-empty, trimmed id runs that model
+    verbatim (`--model <id>`) — for a model the CLI accepts but does not advertise. The running model still shows in the header pill even when it
+    is not in the catalog.
   - **Ultracode row** (below the Effort control): a toggle switch labelled **Ultracode** with the muted 11.5 caption "xhigh effort + workflow
     orchestration". On (`primary`) forces the Effort control to show xhigh; the row is **disabled** (dimmed, switch off) with the tooltip
     "Needs an xhigh-capable model" when the session's model is not xhigh-capable. Flipping it is optimistic; if the account lacks workflows or
     the model can't run it, a `warning` toast explains ("Ultracode needs workflows enabled and an xhigh-capable model on this account") and the
     switch falls back.
+- **Usage popover** (MuxCode addition, on the composer account chip; ARCHITECTURE §6 · §5.8; like Claude Code `/usage`):
+  - The composer account chip (the `● claude-work` AccountLabel) is a button; clicking it opens a popover anchored **above** the chip (fade +
+    4 px rise, Esc closes, focus handling like the other popovers).
+  - **Context window** row (only when a live session's window total is known): `787.6k / 1M (79%)` in mono, a thin `primary` progress bar on a
+    `surface-2` track, and a muted 11.5 line "Compacts automatically at 92%".
+  - **Plan usage limits · Max 20x** section (`{planLabel}` after the ·): one row per usage window (Session / Weekly / model windows) — the
+    label, "Resets 3:45 PM" (or a relative time), the used % in mono, and a thin bar coloured like the Mission Control / limit-card meters
+    (`warning` past the threshold).
+  - Footer link "See detailed breakdown" opens the Accounts page for that account.
+  - Tokens format as "787.6k / 1M"; reset and percentage formatting reuse the shared usage helpers (never re-implemented). Both themes, Geist,
+    accessible (button + popover).
 - **Toasts:** a 360 px stack at the top right, 136 px from the top (below the title bar, the session header with its Session account chip, and the session toolbar), newest last. Never at the bottom: there they covered the composer's AccountLabel and Send / Stop (right panel hidden) or the terminal dock.
 - **Narrow windows (the 1002 × 640 minimum):** a toolbar's primary action and a footer's alerts never scroll out of view. Mission Control's filter tabs scroll in their own group (faded edge) with shorter labels ("Awaiting", "Review"), and its footer drops the worktrees note, then shows one alert plus "+N more". Modals end 24 px above the window bottom (their middle scrolls). The handoff footer always shows why Continue is disabled.
 - **Changes panel** (right, 360 px):

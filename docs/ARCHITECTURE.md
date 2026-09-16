@@ -370,6 +370,8 @@ export interface LiveSessionState {
   ultracode?: { requested?: boolean; applied?: boolean };   // requested: the ultracode state MuxCode sent (apply_flag_settings; true = on, false/absent = off); applied: what get_settings reports (optimistically = requested when get_settings omits ultracode). Needs an xhigh-capable model. §5.8
   permissionModePending?: boolean; // a permission-mode change (a bypass respawn, or a bypass-off drop) is queued for the next idle boundary and has NOT taken effect yet. §5.8
   contextTokens?: number; costUsd?: number;
+  contextWindow?: number;          // the resolved context-window total (tokens) from get_context_usage; undefined when unknown. §5.8 (contextTokens() path), TF 5.6
+  autoCompactPct?: number;         // 0–100: the % of the window at which the session auto-compacts (the resolved autocompact window from get_context_usage); undefined when unknown. §5.8, TF 5.6
   pendingPermissions: PermissionRequest[];
   limit?: LimitBlock; warning?: LimitWarning;
   scheduledResumeAt?: number;
@@ -768,6 +770,7 @@ export interface MuxApi {
     interrupt(id: string): Promise<void>;
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
+    listModels(id: string): Promise<AccountModel[]>;                    // list_models control request on the live process; falls back to the account's cached Account.models (§5.8 · §5.5, TF 5.6)
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort (null = model default); a live process gets apply_flag_settings { effortLevel } (§5.8)
     setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (null = off, keeps effort). Needs an xhigh-capable model (§5.8)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
@@ -852,8 +855,8 @@ export function splitChannel(channel: IpcChannel): { group: MuxApiGroup; method:
 
 The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a method to a `MuxApi` group means adding its channel string
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
-(`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 26, git 8,
-files 3, activity 1, terminal 4. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, and `setUltracode`, §5.8.)
+(`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 27, git 8,
+files 3, activity 1, terminal 4. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`, §5.8, and `listModels`, §5.5/§5.8.)
 
 Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
 `files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
@@ -1075,6 +1078,13 @@ early exit (the error names the exit code and the last stderr line), or the over
 When `initialize` succeeded but `get_usage` failed, `account`/`models` are kept and `ok` is false. After success stdin is closed;
 `waitForExit(3000)` sends SIGTERM at 3 s and SIGKILL 2 s later. `timeoutMs` NaN means the default; `Infinity` (or > 2^31-1 ms) means no
 overall timeout.
+
+**`list_models` enrichment (TF 5.6).** After `initialize`, the probe additionally sends the `list_models` control request
+(`{ subtype: 'list_models' }`) and MERGES any models it returns that `initialize` omitted into `ProbeResult.models` — deduped by `value`, the
+`initialize` entry winning for display metadata, mapped through the same `modelsFromInitialize`-style mapper (value / displayName /
+description / effort fields). It is best-effort: if `list_models` errors or is unsupported, the `initialize` list is kept and the probe never
+throws. So `Account.models` becomes the full selectable catalog wherever the CLI offers one (for a LOCAL session `list_models` may just echo
+`initialize.models`; TF 5.6).
 
 ### 5.6 Accounts
 ```ts
@@ -1492,6 +1502,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   interrupt(conversationId: string): Promise<void>;
   stop(conversationId: string): Promise<void>;                         // interrupt if running, closeInput, wait, release lock
   setModel(conversationId: string, model: string): Promise<void>;
+  listModels(conversationId: string): Promise<AccountModel[]>;         // list_models on the live process (mapped like the probe); no live process -> the account's cached Account.models
   setPermissionMode(conversationId: string, mode: PermissionMode): Promise<void>;
   respondPermission(conversationId: string, requestId: string, decision: PermissionDecision): Promise<void>;
   previewSwitch(conversationId: string, toAccountId: string): Promise<SwitchPreview>;
@@ -1675,6 +1686,15 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   - **Carry across spawns:** ultracode is a session flag, not a launch argument, so every spawn re-applies it — after `initialize` the manager
     syncs model → effort → ultracode, calling `syncUltracode(live, conv.ultracode)` so a resume / `continueOn` / respawn (including a bypass
     respawn) restores it.
+- **Model list & context window (list_models / get_context_usage; §5.5 · §6.1, TF 5.6, DESIGN §4 · §6.1).**
+  - `listModels(id)` sends the `list_models` control request (`{ subtype: 'list_models' }`) on the live process and maps the response
+    `.models` through the probe's `modelsFromInitialize`-style mapper (value / displayName / description / effort fields), returning `[]` on
+    failure. With no live process it returns the account's cached `Account.models`. The renderer refreshes a live session's catalog with it
+    (`api.conversations.listModels`); the running model still shows in the header pill even when the catalog omits it (`lib/models.ts`).
+  - **Context-window capture.** In the `contextTokens(live, conv)` path, when a live process answers `get_context_usage`, the manager reads
+    (besides the used `totalTokens`) the context-window TOTAL into `live.state.contextWindow` and the resolved autocompact window as a
+    percentage of that total into `live.state.autoCompactPct` (0–100), then `emitState`s; both stay `undefined` when no process is live or the
+    CLI omits them. The account-chip usage popover (§6, DESIGN §4) reads them.
 - **Permission modes / bypass (TF 5.9):** `setPermissionMode(id, mode)` stores `Conversation.permissionMode` and, when a process is live,
   sends `set_permission_mode {mode}`, EXCEPT for bypass:
   - `mode === 'bypassPermissions'` while `!settings.allowBypassPermissions` → reject with "Enable 'Allow bypass permissions' in Settings ›
@@ -2444,6 +2464,25 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   control reflects the effective/applied xhigh (ultracode forces it) rather than fighting the user. The command palette's "Toggle ultracode"
   command is gated the same way. The mock (`mock/sessionMock.ts` + `mock/data.ts`) implements `setUltracode` (a model without xhigh support
   errors like the real CLI) and includes an xhigh-capable model so the toggle is exercisable.
+  - **"Use a specific model…" row** (bottom of the model list): reveals a small text input (helper "e.g. claude-opus-4-8"); a non-empty,
+    trimmed id calls `sessionStore.setModel(conversationId, id)` (passed to `--model` verbatim), so a session can run a model the CLI accepts
+    but does not advertise — the running model still shows in the pill even when it is not in the catalog. Opening the picker for a live session
+    may refresh the model list via `api.conversations.listModels` (§5.8) so it reflects the session's live catalog.
+- **Usage popover on the account chip (renderer-session; `session/UsagePopover`; §5.8 · DESIGN §4 · §6.1, like Claude Code `/usage`).** The
+  composer account chip (`data-testid="composer-account"`) is a button that opens a popover anchored above it (Esc closes, focus handling like
+  the other popovers). It shows, when a live session and `LiveSessionState.contextWindow` are known, a **Context window** row —
+  `{contextTokens} / {contextWindow} ({pct}%)` with a thin bar and a muted "Compacts automatically at {autoCompactPct}%" line (tokens formatted
+  like "787.6k / 1M") — and a **Plan usage limits · {planLabel}** section with one row per `AccountUsageState.windows` entry (label, "Resets …",
+  used %, a thin bar), reusing the shared usage formatters (`shared/usage/format`, `windowPct`) rather than re-implementing reset formatting.
+  Usage comes from the `usageStore` for the session's current account (`sessionAccountId`); context from the live session state. A footer
+  "See detailed breakdown" opens the Accounts page for that account. The mock live state carries `contextWindow`/`autoCompactPct` so the popover
+  renders under `npm run dev`.
+- **Composer drag-to-upload (renderer-session; `session/Composer`; DESIGN §4 · §6.1).** The composer surface (the card around the textarea)
+  accepts a file drag: on `dragover` with files (`isFileDrag`, reused from `home/projectActions`) it shows a dashed "Drop files to attach"
+  overlay; on `drop` it resolves paths with `droppedPaths(e)` (preload `pathForFile`) and adds each as a `ComposerAttachment` chip (absolute
+  path, per the Composer's existing comment), de-duped against existing attachments. A drop with no file paths is ignored, and a non-file drag
+  (text selection, etc.) is not hijacked (gated on `isFileDrag`). The send path is unchanged: `composePrompt` already turns attachments into
+  trailing `@`-mentions. Both themes; the overlay uses DESIGN tokens.
 - **List | preview** (renderer-session Files tab, renderer-panels/renderer-session Git tab), self-persisting, one key per tab:
   ```tsx
   <SplitPane direction="horizontal" side="start" storageKey="filesTab.list" defaultSize={PANE_SIZES.listPreview.default}
@@ -2742,3 +2781,19 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   optimistic; palette "Toggle ultracode") and the ModeChip pending affordance (clock/loader glyph + "Starts when the current task finishes."
   title); mock `setUltracode` + an xhigh-capable model. `technical-findings.md`: new **TF 5.10** (the SDK ultracode contract). DESIGN §4 · §6.1:
   the Ultracode row and the bypass-pending chip state.
+
+### 9.5 User-requested extras (three additions, `EXTRAS_SPEC`)
+- **Usage popover, full model list, composer drag-to-upload.** Three additive features on the shipped app; the CLI is still driven only over
+  `ClaudeProcess.request`. §2: `LiveSessionState.contextWindow?` (the resolved context-window total, tokens) and `LiveSessionState.autoCompactPct?`
+  (0–100, the % at which the session auto-compacts), both from `get_context_usage`, `undefined` when unknown. §4: new
+  `conversations.listModels(id): Promise<AccountModel[]>` after `setModel` (`conversations:listModels`; conversations 26 → 27); it sends the
+  `list_models` control request on the live process and falls back to the account's cached `Account.models`. §5.5: the probe additionally sends
+  `list_models` after `initialize` and merges models `initialize` omitted into `ProbeResult.models` (dedupe by `value`, initialize wins for
+  display metadata; best-effort, never throws), so `Account.models` is the full catalog wherever the CLI offers one. §5.8: `SessionManager.listModels`
+  (mapped like the probe) and, in the `contextTokens()` path, capture of the window total + autocompact percentage into `live.state.contextWindow`
+  / `autoCompactPct` alongside `contextTokens`. §6: the account-chip **UsagePopover** (`session/UsagePopover`: context-window row + per-window
+  plan limits, reusing the usage formatters), the **"Use a specific model…"** row in the model picker (a free-text model id → `setModel`, run
+  `--model` verbatim, with an optional live `listModels` refresh), and composer **drag-to-upload** (dashed drop zone → `ComposerAttachment`
+  chips via `pathForFile` / `droppedPaths`, de-duped, gated on `isFileDrag`). `technical-findings.md`: TF 5.6 gains the `list_models`
+  request/response shape (`{ models:[…] }`, same as `initialize.models`; the local-vs-remote catalog nuance) and `get_context_usage`'s
+  context-window total + autocompact window. DESIGN §4: the usage popover, the specific-model input and the composer drop zone.

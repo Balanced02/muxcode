@@ -234,6 +234,8 @@ export interface LiveSessionState {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
   accountId: AccountId; pid?: number; model?: string; permissionMode: PermissionMode;
   contextTokens?: number; costUsd?: number;
+  contextWindow?: number;          // resolved context-window total in tokens (get_context_usage); undefined when unknown
+  autoCompactPct?: number;         // 0-100, the % at which the CLI auto-compacts (get_context_usage); undefined when unknown
   pendingPermissions: PermissionRequest[];
   limit?: LimitBlock; warning?: LimitWarning;
   scheduledResumeAt?: number;

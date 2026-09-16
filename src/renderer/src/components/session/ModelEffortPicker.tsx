@@ -3,7 +3,8 @@
 // Effort control with the levels that model accepts (others disabled, with a tooltip) plus Default. When the running CLI applies another
 // level than the one sent (an organisation cap), it says "Applied: High (capped)".
 
-import { Check, ChevronDown, RotateCw } from 'lucide-react';
+import { Check, ChevronDown, Plus, RotateCw } from 'lucide-react';
+import { useState } from 'react';
 import type { Account, Conversation, LiveSessionState } from '@shared/models';
 import { effortDescription, effortLabel } from '@shared/effort';
 import { cn } from '../../lib/cn';
@@ -26,6 +27,16 @@ export interface ModelEffortPickerProps {
 export function ModelEffortPicker({ conversationId, conversation, live, account }: ModelEffortPickerProps) {
   const setModel = useSessionStore((s) => s.setModel);
   const setEffort = useSessionStore((s) => s.setEffort);
+  // "Use a specific model…": run a model id the CLI accepts but the catalog doesn't advertise (passed to --model verbatim by setModel).
+  const [specificOpen, setSpecificOpen] = useState(false);
+  const [specificId, setSpecificId] = useState('');
+  const submitSpecific = () => {
+    const id = specificId.trim();
+    if (!id) return;
+    void setModel(conversationId, id);
+    setSpecificId('');
+    setSpecificOpen(false);
+  };
   const setUltracode = useSessionStore((s) => s.setUltracode);
   const refreshAccount = useAccountsStore((s) => s.refresh);
   const refreshing = useAccountsStore((s) => (account ? !!s.refreshing[account.id] : false));
@@ -120,6 +131,52 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
                 </button>
               )}
             </>
+          )}
+          {specificOpen ? (
+            <div className="flex flex-col gap-1.5 px-2.5 pt-1.5 pb-1" data-testid="specific-model">
+              <input
+                autoFocus
+                value={specificId}
+                onChange={(e) => setSpecificId(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    submitSpecific();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();   // dismiss the input, not the whole popover
+                    setSpecificOpen(false);
+                    setSpecificId('');
+                  }
+                }}
+                placeholder="claude-opus-4-8"
+                aria-label="Model id"
+                spellCheck={false}
+                autoComplete="off"
+                className="h-8 w-full rounded-[7px] border border-border bg-surface px-2.5 font-mono text-[12.5px] text-text outline-none placeholder:text-text-3 focus-visible:border-[color-mix(in_srgb,var(--mux-primary)_45%,var(--mux-border-strong))] light:bg-surface-2"
+              />
+              <div className="flex items-center justify-between gap-2 pl-0.5">
+                <span className="text-[11px] text-text-3">e.g. claude-opus-4-8</span>
+                <button
+                  type="button"
+                  disabled={specificId.trim() === ''}
+                  onClick={submitSpecific}
+                  className="h-6 rounded-control bg-primary px-2.5 text-[11.5px] font-medium text-on-primary outline-none transition-colors duration-150 hover:bg-primary-hover disabled:opacity-40"
+                >
+                  Use
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSpecificOpen(true)}
+              className="flex min-h-8 w-full items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] font-medium text-text-2 outline-none transition-colors duration-150 hover:bg-surface-hover hover:text-text focus-visible:bg-surface-hover"
+              data-testid="specific-model-open"
+            >
+              <Plus size={15} strokeWidth={2} aria-hidden className="shrink-0 text-text-3" />
+              Use a specific model…
+            </button>
           )}
         </div>
         <div className="flex flex-col gap-2 border-t border-border px-3.5 pt-2.5 pb-3" data-testid="session-effort">

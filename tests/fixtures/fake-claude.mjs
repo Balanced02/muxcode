@@ -1960,12 +1960,17 @@ function streamJsonMode(args) {
       }
       case 'get_context_usage': {
         const total = S.lastContextTokens || 13000 + Math.ceil(JSON.stringify(S.allChain()).length / 4);
+        // SPEC FEATURE 1: the resolved auto-compact window rides on the same response (TF: the model's limit, or a smaller
+        // compaction-policy window). CLI 2.1.273 carries `autoCompactThreshold` (an optional token count) + `isAutoCompactEnabled`;
+        // MuxCode derives contextWindow = maxTokens ?? rawMaxTokens and autoCompactPct = round(threshold / window * 100). 184000/200000 = 92%.
         return success(id, {
           categories: [{ name: 'Messages', tokens: total, color: 'purple' }],
           totalTokens: total,
           maxTokens: 200000,
           rawMaxTokens: 200000,
           percentage: Math.round((total / 200000) * 1000) / 10,
+          autoCompactThreshold: 184000,
+          isAutoCompactEnabled: true,
           model: S.model,
           memoryFiles: [],
           mcpTools: [],
@@ -1979,8 +1984,16 @@ function streamJsonMode(args) {
       }
       case 'get_session_cost':
         return success(id, { total_cost_usd: round6(S.totalCost) });
-      case 'list_models':
-        return success(id, { models: loadModels() });
+      case 'list_models': {
+        // SPEC FEATURE 2: list_models is the session's full selectable catalog. It advertises one model the initialize lineup omits
+        // (SYNTHETIC claude-opus-4-8) so SessionManager.listModels and the probe merge can be proven to surface a model initialize did
+        // not. De-duped against loadModels() by value, so a custom .fake-models.json that already lists it stays a no-op.
+        const catalog = loadModels();
+        const legacyEffort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true };
+        const extra = { value: 'claude-opus-4-8', displayName: 'Opus 4.8', description: 'synthetic legacy model', ...legacyEffort };
+        const models = catalog.some((m) => m?.value === extra.value) ? catalog : [...catalog, extra];
+        return success(id, { models });
+      }
       case 'get_binary_version':
         return success(id, { version: VERSION });
       case 'mcp_status':

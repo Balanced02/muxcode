@@ -264,13 +264,15 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     return { conversationId: c.id, phase: 'closed', mode: 'chat', accountId: accountOf(c), model: c.model, permissionMode: c.permissionMode, pendingPermissions: [], ...extra };
   };
   const workMcpLive = mcp('user', 'linear', 'github', 'sentry').map((s) => ({ ...s, status: 'connected' as const }));
+  // contextWindow / autoCompactPct: the resolved context-window total and the auto-compaction threshold from get_context_usage (the
+  // 1M-context models here) so the composer usage popover renders a context row in `npm run dev`.
   live.set(MOCK_MAIN_CONVERSATION_ID, baseLive(MOCK_MAIN_CONVERSATION_ID, {
-    phase: 'limited', contextTokens: 38_400, costUsd: 1.84, limit: usage[1]!.block, mcpServers: workMcpLive,
+    phase: 'limited', contextTokens: 38_400, contextWindow: 1_000_000, autoCompactPct: 92, costUsd: 1.84, limit: usage[1]!.block, mcpServers: workMcpLive,
   }));
-  live.set('conv-repeat-rules', baseLive('conv-repeat-rules', { phase: 'running', pid: 48_201, contextTokens: 21_900, effort: { requested: 'high', applied: 'high' } }));
+  live.set('conv-repeat-rules', baseLive('conv-repeat-rules', { phase: 'running', pid: 48_201, contextTokens: 21_900, contextWindow: 1_000_000, autoCompactPct: 92, effort: { requested: 'high', applied: 'high' } }));
   live.set('conv-availability', baseLive('conv-availability', {
     // Max requested; the organisation caps effort at Extra high (get_settings applied.effort).
-    phase: 'requires_action', pid: 48_377, contextTokens: 12_300, effort: { requested: 'max', applied: 'xhigh' },
+    phase: 'requires_action', pid: 48_377, contextTokens: 12_300, contextWindow: 1_000_000, autoCompactPct: 92, effort: { requested: 'max', applied: 'xhigh' },
     pendingPermissions: [{
       requestId: 'perm-1', toolName: 'Bash', displayName: 'Bash', toolUseId: 'toolu_perm_1', title: 'Overwrite the generated migration?',
       input: { command: 'npm run db:generate -- --force', description: 'Regenerate the availability migration' },

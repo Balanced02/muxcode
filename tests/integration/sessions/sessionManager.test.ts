@@ -212,6 +212,31 @@ describe('turn control', () => {
   });
 });
 
+describe('listModels + context window (EXTRAS_SPEC Features 1-2)', () => {
+  it('listModels sends list_models on the live process and maps .models (incl. the list_models-only claude-opus-4-8); no live process falls back to Account.models', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    // No live process yet: the account's cached Account.models (from the harness) is returned, without the list_models-only model.
+    expect((await H.sm.listModels(conv.id)).map((m) => m.value)).toEqual(['default', 'opus', 'sonnet', 'haiku']);
+
+    await H.sendAndWait(conv.id, 'Hello');
+    const models = await H.sm.listModels(conv.id);
+    // The fake CLI's list_models advertises a synthetic model its initialize omits; SessionManager maps `.models` and returns it.
+    expect(models.find((m) => m.value === 'claude-opus-4-8')).toMatchObject({ value: 'claude-opus-4-8', displayName: 'Opus 4.8' });
+    expect(models.map((m) => m.value)).toEqual(expect.arrayContaining(['default', 'sonnet', 'haiku', 'claude-opus-4-8']));
+  });
+
+  it('previewSwitch captures contextWindow + autoCompactPct from get_context_usage onto live state and re-emits session.state (Feature 1)', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    expect(H.sm.liveState(conv.id)?.contextWindow).toBeUndefined();
+
+    await H.sm.previewSwitch(conv.id, H.work.id);   // runs get_context_usage on the live process (TF 3.5)
+    // maxTokens/rawMaxTokens = 200000; autoCompactThreshold = 184000 -> autoCompactPct = round(184000/200000*100) = 92.
+    expect(H.sm.liveState(conv.id)).toMatchObject({ contextWindow: 200000, autoCompactPct: 92 });
+    expect(H.state(conv.id)).toMatchObject({ contextWindow: 200000, autoCompactPct: 92 });   // captured onto the emitted session.state
+  });
+});
+
 describe('limits', () => {
   it('limit_on_first_turn on the Team profile: phase limited, one limit item, segment ended, usage block, activity, notification', async () => {
     setScenario(H.workProfile.dir, 'limit_on_first_turn');

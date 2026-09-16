@@ -118,6 +118,9 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<Conversation['ultracode']>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<LiveSessionState['ultracode']>().toEqualTypeOf<{ requested?: boolean; applied?: boolean } | undefined>();
     expectTypeOf<LiveSessionState['permissionModePending']>().toEqualTypeOf<boolean | undefined>();
+    // context window + auto-compact (EXTRAS_SPEC Feature 1; captured from get_context_usage): both undefined when unknown
+    expectTypeOf<LiveSessionState['contextWindow']>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<LiveSessionState['autoCompactPct']>().toEqualTypeOf<number | undefined>();
     expectTypeOf<typeof Effort.supportsUltracode>().toEqualTypeOf<(model: Pick<AccountModel, 'supportsEffort' | 'supportedEffortLevels'> | undefined) => boolean>();
     expectTypeOf<AppSettings['defaultEffort']>().toEqualTypeOf<EffortLevel | null | undefined>();
     expectTypeOf<SwitchEffort>().toEqualTypeOf<{ requested: EffortLevel | null; target: EffortLevel | null; lowered: boolean }>();
@@ -181,7 +184,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 26, git: 8, files: 3, activity: 1, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 27, git: 8, files: 3, activity: 1, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -204,6 +207,8 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<CreateConversationOptions>().toEqualTypeOf<{ accountId: AccountId; model?: string; permissionMode?: PermissionMode; title?: string;
       worktree?: { branch: string; baseBranch?: string }; effort?: EffortLevel | null }>();
     expectTypeOf<C['setEffort']>().toEqualTypeOf<(id: string, effort: EffortLevel | null) => Promise<void>>();
+    // full model catalog (EXTRAS_SPEC Feature 2; list_models on the live process, else the account's cached models)
+    expectTypeOf<C['listModels']>().toEqualTypeOf<(id: string) => Promise<AccountModel[]>>();
     expectTypeOf<C['setUltracode']>().toEqualTypeOf<(id: string, on: boolean) => Promise<void>>();
     expectTypeOf<ContinueOnOptions>().toEqualTypeOf<{ mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }>();
     expectTypeOf<C['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
@@ -548,6 +553,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['interrupt']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['stop']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['setModel']>().toEqualTypeOf<(conversationId: string, model: string) => Promise<void>>();
+    expectTypeOf<M['listModels']>().toEqualTypeOf<(conversationId: string) => Promise<AccountModel[]>>();
     expectTypeOf<M['setEffort']>().toEqualTypeOf<(conversationId: string, effort: EffortLevel | null) => Promise<void>>();
     expectTypeOf<M['setUltracode']>().toEqualTypeOf<(conversationId: string, on: boolean) => Promise<void>>();
     expectTypeOf<M['setPermissionMode']>().toEqualTypeOf<(conversationId: string, mode: PermissionMode) => Promise<void>>();

@@ -12,6 +12,9 @@ import { redactForUi, stderrForUi } from './stderrForUi';
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 20_000;
 export const PROBE_EXIT_GRACE_MS = 3_000;
+/** Best-effort `list_models` after initialize (SPEC FEATURE 2): bounded so a CLI that ignores or is slow to answer it never stalls the
+ *  probe — on timeout the initialize model list is kept. The real 2.1.273 CLI answers from its local catalog near-instantly. */
+export const LIST_MODELS_TIMEOUT_MS = 2_000;
 
 export interface ProbeResult {
   ok: boolean; durationMs: number; error?: string;
@@ -40,15 +43,16 @@ export function accountFromInitialize(init: InitializeResponse | undefined): Pro
 }
 
 /**
- * Maps initialize `models[]` to {value, displayName?, description?, supportsEffort?, supportedEffortLevels?, supportsAdaptiveThinking?};
+ * Maps a CLI model list — `initialize.models[]` or a `list_models` response's `models[]` (the same shape, per the SDK) — to
+ * {value, displayName?, description?, supportsEffort?, supportedEffortLevels?, supportsAdaptiveThinking?}; a non-array is `undefined`,
  * entries without a string value are skipped, unknown effort levels dropped. CLI 2.1.273 omits the effort fields on a model without
  * effort (Haiku), so when any entry describes effort, an entry that does not gets `supportsEffort: false`; a list where none does (an
- * older CLI) leaves them unknown.
+ * older CLI) leaves them unknown. Shared by the probe and SessionManager.listModels so both map identically.
  */
-export function modelsFromInitialize(init: InitializeResponse | undefined): ProbeModel[] | undefined {
-  if (!Array.isArray(init?.models)) return undefined;
+export function modelsFromList(models: unknown): ProbeModel[] | undefined {
+  if (!Array.isArray(models)) return undefined;
   const out: ProbeModel[] = [];
-  const entries = (init.models as unknown[]).filter((m): m is Record<string, unknown> => !!m && typeof m === 'object');
+  const entries = (models as unknown[]).filter((m): m is Record<string, unknown> => !!m && typeof m === 'object');
   const describesEffort = (r: Record<string, unknown>) => typeof r.supportsEffort === 'boolean' || Array.isArray(r.supportedEffortLevels);
   const listDescribesEffort = entries.some(describesEffort);
   for (const r of entries) {
@@ -62,6 +66,24 @@ export function modelsFromInitialize(init: InitializeResponse | undefined): Prob
     if (Array.isArray(r.supportedEffortLevels)) model.supportedEffortLevels = EFFORT_LEVELS.filter((l) => (r.supportedEffortLevels as unknown[]).includes(l));
     if (typeof r.supportsAdaptiveThinking === 'boolean') model.supportsAdaptiveThinking = r.supportsAdaptiveThinking;
     out.push(model);
+  }
+  return out;
+}
+
+/** Maps an initialize response's `models[]` (delegates to modelsFromList). */
+export function modelsFromInitialize(init: InitializeResponse | undefined): ProbeModel[] | undefined {
+  return modelsFromList(init?.models);
+}
+
+/** Adds models from `extra` not already present in `base` (dedupe by value; `base` — the initialize list — wins for display metadata). */
+function mergeModels(base: ProbeModel[] | undefined, extra: ProbeModel[] | undefined): ProbeModel[] | undefined {
+  if (!extra || extra.length === 0) return base;
+  const out = base ? [...base] : [];
+  const seen = new Set(out.map((m) => m.value));
+  for (const m of extra) {
+    if (seen.has(m.value)) continue;
+    out.push(m);
+    seen.add(m.value);
   }
   return out;
 }
@@ -99,6 +121,13 @@ export async function probeAccount(o: { binary: string; configDir: string | null
       const init = await p.request<InitializeResponse>('initialize', {}, Infinity);   // the overall timer below governs
       result.account = accountFromInitialize(init);
       result.models = modelsFromInitialize(init);
+      // Best-effort: list_models is the session's full selectable catalog (SPEC FEATURE 2). Merge any models it advertises that
+      // initialize omitted (dedupe by value; initialize wins for display metadata). A CLI that lacks or refuses list_models keeps the
+      // initialize list — never throw (the overall timer above still governs).
+      try {
+        const listed = await p.request<{ models?: unknown }>('list_models', {}, LIST_MODELS_TIMEOUT_MS);
+        result.models = mergeModels(result.models, modelsFromList(listed?.models));
+      } catch { /* keep the initialize list */ }
       if (o.usage) {
         try {
           result.usage = await p.request<GetUsageResponse>('get_usage', { skip_behaviors: true }, Infinity);

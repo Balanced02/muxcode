@@ -11,7 +11,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, promises as fsp, statSync } from 'node:fs';
 import path from 'node:path';
 import type {
-  Account, AccountUsageState, AppSettings, BinaryInfo, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
+  Account, AccountModel, AccountUsageState, AppSettings, BinaryInfo, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, Segment, SessionActivity, SessionSummary, SwitchPreview, SwitchWarningKind,
   TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
@@ -49,6 +49,7 @@ import { needsCandidateBoost, type UsageMonitor } from '../usage/UsageMonitor';
 import type { GitService } from '../git/GitService';
 import type { ActivityLog } from '../activity/ActivityLog';
 import { ClaudeProcess, ControlRequestError } from '../claude/ClaudeProcess';
+import { modelsFromList } from '../claude/probe';
 import { stderrForUi } from '../claude/stderrForUi';
 import { sessionArgs } from '../claude/args';
 import { buildChildEnv } from '../env/childEnv';
@@ -515,6 +516,23 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       await this.syncEffort(live, this.conv(conversationId).effort).catch((e) => console.warn('[SessionManager] effort after set_model failed', errorMessage(e)));
       this.emitState(live, { summaries: false });
     }
+  }
+
+  /**
+   * conversations.listModels (additive; SPEC FEATURE 2): the session's selectable model catalog. A live process answers the
+   * `list_models` control request and its `.models` are mapped through the probe's shared mapper (modelsFromList), so it matches
+   * Account.models exactly. With no live process the account's cached `Account.models` (from the probe / a prior live initialize) is
+   * returned. Returns `[]` rather than throwing when nothing is known.
+   */
+  async listModels(conversationId: string): Promise<AccountModel[]> {
+    const conv = this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (live && this.procAlive(live)) {
+      const r = await live.proc!.request<{ models?: unknown }>('list_models', {}, CONTROL_TIMEOUT_MS);
+      return modelsFromList(r?.models) ?? [];
+    }
+    const account = this.o.accounts().find((a) => a.id === this.accountIdFor(conv));
+    return account?.models ?? [];
   }
 
   /**
@@ -2779,6 +2797,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (this.procAlive(live) && live.state.phase !== 'starting') {
       try {
         const r = await live.proc!.request('get_context_usage', {}, CONTEXT_USAGE_TIMEOUT_MS);
+        this.captureContextWindow(live, r);   // SPEC FEATURE 1: the window total + auto-compact threshold ride on the same response
         if (isObject(r) && typeof r.totalTokens === 'number' && Number.isFinite(r.totalTokens)) return r.totalTokens;
       } catch {
         /* fall back */
@@ -2787,6 +2806,24 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (typeof live.state.contextTokens === 'number') return live.state.contextTokens;
     const latest = this.o.store.latestSegment(conv.id);
     return latest ? (await readTailInfo(latest.transcriptPath)).contextTokens : undefined;
+  }
+
+  /**
+   * SPEC FEATURE 1: captures the resolved context-window total and the auto-compact threshold from a get_context_usage response onto
+   * live.state (contextWindow, autoCompactPct), emitting session.state when either changed — never disturbing contextTokens. In CLI
+   * 2.1.273 maxTokens and rawMaxTokens are the same window (the percentage denominator); autoCompactThreshold is an optional token
+   * count, so autoCompactPct is left undefined when the response omits it or the window is unknown. Never throws.
+   */
+  private captureContextWindow(live: Live, r: unknown): void {
+    if (!isObject(r)) return;
+    const positive = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+    const window = positive(r.maxTokens) ?? positive(r.rawMaxTokens);
+    const threshold = positive(r.autoCompactThreshold);
+    const autoCompactPct = window !== undefined && threshold !== undefined ? Math.round((threshold / window) * 100) : undefined;
+    let changed = false;
+    if (window !== live.state.contextWindow) { live.state.contextWindow = window; changed = true; }
+    if (autoCompactPct !== live.state.autoCompactPct) { live.state.autoCompactPct = autoCompactPct; changed = true; }
+    if (changed) this.emitState(live, { summaries: false });
   }
 }
 

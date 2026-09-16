@@ -134,6 +134,34 @@ describe('Composer', () => {
     }
   });
 
+  it('drops files onto the composer to attach them (de-duped); a non-file drag shows no drop zone (Feature 3)', async () => {
+    const path = '/Users/alex/Projects/harbor/src/notes.md';
+    vi.spyOn(api, 'pathForFile').mockReturnValue(path);
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
+    const card = textarea().parentElement!;   // the surface card carries the drag handlers; the textarea is its direct child
+
+    // A non-file drag (a text selection) is not hijacked: no drop-zone overlay appears.
+    fireEvent.dragEnter(card, { dataTransfer: { types: ['text/plain'], files: [] } });
+    expect(screen.queryByTestId('composer-dropzone')).toBeNull();
+
+    // A file drag shows the drop zone…
+    const file = new File(['x'], 'notes.md');
+    const fileDrag = { types: ['Files'], files: [file], dropEffect: 'none' };
+    fireEvent.dragEnter(card, { dataTransfer: fileDrag });
+    expect(screen.getByTestId('composer-dropzone').textContent).toContain('Drop files to attach');
+
+    // …and dropping attaches the file as a chip carrying the absolute dropped path.
+    fireEvent.drop(card, { dataTransfer: fileDrag });
+    const chip = await screen.findByTestId('composer-chip');
+    expect(chip.textContent).toBe('notes.md');
+    expect(chip.getAttribute('title')).toBe(path);
+    expect(screen.queryByTestId('composer-dropzone')).toBeNull();   // the overlay clears on drop
+
+    // A second drop of the same path does not double-add (addAttachment de-dupes by path).
+    fireEvent.drop(card, { dataTransfer: fileDrag });
+    expect(screen.getAllByTestId('composer-chip')).toHaveLength(1);
+  });
+
   it('keeps the draft in the store across remounts and restores nothing on a failed send', async () => {
     vi.spyOn(api.conversations, 'send').mockRejectedValue(new Error("claude-work isn't available for new requests"));
     const first = render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);

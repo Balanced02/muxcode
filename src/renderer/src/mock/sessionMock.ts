@@ -393,6 +393,12 @@ export function createSessionMock(ctx: MockContext): SessionMock {
       ctx.setLive(withEffort({ ...ctx.liveState(c), model }, c));
       return ctx.reply(undefined);
     },
+    // list_models control request: the session's selectable catalog. In the mock that is the account's initialize models (SessionManager
+    // falls back to Account.models when there is no live process, and a local session's list_models equals initialize).
+    listModels: (id) => {
+      const c = ctx.findConversation(id);
+      return ctx.reply(ctx.accountById(ctx.currentAccountId(c))?.models ?? []);
+    },
     setEffort: (id, effort) => {
       const c = ctx.findConversation(id);
       if (effort !== null && !isEffortLevel(effort)) return ctx.fail(`Unknown effort level: ${String(effort)}`);

@@ -34,6 +34,11 @@ rl.on('line', (line) => {
       account: { email: 'alex@example.com', organization: 'Acme Ltd', subscriptionType: 'Claude Max', apiProvider: 'firstParty' },
       models: [{ value: 'default', displayName: 'Default' }] } } });
   }
+  if (msg.request?.subtype === 'list_models') {
+    // SPEC FEATURE 2: the probe sends list_models after initialize. This stand-in answers with the same single model, so the merge is a
+    // no-op (the wire protocol, not the merge, is what this suite checks) and the probe never has to time out and cancel it.
+    return out({ type: 'control_response', response: { subtype: 'success', request_id: id, response: { models: [{ value: 'default', displayName: 'Default' }] } } });
+  }
   if (msg.request?.subtype === 'get_usage') {
     if (mode === 'usage_error') return out({ type: 'control_response', response: { subtype: 'error', request_id: id, error: 'usage unavailable' } });
     return out({ type: 'control_response', response: { subtype: 'success', request_id: id, response: { rate_limits: { five_hour: { utilization: 7, resets_at: null } } } } });
@@ -67,7 +72,7 @@ const gone = (pid: number) => {
 };
 
 describe('probeAccount on the wire', () => {
-  it('sends exactly initialize (no systemPrompt) then get_usage {skip_behaviors:true}, then closes stdin', async () => {
+  it('sends initialize (no systemPrompt), then list_models, then get_usage {skip_behaviors:true}, then closes stdin', async () => {
     const { promise, lines } = run('ok');
     const r = await promise;
     expect(r).toMatchObject({ ok: true, account: { email: 'alex@example.com', organization: 'Acme Ltd' }, models: [{ value: 'default', displayName: 'Default' }] });
@@ -78,20 +83,24 @@ describe('probeAccount on the wire', () => {
     expect(log[0].entry).toBe('sdk-ts');
     expect(log[0].leaked).toEqual([]);
     const frames = log.filter((l) => l.frame).map((l) => l.frame);
+    // SPEC FEATURE 2: list_models rides between initialize and get_usage (best-effort catalog merge). This stand-in answers it, so no
+    // control_cancel_request is emitted and get_usage takes the next request id.
     expect(frames).toEqual([
       { type: 'control_request', request_id: 'mux-1', request: { subtype: 'initialize' } },
-      { type: 'control_request', request_id: 'mux-2', request: { subtype: 'get_usage', skip_behaviors: true } },
+      { type: 'control_request', request_id: 'mux-2', request: { subtype: 'list_models' } },
+      { type: 'control_request', request_id: 'mux-3', request: { subtype: 'get_usage', skip_behaviors: true } },
     ]);
     expect(log.at(-1)).toEqual({ eof: true });
     expect(gone(log[0].pid)).toBe(true);
   });
 
-  it('usage:false sends initialize only; a custom dir is passed byte for byte', async () => {
+  it('usage:false sends initialize then list_models (no get_usage); a custom dir is passed byte for byte', async () => {
     const { promise, lines } = run('ok', { usage: false, configDir: '/Users/alex/.claude-work' });
     expect((await promise).ok).toBe(true);
     const log = lines();
     expect(log[0].configDir).toBe('/Users/alex/.claude-work');
-    expect(log.filter((l) => l.frame).map((l) => l.frame.request.subtype)).toEqual(['initialize']);
+    // list_models is sent regardless of `usage` (SPEC FEATURE 2, best-effort); only get_usage is gated on it.
+    expect(log.filter((l) => l.frame).map((l) => l.frame.request.subtype)).toEqual(['initialize', 'list_models']);
   });
 
   it('a CLI that ignores EOF and SIGTERM after success is SIGKILLed; the probe still returns ok', async () => {

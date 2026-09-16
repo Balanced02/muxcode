@@ -94,6 +94,16 @@ describe('probeAccount', () => {
     expect(alive(line.pid)).toBe(false);
   });
 
+  it('merges the list_models-only model (claude-opus-4-8) that initialize omits into the catalog (SPEC FEATURE 2)', async () => {
+    const r = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, baseEnv: baseEnv(), cwd: probeCwd, usage: false });
+    expect(r.ok).toBe(true);
+    // The fake CLI's initialize lineup omits claude-opus-4-8; only its list_models advertises it, so its presence proves the merge ran.
+    const opus48 = r.models?.find((m) => m.value === 'claude-opus-4-8');
+    expect(opus48).toMatchObject({ value: 'claude-opus-4-8', displayName: 'Opus 4.8' });
+    // The initialize models are still present (initialize wins for their display metadata); list_models only appends what it omits.
+    expect(r.models?.map((m) => m.value)).toEqual(expect.arrayContaining(['default', 'sonnet', 'haiku', 'claude-opus-4-8']));
+  });
+
   it('custom profile: exact CLAUDE_CONFIG_DIR, its own account and usage', async () => {
     const r = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: workDir, baseEnv: baseEnv(), cwd: probeCwd, usage: true });
     expect(r.ok).toBe(true);

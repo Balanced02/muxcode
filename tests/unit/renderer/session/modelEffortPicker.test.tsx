@@ -40,6 +40,24 @@ async function openUltracodeSwitch(models: AccountModel[], model: string): Promi
   return screen.getByRole('switch', { name: 'Ultracode' });
 }
 
+describe('the "specific model…" entry (Feature 2)', () => {
+  it('reveals an input and submits a trimmed model id via setModel (Enter)', async () => {
+    const setModel = vi.spyOn(api.conversations, 'setModel').mockResolvedValue(undefined);
+    render(<ModelEffortPicker conversationId={CONV} account={accountWith(XHIGH)} live={liveWith('opus')} />);
+    const trigger = screen.getByTestId('session-model');
+    await act(async () => {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(trigger);
+    });
+    // The bottom row reveals a text input for a model id the catalog does not advertise.
+    await act(async () => fireEvent.click(await screen.findByTestId('specific-model-open')));
+    const input = screen.getByLabelText('Model id') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '  claude-opus-4-8  ' } });
+    await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+    expect(setModel).toHaveBeenCalledWith(CONV, 'claude-opus-4-8');   // trimmed, passed verbatim to --model
+  });
+});
+
 describe('the Ultracode toggle', () => {
   it('renders and is enabled on an xhigh-capable model, and toggling it calls setUltracode', async () => {
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);

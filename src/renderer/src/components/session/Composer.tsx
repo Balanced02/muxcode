@@ -1,8 +1,7 @@
 import { ArrowUp, AtSign, FileCode, GitBranch, ImageIcon, Paperclip, Square, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { Account, FileEntry } from '@shared/models';
 import { api } from '../../lib/api';
-import { NEUTRAL_ACCOUNT_COLOR } from '../../lib/accountColor';
 import { cn } from '../../lib/cn';
 import { useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
@@ -10,7 +9,9 @@ import { Popover, PopoverAnchor, PopoverContent } from '../ui/Popover';
 import { Spinner } from '../ui/Spinner';
 import { Tooltip } from '../ui/Tooltip';
 import { ModeChip, type ModeChipHandle } from './ModeChip';
+import { UsagePopover } from './UsagePopover';
 import { basename, composePrompt } from './chat/mentions';
+import { droppedPaths, isFileDrag } from '../home/projectActions';
 
 export interface ComposerAttachment {
   /** Path sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
@@ -58,6 +59,8 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const interrupt = useSessionStore((s) => s.interrupt);
   const sending = useSessionStore((s) => !!s.sending[conversationId]);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [dropActive, setDropActive] = useState(false);
+  const dragDepth = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -222,6 +225,38 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     textareaRef.current?.focus();
   };
 
+  // ---- drag files onto the composer to attach them (EXTRAS_SPEC Feature 3) ----
+  // Only files are hijacked (isFileDrag); text-selection drags fall through. A drop adds each path as an attachment chip (absolute
+  // for dropped files, per the ComposerAttachment doc), de-duped by addAttachment. The depth counter keeps the overlay steady while
+  // the pointer crosses the card's children.
+  const onDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (disabled || !isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDropActive(true);
+  };
+  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (disabled || !isFileDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDrag(e)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDropActive(false);
+  };
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!isFileDrag(e)) return;
+    dragDepth.current = 0;
+    setDropActive(false);
+    if (disabled) return;
+    e.preventDefault();
+    const paths = droppedPaths(e);
+    if (paths.length === 0) return;   // a drag with no resolvable file paths (e.g. a text selection) is ignored
+    for (const path of paths) addAttachment({ path, kind: 'file' });
+    textareaRef.current?.focus();
+  };
+
   const insertAt = () => {
     const el = textareaRef.current;
     if (!el || disabled) return;
@@ -238,7 +273,6 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     });
   };
 
-  const color = account?.color ?? NEUTRAL_ACCOUNT_COLOR;
   const context = [repoName, branch].filter(Boolean).join(' · ');
   const popoverOpen = !!mention && !disabled && (results.length > 0 || searching || mention.query !== '');
 
@@ -248,7 +282,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
         <PopoverAnchor asChild>
           <div
             className={cn(
-              'flex flex-col gap-3 rounded-modal border border-border-strong bg-surface-2 pt-[11px] pr-3 pb-[9px] pl-3 transition-colors duration-150',
+              'relative flex flex-col gap-3 rounded-modal border border-border-strong bg-surface-2 pt-[11px] pr-3 pb-[9px] pl-3 transition-colors duration-150',
               // Light: the input card is white and lifted (surface-2 is a pressed fill there, which would sink it into the canvas).
               'light:bg-surface light:shadow-[0_1px_2px_rgb(20_20_18/0.04),0_6px_18px_-10px_rgb(20_20_18/0.14)]',
               'focus-within:border-[color-mix(in_srgb,var(--mux-primary)_45%,var(--mux-border-strong))]',
@@ -257,7 +291,23 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
             onClick={(e) => {
               if (e.target === e.currentTarget) textareaRef.current?.focus();
             }}
+            onDragEnter={onDragEnter}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
           >
+            {dropActive && (
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-modal border border-dashed border-primary bg-[color-mix(in_srgb,var(--mux-primary)_8%,var(--mux-surface-2))] light:bg-[color-mix(in_srgb,var(--mux-primary)_8%,var(--mux-surface))]"
+                data-testid="composer-dropzone"
+              >
+                <span className="flex items-center gap-2 text-[12.5px] font-medium text-text">
+                  <Paperclip size={14} aria-hidden className="text-primary" />
+                  Drop files to attach
+                </span>
+              </div>
+            )}
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-1.5" aria-label="Attached files">
                 {attachments.map((a) => (
@@ -317,12 +367,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               </div>
               <div className="flex shrink-0 items-center gap-2.5">
                 <ModeChip conversationId={conversationId} ref={modeChipRef} />
-                {account && (
-                  <span className="flex min-w-0 items-center gap-1.5" data-testid="composer-account">
-                    <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-                    <span className="truncate font-mono text-[10.5px] text-[color-mix(in_srgb,var(--mux-text-2)_85%,var(--mux-text-3))]">{account.alias}</span>
-                  </span>
-                )}
+                {account && <UsagePopover conversationId={conversationId} account={account} />}
                 {running && !busy ? (
                   <Tooltip content="Stop" shortcut="esc">
                     <button
