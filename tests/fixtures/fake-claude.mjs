@@ -37,9 +37,14 @@
 //
 // Effort (verified against the pinned 2.1.273): --effort <low|medium|high|xhigh|max> (an unknown value warns on stderr and is ignored);
 //   control request apply_flag_settings { settings: { effortLevel } } (null resets to the model's default, an unknown value is ignored);
-//   get_settings -> { effective, sources, applied: { model, effort, advisor: null, ultracode: false } }. applied.effort is the session
+//   get_settings -> { effective, sources, applied: { model, effort, advisor: null, ultracode } }. applied.effort is the session
 //   level (default 'high') downgraded for the model (no effort -> null; a level the model lacks -> 'high'), then capped. system/init
 //   carries no effort field on stream-json (like the real CLI).
+//
+// Ultracode (SDK Settings.ultracode = xhigh effort + standing workflow orchestration; session-scoped): control request
+//   apply_flag_settings { settings: { ultracode } } (true = on; null = off keeping the current effort). Enabling it is rejected with a
+//   control_response error, text "ultracode is not available" (code ultracode_unavailable), when FAKE_CLAUDE_ULTRACODE_UNAVAILABLE is set
+//   (workflows/model not allowed on the account); turning it off always succeeds. get_settings reports applied.ultracode = the current state.
 //   .fake-subscription  subscription type string
 //   .fake-logged-out    marker: treat the profile as signed out
 //
@@ -56,6 +61,10 @@
 //     allowBypass = true when --allow-dangerously-skip-permissions (the bypass availability GATE) is present,
 //   FAKE_CLAUDE_SET_MODE_ERROR (when non-empty, every control set_permission_mode returns a control_response error with this exact
 //     text — used to exercise the host's revert-on-rejection path; the real §2 strings match /cannot set permission mode/i etc.),
+//   FAKE_CLAUDE_ULTRACODE_UNAVAILABLE (when non-empty, apply_flag_settings enabling ultracode returns the "ultracode is not available"
+//     error — exercises the host's ultracode revert + warn path),
+//   FAKE_CLAUDE_FLAGS_LOG (append one JSON line { settings, pid } per apply_flag_settings control request, so tests assert the exact
+//     wire shape, e.g. { ultracode: true } vs { ultracode: null }),
 //   FAKE_USAGE_JSON, FAKE_MODELS_JSON, FAKE_CLAUDE_MAX_EFFORT,
 //   FAKE_LOGIN_AUTO_COMPLETE_MS (alias FAKE_LOGIN_DELAY_MS), FAKE_LOGIN_EMAIL, FAKE_LOGIN_ORG, FAKE_LOGIN_ORG_TYPE,
 //   FAKE_LOGIN_ACCOUNT_UUID, FAKE_LOGIN_ORG_UUID, FAKE_LOGIN_DISPLAY_NAME, FAKE_LOGIN_RESULT (success|fail)
@@ -229,6 +238,18 @@ function logInvocation() {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.appendFileSync(file, `${JSON.stringify(line)}\n`);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** FAKE_CLAUDE_FLAGS_LOG: one JSON line per apply_flag_settings control request, so tests assert the exact wire shape it received. */
+function recordFlagSettings(settings) {
+  const file = env.FAKE_CLAUDE_FLAGS_LOG;
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify({ settings, pid: process.pid })}\n`);
   } catch {
     /* ignore */
   }
@@ -1821,6 +1842,7 @@ function streamJsonMode(args) {
   const S = resolved.session;
   registerLiveSession(S, 'sdk');
   S.effortLevel = opts.effort;   // session effort (flag layer): --effort, then apply_flag_settings; null = the model's default
+  S.ultracode = false;           // session ultracode (SDK Settings.ultracode); has no launch flag — set only via apply_flag_settings
 
   const hang = new Set((env.FAKE_CLAUDE_HANG || '').split(',').map((s) => s.trim()).filter(Boolean));
   const pending = new Map(); // our outbound control requests (can_use_tool) -> resolver
@@ -1965,9 +1987,21 @@ function streamJsonMode(args) {
         return success(id, { mcpServers: engine.mcpServers() });
       case 'apply_flag_settings': {
         const settings = req.settings && typeof req.settings === 'object' ? req.settings : {};
+        recordFlagSettings(settings);   // FAKE_CLAUDE_FLAGS_LOG: capture the exact wire shape (e.g. { ultracode: true } vs { ultracode: null })
         if ('effortLevel' in settings) {
           if (settings.effortLevel === null) S.effortLevel = null;
           else if (isEffort(settings.effortLevel)) S.effortLevel = settings.effortLevel;   // an unknown value is ignored (2.1.273)
+        }
+        if ('ultracode' in settings) {
+          // Session ultracode (SDK Settings.ultracode = xhigh effort + workflow orchestration): true enables, null turns it off keeping
+          // the current effort. Enabling is rejected ("ultracode is not available", code ultracode_unavailable) when the account/workflows
+          // don't allow it (FAKE_CLAUDE_ULTRACODE_UNAVAILABLE), matching the real CLI; turning it off always succeeds.
+          if (settings.ultracode === true) {
+            if ((env.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE || '').trim()) return failure(id, 'ultracode is not available');
+            S.ultracode = true;
+          } else {
+            S.ultracode = false;   // null (or false) = off
+          }
         }
         return success(id, {});
       }
@@ -1975,7 +2009,7 @@ function streamJsonMode(args) {
         return success(id, {
           effective: S.effortLevel && S.effortLevel !== 'max' ? { effortLevel: S.effortLevel } : {},
           sources: [],
-          applied: { model: S.model, effort: appliedEffort(S.model, S.effortLevel), advisor: null, ultracode: false },
+          applied: { model: S.model, effort: appliedEffort(S.model, S.effortLevel), advisor: null, ultracode: S.ultracode === true },
         });
       case 'stop_task': {
         // research-agents §1.3: response is {}, errors on a non-string id; afterwards a `stopped` task_notification arrives.

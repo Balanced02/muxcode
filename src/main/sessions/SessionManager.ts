@@ -108,6 +108,12 @@ const MAX_TIMER_STEP_MS = 5 * 60_000;
 export const BYPASS_RESTART_NOTE = 'Restarting session to enable bypass permissions';
 /** System note when the Settings bypass gate is turned off under a session that was running in bypass. */
 export const BYPASS_OFF_NOTE = 'Bypass permissions is off in Settings; restarting this session without it';
+/** System note pushed when a bypass respawn is DEFERRED behind an active turn (B2): the mode change has NOT taken effect yet. */
+export const BYPASS_PENDING_NOTE = 'Bypass permissions will start when the current task finishes.';
+/** System note pushed when a bypass-OFF respawn (Settings gate turned off) is DEFERRED behind an active turn (B2). */
+export const BYPASS_OFF_PENDING_NOTE = 'Bypass permissions turns off when the current task finishes.';
+/** Warn notice when apply_flag_settings rejects ultracode: needs workflows enabled AND an xhigh-capable model (shared/effort.ts supportsUltracode). */
+export const ULTRACODE_UNAVAILABLE_NOTE = 'Ultracode needs workflows enabled and an xhigh-capable model on this account';
 
 type LimitItem = Extract<ChatItem, { kind: 'limit' }>;
 type SwitchItem = Extract<ChatItem, { kind: 'account_switch' }>;
@@ -117,6 +123,11 @@ type NoteItem = Extract<ChatItem, { kind: 'system_note' }>;
 /** The known mid-session `set_permission_mode` rejection strings (research §2/§4): match a control_response error to revert the UI. */
 function isPermissionModeRejection(msg: string): boolean {
   return /cannot set permission mode/i.test(msg) || /not supported in restricted mode/i.test(msg);
+}
+
+/** The CLI's ultracode-unavailable rejection (SDK code `ultracode_unavailable`, text "ultracode is not available"): revert + warn. */
+function isUltracodeUnavailable(msg: string): boolean {
+  return /ultracode is not available/i.test(msg) || /ultracode_unavailable/i.test(msg);
 }
 
 interface Live {
@@ -522,6 +533,23 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * conversations.setUltracode (additive; mirrors setEffort): stores Conversation.ultracode (session ultracode = xhigh effort +
+   * standing workflow orchestration; re-applied on every spawn). A live process is brought in line via `syncUltracode({ force })`:
+   * `apply_flag_settings { settings: { ultracode } }` applies it (true = on; null = off keeping the current effort, per the SDK), and a
+   * "ultracode is not available" rejection reverts the stored value with a warn notice. session.state is emitted.
+   */
+  async setUltracode(conversationId: string, on: boolean): Promise<void> {
+    this.conv(conversationId);
+    const next = on === true;
+    this.o.store.updateConversation(conversationId, { ultracode: next });
+    const live = this.lives.get(conversationId);
+    if (live) {
+      await this.syncUltracode(live, next, { force: true });
+      this.emitState(live, { summaries: false });
+    }
+  }
+
+  /**
    * conversations.setPermissionMode (docs/ARCHITECTURE.md §5.8, research §2/§Bypass). Every mode is stored on the conversation so a
    * resume/continueOn/terminal starts in it. Bypass is gated: it is refused unless the Settings opt-in is on, and entering it on a
    * process that was not launched with the gate flag respawns at the next idle boundary WITH the flag (never mid-turn). Other modes
@@ -559,6 +587,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.emitState(live, { summaries: false });
       if (this.isTurnActive(live)) {
         live.pendingRespawn = { note: BYPASS_RESTART_NOTE };   // picked up by maybeRunPendingRespawn at the idle boundary
+        // B2: the bypass respawn is queued, not live yet — flag it (the ModeChip shows a pending affordance) and say so in the transcript.
+        live.state.permissionModePending = true;
+        this.emitState(live, { summaries: false });
+        this.pushSystemNote(live, 'info', BYPASS_PENDING_NOTE);
         return;
       }
       await this.runRespawn(live, BYPASS_RESTART_NOTE);
@@ -631,14 +663,27 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private requestRespawn(live: Live, note: string): void {
     if (!this.procAlive(live)) return;   // no process: the next send spawns fresh with the right flags
     live.pendingRespawn = { note };
+    if (this.isTurnActive(live)) {
+      // B2: the mode drop is queued behind an active turn — flag it and note it in the transcript (cleared when runRespawn fires).
+      live.state.permissionModePending = true;
+      this.emitState(live, { summaries: false });
+      this.pushSystemNote(live, 'info', BYPASS_OFF_PENDING_NOTE);
+    }
     this.maybeRunPendingRespawn(live);
+  }
+
+  /** B2: clear a queued permission-mode-pending flag (the respawn was cancelled or superseded), emitting only when it was set. */
+  private clearPermissionModePending(live: Live): void {
+    if (!live.state.permissionModePending) return;
+    live.state.permissionModePending = undefined;
+    this.emitState(live, { summaries: false });
   }
 
   /** Runs a queued respawn once the process is idle (not mid-turn, not switching, not blocked). */
   private maybeRunPendingRespawn(live: Live): void {
     const pending = live.pendingRespawn;
     if (!pending || live.respawning) return;
-    if (!this.procAlive(live)) { live.pendingRespawn = undefined; return; }
+    if (!this.procAlive(live)) { live.pendingRespawn = undefined; this.clearPermissionModePending(live); return; }
     if (live.switching || this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error') return;
     void this.runRespawn(live, pending.note);
   }
@@ -652,6 +697,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (live.respawning) return live.respawning;
     const p = (async () => {
       live.pendingRespawn = undefined;
+      live.state.permissionModePending = undefined;   // B2: the queued mode change is now being applied (the respawn carries it)
       await this.stopProcess(live, true, STOP_WAIT_MS);   // idle: interrupt is a no-op, just closeInput + wait
       this.pushSystemNote(live, 'info', note);
       if (!live.switching) live.state.phase = 'starting';
@@ -1938,6 +1984,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const pmArg = plan.args[plan.args.indexOf('--permission-mode') + 1];
     live.launchedPermissionMode = isPermissionMode(pmArg) ? pmArg : undefined;
     live.pendingRespawn = undefined;
+    live.state.permissionModePending = undefined;   // B2: a fresh spawn carries the current mode, so no queued mode change remains (emitState below)
     // §B: a fresh background epoch for each process (the CLI resets its background registry on every spawn; research-agents §1.2).
     this.cancel(live.bgTimer);
     live.bgTimer = undefined;
@@ -2002,9 +2049,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.state.effort = { requested: plan.effort ?? null };
     this.loadMcpBase(live, plan.account, plan.cwd);
     this.emitState(live);
+    // Order model -> effort -> ultracode: model + effort ride the launch argv; ultracode has no CLI flag, so re-apply the persisted
+    // Conversation.ultracode over the control protocol after the effort readback (§A3). Sequential so the two get_settings do not race.
+    const ultracode = this.o.store.getConversation(live.id)?.ultracode;
     this.readAppliedEffort(live, proc).then((changed) => {
-      if (changed && !this.disposed) this.emitState(live, { summaries: false });
-    }, () => undefined);
+      if (changed && !this.disposed && live.proc === proc) this.emitState(live, { summaries: false });
+    }, () => undefined).then(() => this.syncUltracode(live, ultracode)).then(() => {
+      if (!this.disposed && live.proc === proc) this.emitState(live, { summaries: false });
+    }, (e) => { if (!this.disposed) console.warn('[SessionManager] ultracode on spawn failed', errorMessage(e)); });
     return proc;
   }
 
@@ -2044,6 +2096,64 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const applied = isEffortLevel(r.applied.effort) ? r.applied.effort : null;
     if (live.state.effort && 'applied' in live.state.effort && live.state.effort.applied === applied) return false;
     live.state.effort = { ...live.state.effort, applied };
+    return true;
+  }
+
+  /**
+   * Brings a live entry's session ultracode in line with `requested` (Conversation.ultracode). A live process gets
+   * `apply_flag_settings { settings: { ultracode } }` (true = on; null = off keeping the current effort, per the SDK) when the state
+   * changes (`force`: always). A control_response "ultracode is not available" rejection reverts the stored + live requested to the
+   * previous value and warns (needs workflows + an xhigh-capable model); any other error propagates. get_settings then reads back
+   * live.ultracode.applied. Without a process only `requested` changes (applied is unknown until the next start). Does not emit.
+   */
+  private async syncUltracode(live: Live, requested: boolean | undefined, o: { force?: boolean } = {}): Promise<void> {
+    const on = requested === true;
+    const proc = live.proc;
+    const prev = live.state.ultracode?.requested ?? false;
+    if (!proc || proc.exited) {
+      live.state.ultracode = { ...live.state.ultracode, requested: on };
+      return;
+    }
+    if (o.force || on !== prev) {
+      try {
+        await proc.request('apply_flag_settings', { settings: { ultracode: on ? true : null } }, CONTROL_TIMEOUT_MS);
+      } catch (e) {
+        if (live.proc !== proc) throw e;
+        if (e instanceof ControlRequestError && e.kind === 'error' && isUltracodeUnavailable(errorMessage(e))) {
+          if (o.force) {
+            // The user just toggled ultracode on and the model/workflows don't allow it: undo the optimistic store + live requested and warn (§A3).
+            this.o.store.updateConversation(live.id, { ultracode: prev });
+            live.state.ultracode = { ...live.state.ultracode, requested: prev };
+            this.notice('warn', ULTRACODE_UNAVAILABLE_NOTE);
+          } else {
+            // Re-applying a STORED preference on spawn (resume/continue) onto an account that can't run ultracode: keep the
+            // preference (a capable account will apply it later), just mark it inactive here. No notice — the picker's model
+            // gating already explains why the toggle is off.
+            live.state.ultracode = { ...live.state.ultracode, requested: on, applied: false };
+          }
+          return;
+        }
+        throw e;
+      }
+      if (live.proc !== proc) return;
+      live.state.ultracode = { ...live.state.ultracode, requested: on };   // the applied state is read again below
+    }
+    await this.readAppliedUltracode(live, proc);
+  }
+
+  /** get_settings `applied.ultracode` into live.ultracode.applied; true when it changed. get_settings omitting it = applied is `requested`. */
+  private async readAppliedUltracode(live: Live, proc: ClaudeProcess): Promise<boolean> {
+    let r: GetSettingsResponse | undefined;
+    try {
+      r = await proc.request<GetSettingsResponse>('get_settings', {}, CONTROL_TIMEOUT_MS);
+    } catch {
+      return false;
+    }
+    if (live.proc !== proc || !isObject(r)) return false;
+    const requested = live.state.ultracode?.requested ?? false;
+    const applied = isObject(r.applied) && 'ultracode' in r.applied ? r.applied.ultracode === true : requested;
+    if (live.state.ultracode && 'applied' in live.state.ultracode && live.state.ultracode.applied === applied) return false;
+    live.state.ultracode = { ...live.state.ultracode, applied };
     return true;
   }
 

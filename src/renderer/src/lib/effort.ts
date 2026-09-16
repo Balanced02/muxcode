@@ -42,3 +42,34 @@ export function effortView(o: {
   if (shown) view.label = effortLabel(shown);
   return view;
 }
+
+export interface UltracodeView {
+  /** The session's model supports ultracode (it accepts xhigh effort — `@shared/effort` supportsUltracode). */
+  supported: boolean;
+  /** The stored request (Conversation.ultracode). */
+  requested: boolean;
+  /** Whether ultracode is on for the session: what the running CLI applied (get_settings) when known, else what MuxCode sent, else the stored request. */
+  on: boolean;
+  /** What the running CLI reports it applied (get_settings), when known. */
+  applied?: boolean;
+}
+
+/**
+ * The ultracode state of a session (or a new session: no live state) on `model` of an account's model list. Ultracode is "xhigh effort +
+ * workflow orchestration" (SDK `Settings.ultracode`); it needs an xhigh-capable model, so `supported` mirrors the effort control's own
+ * gate (`supportedLevelsFor` includes 'xhigh'). `on` reflects reality without fighting the user: the applied state, else what was sent,
+ * else the optimistic stored request.
+ */
+export function ultracodeView(o: {
+  models: readonly AccountModel[] | undefined; model: string | undefined; requested: boolean | undefined;
+  live?: Pick<LiveSessionState, 'ultracode'>;
+}): UltracodeView {
+  const supported = supportedLevelsFor(o.models, o.model).includes('xhigh');
+  const requested = o.requested ?? false;
+  const live = o.live?.ultracode;
+  const applied = live && 'applied' in live ? live.applied : undefined;
+  const on = applied ?? live?.requested ?? requested;
+  const view: UltracodeView = { supported, requested, on: !!on };
+  if (applied !== undefined) view.applied = !!applied;
+  return view;
+}

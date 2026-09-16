@@ -7,11 +7,13 @@ import { Check, ChevronDown, RotateCw } from 'lucide-react';
 import type { Account, Conversation, LiveSessionState } from '@shared/models';
 import { effortDescription, effortLabel } from '@shared/effort';
 import { cn } from '../../lib/cn';
-import { effortView } from '../../lib/effort';
+import { effortView, ultracodeView } from '../../lib/effort';
 import { findModelOption, modelLabel, modelOptionName, selectedModelValue } from '../../lib/models';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useSessionStore } from '../../state/sessionStore';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover';
+import { Switch } from '../ui/Controls';
+import { Tooltip } from '../ui/Tooltip';
 import { EffortControl } from './EffortControl';
 
 export interface ModelEffortPickerProps {
@@ -24,6 +26,7 @@ export interface ModelEffortPickerProps {
 export function ModelEffortPicker({ conversationId, conversation, live, account }: ModelEffortPickerProps) {
   const setModel = useSessionStore((s) => s.setModel);
   const setEffort = useSessionStore((s) => s.setEffort);
+  const setUltracode = useSessionStore((s) => s.setUltracode);
   const refreshAccount = useAccountsStore((s) => s.refresh);
   const refreshing = useAccountsStore((s) => (account ? !!s.refreshing[account.id] : false));
   // Models come only from the session account's CLI initialize response; the running model from system/init (live.model).
@@ -33,18 +36,24 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
   const name = modelLabel(chosen, running, models);
   const selected = selectedModelValue(chosen, models);
   const effort = effortView({ models: account?.models, model: chosen ?? running, requested: conversation?.effort, live });
-  const text = effort.label ? `${name} · ${effort.label}` : name;
+  const ultra = ultracodeView({ models: account?.models, model: chosen ?? running, requested: conversation?.ultracode, live });
+  // Ultracode forces xhigh effort (SDK Settings.ultracode); reflect that in the pill and the Effort control without fighting the user.
+  const effortValue = ultra.on ? 'xhigh' : effort.effective;
+  const effortPillLabel = ultra.on ? effortLabel('xhigh') : effort.label;
+  const text = effortPillLabel ? `${name} · ${effortPillLabel}` : name;
   const modelName = modelOptionName(findModelOption(models, chosen ?? running) ?? findModelOption(models, 'default') ?? { value: name, displayName: name });
 
-  const note = effort.supported.length === 0
-    ? { tone: 'muted' as const, text: `${modelName} has no effort setting.` }
-    : effort.capped
-      ? { tone: 'warning' as const, text: `Applied: ${effort.applied ? effortLabel(effort.applied) : 'none'} (capped)`, title: "Claude Code runs a lower level: the organisation's effort limit for this model." }
-      : effort.loweredForModel && effort.requested && effort.effective
-        ? { tone: 'warning' as const, text: `${effortLabel(effort.requested)} isn't available for ${modelName}; ${effortLabel(effort.effective)} is used.` }
-        : effort.effective
-          ? { tone: 'muted' as const, text: effortDescription(effort.effective) }
-          : { tone: 'muted' as const, text: effort.applied ? `The model's default (${effortLabel(effort.applied)}).` : "The model's default effort." };
+  const note = ultra.on
+    ? { tone: 'muted' as const, text: 'Ultracode runs Extra high effort with workflow orchestration.' }
+    : effort.supported.length === 0
+      ? { tone: 'muted' as const, text: `${modelName} has no effort setting.` }
+      : effort.capped
+        ? { tone: 'warning' as const, text: `Applied: ${effort.applied ? effortLabel(effort.applied) : 'none'} (capped)`, title: "Claude Code runs a lower level: the organisation's effort limit for this model." }
+        : effort.loweredForModel && effort.requested && effort.effective
+          ? { tone: 'warning' as const, text: `${effortLabel(effort.requested)} isn't available for ${modelName}; ${effortLabel(effort.effective)} is used.` }
+          : effort.effective
+            ? { tone: 'muted' as const, text: effortDescription(effort.effective) }
+            : { tone: 'muted' as const, text: effort.applied ? `The model's default (${effortLabel(effort.applied)}).` : "The model's default effort." };
 
   return (
     <Popover>
@@ -58,7 +67,7 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
         >
           <span className="min-w-0 truncate">
             {name}
-            {effort.label && <span className="text-text-3">{` · ${effort.label}`}</span>}
+            {effortPillLabel && <span className="text-text-3">{` · ${effortPillLabel}`}</span>}
           </span>
           <ChevronDown size={12} aria-hidden className="shrink-0 text-text-4" />
         </button>
@@ -115,7 +124,7 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
           <div className="type-section">Effort</div>
           <EffortControl
             aria-label="Effort"
-            value={effort.effective}
+            value={effortValue}
             supported={effort.supported}
             modelName={modelName}
             defaultHint={effort.applied && effort.requested === null ? `The model's default (${effortLabel(effort.applied)})` : undefined}
@@ -129,6 +138,20 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
           >
             {note.text}
           </p>
+        </div>
+        <div className="border-t border-border px-3.5 pt-2.5 pb-3" data-testid="session-ultracode">
+          <Tooltip content="Needs an xhigh-capable model" side="bottom" disabled={ultra.supported}>
+            <div className="min-w-0">
+              <Switch
+                checked={ultra.on}
+                disabled={!ultra.supported}
+                onCheckedChange={(on) => void setUltracode(conversationId, on)}
+                label="Ultracode"
+                description="xhigh effort + workflow orchestration"
+                aria-label="Ultracode"
+              />
+            </div>
+          </Tooltip>
         </div>
       </PopoverContent>
     </Popover>

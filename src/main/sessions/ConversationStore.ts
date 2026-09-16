@@ -18,7 +18,7 @@ export type { ProjectPatch };
 export interface ProjectsFile { version: 1; projects: Project[] }
 export interface ConversationsFile { version: 1; conversations: Conversation[] }
 
-export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort'>>;
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode'>>;
 
 export interface NewConversationInput {
   projectId: string;
@@ -30,6 +30,7 @@ export interface NewConversationInput {
   initialAccountId?: AccountId;
   worktree?: WorktreeInfo;
   effort?: EffortLevel | null;       // null/undefined: not stored (the model's default)
+  ultracode?: boolean;               // true: session ultracode (xhigh effort + workflow orchestration); false/undefined: not stored (off)
 }
 
 export type NewSegmentInput = Omit<Segment, 'id' | 'index'>;
@@ -103,6 +104,10 @@ function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
     if (src.effort == null) out.effort = undefined;
     else if (isEffortLevel(src.effort)) out.effort = src.effort;
   }
+  if ('ultracode' in src) {
+    // Only `true` is stored (session ultracode on); anything else (false/null/undefined) clears it (off = the default).
+    out.ultracode = src.ultracode === true ? true : undefined;
+  }
   if ('worktree' in src) {
     if (src.worktree == null) out.worktree = undefined;
     else if (isWorktreeInfo(src.worktree)) {
@@ -163,6 +168,7 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
   // §9.4 titleSource: only 'auto' | 'user' survive a load (absent means 'auto').
   for (const c of conversations) if ('titleSource' in c && c.titleSource !== 'auto' && c.titleSource !== 'user') delete c.titleSource;
   for (const c of conversations) if ('effort' in c && !isEffortLevel(c.effort)) delete c.effort;   // only a known level is stored
+  for (const c of conversations) if ('ultracode' in c && c.ultracode !== true) delete c.ultracode;   // only `true` is stored (off = absent)
   return { version: 1, conversations };
 }
 
@@ -348,6 +354,7 @@ export class ConversationStore extends EventEmitter {
     if (input.initialAccountId !== undefined) c.initialAccountId = input.initialAccountId;
     if (input.worktree !== undefined) c.worktree = clone(input.worktree);
     if (isEffortLevel(input.effort)) c.effort = input.effort;
+    if (input.ultracode === true) c.ultracode = true;
     this.conversations.push(c);
     return this.touch(c);
   }

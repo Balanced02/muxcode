@@ -114,6 +114,11 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<Account['models']>().toEqualTypeOf<AccountModel[] | undefined>();
     expectTypeOf<Conversation['effort']>().toEqualTypeOf<EffortLevel | null | undefined>();
     expectTypeOf<LiveSessionState['effort']>().toEqualTypeOf<{ requested?: EffortLevel | null; applied?: EffortLevel | null } | undefined>();
+    // session ultracode (§2; ULTRA_SPEC A1: xhigh effort + workflow orchestration, re-applied on every spawn) + the bypass-pending flag (B1)
+    expectTypeOf<Conversation['ultracode']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<LiveSessionState['ultracode']>().toEqualTypeOf<{ requested?: boolean; applied?: boolean } | undefined>();
+    expectTypeOf<LiveSessionState['permissionModePending']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<typeof Effort.supportsUltracode>().toEqualTypeOf<(model: Pick<AccountModel, 'supportsEffort' | 'supportedEffortLevels'> | undefined) => boolean>();
     expectTypeOf<AppSettings['defaultEffort']>().toEqualTypeOf<EffortLevel | null | undefined>();
     expectTypeOf<SwitchEffort>().toEqualTypeOf<{ requested: EffortLevel | null; target: EffortLevel | null; lowered: boolean }>();
     expectTypeOf<SwitchPreview['effort']>().toEqualTypeOf<SwitchEffort | undefined>();
@@ -176,7 +181,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 25, git: 8, files: 3, activity: 1, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 26, git: 8, files: 3, activity: 1, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -199,6 +204,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<CreateConversationOptions>().toEqualTypeOf<{ accountId: AccountId; model?: string; permissionMode?: PermissionMode; title?: string;
       worktree?: { branch: string; baseBranch?: string }; effort?: EffortLevel | null }>();
     expectTypeOf<C['setEffort']>().toEqualTypeOf<(id: string, effort: EffortLevel | null) => Promise<void>>();
+    expectTypeOf<C['setUltracode']>().toEqualTypeOf<(id: string, on: boolean) => Promise<void>>();
     expectTypeOf<ContinueOnOptions>().toEqualTypeOf<{ mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }>();
     expectTypeOf<C['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
     expectTypeOf<C['handoffPreview']>().toEqualTypeOf<(id: string, toAccountId: AccountId) => Promise<HandoffPreview>>();
@@ -477,10 +483,10 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<Conversations.ConversationsFile>().toEqualTypeOf<{ version: 1; conversations: Conversation[] }>();
     expectTypeOf<Conversations.ProjectPatch>().toEqualTypeOf<ProjectPatch>();
     expectTypeOf<Conversations.ConversationPatch>().toEqualTypeOf<
-      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort'>>>();
+      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode'>>>();
     expectTypeOf<Conversations.NewConversationInput>().toEqualTypeOf<{ projectId: string; cwd?: string; title?: string;
       model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
-      effort?: EffortLevel | null }>();
+      effort?: EffortLevel | null; ultracode?: boolean }>();
     expectTypeOf<Conversations.NewSegmentInput>().toEqualTypeOf<Omit<Segment, 'id' | 'index'>>();
     expectTypeOf<Conversations.ConversationStoreOptions>().toEqualTypeOf<{ dir: string; debounceMs?: number; now?: () => number; newId?: () => string;
       realpath?: (p: string) => Promise<string> }>();
@@ -543,6 +549,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['stop']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['setModel']>().toEqualTypeOf<(conversationId: string, model: string) => Promise<void>>();
     expectTypeOf<M['setEffort']>().toEqualTypeOf<(conversationId: string, effort: EffortLevel | null) => Promise<void>>();
+    expectTypeOf<M['setUltracode']>().toEqualTypeOf<(conversationId: string, on: boolean) => Promise<void>>();
     expectTypeOf<M['setPermissionMode']>().toEqualTypeOf<(conversationId: string, mode: PermissionMode) => Promise<void>>();
     expectTypeOf<M['respondPermission']>().toEqualTypeOf<(conversationId: string, requestId: string, decision: Sessions.PermissionDecision) => Promise<void>>();
     expectTypeOf<M['previewSwitch']>().toEqualTypeOf<(conversationId: string, toAccountId: string) => Promise<SwitchPreview>>();

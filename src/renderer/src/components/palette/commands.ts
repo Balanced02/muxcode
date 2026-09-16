@@ -11,7 +11,7 @@ import { accountAvailability } from '@shared/accounts';
 import { EFFORT_LEVELS, effortDescription, effortLabel } from '@shared/effort';
 import { ALL_MODES, MODE_META, modeLabel, nextMode } from '@shared/permissionModes';
 import { api, errorMessage } from '../../lib/api';
-import { effortView } from '../../lib/effort';
+import { effortView, ultracodeView } from '../../lib/effort';
 import { plural, tildify } from '../../lib/format';
 import { modelLabel } from '../../lib/models';
 import { routeProjectId, type Route } from '../../lib/router';
@@ -150,6 +150,28 @@ function effortCommands(summary: SessionSummary, current: Account | undefined): 
     run: set(null),
   });
   return out;
+}
+
+/**
+ * "Toggle ultracode" for a session (mirrors the Model & effort popover row): xhigh effort + workflow orchestration. Only listed when the
+ * session's model is xhigh-capable (supportsUltracode). Runs `api.conversations.setUltracode`; main enforces the workflow requirement (a
+ * "ultracode is not available" rejection reverts and notices).
+ */
+function ultracodeCommand(summary: SessionSummary, current: Account | undefined): PaletteCommand[] {
+  const conversationId = summary.conversation.id;
+  const chosen = summary.conversation.model;
+  const running = summary.live?.model;
+  const view = ultracodeView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.ultracode, live: summary.live });
+  if (!view.supported) return [];   // ultracode needs an xhigh-capable model
+  return [{
+    id: 'toggle-ultracode',
+    section: 'session',
+    label: view.on ? 'Turn off ultracode' : 'Turn on ultracode',
+    keywords: ['ultracode', 'xhigh', 'workflow', 'orchestration', 'effort'],
+    meta: view.on ? 'On · xhigh effort + workflow orchestration' : 'xhigh effort + workflow orchestration',
+    icon: Gauge,
+    run: () => api.conversations.setUltracode(conversationId, !view.on).catch(notifyError("Couldn't change ultracode")),
+  }];
 }
 
 /**
@@ -345,6 +367,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       });
     }
     out.push(...effortCommands(summary, current));
+    out.push(...ultracodeCommand(summary, current));
     out.push(...permissionModeCommands(summary, !!useAppStore.getState().settings?.allowBypassPermissions, !!useAppStore.getState().settings?.bypassConfirmed));
   }
 

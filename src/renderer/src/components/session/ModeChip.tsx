@@ -6,7 +6,7 @@
 // AppSettings.bypassConfirmed) before the mode change / respawn proceeds.
 
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
-import { Check, ChevronDown, ClipboardList, Pencil, Shield, ShieldOff, ShieldX, Zap, type LucideProps } from 'lucide-react';
+import { Check, ChevronDown, ClipboardList, Clock, Pencil, Shield, ShieldOff, ShieldX, Zap, type LucideProps } from 'lucide-react';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentType } from 'react';
 import type { PermissionMode } from '@shared/models';
 import { ALL_MODES, MODE_META, availableCycleModes, modeLabel, nextMode, type ModeAvailability } from '@shared/permissionModes';
@@ -67,6 +67,8 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
   const pushNotice = useAppStore((s) => s.pushNotice);
 
   const mode: PermissionMode = live?.permissionMode ?? conversation?.permissionMode ?? 'default';
+  // B3: a permission-mode change (a bypass respawn, or a bypass-off drop) is queued for the next idle boundary and has NOT taken effect yet.
+  const pending = !!live?.permissionModePending;
   const allowBypass = !!settings?.allowBypassPermissions;
   const bypassConfirmed = !!settings?.bypassConfirmed;
   const availability = useMemo<ModeAvailability>(() => ({ allowBypass }), [allowBypass]);
@@ -134,9 +136,10 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
           <button
             type="button"
             aria-label={`Permission mode: ${modeLabel(mode)}`}
-            title="Permission mode (⇧⇥ to cycle)"
+            title={pending ? 'Starts when the current task finishes.' : 'Permission mode (⇧⇥ to cycle)'}
             data-testid="mode-chip"
             data-mode={mode}
+            data-pending={pending || undefined}
             className={cn(
               'inline-flex h-[22px] max-w-[150px] shrink-0 items-center gap-1 rounded-chip border pr-1 pl-1.5 text-[10.5px] font-semibold transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-primary',
               chipTone(mode),
@@ -144,6 +147,7 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
           >
             <Icon size={11} strokeWidth={2.2} aria-hidden className={cn('shrink-0', ICON_TONE[mode])} />
             <span className="truncate">{modeLabel(mode)}</span>
+            {pending && <Clock size={10} strokeWidth={2.4} aria-hidden className="shrink-0 animate-pulse opacity-80" data-testid="mode-chip-pending" />}
             <ChevronDown size={10} aria-hidden className="shrink-0 opacity-60" />
           </button>
         </RadixMenu.Trigger>

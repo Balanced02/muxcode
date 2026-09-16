@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
-import { BYPASS_OFF_NOTE, BYPASS_RESTART_NOTE } from '../../../src/main/sessions/SessionManager';
+import { BYPASS_OFF_NOTE, BYPASS_OFF_PENDING_NOTE, BYPASS_PENDING_NOTE, BYPASS_RESTART_NOTE } from '../../../src/main/sessions/SessionManager';
 import { setScenario } from '../../fixtures/home.mjs';
 import { alive, makeHarness, type Harness } from './harness';
 
@@ -89,6 +89,9 @@ describe('entering bypass respawns with the gate flag', () => {
     expect(H.log()).toHaveLength(1);                               // no respawn yet
     expect(alive(pid)).toBe(true);
     expect(notes(conv.id)).not.toContain(BYPASS_RESTART_NOTE);
+    // B2/B4: the respawn is queued behind the active turn — the chip shows it is pending and the transcript says so.
+    expect(H.state(conv.id)!.permissionModePending).toBe(true);
+    expect(notes(conv.id)).toContain(BYPASS_PENDING_NOTE);
 
     setScenario(H.defaultProfile.dir, null);
     await H.sm.interrupt(conv.id);                                 // end the turn -> the idle boundary fires the deferred respawn
@@ -97,6 +100,39 @@ describe('entering bypass respawns with the gate flag', () => {
     expect(H.log()[1]!.argv).toContain(GATE);
     expect(argAfter(H.log()[1]!.argv, '--permission-mode')).toBe('bypassPermissions');
     expect(notes(conv.id)).toContain(BYPASS_RESTART_NOTE);
+    // B2/B4: applying the queued mode clears the pending flag (no longer pending once the respawn carries it).
+    await H.waitFor(() => (H.state(conv.id)?.permissionModePending ? undefined : true), 'the pending flag to clear');
+    expect(H.state(conv.id)!.permissionModePending).toBeFalsy();
+  });
+
+  it('defers a bypass-OFF drop behind an active turn as pending, then clears it at the idle boundary', async () => {
+    // B2/B4: turning the Settings opt-in off under a running-in-bypass session while a turn is active must DEFER the drop-to-Ask respawn
+    // (never mid-turn) and surface it as pending, with the bypass-off transcript note.
+    H.settings.allowBypassPermissions = true;
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '10000';
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, permissionMode: 'bypassPermissions' });
+    await H.sendAndWait(conv.id, 'Hello');                         // spawned WITH the gate flag
+    expect(H.log()[0]!.argv).toContain(GATE);
+
+    setScenario(H.defaultProfile.dir, 'slow');
+    await H.sm.send(conv.id, 'Take your time');
+    const running = await H.waitFor(() => (H.state(conv.id)?.phase === 'running' ? H.state(conv.id) : undefined), 'the running turn');
+
+    H.settings.allowBypassPermissions = false;
+    H.sm.applySettingsChanged();                                   // mid-turn: defer the drop, do NOT touch the process
+    expect(H.log()).toHaveLength(1);                               // no respawn yet
+    expect(alive(running.pid)).toBe(true);
+    expect(H.state(conv.id)!.permissionModePending).toBe(true);
+    expect(notes(conv.id)).toContain(BYPASS_OFF_PENDING_NOTE);
+
+    setScenario(H.defaultProfile.dir, null);
+    await H.sm.interrupt(conv.id);                                 // end the turn -> the idle boundary fires the deferred drop
+    await H.waitFor(() => (H.log().length >= 2 ? true : undefined), 'the deferred drop-to-Ask respawn');
+    expect(H.log()[1]!.argv).not.toContain(GATE);
+    expect(argAfter(H.log()[1]!.argv, '--permission-mode')).toBe('default');
+    expect(notes(conv.id)).toContain(BYPASS_OFF_NOTE);
+    await H.waitFor(() => (H.state(conv.id)?.permissionModePending ? undefined : true), 'the pending flag to clear');
+    expect(H.state(conv.id)!.permissionModePending).toBeFalsy();
   });
 });
 

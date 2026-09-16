@@ -54,6 +54,15 @@ export function supportedLevels(model: EffortModelInfo | undefined): EffortLevel
 }
 
 /**
+ * A model supports **ultracode** iff it supports xhigh effort: ultracode is "xhigh effort + standing dynamic-workflow orchestration"
+ * (SDK `Settings.ultracode`; enabling it needs workflows on AND an xhigh-capable model). Pure — this checks only the model side (the
+ * levels include `'xhigh'`); the workflow requirement is enforced by the CLI at apply time (the "ultracode is not available" rejection).
+ */
+export function supportsUltracode(model: Pick<AccountModel, 'supportedEffortLevels' | 'supportsEffort'> | undefined): boolean {
+  return supportedLevels(model).includes('xhigh');
+}
+
+/**
  * `level` when `supported` has it, else the nearest lower supported level (max -> xhigh -> high -> medium -> low), else the lowest
  * supported one. null for no level (model default) or a model without effort.
  */

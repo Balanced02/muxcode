@@ -59,6 +59,34 @@ describe('ModeChip menu', () => {
   });
 });
 
+describe('ModeChip pending affordance (B3/B4: a queued permission-mode change is not live yet)', () => {
+  it('shows a pending clock glyph + tooltip while the optimistic mode label stays, when permissionModePending is set', () => {
+    seedSettings({ allowBypassPermissions: true });
+    const live: LiveSessionState = {
+      conversationId: CONV, phase: 'running', mode: 'chat', accountId: 'acc-claude',
+      permissionMode: 'bypassPermissions', permissionModePending: true, pendingPermissions: [],
+    };
+    useSessionStore.setState({ sessions: { [CONV]: { status: 'ready', items: [], index: {}, live } } });
+    render(<ModeChip conversationId={CONV} />);
+    const chip = screen.getByTestId('mode-chip');
+    expect(chip.getAttribute('data-mode')).toBe('bypassPermissions');   // the optimistic label is kept (additive)
+    expect(chip.textContent).toContain('Bypass');
+    expect(chip.getAttribute('data-pending')).toBe('true');
+    expect(chip.getAttribute('title')).toBe('Starts when the current task finishes.');
+    expect(screen.getByTestId('mode-chip-pending')).toBeTruthy();
+  });
+
+  it('shows no pending affordance once the mode change has taken effect', () => {
+    seedSettings({ allowBypassPermissions: true });
+    seedSession('bypassPermissions');   // no permissionModePending
+    render(<ModeChip conversationId={CONV} />);
+    const chip = screen.getByTestId('mode-chip');
+    expect(chip.getAttribute('data-pending')).toBeNull();
+    expect(chip.getAttribute('title')).toBe('Permission mode (⇧⇥ to cycle)');
+    expect(screen.queryByTestId('mode-chip-pending')).toBeNull();
+  });
+});
+
 describe('ModeChip cycle (imperative handle, driven by the composer ⇧Tab)', () => {
   it('cycles to the next available mode and calls setPermissionMode', async () => {
     seedSettings({ allowBypassPermissions: false });

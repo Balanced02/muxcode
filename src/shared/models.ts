@@ -211,6 +211,7 @@ export interface Conversation {
   worktree?: WorktreeInfo;
   titleSource?: 'auto' | 'user';   // §9.4: undefined = 'auto' (SessionManager may update the title); 'user' = renamed, never auto-titled
   effort?: EffortLevel | null;     // requested reasoning effort; undefined/null = the model's default. Clamped per model at use (shared/effort.ts)
+  ultracode?: boolean;             // requested session ultracode (xhigh effort + workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode)
 }
 
 export interface DiscoveredSession {
@@ -241,6 +242,11 @@ export interface LiveSessionState {
   /** requested: the level MuxCode sent the process (clamped to its model; null = model default); applied: what the CLI reports it
    *  sends (get_settings applied.effort, after model downgrades and org caps; null = no effort parameter; absent = not known yet). */
   effort?: { requested?: EffortLevel | null; applied?: EffortLevel | null };
+  /** requested: the ultracode state MuxCode sent the process (apply_flag_settings; true = on, false/absent = off); applied: what the
+   *  CLI reports (get_settings; optimistically = requested when get_settings does not report ultracode). Needs an xhigh-capable model. */
+  ultracode?: { requested?: boolean; applied?: boolean };
+  /** a permission-mode change (a bypass respawn, or a bypass-off drop) is queued for the next idle boundary and has NOT taken effect yet. */
+  permissionModePending?: boolean;
   backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
 }
 

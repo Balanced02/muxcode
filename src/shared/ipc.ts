@@ -109,6 +109,7 @@ export interface MuxApi {
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort; a live process gets apply_flag_settings (null = model default)
+    setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (needs an xhigh-capable model)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:
       { behavior: 'allow'; updatedPermissions?: unknown[] } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;
@@ -278,6 +279,7 @@ export const IPC_CHANNELS = [
   'conversations:stop',
   'conversations:setModel',
   'conversations:setEffort',
+  'conversations:setUltracode',
   'conversations:setPermissionMode',
   'conversations:respondPermission',
   'conversations:previewSwitch',

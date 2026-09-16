@@ -65,6 +65,8 @@ export interface SessionStoreState {
   setModel(conversationId: string, model: string): Promise<void>;
   /** conversations.setEffort; Conversation.effort updates optimistically (null = the model's default) and is restored when the call fails. */
   setEffort(conversationId: string, effort: EffortLevel | null): Promise<void>;
+  /** conversations.setUltracode; Conversation.ultracode updates optimistically (mirrors setEffort) and is restored when the call fails. */
+  setUltracode(conversationId: string, on: boolean): Promise<void>;
   setPermissionMode(conversationId: string, mode: PermissionMode): Promise<void>;
 }
 
@@ -364,6 +366,23 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       } catch (err) {
         if (prev) patch(conversationId, () => ({ conversation: prev }));
         notifyError("Couldn't change the effort", err);
+      }
+    },
+
+    async setUltracode(conversationId, on) {
+      const e = get().sessions[conversationId];
+      const prev = e?.conversation;
+      const withUltracode = (c: Conversation): Conversation => {
+        const { ultracode: _drop, ...rest } = c;
+        void _drop;
+        return on ? { ...rest, ultracode: true } : rest;
+      };
+      if (prev) patch(conversationId, (x) => ({ conversation: x.conversation && withUltracode(x.conversation) }));
+      try {
+        await api.conversations.setUltracode(conversationId, on);
+      } catch (err) {
+        if (prev) patch(conversationId, () => ({ conversation: prev }));
+        notifyError("Couldn't change ultracode", err);
       }
     },
 

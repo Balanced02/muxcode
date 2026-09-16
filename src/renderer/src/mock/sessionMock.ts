@@ -12,7 +12,7 @@ import type { ChatItem } from '@shared/chat';
 import type { Conversation, FileEntry, FilePreview, LiveSessionState, PermissionMode, PermissionRequest } from '@shared/models';
 import type { MuxApi } from '@shared/ipc';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
-import { effortForModel, isEffortLevel } from '@shared/effort';
+import { effortForModel, findModelInfo, isEffortLevel, supportsUltracode } from '@shared/effort';
 import { historyWindow } from '@shared/transcript/window';
 import type { MockContext } from './context';
 import { createBackgroundMock } from './backgroundMock';
@@ -118,6 +118,17 @@ export function createSessionMock(ctx: MockContext): SessionMock {
     const requested = effortForModel(c.effort, ctx.accountById(s.accountId)?.models, s.model ?? c.model);
     const running = s.pid !== undefined && s.phase !== 'closed';
     return { ...s, effort: running ? { requested, applied: requested } : { requested } };
+  };
+
+  /** Like SessionManager.syncUltracode: reflect the stored request; a "running" session applies it at once (get_settings readback). */
+  const withUltracode = (s: LiveSessionState, c: Conversation): LiveSessionState => {
+    if (!c.ultracode) {
+      const { ultracode: _drop, ...rest } = s;
+      void _drop;
+      return rest;
+    }
+    const running = s.pid !== undefined && s.phase !== 'closed';
+    return { ...s, ultracode: running ? { requested: true, applied: true } : { requested: true } };
   };
 
   seedTranscripts(ctx, harborPath);
@@ -389,6 +400,19 @@ export function createSessionMock(ctx: MockContext): SessionMock {
       else delete c.effort;
       ctx.touch(c);
       ctx.setLive(withEffort(ctx.liveState(c), c));
+      return ctx.reply(undefined);
+    },
+    setUltracode: (id, on) => {
+      const c = ctx.findConversation(id);
+      const s = ctx.liveState(c);
+      // The real CLI rejects ultracode on a model without xhigh: "ultracode is not available" (code ultracode_unavailable).
+      if (on && !supportsUltracode(findModelInfo(ctx.accountById(s.accountId)?.models, s.model ?? c.model ?? 'default'))) {
+        return ctx.fail('ultracode is not available');
+      }
+      if (on) c.ultracode = true;
+      else delete c.ultracode;
+      ctx.touch(c);
+      ctx.setLive(withUltracode(ctx.liveState(c), c));
       return ctx.reply(undefined);
     },
     setPermissionMode: (id, mode: PermissionMode) => {

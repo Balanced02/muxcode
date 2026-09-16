@@ -260,6 +260,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       stop: (id) => sessions.stop(id),
       setModel: (id, model) => sessions.setModel(id, model),
       setEffort: (id, effort) => sessions.setEffort(id, effort),
+      setUltracode: (id, on) => sessions.setUltracode(id, on),
       setPermissionMode: (id, mode) => sessions.setPermissionMode(id, mode),
       respondPermission: (id, requestId, decision) => sessions.respondPermission(id, requestId, decision),
       previewSwitch: (id, toAccountId) => sessions.previewSwitch(id, toAccountId),

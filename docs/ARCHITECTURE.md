@@ -338,6 +338,7 @@ export interface Conversation {
   createdAt: number; updatedAt: number;
   model?: string; permissionMode: PermissionMode;
   effort?: EffortLevel | null;     // reasoning effort ('low'|'medium'|'high'|'xhigh'|'max'); null/undefined = the model's default. Clamped per model at use (shared/effort.ts); §5.8 setEffort
+  ultracode?: boolean;             // session ultracode (xhigh effort + standing workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode); §5.8 setUltracode
   segments: Segment[];
   origin: 'app' | 'imported';
   archived?: boolean;
@@ -366,6 +367,8 @@ export interface LiveSessionState {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
   accountId: AccountId; pid?: number; model?: string; permissionMode: PermissionMode;
   effort?: { requested?: EffortLevel | null; applied?: EffortLevel | null };   // requested: what MuxCode sent (clamped per model); applied: what get_settings reports (org caps/downgrades). §5.8
+  ultracode?: { requested?: boolean; applied?: boolean };   // requested: the ultracode state MuxCode sent (apply_flag_settings; true = on, false/absent = off); applied: what get_settings reports (optimistically = requested when get_settings omits ultracode). Needs an xhigh-capable model. §5.8
+  permissionModePending?: boolean; // a permission-mode change (a bypass respawn, or a bypass-off drop) is queued for the next idle boundary and has NOT taken effect yet. §5.8
   contextTokens?: number; costUsd?: number;
   pendingPermissions: PermissionRequest[];
   limit?: LimitBlock; warning?: LimitWarning;
@@ -766,6 +769,7 @@ export interface MuxApi {
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort (null = model default); a live process gets apply_flag_settings { effortLevel } (§5.8)
+    setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (null = off, keeps effort). Needs an xhigh-capable model (§5.8)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:
       { behavior: 'allow'; updatedPermissions?: unknown[] } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;   // updatedPermissions: only the request's own suggestions
@@ -848,8 +852,8 @@ export function splitChannel(channel: IpcChannel): { group: MuxApiGroup; method:
 
 The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a method to a `MuxApi` group means adding its channel string
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
-(`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 25, git 8,
-files 3, activity 1, terminal 4. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8.)
+(`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 26, git 8,
+files 3, activity 1, terminal 4. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, and `setUltracode`, §5.8.)
 
 Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
 `files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
@@ -1654,6 +1658,23 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   suggestions", nothing is answered and the request stays pending. Only a checked `setMode` entry changes `permissionMode`; it is stored on
   the conversation like `setPermissionMode` (without a second control request), so a resume, `continueOn` and a Claude terminal start in
   it. The mock rejects the same.
+- **Effort & ultracode (§5.8; `apply_flag_settings`, TF 5.10, DESIGN §5 · §6.1).** Both are session flags carried on the conversation and
+  re-applied on every spawn; `ConversationStore.ConversationPatch` carries `effort` and `ultracode`.
+  - `setEffort(id, effort)` stores `Conversation.effort` (null = the model's default); when a process is live, `syncEffort` clamps the level
+    to what the model accepts (`shared/effort.ts`) and sends `apply_flag_settings { settings: { effortLevel } }` (null resets it), then
+    `get_settings` reads `applied.effort` back into `live.state.effort.applied` (org caps, model downgrades; unknown when the CLI omits it).
+  - `setUltracode(id, on)` mirrors it: it stores `Conversation.ultracode` (a plain boolean via `updateConversation`) and, on a live process,
+    `syncUltracode(live, on, { force: true })` sends `apply_flag_settings { settings: { ultracode: on ? true : null } }` — `null` turns
+    ultracode OFF while **keeping the current effort** (TF 5.10) — then reads `live.state.ultracode.applied` back from `get_settings`
+    (optimistically `= requested` when `get_settings` does not report `ultracode`); `emitState` follows. A model **supports ultracode** iff it
+    is xhigh-capable (`supportedEffortLevels` includes `'xhigh'`, `shared/effort.ts supportsUltracode`).
+  - **Revert on unavailable:** when the `control_response` for `apply_flag_settings { ultracode: true }` is `subtype:"error"` whose text
+    matches "ultracode is not available" (code `ultracode_unavailable`, TF 5.10 — the account has workflows disabled or the model is not
+    xhigh-capable), `syncUltracode` REVERTS the stored `Conversation.ultracode` and `live.state.ultracode.requested` to the previous value
+    and emits a `warn` notice ("Ultracode needs workflows enabled and an xhigh-capable model on this account"); any other error rethrows.
+  - **Carry across spawns:** ultracode is a session flag, not a launch argument, so every spawn re-applies it — after `initialize` the manager
+    syncs model → effort → ultracode, calling `syncUltracode(live, conv.ultracode)` so a resume / `continueOn` / respawn (including a bypass
+    respawn) restores it.
 - **Permission modes / bypass (TF 5.9):** `setPermissionMode(id, mode)` stores `Conversation.permissionMode` and, when a process is live,
   sends `set_permission_mode {mode}`, EXCEPT for bypass:
   - `mode === 'bypassPermissions'` while `!settings.allowBypassPermissions` → reject with "Enable 'Allow bypass permissions' in Settings ›
@@ -1663,6 +1684,12 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
     gate flag (reuse the resume path: phase `starting`, a `system_note` "Restarting session to enable bypass permissions", keeping the
     single-writer lock, model and effort). Respawn now if already idle; never mid-turn. (Turning `allowBypassPermissions` OFF while a session
     runs in bypass does the reverse at the next idle boundary: drop to `default` and respawn without the flag, with a `notice`.)
+  - **Pending affordance (deferred respawn is otherwise invisible; `LiveSessionState.permissionModePending`, §6, DESIGN §4 · §6.1).** When a
+    bypass respawn (branch b `pendingRespawn`), or the bypass-OFF drop (`requestRespawn`), is DEFERRED because a turn is active, the manager
+    sets `live.state.permissionModePending = true`, `emitState`s, AND pushes a `system_note` (info) — **"Bypass permissions will start when
+    the current task finishes."** (bypass on) or **"Bypass permissions turns off when the current task finishes."** (bypass off) — so the
+    optimistically stored mode is not read as already in effect. The flag clears (to `undefined`/false) when `runRespawn` actually starts (it
+    applies the pending mode) and when a queued respawn is cancelled or superseded, so it is true only while a mode change is genuinely queued.
   - Any other mode → `set_permission_mode {mode}` live + persist, as before. `auto` switches live only when its gate is on;
     `acceptEdits`/`plan`/`default`/`dontAsk` always switch live.
   - **Revert on error:** a live `set_permission_mode` whose `control_response` is `subtype:"error"` with one of the known rejection strings
@@ -2384,6 +2411,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     colour-coded (bypass in `error` with the `shield-off` icon, plan in `purple`, acceptEdits/auto/dontAsk in a `warning` tint, default muted).
     Clicking it opens a menu of ALL modes (each with its description); a disabled item explains why (bypass: "Enable in Settings › Permissions";
     auto when unavailable: "Not available on this plan/model"). It calls `sessionStore.setPermissionMode(id, mode)`.
+    - **Pending state (§5.8 `permissionModePending`):** when `live.permissionModePending` is true (a bypass switch mid-turn deferred its
+      respawn, or a bypass-off drop is queued), the chip keeps its optimistic mode label + `data-mode` (additive) but adds a small clock/loader
+      glyph and a `title` "Starts when the current task finishes." so the not-yet-applied mode is not read as active. The deferral's
+      `system_note` (§5.8) is the primary transcript signal; the existing generic switch toast stays.
   - **⇧Tab in the composer** cycles modes via `nextMode` over `availableCycleModes({ allowBypass: settings.allowBypassPermissions, autoAvailable })`
     (a small toast names the new mode), exactly like the TUI. ⇧Tab must not fire elsewhere or break normal Tab focus.
   - **First switch to Bypass** in a session (allowed & `!settings.bypassConfirmed`): a confirmation dialog ("Claude will run tools and edit files
@@ -2403,6 +2434,16 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - **Settings › Permissions** (`settings/SettingsView`): the default mode for new sessions (default|acceptEdits|plan|auto only), an "Allow
     bypass permissions mode" toggle with a danger warning, and a one-line explanation of each mode.
   - **Mock:** `mockMux.ts` carries the modes and a plan-approval scenario so the chip menu, ⇧Tab cycle and plan card develop against the browser mock.
+- **Model & effort popover / Ultracode toggle (renderer-session; `session/ModelEffortPicker` + `session/EffortControl`, `lib/effort.ts`,
+  `state/sessionStore.ts`; §5.8 · DESIGN §5 · §6.1).** The session-header model pill ("Opus (1M context) · High") opens a popover listing the
+  account's CLI models (with descriptions) and an Effort control (the levels the model accepts, others disabled with a tooltip, plus Default).
+  Below the Effort control it shows an **Ultracode** row: the shared switch/`Checkbox`, labelled "Ultracode" with a one-line description
+  ("xhigh effort + workflow orchestration"). It is DISABLED with the reason tooltip "Needs an xhigh-capable model" when the session's model is
+  not xhigh-capable (`shared/effort.ts supportsUltracode` false). Flipping it calls `sessionStore.setUltracode(conversationId, on)` →
+  `api.conversations.setUltracode`, optimistically updating the live/conversation ultracode like `setEffort`. While ultracode is ON the Effort
+  control reflects the effective/applied xhigh (ultracode forces it) rather than fighting the user. The command palette's "Toggle ultracode"
+  command is gated the same way. The mock (`mock/sessionMock.ts` + `mock/data.ts`) implements `setUltracode` (a model without xhigh support
+  errors like the real CLI) and includes an xhigh-capable model so the toggle is exercisable.
 - **List | preview** (renderer-session Files tab, renderer-panels/renderer-session Git tab), self-persisting, one key per tab:
   ```tsx
   <SplitPane direction="horizontal" side="start" storageKey="filesTab.list" defaultSize={PANE_SIZES.listPreview.default}
@@ -2688,3 +2729,16 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
 - **Every pane is resizable.** Use `components/layout/ResizablePanes` (DESIGN.md §0 R2).
 
 - **R3 (DESIGN.md §0, implemented by the gate):** the Mission Control, Accounts and Settings routes render inside AppShell with the Sidebar, show a Back button, and support ⌘O, Esc and ⌘[. `uiStore` keeps a back stack (`back()`, `canGoBack`, `previousSessionId`); see §6.1 `uiStore`, `lib/back.ts`, `BackButton`.
+
+- **Ultracode toggle + bypass-pending UX (§5.8 · TF 5.10; two user-reported gaps).** §2: `Conversation.ultracode?: boolean` (a session flag,
+  re-applied on every spawn) and `LiveSessionState.ultracode?: { requested?; applied? }` + `LiveSessionState.permissionModePending?: boolean`;
+  `src/shared/effort.ts` gains the pure `supportsUltracode(model)` (true iff `supportedEffortLevels` includes `'xhigh'`). §4: new
+  `conversations.setUltracode(id, on)` (conversations 25 → 26). §5.8: `setUltracode`/`syncUltracode` send `apply_flag_settings { settings: {
+  ultracode: on ? true : null } }` (null = off, keeps effort), read `applied` back via `get_settings` (optimistic when omitted), REVERT +
+  `warn` notice on the "ultracode is not available" / `ultracode_unavailable` rejection, and re-apply on every spawn (model → effort →
+  ultracode); a bypass respawn (or bypass-off drop) deferred past a running turn now sets `permissionModePending` and pushes a `system_note`
+  ("Bypass permissions will start/turns off when the current task finishes."), cleared when the respawn runs or is superseded. §6: the
+  **Ultracode** row in the Model & effort popover (disabled "Needs an xhigh-capable model" off an xhigh model; `sessionStore.setUltracode`,
+  optimistic; palette "Toggle ultracode") and the ModeChip pending affordance (clock/loader glyph + "Starts when the current task finishes."
+  title); mock `setUltracode` + an xhigh-capable model. `technical-findings.md`: new **TF 5.10** (the SDK ultracode contract). DESIGN §4 · §6.1:
+  the Ultracode row and the bypass-pending chip state.

@@ -221,6 +221,22 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
     ("Enable in Settings › Permissions" for Bypass; "Not available on this plan/model" for Auto).
   - **⇧Tab** while the composer has focus cycles the available modes (Ask → Accept edits → Plan → Bypass* → Auto*, skipping the two unless
     available; Don't ask is menu-only) with a small toast naming the new mode, exactly like the Claude Code TUI.
+  - **Pending state (MuxCode addition; ARCHITECTURE §5.8 `permissionModePending`):** switching to **Bypass** mid-turn on a session that was
+    not launched with the gate flag defers the restart to the next idle boundary, so the chip must not read as already switched. While the
+    change is queued the chip keeps its optimistic mode label and colour but is subdued (reduced opacity) with a small 12 px clock/loader glyph
+    left of the label and the tooltip "Starts when the current task finishes."; the transcript also gets an info note ("Bypass permissions will
+    start when the current task finishes."). The pending look clears the moment the restart runs. The same applies to the bypass-off drop.
+- **Model & effort popover** (MuxCode addition, the session-header model pill; ARCHITECTURE §5 header right · §6.1 · §5.8):
+  - The header pill reads `<model> · <effort>` ("Opus (1M context) · High"), or just the model name when the model has no effort setting or
+    nothing is chosen; a chevron opens the popover.
+  - The popover lists the account's CLI models (name + description, the running model marked) and an **Effort control** — the levels the model
+    accepts as a segmented row, the rest disabled with a reason tooltip, plus a **Default** option — with a one-line note under it (the level's
+    description, or a warning when the org caps or the model lowers it).
+  - **Ultracode row** (below the Effort control): a toggle switch labelled **Ultracode** with the muted 11.5 caption "xhigh effort + workflow
+    orchestration". On (`primary`) forces the Effort control to show xhigh; the row is **disabled** (dimmed, switch off) with the tooltip
+    "Needs an xhigh-capable model" when the session's model is not xhigh-capable. Flipping it is optimistic; if the account lacks workflows or
+    the model can't run it, a `warning` toast explains ("Ultracode needs workflows enabled and an xhigh-capable model on this account") and the
+    switch falls back.
 - **Toasts:** a 360 px stack at the top right, 136 px from the top (below the title bar, the session header with its Session account chip, and the session toolbar), newest last. Never at the bottom: there they covered the composer's AccountLabel and Send / Stop (right panel hidden) or the terminal dock.
 - **Narrow windows (the 1002 × 640 minimum):** a toolbar's primary action and a footer's alerts never scroll out of view. Mission Control's filter tabs scroll in their own group (faded edge) with shorter labels ("Awaiting", "Review"), and its footer drops the worktrees note, then shows one alert plus "+N more". Modals end 24 px above the window bottom (their middle scrolls). The handoff footer always shows why Continue is disabled.
 - **Changes panel** (right, 360 px):
