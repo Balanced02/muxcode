@@ -35,8 +35,17 @@ describe('lib/models', () => {
     expect(modelLabel('custom-model', undefined, lineup)).toBe('custom-model');
     expect(modelLabel(undefined, undefined, undefined)).toBe('Default');
     expect(selectedModelValue(undefined, lineup)).toBe('default');
-    expect(selectedModelValue('claude-opus-5[1m]', lineup)).toBe('opus[1m]');
+    expect(selectedModelValue('opus[1m]', lineup)).toBe('opus[1m]');
     expect(selectedModelValue(undefined, [])).toBeUndefined();
+  });
+
+  it('a chosen id the list lacks ("Use a specific model…") is shown and checked as itself, never as a same-family entry', () => {
+    expect(modelLabel('claude-opus-4-8', 'claude-opus-4-8', lineup)).toBe('claude-opus-4-8');   // not "Opus (1M context)" (Opus 5)
+    expect(selectedModelValue('claude-opus-4-8', lineup)).toBe('claude-opus-4-8');             // no lineup entry is checked
+    const withLegacy = [...lineup, { value: 'claude-opus-4-8', displayName: 'Opus 4.8' }];
+    expect(modelLabel('claude-opus-4-8', undefined, withLegacy)).toBe('Opus 4.8');
+    // With nothing chosen, a system/init id still maps to its family entry.
+    expect(modelLabel(undefined, 'claude-opus-5[1m]', [lineup[1]!])).toBe('Opus (1M context)');
   });
 
   it('availability per account: false only when the account lists models and lacks the family', () => {

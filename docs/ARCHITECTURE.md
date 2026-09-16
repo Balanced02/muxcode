@@ -1084,7 +1084,9 @@ overall timeout.
 `initialize` entry winning for display metadata, mapped through the same `modelsFromInitialize`-style mapper (value / displayName /
 description / effort fields). It is best-effort: if `list_models` errors or is unsupported, the `initialize` list is kept and the probe never
 throws. So `Account.models` becomes the full selectable catalog wherever the CLI offers one (for a LOCAL session `list_models` may just echo
-`initialize.models`; TF 5.6).
+`initialize.models`; TF 5.6). The merge helper is exported (`mergeModels(base, extra)`) because a live session's `initialize` (§5.8
+`onInitialize`, which carries no `list_models` entries) is merged INTO the account's known catalog the same way rather than replacing it, so
+starting a session never drops a `list_models`-only model; the next probe replaces the whole catalog again.
 
 ### 5.6 Accounts
 ```ts
@@ -1492,7 +1494,8 @@ export interface SessionManagerOptions {
   regenerate?: typeof regenerateWithClaude;                                  // injectable for tests
   onInitialize?: (accountId: string, init: InitializeResponse) => void;      // additive (E2E journeys): a live session's initialize
   // (account + model list); services.ts merges it with accounts.applyProbeResult, so an account that was active before its first probe
-  // (active accounts are not polled, TF 4.7) still gets Account.models
+  // (active accounts are not polled, TF 4.7) still gets Account.models. Its models are mergeModels(initialize, known catalog) (§5.5), so
+  // the list_models-only models of the last probe survive a session start
 }
 export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, conversation.updated, summaries.changed, notice)
   constructor(o: SessionManagerOptions);
@@ -1688,13 +1691,17 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
     respawn) restores it.
 - **Model list & context window (list_models / get_context_usage; §5.5 · §6.1, TF 5.6, DESIGN §4 · §6.1).**
   - `listModels(id)` sends the `list_models` control request (`{ subtype: 'list_models' }`) on the live process and maps the response
-    `.models` through the probe's `modelsFromInitialize`-style mapper (value / displayName / description / effort fields), returning `[]` on
-    failure. With no live process it returns the account's cached `Account.models`. The renderer refreshes a live session's catalog with it
-    (`api.conversations.listModels`); the running model still shows in the header pill even when the catalog omits it (`lib/models.ts`).
-  - **Context-window capture.** In the `contextTokens(live, conv)` path, when a live process answers `get_context_usage`, the manager reads
-    (besides the used `totalTokens`) the context-window TOTAL into `live.state.contextWindow` and the resolved autocompact window as a
-    percentage of that total into `live.state.autoCompactPct` (0–100), then `emitState`s; both stay `undefined` when no process is live or the
-    CLI omits them. The account-chip usage popover (§6, DESIGN §4) reads them.
+    `.models` through the probe's `modelsFromInitialize`-style mapper (value / displayName / description / effort fields). With no live
+    process — or when the CLI refuses `list_models` or answers without models — it returns the account's cached `Account.models` (best-effort
+    like the probe; `[]` when nothing is known). The picker lists `Account.models`, which the probe keeps full (§5.5); `listModels` is there
+    to read a live session's catalog. The running model still shows in the header pill even when the catalog omits it (`lib/models.ts`).
+  - **Context-window capture (TF 5.6).** `captureContextWindow` reads a `get_context_usage` response's window (`maxTokens`, the resolved
+    autocompact window) into `live.state.contextWindow` and `autoCompactThreshold` as a percentage of it into `live.state.autoCompactPct`
+    (0–100), `emitState`ing when either changed; each stays `undefined` when the CLI omits it. It runs (a) after every turn (`onResult`) and
+    (b) after `setModel` on a live process — both via a fire-and-forget `get_context_usage { detail: 'summary' }` (local estimates, no
+    token-count API calls; skipped while starting or switching, a reply from a replaced process is dropped) — and (c) in the switch preview's
+    `contextTokens(live, conv)` path, which keeps the full count. `setModel` with no live process, and `continueOn`, clear both (a new model or
+    account can resolve another window) until the next turn reads them again. The account-chip usage popover (§6, DESIGN §4) reads them.
 - **Permission modes / bypass (TF 5.9):** `setPermissionMode(id, mode)` stores `Conversation.permissionMode` and, when a process is live,
   sends `set_permission_mode {mode}`, EXCEPT for bypass:
   - `mode === 'bypassPermissions'` while `!settings.allowBypassPermissions` → reject with "Enable 'Allow bypass permissions' in Settings ›
@@ -1960,7 +1967,7 @@ accounts = AccountService{ accounts.json, home, user, probeCwd, binary, baseEnv,
 usage    = UsageMonitor{ accounts.list, settings, probe: probeAccount(usage) → accounts.applyProbeResult, readCached: cachedUsageUtilization (TF 4.3 uuid rule) }
 store    = ConversationStore{ userData }; index = TranscriptIndex{ home, accounts.list }
 sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home, git, activity, settings, mcpServers: accounts.mcpServers,
-                           onInitialize: accounts.applyProbeResult(initialize account + models) } + notifier
+                           onInitialize: accounts.applyProbeResult(initialize account + mergeModels(initialize models, known models)) } + notifier
 terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: sessions.lock (the SAME lock), index, settings, usage,
                             onBlock: usage.ingestBlock + activity limit_hit }
 ```
@@ -2466,8 +2473,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   errors like the real CLI) and includes an xhigh-capable model so the toggle is exercisable.
   - **"Use a specific model…" row** (bottom of the model list): reveals a small text input (helper "e.g. claude-opus-4-8"); a non-empty,
     trimmed id calls `sessionStore.setModel(conversationId, id)` (passed to `--model` verbatim), so a session can run a model the CLI accepts
-    but does not advertise — the running model still shows in the pill even when it is not in the catalog. Opening the picker for a live session
-    may refresh the model list via `api.conversations.listModels` (§5.8) so it reflects the session's live catalog.
+    but does not advertise. A chosen model is labelled by its EXACT catalog entry, else shown as the id typed (`lib/models.ts` `modelLabel` /
+    `selectedModelValue`): never mapped to a same-family entry — `claude-opus-4-8` is not "Opus (1M context)" — and no model row is checked
+    for an unlisted id. Only a running system/init id with nothing chosen maps to its family entry. `api.conversations.listModels` (§5.8) can
+    read a live session's catalog.
 - **Usage popover on the account chip (renderer-session; `session/UsagePopover`; §5.8 · DESIGN §4 · §6.1, like Claude Code `/usage`).** The
   composer account chip (`data-testid="composer-account"`) is a button that opens a popover anchored above it (Esc closes, focus handling like
   the other popovers). It shows, when a live session and `LiveSessionState.contextWindow` are known, a **Context window** row —
@@ -2479,8 +2488,9 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   renders under `npm run dev`.
 - **Composer drag-to-upload (renderer-session; `session/Composer`; DESIGN §4 · §6.1).** The composer surface (the card around the textarea)
   accepts a file drag: on `dragover` with files (`isFileDrag`, reused from `home/projectActions`) it shows a dashed "Drop files to attach"
-  overlay; on `drop` it resolves paths with `droppedPaths(e)` (preload `pathForFile`) and adds each as a `ComposerAttachment` chip (absolute
-  path, per the Composer's existing comment), de-duped against existing attachments. A drop with no file paths is ignored, and a non-file drag
+  overlay; on `drop` it resolves each file's path with the preload `pathForFile` (as `droppedPaths` does) and adds it as a `ComposerAttachment`
+  chip (absolute path, per the Composer's existing comment; an `image/*` file gets `kind: 'image'`, as when picked with the image button),
+  de-duped against existing attachments. A file with no path on disk is skipped, a drop with no file paths is ignored, and a non-file drag
   (text selection, etc.) is not hijacked (gated on `isFileDrag`). The send path is unchanged: `composePrompt` already turns attachments into
   trailing `@`-mentions. Both themes; the overlay uses DESIGN tokens.
 - **List | preview** (renderer-session Files tab, renderer-panels/renderer-session Git tab), self-persisting, one key per tab:
@@ -2790,8 +2800,9 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `list_models` control request on the live process and falls back to the account's cached `Account.models`. §5.5: the probe additionally sends
   `list_models` after `initialize` and merges models `initialize` omitted into `ProbeResult.models` (dedupe by `value`, initialize wins for
   display metadata; best-effort, never throws), so `Account.models` is the full catalog wherever the CLI offers one. §5.8: `SessionManager.listModels`
-  (mapped like the probe) and, in the `contextTokens()` path, capture of the window total + autocompact percentage into `live.state.contextWindow`
-  / `autoCompactPct` alongside `contextTokens`. §6: the account-chip **UsagePopover** (`session/UsagePopover`: context-window row + per-window
+  (mapped like the probe, falling back to the cached models) and capture of the window total + autocompact percentage into
+  `live.state.contextWindow` / `autoCompactPct` after every turn and on a model change (`get_context_usage { detail: 'summary' }`) as well as
+  in the switch preview's `contextTokens()` path. §6: the account-chip **UsagePopover** (`session/UsagePopover`: context-window row + per-window
   plan limits, reusing the usage formatters), the **"Use a specific model…"** row in the model picker (a free-text model id → `setModel`, run
   `--model` verbatim, with an optional live `listModels` refresh), and composer **drag-to-upload** (dashed drop zone → `ComposerAttachment`
   chips via `pathForFile` / `droppedPaths`, de-duped, gated on `isFileDrag`). `technical-findings.md`: TF 5.6 gains the `list_models`

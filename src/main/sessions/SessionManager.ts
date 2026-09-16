@@ -514,6 +514,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       // The requested effort is re-clamped to the new model and sent when that changes what the process runs; the CLI's applied level
       // is read back either way (it downgrades per model). A failure there leaves the model change in place.
       await this.syncEffort(live, this.conv(conversationId).effort).catch((e) => console.warn('[SessionManager] effort after set_model failed', errorMessage(e)));
+      // The context window follows the model (a [1m] model has a larger one): re-read it from a live process, else it is unknown until the
+      // next turn rather than the previous model's.
+      if (this.procAlive(live)) {
+        this.refreshContextWindow(live);
+      } else {
+        delete live.state.contextWindow;
+        delete live.state.autoCompactPct;
+      }
       this.emitState(live, { summaries: false });
     }
   }
@@ -521,18 +529,22 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /**
    * conversations.listModels (additive; SPEC FEATURE 2): the session's selectable model catalog. A live process answers the
    * `list_models` control request and its `.models` are mapped through the probe's shared mapper (modelsFromList), so it matches
-   * Account.models exactly. With no live process the account's cached `Account.models` (from the probe / a prior live initialize) is
-   * returned. Returns `[]` rather than throwing when nothing is known.
+   * Account.models exactly. With no live process, or when the live CLI refuses `list_models` or answers without models, the account's
+   * cached `Account.models` (from the probe / a prior live initialize) is returned — best-effort like the probe. Returns `[]` rather than
+   * throwing when nothing is known.
    */
   async listModels(conversationId: string): Promise<AccountModel[]> {
     const conv = this.conv(conversationId);
+    const cached = this.o.accounts().find((a) => a.id === this.accountIdFor(conv))?.models ?? [];
     const live = this.lives.get(conversationId);
-    if (live && this.procAlive(live)) {
+    if (!live || !this.procAlive(live)) return cached;
+    try {
       const r = await live.proc!.request<{ models?: unknown }>('list_models', {}, CONTROL_TIMEOUT_MS);
-      return modelsFromList(r?.models) ?? [];
+      const models = modelsFromList(r?.models);
+      return models?.length ? models : cached;
+    } catch {
+      return cached;
     }
-    const account = this.o.accounts().find((a) => a.id === this.accountIdFor(conv));
-    return account?.models ?? [];
   }
 
   /**
@@ -1005,6 +1017,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.state.limit = undefined;
       live.state.warning = undefined;
       live.state.contextTokens = undefined;
+      live.state.contextWindow = undefined;   // the target account may resolve another window; re-read after its first turn
+      live.state.autoCompactPct = undefined;
       live.state.costUsd = undefined;
       live.state.accountId = to.id;
       this.o.activity.add({
@@ -2586,6 +2600,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.flushItems(live);
     this.emitState(live);
     this.maybeRunPendingRespawn(live);   // a bypass switch deferred mid-turn respawns now that the turn ended (never mid-turn)
+    this.refreshContextWindow(live);
     void this.afterTurn(live);
   }
 
@@ -2809,10 +2824,28 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * SPEC FEATURE 1: keeps contextWindow / autoCompactPct current in normal use — after every turn and on a model change — not only when a
+   * switch preview happens to ask. `detail: 'summary'` answers from the last response's usage and local estimates, without the per-category
+   * token-count API calls the default 'full' makes (TF 5.6). Best-effort and fire-and-forget: skipped while starting or switching, a
+   * failure keeps the last values, and a reply from a process that has since been replaced is dropped.
+   */
+  private refreshContextWindow(live: Live): void {
+    if (!this.procAlive(live) || live.state.phase === 'starting' || live.switching) return;
+    const proc = live.proc!;
+    proc.request('get_context_usage', { detail: 'summary' }, CONTEXT_USAGE_TIMEOUT_MS).then(
+      (r) => {
+        if (live.proc === proc && !this.disposed) this.captureContextWindow(live, r);
+      },
+      () => undefined,
+    );
+  }
+
+  /**
    * SPEC FEATURE 1: captures the resolved context-window total and the auto-compact threshold from a get_context_usage response onto
    * live.state (contextWindow, autoCompactPct), emitting session.state when either changed — never disturbing contextTokens. In CLI
-   * 2.1.273 maxTokens and rawMaxTokens are the same window (the percentage denominator); autoCompactThreshold is an optional token
-   * count, so autoCompactPct is left undefined when the response omits it or the window is unknown. Never throws.
+   * 2.1.273 maxTokens and rawMaxTokens are the same number: the resolved autocompact window (the model's window, or a smaller configured
+   * compaction window), the denominator the CLI's own /context shows. autoCompactThreshold is an optional token count (absent when
+   * auto-compact is off), so autoCompactPct is left undefined when the response omits it or the window is unknown (TF 5.6). Never throws.
    */
   private captureContextWindow(live: Live, r: unknown): void {
     if (!isObject(r)) return;

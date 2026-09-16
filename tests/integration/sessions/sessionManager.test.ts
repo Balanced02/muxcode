@@ -225,15 +225,58 @@ describe('listModels + context window (EXTRAS_SPEC Features 1-2)', () => {
     expect(models.map((m) => m.value)).toEqual(expect.arrayContaining(['default', 'sonnet', 'haiku', 'claude-opus-4-8']));
   });
 
-  it('previewSwitch captures contextWindow + autoCompactPct from get_context_usage onto live state and re-emits session.state (Feature 1)', async () => {
+  it('listModels falls back to the cached Account.models when the live CLI refuses list_models (Feature 2)', async () => {
+    H.extraEnv.FAKE_CLAUDE_FAIL = 'list_models';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
     await H.sendAndWait(conv.id, 'Hello');
-    expect(H.sm.liveState(conv.id)?.contextWindow).toBeUndefined();
+    expect((await H.sm.listModels(conv.id)).map((m) => m.value)).toEqual(['default', 'opus', 'sonnet', 'haiku']);
+  });
 
-    await H.sm.previewSwitch(conv.id, H.work.id);   // runs get_context_usage on the live process (TF 3.5)
-    // maxTokens/rawMaxTokens = 200000; autoCompactThreshold = 184000 -> autoCompactPct = round(184000/200000*100) = 92.
-    expect(H.sm.liveState(conv.id)).toMatchObject({ contextWindow: 200000, autoCompactPct: 92 });
-    expect(H.state(conv.id)).toMatchObject({ contextWindow: 200000, autoCompactPct: 92 });   // captured onto the emitted session.state
+  it('a normal turn captures contextWindow + autoCompactPct with a summary get_context_usage — no switch preview needed (Feature 1)', async () => {
+    const requests = vi.spyOn(ClaudeProcess.prototype, 'request');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    // The fake follows the 2.1.273 rule (TF 5.6): a 200k window, threshold 200000 - 20000 - 13000 = 167000 -> round(83.5) = 84%.
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the window after the turn');
+    expect(H.state(conv.id)).toMatchObject({ contextWindow: 200_000, autoCompactPct: 84 });
+    expect(H.sm.liveState(conv.id)).toMatchObject({ contextWindow: 200_000, autoCompactPct: 84 });
+    const usage = requests.mock.calls.filter((c) => c[0] === 'get_context_usage');
+    expect(usage.length).toBeGreaterThan(0);
+    expect(usage.every((c) => (c[1] as { detail?: string } | undefined)?.detail === 'summary')).toBe(true);   // local estimates, no token-count calls
+
+    // A switch preview still asks for the full count (TF 3.5 step 2) and keeps the captured window.
+    requests.mockClear();
+    const { contextTokens } = await H.sm.previewSwitch(conv.id, H.work.id);
+    expect(contextTokens).toBeGreaterThan(0);
+    expect(requests.mock.calls.filter((c) => c[0] === 'get_context_usage').map((c) => c[1])).toEqual([{}]);
+    expect(H.sm.liveState(conv.id)).toMatchObject({ contextWindow: 200_000, autoCompactPct: 84 });
+  });
+
+  it('setModel re-reads the window for the new model on a live process, and forgets it when no process runs (Feature 1)', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the 200k window');
+
+    await H.sm.setModel(conv.id, 'opus[1m]');
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 1_000_000, 'the 1M window after set_model');
+    expect(H.state(conv.id)).toMatchObject({ model: 'opus[1m]', contextWindow: 1_000_000, autoCompactPct: 97 });   // 967000 / 1M
+
+    await H.sm.stop(conv.id);
+    await H.sm.setModel(conv.id, 'sonnet');
+    expect(H.state(conv.id)?.model).toBe('sonnet');
+    expect(H.state(conv.id)?.contextWindow).toBeUndefined();
+    expect(H.state(conv.id)?.autoCompactPct).toBeUndefined();
+  });
+
+  it("a switch drops the source account's window until the target's first turn re-reads it (Feature 1)", async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the source window');
+    const mark = H.events.length;
+    await H.sm.continueOn(conv.id, H.personal.id, { mode: 'clean', acknowledgeCrossOrg: true });
+    await H.waitFor(() => H.state(conv.id)?.accountId === H.personal.id && H.state(conv.id)?.contextWindow === 200_000, "the target's window");
+    const onTarget = H.events.slice(mark).flatMap((e) => (e.type === 'session.state' && e.state.conversationId === conv.id && e.state.accountId === H.personal.id ? [e.state] : []));
+    expect(onTarget.some((s) => s.contextWindow === undefined && s.autoCompactPct === undefined)).toBe(true);
   });
 });
 

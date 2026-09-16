@@ -162,6 +162,21 @@ describe('Composer', () => {
     expect(screen.getAllByTestId('composer-chip')).toHaveLength(1);
   });
 
+  it('a dropped image gets the image chip, like a picked one; a dropped file with no path on disk is skipped (Feature 3)', async () => {
+    const shot = new File(['png'], 'shot.png', { type: 'image/png' });
+    const notes = new File(['x'], 'notes.md');
+    const clip = new File(['y'], 'clip.txt');   // not backed by a file on disk: pathForFile answers ''
+    const paths = new Map([[shot, '/Users/alex/Desktop/shot.png'], [notes, '/Users/alex/Projects/harbor/notes.md']]);
+    vi.spyOn(api, 'pathForFile').mockImplementation((f) => paths.get(f) ?? '');
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
+    fireEvent.drop(textarea().parentElement!, { dataTransfer: { types: ['Files'], files: [shot, notes, clip], dropEffect: 'none' } });
+    const chips = await screen.findAllByTestId('composer-chip');
+    expect(chips.map((c) => [c.getAttribute('title'), c.getAttribute('data-kind')])).toEqual([
+      ['/Users/alex/Desktop/shot.png', 'image'],
+      ['/Users/alex/Projects/harbor/notes.md', 'file'],
+    ]);
+  });
+
   it('keeps the draft in the store across remounts and restores nothing on a failed send', async () => {
     vi.spyOn(api.conversations, 'send').mockRejectedValue(new Error("claude-work isn't available for new requests"));
     const first = render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);

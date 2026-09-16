@@ -53,6 +53,7 @@
 //   FAKE_CLAUDE_LIMIT_TEXT, FAKE_CLAUDE_DELAY_MS (default 5), FAKE_CLAUDE_SLOW_MS (default 5000),
 //   FAKE_CLAUDE_SLOW_TICK_MS (default 200), FAKE_CLAUDE_RESUME_CACHE_TOKENS (default 9485),
 //   FAKE_CLAUDE_HANG (comma list of control subtypes never answered, e.g. "get_usage"),
+//   FAKE_CLAUDE_FAIL (comma list of control subtypes answered with a control_response error, as a CLI that lacks them, e.g. "list_models"),
 //   FAKE_CLAUDE_EXIT_ON_START (exit code; stderr FAKE_CLAUDE_EXIT_MESSAGE), FAKE_CLAUDE_DEFAULT_MODEL,
 //   FAKE_CLAUDE_AI_TITLE (after the first ok reply of a process, append an `ai-title` record with this title),
 //   FAKE_CLAUDE_LOG (append one JSON line per invocation: argv, cwd, CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENTRYPOINT, hasUser,
@@ -1845,6 +1846,7 @@ function streamJsonMode(args) {
   S.ultracode = false;           // session ultracode (SDK Settings.ultracode); has no launch flag — set only via apply_flag_settings
 
   const hang = new Set((env.FAKE_CLAUDE_HANG || '').split(',').map((s) => s.trim()).filter(Boolean));
+  const fail = new Set((env.FAKE_CLAUDE_FAIL || '').split(',').map((s) => s.trim()).filter(Boolean));
   const pending = new Map(); // our outbound control requests (can_use_tool) -> resolver
   const send = (frame) => out(`${JSON.stringify(frame)}\n`);
 
@@ -1896,6 +1898,7 @@ function streamJsonMode(args) {
     const id = msg.request_id;
     const subtype = req.subtype;
     if (hang.has(subtype)) return;
+    if (fail.has(subtype)) return failure(id, `Unsupported control request subtype: ${subtype}`);
     const acct = loadAccount();
     switch (subtype) {
       case 'initialize': {
@@ -1960,16 +1963,18 @@ function streamJsonMode(args) {
       }
       case 'get_context_usage': {
         const total = S.lastContextTokens || 13000 + Math.ceil(JSON.stringify(S.allChain()).length / 4);
-        // SPEC FEATURE 1: the resolved auto-compact window rides on the same response (TF: the model's limit, or a smaller
-        // compaction-policy window). CLI 2.1.273 carries `autoCompactThreshold` (an optional token count) + `isAutoCompactEnabled`;
-        // MuxCode derives contextWindow = maxTokens ?? rawMaxTokens and autoCompactPct = round(threshold / window * 100). 184000/200000 = 92%.
+        // SPEC FEATURE 1 (TF 5.6, read from the 2.1.273 binary): maxTokens = rawMaxTokens = the resolved autocompact window (here the
+        // model's window: 1M for a `[1m]` model, else 200k) and autoCompactThreshold = window - min(max output, 20000) - 13000, so
+        // MuxCode's autoCompactPct is 84 at 200k and 97 at 1M. `detail` ('summary' | 'full') changes only how the categories are counted.
+        const window = /\[1m\]$/i.test(S.model) ? 1_000_000 : 200_000;
         return success(id, {
           categories: [{ name: 'Messages', tokens: total, color: 'purple' }],
           totalTokens: total,
-          maxTokens: 200000,
-          rawMaxTokens: 200000,
-          percentage: Math.round((total / 200000) * 1000) / 10,
-          autoCompactThreshold: 184000,
+          maxTokens: window,
+          rawMaxTokens: window,
+          autocompactSource: 'auto',
+          percentage: Math.round((total / window) * 100),
+          autoCompactThreshold: window - 20_000 - 13_000,
           isAutoCompactEnabled: true,
           model: S.model,
           memoryFiles: [],

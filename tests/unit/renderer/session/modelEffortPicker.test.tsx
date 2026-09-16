@@ -2,12 +2,12 @@
 // Session header Model & effort picker — the Ultracode toggle (ULTRA_SPEC A4/A5; DESIGN §6.1). The row renders below the Effort
 // control; it is enabled only on an xhigh-capable model (ultracode = xhigh effort + workflow orchestration, @shared/effort
 // supportsUltracode), disabled with a reason otherwise, and toggling it calls sessionStore.setUltracode -> api.conversations.setUltracode.
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Account, AccountModel, LiveSessionState } from '@shared/models';
+import type { Account, AccountModel, Conversation, LiveSessionState } from '@shared/models';
 import { ModelEffortPicker } from '../../../../src/renderer/src/components/session/ModelEffortPicker';
 import { api } from '../../../../src/renderer/src/lib/api';
-import { ACCOUNTS, installDomShims, resetSessionStore } from './fixtures';
+import { ACCOUNTS, HARBOR, installDomShims, resetSessionStore } from './fixtures';
 
 const CONV = 'conv-1';
 
@@ -55,6 +55,34 @@ describe('the "specific model…" entry (Feature 2)', () => {
     fireEvent.change(input, { target: { value: '  claude-opus-4-8  ' } });
     await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
     expect(setModel).toHaveBeenCalledWith(CONV, 'claude-opus-4-8');   // trimmed, passed verbatim to --model
+  });
+
+  it('shows the specific model it runs — its exact catalog name, else the id as typed — never a same-family entry', async () => {
+    const lineup: AccountModel[] = [
+      { value: 'default', displayName: 'Default (recommended)' },
+      { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5 with 1M context' },
+      { value: 'sonnet', displayName: 'Sonnet' },
+    ];
+    const conversation: Conversation = {
+      id: CONV, projectId: 'p1', title: 'Header', cwd: HARBOR, createdAt: 0, updatedAt: 0, permissionMode: 'default', segments: [], origin: 'app',
+      model: 'claude-opus-4-8',
+    };
+    const view = render(<ModelEffortPicker conversationId={CONV} conversation={conversation} account={accountWith(lineup)} live={liveWith('claude-opus-4-8')} />);
+    const trigger = screen.getByTestId('session-model');
+    expect(trigger.textContent).toMatch(/^claude-opus-4-8/);   // not "Opus (1M context)": that entry is Opus 5
+    await act(async () => {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(trigger);
+    });
+    await screen.findByTestId('model-effort-popover');
+    const modelRadios = () => within(screen.getByRole('radiogroup', { name: 'Model' }));
+    expect(modelRadios().queryAllByRole('radio', { checked: true })).toEqual([]);
+
+    // Once the catalog lists it (the probe merges list_models), the pill and the checked entry use its name.
+    const listed = [...lineup, { value: 'claude-opus-4-8', displayName: 'Opus 4.8' }];
+    view.rerender(<ModelEffortPicker conversationId={CONV} conversation={conversation} account={accountWith(listed)} live={liveWith('claude-opus-4-8')} />);
+    expect(screen.getByTestId('session-model').textContent).toMatch(/^Opus 4\.8/);
+    expect(modelRadios().getByRole('radio', { checked: true }).textContent).toContain('Opus 4.8');
   });
 });
 

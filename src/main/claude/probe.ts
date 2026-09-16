@@ -75,8 +75,12 @@ export function modelsFromInitialize(init: InitializeResponse | undefined): Prob
   return modelsFromList(init?.models);
 }
 
-/** Adds models from `extra` not already present in `base` (dedupe by value; `base` — the initialize list — wins for display metadata). */
-function mergeModels(base: ProbeModel[] | undefined, extra: ProbeModel[] | undefined): ProbeModel[] | undefined {
+/**
+ * Adds models from `extra` not already present in `base` (dedupe by value; `base` — the initialize list — wins for display metadata).
+ * The probe merges list_models into initialize with it; services.ts merges the account's known catalog into a live session's initialize,
+ * so a session start never drops the list_models-only models the last probe found.
+ */
+export function mergeModels(base: ProbeModel[] | undefined, extra: ProbeModel[] | undefined): ProbeModel[] | undefined {
   if (!extra || extra.length === 0) return base;
   const out = base ? [...base] : [];
   const seen = new Set(out.map((m) => m.value));

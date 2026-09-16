@@ -214,9 +214,9 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - Placeholder "Ask Claude to change something…" (13.5 text-3).
   - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a round 28 px `primary` send button with an up-arrow. While running it becomes a stop square.
   - **Drag-to-upload (MuxCode addition; ARCHITECTURE §6):** dragging files over the card reveals a dashed `primary` drop zone filling it, with
-    "Drop files to attach" (13 text-2) centred over a `surface-2` wash (~92% opacity; both themes). Dropped files become **file chips** under the
-    textarea — the same chips `@`-mentions use (mono filename, an `x` to remove) — de-duped against existing attachments. The overlay appears only
-    for a file drag, never a text selection.
+    "Drop files to attach" (13 text-2) centred over a `surface-2` wash (~92% opacity; both themes). Dropped files become **attachment chips** under
+    the textarea — the same chips `@`-mentions use (mono filename, an `x` to remove; an image gets the image glyph, as when picked) — de-duped
+    against existing attachments. The overlay appears only for a file drag, never a text selection.
 - **Permission mode chip** (MuxCode addition, composer footer left of the AccountLabel; ARCHITECTURE §6, TF 5.9):
   - `surface-2` + `border` pill, radius 6, a 12 px lucide icon plus the mode's short label 11/500 (icon + label from `permissionModes.MODE_META`).
   - Colour by mode: **Ask** (default) muted text-2; **Accept edits** / **Auto** / **Don't ask** in a `warning` tint; **Plan** in `purple`;
@@ -238,8 +238,9 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
     description, or a warning when the org caps or the model lowers it).
   - **"Use a specific model…" row** (MuxCode addition, at the bottom of the model list): a row that reveals a small text input (radius 6,
     `surface-2` fill, `input-border` hairline, mono value) with the muted helper "e.g. claude-opus-4-8". A non-empty, trimmed id runs that model
-    verbatim (`--model <id>`) — for a model the CLI accepts but does not advertise. The running model still shows in the header pill even when it
-    is not in the catalog.
+    verbatim (`--model <id>`) — for a model the CLI accepts but does not advertise. The header pill then names that model: its catalog name when
+    the list has that exact id ("Opus 4.8"), else the id as typed (`claude-opus-4-8`) — never a same-family entry such as "Opus (1M context)" —
+    and no model row shows the check.
   - **Ultracode row** (below the Effort control): a toggle switch labelled **Ultracode** with the muted 11.5 caption "xhigh effort + workflow
     orchestration". On (`primary`) forces the Effort control to show xhigh; the row is **disabled** (dimmed, switch off) with the tooltip
     "Needs an xhigh-capable model" when the session's model is not xhigh-capable. Flipping it is optimistic; if the account lacks workflows or

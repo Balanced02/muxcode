@@ -251,6 +251,20 @@ describe('handlers', () => {
     expect(events.some((e) => e.type === 'accounts.changed' && e.accounts.find((a) => a.id === team.id)?.models?.length === 3)).toBe(true);
   });
 
+  it("a live session's initialize keeps the models the last probe merged from list_models (SPEC FEATURE 2)", async () => {
+    const { team } = await onboard();
+    await api.usage.refresh(team.id);   // the probe merges list_models: the fake's synthetic claude-opus-4-8 joins the lineup
+    const catalog = ['default', 'sonnet', 'haiku', 'claude-opus-4-8'];
+    expect((await api.accounts.list()).find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(catalog);
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: team.id });
+    await api.conversations.send(conv.id, 'Plan the routine editor');
+    await waitFor(() => lastState(conv.id)?.phase === 'idle' && events.some((e) => e.type === 'session.items' && e.conversationId === conv.id
+      && e.items.some((i) => i.kind === 'turn_result')), 'the first turn');
+    // The session's initialize (which has no list_models entries) is merged into the catalog, not swapped in: Opus 4.8 stays offered.
+    expect((await api.accounts.list()).find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(catalog);
+  });
+
   it('conversations.continueOn: a model the target account lacks is not forced on it (the target default runs)', async () => {
     const { personal, team } = await onboard();
     await api.usage.refresh(team.id);                                    // the Team profile's models: no Fable

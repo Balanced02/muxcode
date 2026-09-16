@@ -15,7 +15,7 @@ import { LoginRunner } from './accounts/LoginRunner';
 import { ActivityLog, type ActivityFile } from './activity/ActivityLog';
 import { resolveClaudeBinary } from './claude/binary';
 import { systemKeychain, type KeychainProbe } from './claude/keychain';
-import { accountFromInitialize, modelsFromInitialize, probeAccount } from './claude/probe';
+import { accountFromInitialize, mergeModels, modelsFromInitialize, probeAccount } from './claude/probe';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
 import { FileService } from './files/FileService';
 import { resolveGitBinary, type GitBinaryDeps } from './git/gitBinary';
@@ -263,9 +263,12 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
     mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
     // A running session's initialize carries the account's model list: an account active before its first probe gets it too (TF 4.7).
+    // It lacks what only list_models offers, so the known catalog is merged in (initialize wins) rather than replaced; the next probe
+    // replaces the whole catalog again.
     onInitialize: (accountId, init) => {
       try {
-        accounts.applyProbeResult(accountId, { ok: true, durationMs: 0, account: accountFromInitialize(init), models: modelsFromInitialize(init) });
+        const known = accounts.list().find((a) => a.id === accountId)?.models;
+        accounts.applyProbeResult(accountId, { ok: true, durationMs: 0, account: accountFromInitialize(init), models: mergeModels(modelsFromInitialize(init), known) });
       } catch {
         /* the account was forgotten meanwhile */
       }

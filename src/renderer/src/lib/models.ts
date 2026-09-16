@@ -27,18 +27,23 @@ export function modelOptionName(m: ModelOption): string {
 }
 
 /**
- * The model pill label: the chosen model's display name from the account's list (the plan default when none was chosen), else the
- * running model's family match, else the raw model string ("Default" when nothing is known).
+ * The model pill label: the chosen model's display name when the account lists that exact value, else the chosen id itself — a model
+ * typed into "Use a specific model…" is never shown as a same-family entry (claude-opus-4-8 is not "Opus (1M context)"). With nothing
+ * chosen: the plan default entry, else the running model's family match (a system/init id), else the raw running model ("Default" when
+ * nothing is known).
  */
 export function modelLabel(chosen: string | undefined, running: string | undefined, models: readonly ModelOption[] | undefined): string {
-  const option = chosen ? findModelOption(models, chosen) : findModelOption(models, DEFAULT_MODEL_VALUE) ?? findModelOption(models, running);
-  if (option) return modelOptionName(option);
-  return chosen ?? running ?? 'Default';
+  if (chosen) {
+    const exact = models?.find((m) => m.value === chosen);
+    return exact ? modelOptionName(exact) : chosen;
+  }
+  const option = findModelOption(models, DEFAULT_MODEL_VALUE) ?? findModelOption(models, running);
+  return option ? modelOptionName(option) : running ?? 'Default';
 }
 
-/** The picker entry to check: the chosen model, else the plan default entry (when the account lists one). */
+/** The picker entry to check: the chosen model (no entry is checked for an id the list lacks), else the plan default entry (when listed). */
 export function selectedModelValue(chosen: string | undefined, models: readonly ModelOption[] | undefined): string | undefined {
-  if (chosen) return findModelOption(models, chosen)?.value ?? chosen;
+  if (chosen) return chosen;
   return models?.some((m) => m.value === DEFAULT_MODEL_VALUE) ? DEFAULT_MODEL_VALUE : undefined;
 }
 

@@ -11,7 +11,7 @@ import { Tooltip } from '../ui/Tooltip';
 import { ModeChip, type ModeChipHandle } from './ModeChip';
 import { UsagePopover } from './UsagePopover';
 import { basename, composePrompt } from './chat/mentions';
-import { droppedPaths, isFileDrag } from '../home/projectActions';
+import { isFileDrag } from '../home/projectActions';
 
 export interface ComposerAttachment {
   /** Path sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
@@ -227,8 +227,8 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
 
   // ---- drag files onto the composer to attach them (EXTRAS_SPEC Feature 3) ----
   // Only files are hijacked (isFileDrag); text-selection drags fall through. A drop adds each path as an attachment chip (absolute
-  // for dropped files, per the ComposerAttachment doc), de-duped by addAttachment. The depth counter keeps the overlay steady while
-  // the pointer crosses the card's children.
+  // for dropped files, per the ComposerAttachment doc; an image keeps the image chip, as when picked), de-duped by addAttachment. The
+  // depth counter keeps the overlay steady while the pointer crosses the card's children.
   const onDragEnter = (e: DragEvent<HTMLDivElement>) => {
     if (disabled || !isFileDrag(e)) return;
     e.preventDefault();
@@ -251,9 +251,13 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     setDropActive(false);
     if (disabled) return;
     e.preventDefault();
-    const paths = droppedPaths(e);
-    if (paths.length === 0) return;   // a drag with no resolvable file paths (e.g. a text selection) is ignored
-    for (const path of paths) addAttachment({ path, kind: 'file' });
+    // Like droppedPaths (preload pathForFile), keeping each File to tell images apart; a file with no path on disk is skipped.
+    const dropped = Array.from(e.dataTransfer.files).flatMap((file) => {
+      const path = api.pathForFile(file);
+      return path ? [{ path, kind: file.type.startsWith('image/') ? ('image' as const) : ('file' as const) }] : [];
+    });
+    if (dropped.length === 0) return;   // a drag with no resolvable file paths (e.g. a text selection) is ignored
+    for (const a of dropped) addAttachment(a);
     textareaRef.current?.focus();
   };
 
@@ -316,6 +320,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                     className="inline-flex h-[22px] max-w-[240px] min-w-0 items-center gap-[5px] rounded-chip border border-border bg-surface px-[7px] font-mono text-[10.5px] text-text-2 light:bg-surface-2"
                     title={a.path}
                     data-testid="composer-chip"
+                    data-kind={a.kind}
                   >
                     {a.kind === 'image' ? <ImageIcon size={11} aria-hidden className="shrink-0 text-text-3" /> : <FileCode size={11} aria-hidden className="shrink-0 text-text-3" />}
                     <span className="truncate">{basename(a.path)}</span>

@@ -54,7 +54,8 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
   const effortValue = ultraActive ? 'xhigh' : effort.effective;
   const effortPillLabel = ultraActive ? effortLabel('xhigh') : effort.label;
   const text = effortPillLabel ? `${name} · ${effortPillLabel}` : name;
-  const modelName = modelOptionName(findModelOption(models, chosen ?? running) ?? findModelOption(models, 'default') ?? { value: name, displayName: name });
+  // A chosen model is named like the pill (its exact entry, else the id as typed); with none chosen, the running model's family entry.
+  const modelName = chosen ? name : modelOptionName(findModelOption(models, running) ?? findModelOption(models, 'default') ?? { value: name, displayName: name });
 
   const note = ultraActive
     ? { tone: 'muted' as const, text: 'Ultracode runs Extra high effort with workflow orchestration.' }
