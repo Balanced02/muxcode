@@ -90,6 +90,9 @@ describe('Back button and keys (R3)', () => {
     expect(backLabel(undefined, () => undefined)).toBe('Back to sessions');
     expect(backLabel({ name: 'accounts' }, () => undefined)).toBe('Back to Accounts');
     expect(backLabel({ name: 'session', conversationId: 'x', tab: 'chat' }, () => undefined)).toBe('Back to sessions');
+    // With no sessions the home fallback says "Back to home", not "Back to sessions" (owner feedback).
+    expect(backLabel(undefined, () => undefined, () => undefined, false)).toBe('Back to home');
+    expect(backLabel({ name: 'session', conversationId: 'x', tab: 'chat' }, () => undefined, () => undefined, false)).toBe('Back to home');
 
     go({ name: 'session', conversationId: 'conv-carer-home', tab: 'chat' });
     go({ name: 'accounts' });

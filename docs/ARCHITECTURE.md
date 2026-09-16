@@ -337,6 +337,7 @@ export interface Conversation {
   cwd: string;                     // worktree?.path ?? project.path
   createdAt: number; updatedAt: number;
   model?: string; permissionMode: PermissionMode;
+  effort?: EffortLevel | null;     // reasoning effort ('low'|'medium'|'high'|'xhigh'|'max'); null/undefined = the model's default. Clamped per model at use (shared/effort.ts); §5.8 setEffort
   segments: Segment[];
   origin: 'app' | 'imported';
   archived?: boolean;
@@ -364,6 +365,7 @@ export interface PermissionRequest {
 export interface LiveSessionState {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
   accountId: AccountId; pid?: number; model?: string; permissionMode: PermissionMode;
+  effort?: { requested?: EffortLevel | null; applied?: EffortLevel | null };   // requested: what MuxCode sent (clamped per model); applied: what get_settings reports (org caps/downgrades). §5.8
   contextTokens?: number; costUsd?: number;
   pendingPermissions: PermissionRequest[];
   limit?: LimitBlock; warning?: LimitWarning;
@@ -476,6 +478,7 @@ export interface AppSettings {
   defaultPermissionMode: PermissionMode;  // default 'default' (only default|acceptEdits|plan|auto are valid; permissionModes.isDefaultableMode)
   allowBypassPermissions?: boolean;       // opt-in launch gate for bypassPermissions mode; undefined = false (off). See §5.3 / §5.8, TF 5.9
   bypassConfirmed?: boolean;              // the in-app "Don't ask again" for the bypass confirmation dialog (NOT the CLI's one-time consent)
+  defaultEffort?: EffortLevel | null;     // reasoning effort for new sessions; undefined/null = the model's default. Clamped to the chosen model at create (§5.8)
   defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault); undefined = first ready account
   worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
   reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
@@ -762,6 +765,7 @@ export interface MuxApi {
     interrupt(id: string): Promise<void>;
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
+    setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort (null = model default); a live process gets apply_flag_settings { effortLevel } (§5.8)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:
       { behavior: 'allow'; updatedPermissions?: unknown[] } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;   // updatedPermissions: only the request's own suggestions

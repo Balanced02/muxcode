@@ -157,10 +157,10 @@ export function accountAlerts(accounts: readonly Account[], usage: Readonly<Reco
   return out;
 }
 
-/** "11 sessions across 4 projects". */
-export function sessionsLine(summaries: readonly SessionSummary[]): string {
-  const projects = new Set(summaries.map((s) => s.conversation.projectId)).size;
-  return `${summaries.length} ${summaries.length === 1 ? 'session' : 'sessions'} across ${projects} ${projects === 1 ? 'project' : 'projects'}`;
+/** "11 sessions across 4 projects" — `projectCount` is the number of projects that exist (not only those with a session, so an
+ *  empty project still counts and the line never reads "0 projects" while projects exist). */
+export function sessionsLine(summaries: readonly SessionSummary[], projectCount: number): string {
+  return `${summaries.length} ${summaries.length === 1 ? 'session' : 'sessions'} across ${projectCount} ${projectCount === 1 ? 'project' : 'projects'}`;
 }
 
 /** "all worktrees clean" or "2 worktrees with changes" (distinct session directories with uncommitted changes). */

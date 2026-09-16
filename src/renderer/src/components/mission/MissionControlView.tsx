@@ -233,9 +233,9 @@ export function MissionControlView() {
       {/* Narrow widths give way in order: the worktrees/synced note, then the second alert (as "+N more"), then the sessions line
           truncates; the alerts keep a readable floor. */}
       <footer className="@container/status flex h-8 shrink-0 items-center gap-3.5 overflow-hidden border-t border-border bg-surface px-4 text-[11px] whitespace-nowrap" data-testid="mission-status">
-        <span className="inline-flex min-w-[64px] shrink-[4] items-center gap-1.5 text-text-2" title={sessionsLine(summaries)}>
+        <span className="inline-flex min-w-[64px] shrink-[4] items-center gap-1.5 text-text-2" title={sessionsLine(summaries, projects.length)}>
           <Layers size={12} aria-hidden className="shrink-0" />
-          <span className="truncate">{sessionsLine(summaries)}</span>
+          <span className="truncate">{sessionsLine(summaries, projects.length)}</span>
         </span>
         {counts.running > 0 && (
           <span className={cn('inline-flex shrink-0 items-center gap-1.5', RUNNING_TIME)}>

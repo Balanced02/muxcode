@@ -74,8 +74,10 @@ describe('missionModel (pure)', () => {
   });
 
   it('footer lines and account alerts', () => {
-    expect(sessionsLine(summaries)).toBe('6 sessions across 3 projects');
-    expect(sessionsLine(summaries.slice(0, 1))).toBe('1 session across 1 project');
+    expect(sessionsLine(summaries, 3)).toBe('6 sessions across 3 projects');
+    expect(sessionsLine(summaries.slice(0, 1), 1)).toBe('1 session across 1 project');
+    // Project count is the number of projects that EXIST (not just those with a session): projects with no sessions still count.
+    expect(sessionsLine([], 4)).toBe('0 sessions across 4 projects');
     expect(worktreesLine(summaries)).toBe('1 worktree with changes');
     expect(worktreesLine([])).toBe('all worktrees clean');
     const alerts = accountAlerts(accounts, { 'a-work': limitedUsage('a-work', NOW) }, NOW);

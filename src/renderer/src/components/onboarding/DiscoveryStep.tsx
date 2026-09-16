@@ -5,11 +5,13 @@
 import {
   AlertTriangle, Check, ChevronRight, CircleAlert, FolderGit2, GitBranch, KeyRound, RotateCw, SquareTerminal, UserRound,
 } from 'lucide-react';
-import type { ScanCandidate, ScanResult } from '@shared/models';
-import { useEffect, type ReactNode } from 'react';
+import type { Project, ScanCandidate, ScanResult } from '@shared/models';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { formatClock, timeAgo } from '../../lib/format';
 import { useAppStore } from '../../state/appStore';
+import { addProjectPath } from '../home/projectActions';
 import {
   candidateMeta, candidateStatus, middleEllipsis, originLabel, tildify, useSetupStore,
 } from '../../state/setupStore';
@@ -54,7 +56,7 @@ function accountBadge(c: ScanCandidate, candidates: ScanCandidate[]): ReactNode 
   );
 }
 
-function buildRows(scan: ScanResult, home: string | undefined): Row[] {
+function buildRows(scan: ScanResult, home: string | undefined, projectsOpts?: { addedProject?: Project; onPickFolder?: () => void }): Row[] {
   const b = scan.binary;
   const rows: Row[] = [
     {
@@ -103,14 +105,35 @@ function buildRows(scan: ScanResult, home: string | undefined): Row[] {
   });
 
   const count = scan.recentRepos.length;
-  rows.push({
-    id: 'projects',
-    icon: FolderGit2,
-    title: 'Projects',
-    detail: count > 0 ? 'Recently used repositories' : 'No Git repositories found in your usual project folders',
-    meta: count > 0 ? `${count} in ${tildify(scan.reposRoot, home) || 'your folders'}` : undefined,
-    badge: <CheckStatusBadge status={count > 0 ? 'found' : 'missing'} />,
-  });
+  const added = projectsOpts?.addedProject;
+  if (added) {
+    // The user picked a folder here even though the scan found none in the usual roots.
+    rows.push({ id: 'projects', icon: FolderGit2, title: 'Projects', detail: `Added ${added.name}`, badge: <CheckStatusBadge status="found" /> });
+  } else if (count > 0) {
+    rows.push({
+      id: 'projects', icon: FolderGit2, title: 'Projects', detail: 'Recently used repositories',
+      meta: `${count} in ${tildify(scan.reposRoot, home) || 'your folders'}`,
+      badge: <CheckStatusBadge status="found" />,
+    });
+  } else {
+    // No repos in the default roots: offer to pick a folder instead of a dead-end "not found" (owner feedback).
+    rows.push({
+      id: 'projects',
+      icon: FolderGit2,
+      title: 'Projects',
+      detail: (
+        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          No repositories in your usual project folders.
+          {projectsOpts?.onPickFolder && (
+            <button type="button" onClick={projectsOpts.onPickFolder} className="font-medium text-primary underline-offset-2 hover:underline">
+              Choose a folder…
+            </button>
+          )}
+        </span>
+      ),
+      badge: <CheckStatusBadge status="missing" />,
+    });
+  }
   return rows;
 }
 
@@ -139,7 +162,23 @@ export function DiscoveryStep() {
     void startScan();
   }, [startScan]);
 
-  const rows = scan && scanStatus === 'ready' ? buildRows(scan, home) : [];
+  // When the scan finds no repos in the usual roots, the Projects row offers a folder picker. Add it without navigating (onboarding
+  // is still in progress) and reflect it in the row; the project shows on Home once setup finishes.
+  const [addedProject, setAddedProject] = useState<Project>();
+  const pickFolder = useCallback(async () => {
+    let dir: string | null;
+    try {
+      dir = await api.app.pickDirectory();
+    } catch (err) {
+      useAppStore.getState().pushNotice({ level: 'error', message: "Couldn't open the folder picker", detail: errorMessage(err) });
+      return;
+    }
+    if (!dir) return;
+    const project = await addProjectPath(dir, { navigate: false });
+    if (project) setAddedProject(project);
+  }, []);
+
+  const rows = scan && scanStatus === 'ready' ? buildRows(scan, home, { addedProject, onPickFolder: pickFolder }) : [];
   // Checkmarks arrive one by one the first time a scan result is shown; coming back to this step (or a reload, which restores the
   // scan from sessionStorage) shows them at once.
   const revealed = useProgressiveReveal(rows.length, scanStatus === 'ready', scan && scanRevealed ? 0 : undefined);

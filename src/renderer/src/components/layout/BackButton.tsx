@@ -16,21 +16,24 @@ import { Tooltip } from '../ui/Tooltip';
  * views, else "Back to sessions".
  */
 export function backLabel(target: Route | undefined, sessionTitle: (conversationId: string) => string | undefined,
-  projectName: (projectId: string) => string | undefined = () => undefined): string {
+  projectName: (projectId: string) => string | undefined = () => undefined, hasSessions = true): string {
+  // Home is where "back" lands when there is no better target; call it "sessions" only when some exist, else "home" (an empty app
+  // must not say "Back to sessions" when there are none).
+  const home = hasSessions ? 'Back to sessions' : 'Back to home';
   switch (target?.name) {
     case 'session':
     case 'handoff': {
       const title = sessionTitle(target.conversationId);
-      return title ? `Back to ${title}` : 'Back to sessions';
+      return title ? `Back to ${title}` : home;
     }
     case 'workspace': {
       const name = projectName(target.projectId);
-      return name ? `Back to ${name}` : 'Back to sessions';
+      return name ? `Back to ${name}` : home;
     }
     case 'mission': return 'Back to Mission Control';
     case 'accounts': return 'Back to Accounts';
     case 'settings': return 'Back to Settings';
-    default: return 'Back to sessions';
+    default: return home;
   }
 }
 
@@ -44,6 +47,7 @@ export function BackButton({ className }: { className?: string }) {
     target,
     (id) => useProjectsStore.getState().summaries.find((s) => s.conversation.id === id)?.conversation.title,
     (id) => useProjectsStore.getState().projects.find((p) => p.id === id)?.name,
+    useProjectsStore.getState().summaries.length > 0,
   );
   return (
     <Tooltip content={`${label} (esc or ${shortcutGlyph('back')})`}>
