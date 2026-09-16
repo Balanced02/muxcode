@@ -15,6 +15,7 @@ import { matchingPermissionSuggestions } from '@shared/permissions';
 import { effortForModel, isEffortLevel } from '@shared/effort';
 import { historyWindow } from '@shared/transcript/window';
 import type { MockContext } from './context';
+import { createBackgroundMock } from './backgroundMock';
 import { HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID } from './data';
 
 type HandoffKeys = 'previewSwitch' | 'handoffPreview' | 'regenerateHandoffSummary' | 'continueOn';
@@ -242,7 +243,11 @@ export function createSessionMock(ctx: MockContext): SessionMock {
     });
   };
 
+  // Background work (sub-agents / workflows / background tasks): conversations.{backgroundTasks,stopBackgroundTask,agentTranscript}.
+  const backgroundMock = createBackgroundMock(ctx);
+
   const conversations: SessionMock['conversations'] = {
+    ...backgroundMock.conversations,
     create: (projectId, opts) => {
       const p = ctx.findProject(projectId);
       const worktree = opts.worktree

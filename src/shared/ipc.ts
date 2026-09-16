@@ -9,6 +9,7 @@ import type {
   ShellAliasInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
 } from './models';
 import type { ChatItem } from './chat';
+import type { BackgroundTask } from './transcript/background';
 
 export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
 
@@ -119,6 +120,9 @@ export interface MuxApi {
     cancelScheduledResume(id: string): Promise<void>;
     terminalCommand(id: string): Promise<string>;                      // copyable `CLAUDE_CONFIG_DIR=… claude --resume …`
     tasks(id: string): Promise<TaskItem[]>;
+    backgroundTasks(id: string): Promise<BackgroundTask[]>;             // sub-agents/workflows/background tasks (live frames + on-disk journals)
+    stopBackgroundTask(id: string, taskId: string): Promise<void>;      // chat/live only; sends the stop_task control request
+    agentTranscript(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only drawer, capped
   };
   git: {
     status(cwd: string): Promise<GitStatus>;
@@ -152,6 +156,7 @@ export interface MuxApi {
 export type MuxEvent =
   | { type: 'session.items'; conversationId: string; items: ChatItem[]; reset?: boolean; removedIds?: string[]; earlier?: EarlierHistory }   // upsert by id (reset = replace all); removedIds (retracted output) go first; earlier: with reset, the history before `items` not sent (loadEarlier)
   | { type: 'session.state'; state: LiveSessionState }
+  | { type: 'session.background'; conversationId: string; tasks: BackgroundTask[] }   // sub-agents/workflows/background tasks (replace semantics)
   | { type: 'conversation.updated'; conversation: Conversation }
   | { type: 'usage.changed'; states: AccountUsageState[] }
   | { type: 'accounts.changed'; accounts: Account[] }
@@ -283,6 +288,9 @@ export const IPC_CHANNELS = [
   'conversations:cancelScheduledResume',
   'conversations:terminalCommand',
   'conversations:tasks',
+  'conversations:backgroundTasks',
+  'conversations:stopBackgroundTask',
+  'conversations:agentTranscript',
 
   'git:status',
   'git:diff',

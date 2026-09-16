@@ -12,16 +12,26 @@ export const ACTIVITY_TEXT_MAX = 120;
 /**
  * First match wins (ARCHITECTURE §3):
  * - `awaiting`: pendingPermissions non-empty, or phase requires_action | limited
- * - `running`: phase starting | running | switching
- * - `review`: phase idle, the last turn ended successfully (`lastTurnOk`) and there are changes to review (`hasUncommittedChanges`;
- *   SessionManager passes it only when the cwd has uncommitted changes AND this session's last turn edited files, lastTurnMadeEdits,
- *   so sessions sharing a project folder do not all read "Ready to review")
+ * - `running`: phase starting | running | switching, OR any background task is still running (live sub-agents/workflows keep the
+ *   session `running` even when its main turn is idle — see the background-task rule below)
+ * - `review`: phase idle, no background task running, the last turn ended successfully (`lastTurnOk`) and there are changes to review
+ *   (`hasUncommittedChanges`; SessionManager passes it only when the cwd has uncommitted changes AND this session's last turn edited
+ *   files, lastTurnMadeEdits, so sessions sharing a project folder do not all read "Ready to review")
  * - `idle`: everything else (closed, error, no live state, idle without changes)
+ *
+ * Background-task rule (AGENTS_SPEC §B): a session with ANY running background task (live or disk) is `running` — never `review`/`idle`
+ * — even when the main turn is idle; `awaiting` still wins on a pending permission/question (and a limit). `review` only applies once
+ * every background task has finished (`backgroundTasks.running === 0`), so every existing case is unchanged when nothing runs.
  */
-export function missionStatus(live: LiveSessionState | undefined, o: { lastTurnOk: boolean; hasUncommittedChanges: boolean }): MissionStatus {
-  if (!live) return 'idle';
+export function missionStatus(
+  live: LiveSessionState | undefined,
+  o: { lastTurnOk: boolean; hasUncommittedChanges: boolean; backgroundTasks?: { running: number } },
+): MissionStatus {
+  const bgRunning = o.backgroundTasks?.running ?? 0;
+  if (!live) return bgRunning > 0 ? 'running' : 'idle';
   if (live.pendingPermissions.length > 0 || live.phase === 'requires_action' || live.phase === 'limited') return 'awaiting';
   if (live.phase === 'starting' || live.phase === 'running' || live.phase === 'switching') return 'running';
+  if (bgRunning > 0) return 'running';
   if (live.phase === 'idle' && o.lastTurnOk && o.hasUncommittedChanges) return 'review';
   return 'idle';
 }

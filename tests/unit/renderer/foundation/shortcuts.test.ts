@@ -26,6 +26,7 @@ describe('shortcut matching (DESIGN §7)', () => {
     expect(Object.fromEntries(Object.values(SHORTCUTS).map((s) => [s.id, s.glyph]))).toEqual({
       palette: '⌘K', switcher: '⌘⇧A', newSession: '⌘⇧N', newWorkspace: '⌘N', search: '⌘F', terminal: '⌘J', rightPanel: '⌘⇧C',
       mission: '⌘O', settings: '⌘,', back: '⌘[', tabChat: '⌘1', tabFiles: '⌘2', tabGit: '⌘3', tabTasks: '⌘4', tabTerminal: '⌘5',
+      tabAgents: '⌘6',
     });
     expect(shortcutGlyph('switcher')).toBe('⌘⇧A');
   });

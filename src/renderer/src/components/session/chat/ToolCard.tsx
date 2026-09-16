@@ -4,11 +4,14 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ChatItem } from '@shared/chat';
+import type { BackgroundTask } from '@shared/transcript/background';
 import { cn } from '../../../lib/cn';
+import { useBackgroundTasks } from '../../../state/backgroundStore';
 import { Spinner } from '../../ui/Spinner';
+import { isTaskLive } from '../agents/agentsModel';
 import { useSessionChat } from './SessionContext';
 import {
-  AGENT_TOOLS, EDIT_TOOLS, TASK_TOOLS, parseMcpName, stripAnsi, toolErrorLine, toolMeta, toolTarget, toolVerb, type ToolItem,
+  AGENT_TOOLS, EDIT_TOOLS, TASK_TOOLS, parseMcpName, stripAnsi, structuredOf, toolErrorLine, toolMeta, toolTarget, toolVerb, type ToolItem,
 } from './toolInfo';
 
 /** Mid-tones of the tool card (A SrMh4: verb #A6A9AE, target #7E8288), derived from tokens so the light theme follows. */
@@ -51,7 +54,8 @@ export function ToolSummaryCard({ tools, childrenOf, className }: ToolSummaryCar
   );
 }
 
-function StatusIcon({ tool }: { tool: ToolItem }) {
+function StatusIcon({ tool, background }: { tool: ToolItem; background?: boolean }) {
+  if (background) return <Spinner size={12} className="text-text-3" label="Running in background" />;
   if (tool.status === 'running') return <Spinner size={12} className="text-text-3" label="Running" />;
   if (tool.status === 'error') return <CircleX size={12} strokeWidth={2.2} aria-label="Failed" role="img" className="shrink-0 text-error" />;
   if (tool.status === 'denied') return <Ban size={12} strokeWidth={2.2} aria-label="Denied" role="img" className="shrink-0 text-warning" />;
@@ -62,7 +66,8 @@ function StatusIcon({ tool }: { tool: ToolItem }) {
 }
 
 function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map<string, ChatItem[]>; depth: number }) {
-  const { cwd } = useSessionChat();
+  const { cwd, conversationId } = useSessionChat();
+  const bgTasks = useBackgroundTasks(conversationId);
   const nested = AGENT_TOOLS.has(tool.name) ? (childrenOf?.get(tool.toolUseId) ?? []) : [];
   const nestedTools = nested.filter((c): c is ToolItem => c.kind === 'tool_use');
   const detail = rowDetail(tool, nested);
@@ -72,15 +77,22 @@ function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map
   const meta = toolMeta(tool, nestedTools.length);
   const target = toolTarget(tool, cwd);
   const errorLine = toolErrorLine(tool);
+  // An Agent/Workflow tool that launched work in the background reads "Running in background" (not done) until the matching
+  // background task settles (contract C). Link by toolUseId, or by task_id = agentId/taskId of the async_launched result.
+  const runningInBackground = isRunningInBackground(tool, bgTasks);
 
   const rowInner = (
     <>
-      <StatusIcon tool={tool} />
+      <StatusIcon tool={tool} background={runningInBackground} />
       <span className={cn('shrink-0 text-[11.5px] leading-none font-semibold', TOOL_VERB_TONE)}>{toolVerb(tool)}</span>
       <span className={cn('min-w-0 flex-1 truncate font-mono text-[11px] leading-none', TOOL_TARGET_TONE)} title={target}>
         {target}
       </span>
-      {(meta.text !== undefined || meta.additions !== undefined) && (
+      {runningInBackground ? (
+        <span className="shrink-0 text-[10.5px] leading-none text-text-3" data-testid="tool-bg-running">
+          Running in background
+        </span>
+      ) : (meta.text !== undefined || meta.additions !== undefined) && (
         <span className="shrink-0 font-mono text-[10.5px] leading-none text-text-4 tabular" data-testid="tool-meta">
           {meta.additions !== undefined ? (
             <span className="flex items-center gap-1.5">
@@ -131,6 +143,23 @@ function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map
       {expanded && detail && <ResultPreview text={detail} indent={nestedTools.length > 0 ? 25 : 20} />}
     </div>
   );
+}
+
+/**
+ * True when this tool call launched work in the background and the matching background task has not settled yet. A launch is an
+ * Agent/Workflow tool_result with status `async_launched`/`remote_launched`; it links to a task by toolUseId, or by
+ * task_id = the result's agentId (local_agent) / taskId (workflow, remote). Unknown-but-launched reads running until a task appears.
+ */
+function isRunningInBackground(tool: ToolItem, tasks: readonly BackgroundTask[]): boolean {
+  const s = structuredOf(tool);
+  const status = s && typeof s.status === 'string' ? s.status : undefined;
+  if (status !== 'async_launched' && status !== 'remote_launched') return false;
+  const agentId = s && typeof s.agentId === 'string' ? s.agentId : undefined;
+  const taskId = s && typeof s.taskId === 'string' ? s.taskId : undefined;
+  const linked = tasks.find(
+    (t) => (!!t.toolUseId && t.toolUseId === tool.toolUseId) || (!!agentId && t.id === agentId) || (!!taskId && t.id === taskId),
+  );
+  return linked ? isTaskLive(linked.status) : true;
 }
 
 /** Text behind an expandable row: a subagent's final reply, else the call's result (not for calls with their own card). */

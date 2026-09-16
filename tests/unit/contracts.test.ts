@@ -18,6 +18,7 @@ import type { AccountModel, EffortLevel, SwitchEffort, SwitchWarningKind } from 
 import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
 import type { ChatItem } from '@shared/chat';
+import type { BackgroundTask } from '@shared/transcript/background';
 import type {
   ContinueOnOptions, CreateConversationOptions, EarlierHistory, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
   OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, ShellAliasPreview, TerminalOpenOptions,
@@ -133,6 +134,7 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<SessionSummary>().toEqualTypeOf<{
       conversation: Conversation; live?: LiveSessionState; status: MissionStatus; accountId?: AccountId; branch?: string;
       activity?: { kind: 'tool' | 'question' | 'finished' | 'error' | 'limited'; text: string; at: number };
+      backgroundTasks?: { running: number; total: number };
       changes?: { files: number; additions: number; deletions: number } }>();
     expectTypeOf<ActivityEntry>().toEqualTypeOf<{
       id: string; ts: number;
@@ -164,7 +166,7 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<typeof SharedAccounts.NEAR_LIMIT_PCT>().toEqualTypeOf<85>();
     expectTypeOf<typeof Tasks.tasksFromItems>().toEqualTypeOf<(items: ChatItem[]) => TaskItem[]>();
     expectTypeOf<typeof Mission.missionStatus>().toEqualTypeOf<
-      (live: LiveSessionState | undefined, o: { lastTurnOk: boolean; hasUncommittedChanges: boolean }) => MissionStatus>();
+      (live: LiveSessionState | undefined, o: { lastTurnOk: boolean; hasUncommittedChanges: boolean; backgroundTasks?: { running: number } }) => MissionStatus>();
     expectTypeOf<typeof Mission.missionActivity>().toEqualTypeOf<(items: ChatItem[], live: LiveSessionState | undefined) => SessionActivity | undefined>();
   });
 });
@@ -174,7 +176,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 22, git: 8, files: 3, activity: 1, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 25, git: 8, files: 3, activity: 1, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -203,6 +205,12 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<C['regenerateHandoffSummary']>().toEqualTypeOf<(id: string, toAccountId: AccountId, opts?: { acknowledgeCrossOrg?: boolean }) => Promise<HandoffPackage>>();
     expectTypeOf<C['continueOn']>().toEqualTypeOf<(id: string, toAccountId: AccountId, opts: ContinueOnOptions) => Promise<void>>();
     expectTypeOf<C['tasks']>().toEqualTypeOf<(id: string) => Promise<TaskItem[]>>();
+    // background work (contract A3/§B): three conversations methods + the replace-semantics session.background event
+    expectTypeOf<C['backgroundTasks']>().toEqualTypeOf<(id: string) => Promise<BackgroundTask[]>>();
+    expectTypeOf<C['stopBackgroundTask']>().toEqualTypeOf<(id: string, taskId: string) => Promise<void>>();
+    expectTypeOf<C['agentTranscript']>().toEqualTypeOf<(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }) => Promise<ChatItem[]>>();
+    expectTypeOf<Extract<MuxEvent, { type: 'session.background' }>>().toEqualTypeOf<
+      { type: 'session.background'; conversationId: string; tasks: BackgroundTask[] }>();
     expectTypeOf<C['remove']>().toEqualTypeOf<(id: string) => Promise<void>>();
     expectTypeOf<MuxApi['git']>().toEqualTypeOf<{
       status(cwd: string): Promise<GitStatus>;
@@ -542,6 +550,9 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['regenerateHandoffSummary']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }) => Promise<HandoffPackage>>();
     expectTypeOf<M['continueOn']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o: ContinueOnOptions) => Promise<void>>();
     expectTypeOf<M['tasks']>().toEqualTypeOf<(conversationId: string) => Promise<TaskItem[]>>();
+    expectTypeOf<M['backgroundTasks']>().toEqualTypeOf<(conversationId: string) => Promise<BackgroundTask[]>>();
+    expectTypeOf<M['stopBackgroundTask']>().toEqualTypeOf<(conversationId: string, taskId: string) => Promise<void>>();
+    expectTypeOf<M['agentTranscript']>().toEqualTypeOf<(conversationId: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }) => Promise<ChatItem[]>>();
     expectTypeOf<M['summaries']>().toEqualTypeOf<() => Promise<SessionSummary[]>>();
     expectTypeOf<M['removeWorktree']>().toEqualTypeOf<(conversationId: string, opts?: RemoveWorktreeOptions) => Promise<void>>();
     expectTypeOf<M['scheduleResumeAtReset']>().toEqualTypeOf<(conversationId: string) => void>();

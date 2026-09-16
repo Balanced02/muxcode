@@ -44,7 +44,7 @@ describe('SessionView', () => {
     expect(within(header).getByRole('button', { name: 'Session account: claude-work' })).toBeTruthy();
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git9', 'Tasks2', 'Terminal']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git9', 'Tasks2', 'Agents3', 'Terminal']);
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('mcp-indicator').textContent).toContain('3 MCP servers');
     expect(screen.getByTestId('mcp-indicator').textContent).toContain('from claude-work');

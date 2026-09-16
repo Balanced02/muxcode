@@ -287,6 +287,9 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       cancelScheduledResume: async (id) => sessions.cancelScheduledResume(id),
       terminalCommand: async (id) => sessions.terminalCommand(id),
       tasks: (id) => sessions.tasks(id),
+      backgroundTasks: (id) => sessions.backgroundTasks(id),
+      stopBackgroundTask: (id, taskId) => sessions.stopBackgroundTask(id, taskId),
+      agentTranscript: (id, opts) => sessions.agentTranscript(id, opts),
     },
 
     git: {

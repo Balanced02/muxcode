@@ -61,6 +61,7 @@ src/
     transcript/reducer.ts     stream frames / JSONL records -> ChatItem[] (pure)
     transcript/tasks.ts       tasksFromItems: latest TodoWrite / Task* state (pure) (§3)
     transcript/mission.ts     missionStatus + missionActivity + lastTurnMadeEdits for SessionSummary (pure) (§3)
+    transcript/background.ts  stream frames / transcript records -> BackgroundTask[] (sub-agents/workflows/tasks; pure) (§5.8 · TF 5.8)
     transcript/window.ts      history pages: historyWindow, earlierHistory, countMessages, taskSeed (pure) (§3)
     usage/classify.ts         limit classification + normalization (pure) (TF 4.4, 4.5)
     usage/rank.ts             headroom ranking (pure) (TF 4.6)
@@ -102,6 +103,7 @@ src/
     sessions/handoff.ts       handoff package (local), summary render, regenerate on the target account (§5.16)
     sessions/SessionManager.ts live chat sessions: create (+worktree), spawn, frames, permissions, limits, continueOn modes, summaries (TF 3.5)
     sessions/history.ts       per-segment history from transcripts (fork dedupe, dividers, limit items, subagent nesting), tail info, small helpers
+    sessions/backgroundDisk.ts disk-sourced background tasks for a session: journals, run snapshots, script meta, agent metas + liveness (§5.8 · TF 5.8)
     sessions/notifier.ts      limit notification when no window is focused (electron passed in by index.ts)
     terminal/TerminalManager.ts node-pty terminals: login shell (default) or interactive claude; transcript tail for limits
     git/GitService.ts         git via execFile: status/diff/commit/branches, worktrees, clone, watch (§5.11)
@@ -365,6 +367,7 @@ export interface LiveSessionState {
   scheduledResumeAt?: number;
   lastError?: string;
   mcpServers?: McpServerInfo[];    // from the running process's system/init.mcp_servers (live status)
+  backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
 }
 
 export type TerminalKind = 'shell' | 'claude';
@@ -414,6 +417,7 @@ export interface SessionSummary {
   branch?: string;                 // worktree branch, else the cwd's current branch
   activity?: SessionActivity;
   changes?: { files: number; additions: number; deletions: number };   // uncommitted changes in cwd
+  backgroundTasks?: { running: number; total: number };   // running/total sub-agents & workflows (backgroundCounts; src/shared/transcript/background.ts)
 }
 
 export type ActivityKind =
@@ -615,11 +619,15 @@ export function tasksFromItems(items: ChatItem[]): TaskItem[];
 // calls and structured {success: false} are ignored.
 
 // src/shared/transcript/mission.ts
-export function missionStatus(live: LiveSessionState | undefined, o: { lastTurnOk: boolean; hasUncommittedChanges: boolean }): MissionStatus;
-// first match wins: awaiting: pendingPermissions non-empty, or phase requires_action|limited · running: phase starting|running|switching
-// review: phase idle && lastTurnOk && hasUncommittedChanges · idle: everything else (closed, error, no live state, idle without changes)
+export function missionStatus(live: LiveSessionState | undefined, o: { lastTurnOk: boolean; hasUncommittedChanges: boolean; backgroundTasks?: { running: number } }): MissionStatus;
+// first match wins: awaiting: pendingPermissions non-empty, or phase requires_action|limited · running: phase starting|running|switching,
+//   OR backgroundTasks.running > 0 (a session with any running sub-agent/workflow — live or disk — is running even when its main turn is
+//   idle; awaiting still wins on a pending permission/question) · review: phase idle && lastTurnOk && hasUncommittedChanges && no running
+//   background task (review applies only once ALL background tasks have finished) · idle: everything else (closed, error, no live state,
+//   idle without changes). backgroundTasks omitted / running===0 keeps the pre-background behaviour exactly.
 // SessionManager.summaries passes hasUncommittedChanges = the cwd has uncommitted changes AND lastTurnMadeEdits(items), so sessions sharing a
-// folder are not all "Ready to review".
+// folder are not all "Ready to review", and backgroundTasks = SessionSummary.backgroundTasks (§5.8 · TF 5.8). missionActivity may summarise
+// it ("2 agents · workflow Verify 12/20").
 export const FILE_EDITING_TOOLS: ReadonlySet<string>;                        // Edit, Write, MultiEdit, NotebookEdit, Bash
 export function lastTurnMadeEdits(items: readonly ChatItem[]): boolean;
 // the items after the newest `user` item (subagent calls included) hold an Edit/Write/MultiEdit/NotebookEdit call that is `done`, or a
@@ -759,7 +767,10 @@ export interface MuxApi {
     scheduleResumeAtReset(id: string): Promise<void>;
     cancelScheduledResume(id: string): Promise<void>;
     terminalCommand(id: string): Promise<string>;                      // copyable `CLAUDE_CONFIG_DIR=… claude --resume …`
-    tasks(id: string): Promise<TaskItem[]>;
+    tasks(id: string): Promise<TaskItem[]>;                            // the TodoWrite / Task* checklist (NOT background tasks)
+    backgroundTasks(id: string): Promise<BackgroundTask[]>;            // §5.8 · TF 5.8: live frames merged with on-disk journals (live wins)
+    stopBackgroundTask(id: string, taskId: string): Promise<void>;     // chat/live only; sends the stop_task control request
+    agentTranscript(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only drawer, capped (default 200)
   };
   git: {
     status(cwd: string): Promise<GitStatus>;
@@ -793,6 +804,7 @@ export interface MuxApi {
 export type MuxEvent =
   | { type: 'session.items'; conversationId: string; items: ChatItem[]; reset?: boolean; removedIds?: string[]; earlier?: EarlierHistory }   // upsert by id (reset = replace all); removedIds (retracted output, §3) go first; earlier (additive): with reset, the history before `items` that was not sent (loadEarlier pages it)
   | { type: 'session.state'; state: LiveSessionState }
+  | { type: 'session.background'; conversationId: string; tasks: BackgroundTask[] }   // sub-agents/workflows/background tasks (replace semantics; §5.8 · TF 5.8)
   | { type: 'conversation.updated'; conversation: Conversation }
   | { type: 'usage.changed'; states: AccountUsageState[] }
   | { type: 'accounts.changed'; accounts: Account[] }
@@ -827,8 +839,8 @@ export function splitChannel(channel: IpcChannel): { group: MuxApiGroup; method:
 
 The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a method to a `MuxApi` group means adding its channel string
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
-(`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 20, git 7,
-files 3, activity 1, terminal 4.
+(`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 25, git 8,
+files 3, activity 1, terminal 4. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8.)
 
 Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
 `files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
@@ -1384,6 +1396,17 @@ export class TranscriptIndex {
   findLiveHolders(sessionId: string): Promise<{ configDir: string | null; pid: number }[]>;   // sessions/*.json + kill(pid,0)
 }
 
+// sessions/backgroundDisk.ts (NEW, §5.8 · TF 5.8): disk-sourced background tasks for one session, all profiles.
+export function readBackgroundDisk(o: {
+  home: string; accounts: () => Account[]; sessionId: string;
+  transcriptDirs: string[];              // every segment's <profile>/projects/<slug>/<sid>/ dir
+  parentAlive: boolean;                  // from index.findLiveHolders (or the pty child pid); a launch with no settled id is running only when true
+  maxWorkflows?: number; maxAgents?: number;   // cap to the newest N; log()/comment the cap
+}): Promise<BackgroundTask[]>;           // source: 'disk'; reads subagents/agent-*.jsonl+.meta.json, subagents/workflows/<runId>/journal.jsonl,
+                                         // workflows/<runId>.json snapshot and the persisted script's `meta` literal (name/phases). Tails files,
+                                         // never reads whole large transcripts. A journal `started` with no later result/failed = running (parentAlive
+                                         // only). Ignores unknown journal event types. Never keeps a script body.
+
 // sessions/ConversationStore.ts  (projects.json + conversations.json; app data only, never touches transcripts)
 export interface ProjectsFile { version: 1; projects: Project[] }
 export interface ConversationsFile { version: 1; conversations: Conversation[] }
@@ -1460,6 +1483,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   scheduleResumeAtReset(conversationId: string): void; cancelScheduledResume(conversationId: string): void;
   terminalCommand(conversationId: string): string;
   tasks(conversationId: string): Promise<TaskItem[]>;                  // tasksFromItems(items)
+  backgroundTasks(conversationId: string): Promise<BackgroundTask[]>;  // §5.8 background: live reducer merged with backgroundDisk (live wins)
+  stopBackgroundTask(conversationId: string, taskId: string): Promise<void>;   // live chat only; sends the stop_task control request
+  agentTranscript(conversationId: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only: readJsonlRecords(agent-<id>.jsonl) → itemsFromRecords, capped
   summaries(): Promise<SessionSummary[]>;                              // projects.summaries
   removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // git.removeWorktree
   releaseForTerminal(conversationId: string): Promise<void>;          // stop chat process so the terminal becomes the single writer
@@ -1683,6 +1709,29 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
 - **terminalCommand:** `cd <cwd> && [CLAUDE_CONFIG_DIR=<dir>] claude [--resume <sid>]`, POSIX-quoted where needed.
 - **dispose:** interrupts running turns, closes stdin, waits (SIGTERM after 2 s, SIGKILL 2 s later), clears every timer and listener; later
   calls that would spawn reject ("MuxCode is shutting down").
+- **Background work (sub-agents, workflows, tasks — §5.8 · TF 5.8).** The pure reducer, its state and the task/view types
+  (`BackgroundTask`, `BgKind`/`BgStatus`, `WorkflowPhaseView`/`WorkflowAgentView`, `createBackgroundState`, `applyBackgroundFrame`,
+  `applyBackgroundRecord`, `backgroundTasks`, `backgroundCounts`) live in `src/shared/transcript/background.ts` (pure; §2). Each live
+  session gets a `bg = createBackgroundState()`, reset to a fresh state on **every** process spawn (a new `system/init` epoch; prior-epoch
+  still-running tasks materialise as `ended`). In `onFrame`'s `system` branch the manager feeds `task_started`/`task_updated`/`task_progress`
+  (incl. `workflow_progress`)/`task_notification`, `background_tasks_changed` and `init` to `applyBackgroundFrame(bg, frame, now)`; unrelated
+  frames are ignored. When it returns changed, the manager recomputes the list — `backgroundTasks(bg, { parentAlive: true })` merged
+  **live-wins** with `backgroundDisk` results for the same session dirs — sets `live.backgroundTasks = backgroundCounts(tasks)`, and emits
+  `session.background { conversationId, tasks }` (replace semantics), throttled to ≤ 4/s and flushed at once on a `task_notification`. When
+  the running count changes it also emits `summaries.changed` (so the sidebar / Mission Control indicator and the mission status follow).
+  Ambient / `skip_transcript` tasks are carried in the list (the UI filters them) but excluded from the non-ambient `total` and from the
+  activity pill.
+- **stopBackgroundTask** (live chat only) sends the `stop_task` control request `{subtype:'stop_task', task_id}` on the session's live
+  process; a stopped `task_notification` follows and updates the list. It rejects when no process is live (terminal/external tasks are
+  stopped from the CLI with `/tasks`). MuxCode does not send `perTaskStopAffordance` today, so the composer Stop still kills background tasks
+  (TF 5.8); do not send it until per-task Stop ships.
+- **agentTranscript** resolves the agent JSONL from the `taskId` (= agentId for a local agent), `agentId`, or a workflow `runId` + `.meta`
+  (`subagents/agent-<id>.jsonl` or `subagents/workflows/<runId>/agent-<id>.jsonl`), runs `readJsonlRecords` → `itemsFromRecords`, and caps to
+  `limit` (default 200) newest items for the read-only drawer. It never resolves or reads a notification `output_file` (a local-agent one is
+  a symlink to the JSONL).
+- **summaries()** sets `SessionSummary.backgroundTasks` from the same counts: the live count for a session with a process, else a **bounded**
+  `backgroundDisk` check (newest few workflows/agents, gated on `parentAlive` from `findLiveHolders` / the pty pid) so an idle session with a
+  running terminal workflow still reports it. The status is `running` while any background task runs (mission rule, §3).
 
 ### 5.9 Terminal (`terminal/TerminalManager.ts`)
 ```ts
@@ -2170,7 +2219,7 @@ Views and routes (hash router):
 | `#/onboarding` | First launch discovery → import detected accounts (aliases) → connect more accounts (OAuth sign-in + Name this account + optional shell alias) | A `AmE5L`, B `eXacd`, B `ry65w`, B `GFAXV` |
 | `#/home` | Workspace home (greeting, workspaces, recent projects, drop zone, accounts, recent activity) | A `J0H63` |
 | `#/w/<projectId>` | Workspace overview (its sessions, git summary, default account) | A `J0H63` pattern |
-| `#/s/<conversationId>[/<tab>]` | Active session: tabs `chat` · `files` · `git` · `tasks` · `terminal`, right panel Changes + commit + terminal dock | A `SrMh4`, B `smqda` |
+| `#/s/<conversationId>[/<tab>]` | Active session: tabs `chat` · `files` · `git` · `tasks` · `agents` · `terminal` (⌘1 chat … ⌘4 tasks; Terminal keeps ⌘5, Agents is ⌘6), right panel Changes + commit + terminal dock | A `SrMh4`, B `smqda` |
 | `#/s/<conversationId>/handoff/<toAccountId>` | Continue with another account (full history · summary · clean) | A `LRtDc` |
 | `#/mission` | Mission Control board | C `HnVxs` |
 | `#/accounts` | Accounts management | C `GGacX`, B `SPkXQ` |
@@ -2275,6 +2324,28 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - The transcript grouping is pure and reusable: `components/session/chat/blocks.ts` (`buildTranscript(items) → { blocks, children }`), `chat/toolInfo.ts` (tool verb/target/meta, `editHunks` from `structuredPatch` (line counts recounted from the lines) or the input, cached per item, a replacement hunk past `MAX_DIFF_EDITS` 1 500 line edits; `bashOutput` and `stripAnsi`), `chat/mentions.ts` (`composePrompt`: the composer sends file chips as a trailing line of `@path` mentions, quoted when the path has spaces; `parsePrompt` turns that line back into chips; an unquoted mention runs to the next whitespace, like the CLI's).
   - Rendering limits: Bash output shows 12 lines / 2 000 chars collapsed and 64 000 chars expanded (Copy output copies all); a streaming text block re-renders its markdown at most every `clamp(chars / 200, 16, 200)` ms and highlights code once committed.
   - The Git tab reads `?file=<repo-relative path>` from the route to preselect a file, and reuses `panels/CommitBox` under its list.
+- **Background work / Agents tab (renderer-session, additive; §5.8 · TF 5.8, DESIGN §6.1).**
+  - `state/backgroundStore.ts` (zustand): subscribes once via `onMuxEventType('session.background', …)` (`lib/events.ts`, never
+    `api.onEvent`) and holds `tasks` per `conversationId` with **replace** semantics; selectors `tasks(convId)` and `runningCount(convId)`
+    (status `queued`|`running`|`paused` and `background !== false`). It fetches `conversations.backgroundTasks(id)` on first use of a session
+    and lets later `session.background` events replace it; `stop(convId, taskId)` calls `conversations.stopBackgroundTask` (optimistic, restored on failure).
+  - `lib/router.ts`: `'agents'` is added to `SESSION_TABS` **after `'tasks'`, before `'terminal'`** (visual order). The numeric tab
+    shortcuts keep Terminal on ⌘5 (unchanged muscle memory) and bind the Agents tab to **⌘6** (`lib/shortcuts.ts` `tabTerminal` '5',
+    `tabAgents` '6'). `SessionToolbar` adds `agents` to `TAB_META` (label "Agents", a lucide icon e.g. `Bot`/`Workflow`) and to `counts`
+    (`agents: runningCount(convId)`).
+  - `session/AgentsTab` + `session/agents/*` (NEW, renderer-session): **Running** and **Finished** (collapsed) groups. An agent row shows the
+    kind icon, title, mono meta (`agentType · model · elapsed · tokens · tool uses`), a last-activity line, a worktree branch chip, and (live
+    chat only) a **Stop** button with a confirm. A workflow row shows `name` + description + "12/20 agents · 3 running" and expands to phases
+    then agent rows with state dots (queued / running / done / cached / error); an agent row opens a **read-only transcript drawer**
+    (`conversations.agentTranscript`, rendered by the existing ChatItem renderers, paged/capped). Terminal/external (disk-only) tasks are
+    read-only with the hint "stop from the terminal with /tasks"; an `ended` task shows "Ended (process exited)".
+  - `SessionHeader` shows a compact pill (spinner + "N agents · M workflows", TUI wording) whenever any **non-ambient** background task is
+    running — even while the main phase is idle; clicking it navigates to the Agents tab.
+  - Chat `ToolCard`: an Agent/Workflow tool card whose result is `async_launched` shows "Running in background" (not done) until the matching
+    task is `completed`, linked by `toolUseId` (or `task_id` = agentId).
+  - Mission Control card + sidebar `SessionRow`: a small running-agents indicator (icon + count) from `SessionSummary.backgroundTasks`.
+  - `mockMux.ts` implements the three methods (a couple of running agents + a workflow, a timer advancing progress, honouring
+    `stopBackgroundTask`) so the tab develops against the browser mock.
 - **List | preview** (renderer-session Files tab, renderer-panels/renderer-session Git tab), self-persisting, one key per tab:
   ```tsx
   <SplitPane direction="horizontal" side="start" storageKey="filesTab.list" defaultSize={PANE_SIZES.listPreview.default}
@@ -2298,7 +2369,7 @@ Component ownership and final props. `App.tsx` routes to them and mounts the ove
 | `home/NewWorkspaceDialog` | `{ open; onOpenChange(o) }` | renderer-home |
 | `accounts/AccountsView` | none | renderer-home |
 | `settings/SettingsView` | none | renderer-home |
-| `session/SessionView` | `{ conversationId: string; tab: 'chat' \| 'files' \| 'git' \| 'tasks' \| 'terminal' }` | renderer-session |
+| `session/SessionView` | `{ conversationId: string; tab: 'chat' \| 'files' \| 'git' \| 'tasks' \| 'agents' \| 'terminal' }` | renderer-session |
 | `panels/RightPanel` | `{ conversationId: string }` | renderer-panels |
 | `terminal/TerminalView` | `{ conversationId: string; kind: 'shell' \| 'claude'; variant: 'dock' \| 'tab' }` | renderer-panels |
 | `switcher/AccountSwitcher` | `{ open; onOpenChange(o); conversationId?: string }` | renderer-switching |
@@ -2514,6 +2585,21 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `TerminalManagerOptions.usage`; `switchAccount` refuses a limited target and follows the chat model rules (tail model, no model the
   target lacks); a claude terminal exit calls `sessions.refreshHistory`. `@shared/usage/rank`: `blockAppliesToModel`, `activeBlockFor`,
   `modelOffered`.
+
+- **background work (sub-agents, workflows, tasks; §5.8 · TF 5.8).** New per-session visibility of the CLI's background tasks (live
+  `system/task_*` + `background_tasks_changed` frames merged with on-disk journals/snapshots), a read-only agent-transcript drawer, and
+  Stop. §2: `LiveSessionState.backgroundTasks` and `SessionSummary.backgroundTasks` (`{ running, total }`). §3: `missionStatus` gains
+  `backgroundTasks?: { running }` — a session with any running background task is `running` (never review/idle) even when its main turn is
+  idle; `review` waits until all have finished; `running===0` keeps the old behaviour. §4: `session.background` MuxEvent (replace
+  semantics) and `conversations.backgroundTasks` / `stopBackgroundTask` / `agentTranscript` (channel counts corrected to conversations **25**,
+  git **8** — the doc's prior "20 / 7" were stale; the real pre-change counts were 22 / 8). §5.8: new pure reducer
+  `src/shared/transcript/background.ts` (`BackgroundTask`, `BgKind`/`BgStatus`, `WorkflowPhaseView`/`WorkflowAgentView`,
+  `createBackgroundState`, `applyBackgroundFrame`, `applyBackgroundRecord`, `backgroundTasks`, `backgroundCounts`), new
+  `sessions/backgroundDisk.ts`, and SessionManager background handling (per-session `bg` reset each spawn, `session.background` throttled
+  ≤ 4/s + flushed on notification, `summaries()` counts). §6: Agents tab (⌘6), header pill, `state/backgroundStore.ts`, `session/agents/*`,
+  the `async_launched` "Running in background" tool card, and the Mission Control / sidebar running-agents indicator. `technical-findings.md`:
+  new **TF 5.8** (task-frame shapes, `workflow_progress`, `stop_task`/`background_tasks` control requests, the per-session on-disk layout);
+  TF 3.1 inventory rows cross-reference it. §7: fake CLI scenario `agents` (synthetic frames + journal/meta/snapshot files).
 
 ### 9.4 UI revision 1 (owner feedback, see DESIGN.md §0)
 - **`Conversation.titleSource: 'auto' | 'user'`** (additive; default `'auto'`).

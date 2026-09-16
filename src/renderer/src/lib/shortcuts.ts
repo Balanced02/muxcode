@@ -15,7 +15,7 @@ import { mostRecentProjectId } from '../components/sidebar/sidebarModel';
 
 export type ShortcutId =
   | 'palette' | 'switcher' | 'newSession' | 'newWorkspace' | 'search' | 'terminal' | 'rightPanel' | 'mission' | 'settings' | 'back'
-  | 'tabChat' | 'tabFiles' | 'tabGit' | 'tabTasks' | 'tabTerminal';
+  | 'tabChat' | 'tabFiles' | 'tabGit' | 'tabTasks' | 'tabAgents' | 'tabTerminal';
 
 export interface KeyCombo {
   /** Lower-case `KeyboardEvent.key` ('k', ',', '1'). */
@@ -52,11 +52,13 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutSpec>> = {
   tabFiles: spec('tabFiles', '2', 'Digit2', '⌘2', 'Files'),
   tabGit: spec('tabGit', '3', 'Digit3', '⌘3', 'Git'),
   tabTasks: spec('tabTasks', '4', 'Digit4', '⌘4', 'Tasks'),
+  // Terminal keeps ⌘5 (unchanged muscle memory); the Agents tab, added after Tasks, takes ⌘6.
   tabTerminal: spec('tabTerminal', '5', 'Digit5', '⌘5', 'Terminal'),
+  tabAgents: spec('tabAgents', '6', 'Digit6', '⌘6', 'Agents'),
 };
 
 export const TAB_SHORTCUTS: Readonly<Record<SessionTab, ShortcutId>> = {
-  chat: 'tabChat', files: 'tabFiles', git: 'tabGit', tasks: 'tabTasks', terminal: 'tabTerminal',
+  chat: 'tabChat', files: 'tabFiles', git: 'tabGit', tasks: 'tabTasks', agents: 'tabAgents', terminal: 'tabTerminal',
 };
 
 export function shortcutGlyph(id: ShortcutId): string {
@@ -145,6 +147,7 @@ export function runDefaultShortcut(id: ShortcutId): void {
     case 'tabFiles': return tab('files');
     case 'tabGit': return tab('git');
     case 'tabTasks': return tab('tasks');
+    case 'tabAgents': return tab('agents');
     case 'tabTerminal': return tab('terminal');
   }
 }

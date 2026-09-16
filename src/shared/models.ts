@@ -235,6 +235,7 @@ export interface LiveSessionState {
   /** requested: the level MuxCode sent the process (clamped to its model; null = model default); applied: what the CLI reports it
    *  sends (get_settings applied.effort, after model downgrades and org caps; null = no effort parameter; absent = not known yet). */
   effort?: { requested?: EffortLevel | null; applied?: EffortLevel | null };
+  backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
 }
 
 export type TerminalKind = 'shell' | 'claude';
@@ -288,6 +289,7 @@ export interface SessionSummary {
   branch?: string;                 // worktree branch, else the cwd's current branch
   activity?: SessionActivity;
   changes?: { files: number; additions: number; deletions: number };   // uncommitted changes in cwd
+  backgroundTasks?: { running: number; total: number };   // running/total sub-agents & workflows (backgroundCounts; src/shared/transcript/background.ts)
 }
 
 export type ActivityKind =

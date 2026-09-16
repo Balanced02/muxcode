@@ -185,10 +185,13 @@ export function createMockContext(o: MockMuxOptions = {}): MockContext {
       const status = ctx.gitStatus(c.cwd);
       const lastResult = [...items].reverse().find((i) => i.kind === 'turn_result');
       const lastTurnOk = lastResult?.kind === 'turn_result' && !lastResult.isError;
+      const bg = data.backgroundCounts.get(c.id);
       let mission: MissionStatus = 'idle';
-      // same precedence as missionStatus (ARCHITECTURE §3): awaiting > running > review > idle
+      // same precedence as missionStatus (ARCHITECTURE §3): awaiting > running > review > idle. A session with any running
+      // background task is `running` — never review/idle — even when its main turn is idle (contract mission-status rule).
       if (l && (l.pendingPermissions.length > 0 || l.phase === 'requires_action' || l.phase === 'limited')) mission = 'awaiting';
       else if (l && ['starting', 'running', 'switching'].includes(l.phase)) mission = 'running';
+      else if (bg && bg.running > 0) mission = 'running';
       else if (l && l.phase === 'idle' && lastTurnOk && status.files.length > 0) mission = 'review';
       let activity: SessionSummary['activity'];
       const pending = l?.pendingPermissions[0];
@@ -205,6 +208,7 @@ export function createMockContext(o: MockMuxOptions = {}): MockContext {
       return {
         conversation: c, live: l, status: mission, accountId: ctx.currentAccountId(c), branch: c.worktree?.branch ?? status.branch, activity,
         changes: status.isRepo ? { files: status.files.length, additions: status.additions, deletions: status.deletions } : undefined,
+        ...(bg && bg.total > 0 ? { backgroundTasks: bg } : {}),
       };
     },
     summaries: () => data.conversations.filter((c) => !c.archived).sort((a, b) => b.updatedAt - a.updatedAt).map(ctx.summaryOf),

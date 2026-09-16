@@ -235,7 +235,7 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 ┌ TitleBar 40 ─────────────────────────────────────────────────────────────────────────────────────┐
 ├ Sidebar 248 ─────┬ Main (flex) ───────────────────────────────────────┬ Right panel 360 (toggle) ─┤
 │ Search ⌘F   38   │ Header 52: title / meta · model · Session account   │ Changes header 40         │
-│ Workspace groups │ Toolbar 36: Chat Files Git Tasks Terminal · MCP     │ File list (scroll)        │
+│ Workspace groups │ Toolbar 36: Chat Files Git Tasks Agents Terminal·MCP│ File list (scroll)        │
 │  sessions…       │ Conversation (scroll; padding 20×28; gap 22)        │ Commit box                │
 │ + New session    │  max text width ~760                                │ Terminal dock (resizable) │
 │ Footer: Accounts │ Composer ~96                                        │                           │
@@ -244,8 +244,9 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 ```
 
 - **Resizing:** follow R2. **Collapsing:** the sidebar collapses with the title-bar toggle. The right panel can be hidden (⌘⇧C) and hides automatically below 1180 px width.
-- **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3").
+- **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count.
 - **MCP indicator** (right of the toolbar): a plug icon, "3 MCP servers", "from claude-work" in text-3, and a chevron that opens a popover listing servers with status.
+- **Agents pill** (MuxCode addition, left of the MCP indicator): shown whenever any non-ambient background task is running — a small `primary` spinner and mono "3 agents · 1 workflow" (TUI wording), even while the session's main phase is idle. Clicking it opens the Agents tab. Hidden when nothing runs. See §6.1.
 - **Header right:** a model select pill showing the resolved display name from the session account's CLI model list ("Opus (1M context) ⌄"; the .pen file's "Opus 4.5" is a placeholder, never hardcoded), then the Session account chip.
 
 ## 6. Screen specs
@@ -273,6 +274,26 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - Detail: "Session limit resets at 3:45 PM (in 1h 12m). You can wait, or continue this session with another connected account."
   - Buttons: **Switch account** (secondary; opens the switcher) and **View account**, plus a dismiss ×.
   - When the account is disconnected, the button is "Reconnect".
+- **Agents tab (background work — MuxCode addition, not in the .pen file; ARCHITECTURE §5.8 / §6, TF 5.8):** the ⌘6 tab that lists this
+  session's sub-agents, workflows and background tasks (live frames merged with the on-disk journals). Two groups: **Running** and
+  **Finished** (collapsed, newest activity first). Reuses the transcript/tool-card vocabulary from this section; ambient tasks are hidden.
+  - **Agent row:** a kind icon (bot for an agent, workflow glyph, terminal for a shell, radar for a monitor, cloud for a remote/cloud agent),
+    the title, then a mono meta line in text-3 (`agentType · model · elapsed · tokens · tool uses`), a last-activity line in text-2, and a
+    branch **Chip** when the agent runs in a worktree (opens Git/Files at that path). A running row shows the `primary` spinner; a finished
+    row a success check, a failed row an `error` mark, a stopped/`ended` row a muted dot.
+  - **Stop** (secondary, live chat sessions only) sits on a running row and confirms before sending `stopBackgroundTask`. Terminal/external
+    (disk-only) rows have no Stop and read "stop from the terminal with /tasks" in text-3; an `ended` row reads "Ended (process exited)".
+  - **Workflow row:** the `name`, its description, and mono "12/20 agents · 3 running". It expands to the phase list (each a small header with
+    its title/detail), then the workflow's agent rows with **state dots**: queued (text-3 hollow), running (`primary` spinner), done
+    (`success`), cached (text-3 "cached" tag), error (`error`). A workflow may show compact phase progress inline in the transcript too.
+  - **Transcript drawer:** clicking an agent (standalone or workflow) row opens a **read-only** drawer over the main column that renders that
+    agent's transcript with the existing ChatItem components (`agentTranscript`, paged/capped, no composer). It never opens a notification
+    `output_file`.
+  - The chat **tool card** for an `Agent`/`Workflow` call whose result is `async_launched` reads "Running in background" with the spinner
+    (instead of a done check) until its task completes.
+- **Running-agents indicator (Mission Control card + sidebar Session row):** when `SessionSummary.backgroundTasks.running > 0`, a small
+  bot/workflow icon + count (e.g. "◐ 3") next to the status, and the activity line may read "3 agents running" / "workflow Verify 12/20". A
+  session with running background work reads as **running** even when its main turn is idle (ARCHITECTURE §3 mission rule).
 
 ### 6.2 Account switcher (A `HvNQ4`, ⌘⇧A)
 - **Search header:** "Search accounts for this session…", with a chip on the right showing the session title.

@@ -2,7 +2,7 @@
 // Query params live after '?' inside the hash (`#/home?mock=limited&theme=light`); a plain `?mock=` in location.search is read too.
 // `mock` and `theme` are sticky: navigate() keeps them so a reload stays on the same scenario/theme.
 
-export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'terminal'] as const;
+export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'agents', 'terminal'] as const;
 export type SessionTab = (typeof SESSION_TABS)[number];
 
 export type Route =

@@ -20,7 +20,10 @@ import type { EffortLevel } from '@shared/models';
 import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
 import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
 import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions } from '@shared/ipc';
-import { applyFrame, CONTINUE_PROMPT, createTranscriptState, takeRemovedIds, type TranscriptState } from '@shared/transcript/reducer';
+import { applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type TranscriptState } from '@shared/transcript/reducer';
+import {
+  applyBackgroundFrame, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState, type BackgroundState, type BackgroundTask,
+} from '@shared/transcript/background';
 import { orgLabel } from '@shared/accounts';
 import { matchingPermissionSuggestions } from '@shared/permissions';
 import { tasksFromItems } from '@shared/transcript/tasks';
@@ -33,7 +36,8 @@ import { DEFAULT_CONVERSATION_TITLE, type ConversationStore, type NewSegmentInpu
 import type { TranscriptIndex } from './TranscriptIndex';
 import { LiveLock } from './liveLock';
 import { diffProfiles } from './configDiff';
-import { extractTitle, readHeadTail } from './jsonl';
+import { extractTitle, readHeadTail, readJsonlRecords } from './jsonl';
+import { backgroundDisk, mergeBackgroundTasks } from './backgroundDisk';
 import { buildHandoffPackage, recommendMode, regenerateWithClaude, renderHandoffSummary, transcriptExcerpt } from './handoff';
 import {
   contextTokensFromUsage, crossesOrgBoundary, endReasonForBlock, findTranscript, isLimitEndReason, limitItemId, limitLabel, loadConversationItems,
@@ -77,6 +81,10 @@ export interface SessionManagerOptions {
 /** Frames are coalesced into one `session.items` event per ~30 fps while text streams; committed blocks flush at once. */
 export const STREAM_FLUSH_MS = 33;
 export const SUMMARIES_DEBOUNCE_MS = 500;
+/** `session.background` is throttled to at most one every this many ms (≤4/s), except a task_notification flushes at once (§B). */
+export const BG_THROTTLE_MS = 250;
+/** summaries()'s bounded disk-background check is cached this long per session (parent-liveness can change without a dir mtime change). */
+const BG_COUNTS_TTL_MS = 10_000;
 /** First user message of a `clean` continuation when the user wrote none. */
 export const CLEAN_START_PROMPT = "Let's continue working on this project.";
 /** The CLI's own rejection text: the reducer recognises it as a denial (§3). */
@@ -141,6 +149,11 @@ interface Live {
   pendingRemoved: Set<string>;
   flushTimer?: NodeJS.Timeout;
   resumeTimer?: NodeJS.Timeout;
+  /** Background-work reducer state for the current process epoch (sub-agents/workflows/background tasks from live frames; §B). */
+  bg: BackgroundState;
+  /** session.background throttle: the scheduled emit and the last emit time. */
+  bgTimer?: NodeJS.Timeout;
+  bgLastEmit?: number;
   mcpBase?: McpServerInfo[];
   mcpInit?: unknown;
   turnWaiters: (() => void)[];
@@ -188,6 +201,16 @@ function pageLimit(limit: unknown): number | undefined {
   return typeof limit === 'number' && Number.isInteger(limit) && limit >= 1 ? Math.min(limit, 100_000) : undefined;
 }
 
+/** Cheap change signature (size + mtime) of a dir for the summaries() background cache; '-' when it does not exist. */
+function dirStatSig(p: string): string {
+  try {
+    const st = statSync(p);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return '-';
+  }
+}
+
 function lastTurnOk(items: ChatItem[]): boolean {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i]!;
@@ -212,6 +235,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private readonly activeAccounts = new Map<string, number>();
   private readonly gitCache = new Map<string, { at: number; status: Promise<GitStatus | undefined> }>();
   private readonly tailCache = new Map<string, { key: string; activity?: SessionActivity }>();
+  /** conversationId -> a short-TTL cache of the bounded disk background counts for summaries() (§B). */
+  private readonly bgCountsCache = new Map<string, { at: number; sig: string; counts: { running: number; total: number } | undefined }>();
   /** transcriptPath -> the importDiscovered call importing it (one conversation per Claude session, even for concurrent calls). */
   private readonly importsInFlight = new Map<string, Promise<Conversation>>();
   private summariesTimer?: NodeJS.Timeout;
@@ -802,6 +827,57 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * conversations.backgroundTasks (§B): the session's sub-agents / workflows / background tasks. For a chat session the live-frame
+   * reducer state (accurate for the current epoch) is merged live-wins with the on-disk journals/snapshots; a terminal/external session
+   * reads from disk only, with parent liveness from findLiveHolders (unfinished work is `running` only while a parent process lives).
+   */
+  async backgroundTasks(conversationId: string): Promise<BackgroundTask[]> {
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (live) {
+      const parentAlive = this.procAlive(live);
+      const liveTasks = materialiseBackground(live.bg, { parentAlive });
+      const disk = await this.backgroundDiskFor(conversationId, parentAlive);
+      return mergeBackgroundTasks(liveTasks, disk);
+    }
+    const parentAlive = await this.parentAliveFromDisk(conversationId);
+    return this.backgroundDiskFor(conversationId, parentAlive);
+  }
+
+  /**
+   * conversations.stopBackgroundTask (§B): chat/live only. Sends the `stop_task` control request (research-agents §1.3); the CLI answers
+   * `{}` and later emits a `stopped` task_notification. A terminal/external session is read-only (stop it with /tasks in the terminal).
+   */
+  async stopBackgroundTask(conversationId: string, taskId: string): Promise<void> {
+    this.conv(conversationId);
+    if (typeof taskId !== 'string' || !taskId) throw new Error('A task id is required');
+    const live = this.lives.get(conversationId);
+    if (!live || !this.procAlive(live)) throw new Error('Only a running chat session can stop a background task');
+    await live.proc!.request('stop_task', { task_id: taskId }, CONTROL_TIMEOUT_MS);
+  }
+
+  /**
+   * conversations.agentTranscript (§B): the read-only transcript of one sub-agent (or workflow agent) for the drawer. Resolves
+   * `agent-<id>.jsonl` from the agentId (a local_agent's task id IS its agentId) and, for a workflow agent, its runId, then reduces the
+   * records to ChatItems capped to the newest `limit` (default 200). Returns [] when the transcript is not on disk.
+   */
+  async agentTranscript(conversationId: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]> {
+    this.conv(conversationId);
+    const agentId = (typeof opts?.agentId === 'string' && opts.agentId) || (typeof opts?.taskId === 'string' && opts.taskId) || undefined;
+    if (!agentId) return [];
+    const runId = typeof opts?.runId === 'string' && opts.runId ? opts.runId : undefined;
+    const file = await this.locateAgentTranscript(conversationId, agentId, runId);
+    if (!file) return [];
+    const records = await readJsonlRecords(file).catch(() => [] as unknown[]);
+    // An agent transcript's records are `isSidechain:true` with no parent tool id (it lives in the meta, research-agents §2.2), which the
+    // reducer skips. For the standalone drawer we render the agent's own turns as a top-level conversation, so clear isSidechain.
+    const own = records.map((r) => (isObject(r) && r.isSidechain === true ? { ...r, isSidechain: false } : r));
+    const items = itemsFromRecords(own, { segmentIndex: 0 });
+    const limit = pageLimit(opts?.limit) ?? 200;
+    return items.length > limit ? items.slice(items.length - limit) : items;
+  }
+
+  /**
    * projects.summaries: one SessionSummary per non-archived conversation, newest first. status = missionStatus(live,
    * {lastTurnOk, hasUncommittedChanges: the cwd has uncommitted changes AND lastTurnMadeEdits(items)}); activity = missionActivity(items, live) for loaded sessions, else from the latest transcript's
    * tail; changes/branch from GitService.status(cwd) (one cached status call per distinct cwd, dropped on git.changed).
@@ -831,7 +907,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const state: LiveSessionState | undefined = live?.state ?? (resting ? {
         conversationId: c.id, phase: 'limited', mode: 'chat', accountId: resting.accountId, permissionMode: c.permissionMode, pendingPermissions: [], limit: resting,
       } : undefined);
-      const summary: SessionSummary = { conversation: c, status: missionStatus(state, { lastTurnOk: turnOk, hasUncommittedChanges }) };
+      // §B: a running background task keeps the session `running` even when its turn is idle. Live counts are maintained by
+      // emitBackground; a non-running session gets a bounded, cached disk check gated on a live parent so summaries() stays cheap.
+      const backgroundTasks = live && this.procAlive(live) ? live.state.backgroundTasks : await this.diskBackgroundCounts(c);
+      const summary: SessionSummary = {
+        conversation: c,
+        status: missionStatus(state, { lastTurnOk: turnOk, hasUncommittedChanges, ...(backgroundTasks ? { backgroundTasks } : {}) }),
+      };
+      if (backgroundTasks) summary.backgroundTasks = backgroundTasks;
       if (live) summary.live = structuredClone(live.state);
       const accountId = this.o.store.currentAccountId(c.id);
       if (accountId) summary.accountId = accountId;
@@ -936,8 +1019,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       await this.stopProcess(live, true, STOP_WAIT_MS);
       this.cancel(live.flushTimer);
       live.flushTimer = undefined;
+      this.cancel(live.bgTimer);
+      live.bgTimer = undefined;
       this.lives.delete(conversationId);
     }
+    this.bgCountsCache.delete(conversationId);
     this.o.store.removeConversation(conversationId);
     this.scheduleSummaries();
   }
@@ -992,6 +1078,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       await Promise.all([...this.lives.values()].map(async (live) => {
         this.cancel(live.resumeTimer);
         live.resumeTimer = undefined;
+        this.cancel(live.bgTimer);
+        live.bgTimer = undefined;
         await live.starting?.catch(() => undefined);
         try {
           await this.stopProcess(live, true, DISPOSE_WAIT_MS);
@@ -1078,7 +1166,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     live = {
       id, state, tx: createTranscriptState(), loaded: false, newSegment: false, stopping: false, switching: false, turnRunning: false, authFailed: false,
-      denied: new Set(), pendingItems: new Map(), pendingRemoved: new Set(), turnWaiters: [],
+      denied: new Set(), pendingItems: new Map(), pendingRemoved: new Set(), turnWaiters: [], bg: createBackgroundState(),
     };
     this.lives.set(id, live);
     return live;
@@ -1323,6 +1411,122 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     return this.o.mcpServers ?? ((a, cwd) => listMcpServers({ configDir: a.configDir, home: this.o.home, cwd }));
   }
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // internals: background work (sub-agents / workflows; §B, research-agents §1–2)
+
+  /** Every segment's transcript dir `projects/<slug>/<sid>` (deduped across profiles) — where the CLI writes this session's sub-agents/workflows. */
+  private sessionDirs(conv: Conversation): string[] {
+    const set = new Set<string>();
+    for (const seg of conv.segments) {
+      if (!seg.transcriptPath) continue;
+      set.add(path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl')));
+    }
+    return [...set];
+  }
+
+  private async backgroundDiskFor(conversationId: string, parentAlive: boolean): Promise<BackgroundTask[]> {
+    const conv = this.o.store.getConversation(conversationId);
+    if (!conv) return [];
+    const dirs = this.sessionDirs(conv);
+    if (dirs.length === 0) return [];
+    return backgroundDisk({ dirs, parentAlive, now: this.now() }).catch((e) => {
+      console.warn('[SessionManager] background disk read failed', errorMessage(e));
+      return [] as BackgroundTask[];
+    });
+  }
+
+  /** Whether a live CLI process (chat or a terminal TUI) still holds any of this session's ids (research-agents §4.4). */
+  private async parentAliveFromDisk(conversationId: string): Promise<boolean> {
+    const conv = this.o.store.getConversation(conversationId);
+    if (!conv) return false;
+    for (const sid of new Set(conv.segments.map((s) => s.claudeSessionId).filter(Boolean))) {
+      const holders = await this.o.index.findLiveHolders(sid).catch(() => []);
+      if (holders.length > 0) return true;
+    }
+    return false;
+  }
+
+  /** Resolves a sub-agent transcript file (`agent-<id>.jsonl`) across the session's dirs; a workflow agent lives under `subagents/workflows/<runId>/`. */
+  private async locateAgentTranscript(conversationId: string, agentId: string, runId: string | undefined): Promise<string | undefined> {
+    const conv = this.o.store.getConversation(conversationId);
+    if (!conv) return undefined;
+    const file = `agent-${agentId}.jsonl`;
+    for (const dir of this.sessionDirs(conv)) {
+      const direct = runId ? path.join(dir, 'subagents', 'workflows', runId, file) : path.join(dir, 'subagents', file);
+      if (existsSync(direct)) return direct;
+      if (!runId) {
+        // A workflow agent whose runId was not supplied: scan the run dirs for its file.
+        let runIds: string[] = [];
+        try {
+          runIds = await fsp.readdir(path.join(dir, 'subagents', 'workflows'));
+        } catch {
+          runIds = [];
+        }
+        for (const rid of runIds) {
+          const p = path.join(dir, 'subagents', 'workflows', rid, file);
+          if (existsSync(p)) return p;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** session.background throttle (§B): a task_notification flushes at once; anything else coalesces to at most one emit per BG_THROTTLE_MS. */
+  private scheduleBackgroundEmit(live: Live, flush: boolean): void {
+    if (this.disposed) return;
+    if (flush) {
+      this.cancel(live.bgTimer);
+      live.bgTimer = undefined;
+      void this.emitBackground(live);
+      return;
+    }
+    if (live.bgTimer) return;
+    const since = this.now() - (live.bgLastEmit ?? 0);
+    const wait = since >= BG_THROTTLE_MS ? 0 : BG_THROTTLE_MS - since;
+    live.bgTimer = this.later(() => {
+      live.bgTimer = undefined;
+      void this.emitBackground(live);
+    }, wait, false);
+  }
+
+  /** Materialise the merged (live-wins) task list, update the live counts, emit session.background, and refresh summaries on a running-count change. */
+  private async emitBackground(live: Live): Promise<void> {
+    if (this.disposed || this.lives.get(live.id) !== live) return;
+    live.bgLastEmit = this.now();
+    const parentAlive = this.procAlive(live);
+    const liveTasks = materialiseBackground(live.bg, { parentAlive });
+    const disk = await this.backgroundDiskFor(live.id, parentAlive);
+    if (this.disposed || this.lives.get(live.id) !== live) return;
+    const tasks = mergeBackgroundTasks(liveTasks, disk);
+    // A session that has never had any background task (a plain chat turn; system/init alone bumps the epoch and gets us here) stays
+    // untouched — no session.background and no backgroundTasks on its state/summary. Once any task exists, `total` keeps this truthy.
+    if (tasks.length === 0 && !live.state.backgroundTasks) return;
+    const counts = backgroundCounts(tasks);
+    const prevRunning = live.state.backgroundTasks?.running;
+    live.state.backgroundTasks = counts;
+    this.emitEvent({ type: 'session.background', conversationId: live.id, tasks });
+    if (prevRunning !== counts.running) this.scheduleSummaries();
+  }
+
+  /**
+   * Bounded background-task counts for summaries() (§B): live counts when a chat process runs; otherwise a disk check gated on a live
+   * parent, with a cheap fast-path (no subagents/workflows dir -> no background work) and a short TTL cache so repeated summaries stay cheap.
+   */
+  private async diskBackgroundCounts(conv: Conversation): Promise<{ running: number; total: number } | undefined> {
+    const dirs = this.sessionDirs(conv).filter((d) => existsSync(path.join(d, 'subagents')) || existsSync(path.join(d, 'workflows')));
+    if (dirs.length === 0) return undefined; // never ran background work: cheap fast-path
+    const sig = dirs.map((d) => `${d}:${dirStatSig(path.join(d, 'subagents'))}:${dirStatSig(path.join(d, 'workflows'))}`).join('|');
+    const now = this.now();
+    const hit = this.bgCountsCache.get(conv.id);
+    if (hit && hit.sig === sig && now - hit.at < BG_COUNTS_TTL_MS) return hit.counts;
+    const parentAlive = await this.parentAliveFromDisk(conv.id);
+    const tasks = await backgroundDisk({ dirs, parentAlive, now: this.now() }).catch(() => [] as BackgroundTask[]);
+    const raw = backgroundCounts(tasks);
+    const counts = raw.running === 0 && raw.total === 0 ? undefined : raw; // nothing to show -> leave the summary field absent
+    this.bgCountsCache.set(conv.id, { at: now, sig, counts });
+    return counts;
+  }
+
   private putItem(live: Live, item: ChatItem): void {
     const tx = live.tx;
     const at = tx.index.get(item.id);
@@ -1510,6 +1714,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.mcpInit = undefined;
     live.memoryProjectDir = undefined;
     live.newSegment = false;
+    // §B: a fresh background epoch for each process (the CLI resets its background registry on every spawn; research-agents §1.2).
+    this.cancel(live.bgTimer);
+    live.bgTimer = undefined;
+    live.bg = createBackgroundState();
     if (!live.switching) live.state.phase = 'starting';
     live.state.lastError = undefined;
     this.emitState(live);
@@ -1739,6 +1947,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.resolveWaiters(live);
     this.flushItems(live);
     this.emitState(live);
+    // §B: the process is gone, so any still-live background task materialises as `ended` (parentAlive is now false) — flush once more.
+    if (live.state.backgroundTasks && (live.state.backgroundTasks.running > 0 || live.state.backgroundTasks.total > 0)) {
+      this.scheduleBackgroundEmit(live, true);
+    }
   }
 
   /** On exit nothing streams any more and tool calls of this segment that never finished will not. */
@@ -1784,6 +1996,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
           const t = frame.aiTitle ?? frame.title;
           if (typeof t === 'string') this.setAutoTitle(live.id, t);
         }
+        // §B: task_started/updated/progress/notification/background_tasks_changed and init feed the background reducer. applyBackgroundFrame
+        // ignores every other subtype; a task_notification flushes the throttle at once so a completion is not held back up to 250 ms.
+        if (applyBackgroundFrame(live.bg, frame, this.now())) this.scheduleBackgroundEmit(live, frame.subtype === 'task_notification');
         break;
       case 'assistant':
         if (typeof frame.error === 'string' && !frame.parent_tool_use_id) {

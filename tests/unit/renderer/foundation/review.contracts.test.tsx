@@ -25,7 +25,7 @@ import type { AccountSwitcher } from '../../../../src/renderer/src/components/sw
 import type { TerminalView } from '../../../../src/renderer/src/components/terminal/TerminalView';
 
 type Open = { open: boolean; onOpenChange(open: boolean): void };
-type Tab = 'chat' | 'files' | 'git' | 'tasks' | 'terminal';
+type Tab = 'chat' | 'files' | 'git' | 'tasks' | 'agents' | 'terminal';
 
 afterEach(cleanup);
 

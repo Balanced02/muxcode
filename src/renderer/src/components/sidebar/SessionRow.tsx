@@ -2,6 +2,7 @@
 // account monogram badge that swaps to the relative time on hover. Selected: surface-3, radius 8. Double-click / F2 renames inline
 // (Enter saves, Esc cancels); right-click / Shift+F10 opens the row menu.
 
+import { Bot } from 'lucide-react';
 import { forwardRef, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Account, SessionSummary } from '@shared/models';
 import { cn } from '../../lib/cn';
@@ -45,7 +46,14 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
   };
 
   const ago = timeAgo(conversation.updatedAt, now);
-  const label = [title, SESSION_MARK_LABEL[mark], account?.alias, timeAgo(conversation.updatedAt, now, 'long')].filter(Boolean).join(', ');
+  const agents = summary.backgroundTasks?.running ?? 0;
+  const label = [
+    title,
+    SESSION_MARK_LABEL[mark],
+    agents > 0 ? `${agents} background ${agents === 1 ? 'agent' : 'agents'} running` : '',
+    account?.alias,
+    timeAgo(conversation.updatedAt, now, 'long'),
+  ].filter(Boolean).join(', ');
 
   return (
     <button
@@ -74,6 +82,17 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
       <span className="min-w-0 flex-1 truncate py-1" title={title} data-session-title>
         {title}
       </span>
+      {agents > 0 && (
+        <span
+          aria-hidden
+          className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-text-3 tabular"
+          title={`${agents} background ${agents === 1 ? 'agent' : 'agents'} running`}
+          data-testid="session-row-agents"
+        >
+          <Bot size={11} strokeWidth={2} />
+          {agents}
+        </span>
+      )}
       {account && (
         <AccountMonogram
           account={account}

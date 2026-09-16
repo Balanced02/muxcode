@@ -1,15 +1,18 @@
 import { Pencil } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory } from '@shared/ipc';
 import type { Account, Conversation, LiveSessionState } from '@shared/models';
 import { cn } from '../../lib/cn';
 import { formatTokens } from '../../lib/format';
 import { shortcutGlyph } from '../../lib/shortcuts';
+import { useBackgroundTasks } from '../../state/backgroundStore';
 import { countMessages, useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
 import { AccountChip } from '../ui/Account';
 import { IconButton } from '../ui/IconButton';
+import { Spinner } from '../ui/Spinner';
+import { runningPillSummary, runningPillText } from './agents/agentsModel';
 import { ModelEffortPicker } from './ModelEffortPicker';
 import { Skeleton } from '../ui/Surfaces';
 
@@ -54,6 +57,8 @@ export function SessionHeader({ conversationId, conversation, items, earlier, li
         </div>
       </div>
 
+      <AgentsPill conversationId={conversationId} />
+
       {/* Model & effort (the model list and effort levels come from the session account's CLI initialize response). */}
       <ModelEffortPicker conversationId={conversationId} conversation={conversation} live={live} account={account} />
 
@@ -66,6 +71,30 @@ export function SessionHeader({ conversationId, conversation, items, earlier, li
         title="Switch account for this session"
       />
     </header>
+  );
+}
+
+/**
+ * Compact background-work pill (contract C): spinner + "N agents · M workflows", shown whenever any non-ambient background task
+ * is running — even when the main turn is idle. Clicking it opens the Agents tab (⌘6).
+ */
+function AgentsPill({ conversationId }: { conversationId: string }) {
+  const tasks = useBackgroundTasks(conversationId);
+  const navigate = useUiStore((s) => s.navigate);
+  const summary = useMemo(() => runningPillSummary(tasks), [tasks]);
+  if (summary.total === 0) return null;
+  const text = runningPillText(summary);
+  return (
+    <button
+      type="button"
+      onClick={() => navigate({ name: 'session', conversationId, tab: 'agents' })}
+      title="View background work"
+      data-testid="agents-pill"
+      className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2.5 text-[11.5px] font-medium text-text-2 transition-colors duration-150 hover:border-border-strong hover:bg-surface-3 hover:text-text"
+    >
+      <Spinner size={12} className="text-success" label={`${text} running`} />
+      <span className="whitespace-nowrap">{text}</span>
+    </button>
   );
 }
 

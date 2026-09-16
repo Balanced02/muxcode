@@ -8,10 +8,12 @@ import type { ChatItem } from '@shared/chat';
 import type { SessionTab } from '../../lib/router';
 import { useAccount } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
+import { useBackgroundRunningCount, useBackgroundStore } from '../../state/backgroundStore';
 import { useProject, useSummary } from '../../state/projectsStore';
 import { sessionTasks, useSessionEntry, useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsage } from '../../state/usageStore';
+import { AgentsTab } from './agents/AgentsTab';
 import { TerminalView } from '../terminal/TerminalView';
 import { Button } from '../ui/Button';
 import { EmptyState, Skeleton } from '../ui/Surfaces';
@@ -37,9 +39,12 @@ const EMPTY_ITEMS: ChatItem[] = [];
 export function SessionView({ conversationId, tab }: SessionViewProps) {
   const openSession = useSessionStore((s) => s.open);
   const loadEarlier = useSessionStore((s) => s.loadEarlier);
+  const ensureBackground = useBackgroundStore((s) => s.ensure);
   useEffect(() => {
     void openSession(conversationId);
-  }, [conversationId, openSession]);
+    // Seed background work + subscribe, so the toolbar badge and header pill show even before the Agents tab is opened.
+    void ensureBackground(conversationId);
+  }, [conversationId, openSession, ensureBackground]);
 
   const entry = useSessionEntry(conversationId);
   const summary = useSummary(conversationId);
@@ -58,6 +63,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   const earlier = entry?.earlier;
   const tasks = useMemo(() => sessionTasks(items, earlier), [items, earlier]);
   const onLoadEarlier = useCallback(() => loadEarlier(conversationId), [loadEarlier, conversationId]);
+  const agentCount = useBackgroundRunningCount(conversationId);
   const now = useNow(30_000);
 
   const availability = sessionAvailability(account, usage, live, now);
@@ -117,6 +123,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           onTabChange={(t) => navigate({ name: 'session', conversationId, tab: t })}
           gitCount={summary?.changes?.files}
           taskCount={openTasks}
+          agentCount={agentCount}
           right={<McpIndicator account={account} cwd={conversation?.cwd} liveServers={live?.mcpServers} />}
         />
         {showBanner && (
@@ -173,6 +180,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           {tab === 'files' && <FilesTab cwd={conversation?.cwd} />}
           {tab === 'git' && <GitTab cwd={conversation?.cwd} sessionTitle={conversation?.title} />}
           {tab === 'tasks' && <TasksTab tasks={tasks} loading={loadingItems} />}
+          {tab === 'agents' && <AgentsTab conversationId={conversationId} />}
           {tab === 'terminal' && <TerminalView conversationId={conversationId} kind="shell" variant="tab" />}
         </div>
       </div>

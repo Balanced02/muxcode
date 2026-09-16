@@ -1,4 +1,4 @@
-import { Folder, GitBranch, ListChecks, MessageSquare, SquareTerminal, type LucideIcon } from 'lucide-react';
+import { Bot, Folder, GitBranch, ListChecks, MessageSquare, SquareTerminal, type LucideIcon } from 'lucide-react';
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { SESSION_TABS, type SessionTab } from '../../lib/router';
 import { TAB_SHORTCUTS, shortcutGlyph } from '../../lib/shortcuts';
@@ -12,6 +12,8 @@ export interface SessionToolbarProps {
   gitCount?: number;
   /** Open tasks ("Tasks 3"). */
   taskCount?: number;
+  /** Running background agents/workflows ("Agents 2"). */
+  agentCount?: number;
   /** Right side (McpIndicator). */
   right?: ReactNode;
 }
@@ -21,13 +23,14 @@ export const TAB_META: Record<SessionTab, { label: string; icon: LucideIcon }> =
   files: { label: 'Files', icon: Folder },
   git: { label: 'Git', icon: GitBranch },
   tasks: { label: 'Tasks', icon: ListChecks },
+  agents: { label: 'Agents', icon: Bot },
   terminal: { label: 'Terminal', icon: SquareTerminal },
 };
 
-/** Toolbar 36 (DESIGN §5; A SrMh4): Chat / Files / Git N / Tasks N / Terminal (⌘1…5) and the MCP indicator on the right. */
-export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, right }: SessionToolbarProps) {
+/** Toolbar 36 (DESIGN §5; A SrMh4): Chat / Files / Git N / Tasks N / Agents N / Terminal (⌘1…6) and the MCP indicator on the right. */
+export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCount, right }: SessionToolbarProps) {
   const refs = useRef<Partial<Record<SessionTab, HTMLButtonElement | null>>>({});
-  const counts: Partial<Record<SessionTab, number | undefined>> = { git: gitCount, tasks: taskCount };
+  const counts: Partial<Record<SessionTab, number | undefined>> = { git: gitCount, tasks: taskCount, agents: agentCount };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const i = SESSION_TABS.indexOf(tab);

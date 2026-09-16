@@ -62,6 +62,8 @@ export interface MockData {
   branchByCwd: Map<string, string>;
   activity: ActivityEntry[];
   recentRepos: RecentRepo[];
+  /** Running/total background sub-agents & workflows per conversation (backgroundMock); surfaced on SessionSummary. */
+  backgroundCounts: Map<string, { running: number; total: number }>;
 }
 
 export const mcp = (source: McpServerInfo['source'], ...names: string[]): McpServerInfo[] => names.map((name) => ({ name, source }));
@@ -404,6 +406,6 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
 
   return {
     scenario, settings, binary, git, models, accounts, machineProfiles, usage, projects, conversations, items, discovered, live,
-    changesByCwd, branchByCwd, activity, recentRepos,
+    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts: new Map(),
   };
 }

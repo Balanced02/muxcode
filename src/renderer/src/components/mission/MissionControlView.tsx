@@ -4,7 +4,7 @@
 // file stats) and a footer status bar with account alerts. Clicking a card opens the session.
 
 import {
-  Check, ChevronDown, CircleAlert, CirclePlay, Hourglass, LayoutGrid, Layers, Loader, OctagonAlert, Plus, RotateCw, type LucideProps,
+  Bot, Check, ChevronDown, CircleAlert, CirclePlay, Hourglass, LayoutGrid, Layers, Loader, OctagonAlert, Plus, RotateCw, type LucideProps,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from 'react';
 import type { Account, SessionSummary } from '@shared/models';
@@ -346,6 +346,7 @@ export function SessionCard({ summary, account, now, projectName, onOpen }: Sess
   const s = summary;
   const idle = s.status === 'idle';
   const activity = activityLine(s);
+  const agents = s.backgroundTasks?.running ?? 0;
   const changes = s.changes && s.changes.files > 0 ? `${s.changes.files} ${s.changes.files === 1 ? 'file' : 'files'} · +${s.changes.additions} ${MINUS}${s.changes.deletions}` : '';
   const stats = s.status === 'awaiting' && s.activity?.kind === 'question' ? 'paused on question' : changes;
   return (
@@ -385,6 +386,16 @@ export function SessionCard({ summary, account, now, projectName, onOpen }: Sess
         )}
         <span className="flex min-w-0 items-center gap-2">
           {account ? <AccountTag account={account} /> : <span className="text-[10px] text-text-4">no account</span>}
+          {agents > 0 && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-surface-2 px-1.5 py-0.5 text-[9.5px] font-medium text-text-3"
+              title={`${agents} background ${agents === 1 ? 'agent' : 'agents'} running`}
+              data-testid="mission-agents"
+            >
+              <Bot size={10} strokeWidth={2} aria-hidden />
+              {agents}
+            </span>
+          )}
           <span className="min-w-0 flex-1 truncate text-right font-mono text-[9.5px] text-text-4">{stats}</span>
         </span>
       </span>

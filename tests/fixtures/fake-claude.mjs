@@ -19,10 +19,15 @@
 //                  claude_enterprise->enterprise, anything else->pro
 //
 // Control files in <configDir> (checked on every use, so tests can change them while a process runs)
-//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit   (beats FAKE_CLAUDE_SCENARIO)
+//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents   (beats FAKE_CLAUDE_SCENARIO)
 //                       todo: a TodoWrite call (1 completed, 1 in progress, 1 pending), its tool_result, then a short reply
 //                       edit: an Edit call (no permission prompt) that really appends " // edited" to the first line of
 //                             FAKE_CLAUDE_EDIT_FILE (cwd-relative, default src/app.ts; a missing file is a tool error), then a reply
+//                       agents: launches SYNTHETIC background work — one sub-agent + one dynamic workflow (3 phases) — emitting real
+//                             task_started / task_progress (workflow_progress) / task_notification / background_tasks_changed frames and
+//                             writing journal.jsonl + agent .meta.json + a run snapshot under the session dir; the tasks stay running
+//                             after the turn idles (so the session stays "running") and settle on the stop_task control request. If the
+//                             prompt matches /permission/i, it also raises a Write permission (pending) so "awaiting" can win over them.
 //   .fake-usage.json    get_usage response (beats FAKE_USAGE_JSON); a bare rate_limits object is wrapped automatically
 //   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON)
 //   .fake-max-effort    organisation effort cap (low|medium|high|xhigh|max; beats FAKE_CLAUDE_MAX_EFFORT): get_settings applies at most it
@@ -90,6 +95,7 @@ function intEnv(name, def) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const uuid = () => crypto.randomUUID();
 const rand = (n = 12) => crypto.randomBytes(n).toString('base64url').replace(/[-_]/g, 'x').slice(0, n * 2);
+const hex = (n) => crypto.randomBytes(Math.ceil(n / 2)).toString('hex').slice(0, n);
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
 const isUuid = (s) => typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 
@@ -1212,6 +1218,7 @@ class Engine {
       else if (scenario === 'slow') await this.slowTurn(turn, started, promptText);
       else if (scenario === 'todo') await this.todoTurn(turn, started, promptText);
       else if (scenario === 'edit') await this.editTurn(turn, started, promptText);
+      else if (scenario === 'agents') await this.agentsTurn(turn, started, promptText);
       else await this.okTurn(turn, started, promptText, userRec.uuid);
     } catch (e) {
       if (!(e instanceof Aborted)) throw e;
@@ -1490,6 +1497,155 @@ class Engine {
     S.okTurns++;
     this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
   }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Scenario `agents`: background sub-agents + a dynamic workflow (research-agents §1–2). All labels/ids/paths are SYNTHETIC.
+
+  /** A system frame with the standard envelope fields the reducer ignores (session_id, uuid). */
+  sys(subtype, extra) {
+    return { type: 'system', subtype, session_id: this.S.sid, uuid: uuid(), ...extra };
+  }
+
+  /**
+   * Launch one background sub-agent (local_agent) and one dynamic workflow (local_workflow) with phases/agents. Emits the real
+   * task_started / background_tasks_changed / task_progress (with workflow_progress) frames and writes the on-disk journal, agent
+   * metas, per-agent transcripts and the persisted script's `meta` literal. The tasks stay running until stop_task settles them.
+   */
+  launchBackgroundAgents() {
+    const S = this.S;
+    const sessionDir = path.join(path.dirname(S.transcriptPath), S.sid);
+    const workflowId = `w${hex(8)}`;
+    const agentId = `a${hex(16)}`;
+    const runId = `wf_${hex(8)}-${hex(3)}`;
+    const wfa = [`a${hex(16)}`, `a${hex(16)}`, `a${hex(16)}`];
+    const toolUseId = `toolu_${rand(8)}`;
+    const startedAtMs = Date.now();
+    const model = 'claude-sonnet-4-6';
+    // workflow_progress: one done, one running, one queued (research-agents §1.2 `start` with queuedAt and no startedAt = queued).
+    const wfProgress = [
+      { type: 'workflow_phase', index: 0, title: 'Plan' },
+      { type: 'workflow_phase', index: 1, title: 'Implement' },
+      { type: 'workflow_phase', index: 2, title: 'Verify' },
+      { type: 'workflow_agent', index: 0, label: 'Draft the plan', state: 'done', phaseIndex: 0, phaseTitle: 'Plan', agentId: wfa[0], model, durationMs: 4200, tokens: 1200, toolCalls: 3, cached: false },
+      { type: 'workflow_agent', index: 1, label: 'Add the repeat helper', state: 'progress', phaseIndex: 1, phaseTitle: 'Implement', agentId: wfa[1], startedAt: startedAtMs, model, lastToolName: 'Edit', lastToolSummary: 'Edited src/app.ts', tokens: 800, toolCalls: 2, isolation: 'worktree' },
+      { type: 'workflow_agent', index: 2, label: 'Run the tests', state: 'start', phaseIndex: 2, phaseTitle: 'Verify', queuedAt: startedAtMs, agentId: wfa[2] },
+    ];
+
+    // Live frames. For a workflow `prompt` is the whole script and for an agent the full prompt — both are placeholders that must
+    // never be stored anywhere on the task (the reducer drops them after deriving a title).
+    this.emit(this.sys('task_started', { task_id: workflowId, task_type: 'local_workflow', description: 'Verify the changes', workflow_name: 'Verify', spawn_depth: 1, prompt: 'WORKFLOW SCRIPT SOURCE — export const meta = {…} — MUST NOT BE STORED' }));
+    this.emit(this.sys('task_started', { task_id: agentId, task_type: 'local_agent', description: 'Review the diff', subagent_type: 'reviewer', is_backgrounded: true, spawn_depth: 1, tool_use_id: toolUseId, prompt: 'AGENT PROMPT — MUST NOT BE STORED' }));
+    this.emit(this.sys('background_tasks_changed', { tasks: [
+      { task_id: workflowId, task_type: 'local_workflow', description: 'Verify the changes' },
+      { task_id: agentId, task_type: 'local_agent', description: 'Review the diff' },
+    ] }));
+    this.emit(this.sys('task_progress', { task_id: workflowId, description: 'Implement: Add the repeat helper', usage: { total_tokens: 2000, tool_uses: 5, duration_ms: Date.now() - startedAtMs }, workflow_progress: wfProgress }));
+    this.emit(this.sys('task_progress', { task_id: agentId, description: 'Reading src/app.ts', subagent_type: 'reviewer', last_tool_name: 'Read', usage: { total_tokens: 900, tool_uses: 2, duration_ms: Date.now() - startedAtMs } }));
+
+    writeAgentsDisk(sessionDir, { agentId, runId, wfa, toolUseId, model, sid: S.sid, cwd: S.cwd, branch: S.branch });
+    this.agentsState = {
+      runId, workflowId, agentId, sessionDir, startedAtMs, wfProgress, model,
+      scriptPath: path.join(sessionDir, 'workflows', 'scripts', `Verify-${runId}.js`),
+      agentMetaPath: path.join(sessionDir, 'subagents', `agent-${agentId}.meta.json`),
+      live: new Set([workflowId, agentId]),
+    };
+  }
+
+  /** Scenario `agents`: launch background work, then finish the main turn (leaving it running) — or, on /permission/i, raise a Write permission. */
+  async agentsTurn(turn, started, promptText) {
+    const S = this.S;
+    this.launchBackgroundAgents();
+    if (/permission/i.test(promptText)) {
+      // Leaves a pending permission while the background tasks run, so `awaiting` can win over the running-background rule.
+      await this.permissionTurn(turn, started, promptText);
+      return;
+    }
+    const reply = `Started background work (a sub-agent and the Verify workflow) for: ${promptText}`;
+    const usage = this.usageFor(24, promptText.length);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage, started }));
+  }
+
+  /** Honour a stop_task control request: settle the named background task (emit a `stopped` task_notification + an updated level signal). */
+  handleStopTask(taskId) {
+    const st = this.agentsState;
+    if (!st || !st.live.has(taskId)) return;
+    st.live.delete(taskId);
+    if (taskId === st.workflowId) {
+      // The run has ended: write the snapshot (status killed -> stopped) so the disk view agrees, then notify.
+      writeRunSnapshot(st, 'killed');
+      this.emit(this.sys('task_notification', { task_id: taskId, status: 'stopped', summary: 'Dynamic workflow "Verify" was stopped' }));
+    } else if (taskId === st.agentId) {
+      // A stopped agent's authoritative marker is stoppedByUser in its meta (research-agents §1.3).
+      try {
+        const m = readJson(st.agentMetaPath) || {};
+        m.stoppedByUser = true;
+        writeJsonAtomic(st.agentMetaPath, m);
+      } catch {
+        /* best effort */
+      }
+      this.emit(this.sys('task_notification', { task_id: taskId, status: 'stopped', summary: 'Agent "Review the diff" was stopped', usage: { total_tokens: 900, tool_uses: 2, duration_ms: 3200 } }));
+    }
+    this.emit(this.sys('background_tasks_changed', { tasks: [...st.live].map((id) => ({ task_id: id, task_type: id === st.workflowId ? 'local_workflow' : 'local_agent' })) }));
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// agents scenario disk fixtures (SYNTHETIC; research-agents §2). All under the session dir projects/<slug>/<sid>/.
+
+function writeJsonl(file, records) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${records.map((r) => JSON.stringify(r)).join('\n')}\n`);
+}
+
+/** A tiny two-record sub-agent transcript (isSidechain:true, agentId on every record; research-agents §2.2). */
+function agentTranscriptRecords(o) {
+  const base = (type, parentUuid) => ({
+    parentUuid, isSidechain: true, userType: 'external', cwd: o.cwd, sessionId: o.sid, version: VERSION,
+    gitBranch: o.branch, entrypoint: 'cli', type, agentId: o.agentId,
+  });
+  const t0 = Date.now() - 5000;
+  const u = uuid();
+  const a = uuid();
+  return [
+    { ...base('user', null), uuid: u, promptId: `prompt_${rand(6)}`, message: { role: 'user', content: o.userText }, timestamp: new Date(t0).toISOString() },
+    { ...base('assistant', u), uuid: a, requestId: `req_${rand(8)}`, message: { id: `msg_${rand(8)}`, type: 'message', role: 'assistant', model: o.model, content: [{ type: 'text', text: o.assistantText }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 4, cache_creation_input_tokens: 100, cache_read_input_tokens: 2000, output_tokens: 20 } }, timestamp: new Date(t0 + 1000).toISOString() },
+  ];
+}
+
+function writeAgentsDisk(sessionDir, o) {
+  const subagents = path.join(sessionDir, 'subagents');
+  const runDir = path.join(subagents, 'workflows', o.runId);
+  // Standalone Agent-tool sub-agent: transcript + meta (no status/end time in the meta; §2.3).
+  writeJsonl(path.join(subagents, `agent-${o.agentId}.jsonl`), agentTranscriptRecords({ sid: o.sid, cwd: o.cwd, branch: o.branch, agentId: o.agentId, model: o.model, userText: 'Review the diff for regressions', assistantText: 'I reviewed the diff and left a couple of notes.' }));
+  writeJsonAtomic(path.join(subagents, `agent-${o.agentId}.meta.json`), { agentType: 'reviewer', description: 'Review the diff', toolUseId: o.toolUseId, spawnDepth: 1, requestShape: 'background', requestNonInteractive: true, model: o.model });
+  // Workflow journal: agent 0 done, agents 1 & 2 started without a result (still running; §2.4).
+  writeJsonl(path.join(runDir, 'journal.jsonl'), [
+    { type: 'launched', runId: o.runId, timestamp: new Date().toISOString() },
+    { type: 'started', key: '0', agentId: o.wfa[0], label: 'Draft the plan', phase: 'Plan' },
+    { type: 'result', key: '0', agentId: o.wfa[0], result: 'ok' },
+    { type: 'started', key: '1', agentId: o.wfa[1], label: 'Add the repeat helper', phase: 'Implement' },
+    { type: 'started', key: '2', agentId: o.wfa[2], label: 'Run the tests', phase: 'Verify' },
+  ]);
+  // One workflow-agent transcript + meta (drawer target, resolved by runId + agentId).
+  writeJsonl(path.join(runDir, `agent-${o.wfa[1]}.jsonl`), agentTranscriptRecords({ sid: o.sid, cwd: o.cwd, branch: o.branch, agentId: o.wfa[1], model: o.model, userText: 'Add the repeat helper to the scheduler', assistantText: 'Added the helper and a unit test.' }));
+  writeJsonAtomic(path.join(runDir, `agent-${o.wfa[1]}.meta.json`), { agentType: 'workflow-subagent', description: 'Add the repeat helper', spawnDepth: 2, workflowPhase: 1, requestShape: 'background', requestNonInteractive: true, model: o.model });
+  // Persisted workflow script with the `meta` literal the disk reader regex-matches for name/phases (the reader never keeps the text).
+  const script = "export const meta = {\n  name: 'Verify',\n  description: 'Verify the changes',\n  phases: [\n    { title: 'Plan' },\n    { title: 'Implement' },\n    { title: 'Verify' },\n  ],\n};\nexport default async function run() { /* placeholder */ }\n";
+  fs.mkdirSync(path.join(sessionDir, 'workflows', 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(sessionDir, 'workflows', 'scripts', `Verify-${o.runId}.js`), script);
+}
+
+/** The run snapshot workflows/<runId>.json, written only when the run ends (§2.5). status: completed | failed | killed. */
+function writeRunSnapshot(st, status) {
+  writeJsonAtomic(path.join(st.sessionDir, 'workflows', `${st.runId}.json`), {
+    runId: st.runId, timestamp: new Date().toISOString(), taskId: st.workflowId, scriptPath: st.scriptPath,
+    status, workflowName: 'Verify', summary: 'Verify the changes', title: 'Verify', startTime: st.startedAtMs,
+    defaultModel: st.model, phases: [{ title: 'Plan' }, { title: 'Implement' }, { title: 'Verify' }],
+    agentCount: 3, durationMs: Math.max(0, Date.now() - st.startedAtMs), totalTokens: 2000, totalToolCalls: 5,
+    logs: [], workflowProgress: st.wfProgress,
+  });
 }
 
 function sumUsage(a, b) {
@@ -1716,6 +1872,13 @@ function streamJsonMode(args) {
           sources: [],
           applied: { model: S.model, effort: appliedEffort(S.model, S.effortLevel), advisor: null, ultracode: false },
         });
+      case 'stop_task': {
+        // research-agents §1.3: response is {}, errors on a non-string id; afterwards a `stopped` task_notification arrives.
+        const taskId = req.task_id;
+        if (typeof taskId !== 'string' || !taskId) return failure(id, 'stop_task requires a string task_id');
+        engine.handleStopTask(taskId);
+        return success(id, {});
+      }
       case 'set_max_thinking_tokens':
       case 'reload_plugins':
       case 'reload_skills':
