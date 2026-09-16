@@ -24,6 +24,9 @@ export const MAX_AGENTS = 20;
 const SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024;
 /** Only the first bytes of a workflow script are scanned for its `meta` literal; the script text is never retained (hard rule). */
 const SCRIPT_SCAN_BYTES = 128 * 1024;
+/** A run's journal.jsonl is read up to this cap: real journals are < 1.5 MB, but a resumed run with large agent results can grow
+ *  unboundedly, and only the small started/result/failed events are needed. Covers every real journal fully; bounds the rest. */
+const JOURNAL_MAX_BYTES = 4 * 1024 * 1024;
 /** A standalone agent counts as actively running only if its transcript was written within this window (the CLI's stall watchdog, §4.6). */
 const AGENT_ACTIVE_MS = 180_000;
 
@@ -42,6 +45,15 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const isLiveStatus = (s: BgStatus): boolean => s === 'running' || s === 'queued' || s === 'paused';
+
+/**
+ * When a workflow has finished, its journal/snapshot can still hold agents left in `running`/`queued` (a run that was stopped or
+ * ended before every agent settled). The CLI marks those as errored ("Workflow ended before completion", research-agents §1.2), so
+ * a finished workflow never renders a spinner next to a sub-agent that will never progress.
+ */
+function reconcileTerminalAgents(agents: WorkflowAgentView[]): void {
+  for (const a of agents) if (a.state === 'running' || a.state === 'queued') a.state = 'error';
+}
 
 /** Collapse whitespace and clip to n code points (ellipsis on overflow). */
 function cap(s: string | undefined, n = 200): string | undefined {
@@ -119,20 +131,23 @@ export function sortBackgroundTasks(tasks: BackgroundTask[]): BackgroundTask[] {
 export function mergeBackgroundTasks(live: readonly BackgroundTask[], disk: readonly BackgroundTask[]): BackgroundTask[] {
   const byId = new Map<string, BackgroundTask>();
   const liveIds = new Set<string>();
-  const liveRunningWorkflowNames = new Set<string>();
+  const liveWorkflowNames = new Set<string>();
   for (const t of live) {
     byId.set(t.id, t);
     liveIds.add(t.id);
-    if (t.kind === 'workflow' && isLiveStatus(t.status)) {
+    // Track EVERY live workflow's name (not only running ones): a workflow's live id (`w<8>`) and its disk id (`runId`) always
+    // differ, so a disk row for the same run must be dropped whether it is still running or has since finished — else a completed
+    // run appears twice (Finished group + inflated `total`).
+    if (t.kind === 'workflow') {
       const key = (t.name ?? t.title ?? '').trim();
-      if (key) liveRunningWorkflowNames.add(key);
+      if (key) liveWorkflowNames.add(key);
     }
   }
   for (const d of disk) {
     if (liveIds.has(d.id)) continue; // live wins
-    if (d.kind === 'workflow' && isLiveStatus(d.status)) {
+    if (d.kind === 'workflow') {
       const key = (d.name ?? d.title ?? '').trim();
-      if (key && liveRunningWorkflowNames.has(key)) continue; // already tracked live (ids differ)
+      if (key && liveWorkflowNames.has(key)) continue; // same run already tracked live (ids differ: w<8> vs runId)
     }
     byId.set(d.id, d);
   }
@@ -148,6 +163,7 @@ interface WorkflowCandidate {
   snapshotPath?: string; // workflows/<runId>.json (present => finished)
   liveDir?: string; // subagents/workflows/<runId> (present => a run dir on disk)
   mtimeMs: number;
+  birthMs?: number; // the run's journal creation time (the real start, for elapsed)
 }
 
 async function collectWorkflows(
@@ -172,12 +188,13 @@ async function collectWorkflows(
       const liveDir = path.join(runsDir, runId);
       const key = `${dir}::${runId}`;
       const existing = byRunId.get(key);
-      const journalMtime = await mtimeOf(path.join(liveDir, 'journal.jsonl'));
+      const { mtimeMs: journalMtime, birthMs } = await statMs(path.join(liveDir, 'journal.jsonl'));
       if (existing) {
         existing.liveDir = liveDir;
         existing.mtimeMs = Math.max(existing.mtimeMs, journalMtime);
+        existing.birthMs = birthMs || existing.birthMs;
       } else {
-        byRunId.set(key, { runId, dir, liveDir, mtimeMs: journalMtime });
+        byRunId.set(key, { runId, dir, liveDir, mtimeMs: journalMtime, birthMs });
       }
     }
   }
@@ -235,6 +252,7 @@ async function buildWorkflow(c: WorkflowCandidate, parentAlive: boolean): Promis
     }
     const agentCount = num(snapshot.agentCount);
     workflow.agentCount = agentCount ?? workflow.agents.length;
+    reconcileTerminalAgents(workflow.agents); // a finished run keeps no live agent dots (stopped/ended before every agent settled)
     return task;
   }
 
@@ -249,8 +267,22 @@ async function buildWorkflow(c: WorkflowCandidate, parentAlive: boolean): Promis
   }
   if (meta?.phases.length) workflow.phases = meta.phases;
   else workflow.phases = phasesFromAgents(agents);
-  task.startedAt = c.mtimeMs;
-  if (!parentAlive) task.endedAt = c.mtimeMs;
+
+  if (c.snapshotPath) {
+    // A snapshot FILE exists but could not be parsed (corrupt, a mid-write read, or > SNAPSHOT_MAX_BYTES). Its presence alone means
+    // the run FINISHED (research-agents §2.5), so mark it terminal (outcome unknown) rather than leaving it 'running' — else one
+    // unreadable snapshot would peg the whole session 'running' forever via the mission-status rule.
+    task.status = 'ended';
+    task.endedAt = c.mtimeMs;
+    if (c.birthMs) task.startedAt = c.birthMs;
+    reconcileTerminalAgents(workflow.agents);
+  } else {
+    task.startedAt = c.birthMs || c.mtimeMs; // the run's start (birthtime), not its last activity — so elapsed is right
+    if (!parentAlive) {
+      task.endedAt = c.mtimeMs;
+      reconcileTerminalAgents(workflow.agents);
+    }
+  }
   return task;
 }
 
@@ -361,7 +393,7 @@ function buildProgressAgent(
  */
 async function readJournalAgents(journalPath: string): Promise<WorkflowAgentView[]> {
   if (!existsSync(journalPath)) return [];
-  const records = await readJsonlRecords(journalPath).catch(() => [] as unknown[]);
+  const records = await readJsonlRecords(journalPath, { limitBytes: JOURNAL_MAX_BYTES }).catch(() => [] as unknown[]);
   const order = new Map<string, number>();
   const views = new Map<string, WorkflowAgentView>();
   for (const rec of records) {
@@ -452,6 +484,7 @@ interface AgentCandidate {
   jsonlPath: string;
   metaPath: string;
   mtimeMs: number;
+  birthMs: number;
 }
 
 async function collectAgents(
@@ -468,12 +501,14 @@ async function collectAgents(
       if (!name.startsWith('agent-') || !name.endsWith('.jsonl')) continue;
       const jsonlPath = path.join(subagents, name);
       const base = name.slice(0, -'.jsonl'.length);
+      const { mtimeMs, birthMs } = await statMs(jsonlPath);
       candidates.push({
         agentId: base.slice('agent-'.length),
         dir,
         jsonlPath,
         metaPath: path.join(subagents, `${base}.meta.json`),
-        mtimeMs: await mtimeOf(jsonlPath),
+        mtimeMs,
+        birthMs,
       });
     }
   }
@@ -511,7 +546,7 @@ async function buildAgent(c: AgentCandidate, parentAlive: boolean, now: number):
     background: !(isObj(meta) && meta.requestShape === 'foreground'),
     title: 'Agent',
     source: 'disk',
-    startedAt: c.mtimeMs,
+    startedAt: c.birthMs || c.mtimeMs, // the transcript's creation = the agent's start (mtime is last activity)
   };
   if (status === 'stopped') task.endedAt = c.mtimeMs;
   if (isObj(meta)) {
@@ -551,6 +586,17 @@ async function mtimeOf(file: string): Promise<number> {
     return (await fsp.stat(file)).mtimeMs;
   } catch {
     return 0;
+  }
+}
+
+/** mtime (last activity) and a best-effort creation time (birthtime, else ctime) for a file — the latter is the real start time. */
+async function statMs(file: string): Promise<{ mtimeMs: number; birthMs: number }> {
+  try {
+    const st = await fsp.stat(file);
+    const birth = st.birthtimeMs > 0 ? st.birthtimeMs : st.ctimeMs || st.mtimeMs;
+    return { mtimeMs: st.mtimeMs, birthMs: birth };
+  } catch {
+    return { mtimeMs: 0, birthMs: 0 };
   }
 }
 

@@ -36,6 +36,28 @@ describe('missionStatus (ARCHITECTURE §3)', () => {
     expect(missionStatus(live('idle'), { lastTurnOk: true, hasUncommittedChanges: false })).toBe('idle');
     expect(missionStatus(undefined, ok)).toBe('idle');
   });
+
+  // Background-task rule (owner feedback, AGENTS_SPEC §B): any running background task keeps the session `running`.
+  describe('running background tasks', () => {
+    it('an idle main turn with a running background task is running, not review/idle', () => {
+      expect(missionStatus(live('idle'), { ...ok, backgroundTasks: { running: 1 } })).toBe('running');
+      // even with no changes to review
+      expect(missionStatus(live('idle'), { lastTurnOk: true, hasUncommittedChanges: false, backgroundTasks: { running: 2 } })).toBe('running');
+    });
+    it('a disk-only (no live state) session with a running background task is running', () => {
+      // terminal / external session: SessionManager passes diskBackgroundCounts here with no live state.
+      expect(missionStatus(undefined, { lastTurnOk: false, hasUncommittedChanges: false, backgroundTasks: { running: 1 } })).toBe('running');
+      expect(missionStatus(undefined, { lastTurnOk: false, hasUncommittedChanges: false, backgroundTasks: { running: 0 } })).toBe('idle');
+    });
+    it('a pending permission still wins over running background work', () => {
+      expect(missionStatus(live('requires_action', { pendingPermissions: [permission()] }), { ...ok, backgroundTasks: { running: 3 } })).toBe('awaiting');
+      expect(missionStatus(live('limited'), { ...ok, backgroundTasks: { running: 1 } })).toBe('awaiting');
+    });
+    it('running===0 (a present-but-empty counts object) does not change any existing outcome', () => {
+      expect(missionStatus(live('idle'), { ...ok, backgroundTasks: { running: 0 } })).toBe('review');
+      expect(missionStatus(live('idle'), { lastTurnOk: true, hasUncommittedChanges: false, backgroundTasks: { running: 0 } })).toBe('idle');
+    });
+  });
 });
 
 describe('missionActivity', () => {

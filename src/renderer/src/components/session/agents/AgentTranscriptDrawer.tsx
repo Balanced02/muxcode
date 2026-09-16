@@ -70,6 +70,22 @@ export function AgentTranscriptDrawer({ conversationId, target, onClose }: Agent
     // Re-fetch only when the identified agent changes (not on every parent render).
   }, [conversationId, key]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // First-class Escape-to-close (capture phase), independent of Radix layer ordering: the Agents-tab toolbar tooltip that is open
+  // right when the user opens a row sits above this Dialog in Radix's DismissableLayer stack and would otherwise swallow the first
+  // Escape, so the drawer needed two presses. Closing here on the first press keeps the panel's core interaction responsive.
+  useEffect(() => {
+    if (!target) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [target, onClose]);
+
   const Icon = target ? kindIcon(target.kind) : MessagesSquare;
   const capped = status === 'ready' && items.length >= TRANSCRIPT_LIMIT;
 

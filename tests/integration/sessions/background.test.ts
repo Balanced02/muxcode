@@ -126,6 +126,12 @@ describe('background work (agents scenario)', () => {
     // `limit` caps how many records come back; an unknown agent yields [].
     expect(await H.sm.agentTranscript(conv.id, { agentId: agent.id, limit: 1 })).toHaveLength(1);
     expect(await H.sm.agentTranscript(conv.id, { agentId: 'a0000000000000000' })).toEqual([]);
+
+    // Path traversal is rejected: a crafted agentId/runId must not escape the session dir to read another profile's transcript.
+    for (const bad of ['../../../../etc/passwd', '..%2f..', 'a/../../secret', '..']) {
+      expect(await H.sm.agentTranscript(conv.id, { agentId: bad })).toEqual([]);
+      expect(await H.sm.agentTranscript(conv.id, { agentId: agent.id, runId: bad })).toEqual([]);
+    }
   });
 
   it('reads background work from disk only when MuxCode holds no live process (terminal/external view)', async () => {

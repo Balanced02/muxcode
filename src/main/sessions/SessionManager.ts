@@ -180,6 +180,14 @@ function segmentKey(seg: Segment, transcriptStat: string, subagentsStat: string)
 
 const isObject = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isPermissionMode = (v: unknown): v is PermissionMode => typeof v === 'string' && (PERMISSION_MODES as readonly string[]).includes(v);
+/** A renderer/wire-supplied id (agentId, runId) safe to join into a filesystem path: no separators, NUL, or `..` traversal. */
+const isSafeIdSegment = (s: string): boolean =>
+  s.length > 0 && s.length <= 128 && !/[/\\\0]/.test(s) && s !== '.' && s !== '..' && !s.includes('..');
+/** True when `p` resolves strictly inside `base` (defence in depth after isSafeIdSegment). */
+const isInsideDir = (base: string, p: string): boolean => {
+  const rel = path.relative(base, p);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
 const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const ownerOf = (conversationId: string): string => `chat:${conversationId}`;
 
@@ -1450,21 +1458,27 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private async locateAgentTranscript(conversationId: string, agentId: string, runId: string | undefined): Promise<string | undefined> {
     const conv = this.o.store.getConversation(conversationId);
     if (!conv) return undefined;
+    // agentId / runId arrive from the renderer and the CLI wire (task_started.task_id, workflow_progress.agentId, runId). Reject any
+    // that could escape the session dir BEFORE joining them into a path — a traversal here would read an arbitrary .jsonl on disk,
+    // e.g. another account's chat transcript (real names/emails), violating "never read a profile the app did not create".
+    if (!isSafeIdSegment(agentId) || (runId !== undefined && !isSafeIdSegment(runId))) return undefined;
     const file = `agent-${agentId}.jsonl`;
     for (const dir of this.sessionDirs(conv)) {
-      const direct = runId ? path.join(dir, 'subagents', 'workflows', runId, file) : path.join(dir, 'subagents', file);
-      if (existsSync(direct)) return direct;
+      const base = path.join(dir, 'subagents');
+      const direct = runId ? path.join(base, 'workflows', runId, file) : path.join(base, file);
+      if (isInsideDir(base, direct) && existsSync(direct)) return direct;
       if (!runId) {
         // A workflow agent whose runId was not supplied: scan the run dirs for its file.
         let runIds: string[] = [];
         try {
-          runIds = await fsp.readdir(path.join(dir, 'subagents', 'workflows'));
+          runIds = await fsp.readdir(path.join(base, 'workflows'));
         } catch {
           runIds = [];
         }
         for (const rid of runIds) {
-          const p = path.join(dir, 'subagents', 'workflows', rid, file);
-          if (existsSync(p)) return p;
+          if (!isSafeIdSegment(rid)) continue;
+          const p = path.join(base, 'workflows', rid, file);
+          if (isInsideDir(base, p) && existsSync(p)) return p;
         }
       }
     }
@@ -1494,9 +1508,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (this.disposed || this.lives.get(live.id) !== live) return;
     live.bgLastEmit = this.now();
     const parentAlive = this.procAlive(live);
-    const liveTasks = materialiseBackground(live.bg, { parentAlive });
     const disk = await this.backgroundDiskFor(live.id, parentAlive);
     if (this.disposed || this.lives.get(live.id) !== live) return;
+    // Re-sample liveness AFTER the disk await and materialise the live tasks then: the process may have exited (or another emit may
+    // have overtaken us) while we awaited, and a late emit must not publish a stale 'running' snapshot as the final state — that would
+    // leave the Agents panel showing live tasks with a dead Stop button until the next frame or a refetch.
+    const parentAliveNow = this.procAlive(live);
+    const liveTasks = materialiseBackground(live.bg, { parentAlive: parentAliveNow });
     const tasks = mergeBackgroundTasks(liveTasks, disk);
     // A session that has never had any background task (a plain chat turn; system/init alone bumps the epoch and gets us here) stays
     // untouched — no session.background and no backgroundTasks on its state/summary. Once any task exists, `total` keeps this truthy.

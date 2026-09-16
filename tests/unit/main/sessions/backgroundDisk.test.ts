@@ -98,6 +98,32 @@ describe('backgroundDisk workflows', () => {
     expect(dead!.endedAt).toBeDefined();
   });
 
+  it('treats a present-but-unparseable run snapshot as finished (not running), even with a live parent', async () => {
+    // The snapshot is written only when a run ENDS (§2.5); its PRESENCE means finished. A corrupt/truncated/oversized snapshot that
+    // cannot be parsed must NOT fall back to `running` — one bad file would otherwise peg the whole session `running` via the mission rule.
+    writeJournal('wf_cccc3333-abc', [{ type: 'started', key: '0', agentId: 'a0', label: 'Working', phase: 'Go' }]);
+    const snap = path.join(dir, 'workflows', 'wf_cccc3333-abc.json');
+    fs.mkdirSync(path.dirname(snap), { recursive: true });
+    fs.writeFileSync(snap, '{ "runId": "wf_cccc3333-abc", "status": "comple'); // truncated JSON
+    const [wf] = await run({ parentAlive: true });
+    expect(wf!.status).toBe('ended'); // finished (outcome unknown), NOT running
+    expect(wf!.endedAt).toBeDefined();
+  });
+
+  it('a finished (stopped) workflow shows no still-running agent dots — leftover progress/queued agents become error', async () => {
+    writeSnapshot('wf_dddd4444-abc', {
+      runId: 'wf_dddd4444-abc', workflowName: 'Verify', status: 'killed', startTime: NOW - 60_000, timestamp: NOW,
+      workflowProgress: [
+        { type: 'workflow_agent', index: 0, label: 'done one', state: 'done', agentId: 'a0' },
+        { type: 'workflow_agent', index: 1, label: 'left running', state: 'progress', agentId: 'a1' },
+        { type: 'workflow_agent', index: 2, label: 'never started', state: 'start', agentId: 'a2' },
+      ],
+    });
+    const [wf] = await run({ parentAlive: false });
+    expect(wf!.status).toBe('stopped'); // killed -> stopped
+    expect(wf!.workflow?.agents.map((a) => a.state)).toEqual(['done', 'error', 'error']);
+  });
+
   it('reads a finished workflow from its run snapshot (status, name, phases, usage); killed⇒stopped, failed⇒failed', async () => {
     writeSnapshot('wf_cccc3333-abc', {
       runId: 'wf_cccc3333-abc', workflowName: 'Deploy', summary: 'Deploy the app', status: 'completed',
@@ -198,10 +224,17 @@ describe('mergeBackgroundTasks', () => {
     expect(merged[0]!.id).toBe('wLIVE1234');
   });
 
-  it('keeps a disk workflow whose live twin is no longer running (dedupe is by-name only while both run)', async () => {
-    const live = [bg({ id: 'wLIVE1234', kind: 'workflow', status: 'stopped', source: 'live', name: 'Verify' })];
-    const disk = [bg({ id: 'wf_disk1234-abc', kind: 'workflow', status: 'stopped', source: 'disk', name: 'Verify' })];
-    expect(mergeBackgroundTasks(live, disk)).toHaveLength(2);
+  it('drops a FINISHED disk workflow that matches a live workflow by name (same run: no duplicate, no inflated total)', async () => {
+    // A live chat workflow keeps its live id (w<8>) even after it finishes; its on-disk snapshot has the different runId. Deduping
+    // only while both are running would double-count the run once it finishes — the panel's Finished group and backgroundCounts.total.
+    const live = [bg({ id: 'wLIVE1234', kind: 'workflow', status: 'completed', source: 'live', name: 'Verify' })];
+    const disk = [bg({ id: 'wf_disk1234-abc', kind: 'workflow', status: 'completed', source: 'disk', name: 'Verify' })];
+    const merged = mergeBackgroundTasks(live, disk);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.id).toBe('wLIVE1234'); // live wins
+    // a distinct disk workflow (different name) is still kept
+    const disk2 = [...disk, bg({ id: 'wf_other9999-xyz', kind: 'workflow', status: 'completed', source: 'disk', name: 'Review' })];
+    expect(mergeBackgroundTasks(live, disk2)).toHaveLength(2);
   });
 });
 
