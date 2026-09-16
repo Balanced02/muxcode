@@ -2,14 +2,17 @@
 // the stores (the session in the route, its project and account) and run against uiStore / the stores / api. Pure builder + a hook.
 
 import {
-  ArrowLeftRight, CircleStop, FileText, Folder, FolderPlus, FolderSearch, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
+  ArrowLeftRight, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
   MessageSquarePlus, Moon, PencilLine, Settings, SquareTerminal, Sun, UserRoundPlus, Users, type LucideProps,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
-import type { Account, AccountUsageState, Project, SessionSummary } from '@shared/models';
+import type { Account, AccountUsageState, EffortLevel, Project, SessionSummary } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
+import { EFFORT_LEVELS, effortDescription, effortLabel } from '@shared/effort';
 import { api, errorMessage } from '../../lib/api';
+import { effortView } from '../../lib/effort';
 import { plural, tildify } from '../../lib/format';
+import { modelLabel } from '../../lib/models';
 import { routeProjectId, type Route } from '../../lib/router';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
@@ -105,6 +108,47 @@ async function continueOnBestAccount(c: PaletteContext, conversationId: string, 
   const ui = useUiStore.getState();
   if (target) ui.navigate({ name: 'handoff', conversationId, toAccountId: target });
   else ui.openSwitcher({ conversationId });
+}
+
+/**
+ * Effort-level commands for a session (DESIGN §6.6, ARCHITECTURE §5.8): every level as "Set effort: <Label>", with the levels the
+ * session's model does not accept listed disabled (`meta` says why, per the CLI's per-model clamp — shared/effort.ts), plus a
+ * "Default" entry for the model's default. Nothing when the model has no effort setting at all (e.g. Haiku). Runs
+ * `api.conversations.setEffort` (null = the model's default; a live process picks it up via apply_flag_settings).
+ */
+function effortCommands(summary: SessionSummary, current: Account | undefined): PaletteCommand[] {
+  const conversationId = summary.conversation.id;
+  const chosen = summary.conversation.model;
+  const running = summary.live?.model;
+  const view = effortView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.effort, live: summary.live });
+  if (view.supported.length === 0) return []; // the session's model takes no effort level
+  const modelName = modelLabel(chosen, running, current?.models);
+  const set = (level: EffortLevel | null) => () =>
+    api.conversations.setEffort(conversationId, level).catch(notifyError("Couldn't change the effort level"));
+  const out: PaletteCommand[] = EFFORT_LEVELS.map((level) => {
+    const supported = view.supported.includes(level);
+    const isCurrent = view.effective === level;
+    return {
+      id: `set-effort:${level}`,
+      section: 'session',
+      label: `Set effort: ${effortLabel(level)}`,
+      keywords: ['effort', 'reasoning', 'thinking', effortLabel(level).toLowerCase()],
+      meta: !supported ? `Not available for ${modelName}` : isCurrent ? 'Current effort' : effortDescription(level),
+      icon: Gauge,
+      disabled: !supported,
+      run: supported ? set(level) : () => {},
+    };
+  });
+  out.push({
+    id: 'set-effort:default',
+    section: 'session',
+    label: 'Set effort: Default',
+    keywords: ['effort', 'reasoning', 'model default'],
+    meta: summary.conversation.effort == null ? 'Current effort' : "The model's default",
+    icon: Gauge,
+    run: set(null),
+  });
+  return out;
 }
 
 export function buildCommands(c: PaletteContext): PaletteCommand[] {

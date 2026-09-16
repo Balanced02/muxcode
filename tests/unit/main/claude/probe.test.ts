@@ -19,8 +19,10 @@ describe('probe helpers', () => {
       null as never,
       { value: '' },
     ] })).toEqual([
-      { value: 'default', displayName: 'Default (recommended)', description: 'Opus for complex work' },
-      { value: 'haiku', displayName: 'Haiku' },
+      // CLI 2.1.273 omits the effort fields on a model without effort, so a list where one entry describes effort marks the
+      // others supportsEffort:false (shared/effort.ts, probe.ts modelsFromInitialize).
+      { value: 'default', displayName: 'Default (recommended)', description: 'Opus for complex work', supportsEffort: true },
+      { value: 'haiku', displayName: 'Haiku', supportsEffort: false },
     ]);
     expect(modelsFromInitialize({})).toBeUndefined();
   });
