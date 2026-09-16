@@ -105,6 +105,29 @@ describe('entering bypass respawns with the gate flag', () => {
     expect(H.state(conv.id)!.permissionModePending).toBeFalsy();
   });
 
+  it('abandoning a queued bypass switch mid-turn (pick another mode) cancels the deferred respawn — no restart, no stuck pending', async () => {
+    H.settings.allowBypassPermissions = true;
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '10000';
+    setScenario(H.defaultProfile.dir, 'slow');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'Take your time');
+    await H.waitFor(() => (H.state(conv.id)?.phase === 'running' ? H.state(conv.id) : undefined), 'the running turn');
+
+    await H.sm.setPermissionMode(conv.id, 'bypassPermissions');   // mid-turn: defer a bypass respawn
+    expect(H.state(conv.id)!.permissionModePending).toBe(true);
+    expect(H.log()).toHaveLength(1);
+
+    await H.sm.setPermissionMode(conv.id, 'acceptEdits');         // change of mind mid-turn: applied live, cancels the queued respawn
+    expect(H.store.getConversation(conv.id)!.permissionMode).toBe('acceptEdits');   // the switch was applied + persisted
+    expect(H.state(conv.id)!.permissionModePending).toBeFalsy();  // no longer pending
+
+    setScenario(H.defaultProfile.dir, null);
+    await H.sm.interrupt(conv.id);                                // end the turn -> the cancelled respawn must NOT fire
+    await H.waitFor(() => (H.state(conv.id)?.phase === 'idle' ? true : undefined), 'the idle boundary');
+    expect(H.log()).toHaveLength(1);                              // no extra spawn (the bypass respawn was cancelled)
+    expect(notes(conv.id)).not.toContain(BYPASS_RESTART_NOTE);
+  });
+
   it('defers a bypass-OFF drop behind an active turn as pending, then clears it at the idle boundary', async () => {
     // B2/B4: turning the Settings opt-in off under a running-in-bypass session while a turn is active must DEFER the drop-to-Ask respawn
     // (never mid-turn) and surface it as pending, with the bypass-off transcript note.

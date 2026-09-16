@@ -32,24 +32,31 @@ const TONE_ICON: Record<PermissionBadgeInfo['tone'], string> = {
 
 export interface PermissionModeBadgeProps {
   mode: PermissionMode | undefined;
+  /** The mode is optimistic and not yet active — a bypass switch deferred to the next idle boundary (LiveSessionState.permissionModePending). */
+  pending?: boolean;
   /** Cramped surfaces (sidebar row, Mission card): a square icon-only chip instead of icon + label. */
   iconOnly?: boolean;
   className?: string;
 }
 
-/** Renders the Bypass / Plan badge, or nothing for the other modes. */
-export function PermissionModeBadge({ mode, iconOnly, className }: PermissionModeBadgeProps) {
+/** Renders the Bypass / Plan badge, or nothing for the other modes. A `pending` badge is muted and says it starts after the task. */
+export function PermissionModeBadge({ mode, pending, iconOnly, className }: PermissionModeBadgeProps) {
   const badge = permissionModeBadge(mode);
   if (!badge) return null;
   const { tone, label, Icon } = badge;
+  // While pending, the badge must NOT claim the mode is active (that is the exact confusion the pending state removes): muted, dashed,
+  // and a "starts when the current task finishes" title.
+  const title = pending ? `${label} starts when the current task finishes` : `Running in ${label} mode`;
+  const pendingCls = pending ? 'opacity-70 [border-style:dashed]' : '';
   if (iconOnly) {
     return (
       <span
-        aria-label={`${label} mode`}
-        title={`Running in ${label} mode`}
+        aria-label={pending ? `${label} mode pending` : `${label} mode`}
+        title={title}
         data-testid="permission-mode-badge"
         data-mode={mode}
-        className={cn('inline-flex size-[16px] shrink-0 items-center justify-center rounded-[4px] border', TONE_PILL[tone], className)}
+        data-pending={pending || undefined}
+        className={cn('inline-flex size-[16px] shrink-0 items-center justify-center rounded-[4px] border', TONE_PILL[tone], pendingCls, className)}
       >
         <Icon size={10} strokeWidth={2.2} aria-hidden className={TONE_ICON[tone]} />
       </span>
@@ -57,12 +64,14 @@ export function PermissionModeBadge({ mode, iconOnly, className }: PermissionMod
   }
   return (
     <span
-      title={`Running in ${label} mode`}
+      title={title}
       data-testid="permission-mode-badge"
       data-mode={mode}
+      data-pending={pending || undefined}
       className={cn(
         'inline-flex h-[18px] shrink-0 items-center gap-1 rounded-chip border px-1.5 text-[10.5px] font-semibold whitespace-nowrap',
         TONE_PILL[tone],
+        pendingCls,
         className,
       )}
     >

@@ -37,13 +37,15 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
   const selected = selectedModelValue(chosen, models);
   const effort = effortView({ models: account?.models, model: chosen ?? running, requested: conversation?.effort, live });
   const ultra = ultracodeView({ models: account?.models, model: chosen ?? running, requested: conversation?.ultracode, live });
-  // Ultracode forces xhigh effort (SDK Settings.ultracode); reflect that in the pill and the Effort control without fighting the user.
-  const effortValue = ultra.on ? 'xhigh' : effort.effective;
-  const effortPillLabel = ultra.on ? effortLabel('xhigh') : effort.label;
+  // Ultracode forces xhigh effort (SDK Settings.ultracode), but ONLY on a model that can actually run it — a stored preference on an
+  // xhigh-incapable model must not render as an active "Extra high" (the toggle beside it is disabled with "Needs an xhigh-capable model").
+  const ultraActive = ultra.on && ultra.supported;
+  const effortValue = ultraActive ? 'xhigh' : effort.effective;
+  const effortPillLabel = ultraActive ? effortLabel('xhigh') : effort.label;
   const text = effortPillLabel ? `${name} · ${effortPillLabel}` : name;
   const modelName = modelOptionName(findModelOption(models, chosen ?? running) ?? findModelOption(models, 'default') ?? { value: name, displayName: name });
 
-  const note = ultra.on
+  const note = ultraActive
     ? { tone: 'muted' as const, text: 'Ultracode runs Extra high effort with workflow orchestration.' }
     : effort.supported.length === 0
       ? { tone: 'muted' as const, text: `${modelName} has no effort setting.` }

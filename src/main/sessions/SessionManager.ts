@@ -539,12 +539,19 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * "ultracode is not available" rejection reverts the stored value with a warn notice. session.state is emitted.
    */
   async setUltracode(conversationId: string, on: boolean): Promise<void> {
-    this.conv(conversationId);
+    const prev = this.conv(conversationId).ultracode === true;
     const next = on === true;
     this.o.store.updateConversation(conversationId, { ultracode: next });
     const live = this.lives.get(conversationId);
     if (live) {
-      await this.syncUltracode(live, next, { force: true });
+      try {
+        // syncUltracode reverts the store itself on the "ultracode is not available" rejection; on any OTHER (unexpected) error it
+        // rethrows, so undo the optimistic store write here to keep it in step with the live process.
+        await this.syncUltracode(live, next, { force: true });
+      } catch (e) {
+        this.o.store.updateConversation(conversationId, { ultracode: prev });
+        throw e;
+      }
       this.emitState(live, { summaries: false });
     }
   }
@@ -595,6 +602,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
       await this.runRespawn(live, BYPASS_RESTART_NOTE);
       return;
+    }
+
+    // The user abandoned a queued bypass switch by picking another mode: cancel the deferred bypass-ENABLE respawn so it does not fire
+    // spuriously at the next idle boundary (a needless restart with a false "enable bypass" note) and clear the stale pending chip. A
+    // genuine bypass-OFF drop respawn (BYPASS_OFF_NOTE) is left alone.
+    if (live && mode !== 'bypassPermissions' && live.pendingRespawn?.note === BYPASS_RESTART_NOTE) {
+      live.pendingRespawn = undefined;
+      this.clearPermissionModePending(live);
     }
 
     // (c) Other modes, and bypass on a process already launched with the flag: switch the running process live + persist, with a revert
@@ -2047,6 +2062,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!live.switching) live.state.phase = 'idle';
     // What this process was started with; the CLI's applied level (org caps, model downgrades) follows from get_settings.
     live.state.effort = { requested: plan.effort ?? null };
+    // A fresh CLI process ALWAYS starts with ultracode off (it is session-scoped, not persisted). Reset the live state so the
+    // non-force syncUltracode below detects on !== prev and actually re-applies the persisted Conversation.ultracode over the control
+    // protocol — otherwise a warm respawn (bypass respawn, continueOn, in-process resume) carries a stale requested:true and skips it.
+    live.state.ultracode = { requested: false };
     this.loadMcpBase(live, plan.account, plan.cwd);
     this.emitState(live);
     // Order model -> effort -> ultracode: model + effort ride the launch argv; ultracode has no CLI flag, so re-apply the persisted
@@ -2264,6 +2283,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.finishOpenItems(live);
     live.state.pendingPermissions = [];
     delete live.state.pid;
+    // A queued bypass respawn is moot now the process is gone (the next send spawns fresh with the persisted mode): drop it and its
+    // pending chip so the UI doesn't keep showing "Bypass starts when the current task finishes" on a dead/errored session. (onExit
+    // emits state below.)
+    live.pendingRespawn = undefined;
+    live.state.permissionModePending = undefined;
     // Everything this process wrote is in the items already (live frames): the transcripts as they are now are the loaded history, so an
     // idle session re-reads them only once something else (a Claude terminal, another app) writes the session (checkFresh).
     const conv = this.o.store.getConversation(live.id);

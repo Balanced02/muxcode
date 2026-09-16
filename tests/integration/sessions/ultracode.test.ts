@@ -80,6 +80,23 @@ describe('setUltracode over the control protocol', () => {
     await H.waitFor(() => (ultracodeCalls(flags).filter((s) => s.ultracode === true).length >= 2 ? true : undefined), 're-applied ultracode on resume');
   });
 
+  it('re-applies ultracode on an in-process WARM respawn (stop then send in the same manager — not a cold restart)', async () => {
+    // Regression: a fresh CLI process always starts with ultracode off; the spawn re-apply must reset live.state.ultracode so the
+    // non-force syncUltracode detects the change. Without the reset, a carried-over requested:true made the guard skip the re-apply and
+    // the new process ran WITHOUT ultracode while the UI still showed it on.
+    const flags = H.h.path('flags.log');
+    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.setUltracode(conv.id, true);
+    expect(ultracodeCalls(flags).filter((s) => s.ultracode === true)).toHaveLength(1);
+
+    await H.sm.stop(conv.id);                 // the process exits; the Live entry is KEPT in this same manager (warm)
+    await H.sendAndWait(conv.id, 'Again');     // a fresh process (ultracode off) -> the persisted preference must be re-applied
+    await H.waitFor(() => (ultracodeCalls(flags).filter((s) => s.ultracode === true).length >= 2 ? true : undefined), 're-applied ultracode on the warm respawn');
+    expect(H.state(conv.id)!.ultracode?.applied).toBe(true);
+  });
+
   it('a "ultracode is not available" rejection reverts the stored + live value and warns', async () => {
     H.extraEnv.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE = '1';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });

@@ -389,7 +389,7 @@ export function SessionCard({ summary, account, now, projectName, onOpen }: Sess
         )}
         <span className="flex min-w-0 items-center gap-2">
           {account ? <AccountTag account={account} /> : <span className="text-[10px] text-text-4">no account</span>}
-          {modeBadge && <PermissionModeBadge mode={mode} iconOnly />}
+          {modeBadge && <PermissionModeBadge mode={mode} pending={s.live?.permissionModePending} iconOnly />}
           {agents > 0 && (
             <span
               className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-surface-2 px-1.5 py-0.5 text-[9.5px] font-medium text-text-3"

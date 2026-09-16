@@ -86,7 +86,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
       <span className="min-w-0 flex-1 truncate py-1" title={title} data-session-title>
         {title}
       </span>
-      {modeBadge && <PermissionModeBadge mode={mode} iconOnly />}
+      {modeBadge && <PermissionModeBadge mode={mode} pending={summary.live?.permissionModePending} iconOnly />}
       {agents > 0 && (
         <span
           aria-hidden

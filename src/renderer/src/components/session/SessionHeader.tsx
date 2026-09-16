@@ -58,7 +58,7 @@ export function SessionHeader({ conversationId, conversation, items, earlier, li
         </div>
       </div>
 
-      <PermissionModeBadge mode={live?.permissionMode ?? conversation?.permissionMode} />
+      <PermissionModeBadge mode={live?.permissionMode ?? conversation?.permissionMode} pending={live?.permissionModePending} />
 
       <AgentsPill conversationId={conversationId} />
 
