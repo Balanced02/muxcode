@@ -1,0 +1,74 @@
+// Native application menu → renderer actions (ARCHITECTURE §5.10, src/main/menu.ts). Main sends one `menu` MuxEvent per click or
+// accelerator; items that mirror a keyboard shortcut run the same path as the key (runShortcut: view overrides, sign-in pause,
+// default action), so the menu and the keydown registry never both act on one key press (the registry skips MENU_OWNED_SHORTCUTS).
+
+import type { MenuAction, MuxEvent } from '@shared/ipc';
+import { pickAndAddProject } from '../components/home/projectActions';
+import { useAppStore } from '../state/appStore';
+import { useSessionStore } from '../state/sessionStore';
+import { useUiStore } from '../state/uiStore';
+import { runShortcut, type ShortcutId } from './shortcuts';
+
+/** Menu actions that are exactly a registry shortcut. */
+export const MENU_SHORTCUT: Readonly<Partial<Record<MenuAction, ShortcutId>>> = {
+  settings: 'settings',
+  newSession: 'newSession',
+  newProject: 'newWorkspace',
+  toggleRightPanel: 'rightPanel',
+  toggleTerminal: 'terminal',
+  missionControl: 'mission',
+  commandPalette: 'palette',
+  switchAccount: 'switcher',
+};
+
+/** The conversation on screen (session or handoff route), if any. */
+function routeConversation(): string | undefined {
+  const route = useUiStore.getState().route;
+  return route.name === 'session' || route.name === 'handoff' ? route.conversationId : undefined;
+}
+
+export function runMenuAction(action: MenuAction): void {
+  const shortcut = MENU_SHORTCUT[action];
+  if (shortcut) {
+    runShortcut(shortcut);
+    return;
+  }
+  const ui = useUiStore.getState();
+  // Like the shortcuts: nothing opens or navigates underneath a sign-in in progress.
+  if (ui.signIn) return;
+  switch (action) {
+    case 'addProject':
+      if (ui.route.name !== 'onboarding') void pickAndAddProject();
+      return;
+    case 'toggleSidebar':
+      ui.toggleSidebar();
+      return;
+    case 'toggleTheme':
+      void useAppStore.getState().toggleTheme();
+      return;
+    case 'interruptSession': {
+      const id = routeConversation();
+      if (id) void useSessionStore.getState().interrupt(id);
+      return;
+    }
+    case 'renameSession': {
+      const route = ui.route;
+      if (route.name === 'session') ui.requestRename(route.conversationId);   // the header shows on every tab
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+/** Subscribes to `menu` events on a bridge's event stream. Returns an unsubscribe function. */
+export function connectMenuActions(onEvent: (cb: (e: MuxEvent) => void) => () => void): () => void {
+  return onEvent((e) => {
+    if (e.type !== 'menu') return;
+    try {
+      runMenuAction(e.action);
+    } catch (err) {
+      console.error('[menu] action failed', e.action, err);
+    }
+  });
+}

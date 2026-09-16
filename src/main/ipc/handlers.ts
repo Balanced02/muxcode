@@ -1,0 +1,370 @@
+// MuxHandlers built from the services (docs/ARCHITECTURE.md §5.10 handlers + guards). One handlers object per owner
+// (a renderer webContents), so the git watch refs and terminals a window opens can be released when it reloads, crashes or closes.
+// `satisfies MuxHandlers` below makes the typecheck prove that every MuxApi method (IPC_CHANNELS) has a handler.
+
+import path from 'node:path';
+import type { MuxHandlers } from '@shared/ipc';
+import type { AppSettings, BinaryInfo, DiscoveredSession } from '@shared/models';
+import { rankAccounts } from '@shared/usage/rank';
+import type { AccountService } from '../accounts/AccountService';
+import type { ActivityLog } from '../activity/ActivityLog';
+import type { FileService } from '../files/FileService';
+import type { GitService } from '../git/GitService';
+import type { RecentRepos } from '../repos/RecentRepos';
+import type { ElectronBindings } from '../services';
+import type { ConversationStore } from '../sessions/ConversationStore';
+import type { SessionManager } from '../sessions/SessionManager';
+import type { TranscriptIndex } from '../sessions/TranscriptIndex';
+import type { TerminalManager } from '../terminal/TerminalManager';
+import type { UsageMonitor } from '../usage/UsageMonitor';
+
+export interface HandlerDeps {
+  home: string;
+  userData: string;
+  electron: ElectronBindings;
+  settings: () => AppSettings;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  binary: () => BinaryInfo;
+  git: GitService;
+  files: FileService;
+  repos: RecentRepos;
+  activity: ActivityLog;
+  accounts: AccountService;
+  usage: UsageMonitor;
+  store: ConversationStore;
+  index: TranscriptIndex;
+  sessions: SessionManager;
+  terminals: TerminalManager;
+}
+
+/** What one owner (window) holds. `released` is set when the owner went away; late results of its calls are undone. */
+export interface HandlerScope {
+  owner: string;
+  released: boolean;
+  /** cwd -> git.watch refs this owner took (unwatch never goes below them, so another window's watch is never dropped). */
+  watches: Map<string, number>;
+  terminals: Set<string>;
+  handlers: MuxHandlers | undefined;
+}
+
+/** terminalId -> the owner scope that opened it and its conversation (shared by every owner). */
+export type TerminalOwners = Map<string, { scope: HandlerScope; conversationId: string }>;
+
+/** URL schemes app.openExternal may open (§5.10 guard): web pages (claude.ai / claude.com sign-in and docs) and mail links. */
+export const EXTERNAL_URL_PROTOCOLS: readonly string[] = ['https:', 'http:', 'mailto:'];
+
+/** Throws unless `url` parses and uses an allowed scheme. Returns the normalised URL string. */
+export function assertExternalUrl(url: unknown): string {
+  if (typeof url !== 'string' || url.length > 8_192) throw new Error('Refusing to open this link');
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('Refusing to open this link');
+  }
+  if (!EXTERNAL_URL_PROTOCOLS.includes(parsed.protocol)) throw new Error(`Refusing to open ${parsed.protocol} links`);
+  if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.hostname) throw new Error('Refusing to open this link');
+  return parsed.toString();
+}
+
+/** Throws unless `p` is an absolute path without NUL bytes (app.revealPath guard). */
+export function assertAbsolutePath(p: unknown, what = 'Path'): string {
+  if (typeof p !== 'string' || p === '' || p.includes('\0') || !path.isAbsolute(p)) throw new Error(`${what} must be an absolute path`);
+  return p;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwners: TerminalOwners): MuxHandlers {
+  const { accounts, activity, git, files, sessions, store, terminals, usage } = d;
+
+  /**
+   * cwd guard (§4, §5.10): git.*, files.* and accounts.mcpServers(…, cwd) only run in a known Project.path or Conversation.cwd
+   * (archived included), so a compromised renderer cannot read or commit anywhere else on disk.
+   */
+  const knownCwd = (cwd: unknown): cwd is string => {
+    if (typeof cwd !== 'string' || cwd === '') return false;
+    for (const p of store.listProjects()) {
+      if (p.path === cwd) return true;
+      if (store.listConversations(p.id, { includeArchived: true }).some((c) => c.cwd === cwd)) return true;
+    }
+    return false;
+  };
+  const guardCwd = (cwd: unknown): string => {
+    if (!knownCwd(cwd)) throw new Error(`Not a MuxCode project or session folder: ${typeof cwd === 'string' ? cwd : String(cwd)}`);
+    return cwd;
+  };
+  const projectForCwd = (cwd: string) => {
+    for (const p of store.listProjects()) {
+      if (p.path === cwd) return { project: p };
+      const c = store.listConversations(p.id, { includeArchived: true }).find((x) => x.cwd === cwd);
+      if (c) return { project: p, conversationId: c.id };
+    }
+    return undefined;
+  };
+
+  /** Closes every terminal of a conversation (claude and shell), whoever opened it: the chat or a removal must be the single writer. */
+  const closeTerminalsOf = async (conversationId: string): Promise<void> => {
+    const ids = new Set<string>();
+    for (const [id, t] of terminalOwners) if (t.conversationId === conversationId) ids.add(id);
+    const claude = terminals.claudeTerminalFor(conversationId);
+    if (claude) ids.add(claude);
+    await Promise.allSettled([...ids].map((id) => terminals.close(id)));
+    for (const id of ids) {
+      terminalOwners.get(id)?.scope.terminals.delete(id);
+      terminalOwners.delete(id);
+    }
+  };
+
+  const conversationOrThrow = (id: string) => {
+    const c = store.getConversation(id);
+    if (!c) throw new Error(`Unknown session: ${id}`);
+    return c;
+  };
+
+  const handlers = {
+    app: {
+      async getInfo() {
+        return {
+          name: 'MuxCode' as const, version: d.electron.appVersion, platform: d.electron.platform, home: d.home, userDataDir: d.userData,
+          binary: d.binary(), settings: d.settings(), git: await git.info(),
+        };
+      },
+      updateSettings: (patch) => d.updateSettings(patch),
+      async openExternal(url) {
+        await d.electron.openExternal(assertExternalUrl(url));
+      },
+      pickDirectory: () => d.electron.pickDirectory(),
+      async revealPath(p) {
+        d.electron.revealPath(assertAbsolutePath(p));
+      },
+      async copyText(text) {
+        d.electron.copyText(String(text ?? ''));
+      },
+    },
+
+    setup: {
+      scan: () => accounts.scan(),
+      importCandidates: (selection) => accounts.importCandidates(selection),
+      async completeOnboarding() {
+        await d.updateSettings({ onboardingComplete: true });
+      },
+    },
+
+    accounts: {
+      list: async () => accounts.list(),
+      update: (id, patch) => accounts.update(id, patch),
+      refresh: (id) => accounts.refresh(id),
+      forget: (id) => accounts.forget(id),
+      removeAppOwned: (id) => accounts.removeAppOwned(id),
+      beginLogin: (opts) => accounts.beginLogin(opts),
+      openLoginUrl: (attemptId) => accounts.openLoginUrl(attemptId),
+      submitLoginCode: (attemptId, code) => accounts.submitLoginCode(attemptId, code),
+      cancelLogin: (attemptId) => accounts.cancelLogin(attemptId),
+      setDefault: (accountId) => accounts.setDefault(accountId),
+      previewShellAlias: (accountId, aliasName) => accounts.previewShellAlias(accountId, aliasName),
+      installShellAlias: (accountId) => accounts.installShellAlias(accountId),
+      mcpServers: async (accountId, cwd) => accounts.mcpServers(accountId, cwd === undefined || cwd === null ? undefined : guardCwd(cwd)),
+      confirmNaming: (id) => accounts.confirmNaming(id),
+    },
+
+    usage: {
+      getAll: async () => usage.getAll(),
+      refresh: (accountId) => usage.refresh(accountId),
+      async rankFor(conversationId) {
+        const conversation = conversationOrThrow(conversationId);
+        const project = store.getProject(conversation.projectId);
+        return rankAccounts({
+          accounts: accounts.list(), states: usage.getAll(), currentAccountId: store.currentAccountId(conversationId) ?? '',
+          sessionModel: sessions.liveState(conversationId)?.model ?? conversation.model, now: Date.now(),
+          ...(project?.allowedAccountIds ? { allowedAccountIds: project.allowedAccountIds } : {}),
+        });
+      },
+    },
+
+    projects: {
+      list: async () => store.listProjects(),
+      async add(p) {
+        const before = store.listProjects().length;
+        const project = await store.addProject(p);
+        if (store.listProjects().length > before) {
+          activity.add({ kind: 'workspace_created', text: `Added project ${project.name}`, projectId: project.id });
+        }
+        return project;
+      },
+      update: async (id, patch) => store.updateProject(id, patch),
+      async remove(id) {
+        const conversations = store.listConversations(id, { includeArchived: true });
+        await Promise.allSettled(conversations.map(async (c) => {
+          await closeTerminalsOf(c.id);
+          await sessions.stop(c.id);
+        }));
+        store.removeProject(id);
+      },
+      async sessions(projectId) {
+        const project = store.getProject(projectId);
+        if (!project) throw new Error(`Unknown project: ${projectId}`);
+        const conversations = store.listConversations(projectId);
+        // App worktrees live under settings.worktreesRoot, outside the project folder: scan them too (§5.8 scanProject).
+        const roots = [project.path];
+        for (const c of store.listConversations(projectId, { includeArchived: true })) {
+          if (c.worktree?.path && !roots.includes(c.worktree.path)) roots.push(c.worktree.path);
+        }
+        const scans = await Promise.all(roots.map((r) => d.index.scanProject(r).catch(() => [] as DiscoveredSession[])));
+        const byPath = new Map<string, DiscoveredSession>();
+        for (const s of scans.flat()) if (!byPath.has(s.transcriptPath)) byPath.set(s.transcriptPath, s);
+        const discovered = [...byPath.values()].sort((a, b) => b.lastModified - a.lastModified).map((s) => {
+          const linked = store.findBySessionId(s.sessionId)?.conversation.id;
+          return linked ? { ...s, linkedConversationId: linked } : s;
+        });
+        return { conversations, discovered };
+      },
+      recentRepos: () => d.repos.list(),
+      async clone(url, parentDir) {
+        const dir = await git.clone(url, assertAbsolutePath(parentDir, 'Clone destination'));
+        const before = store.listProjects().length;
+        const project = await store.addProject(dir);
+        if (store.listProjects().length > before) {
+          activity.add({ kind: 'workspace_created', text: `Cloned project ${project.name}`, projectId: project.id });
+        }
+        return project;
+      },
+      summaries: () => sessions.summaries(),
+    },
+
+    conversations: {
+      create: (projectId, opts) => sessions.create(projectId, opts),
+      importDiscovered: (projectId, session) => sessions.importDiscovered(projectId, session),
+      open: (id, opts) => sessions.open(id, opts),
+      loadEarlier: (id, beforeItemId, limit) => sessions.loadEarlier(id, beforeItemId, limit),
+      rename: (id, title) => sessions.rename(id, title),
+      async archive(id) {
+        conversationOrThrow(id);
+        await closeTerminalsOf(id);
+        await sessions.stop(id);
+        store.archiveConversation(id);
+      },
+      async remove(id) {
+        conversationOrThrow(id);
+        await closeTerminalsOf(id);
+        await sessions.remove(id);
+      },
+      send: (id, text) => sessions.send(id, text),
+      interrupt: (id) => sessions.interrupt(id),
+      stop: (id) => sessions.stop(id),
+      setModel: (id, model) => sessions.setModel(id, model),
+      setEffort: (id, effort) => sessions.setEffort(id, effort),
+      setPermissionMode: (id, mode) => sessions.setPermissionMode(id, mode),
+      respondPermission: (id, requestId, decision) => sessions.respondPermission(id, requestId, decision),
+      previewSwitch: (id, toAccountId) => sessions.previewSwitch(id, toAccountId),
+      handoffPreview: (id, toAccountId) => sessions.handoffPreview(id, toAccountId),
+      regenerateHandoffSummary: (id, toAccountId, opts) => sessions.regenerateHandoffSummary(id, toAccountId, opts),
+      async continueOn(id, toAccountId, opts) {
+        const terminalId = terminals.claudeTerminalFor(id);
+        if (!terminalId) return sessions.continueOn(id, toAccountId, opts);
+        if (opts?.mode === 'full_history') {
+          // The interactive TUI is the session's writer: fork it into the target profile in the same terminal (TF 3.5). switchAccount makes
+          // the chat path's checks too (policy, sign-in, org acknowledgement, a limited target, a model the target lacks) before the TUI stops.
+          await terminals.switchAccount(terminalId, toAccountId, { acknowledgeCrossOrg: opts.acknowledgeCrossOrg });
+          const conversation = store.getConversation(id);
+          const project = conversation ? store.getProject(conversation.projectId) : undefined;
+          const alias = accounts.get(toAccountId)?.alias ?? toAccountId;
+          activity.add({
+            kind: 'account_switched', text: `Switched ${project?.name ?? conversation?.title ?? 'a session'} to ${alias}`,
+            conversationId: id, accountId: toAccountId, ...(project ? { projectId: project.id } : {}),
+          });
+          return;
+        }
+        // Summary / clean: the new session cannot share the session with the TUI. Every check runs before the TUI is closed, so a refused
+        // handoff (limited target, missing org acknowledgement, …) never kills running work; dock shells stay (same cwd).
+        sessions.assertCanContinueOn(id, toAccountId, opts);
+        await terminals.close(terminalId);
+        terminalOwners.get(terminalId)?.scope.terminals.delete(terminalId);
+        terminalOwners.delete(terminalId);
+        return sessions.continueOn(id, toAccountId, opts);
+      },
+      scheduleResumeAtReset: async (id) => sessions.scheduleResumeAtReset(id),
+      cancelScheduledResume: async (id) => sessions.cancelScheduledResume(id),
+      terminalCommand: async (id) => sessions.terminalCommand(id),
+      tasks: (id) => sessions.tasks(id),
+    },
+
+    git: {
+      status: async (cwd) => git.status(guardCwd(cwd)),
+      diff: async (cwd, p, opts) => git.diff(guardCwd(cwd), p, opts),
+      async commit(cwd, message, paths) {
+        const dir = guardCwd(cwd);
+        const before = await git.status(dir);
+        const result = await git.commit(dir, message, paths);
+        if (result.ok) {
+          const n = Array.isArray(paths) && paths.length > 0 ? paths.length : before.files.length;
+          const where = projectForCwd(dir);
+          activity.add({
+            kind: 'committed', text: `Committed ${plural(n, 'file')}${before.branch ? ` on ${before.branch}` : ''}`,
+            ...(where ? { projectId: where.project.id } : {}), ...(where?.conversationId ? { conversationId: where.conversationId } : {}),
+          });
+        }
+        return result;
+      },
+      branches: async (cwd) => git.branches(guardCwd(cwd)),
+      async removeWorktree(conversationId, opts) {
+        conversationOrThrow(conversationId);
+        // Refuse before anything stops: without force a worktree with changed or ignored files (the UI forces after listing them), with
+        // force any changed or ignored path the user did not review. SessionManager checks again once the session has stopped.
+        await sessions.assertWorktreeRemovable(conversationId, opts);
+        await closeTerminalsOf(conversationId);   // shells and the TUI run inside the folder that goes away
+        await sessions.removeWorktree(conversationId, opts);
+      },
+      previewRemoveWorktree: (conversationId) => sessions.previewRemoveWorktree(conversationId),
+      async watch(cwd) {
+        const dir = guardCwd(cwd);
+        if (scope.released) return;
+        git.watch(dir);
+        scope.watches.set(dir, (scope.watches.get(dir) ?? 0) + 1);
+      },
+      async unwatch(cwd) {
+        // Never guarded (the project may be gone) and never below this owner's own refs.
+        if (typeof cwd !== 'string') return;
+        const n = scope.watches.get(cwd) ?? 0;
+        if (n === 0) return;
+        if (n === 1) scope.watches.delete(cwd);
+        else scope.watches.set(cwd, n - 1);
+        git.unwatch(cwd);
+      },
+    },
+
+    files: {
+      list: async (cwd, dir) => files.list(guardCwd(cwd), dir),
+      read: async (cwd, p) => files.read(guardCwd(cwd), p),
+      search: async (cwd, query, limit) => files.search(guardCwd(cwd), query, limit),
+    },
+
+    activity: {
+      list: async (limit) => activity.list(limit),
+    },
+
+    terminal: {
+      async open(conversationId, opts) {
+        const result = await terminals.open(conversationId, opts);
+        if (scope.released) {
+          // The window reloaded or closed while the pty started: nobody will ever close it.
+          void terminals.close(result.terminalId);
+          return result;
+        }
+        scope.terminals.add(result.terminalId);
+        terminalOwners.set(result.terminalId, { scope, conversationId });
+        return result;
+      },
+      write: async (terminalId, data) => terminals.write(terminalId, data),
+      resize: async (terminalId, cols, rows) => terminals.resize(terminalId, cols, rows),
+      async close(terminalId) {
+        await terminals.close(terminalId);
+        const owner = terminalOwners.get(terminalId);
+        owner?.scope.terminals.delete(terminalId);
+        terminalOwners.delete(terminalId);
+      },
+    },
+  } satisfies MuxHandlers;
+
+  return handlers;
+}

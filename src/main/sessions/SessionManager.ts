@@ -1,0 +1,2206 @@
+// Live chat sessions: spawn, frames, permissions, limits, continueOn (docs/ARCHITECTURE.md §5.8, TF 3.5).
+// v2: create (+ worktree), handoff preview/regenerate, continueOn modes, summaries, tasks, removeWorktree (§5.8, §5.16), titles (§9.4).
+//
+// One Live entry per conversation the app touched: its LiveSessionState, the transcript items (history from every segment's own
+// transcript + live frames through the shared reducer), and at most one ClaudeProcess (§0 rule 6). Processes start lazily on send;
+// every spawn first checks the app lock (shared with TerminalManager through `lock`) and every managed profile's live registry.
+// The app never writes a transcript: the CLI does, in the profile of the account that runs the segment (TF 3.4, 3.5).
+
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { existsSync, promises as fsp, statSync } from 'node:fs';
+import path from 'node:path';
+import type {
+  Account, AccountUsageState, AppSettings, BinaryInfo, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
+  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, Segment, SessionActivity, SessionSummary, SwitchPreview, SwitchWarningKind,
+  TaskItem, WorktreeRemovalPreview,
+} from '@shared/models';
+import type { ChatItem } from '@shared/chat';
+import type { EffortLevel } from '@shared/models';
+import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
+import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
+import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions } from '@shared/ipc';
+import { applyFrame, CONTINUE_PROMPT, createTranscriptState, takeRemovedIds, type TranscriptState } from '@shared/transcript/reducer';
+import { orgLabel } from '@shared/accounts';
+import { matchingPermissionSuggestions } from '@shared/permissions';
+import { tasksFromItems } from '@shared/transcript/tasks';
+import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
+import { HISTORY_PAGE_ITEMS, historyWindow } from '@shared/transcript/window';
+import { classifyRateLimitEvent, classifyResultFrame } from '@shared/usage/classify';
+import { formatResetsIn } from '@shared/usage/format';
+import { activeBlockFor, blockAppliesToModel as blockApplies, modelOffered, rankAccounts } from '@shared/usage/rank';
+import { DEFAULT_CONVERSATION_TITLE, type ConversationStore, type NewSegmentInput } from './ConversationStore';
+import type { TranscriptIndex } from './TranscriptIndex';
+import { LiveLock } from './liveLock';
+import { diffProfiles } from './configDiff';
+import { extractTitle, readHeadTail } from './jsonl';
+import { buildHandoffPackage, recommendMode, regenerateWithClaude, renderHandoffSummary, transcriptExcerpt } from './handoff';
+import {
+  contextTokensFromUsage, crossesOrgBoundary, endReasonForBlock, findTranscript, isLimitEndReason, limitItemId, limitLabel, loadConversationItems,
+  profileDirFor, promptTitle, readTailInfo, realCwd, segmentItems, shellQuote, switchItemId, TAIL_BYTES, transcriptPathFor,
+} from './history';
+import type { SessionNotifier } from './notifier';
+import { needsCandidateBoost, type UsageMonitor } from '../usage/UsageMonitor';
+import type { GitService } from '../git/GitService';
+import type { ActivityLog } from '../activity/ActivityLog';
+import { ClaudeProcess, ControlRequestError } from '../claude/ClaudeProcess';
+import { stderrForUi } from '../claude/stderrForUi';
+import { sessionArgs } from '../claude/args';
+import { buildChildEnv } from '../env/childEnv';
+import { listMcpServers, mergeLiveMcpStatus } from '../accounts/mcp';
+
+/** Decision payload of MuxApi conversations.respondPermission. */
+export type PermissionDecision = Parameters<MuxApi['conversations']['respondPermission']>[2];
+
+export interface SessionManagerOptions {
+  store: ConversationStore;
+  accounts: () => Account[];
+  binary: () => BinaryInfo;
+  baseEnv: () => Record<string, string | undefined>;
+  usage: UsageMonitor;
+  index: TranscriptIndex;
+  home: string;
+  git: GitService;
+  activity: ActivityLog;
+  settings: () => AppSettings;                       // worktreesRoot, defaultPermissionMode, confirmCrossOrgSwitch, defaultAccountId
+  now?: () => number;
+  newId?: () => string;                              // uuid v4 for --session-id
+  mcpServers?: (account: Account, cwd: string) => Promise<McpServerInfo[]>;   // default: accounts/mcp listMcpServers
+  regenerate?: typeof regenerateWithClaude;          // injectable for tests
+  /**
+   * A live session's `initialize` response (account + the CLI's model list). services.ts merges it into the account like a probe
+   * result, so an account whose first probe was skipped because a session was already active (TF 4.7) still gets its models.
+   */
+  onInitialize?: (accountId: string, init: InitializeResponse) => void;
+}
+
+/** Frames are coalesced into one `session.items` event per ~30 fps while text streams; committed blocks flush at once. */
+export const STREAM_FLUSH_MS = 33;
+export const SUMMARIES_DEBOUNCE_MS = 500;
+/** First user message of a `clean` continuation when the user wrote none. */
+export const CLEAN_START_PROMPT = "Let's continue working on this project.";
+/** The CLI's own rejection text: the reducer recognises it as a denial (§3). */
+/** Why a continueOn stopped by `stop` (archive, project removal, Stop) rejects. */
+export const SWITCH_CANCELLED_MESSAGE = 'The account switch was cancelled because the session was stopped';
+export const DENY_MESSAGE = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+const INIT_TIMEOUT_MS = 60_000;
+const CONTROL_TIMEOUT_MS = 10_000;
+const CONTEXT_USAGE_TIMEOUT_MS = 3_000;
+const INTERRUPT_WAIT_MS = 5_000;
+const STOP_WAIT_MS = 5_000;
+const DISPOSE_WAIT_MS = 2_000;
+const GIT_STATUS_TTL_MS = 15_000;
+/** Resume a limited session this long after its reset (the usage monitor re-probes at resetsAt + 60 s, TF 4.7). */
+const RESUME_AFTER_RESET_MS = 60_000;
+/** Timers never sleep longer than this: they do not run while the Mac sleeps, so wall-clock deadlines are re-checked (TF 4.7). */
+const MAX_TIMER_STEP_MS = 5 * 60_000;
+const PERMISSION_MODES: readonly PermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+
+type LimitItem = Extract<ChatItem, { kind: 'limit' }>;
+type SwitchItem = Extract<ChatItem, { kind: 'account_switch' }>;
+type UserItem = Extract<ChatItem, { kind: 'user' }>;
+
+interface Live {
+  id: string;
+  state: LiveSessionState;
+  tx: TranscriptState;
+  loaded: boolean;
+  loading?: Promise<void>;
+  /** historyKey() of the transcripts the items were loaded from: an idle session re-reads them only when it changed (checkFresh). */
+  historyKey?: string;
+  /** The loaded items went stale (a terminal or another app continued the session): the reload replaces them with a `reset`. */
+  stale?: boolean;
+  /** refreshHistory in progress, and whether another store change asked for one meanwhile. */
+  refreshing?: Promise<void>;
+  refreshAgain?: boolean;
+  proc?: ClaudeProcess;
+  starting?: Promise<void>;
+  /** The segment the current (or last) process writes. */
+  segment?: Segment;
+  /** The segment was created by the current process (its transcript path is confirmed after a turn). */
+  newSegment: boolean;
+  /** `<profile>/projects/<slug>` from system/init memory_paths.auto: a hint only (auto memory uses the git-root slug, TF 3.1). */
+  memoryProjectDir?: string;
+  lockSid?: string;
+  stopping: boolean;
+  switching: boolean;
+  /** `stop` ran while a switch was in flight: continueOn must not start (or keep) its target (archive / project removal). */
+  switchAborted?: boolean;
+  /** A turn is in progress (independent of the phase, which reads `switching`/`limited`/`error` while a turn may still run). */
+  turnRunning: boolean;
+  authFailed: boolean;
+  /** A rejected rate_limit_event of the current turn (TF 4.5: the turn's result decides). */
+  lastEventBlock?: LimitBlock;
+  /** uuid of the current turn's API error assistant frame (the limit item id, same as its JSONL record). */
+  lastErrorUuid?: string;
+  /** First result of a continuation: record its cache creation tokens (TF 3.4 prompt cache). */
+  pendingCost?: { segmentId: string };
+  denied: Set<string>;
+  pendingItems: Map<string, ChatItem>;
+  /** Item ids the reducer retracted since the last flush (session.items removedIds). */
+  pendingRemoved: Set<string>;
+  flushTimer?: NodeJS.Timeout;
+  resumeTimer?: NodeJS.Timeout;
+  mcpBase?: McpServerInfo[];
+  mcpInit?: unknown;
+  turnWaiters: (() => void)[];
+  accountActive?: string;
+}
+
+interface SpawnPlan {
+  account: Account;
+  configDir: string | null;
+  cwd: string;
+  args: string[];
+  sessionId: string;                 // the id this process writes (locked)
+  holderIds: string[];               // ids no other process may hold (§0 rule 6)
+  segment?: Segment;                 // resume an existing segment
+  newSegment?: NewSegmentInput;      // or record a new one once the process is up
+  effort?: EffortLevel | null;       // the `--effort` in args (already clamped to the model; null = the model's default)
+}
+
+/** One segment's part of the history key (Live.historyKey). */
+function segmentKey(seg: Segment, transcriptStat: string, subagentsStat: string): string {
+  return JSON.stringify([seg.id, seg.accountId, seg.transcriptPath, seg.endReason ?? null, seg.endedAt ?? null, seg.handoffMode ?? null,
+    seg.firstTurnCacheCreationTokens ?? null, transcriptStat, subagentsStat]);
+}
+
+const isObject = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+const isPermissionMode = (v: unknown): v is PermissionMode => typeof v === 'string' && (PERMISSION_MODES as readonly string[]).includes(v);
+const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const ownerOf = (conversationId: string): string => `chat:${conversationId}`;
+
+/** The reviewed lists of RemoveWorktreeOptions.expected (renderer input): string arrays, else undefined. */
+function reviewedWorktreeLists(v: unknown): { changedFiles: Set<string>; ignoredFiles: Set<string>; ignoredTruncated: boolean } | undefined {
+  if (!isObject(v)) return undefined;
+  const strings = (x: unknown): string[] | undefined => (Array.isArray(x) && x.every((p) => typeof p === 'string') ? x : undefined);
+  const changedFiles = strings(v.changedFiles);
+  const ignoredFiles = strings(v.ignoredFiles);
+  if (!changedFiles || !ignoredFiles) return undefined;
+  return { changedFiles: new Set(changedFiles), ignoredFiles: new Set(ignoredFiles), ignoredTruncated: v.ignoredTruncated === true };
+}
+
+/** §0 rule 1: stderr lines shown in the UI are redacted (src/main/claude/stderrForUi.ts); re-exported for existing importers. */
+export { stderrForUi };
+
+/** A usable page size (positive integer, at most 100 000), else undefined. */
+function pageLimit(limit: unknown): number | undefined {
+  return typeof limit === 'number' && Number.isInteger(limit) && limit >= 1 ? Math.min(limit, 100_000) : undefined;
+}
+
+function lastTurnOk(items: ChatItem[]): boolean {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i]!;
+    if (it.kind === 'turn_result') return !it.isError;
+    if (it.kind === 'user') return false;
+  }
+  return false;
+}
+
+export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, summaries.changed, notice)
+  // Additional events: 'auth-failed' ({ accountId, conversationId }) when a session gets authentication_failed.
+  /** The app's single-writer lock (§0 rule 6). Pass this instance to TerminalManager (`lock`). */
+  readonly lock = new LiveLock();
+  /** Desktop notification on a limit hit (index.ts sets createElectronNotifier(...)); none by default. */
+  notifier?: SessionNotifier;
+
+  private readonly o: SessionManagerOptions;
+  private readonly now: () => number;
+  private readonly newId: () => string;
+  private readonly lives = new Map<string, Live>();
+  private readonly timers = new Set<NodeJS.Timeout>();
+  private readonly activeAccounts = new Map<string, number>();
+  private readonly gitCache = new Map<string, { at: number; status: Promise<GitStatus | undefined> }>();
+  private readonly tailCache = new Map<string, { key: string; activity?: SessionActivity }>();
+  /** transcriptPath -> the importDiscovered call importing it (one conversation per Claude session, even for concurrent calls). */
+  private readonly importsInFlight = new Map<string, Promise<Conversation>>();
+  private summariesTimer?: NodeJS.Timeout;
+  private disposed = false;
+  private disposing?: Promise<void>;
+
+  private readonly onGitChanged = (cwd: string): void => {
+    this.gitCache.delete(cwd);
+    this.scheduleSummaries();
+  };
+  private readonly onStoreChanged = (): void => this.scheduleSummaries();
+  /**
+   * A conversation record changed. For a loaded session no process runs (e.g. a Claude terminal appended a segment with switchAccount,
+   * or ended one on a limit), the history and idle state are brought up to date in the background, so an open chat view follows (§5.8).
+   */
+  private readonly onConversationChanged = (conversation?: Conversation): void => {
+    this.scheduleSummaries();
+    const live = conversation?.id ? this.lives.get(conversation.id) : undefined;
+    if (live?.loaded && this.isIdle(live)) void this.refreshHistory(live.id);
+  };
+
+  constructor(o: SessionManagerOptions) {
+    super();
+    this.o = o;
+    this.now = o.now ?? Date.now;
+    this.newId = o.newId ?? randomUUID;
+    o.git.on('changed', this.onGitChanged);
+    o.store.on('conversation', this.onConversationChanged);
+    o.store.on('projects', this.onStoreChanged);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // create / open / rename / import
+
+  /**
+   * conversations.create: permissionMode defaults to settings.defaultPermissionMode. With `worktree`, GitService.addWorktree
+   * (root = settings.worktreesRoot, base = baseBranch ?? current branch) runs first; cwd = worktree path. Stores
+   * initialAccountId = opts.accountId. Logs activity session_created. No process is spawned until the first send.
+   */
+  async create(projectId: string, opts: CreateConversationOptions): Promise<Conversation> {
+    this.assertNotDisposed();
+    const project = this.o.store.getProject(projectId);
+    if (!project) throw new Error(`Unknown project: ${projectId}`);
+    const account = this.requireAccount(opts?.accountId);
+    if (project.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) {
+      throw new Error(`${account.alias} is not allowed in ${project.name}`);
+    }
+    const settings = this.o.settings();
+    const permissionMode = isPermissionMode(opts.permissionMode) ? opts.permissionMode : settings.defaultPermissionMode;
+    let worktree;
+    if (opts.worktree) {
+      const branch = typeof opts.worktree.branch === 'string' ? opts.worktree.branch.trim() : '';
+      if (!branch) throw new Error('A branch name is required for a worktree');
+      const baseBranch = typeof opts.worktree.baseBranch === 'string' && opts.worktree.baseBranch.trim() ? opts.worktree.baseBranch.trim() : undefined;
+      worktree = await this.o.git.addWorktree({ repo: project.path, branch, baseBranch, root: settings.worktreesRoot });
+    }
+    const model = typeof opts.model === 'string' && opts.model.trim() ? opts.model.trim() : undefined;
+    // Effort: the explicit pick (null = the model's default), else settings.defaultEffort; clamped to what the model accepts on this account.
+    const requestedEffort = opts.effort === null || isEffortLevel(opts.effort) ? opts.effort : settings.defaultEffort;
+    const effort = effortForModel(requestedEffort, account.models, model);
+    let conversation = this.o.store.createConversation({
+      projectId, title: opts.title, model, permissionMode, origin: 'app', initialAccountId: account.id, worktree, effort,
+    });
+    if (typeof opts.title === 'string' && opts.title.trim()) conversation = this.o.store.renameConversation(conversation.id, opts.title);
+    this.o.activity.add({
+      kind: 'session_created', text: `Started ${conversation.title} in ${project.name}`, projectId, conversationId: conversation.id, accountId: account.id,
+    });
+    this.scheduleSummaries();
+    return conversation;
+  }
+
+  /**
+   * conversations.open. With `limit` (a positive integer) only the newest page of items is returned (historyWindow: at most `limit`
+   * items, never splitting a subagent from its tool card) plus `earlier` (what is left: count, message count, task tool calls);
+   * loadEarlier returns the pages before it. Without `limit`, every item.
+   */
+  async open(conversationId: string, opts?: { limit?: number }): Promise<OpenConversationResult> {
+    const conv = this.conv(conversationId);
+    const live = this.getLive(conversationId);
+    // ensureLoaded re-reads the transcripts when a terminal or another app continued the session since (segments, transcript size or
+    // mtime changed) and syncs the idle state; browsing back to an unchanged session does not parse its history again.
+    await this.ensureLoaded(live);
+    const latest = this.o.store.latestSegment(conversationId);
+    if (latest && conv.titleSource !== 'user') await this.applyAiTitle(conversationId, latest.transcriptPath);
+    const limit = pageLimit(opts?.limit);
+    const result: OpenConversationResult = { conversation: this.conv(conversationId), items: [...live.tx.items], live: structuredClone(live.state) };
+    if (limit === undefined) return result;
+    const page = historyWindow(live.tx.items, live.tx.items.length, limit);
+    result.items = page.items;
+    if (page.earlier) result.earlier = page.earlier;
+    return result;
+  }
+
+  /**
+   * conversations.loadEarlier (additive): the page of items before `beforeItemId` (historyWindow, default HISTORY_PAGE_ITEMS) and what
+   * is left before that page. Rejects when the item is no longer part of the conversation (e.g. its output was retracted): reopen.
+   */
+  async loadEarlier(conversationId: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }> {
+    this.conv(conversationId);
+    const live = this.getLive(conversationId);
+    await this.ensureLoaded(live);
+    const at = typeof beforeItemId === 'string' ? live.tx.items.findIndex((i) => i.id === beforeItemId) : -1;
+    if (at < 0) throw new Error('This part of the conversation changed. Open the session again to load it.');
+    const page = historyWindow(live.tx.items, at, pageLimit(limit) ?? HISTORY_PAGE_ITEMS);
+    return page.earlier ? { items: page.items, earlier: page.earlier } : { items: page.items };
+  }
+
+  /**
+   * conversations.rename (§9.4): titleSource 'user' (auto-titles never overwrite it), `rename_session` when a process is live.
+   * ConversationStore emits 'conversation' (-> conversation.updated); summaries.changed follows (debounced).
+   */
+  async rename(conversationId: string, title: string): Promise<Conversation> {
+    const conversation = this.o.store.renameConversation(conversationId, title);
+    const live = this.lives.get(conversationId);
+    if (live && this.procAlive(live)) {
+      try {
+        await live.proc!.request('rename_session', { title: conversation.title }, CONTROL_TIMEOUT_MS);
+      } catch (e) {
+        console.warn('[SessionManager] rename_session failed', errorMessage(e));
+      }
+    }
+    this.scheduleSummaries();
+    return conversation;
+  }
+
+  /**
+   * conversations.importDiscovered (additive): one `imported` conversation with one segment for a transcript found by
+   * TranscriptIndex.scanProject. An already linked session returns its conversation. A `custom-title` makes the title 'user' (§9.4).
+   * The renderer's copy is not trusted: the project (and its app worktrees) are scanned again and the session is matched by
+   * `transcriptPath`, so a forged `cwd`, `configDir` or path can never become a conversation (§4 cwd guard).
+   */
+  async importDiscovered(projectId: string, requested: DiscoveredSession): Promise<Conversation> {
+    const key = typeof requested?.transcriptPath === 'string' ? requested.transcriptPath : '';
+    const inFlight = this.importsInFlight.get(key);
+    if (inFlight) {
+      // The same transcript is being imported (a second window, the overview and Mission Control): one conversation per Claude session.
+      const conversation = await inFlight.catch(() => undefined);
+      if (conversation?.projectId === projectId && this.o.store.getConversation(conversation.id)) return this.conv(conversation.id);
+    }
+    const p = this.importDiscoveredOnce(projectId, requested);
+    this.importsInFlight.set(key, p);
+    try {
+      return await p;
+    } finally {
+      if (this.importsInFlight.get(key) === p) this.importsInFlight.delete(key);
+    }
+  }
+
+  private async importDiscoveredOnce(projectId: string, requested: DiscoveredSession): Promise<Conversation> {
+    const project = this.o.store.getProject(projectId);
+    if (!project) throw new Error(`Unknown project: ${projectId}`);
+    const transcriptPath = typeof requested?.transcriptPath === 'string' ? requested.transcriptPath : '';
+    const roots = [project.path, ...this.o.store.listConversations(projectId, { includeArchived: true }).flatMap((c) => (c.worktree ? [c.worktree.path] : []))];
+    let session: DiscoveredSession | undefined;
+    for (const root of new Set(roots)) {
+      session = (await this.o.index.scanProject(root)).find((d) => d.transcriptPath === transcriptPath);
+      if (session) break;
+    }
+    if (!session) throw new Error(`This session was not found in ${project.name}`);
+    const linked = this.o.store.findBySessionId(session.sessionId);
+    if (linked) return linked.conversation;
+    const accounts = this.o.accounts();
+    const account = accounts.find((a) => a.id === session.accountId) ?? accounts.find((a) => a.configDir === session.configDir);
+    if (!account) throw new Error('The account of this session is not connected to MuxCode');
+    const { head, tail } = await readHeadTail(session.transcriptPath, 40, TAIL_BYTES);
+    // Checked again after the read: another call may have linked the session meanwhile. From here to createConversation nothing awaits.
+    const linkedNow = this.o.store.findBySessionId(session.sessionId);
+    if (linkedNow) return linkedNow.conversation;
+    if (!this.o.store.getProject(projectId)) throw new Error(`Unknown project: ${projectId}`);
+    const firstTs = head.map((r) => (typeof r?.timestamp === 'string' ? Date.parse(r.timestamp) : NaN)).find(Number.isFinite);
+    const customTitle = [...tail, ...head].reverse().find((r) => r?.type === 'custom-title' && typeof r.customTitle === 'string' && r.customTitle.trim());
+    const title = extractTitle(head, tail) || session.title;
+    const cwd = typeof session.cwd === 'string' && path.isAbsolute(session.cwd) ? session.cwd : project.path;
+    const conv = this.o.store.createConversation({
+      projectId, title, permissionMode: this.o.settings().defaultPermissionMode, origin: 'imported', initialAccountId: account.id, cwd,
+    });
+    this.o.store.appendSegment(conv.id, {
+      accountId: account.id, configDir: account.configDir, claudeSessionId: session.sessionId, transcriptPath: session.transcriptPath,
+      startedAt: firstTs ?? session.lastModified,
+    });
+    if (customTitle) this.o.store.renameConversation(conv.id, title);
+    this.scheduleSummaries();
+    return this.conv(conv.id);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // send / interrupt / stop / model / permissions
+
+  async send(conversationId: string, text: string): Promise<void> {          // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
+    if (typeof text !== 'string' || !text.trim()) throw new Error('A message is required');
+    this.assertNotDisposed();
+    this.conv(conversationId);
+    const live = this.getLive(conversationId);
+    await this.ensureLoaded(live);
+    await this.waitStarting(live);
+    if (live.switching) throw new Error('This session is switching accounts');
+    this.checkLimit(live);
+    await this.ensureProcess(live, () => this.startForSend(live));
+    this.writeUser(live, text);
+  }
+
+  async interrupt(conversationId: string): Promise<void> {
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (!live || !this.procAlive(live)) return;
+    await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS);
+    // The CLI withdraws its pending asks (control_cancel_request); drop them here as well.
+    if (live.state.pendingPermissions.length) {
+      live.state.pendingPermissions = [];
+      this.emitState(live);
+    }
+  }
+
+  async stop(conversationId: string): Promise<void> {                         // interrupt if running, closeInput, wait, release lock
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (!live) return;
+    this.cancelScheduledResume(conversationId);   // an explicit stop also ends a pending "resume at reset"
+    // A switch in flight is cancelled: continueOn checks this before it starts its target and before it records or uses one, so a
+    // session archived or removed right after `stop` never runs on (or leaks a process for) the target account.
+    if (live.switching) live.switchAborted = true;
+    await this.waitStarting(live);
+    await this.stopProcess(live, true, STOP_WAIT_MS);
+  }
+
+  async setModel(conversationId: string, model: string): Promise<void> {
+    if (typeof model !== 'string' || !model.trim()) throw new Error('A model is required');
+    const value = model.trim();
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (live && this.procAlive(live)) await live.proc!.request('set_model', { model: value }, CONTROL_TIMEOUT_MS);
+    this.o.store.updateConversation(conversationId, { model: value });
+    if (live) {
+      live.state.model = value;
+      // The requested effort is re-clamped to the new model and sent when that changes what the process runs; the CLI's applied level
+      // is read back either way (it downgrades per model). A failure there leaves the model change in place.
+      await this.syncEffort(live, this.conv(conversationId).effort).catch((e) => console.warn('[SessionManager] effort after set_model failed', errorMessage(e)));
+      this.emitState(live, { summaries: false });
+    }
+  }
+
+  /**
+   * conversations.setEffort (additive): stores Conversation.effort (null = the model's default). A live process first gets
+   * `apply_flag_settings { settings: { effortLevel } }` with the level clamped to its model (null resets it; a rejected request stores
+   * nothing), then `get_settings` reads back `applied.effort` into live.effort.applied (org caps, model downgrades), and session.state
+   * is emitted.
+   */
+  async setEffort(conversationId: string, effort: EffortLevel | null): Promise<void> {
+    if (effort !== null && !isEffortLevel(effort)) throw new Error(`Unknown effort level: ${String(effort)}`);
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (live) await this.syncEffort(live, effort, { force: true });
+    this.o.store.updateConversation(conversationId, { effort });
+    if (live) this.emitState(live, { summaries: false });
+  }
+
+  async setPermissionMode(conversationId: string, mode: PermissionMode): Promise<void> {
+    if (!isPermissionMode(mode)) throw new Error(`Unknown permission mode: ${String(mode)}`);
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (live && this.procAlive(live)) await live.proc!.request('set_permission_mode', { mode }, CONTROL_TIMEOUT_MS);
+    this.o.store.updateConversation(conversationId, { permissionMode: mode });
+    if (live) {
+      live.state.permissionMode = mode;
+      this.emitState(live, { summaries: false });
+    }
+  }
+
+  /** TF 5.5: allow -> {behavior, updatedInput (the original input), updatedPermissions?, toolUseID}; deny -> {behavior, message, interrupt?, toolUseID}. */
+  async respondPermission(conversationId: string, requestId: string, decision: PermissionDecision): Promise<void> {
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    const request = live?.state.pendingPermissions.find((p) => p.requestId === requestId);
+    if (!live || !request) throw new Error(`No pending permission request ${requestId}`);
+    if (!this.procAlive(live)) throw new Error('The session is not running');
+    let response: Record<string, unknown>;
+    let mode: PermissionMode | undefined;
+    if (decision?.behavior === 'allow') {
+      response = { behavior: 'allow', toolUseID: request.toolUseId };
+      if (isObject(request.input)) response.updatedInput = request.input;
+      if (Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length) {
+        // "Always allow" may only accept what the CLI itself suggested for THIS request: a forged rule (e.g. allow Bash in
+        // userSettings, or setMode bypassPermissions) would be written into the account's profile for good (§0 rule 4).
+        const updates = matchingPermissionSuggestions(decision.updatedPermissions, request.suggestions);
+        response.updatedPermissions = updates;
+        for (const u of updates) {
+          if (isObject(u) && u.type === 'setMode' && isPermissionMode(u.mode)) mode = u.mode;
+        }
+      }
+    } else if (decision?.behavior === 'deny') {
+      const message = typeof decision.message === 'string' && decision.message.trim() ? decision.message.trim() : DENY_MESSAGE;
+      response = { behavior: 'deny', message, toolUseID: request.toolUseId };
+      if (decision.interrupt) response.interrupt = true;
+      live.denied.add(request.toolUseId);
+    } else {
+      throw new Error('A permission decision needs behavior allow or deny');
+    }
+    live.proc!.respond(requestId, response);
+    if (mode) {
+      // The CLI switched its mode (TF 5.5 setMode). Stored like setPermissionMode, so a resume, continueOn or Claude terminal starts in it
+      // (every spawn passes --permission-mode from the conversation) and an idle open does not flip the header back.
+      live.state.permissionMode = mode;
+      if (this.o.store.getConversation(conversationId)?.permissionMode !== mode) this.o.store.updateConversation(conversationId, { permissionMode: mode });
+    }
+    live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== requestId);
+    if (live.state.phase === 'requires_action') live.state.phase = live.state.pendingPermissions.length ? 'requires_action' : 'running';
+    this.emitState(live);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // switching
+
+  previewSwitch(conversationId: string, toAccountId: string): Promise<SwitchPreview> {
+    return this.switchPreview(conversationId, toAccountId).then((r) => r.preview);
+  }
+
+  /**
+   * conversations.handoffPreview: previewSwitch + mcpBefore/mcpAfter (server names for cwd) + recommendMode(contextTokens)
+   * + buildHandoffPackage(conversation, items, git status of cwd, tasks). No model call.
+   */
+  async handoffPreview(conversationId: string, toAccountId: string): Promise<HandoffPreview> {
+    const { preview, from, to, conv, live } = await this.switchPreview(conversationId, toAccountId);
+    await this.ensureLoaded(live);
+    const list = this.mcpLister();
+    const names = (servers: McpServerInfo[]) => servers.map((s) => s.name);
+    const [before, after, git] = await Promise.all([
+      from ? list(from, conv.cwd).catch(() => []) : Promise.resolve([] as McpServerInfo[]),
+      list(to, conv.cwd).catch(() => []),
+      this.o.git.status(conv.cwd).catch(() => undefined),
+    ]);
+    const items = live.tx.items;
+    return {
+      ...preview,
+      mcpBefore: names(before),
+      mcpAfter: names(after),
+      recommendedMode: recommendMode(preview.contextTokens),
+      package: buildHandoffPackage(conv, items, git, tasksFromItems(items), this.now()),
+    };
+  }
+
+  /**
+   * conversations.regenerateHandoffSummary: regenerateWithClaude on the TARGET account. Logs activity handoff_summarised.
+   * A target that needs sign-in or is limited rejects before any call; a failed model call keeps the local package (with a notice).
+   * The excerpt goes to the target account, so the project policy and the cross-organization confirmation (`acknowledgeCrossOrg`,
+   * like continueOn) apply before any call (§0 rule 7).
+   */
+  async regenerateHandoffSummary(conversationId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }): Promise<HandoffPackage> {
+    const conv = this.conv(conversationId);
+    const to = this.requireAccount(toAccountId);
+    this.assertConnected(to);
+    // The excerpt is sent to the target account: the project policy applies before any call (§0 rule 7).
+    const project = this.o.store.getProject(conv.projectId);
+    if (project?.allowedAccountIds && !project.allowedAccountIds.includes(to.id)) throw new Error(`${to.alias} is not allowed in ${project.name}`);
+    const fromId = this.accountIdFor(conv);
+    const from = fromId ? this.o.accounts().find((a) => a.id === fromId) : undefined;
+    if (fromId !== to.id && this.o.settings().confirmCrossOrgSwitch !== false && o?.acknowledgeCrossOrg !== true && crossesOrgBoundary(from, to)) {
+      throw new Error(`Regenerating on ${to.alias} sends this conversation to ${orgLabel(to)}. Confirm the organization change first.`);
+    }
+    this.assertNotBlocked(to, undefined);
+    const live = this.getLive(conversationId);
+    await this.ensureLoaded(live);
+    const git = await this.o.git.status(conv.cwd).catch(() => undefined);
+    const items = live.tx.items;
+    const local = buildHandoffPackage(conv, items, git, tasksFromItems(items), this.now());
+    const binary = this.o.binary();
+    if (!binary?.path) throw new Error(binary?.warning ?? 'The Claude Code binary was not found');
+    const regenerate = this.o.regenerate ?? regenerateWithClaude;
+    try {
+      const pkg = await regenerate({
+        binary: binary.path, account: { configDir: to.configDir }, baseEnv: { ...this.o.baseEnv(), HOME: this.o.home }, cwd: conv.cwd,
+        package: local, excerpt: transcriptExcerpt(items), now: this.now,
+      });
+      this.o.activity.add({ kind: 'handoff_summarised', text: 'Summarised session for handoff', projectId: conv.projectId, conversationId, accountId: to.id });
+      return pkg;
+    } catch (e) {
+      this.notice('warn', `Couldn't regenerate the summary on ${to.alias}: ${errorMessage(e)}. The local summary is kept.`);
+      return local;
+    }
+  }
+
+  /**
+   * Every check continueOn makes before it stops anything, without side effects (no live entry is created, nothing loads): a handoff mode,
+   * a known session and target, no switch in flight, a target other than the current account, connected, allowed by the project,
+   * the cross-organization acknowledgement (§0 rule 7) and not limited for the session's model. The IPC glue calls it before it closes
+   * a Claude terminal for a summary or clean handoff (§5.10), so a refused handoff never kills running work.
+   */
+  assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): { mode: HandoffMode; to: Account; fromId: string | undefined } {
+    this.assertNotDisposed();
+    const mode = o?.mode;
+    if (mode !== 'full_history' && mode !== 'summary' && mode !== 'clean') throw new Error('A handoff mode is required');
+    const conv = this.conv(conversationId);
+    const to = this.requireAccount(toAccountId);
+    const live = this.lives.get(conversationId);
+    if (live?.switching) throw new Error('This session is already switching accounts');
+    const fromId = this.accountIdFor(conv);
+    const from = fromId ? this.o.accounts().find((a) => a.id === fromId) : undefined;
+    const project = this.o.store.getProject(conv.projectId);
+    if (fromId === to.id) throw new Error(`This session already uses ${to.alias}`);
+    this.assertConnected(to);
+    if (project?.allowedAccountIds && !project.allowedAccountIds.includes(to.id)) throw new Error(`${to.alias} is not allowed in ${project.name}`);
+    if (this.o.settings().confirmCrossOrgSwitch !== false && o.acknowledgeCrossOrg !== true && crossesOrgBoundary(from, to)) {
+      throw new Error(`Continuing on ${to.alias} sends this conversation to ${orgLabel(to)}. Confirm the organization change first.`);
+    }
+    this.assertNotBlocked(to, conv.model ?? live?.state.model);
+    return { mode, to, fromId };
+  }
+
+  /**
+   * conversations.continueOn. Rejects when the target is blocked by project policy, needs sign-in, is limited, or crosses an org
+   * boundary without acknowledgeCrossOrg (when settings.confirmCrossOrgSwitch). Every mode: stop source -> check live holders ->
+   * new Segment with handoffMode -> account_switch item (with handoffMode) -> activity account_switched.
+   * - full_history (TF 3.5): spawn target with --resume <abs transcript> --fork-session --session-id <uuid> --model <m>;
+   *   send message ?? "Continue from where you left off."; record cache_creation tokens of the first result.
+   * - summary: new session on the target (--session-id <uuid>, no resume); first user frame = renderHandoffSummary(package ?? built, message).
+   * - clean: new session on the target; first user frame = message ?? "Let's continue working on this project.".
+   */
+  async continueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): Promise<void> {
+    this.assertCanContinueOn(conversationId, toAccountId, o);   // fail fast, before the history loads
+    const conv = this.conv(conversationId);
+    const live = this.getLive(conversationId);
+    await this.ensureLoaded(live);
+    await this.waitStarting(live);
+    // Checked again after the awaits (a switch or a limit may have started meanwhile, or the session was archived / removed).
+    const { mode, to, fromId } = this.assertCanContinueOn(conversationId, toAccountId, o);
+    if (this.conv(conversationId).archived) throw new Error('This session is archived');
+    const project = this.o.store.getProject(conv.projectId);
+    // Renderer input: a message that is not a string is ignored.
+    const message = typeof o.message === 'string' && o.message.trim() ? o.message.trim() : undefined;
+
+    live.switching = true;
+    live.switchAborted = false;
+    // A resume scheduled on the source account must not later send "Continue from where you left off." to the target.
+    this.cancel(live.resumeTimer);
+    live.resumeTimer = undefined;
+    delete live.state.scheduledResumeAt;
+    live.state.phase = 'switching';
+    live.state.lastError = undefined;
+    this.emitState(live);
+    try {
+      // A send that passed its checks before the switch began may still be spawning: let it finish (it is stopped below), so no
+      // process is ever orphaned (§0 rule 6).
+      await this.waitStarting(live);
+      const source = this.o.store.latestSegment(conversationId);
+      const now = this.now();
+      const newSid = this.newId();
+      const real = await realCwd(conv.cwd);
+      const sourceTranscript = source ? await this.locateTranscript(live, source) : undefined;
+      // Nothing on disk to fork (the session never ran): continue as a clean session.
+      const effective: HandoffMode = mode === 'full_history' && !sourceTranscript ? 'clean' : mode;
+      const sourceModel = conv.model ?? live.state.model ?? (sourceTranscript ? (await readTailInfo(sourceTranscript)).model : undefined);
+      // A model the target's CLI model list lacks (e.g. Fable on a Team seat) is not forced on it: the target's default model runs
+      // (SwitchPreview.modelAvailable false, the handoff screen says so).
+      const dropModel = modelOffered(to, sourceModel) === false;
+      const model = dropModel ? undefined : sourceModel;
+      // The requested effort, clamped to what the model accepts on the TARGET (SwitchPreview.effort warns when that lowers it). The
+      // conversation keeps its request, so a later switch back to a model that has the level uses it again.
+      const effort = effortForModel(conv.effort, to.models, model);
+      // Everything that can fail on input is prepared before the source is stopped.
+      let firstText: string;
+      if (effective === 'summary') {
+        const pkg = isHandoffPackage(o.package)
+          ? o.package
+          : buildHandoffPackage(conv, live.tx.items, await this.o.git.status(conv.cwd).catch(() => undefined), tasksFromItems(live.tx.items), now);
+        firstText = renderHandoffSummary(pkg, message);
+      } else if (effective === 'full_history') {
+        firstText = message ?? CONTINUE_PROMPT;
+      } else {
+        firstText = message ?? CLEAN_START_PROMPT;
+      }
+      const args = effective === 'full_history'
+        // TF 3.5 step 4: resume the ABSOLUTE source path, fork into the target profile with an id the app picks, explicit model.
+        ? sessionArgs({ permissionMode: conv.permissionMode, model, effort, resume: sourceTranscript, forkSession: true, sessionId: newSid, includePartialMessages: true })
+        : sessionArgs({ permissionMode: conv.permissionMode, model, effort, sessionId: newSid, includePartialMessages: true });
+      const newSegment: NewSegmentInput = {
+        accountId: to.id, configDir: to.configDir, claudeSessionId: newSid, transcriptPath: transcriptPathFor(to.configDir, this.o.home, real, newSid),
+        startedAt: now, handoffMode: effective,
+      };
+      if (effective === 'full_history' && source) newSegment.forkedFromSegmentId = source.id;
+
+      // TF 3.5 step 3: stop the source cleanly, then make sure no process anywhere still holds its session id (§0 rule 6).
+      await this.stopProcess(live, true, STOP_WAIT_MS);
+      if (source) await this.assertNoHolders(live, [source.claudeSessionId]);
+      this.assertSwitchGoesOn(live);   // `stop` (archive, project removal) ran meanwhile: the target never starts
+
+      await this.spawnProcess(live, {
+        account: to, configDir: to.configDir, cwd: conv.cwd, args, sessionId: newSid,
+        holderIds: source ? [source.claudeSessionId, newSid] : [newSid], newSegment, effort,
+      });
+      const segment = live.segment!;
+      if (source) this.o.store.endSegment(conversationId, source.id, 'manual');   // an earlier limit/auth end stays (idempotent)
+      if (dropModel && this.conv(conversationId).model !== undefined) this.o.store.updateConversation(conversationId, { model: undefined });
+      const divider: SwitchItem = {
+        kind: 'account_switch', id: switchItemId(segment.id), fromAccountId: source?.accountId ?? fromId ?? to.id, toAccountId: to.id,
+        ts: now, segmentIndex: segment.index, handoffMode: effective,
+      };
+      this.putItem(live, divider);
+      this.queueItems(live, [divider], true);
+      live.pendingCost = { segmentId: segment.id };
+      live.state.limit = undefined;
+      live.state.warning = undefined;
+      live.state.contextTokens = undefined;
+      live.state.costUsd = undefined;
+      live.state.accountId = to.id;
+      this.o.activity.add({
+        kind: 'account_switched', text: `Switched ${project?.name ?? conv.title} to ${to.alias}`, projectId: conv.projectId, conversationId, accountId: to.id,
+      });
+      if (effective === 'summary') {
+        this.o.activity.add({ kind: 'handoff_summarised', text: 'Summarised session for handoff', projectId: conv.projectId, conversationId, accountId: to.id });
+      }
+      live.switching = false;
+      live.switchAborted = false;
+      live.state.phase = 'idle';
+      // Only a message the user wrote may name an unnamed session (§9.4): never the summary or a default prompt.
+      this.writeUser(live, firstText, { handoffSummary: effective === 'summary', autoTitle: effective !== 'summary' && message !== undefined });
+      // TF 3.5 step 6: a fork does not copy custom titles; re-apply a user title.
+      const current = this.conv(conversationId);
+      if (current.titleSource === 'user' && this.procAlive(live)) {
+        live.proc!.request('rename_session', { title: current.title }, CONTROL_TIMEOUT_MS).catch(() => undefined);
+      }
+    } catch (e) {
+      live.switching = false;
+      live.switchAborted = false;
+      if (live.state.phase === 'switching') {
+        // A failure before the source was stopped leaves it running: restore what it was doing.
+        const alive = this.procAlive(live);
+        live.state.phase = alive && live.state.pendingPermissions.length ? 'requires_action'
+          : alive && live.turnRunning ? 'running'
+            : live.state.limit ? 'limited'
+              : alive && live.authFailed ? 'error'
+                : alive ? 'idle' : 'closed';
+        live.state.lastError = errorMessage(e);
+      }
+      this.emitState(live);
+      throw e;
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // scheduled resume, terminal, tasks, summaries, worktrees
+
+  /** Resumes the session on the same account shortly after its limit resets (sends "Continue from where you left off."). */
+  scheduleResumeAtReset(conversationId: string): void {
+    this.assertNotDisposed();
+    this.conv(conversationId);
+    const live = this.getLive(conversationId);
+    if (live.switching) throw new Error('This session is switching accounts');
+    const accountId = live.state.limit?.accountId ?? live.state.accountId;
+    const block = live.state.limit ?? this.o.usage.getAll().find((s) => s.accountId === accountId)?.block;
+    const resetsAt = block?.resetsAt;
+    if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) throw new Error('The reset time of this limit is not known yet');
+    this.cancel(live.resumeTimer);
+    live.state.scheduledResumeAt = resetsAt;
+    this.armResume(live, resetsAt + RESUME_AFTER_RESET_MS);
+    this.emitState(live);
+  }
+
+  cancelScheduledResume(conversationId: string): void {
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (!live) return;
+    this.cancel(live.resumeTimer);
+    live.resumeTimer = undefined;
+    if (live.state.scheduledResumeAt !== undefined) {
+      delete live.state.scheduledResumeAt;
+      this.emitState(live);
+    }
+  }
+
+  /** Copyable `cd <cwd> && CLAUDE_CONFIG_DIR=<dir> claude --resume <sid>` (no CLAUDE_CONFIG_DIR for the default profile). */
+  terminalCommand(conversationId: string): string {
+    const conv = this.conv(conversationId);
+    const latest = this.o.store.latestSegment(conversationId);
+    const accountId = latest?.accountId ?? this.accountIdFor(conv);
+    const configDir = latest ? latest.configDir : this.o.accounts().find((a) => a.id === accountId)?.configDir ?? null;
+    const parts = ['cd', shellQuote(conv.cwd), '&&'];
+    if (configDir !== null) parts.push(`CLAUDE_CONFIG_DIR=${shellQuote(configDir)}`);
+    parts.push('claude');
+    if (latest) parts.push('--resume', shellQuote(latest.claudeSessionId));
+    return parts.join(' ');
+  }
+
+  /** conversations.tasks: tasksFromItems(items of the conversation). */
+  async tasks(conversationId: string): Promise<TaskItem[]> {
+    this.conv(conversationId);
+    const live = this.getLive(conversationId);
+    await this.ensureLoaded(live);
+    return tasksFromItems(live.tx.items);
+  }
+
+  /**
+   * projects.summaries: one SessionSummary per non-archived conversation, newest first. status = missionStatus(live,
+   * {lastTurnOk, hasUncommittedChanges: the cwd has uncommitted changes AND lastTurnMadeEdits(items)}); activity = missionActivity(items, live) for loaded sessions, else from the latest transcript's
+   * tail; changes/branch from GitService.status(cwd) (one cached status call per distinct cwd, dropped on git.changed).
+   */
+  async summaries(): Promise<SessionSummary[]> {
+    const conversations = this.o.store.listAllConversations();
+    const usageStates = this.o.usage.getAll();
+    const statuses = new Map<string, Promise<GitStatus | undefined>>();
+    for (const c of conversations) if (!statuses.has(c.cwd)) statuses.set(c.cwd, this.gitStatusCached(c.cwd));
+    return Promise.all(conversations.map(async (c): Promise<SessionSummary> => {
+      const live = this.lives.get(c.id);
+      const git = await statuses.get(c.cwd);
+      let activity: SessionActivity | undefined;
+      let turnOk = false;
+      let madeEdits = false;
+      if (live?.loaded) {
+        activity = missionActivity(live.tx.items, live.state);
+        turnOk = lastTurnOk(live.tx.items);
+        madeEdits = lastTurnMadeEdits(live.tx.items);
+      } else {
+        activity = live?.state.pendingPermissions.length ? missionActivity([], live.state) : await this.tailActivity(c);
+      }
+      // "Ready to review" belongs to the session that changed the files: sessions sharing a folder see the same git status.
+      const hasUncommittedChanges = madeEdits && !!git?.isRepo && git.files.length > 0;
+      // A session no process runs whose account is still limited counts as limited (awaiting), also after a restart.
+      const resting = live ? undefined : this.restingLimit(c, usageStates);
+      const state: LiveSessionState | undefined = live?.state ?? (resting ? {
+        conversationId: c.id, phase: 'limited', mode: 'chat', accountId: resting.accountId, permissionMode: c.permissionMode, pendingPermissions: [], limit: resting,
+      } : undefined);
+      const summary: SessionSummary = { conversation: c, status: missionStatus(state, { lastTurnOk: turnOk, hasUncommittedChanges }) };
+      if (live) summary.live = structuredClone(live.state);
+      const accountId = this.o.store.currentAccountId(c.id);
+      if (accountId) summary.accountId = accountId;
+      const branch = c.worktree?.branch ?? git?.branch;
+      if (branch) summary.branch = branch;
+      if (activity) summary.activity = activity;
+      if (git?.isRepo) summary.changes = { files: git.files.length, additions: git.additions, deletions: git.deletions };
+      return summary;
+    }));
+  }
+
+  /**
+   * Additive (§5.10 `usage.rankFor`): a copy of the live state of a conversation MuxCode has opened or started in this run
+   * (its model is the running process's `system/init` model, or the one set with setModel); undefined otherwise. Cheap: no I/O.
+   */
+  liveState(conversationId: string): LiveSessionState | undefined {
+    const live = this.lives.get(conversationId);
+    return live ? structuredClone(live.state) : undefined;
+  }
+
+  /**
+   * git.previewRemoveWorktree (additive): what removing the session's app-created worktree deletes. `changedFiles` from its git status,
+   * `ignoredFiles` from GitService.ignoredFiles (`git worktree remove` deletes those silently, even without --force).
+   */
+  async previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview> {
+    const { worktree } = this.removableWorktree(conversationId);
+    const r = await this.o.git.worktreeRemovalPreview(worktree.path);
+    return { path: worktree.path, branch: worktree.branch, ...r };
+  }
+
+  /**
+   * Rejects (before anything stops) when removing the worktree would delete files the user did not confirm. Without `force`: any changed or
+   * ignored file (the caller needs `force` after the user confirmed the previewRemoveWorktree lists). With `force`: `expected` (the lists the
+   * user reviewed) is required, and every changed and ignored path git reports now must be one of them; an agent or a shell may have
+   * written more since the preview. A worktree git cannot inspect (e.g. its folder is gone) passes.
+   */
+  async assertWorktreeRemovable(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void> {
+    const { worktree } = this.removableWorktree(conversationId);
+    const force = opts?.force === true;
+    const expected = force ? reviewedWorktreeLists(opts?.expected) : undefined;
+    if (force && !expected) throw new Error('Removing this worktree with its files needs the lists you reviewed. Review the worktree again.');
+    const preview = await this.o.git.worktreeRemovalPreview(worktree.path).catch(() => undefined);
+    if (!preview) return;
+    const { changedFiles, ignoredFiles, ignoredTruncated } = preview;
+    if (expected) {
+      const newChanged = changedFiles.filter((f) => !expected.changedFiles.has(f));
+      // A reviewed list that ended in "…and more" covers any ignored entry; otherwise a longer (truncated) list is new too.
+      const newIgnored = expected.ignoredTruncated ? [] : ignoredFiles.filter((f) => !expected.ignoredFiles.has(f));
+      if (newChanged.length === 0 && newIgnored.length === 0 && (expected.ignoredTruncated || !ignoredTruncated)) return;
+      const n = newChanged.length + newIgnored.length;
+      const what = n > 0 ? ` (${[...newChanged, ...newIgnored].slice(0, 3).join(', ')}${n > 3 ? ', …' : ''})` : '';
+      throw new Error(`The worktree changed since you reviewed it${what}. Review the list again before removing it.`);
+    }
+    if (!force) {
+      if (changedFiles.length === 0 && ignoredFiles.length === 0) return;
+      const parts: string[] = [];
+      if (changedFiles.length) parts.push(`${changedFiles.length} changed ${changedFiles.length === 1 ? 'file' : 'files'}`);
+      if (ignoredFiles.length) {
+        const n = `${ignoredFiles.length}${ignoredTruncated ? '+' : ''}`;
+        parts.push(`${n} ignored ${ignoredFiles.length === 1 && !ignoredTruncated ? 'entry' : 'entries'} (${ignoredFiles.slice(0, 3).join(', ')}${ignoredFiles.length > 3 || ignoredTruncated ? ', …' : ''})`);
+      }
+      throw new Error(`Removing this worktree deletes ${parts.join(' and ')}. Review the list and confirm to remove it.`);
+    }
+  }
+
+  /**
+   * git.removeWorktree: app-created worktrees only. assertWorktreeRemovable(opts) first (nothing stops for a refused removal), then stops
+   * the session, checks again (the stopped process may have written files meanwhile), GitService.removeWorktree(force), clears
+   * conversation.worktree (cwd -> project path).
+   */
+  async removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void> {
+    const { conv, worktree } = this.removableWorktree(conversationId);
+    const project = this.o.store.getProject(conv.projectId);
+    if (!project) throw new Error(`Unknown project: ${conv.projectId}`);
+    const force = opts?.force === true;
+    await this.assertWorktreeRemovable(conversationId, opts);
+    const live = this.lives.get(conversationId);
+    if (live) {
+      await this.waitStarting(live);
+      await this.stopProcess(live, true, STOP_WAIT_MS);
+      await this.assertWorktreeRemovable(conversationId, opts);
+    }
+    await this.o.git.removeWorktree(project.path, worktree.path, { force });
+    this.gitCache.delete(worktree.path);
+    this.o.store.updateConversation(conversationId, { worktree: undefined });
+    this.scheduleSummaries();
+  }
+
+  /**
+   * conversations.remove (additive): stops the chat process like `stop` (a scheduled resume is cancelled), forgets the live entry
+   * and removes the app record (ConversationStore.removeConversation). Transcripts and an app-created worktree stay on disk.
+   * Rejects while a switch is in flight. Claude terminals of the conversation are closed by the IPC glue first (TerminalManager).
+   */
+  async remove(conversationId: string): Promise<void> {
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (live) {
+      if (live.switching) throw new Error('This session is switching accounts. Try again when the switch has finished.');
+      this.cancelScheduledResume(conversationId);
+      await this.waitStarting(live);
+      if (live.switching) throw new Error('This session is switching accounts. Try again when the switch has finished.');
+      await this.stopProcess(live, true, STOP_WAIT_MS);
+      this.cancel(live.flushTimer);
+      live.flushTimer = undefined;
+      this.lives.delete(conversationId);
+    }
+    this.o.store.removeConversation(conversationId);
+    this.scheduleSummaries();
+  }
+
+  async releaseForTerminal(conversationId: string): Promise<void> {          // stop chat process so the terminal becomes the single writer
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (!live) return;
+    // During a switch the process being started belongs to the NEW segment: the terminal would pick the wrong session id.
+    if (live.switching) throw new Error('This session is switching accounts. Try again when the switch has finished.');
+    this.cancelScheduledResume(conversationId);   // the terminal becomes the writer: a later chat resume would collide with it
+    await this.waitStarting(live);
+    if (live.switching) throw new Error('This session is switching accounts. Try again when the switch has finished.');
+    await this.stopProcess(live, true, STOP_WAIT_MS);
+  }
+
+  /**
+   * Additive (§5.8, §5.9): brings a session MuxCode has loaded up to date after something else wrote it, while no chat process runs.
+   * TerminalManager calls it when a Claude terminal exits; a conversation record change (a terminal switchAccount segment, a limit end)
+   * triggers it too. When the transcripts or segments changed, the history is re-read and sent as a `session.items` `reset` (the newest
+   * page plus `earlier`), and the idle state (account, a limit of an account the session no longer runs on) follows the record.
+   * A session never loaded, running, starting or switching is left alone. Never rejects.
+   */
+  refreshHistory(conversationId: string): Promise<void> {
+    const live = this.lives.get(conversationId);
+    if (!live?.loaded || this.disposed) return Promise.resolve();
+    if (live.refreshing) {
+      live.refreshAgain = true;
+      return live.refreshing;
+    }
+    const run = (async () => {
+      do {
+        live.refreshAgain = false;
+        if (this.disposed || !this.o.store.getConversation(conversationId) || !this.isIdle(live)) return;
+        await this.ensureLoaded(live);
+      } while (live.refreshAgain);
+    })().catch((e) => console.warn('[SessionManager] refreshing the history failed', errorMessage(e))).finally(() => {
+      if (live.refreshing === run) live.refreshing = undefined;   // settles after `refreshing` was set, even when nothing awaited
+    });
+    live.refreshing = run;
+    return run;
+  }
+
+  dispose(): Promise<void> {
+    this.disposing ??= (async () => {
+      this.disposed = true;
+      this.o.git.off('changed', this.onGitChanged);
+      this.o.store.off('conversation', this.onConversationChanged);
+      this.o.store.off('projects', this.onStoreChanged);
+      this.cancel(this.summariesTimer);
+      this.summariesTimer = undefined;
+      await Promise.all([...this.lives.values()].map(async (live) => {
+        this.cancel(live.resumeTimer);
+        live.resumeTimer = undefined;
+        await live.starting?.catch(() => undefined);
+        try {
+          await this.stopProcess(live, true, DISPOSE_WAIT_MS);
+        } catch (e) {
+          console.error('[SessionManager] stopping a session failed', e);
+        }
+        this.flushItems(live);
+      }));
+      for (const t of this.timers) clearTimeout(t);
+      this.timers.clear();
+    })();
+    return this.disposing;
+  }
+
+  /** @internal Test seam: timers armed by this manager that have neither fired nor been cleared. */
+  activeTimerCount(): number {
+    return this.timers.size;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // internals: entries, history, events
+
+  private conv(id: string): Conversation {
+    const c = this.o.store.getConversation(id);
+    if (!c) throw new Error(`Unknown conversation: ${id}`);
+    return c;
+  }
+
+  private removableWorktree(conversationId: string): { conv: Conversation; worktree: NonNullable<Conversation['worktree']> } {
+    const conv = this.conv(conversationId);
+    if (!conv.worktree) throw new Error('This session has no worktree');
+    if (!conv.worktree.createdByApp) throw new Error('Only worktrees created by MuxCode can be removed here');
+    return { conv, worktree: conv.worktree };
+  }
+
+  private assertNotDisposed(): void {
+    if (this.disposed) throw new Error('MuxCode is shutting down');
+  }
+
+  /** Latest segment's account, else initialAccountId / project default, else the settings default, else the first ready account. */
+  private accountIdFor(conv: Conversation): string | undefined {
+    return this.o.store.currentAccountId(conv.id) ?? this.o.settings().defaultAccountId
+      ?? this.o.accounts().find((a) => a.status === 'ready')?.id;
+  }
+
+  private requireAccount(id: string | undefined): Account {
+    const account = id ? this.o.accounts().find((a) => a.id === id) : undefined;
+    if (!account) throw new Error(id ? `Unknown account: ${id}` : 'No account is selected for this session');
+    return account;
+  }
+
+  private assertConnected(a: Account): void {
+    if (a.status === 'needs_signin' || a.status === 'error') throw new Error(`${a.alias} needs to be connected again`);
+  }
+
+  /** An unexpired block on the account that limits `model` (a model-scoped block still lets other models run, TF 4.5). */
+  private assertNotBlocked(a: Account, model: string | undefined): void {
+    const now = this.now();
+    const block = activeBlockFor(this.o.usage.getAll(), a.id, model, now);
+    if (!block) return;
+    throw new Error(`${a.alias} is limited${block.resetsAt !== null ? ` · ${formatResetsIn(block.resetsAt, now)}` : ''}`);
+  }
+
+  /** continueOn after every await before its target runs: a `stop` meanwhile (switchAborted), an archived or removed session cancel it. */
+  private assertSwitchGoesOn(live: Live): void {
+    const conv = this.o.store.getConversation(live.id);
+    if (!conv) throw new Error('This session was removed');
+    if (live.switchAborted || conv.archived) throw new Error(SWITCH_CANCELLED_MESSAGE);
+  }
+
+  private getLive(id: string): Live {
+    let live = this.lives.get(id);
+    if (live) return live;
+    const conv = this.conv(id);
+    const state: LiveSessionState = {
+      conversationId: id, phase: 'closed', mode: 'chat', accountId: this.accountIdFor(conv) ?? '', permissionMode: conv.permissionMode,
+      pendingPermissions: [],
+    };
+    if (conv.model) state.model = conv.model;
+    const limit = this.restingLimit(conv);
+    if (limit) {
+      state.phase = 'limited';
+      state.limit = limit;
+    }
+    live = {
+      id, state, tx: createTranscriptState(), loaded: false, newSegment: false, stopping: false, switching: false, turnRunning: false, authFailed: false,
+      denied: new Set(), pendingItems: new Map(), pendingRemoved: new Set(), turnWaiters: [],
+    };
+    this.lives.set(id, live);
+    return live;
+  }
+
+  /**
+   * The limit of a session no process runs (e.g. after an app restart): its latest segment ended on a limit and the usage monitor
+   * still holds an unexpired block for that account that applies to the session's model.
+   */
+  private restingLimit(conv: Conversation, states?: AccountUsageState[]): LimitBlock | undefined {
+    const latest = conv.segments.reduce<Segment | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
+    if (!latest || !isLimitEndReason(latest.endReason)) return undefined;
+    const block = (states ?? this.o.usage.getAll()).find((x) => x.accountId === latest.accountId)?.block;
+    if (!block || (block.resetsAt !== null && block.resetsAt <= this.now()) || !blockApplies(block, conv.model)) return undefined;
+    return { ...block };
+  }
+
+  /**
+   * Account / permission mode / model of a session without a process follow the stored conversation. A limit of an account the session no
+   * longer runs on (a Claude terminal continued it on another account, §5.9 switchAccount) is dropped with that account's warning, cost
+   * and context size. Returns whether anything changed.
+   */
+  private syncIdleState(live: Live, conv: Conversation): boolean {
+    const before = JSON.stringify(live.state);
+    const accountId = this.accountIdFor(conv) ?? live.state.accountId;
+    if (accountId !== live.state.accountId) {
+      delete live.state.warning;
+      delete live.state.costUsd;
+      delete live.state.contextTokens;
+    }
+    live.state.accountId = accountId;
+    live.state.permissionMode = conv.permissionMode;
+    if (conv.model) live.state.model = conv.model;
+    const current = this.o.store.currentAccountId(conv.id);
+    if (live.state.limit && current && live.state.limit.accountId !== current) {
+      delete live.state.limit;
+      if (live.state.phase === 'limited') live.state.phase = 'closed';
+    }
+    return JSON.stringify(live.state) !== before;
+  }
+
+  private procAlive(live: Live): boolean {
+    return !!live.proc && !live.proc.exited;
+  }
+
+  /** No process runs, starts or is being switched to: the stored conversation and the transcripts on disk are the truth. */
+  private isIdle(live: Live): boolean {
+    return !this.procAlive(live) && !live.starting && !live.switching;
+  }
+
+  /**
+   * For an idle session: syncs the idle state with the record, and marks loaded items stale when the history key changed (a terminal, a
+   * switchAccount segment or another app wrote the session since they were read). Emits `session.state` when the state changed.
+   */
+  private async checkFresh(live: Live): Promise<void> {
+    if (!this.isIdle(live)) return;
+    let conv = this.o.store.getConversation(live.id);
+    if (!conv) return;
+    let changed = false;
+    if (live.loaded && !live.loading) {
+      const key = await this.historyKey(conv);
+      conv = this.o.store.getConversation(live.id);
+      if (!conv || !this.isIdle(live)) return;
+      if (live.loaded && !live.loading && live.historyKey !== key) {
+        live.loaded = false;
+        live.stale = true;
+        // The context size of the last chat turn is older than the transcript tail now (contextTokens() falls back to the tail).
+        if (live.state.contextTokens !== undefined) {
+          delete live.state.contextTokens;
+          changed = true;
+        }
+      }
+    }
+    if (this.syncIdleState(live, conv) || changed) this.emitState(live);
+  }
+
+  private async ensureLoaded(live: Live): Promise<void> {
+    await this.checkFresh(live);
+    while (!live.loaded) {
+      if (!live.loading) {
+        const p = this.loadHistory(live).finally(() => {
+          if (live.loading === p) live.loading = undefined;
+        });
+        live.loading = p;
+      }
+      await live.loading;
+    }
+  }
+
+  private async loadHistory(live: Live): Promise<void> {
+    const conv = this.conv(live.id);
+    const key = await this.historyKey(conv);            // taken before reading: a write during the read changes it again
+    const items = await loadConversationItems(conv.segments);
+    const reload = live.stale === true;
+    live.stale = false;
+    if (this.procAlive(live) || live.starting) {
+      // A process started while the transcripts were read: its items are newer.
+      live.loaded = true;
+      live.historyKey = undefined;
+      return;
+    }
+    this.flushItems(live);
+    live.tx = { items, index: new Map(items.map((it, i) => [it.id, i])) };   // no `internal`: the reducer rebuilds its tool map
+    live.denied.clear();
+    live.loaded = true;
+    live.historyKey = key;
+    if (reload) {
+      // Items shown from the earlier read are outdated (e.g. turns typed in a Claude terminal): replace them in every window.
+      const page = historyWindow(items, items.length, HISTORY_PAGE_ITEMS);
+      this.emitEvent({ type: 'session.items', conversationId: live.id, items: page.items, reset: true, ...(page.earlier ? { earlier: page.earlier } : {}) });
+      this.scheduleSummaries();
+    }
+  }
+
+  /** What the loaded history depends on: every segment (ids, paths, end, handoff data) and its transcript's and subagents dir's size + mtime. */
+  private async historyKey(conv: Conversation): Promise<string> {
+    const stat = async (p: string) => {
+      try {
+        const st = await fsp.stat(p);
+        return `${st.size}:${st.mtimeMs}`;
+      } catch {
+        return '-';
+      }
+    };
+    const parts = await Promise.all([...conv.segments].sort((a, b) => a.index - b.index).map(async (seg) => {
+      const subagents = path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl'), 'subagents');
+      return segmentKey(seg, await stat(seg.transcriptPath), await stat(subagents));
+    }));
+    return parts.join('\n');
+  }
+
+  /** historyKey, synchronously: taken in onExit, before a Claude terminal (which waits for the exit) can write the session. */
+  private historyKeySync(conv: Conversation): string {
+    const stat = (p: string) => {
+      try {
+        const st = statSync(p);
+        return `${st.size}:${st.mtimeMs}`;
+      } catch {
+        return '-';
+      }
+    };
+    return [...conv.segments].sort((a, b) => a.index - b.index).map((seg) => {
+      const subagents = path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl'), 'subagents');
+      return segmentKey(seg, stat(seg.transcriptPath), stat(subagents));
+    }).join('\n');
+  }
+
+  private async waitStarting(live: Live): Promise<void> {
+    while (live.starting) await live.starting.catch(() => undefined);
+  }
+
+  private async ensureProcess(live: Live, start: () => Promise<void>): Promise<void> {
+    for (;;) {
+      if (live.starting) {
+        await live.starting.catch(() => undefined);
+        continue;
+      }
+      if (this.procAlive(live)) return;
+      const p = start();
+      live.starting = p;
+      try {
+        await p;
+      } finally {
+        if (live.starting === p) live.starting = undefined;
+      }
+      return;
+    }
+  }
+
+  private emitEvent(e: MuxEvent): void {
+    try {
+      this.emit('event', e);
+    } catch (err) {
+      console.error('[SessionManager] an event listener threw', err);
+    }
+  }
+
+  private notice(level: 'info' | 'warn' | 'error', message: string): void {
+    this.emitEvent({ type: 'notice', level, message });
+  }
+
+  private emitState(live: Live, o: { summaries?: boolean } = {}): void {
+    this.emitEvent({ type: 'session.state', state: structuredClone(live.state) });
+    if (o.summaries !== false) this.scheduleSummaries();
+  }
+
+  private later(fn: () => void, ms: number, unref = true): NodeJS.Timeout {
+    const t = setTimeout(() => {
+      this.timers.delete(t);
+      fn();
+    }, Math.max(0, Math.min(ms, 2 ** 31 - 1)));
+    if (unref) t.unref?.();
+    this.timers.add(t);
+    return t;
+  }
+
+  private cancel(t: NodeJS.Timeout | undefined): void {
+    if (!t) return;
+    clearTimeout(t);
+    this.timers.delete(t);
+  }
+
+  private scheduleSummaries(): void {
+    if (this.disposed || this.summariesTimer) return;
+    this.summariesTimer = this.later(() => {
+      this.summariesTimer = undefined;
+      this.summaries().then((summaries) => {
+        if (!this.disposed) this.emitEvent({ type: 'summaries.changed', summaries });
+      }, (err) => console.error('[SessionManager] summaries failed', err));
+    }, SUMMARIES_DEBOUNCE_MS);
+  }
+
+  private gitStatusCached(cwd: string): Promise<GitStatus | undefined> {
+    const now = this.now();
+    const hit = this.gitCache.get(cwd);
+    if (hit && now - hit.at < GIT_STATUS_TTL_MS) return hit.status;
+    const status = this.o.git.status(cwd).catch(() => undefined);
+    this.gitCache.set(cwd, { at: now, status });
+    return status;
+  }
+
+  /** Activity of a session without loaded items: from the latest transcript's tail (cached by size + mtime). */
+  private async tailActivity(c: Conversation): Promise<SessionActivity | undefined> {
+    const latest = c.segments.reduce<Segment | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
+    if (!latest) return undefined;
+    let key: string;
+    try {
+      const st = await fsp.stat(latest.transcriptPath);
+      key = `${st.size}:${st.mtimeMs}:${latest.endReason ?? ''}`;
+    } catch {
+      return undefined;
+    }
+    const hit = this.tailCache.get(latest.transcriptPath);
+    if (hit?.key === key) return hit.activity;
+    const { records } = await readTailInfo(latest.transcriptPath);
+    const activity = activityFromItems(segmentItems(latest, records, new Set()));
+    this.tailCache.set(latest.transcriptPath, { key, activity });
+    return activity;
+  }
+
+  private mcpLister(): (account: Account, cwd: string) => Promise<McpServerInfo[]> {
+    return this.o.mcpServers ?? ((a, cwd) => listMcpServers({ configDir: a.configDir, home: this.o.home, cwd }));
+  }
+
+  private putItem(live: Live, item: ChatItem): void {
+    const tx = live.tx;
+    const at = tx.index.get(item.id);
+    if (at !== undefined && tx.items[at]?.id === item.id) {
+      tx.items[at] = item;
+      return;
+    }
+    const found = tx.items.findIndex((i) => i.id === item.id);
+    if (found >= 0) {
+      tx.items[found] = item;
+      tx.index.set(item.id, found);
+    } else {
+      tx.index.set(item.id, tx.items.length);
+      tx.items.push(item);
+    }
+  }
+
+  private queueItems(live: Live, items: ChatItem[], urgent: boolean): void {
+    for (const it of items) {
+      live.pendingItems.set(it.id, it);
+      live.pendingRemoved.delete(it.id);
+    }
+    if (live.pendingItems.size === 0 && live.pendingRemoved.size === 0) return;
+    if (urgent) {
+      this.flushItems(live);
+      return;
+    }
+    live.flushTimer ??= this.later(() => {
+      live.flushTimer = undefined;
+      this.flushItems(live);
+    }, STREAM_FLUSH_MS, false);
+  }
+
+  /** Retracted items (reducer takeRemovedIds): dropped from the queue and sent as `removedIds` right away. */
+  private queueRemovals(live: Live, ids: string[]): void {
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      live.pendingItems.delete(id);
+      live.pendingRemoved.add(id);
+    }
+    this.flushItems(live);
+  }
+
+  private flushItems(live: Live): void {
+    this.cancel(live.flushTimer);
+    live.flushTimer = undefined;
+    if (live.pendingItems.size === 0 && live.pendingRemoved.size === 0) return;
+    const items = [...live.pendingItems.values()];
+    const removedIds = [...live.pendingRemoved];
+    live.pendingItems.clear();
+    live.pendingRemoved.clear();
+    this.emitEvent({ type: 'session.items', conversationId: live.id, items, ...(removedIds.length ? { removedIds } : {}) });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // internals: processes
+
+  private markActive(live: Live, accountId: string): void {
+    if (live.accountActive === accountId) return;
+    this.unmarkActive(live);
+    live.accountActive = accountId;
+    const n = (this.activeAccounts.get(accountId) ?? 0) + 1;
+    this.activeAccounts.set(accountId, n);
+    if (n === 1) this.o.usage.markActive(accountId, true);    // TF 4.7: live sessions report usage; no polling
+  }
+
+  private unmarkActive(live: Live): void {
+    const id = live.accountActive;
+    if (!id) return;
+    live.accountActive = undefined;
+    const n = (this.activeAccounts.get(id) ?? 1) - 1;
+    if (n > 0) this.activeAccounts.set(id, n);
+    else {
+      this.activeAccounts.delete(id);
+      this.o.usage.markActive(id, false);
+    }
+  }
+
+  private async assertNoHolders(live: Live, ids: string[]): Promise<void> {
+    const owner = ownerOf(live.id);
+    for (const sid of new Set(ids)) {
+      const holder = this.lock.holder(sid);
+      if (holder !== undefined && holder !== owner) {
+        throw new Error(holder.startsWith('terminal:') ? 'This session is open in a terminal. Close it first.' : 'This session is already open in MuxCode.');
+      }
+      const holders = await this.o.index.findLiveHolders(sid);
+      if (holders.length > 0) throw new Error(`This session is open in another Claude Code process (pid ${holders[0]!.pid})`);
+    }
+  }
+
+  /**
+   * The segment's transcript on disk: its recorded path, else `<profile>/projects/*\/<sid>.jsonl` (the recorded path is then corrected,
+   * so history and later forks read the right file). undefined when the session was never written.
+   */
+  private async locateTranscript(live: Live, seg: Segment): Promise<string | undefined> {
+    if (existsSync(seg.transcriptPath)) return seg.transcriptPath;
+    const found = await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId);
+    if (found && this.o.store.getConversation(live.id)?.segments.some((x) => x.id === seg.id)) {
+      const updated = this.o.store.updateSegment(live.id, seg.id, { transcriptPath: found });
+      if (live.segment?.id === seg.id) live.segment = updated;
+    }
+    return found;
+  }
+
+  /** Where the next send runs: a new session, or the latest segment resumed in its own profile. */
+  private async startForSend(live: Live): Promise<void> {
+    // A send that waited on another start must not spawn once a switch has begun (continueOn owns the next process).
+    if (live.switching) throw new Error('This session is switching accounts');
+    const conv = this.conv(live.id);
+    try {
+      if (!(await fsp.stat(conv.cwd)).isDirectory()) throw new Error('not a folder');
+    } catch {
+      throw new Error(`The session folder ${conv.cwd} no longer exists`);
+    }
+    const project = this.o.store.getProject(conv.projectId);
+    const real = await realCwd(conv.cwd);
+    const latest = this.o.store.latestSegment(live.id);
+    const account = this.requireAccount(latest?.accountId ?? this.accountIdFor(conv));
+    this.assertConnected(account);
+    if (project?.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) {
+      throw new Error(`${account.alias} is not allowed in ${project.name}`);
+    }
+    if (!latest) {
+      const sid = this.newId();
+      const effort = effortForModel(conv.effort, account.models, conv.model);   // clamped to the model on this account (shared/effort.ts)
+      await this.spawnProcess(live, {
+        account, configDir: account.configDir, cwd: conv.cwd, sessionId: sid, holderIds: [sid], effort,
+        args: sessionArgs({ permissionMode: conv.permissionMode, model: conv.model, effort, sessionId: sid, includePartialMessages: true }),
+        newSegment: {
+          accountId: account.id, configDir: account.configDir, claudeSessionId: sid,
+          transcriptPath: transcriptPathFor(account.configDir, this.o.home, real, sid), startedAt: this.now(),
+        },
+      });
+      return;
+    }
+    // TF 3.3: `--resume <id>` searches the active profile's cwd slug; anything else resumes by absolute path. A transcript that was
+    // never written (nothing sent before a crash) starts with its id instead.
+    const sid = latest.claudeSessionId;
+    const byId = transcriptPathFor(latest.configDir, this.o.home, real, sid);
+    let resume: string | undefined;
+    let transcript: string | undefined;
+    if (existsSync(byId)) {
+      resume = sid;
+      transcript = byId;
+    } else {
+      transcript = await this.locateTranscript(live, latest);
+      resume = transcript;
+    }
+    const model = conv.model ?? live.state.model ?? (transcript ? (await readTailInfo(transcript)).model : undefined);
+    // The effort is session state of the process (the flag layer): every start passes it again, clamped to the model the session runs.
+    const effort = effortForModel(conv.effort, account.models, model);
+    await this.spawnProcess(live, {
+      account, configDir: latest.configDir, cwd: conv.cwd, sessionId: sid, holderIds: [sid], segment: latest, effort,
+      args: sessionArgs({
+        permissionMode: conv.permissionMode, model, effort, includePartialMessages: true, ...(resume ? { resume } : { sessionId: sid }),
+      }),
+    });
+  }
+
+  private async spawnProcess(live: Live, plan: SpawnPlan): Promise<ClaudeProcess> {
+    this.assertNotDisposed();
+    // Never replace a running process: it would keep writing its session with nobody stopping it (§0 rule 6).
+    if (this.procAlive(live)) throw new Error('A Claude Code process is already running for this session');
+    const binary = this.o.binary();
+    if (!binary?.path) throw new Error(binary?.warning ?? 'The Claude Code binary was not found');
+    // §0 rule 6: the app lock (chat + terminal) and every managed profile's live registry, before ANY spawn.
+    await this.assertNoHolders(live, [plan.sessionId, ...plan.holderIds]);
+    this.assertNotDisposed();
+    if (live.switching) this.assertSwitchGoesOn(live);
+    if (this.procAlive(live)) throw new Error('A Claude Code process is already running for this session');
+    const owner = ownerOf(live.id);
+    if (!this.lock.acquire(plan.sessionId, owner)) throw new Error('This session is open in a terminal. Close it first.');
+    let env: Record<string, string>;
+    try {
+      env = buildChildEnv(this.o.baseEnv(), { configDir: plan.configDir }, { home: this.o.home });
+    } catch (e) {
+      this.lock.release(plan.sessionId, owner);
+      throw e;
+    }
+    live.lockSid = plan.sessionId;
+    live.stopping = false;
+    live.authFailed = false;
+    live.lastEventBlock = undefined;
+    live.lastErrorUuid = undefined;
+    live.mcpInit = undefined;
+    live.memoryProjectDir = undefined;
+    live.newSegment = false;
+    if (!live.switching) live.state.phase = 'starting';
+    live.state.lastError = undefined;
+    this.emitState(live);
+
+    const proc: ClaudeProcess = ClaudeProcess.spawn({
+      binary: binary.path, cwd: plan.cwd, env, args: plan.args,
+      onFrame: (frame) => this.onFrame(live, proc, frame),
+      onExit: (code, signal) => this.onExit(live, proc, code, signal, env),
+    });
+    live.proc = proc;
+    if (proc.pid !== undefined) live.state.pid = proc.pid;
+    this.markActive(live, plan.account.id);
+    let segment: Segment;
+    try {
+      try {
+        if (proc.spawnError) throw proc.spawnError;
+        // initialize never carries systemPrompt, so Claude Code's default prompt applies (§0 rule 5, TF 5.6).
+        const init = await proc.request<InitializeResponse>('initialize', undefined, INIT_TIMEOUT_MS);
+        try {
+          this.o.onInitialize?.(plan.account.id, init);
+        } catch (err) {
+          console.error('[SessionManager] onInitialize failed', err);
+        }
+      } catch (e) {
+        // A switch `stop` cancelled while its target started (that stop killed it) reports the cancellation, not the kill.
+        throw new Error(live.switching && live.switchAborted ? SWITCH_CANCELLED_MESSAGE : this.startFailure(proc, e, env));
+      }
+      // Nothing awaits from here until the segment is recorded. A switch cancelled meanwhile, or a conversation removed with its
+      // project, must not leave the started process running with nobody to stop it (it would hold the lock and the account, §0 rule 6).
+      if (live.switching) this.assertSwitchGoesOn(live);
+      if (plan.newSegment) {
+        segment = this.o.store.appendSegment(live.id, plan.newSegment);
+        live.newSegment = true;
+      } else {
+        segment = plan.segment!;
+        if (segment.endedAt !== undefined) {
+          // The same session goes on (a limit reset, a new sign-in): the segment is open again.
+          segment = this.o.store.updateSegment(live.id, segment.id, { endedAt: undefined, endReason: undefined });
+        }
+      }
+    } catch (e) {
+      const message = errorMessage(e);
+      if (!proc.exited) {
+        live.stopping = true;
+        proc.kill('SIGTERM');
+        await proc.waitForExit(DISPOSE_WAIT_MS);
+      }
+      live.stopping = false;
+      if (!live.switching) live.state.phase = 'error';
+      live.state.lastError = message;
+      this.emitState(live);
+      throw new Error(message);
+    }
+    live.segment = segment;
+    live.state.accountId = plan.account.id;
+    if (!live.switching) live.state.phase = 'idle';
+    // What this process was started with; the CLI's applied level (org caps, model downgrades) follows from get_settings.
+    live.state.effort = { requested: plan.effort ?? null };
+    this.loadMcpBase(live, plan.account, plan.cwd);
+    this.emitState(live);
+    this.readAppliedEffort(live, proc).then((changed) => {
+      if (changed && !this.disposed) this.emitState(live, { summaries: false });
+    }, () => undefined);
+    return proc;
+  }
+
+  /**
+   * Brings a live entry's effort in line with `requested` (Conversation.effort) for its current model on its account: the level clamped
+   * to what the model accepts (shared/effort.ts). A live process gets `apply_flag_settings { settings: { effortLevel } }` when that level
+   * differs from what it was sent (`force`: always; a rejection propagates), then get_settings reads back live.effort.applied. Without a
+   * process only `requested` changes (applied is unknown until the next start). Does not emit.
+   */
+  private async syncEffort(live: Live, requested: EffortLevel | null | undefined, o: { force?: boolean } = {}): Promise<void> {
+    const conv = this.o.store.getConversation(live.id);
+    const accountId = live.segment?.accountId ?? live.state.accountId;
+    const account = this.o.accounts().find((a) => a.id === accountId);
+    const level = effortForModel(requested, account?.models, live.state.model ?? conv?.model);
+    const proc = live.proc;
+    if (!proc || proc.exited) {
+      live.state.effort = { requested: level };
+      return;
+    }
+    if (o.force || level !== (live.state.effort?.requested ?? null)) {
+      await proc.request('apply_flag_settings', { settings: { effortLevel: level } }, CONTROL_TIMEOUT_MS);
+      if (live.proc !== proc) return;
+      live.state.effort = { requested: level };   // the applied level is read again below
+    }
+    await this.readAppliedEffort(live, proc);
+  }
+
+  /** get_settings `applied.effort` (2.1.273) into live.effort.applied; true when it changed. A CLI without it leaves applied unknown. */
+  private async readAppliedEffort(live: Live, proc: ClaudeProcess): Promise<boolean> {
+    let r: GetSettingsResponse | undefined;
+    try {
+      r = await proc.request<GetSettingsResponse>('get_settings', {}, CONTROL_TIMEOUT_MS);
+    } catch {
+      return false;
+    }
+    if (live.proc !== proc || !isObject(r) || !isObject(r.applied) || !('effort' in r.applied)) return false;
+    const applied = isEffortLevel(r.applied.effort) ? r.applied.effort : null;
+    if (live.state.effort && 'applied' in live.state.effort && live.state.effort.applied === applied) return false;
+    live.state.effort = { ...live.state.effort, applied };
+    return true;
+  }
+
+  private startFailure(proc: ClaudeProcess, e: unknown, env: Record<string, string>): string {
+    const stderr = stderrForUi(proc.stderrTail(), 3, env);
+    if (proc.spawnError) return `The claude binary could not be started: ${proc.spawnError.message}`;
+    if (e instanceof ControlRequestError && e.kind === 'timeout') return 'Claude Code did not respond while starting';
+    if (proc.exited || (e instanceof ControlRequestError && (e.kind === 'exit' || e.kind === 'not_sent'))) {
+      return stderr || 'Claude Code exited while starting';
+    }
+    return errorMessage(e);
+  }
+
+  private loadMcpBase(live: Live, account: Account, cwd: string): void {
+    const lister = this.mcpLister();
+    Promise.resolve().then(() => lister(account, cwd)).then((servers) => {
+      if (this.disposed || live.segment?.accountId !== account.id) return;
+      live.mcpBase = servers;
+      live.state.mcpServers = mergeLiveMcpStatus(servers, live.mcpInit);
+      this.emitState(live, { summaries: false });
+    }, () => undefined);
+  }
+
+  private writeUser(live: Live, text: string, o: { handoffSummary?: boolean; autoTitle?: boolean } = {}): void {
+    const proc = live.proc;
+    const uuid = randomUUID();
+    // A uuid makes the frame idempotent in the reducer (§3).
+    const frame = { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', uuid };
+    if (!proc || !proc.trySend(frame)) throw new Error('Claude Code is not accepting input (the process has exited)');
+    let changed = applyFrame(live.tx, frame, { segmentIndex: live.segment?.index ?? 0, now: this.now() });
+    if (o.handoffSummary) {
+      changed = changed.map((it) => {
+        if (it.kind !== 'user') return it;
+        const flagged: UserItem = { ...it, handoffSummary: true };
+        this.putItem(live, flagged);
+        return flagged;
+      });
+    }
+    this.queueItems(live, changed, true);
+    live.turnRunning = true;
+    if (live.segment?.endedAt !== undefined) {
+      live.segment = this.o.store.updateSegment(live.id, live.segment.id, { endedAt: undefined, endReason: undefined });
+    }
+    live.authFailed = false;
+    if (live.state.phase === 'idle' || live.state.phase === 'closed' || live.state.phase === 'starting' || live.state.phase === 'error') {
+      live.state.phase = 'running';
+    }
+    this.emitState(live);
+    // §9.4 (b): until an ai-title exists, the first prompt (one line, ≤ 80 characters) names an unnamed session.
+    const conv = this.conv(live.id);
+    const title = promptTitle(text);
+    if (o.autoTitle !== false && !o.handoffSummary && conv.titleSource !== 'user' && conv.title === DEFAULT_CONVERSATION_TITLE && title
+      && text.trim() !== CONTINUE_PROMPT) {
+      this.o.store.setAutoTitle(live.id, title);
+    } else {
+      this.o.store.updateConversation(live.id, {});   // bumps updatedAt (lists are newest first)
+    }
+  }
+
+  private async stopProcess(live: Live, interrupt: boolean, waitMs: number): Promise<void> {
+    const proc = live.proc;
+    if (!proc) return;
+    live.stopping = true;
+    try {
+      if (!proc.exited) {
+        // The phase alone is not enough: continueOn has already set 'switching' while the source turn may still run.
+        if (interrupt && (live.turnRunning || live.state.phase === 'running' || live.state.phase === 'requires_action')) {
+          // TF 3.5 step 3.1: interrupt a running turn and wait for its result / idle.
+          const ended = this.waitTurnEnd(live, INTERRUPT_WAIT_MS);
+          await proc.request('interrupt', {}, INTERRUPT_WAIT_MS).catch(() => undefined);
+          await ended;
+        }
+        proc.closeInput();                      // an idle CLI exits 0 (TF 5.4)
+        await proc.waitForExit(waitMs);         // SIGTERM after waitMs, SIGKILL 2 s later
+      }
+    } finally {
+      live.stopping = false;
+    }
+  }
+
+  private waitTurnEnd(live: Live, ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        this.cancel(timer);
+        resolve();
+      };
+      const timer = this.later(finish, ms);
+      live.turnWaiters.push(finish);
+    });
+  }
+
+  private resolveWaiters(live: Live): void {
+    for (const w of live.turnWaiters.splice(0)) w();
+  }
+
+  private onExit(live: Live, proc: ClaudeProcess, code: number | null, signal: NodeJS.Signals | null, env: Record<string, string>): void {
+    if (live.proc !== proc) return;
+    live.proc = undefined;
+    if (live.lockSid) {
+      this.lock.release(live.lockSid, ownerOf(live.id));
+      live.lockSid = undefined;
+    }
+    this.unmarkActive(live);
+    live.turnRunning = false;
+    this.finishOpenItems(live);
+    live.state.pendingPermissions = [];
+    delete live.state.pid;
+    // Everything this process wrote is in the items already (live frames): the transcripts as they are now are the loaded history, so an
+    // idle session re-reads them only once something else (a Claude terminal, another app) writes the session (checkFresh).
+    const conv = this.o.store.getConversation(live.id);
+    if (conv && live.loaded && !live.loading && live.historyKey !== undefined) live.historyKey = this.historyKeySync(conv);
+    const clean = live.stopping || this.disposed || (code === 0 && signal === null);
+    if (live.switching) {
+      // continueOn owns the phase
+    } else if (!clean) {
+      if (live.state.phase !== 'limited') live.state.phase = 'error';
+      const tail = stderrForUi(proc.stderrTail(), 5, env);
+      live.state.lastError = `Claude Code exited unexpectedly (${signal ?? `code ${code}`})${tail ? `\n${tail}` : ''}`;
+    } else if (live.state.phase !== 'limited' && !(live.state.phase === 'error' && live.authFailed)) {
+      live.state.phase = 'closed';
+    }
+    this.resolveWaiters(live);
+    this.flushItems(live);
+    this.emitState(live);
+  }
+
+  /** On exit nothing streams any more and tool calls of this segment that never finished will not. */
+  private finishOpenItems(live: Live): void {
+    const index = live.segment?.index;
+    const changed: ChatItem[] = [];
+    live.tx.items.forEach((it, i) => {
+      let next: ChatItem | undefined;
+      if ((it.kind === 'assistant_text' || it.kind === 'thinking') && it.streaming) next = { ...it, streaming: false };
+      else if (it.kind === 'tool_use' && it.status === 'running' && it.segmentIndex === index) {
+        next = { ...it, status: 'error', result: it.result ?? { text: 'Interrupted', isError: true } };
+      }
+      if (next) {
+        live.tx.items[i] = next;
+        changed.push(next);
+      }
+    });
+    if (changed.length) this.queueItems(live, changed, false);
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // internals: frames
+
+  private onFrame(live: Live, proc: ClaudeProcess, frame: any): void {
+    if (live.proc !== proc || !isObject(frame)) return;
+    switch (frame.type) {
+      case 'control_request':
+        this.onControlRequest(live, proc, frame);
+        return;
+      case 'control_cancel_request':
+        this.onControlCancel(live, frame);
+        return;
+      case 'rate_limit_event':
+        this.onRateLimitEvent(live, frame);
+        return;
+      case 'ai-title':
+        if (typeof frame.aiTitle === 'string') this.setAutoTitle(live.id, frame.aiTitle);
+        return;
+      case 'system':
+        if (frame.subtype === 'init') this.onInit(live, frame);
+        else if (frame.subtype === 'session_state_changed') this.onSessionState(live, frame.state);
+        else if (frame.subtype === 'ai_title' || frame.subtype === 'ai-title') {
+          const t = frame.aiTitle ?? frame.title;
+          if (typeof t === 'string') this.setAutoTitle(live.id, t);
+        }
+        break;
+      case 'assistant':
+        if (typeof frame.error === 'string' && !frame.parent_tool_use_id) {
+          if (typeof frame.uuid === 'string') live.lastErrorUuid = frame.uuid;
+          if (frame.error === 'authentication_failed') this.onAuthFailed(live);
+        }
+        if (!frame.parent_tool_use_id && isObject(frame.message) && frame.message.model !== '<synthetic>') {
+          // Context size = the usage of the latest main-thread API request (every frame of one message repeats it). A result's usage adds
+          // up every request of the turn, so a tool loop would count the context once per call.
+          const tokens = contextTokensFromUsage(frame.message.usage);
+          if (tokens !== undefined && tokens !== live.state.contextTokens) live.state.contextTokens = tokens;
+        }
+        break;
+      default:
+        break;
+    }
+    const changed = applyFrame(live.tx, frame, { segmentIndex: live.segment?.index ?? 0, now: this.now() });
+    // Output the CLI retracted (refusal fallback, TF 5.3) leaves the renderer before the replacement arrives.
+    this.queueRemovals(live, takeRemovedIds(live.tx));
+    if (changed.length) this.queueItems(live, this.markDenied(live, changed), frame.type !== 'stream_event' || changed.some((i) => !('streaming' in i && i.streaming)));
+    if (frame.type === 'result') this.onResult(live, frame);
+  }
+
+  /** A tool the user denied with a custom message still shows as denied (the reducer only knows the CLI's own texts). */
+  private markDenied(live: Live, changed: ChatItem[]): ChatItem[] {
+    if (live.denied.size === 0) return changed;
+    return changed.map((it) => {
+      if (it.kind !== 'tool_use' || it.status !== 'error' || !live.denied.has(it.toolUseId)) return it;
+      const next: ChatItem = { ...it, status: 'denied' };
+      this.putItem(live, next);
+      return next;
+    });
+  }
+
+  private onControlRequest(live: Live, proc: ClaudeProcess, frame: Record<string, any>): void {
+    const requestId = frame.request_id;
+    const req = isObject(frame.request) ? frame.request : {};
+    if (typeof requestId !== 'string') return;
+    if (req.subtype !== 'can_use_tool') {
+      proc.respondError(requestId, `MuxCode does not handle ${String(req.subtype)} requests`);
+      return;
+    }
+    const p: PermissionRequest = {
+      requestId, toolName: typeof req.tool_name === 'string' ? req.tool_name : 'tool', input: req.input,
+      toolUseId: typeof req.tool_use_id === 'string' ? req.tool_use_id : '',
+    };
+    if (typeof req.display_name === 'string') p.displayName = req.display_name;
+    if (typeof req.title === 'string') p.title = req.title;
+    if (typeof req.description === 'string') p.description = req.description;
+    if (typeof req.decision_reason === 'string') p.decisionReason = req.decision_reason;
+    if (typeof req.blocked_path === 'string') p.blockedPath = req.blocked_path;
+    if (Array.isArray(req.permission_suggestions)) p.suggestions = req.permission_suggestions;
+    live.state.pendingPermissions = [...live.state.pendingPermissions.filter((x) => x.requestId !== requestId), p];
+    if (!live.switching && live.state.phase !== 'limited' && live.state.phase !== 'error') live.state.phase = 'requires_action';
+    this.flushItems(live);
+    this.emitState(live);
+  }
+
+  private onControlCancel(live: Live, frame: Record<string, any>): void {
+    const before = live.state.pendingPermissions.length;
+    live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== frame.request_id);
+    if (live.state.pendingPermissions.length === before) return;
+    if (live.state.phase === 'requires_action' && live.state.pendingPermissions.length === 0) live.state.phase = 'running';
+    this.emitState(live);
+  }
+
+  private onRateLimitEvent(live: Live, frame: Record<string, any>): void {
+    const accountId = live.segment?.accountId ?? live.state.accountId;
+    const info = frame.rate_limit_info;
+    this.o.usage.ingestRateLimitEvent(accountId, info);
+    const r = classifyRateLimitEvent(accountId, info, this.now());
+    if (r.block) live.lastEventBlock = r.block;
+    if (r.warning) {
+      live.state.warning = r.warning;
+      this.emitState(live, { summaries: false });
+      this.boostCandidates(live, accountId);
+    } else if (isObject(info) && info.status === 'allowed' && live.state.warning) {
+      delete live.state.warning;
+      this.emitState(live, { summaries: false });
+    } else if (needsCandidateBoost(this.o.usage.getAll().find((s) => s.accountId === accountId), this.now())) {
+      this.boostCandidates(live, accountId);
+    }
+  }
+
+  /** TF 4.7: near a limit, poll the two best other accounts every 3 min. */
+  private boostCandidates(live: Live, accountId: string): void {
+    const conv = this.o.store.getConversation(live.id);
+    const project = conv ? this.o.store.getProject(conv.projectId) : undefined;
+    const accounts = this.o.accounts();
+    const ranked = rankAccounts({
+      accounts, states: this.o.usage.getAll(), currentAccountId: accountId, sessionModel: live.state.model, now: this.now(),
+      allowedAccountIds: project?.allowedAccountIds,
+    });
+    const ids = ranked
+      .filter((c) => c.accountId !== accountId && accounts.find((a) => a.id === c.accountId)?.status === 'ready')
+      .slice(0, 2)
+      .map((c) => c.accountId);
+    if (ids.length) this.o.usage.boostCandidates(ids);
+  }
+
+  private onInit(live: Live, frame: Record<string, any>): void {
+    const seg = live.segment;
+    if (seg && typeof frame.session_id === 'string' && frame.session_id && frame.session_id !== seg.claudeSessionId) {
+      // TF 3.5 step 5: the CLI did not take the requested id. Follow it, so resume and the live lock use the real one.
+      const sid = frame.session_id;
+      const owner = ownerOf(live.id);
+      if (live.lockSid) this.lock.release(live.lockSid, owner);
+      live.lockSid = this.lock.acquire(sid, owner) ? sid : undefined;
+      live.segment = this.o.store.updateSegment(live.id, seg.id, {
+        claudeSessionId: sid, transcriptPath: path.join(path.dirname(seg.transcriptPath), `${sid}.jsonl`),
+      });
+      this.notice('warn', `Claude Code started session ${sid} instead of ${seg.claudeSessionId}`);
+    }
+    if (typeof frame.model === 'string' && frame.model) live.state.model = frame.model;
+    if (isPermissionMode(frame.permissionMode)) live.state.permissionMode = frame.permissionMode;
+    // Hosts that publish it (not stream-json on 2.1.273) carry the level the next request sends; the newest init wins.
+    if ('effort' in frame && (frame.effort === null || isEffortLevel(frame.effort))) live.state.effort = { ...live.state.effort, applied: frame.effort };
+    if (Array.isArray(frame.mcp_servers)) {
+      live.mcpInit = frame.mcp_servers;
+      live.state.mcpServers = mergeLiveMcpStatus(live.mcpBase ?? [], frame.mcp_servers);
+    }
+    // TF 3.2 suggests `memory_paths.auto` (<profile>/projects/<slug>/memory/) for the slug, but auto memory is keyed by the git-root
+    // slug (TF 3.1): in a subfolder or worktree it is not the transcript's dir. The computed slug(realpath cwd) path stays; the memory
+    // dir is only a hint for afterTurn when that file is missing.
+    const auto = isObject(frame.memory_paths) ? frame.memory_paths.auto : undefined;
+    const current = live.segment;
+    if (live.newSegment && current && typeof auto === 'string' && auto) {
+      const projectDir = path.dirname(auto.replace(/\/+$/, ''));
+      if (path.dirname(projectDir) === path.join(profileDirFor(current.configDir, this.o.home), 'projects')) live.memoryProjectDir = projectDir;
+    }
+    this.emitState(live, { summaries: false });
+  }
+
+  private onSessionState(live: Live, state: unknown): void {
+    if (state === 'running' || state === 'requires_action') live.turnRunning = true;
+    else if (state === 'idle') {
+      live.turnRunning = false;
+      this.resolveWaiters(live);
+    }
+    if (live.switching) return;
+    const phase = live.state.phase;
+    const blocked = phase === 'limited' || phase === 'error';
+    if (state === 'running') {
+      if (!blocked) live.state.phase = live.state.pendingPermissions.length ? 'requires_action' : 'running';
+    } else if (state === 'requires_action') {
+      if (!blocked) live.state.phase = 'requires_action';
+    } else if (state === 'idle') {
+      live.state.pendingPermissions = [];
+      if (phase === 'running' || phase === 'requires_action' || phase === 'starting') live.state.phase = 'idle';
+    } else {
+      return;
+    }
+    if (live.state.phase !== phase || state === 'idle') this.emitState(live);
+  }
+
+  private onResult(live: Live, frame: Record<string, any>): void {
+    const accountId = live.segment?.accountId ?? live.state.accountId;
+    const now = this.now();
+    if (typeof frame.total_cost_usd === 'number' && Number.isFinite(frame.total_cost_usd)) live.state.costUsd = frame.total_cost_usd;
+    // contextTokens comes from the turn's assistant frames (onFrame), never from this usage: it is the sum over the turn's requests.
+    const usage = isObject(frame.usage) ? frame.usage : undefined;
+    // The first turn after a continuation re-caches the conversation on the new org: that is the switch cost (TF 3.4).
+    if (live.pendingCost && live.segment?.id === live.pendingCost.segmentId) {
+      const tokens = usage?.cache_creation_input_tokens;
+      if (typeof tokens === 'number' && Number.isFinite(tokens)) {
+        const seg = live.segment;
+        live.segment = this.o.store.updateSegment(live.id, seg.id, { firstTurnCacheCreationTokens: tokens });
+        const id = switchItemId(seg.id);
+        const at = live.tx.items.findIndex((i) => i.id === id);
+        if (at >= 0) {
+          const updated: SwitchItem = { ...(live.tx.items[at] as SwitchItem), cacheCreationTokens: tokens };
+          live.tx.items[at] = updated;
+          this.queueItems(live, [updated], true);
+        }
+      }
+      live.pendingCost = undefined;
+    }
+
+    const r = classifyResultFrame(accountId, frame, now, live.lastEventBlock);
+    const errorUuid = live.lastErrorUuid;
+    live.lastEventBlock = undefined;
+    live.lastErrorUuid = undefined;
+    if (r.block) this.onLimit(live, r.block, errorUuid ?? (typeof frame.uuid === 'string' ? frame.uuid : undefined));
+    else if (!live.authFailed && live.state.phase !== 'limited' && frame.is_error !== true) live.state.lastError = undefined;
+    // No session_state_changed from older CLIs: a result also ends the turn.
+    live.turnRunning = false;
+    if (live.state.phase === 'running' || live.state.phase === 'requires_action') {
+      live.state.phase = 'idle';
+      live.state.pendingPermissions = [];
+    }
+    this.resolveWaiters(live);
+    this.flushItems(live);
+    this.emitState(live);
+    void this.afterTurn(live);
+  }
+
+  private onLimit(live: Live, block: LimitBlock, uuid: string | undefined): void {
+    const conv = this.o.store.getConversation(live.id);
+    const seg = live.segment;
+    const segmentIndex = seg?.index ?? 0;
+    const now = this.now();
+    const duplicate = live.tx.items.some((i): i is LimitItem => i.kind === 'limit' && i.segmentIndex === segmentIndex
+      && i.block.kind === block.kind && i.block.resetsAt === block.resetsAt);
+    if (!duplicate) {
+      const item: LimitItem = { kind: 'limit', id: limitItemId(uuid ?? randomUUID()), block, ts: now, segmentIndex };
+      this.putItem(live, item);
+      this.queueItems(live, [item], true);
+    }
+    if (!live.switching) live.state.phase = 'limited';   // continueOn owns the phase (its failure path restores 'limited')
+    live.state.limit = block;
+    delete live.state.warning;
+    live.state.pendingPermissions = [];
+    if (seg) live.segment = this.o.store.endSegment(live.id, seg.id, endReasonForBlock(block));
+    this.o.usage.ingestBlock(block);
+    this.emitState(live);
+    if (duplicate || !conv) return;
+    const alias = this.o.accounts().find((a) => a.id === block.accountId)?.alias ?? 'This account';
+    const project = this.o.store.getProject(conv.projectId);
+    const label = limitLabel(block.kind);
+    this.o.activity.add({
+      kind: 'limit_hit', text: `${alias} reached its ${label} in ${project?.name ?? conv.title}`, projectId: conv.projectId,
+      conversationId: conv.id, accountId: block.accountId,
+    });
+    try {
+      this.notifier?.({
+        conversationId: conv.id, title: `${alias} reached its ${label}`,
+        body: `${conv.title} · ${block.resetsAt !== null ? formatResetsIn(block.resetsAt, now) : 'continue with another account'}`,
+      });
+    } catch (e) {
+      console.error('[SessionManager] notifier threw', e);
+    }
+  }
+
+  private onAuthFailed(live: Live): void {
+    if (live.authFailed) return;
+    live.authFailed = true;
+    const accountId = live.segment?.accountId ?? live.state.accountId;
+    const alias = this.o.accounts().find((a) => a.id === accountId)?.alias ?? 'This account';
+    if (!live.switching) live.state.phase = 'error';
+    live.state.lastError = `${alias} needs to sign in again`;
+    live.state.pendingPermissions = [];
+    if (live.segment) live.segment = this.o.store.endSegment(live.id, live.segment.id, 'auth');
+    this.notice('warn', `${alias} needs to sign in again. Reconnect it in Accounts, or continue this session with another account.`);
+    try {
+      this.emit('auth-failed', { accountId, conversationId: live.id });
+    } catch (e) {
+      console.error('[SessionManager] an auth-failed listener threw', e);
+    }
+    this.emitState(live);
+  }
+
+  /** After a turn: confirm the transcript is where the segment says (TF 3.5 step 5), then pick up a new ai-title (§9.4). */
+  private async afterTurn(live: Live): Promise<void> {
+    const seg = live.segment;
+    if (!seg) return;
+    try {
+      let transcriptPath = seg.transcriptPath;
+      if (!existsSync(transcriptPath)) {
+        const hinted = live.newSegment && live.memoryProjectDir ? path.join(live.memoryProjectDir, `${seg.claudeSessionId}.jsonl`) : undefined;
+        const found = hinted && existsSync(hinted) ? hinted : await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId);
+        if (found && live.segment?.id === seg.id && !this.disposed) {
+          live.segment = this.o.store.updateSegment(live.id, seg.id, { transcriptPath: found });
+          transcriptPath = found;
+        }
+      }
+      await this.applyAiTitle(live.id, transcriptPath);
+    } catch (e) {
+      console.warn('[SessionManager] post-turn check failed', errorMessage(e));
+    }
+  }
+
+  private async applyAiTitle(conversationId: string, transcriptPath: string): Promise<void> {
+    const conv = this.o.store.getConversation(conversationId);
+    if (!conv || conv.titleSource === 'user' || this.disposed) return;
+    const info = await readTailInfo(transcriptPath);
+    if (info.aiTitle) this.setAutoTitle(conversationId, info.aiTitle);
+  }
+
+  private setAutoTitle(conversationId: string, title: string): void {
+    if (this.disposed || !this.o.store.getConversation(conversationId)) return;
+    if (this.o.store.setAutoTitle(conversationId, title)) this.scheduleSummaries();
+  }
+
+  /** Throws while the session's limit still applies; clears an expired one, or one of an account the session no longer runs on. */
+  private checkLimit(live: Live): void {
+    const block = live.state.limit;
+    if (!block) return;
+    const current = this.o.store.currentAccountId(live.id);
+    if (!this.procAlive(live) && current && block.accountId !== current) {
+      // A Claude terminal continued the session on another account (§5.9 switchAccount): the old account's limit does not block it.
+      delete live.state.limit;
+      if (live.state.phase === 'limited') live.state.phase = 'closed';
+      live.state.accountId = current;
+      this.emitState(live);
+      return;
+    }
+    const now = this.now();
+    const state = this.o.usage.getAll().find((s) => s.accountId === block.accountId);
+    const monitorBlock = state?.block;
+    const model = live.state.model;
+    // A model-scoped block (Opus, Fable …) no longer applies once the session runs another model (TF 4.5).
+    const active = state
+      ? !!monitorBlock && (monitorBlock.resetsAt === null || monitorBlock.resetsAt > now) && blockApplies(monitorBlock, model)
+      : (block.resetsAt === null || block.resetsAt > now) && blockApplies(block, model);
+    if (active) {
+      const alias = this.o.accounts().find((a) => a.id === block.accountId)?.alias ?? 'This account';
+      const resetsAt = monitorBlock?.resetsAt ?? block.resetsAt;
+      throw new Error(`${alias} isn't available for new requests${resetsAt !== null ? ` (${formatResetsIn(resetsAt, now)})` : ''}. Continue this session with another account.`);
+    }
+    delete live.state.limit;
+    if (live.state.phase === 'limited') live.state.phase = this.procAlive(live) ? 'idle' : 'closed';
+    this.emitState(live);
+  }
+
+  private armResume(live: Live, at: number): void {
+    const delay = at - this.now();
+    live.resumeTimer = this.later(() => {
+      live.resumeTimer = undefined;
+      if (this.now() < at) {
+        this.armResume(live, at);                 // woke early (timers are capped): check the wall clock again
+        return;
+      }
+      this.runScheduledResume(live);
+    }, Math.min(Math.max(0, delay), MAX_TIMER_STEP_MS));
+  }
+
+  private runScheduledResume(live: Live): void {
+    if (this.disposed) return;
+    const accountId = live.state.limit?.accountId ?? live.state.accountId;
+    const block = this.o.usage.getAll().find((s) => s.accountId === accountId)?.block;
+    const now = this.now();
+    if (block && blockApplies(block, live.state.model) && (block.resetsAt === null || block.resetsAt > now)) {
+      // Still limited (a later reset, or unknown): try again after it.
+      const next = block.resetsAt !== null ? block.resetsAt + RESUME_AFTER_RESET_MS : now + MAX_TIMER_STEP_MS;
+      live.state.scheduledResumeAt = block.resetsAt ?? next;
+      this.armResume(live, next);
+      this.emitState(live, { summaries: false });
+      return;
+    }
+    delete live.state.scheduledResumeAt;
+    delete live.state.limit;
+    if (live.state.phase === 'limited') live.state.phase = this.procAlive(live) ? 'idle' : 'closed';
+    this.emitState(live);
+    this.send(live.id, CONTINUE_PROMPT).catch((e) => this.notice('error', `Couldn't resume the session: ${errorMessage(e)}`));
+  }
+
+  private async switchPreview(conversationId: string, toAccountId: string): Promise<{
+    preview: SwitchPreview; from?: Account; to: Account; conv: Conversation; live: Live;
+  }> {
+    this.conv(conversationId);
+    const to = this.requireAccount(toAccountId);
+    const live = this.getLive(conversationId);
+    await this.checkFresh(live);   // a terminal may have continued the session: its account, model and transcript tail count
+    const conv = this.conv(conversationId);
+    const accounts = this.o.accounts();
+    const fromId = this.accountIdFor(conv) ?? '';
+    const from = accounts.find((a) => a.id === fromId);
+    const project = this.o.store.getProject(conv.projectId);
+    const now = this.now();
+    const model = live.state.model ?? conv.model;
+    const modelAvailable = modelOffered(to, model);
+    const contextTokens = await this.contextTokens(live, conv);
+    const fromDir = this.o.store.latestSegment(conversationId)?.configDir ?? from?.configDir ?? null;
+    const configDiffs = await diffProfiles({ configDir: fromDir }, { configDir: to.configDir }, this.o.home).catch(() => [] as string[]);
+    const targetState = this.o.usage.getAll().find((s) => s.accountId === to.id);
+    const crosses = crossesOrgBoundary(from, to);
+    const blockedByProjectPolicy = !!project?.allowedAccountIds && !project.allowedAccountIds.includes(to.id);
+
+    const warnings: string[] = [];
+    const warningKinds: SwitchWarningKind[] = [];
+    const warn = (kind: SwitchWarningKind, text: string) => {
+      warnings.push(text);
+      warningKinds.push(kind);
+    };
+    if (from?.id === to.id) warn('same_account', `This session already uses ${to.alias}`);
+    if (to.status === 'needs_signin' || to.status === 'error') warn('disconnected', `${to.alias} needs to be connected again`);
+    const block = targetState?.block;
+    if (block && (block.resetsAt === null || block.resetsAt > now)) {
+      warn('limited', `${to.alias} reached its ${limitLabel(block.kind)}${block.resetsAt !== null ? ` · ${formatResetsIn(block.resetsAt, now)}` : ''}`);
+    }
+    if (blockedByProjectPolicy) warn('project_policy', `${to.alias} is not allowed in ${project!.name}`);
+    if (crosses) warn('cross_org', `This conversation's history is sent to ${orgLabel(to)}`);
+    if (modelAvailable === false) warn('model', `${model} may not be available on ${to.alias}`);
+    if (typeof contextTokens === 'number' && contextTokens >= 100_000) {
+      warn('large_context', `Large context (about ${Math.round(contextTokens / 1000)}k tokens): the first reply on ${to.alias} rebuilds it`);
+    }
+    // The effort on the target, as continueOn passes it: the request clamped to the model the target runs (its default when it lacks this one).
+    const { effort, warning: effortWarning } = switchEffort(conv.effort, to, modelAvailable === false ? undefined : model);
+    if (effortWarning) warn('effort', effortWarning);
+
+    const preview: SwitchPreview = {
+      fromAccountId: fromId, toAccountId: to.id, crossesOrgBoundary: crosses, blockedByProjectPolicy, modelAvailable, configDiffs, warnings, warningKinds,
+      effort,
+    };
+    if (contextTokens !== undefined) preview.contextTokens = contextTokens;
+    if (targetState?.snapshot) preview.targetUsage = targetState.snapshot;
+    return { preview, from, to, conv, live };
+  }
+
+  /** get_context_usage when a process is live (TF 3.5 step 2), else the last result's usage, else the transcript tail. */
+  private async contextTokens(live: Live, conv: Conversation): Promise<number | undefined> {
+    if (this.procAlive(live) && live.state.phase !== 'starting') {
+      try {
+        const r = await live.proc!.request('get_context_usage', {}, CONTEXT_USAGE_TIMEOUT_MS);
+        if (isObject(r) && typeof r.totalTokens === 'number' && Number.isFinite(r.totalTokens)) return r.totalTokens;
+      } catch {
+        /* fall back */
+      }
+    }
+    if (typeof live.state.contextTokens === 'number') return live.state.contextTokens;
+    const latest = this.o.store.latestSegment(conv.id);
+    return latest ? (await readTailInfo(latest.transcriptPath)).contextTokens : undefined;
+  }
+}
+
+function isHandoffPackage(v: unknown): v is HandoffPackage {
+  if (!isObject(v) || !isObject(v.sections) || !Array.isArray(v.items)) return false;
+  const s = v.sections;
+  return typeof s.project === 'string' && typeof s.objective === 'string' && typeof s.decisions === 'string' && typeof s.next === 'string';
+}

@@ -1,0 +1,419 @@
+// E2E journey harness: builds an isolated "world" per journey (temp HOME with two Claude profiles, a temp git repo, userData,
+// a file keychain, the fake CLI and its invocation log) and launches the BUILT app (out/) on the real backend with Playwright
+// _electron (ARCHITECTURE §0 rule 8, §5.10, §7). Nothing here touches a real profile, the real keychain, the clipboard, Finder or
+// a browser: those Electron entry points are stubbed in the main process right after launch.
+//
+// Placeholder data only (ARCHITECTURE §0 rule 9): alex@example.com (personal Max, default profile), work@example.com
+// (Team, Acme Ltd, ~/.claude-work with a `claude-work` alias line in ~/.zshrc), project Harbor.
+
+import { _electron as electron, expect } from '@playwright/test';
+import type { ElectronApplication, Locator, Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { credentialsServiceName } from '../../../src/main/claude/keychain';
+
+// tests/fixtures/home.mjs is ESM: Playwright's CommonJS test loader can only reach it through a dynamic import.
+export type HomeFixtures = typeof import('../../fixtures/home.mjs');
+
+export const ROOT = path.resolve(__dirname, '../../..');
+export const MAIN_ENTRY = path.join(ROOT, 'out/main/index.js');
+/** The OS user the app sees (keychain account attribute, shell USER): a placeholder, never the machine's real user. */
+export const E2E_USER = 'alex';
+export const DEFAULT_EMAIL = 'alex@example.com';
+export const WORK_EMAIL = 'work@example.com';
+export const WORK_ORG = 'Acme Ltd';
+
+/** A Team seat has no Fable (the CLI 2.1.273 lineup minus Fable). */
+export const TEAM_MODELS = [
+  { value: 'default', displayName: 'Default (recommended)', description: 'Opus 4.6 · Most capable for complex work' },
+  { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 4.6 for long sessions' },
+  { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 4.6 · Best for everyday tasks' },
+  { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+];
+
+export interface World {
+  journey: string;
+  fx: HomeFixtures;
+  /** Temp root holding everything below (removed by dispose). */
+  root: string;
+  home: string;
+  userData: string;
+  /** FAKE_CLAUDE_LOG: one JSON line per CLI invocation. */
+  logFile: string;
+  fakeBin: string;
+  keychainFile: string;
+  gitconfig: string;
+  /** <home>/.claude (default profile, CLAUDE_CONFIG_DIR unset). */
+  defaultProfile: string;
+  /** <home>/.claude-work (the exact CLAUDE_CONFIG_DIR string of the work account). */
+  workProfile: string;
+  /** <home>/Projects/harbor: a git repo with a few commits and uncommitted changes. */
+  repo: string;
+  /** test-results/e2e/<journey> */
+  shots: string;
+}
+
+export interface Launched {
+  app: ElectronApplication;
+  page: Page;
+}
+
+/** process.env minus anything that could select or talk to a real Claude profile, or switch MuxCode into another mode. */
+export function scrubbedEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (/^(CLAUDE|ANTHROPIC_|MUXCODE_|FAKE_CLAUDE_|FAKE_LOGIN_|GIT_)/.test(k)) continue;
+    if (['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'XDG_CONFIG_HOME', 'ZDOTDIR', 'BROWSER'].includes(k)) continue;
+    env[k] = v;
+  }
+  return env;
+}
+
+/** git in the world: temp HOME, the world's global config only, no system config, fixed dates. */
+export function git(w: Pick<World, 'home' | 'gitconfig'>, cwd: string, args: string[], extraEnv: Record<string, string> = {}): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      HOME: w.home,
+      GIT_CONFIG_GLOBAL: w.gitconfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      LANG: 'en_US.UTF-8',
+      ...extraEnv,
+    },
+  });
+}
+
+function writeHarborRepo(w: World): void {
+  const repo = w.repo;
+  mkdirSync(path.join(repo, 'src'), { recursive: true });
+  git(w, repo, ['init', '-q', '-b', 'main']);
+  const commit = (message: string, day: number) =>
+    git(w, repo, ['commit', '-q', '-m', message], { GIT_AUTHOR_DATE: `2026-09-${String(day).padStart(2, '0')}T10:00:00Z`, GIT_COMMITTER_DATE: `2026-09-${String(day).padStart(2, '0')}T10:00:00Z` });
+
+  writeFileSync(path.join(repo, 'README.md'), '# Harbor\n\nBerth scheduling for small marinas.\n');
+  writeFileSync(path.join(repo, 'package.json'), `${JSON.stringify({ name: 'harbor', version: '0.1.0', private: true }, null, 2)}\n`);
+  git(w, repo, ['add', '-A']);
+  commit('Initial commit', 10);
+
+  writeFileSync(path.join(repo, 'src', 'berths.ts'), [
+    'export interface Berth {',
+    '  id: string;',
+    '  length: number;',
+    '}',
+    '',
+    'export function freeBerths(berths: Berth[], taken: Set<string>): Berth[] {',
+    '  return berths.filter((b) => !taken.has(b.id));',
+    '}',
+    '',
+  ].join('\n'));
+  git(w, repo, ['add', '-A']);
+  commit('Add berth helpers', 11);
+
+  writeFileSync(path.join(repo, 'src', 'schedule.ts'), 'export const SLOT_MINUTES = 30;\n');
+  git(w, repo, ['add', '-A']);
+  commit('Add the schedule slot size', 12);
+
+  // Uncommitted: one modified file (+2 −1), one modified source file, one new untracked file.
+  writeFileSync(path.join(repo, 'README.md'), '# Harbor\n\nBerth scheduling for small marinas and harbour masters.\n\n## Development\n\nRun `npm test`.\n');
+  writeFileSync(path.join(repo, 'src', 'schedule.ts'), 'export const SLOT_MINUTES = 15;\nexport const DAY_START_HOUR = 6;\n');
+  writeFileSync(path.join(repo, 'src', 'availability.ts'), 'export function isAvailable(slot: number): boolean {\n  return slot >= 0;\n}\n');
+}
+
+/**
+ * A fresh world for one journey: temp HOME (default profile alex@example.com Max; ~/.claude-work work@example.com Team at
+ * Acme Ltd with the `claude-work` alias in ~/.zshrc; .fake-usage.json per profile), a harbor repo under ~/Projects, userData,
+ * a file keychain with both credential items, a gitconfig for Alex, and the fake CLI copied into the temp dir (screenshots never
+ * show the checkout path).
+ */
+export async function createWorld(journey: string): Promise<World> {
+  expect(existsSync(MAIN_ENTRY), 'run `npm run build` first').toBe(true);
+  const fx: HomeFixtures = await import('../../fixtures/home.mjs');
+  const root = fx.makeTempDir(`muxcode-e2e-${journey}-`);
+  const home = path.join(root, 'home');
+  const w: World = {
+    journey,
+    fx,
+    root,
+    home,
+    userData: path.join(root, 'userData'),
+    logFile: path.join(root, 'fake-claude.log'),
+    fakeBin: path.join(root, 'bin', 'fake-claude.mjs'),
+    keychainFile: path.join(root, 'keychain.json'),
+    gitconfig: path.join(root, 'gitconfig'),
+    defaultProfile: path.join(home, '.claude'),
+    workProfile: path.join(home, '.claude-work'),
+    repo: path.join(home, 'Projects', 'harbor'),
+    shots: path.join(ROOT, 'test-results', 'e2e', journey),
+  };
+  mkdirSync(home, { recursive: true });
+  mkdirSync(w.userData, { recursive: true });
+  mkdirSync(path.dirname(w.fakeBin), { recursive: true });
+  for (const f of ['fake-claude.mjs', 'fake-claude-interactive.mjs']) {
+    copyFileSync(path.join(path.dirname(fx.FAKE_CLAUDE_BIN), f), path.join(path.dirname(w.fakeBin), f));
+  }
+  chmodSync(w.fakeBin, 0o755);
+  rmSync(w.shots, { recursive: true, force: true });
+  mkdirSync(w.shots, { recursive: true });
+
+  fx.writeDefaultProfile(home, {
+    account: { email: DEFAULT_EMAIL, orgType: 'claude_max', displayName: 'Alex' },
+    usage: fx.makeUsage({ fiveHour: 12, sevenDay: 40, subscriptionType: 'max' }),
+  });
+  fx.addProfile(home, 'work', {
+    account: { email: WORK_EMAIL, orgType: 'claude_team', orgName: WORK_ORG, displayName: 'Alex' },
+    usage: fx.makeUsage({ fiveHour: 35, sevenDay: 22, subscriptionType: 'team' }),
+    models: TEAM_MODELS,
+  });
+  // A neutral prompt: the system zshrc's default shows the machine's user and host name in terminal screenshots.
+  fx.writeRcFile(home, '.zshrc', ['# e2e rc', fx.aliasLine('claude-work', '~/.claude-work'), "PROMPT='%1~ %# '", 'unsetopt PROMPT_SP']);
+  writeFileSync(w.keychainFile, `${JSON.stringify({
+    items: [
+      { service: credentialsServiceName(null), account: E2E_USER },
+      { service: credentialsServiceName(w.workProfile), account: E2E_USER },
+    ],
+  }, null, 2)}\n`);
+  writeFileSync(w.gitconfig, '[user]\n\tname = Alex\n\temail = alex@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n');
+  writeHarborRepo(w);
+  return w;
+}
+
+/** Removes the world's temp dir (kept with E2E_KEEP=1 for debugging). */
+export function disposeWorld(w: World | undefined): void {
+  if (!w) return;
+  if (process.env.E2E_KEEP === '1') {
+    console.log(`[e2e] kept ${w.root}`);
+    return;
+  }
+  rmSync(w.root, { recursive: true, force: true });
+}
+
+/**
+ * Launches the built app for the world. `env` adds fake CLI switches (FAKE_CLAUDE_DELAY_MS, FAKE_LOGIN_AUTO_COMPLETE_MS, …).
+ * The main process gets stubs for the folder picker (see setPickDirectory), openExternal, showItemInFolder, the clipboard and
+ * desktop notifications, so a journey never opens a browser, Finder or a notification, and never changes the real clipboard.
+ */
+export async function launch(w: World, env: Record<string, string> = {}): Promise<Launched> {
+  const app = await electron.launch({
+    args: [MAIN_ENTRY],
+    cwd: ROOT,
+    env: {
+      ...scrubbedEnv(),
+      USER: E2E_USER,
+      LOGNAME: E2E_USER,
+      SHELL: '/bin/zsh',
+      MUXCODE_HOME: w.home,
+      MUXCODE_USER_DATA: w.userData,
+      MUXCODE_CLAUDE_BIN: w.fakeBin,
+      MUXCODE_KEYCHAIN_FILE: w.keychainFile,
+      FAKE_CLAUDE_LOG: w.logFile,
+      GIT_CONFIG_GLOBAL: w.gitconfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      ...env,
+    },
+  });
+  await app.evaluate(({ clipboard, dialog, Notification, shell }) => {
+    const g = globalThis as unknown as { __e2e: { pickDirectory: string | null; opened: string[]; revealed: string[]; clipboard: string[] } };
+    g.__e2e = { pickDirectory: null, opened: [], revealed: [], clipboard: [] };
+    dialog.showOpenDialog = (async () => ({ canceled: g.__e2e.pickDirectory === null, filePaths: g.__e2e.pickDirectory ? [g.__e2e.pickDirectory] : [] })) as typeof dialog.showOpenDialog;
+    shell.openExternal = (async (url: string) => {
+      g.__e2e.opened.push(url);
+    }) as typeof shell.openExternal;
+    shell.showItemInFolder = ((p: string) => {
+      g.__e2e.revealed.push(p);
+    }) as typeof shell.showItemInFolder;
+    clipboard.writeText = ((text: string) => {
+      g.__e2e.clipboard.push(text);
+    }) as typeof clipboard.writeText;
+    Notification.prototype.show = function show() {};
+  });
+  const page = await app.firstWindow();
+  await page.waitForLoadState('domcontentloaded');
+  return { app, page };
+}
+
+/** Closes the app (runs the quit sequence) and launches it again on the same world (userData, HOME, keychain). */
+export async function relaunch(w: World, current: Launched, env: Record<string, string> = {}): Promise<Launched> {
+  await current.app.close();
+  return launch(w, env);
+}
+
+/** The next folder the stubbed "pick a folder" dialog returns (null = cancelled). */
+export async function setPickDirectory(app: ElectronApplication, dir: string | null): Promise<void> {
+  await app.evaluate((_electron, d) => {
+    (globalThis as unknown as { __e2e: { pickDirectory: string | null } }).__e2e.pickDirectory = d;
+  }, dir);
+}
+
+export async function stubbedCalls(app: ElectronApplication): Promise<{ opened: string[]; revealed: string[]; clipboard: string[] }> {
+  return app.evaluate(() => {
+    const e = (globalThis as unknown as { __e2e: { opened: string[]; revealed: string[]; clipboard: string[] } }).__e2e;
+    return { opened: [...e.opened], revealed: [...e.revealed], clipboard: [...e.clipboard] };
+  });
+}
+
+/** Clicks a native application menu item (the path a ⌘ accelerator takes: CDP key events never reach NSMenu, BUILD-NOTES). */
+export async function clickMenu(app: ElectronApplication, top: string, label: string): Promise<void> {
+  await app.evaluate(({ Menu }, [t, l]) => {
+    const menu = Menu.getApplicationMenu()?.items.find((i) => i.label === t);
+    const item = menu?.submenu?.items.find((i) => i.label === l);
+    if (!item) throw new Error(`No menu item ${t} › ${l}`);
+    item.click();
+  }, [top, label] as const);
+}
+
+/** window.mux from the renderer (typed loosely: the e2e tsconfig has no DOM lib). */
+export async function mux<T>(page: Page, fn: string, ...args: unknown[]): Promise<T> {
+  return page.evaluate(async ([name, a]) => {
+    const api = (globalThis as unknown as { mux: Record<string, Record<string, (...x: unknown[]) => Promise<unknown>>> }).mux;
+    const [group, method] = (name as string).split('.');
+    return api[group!]![method!]!(...(a as unknown[]));
+  }, [fn, args] as const) as Promise<T>;
+}
+
+// ---- common flows -------------------------------------------------------------------------------------------------------------
+
+export interface AccountLite { id: string; alias: string; configDir: string | null; monogram: string; status: string; identity: { email?: string } }
+export interface ProjectLite { id: string; name: string; path: string }
+export interface ConversationLite { id: string; title: string; cwd: string; projectId: string; segments: { accountId: string; claudeSessionId: string; transcriptPath: string; handoffMode?: string }[]; worktree?: { path: string; branch: string } }
+
+/**
+ * First-launch setup through the real services (setup.scan → importCandidates with the proposed aliases → completeOnboarding),
+ * then the app page on #/home. Journeys other than onboarding start here.
+ */
+export async function setupAccountsViaApi(page: Page): Promise<AccountLite[]> {
+  const accounts = await page.evaluate(async () => {
+    const api = (globalThis as unknown as { mux: any }).mux;
+    const scan = await api.setup.scan();
+    const imported = await api.setup.importCandidates(scan.candidates.map((c: { key: string; proposedAlias: string }) => ({ key: c.key, alias: c.proposedAlias })));
+    await api.setup.completeOnboarding();
+    return imported as AccountLite[];
+  });
+  await gotoHash(page, '#/home', { reload: true });
+  await expect(page.getByTestId('home-view')).toBeVisible({ timeout: 20_000 });
+  return accounts;
+}
+
+/** Sets the hash (replace, no history entry) and optionally reloads the renderer. */
+export async function gotoHash(page: Page, hash: string, o: { reload?: boolean } = {}): Promise<void> {
+  await page.evaluate(([h, reload]) => {
+    const g = globalThis as unknown as { history: { replaceState(a: unknown, b: string, c: string): void; state: unknown }; location: { reload(): void }; dispatchEvent(e: unknown): void; HashChangeEvent: new (t: string) => unknown };
+    g.history.replaceState(g.history.state, '', h as string);
+    if (reload) g.location.reload();
+    else g.dispatchEvent(new g.HashChangeEvent('hashchange'));
+  }, [hash, !!o.reload] as const);
+  if (o.reload) await page.waitForLoadState('domcontentloaded');
+}
+
+export async function accountsByAlias(page: Page): Promise<Record<string, AccountLite>> {
+  const list = await mux<AccountLite[]>(page, 'accounts.list');
+  return Object.fromEntries(list.map((a) => [a.alias, a]));
+}
+
+/** projects.add through the API (the UI path is covered by the project + session journey). */
+export async function addProjectViaApi(page: Page, dir: string): Promise<ProjectLite> {
+  const p = await mux<ProjectLite>(page, 'projects.add', dir);
+  await expect(page.getByTestId('sidebar').locator(`[data-project-group="${p.id}"]`)).toBeVisible({ timeout: 15_000 });
+  return p;
+}
+
+/** conversations.create through the API, then opens the session route. */
+export async function createSessionViaApi(page: Page, projectId: string, opts: { accountId: string; title?: string; worktree?: { branch: string } }): Promise<ConversationLite> {
+  const c = await mux<ConversationLite>(page, 'conversations.create', projectId, opts);
+  await gotoHash(page, `#/s/${c.id}/chat`);
+  await expect(page.getByTestId('session-view')).toBeVisible();
+  await expect(composer(page)).toBeEnabled({ timeout: 15_000 });
+  return c;
+}
+
+export function composer(page: Page): Locator {
+  return page.getByRole('textbox', { name: 'Message Claude' });
+}
+
+/** Types into the composer and sends with ↵. */
+export async function sendMessage(page: Page, text: string): Promise<void> {
+  const box = composer(page);
+  await expect(box).toBeEnabled({ timeout: 15_000 });
+  await box.fill(text);
+  await box.press('Enter');
+  await expect(box).toHaveValue('', { timeout: 10_000 });
+}
+
+/** The newest assistant turn that contains `text`. */
+export function assistantReply(page: Page, text: string | RegExp): Locator {
+  return page.getByTestId('assistant-turn').filter({ hasText: text });
+}
+
+/** Waits until the session is idle again (no Stop button in the composer). */
+export async function waitIdle(page: Page, timeout = 20_000): Promise<void> {
+  await expect(page.getByTestId('composer').getByRole('button', { name: 'Stop' })).toHaveCount(0, { timeout });
+}
+
+export function sidebarRow(page: Page, title: string | RegExp): Locator {
+  return page.getByTestId('sidebar').locator('[data-session-row]').filter({ has: page.locator('[data-session-title]', { hasText: title }) });
+}
+
+export async function conversation(page: Page, id: string): Promise<ConversationLite> {
+  const r = await mux<{ conversation: ConversationLite }>(page, 'conversations.open', id);
+  return r.conversation;
+}
+
+// ---- screenshots ----------------------------------------------------------------------------------------------------------------
+
+/**
+ * Screenshots the window in dark AND light to test-results/e2e/<journey>/<name>-{dark,light}.png. The theme is switched through
+ * the renderer's `?theme=` hash override (history.replaceState + hashchange: no history or back-stack entry, no settings change),
+ * then the original hash is restored.
+ */
+export async function shoot(page: Page, w: World, name: string): Promise<void> {
+  const original = await page.evaluate(() => {
+    const g = globalThis as unknown as { location: { hash: string }; document: { documentElement: { dataset: { theme?: string } } } };
+    return { hash: g.location.hash, theme: g.document.documentElement.dataset.theme ?? 'dark' };
+  });
+  const withTheme = (hash: string, theme: string | null) => {
+    const [p, q = ''] = hash.split('?');
+    const params = new URLSearchParams(q);
+    if (theme) params.set('theme', theme);
+    else params.delete('theme');
+    const s = params.toString();
+    return `${p || '#/'}${s ? `?${s}` : ''}`;
+  };
+  for (const theme of ['dark', 'light'] as const) {
+    await gotoHash(page, withTheme(original.hash, theme));
+    await expect(page.locator(`html[data-theme="${theme}"]`)).toHaveCount(1);
+    await page.waitForTimeout(250);   // colour transitions (120–160 ms)
+    await page.screenshot({ path: path.join(w.shots, `${name}-${theme}.png`) });
+  }
+  await gotoHash(page, original.hash);
+  await expect(page.locator(`html[data-theme="${original.theme}"]`)).toHaveCount(1);
+}
+
+// ---- files --------------------------------------------------------------------------------------------------------------------
+
+export function readJson<T>(file: string): T {
+  return JSON.parse(readFileSync(file, 'utf8')) as T;
+}
+
+/** A JSON file the app writes through a debounced store: undefined until it exists and parses. */
+export function readJsonMaybe<T>(file: string): T | undefined {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+export function listJsonl(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(dir, f));
+}
+
+/** User records' text of a transcript, in order. */
+export function userTexts(w: World, transcript: string): string[] {
+  return w.fx.readJsonl(transcript)
+    .filter((r) => r.type === 'user' && !r.isMeta && !r.toolUseResult)
+    .map((r) => (typeof r.message?.content === 'string' ? r.message.content : (r.message?.content ?? []).filter((b: { type: string }) => b.type === 'text').map((b: { text: string }) => b.text).join('\n')));
+}

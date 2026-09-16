@@ -1,0 +1,152 @@
+// Small pure account helpers shared by main and renderer (docs/ARCHITECTURE.md §2, DESIGN.md §2). Pure TS.
+
+import type {
+  Account, AccountAvailability, AccountAvailabilityInfo, AccountUsageState, LimitBlock, UsageWindow, WindowKey,
+} from './models';
+import { formatResetTime } from './usage/format';
+
+export type { AccountAvailability, AccountAvailabilityInfo };
+
+/**
+ * Alias style (DESIGN §2, B GFAXV): lowercase letters, digits and '-', 1–32 chars, starting with a letter or digit.
+ * The default profile is `claude`, a shell alias keeps its name (`claude-work`), others are `claude-<slug>`.
+ */
+export const ALIAS_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/** Account colours in assignment order (DESIGN §2): primary (CL), purple (CW), success (CC), blue (CO), then amber, pink. */
+export const ACCOUNT_COLORS: readonly string[] = ['#D97757', '#8C7AE6', '#4E9F72', '#5B8DEF', '#C99A45', '#D66BA0'];
+
+/** Usage at or above this percentage (any window) counts as near the limit. Matches the AppSettings.warnThresholdPct default. */
+export const NEAR_LIMIT_PCT = 85;
+
+/**
+ * 2-letter uppercase badge text for an alias (DESIGN §2): first letters of the first two words, or the first two letters
+ * of a single word (a one-character alias gives one letter: `x` → X). Words are split on '-', '_', '.', '/' and whitespace;
+ * `?` when no word is left. `claude` → CL, `claude-work` → CW, `claude-ops` → CO, `my-team-acct` → MT.
+ */
+export function accountMonogram(alias: string): string {
+  const words = alias.normalize('NFC').trim().split(/[-_.\/\s]+/).filter(Boolean);
+  if (words.length === 0) return '?';
+  const first = Array.from(words[0]!);
+  const letters = words.length >= 2 ? [first[0]!, Array.from(words[1]!)[0]!] : first.slice(0, 2);
+  // Upper-case letter by letter and keep one code point each, so expansions like 'ß' -> 'SS' never exceed two letters.
+  return letters.map((ch) => Array.from(ch.toLocaleUpperCase('en-US'))[0]!).join('');
+}
+
+const DISCONNECTED_STATUSES: ReadonlySet<Account['status']> = new Set(['needs_signin', 'error']);
+
+/** Windows whose exhaustion blocks the whole account (TF 4.5). Every other window only blocks a model. */
+function isAccountWindow(key: WindowKey | 'unknown'): boolean {
+  return key === 'five_hour' || key === 'seven_day';
+}
+
+function windowShortLabel(w: UsageWindow): string {
+  if (w.key === 'five_hour') return '5h';
+  if (w.key === 'seven_day') return 'wk';
+  if (w.key.startsWith('model:')) return w.key.slice('model:'.length);
+  return w.label;
+}
+
+/** Name of the model a model-scoped window/block limits ("Opus", "Sonnet", a model display name, else the window label). */
+function modelScopeLabel(key: WindowKey | 'unknown', windows: UsageWindow[]): string {
+  if (key === 'seven_day_opus') return 'Opus';
+  if (key === 'seven_day_sonnet') return 'Sonnet';
+  if (key.startsWith('model:')) return key.slice('model:'.length);
+  return windows.find((w) => w.key === key)?.label ?? 'Model';
+}
+
+/**
+ * `shared/usage/format` formatResetTime: "3:45 PM" when the reset falls on today's local date, "Thu 9:00 PM" within the next 6 days,
+ * else "Sep 23 9:00 PM" (a bare time that already passed today, or a weekday a week away, would mislead).
+ */
+const resetsSuffix = (resetsAt: number | null, now: number) => {
+  const text = resetsAt === null ? '' : formatResetTime(resetsAt, now);
+  return text ? ` · resets ${text}` : '';
+};
+
+/**
+ * Whether a block stops the whole account. A block applies by its kind (as in rankAccounts, TF 4.5): five_hour / seven_day /
+ * unknown block every model; a model window kind (Opus, Sonnet, the Fable credits window, `model:*`) only that model, even when its
+ * scope is `billing` ("Fable 5 requires usage credits").
+ */
+function blocksWholeAccount(block: LimitBlock): boolean {
+  if (block.scope === 'model') return false;
+  return block.kind === 'unknown' || isAccountWindow(block.kind);
+}
+
+/**
+ * Personal <-> organization, or a different organizationUuid (§0 rule 7). What cannot be shown to be the same organization counts
+ * as crossing: an unknown source account, kind 'unknown' on either side, or a missing organizationUuid on either side.
+ * One rule for SessionManager (previewSwitch / continueOn), TerminalManager.switchAccount and the renderer.
+ */
+export function crossesOrgBoundary(from: Account | undefined, to: Account): boolean {
+  if (!from || from.kind === 'unknown' || to.kind === 'unknown') return true;
+  const a = from.identity?.organizationUuid;
+  const b = to.identity?.organizationUuid;
+  return from.kind !== to.kind || !a || !b || a !== b;
+}
+
+/**
+ * The one label for the organisation side of an account, used by SessionManager's cross-org warning and the handoff screen's
+ * organisation notice: the organisation name (else "<alias>'s organisation"), "<alias> (personal account)", or "<alias> (organisation unknown)".
+ */
+export function orgLabel(a: Pick<Account, 'kind' | 'alias' | 'identity'>): string {
+  if (a.kind === 'organization') return a.identity?.organizationName ?? `${a.alias}'s organisation`;
+  if (a.kind === 'personal') return `${a.alias} (personal account)`;
+  return `${a.alias} (organisation unknown)`;
+}
+
+/**
+ * UI status for an account (DESIGN §6.2, §6.7). Precedence, first match wins:
+ * 1. `disconnected` — status needs_signin / error. Label "Disconnected".
+ * 2. `limited` — an unexpired account or billing block (resetsAt null or in the future; scope ≠ 'model') whose kind is five_hour /
+ *    seven_day / unknown, or a five_hour / seven_day window at ≥100 % that has not reset. Label "Limited · resets 3:45 PM" (or
+ *    "Limited" when the reset time is unknown).
+ * 3. `current` — `a.id === currentAccountId`. Label "Current".
+ * 4. `overridden` — status subscription_overridden (an API key or helper wins over the subscription). Label "API key override".
+ * 5. `near_limit` — a model-scoped limit (an unexpired block of a model window kind, billing included, or a model window at ≥100 %; TF 4.5: the account still
+ *    runs other models) labelled "Opus limited · resets Thu 9:00 PM"; else any window that has not reset at ≥ NEAR_LIMIT_PCT
+ *    (label "Near limit · 5h 92%"); else an unexpired usage warning.
+ * 6. `available` — label "Available" when a session context is given (`currentAccountId` defined), else "Connected".
+ */
+export function accountAvailability(
+  a: Account, u: AccountUsageState | undefined, currentAccountId?: string, now: number = Date.now(),
+): AccountAvailabilityInfo {
+  if (DISCONNECTED_STATUSES.has(a.status)) return { kind: 'disconnected', label: 'Disconnected' };
+
+  const unexpired = (resetsAt: number | null) => resetsAt === null || resetsAt > now;
+  const windows = u?.snapshot?.windows ?? [];
+  const block = u?.block && unexpired(u.block.resetsAt) ? u.block : undefined;
+  if (block && blocksWholeAccount(block)) {
+    return { kind: 'limited', label: `Limited${resetsSuffix(block.resetsAt, now)}`, resetsAt: block.resetsAt };
+  }
+  const exhausted = windows.filter((w) => w.usedPct !== null && w.usedPct >= 100 && unexpired(w.resetsAt));
+  const accountExhausted = exhausted.find((w) => isAccountWindow(w.key));
+  if (accountExhausted) {
+    return { kind: 'limited', label: `Limited${resetsSuffix(accountExhausted.resetsAt, now)}`, resetsAt: accountExhausted.resetsAt };
+  }
+
+  if (currentAccountId !== undefined && a.id === currentAccountId) return { kind: 'current', label: 'Current' };
+  if (a.status === 'subscription_overridden') return { kind: 'overridden', label: 'API key override' };
+
+  const modelLimit = block ? { key: block.kind, resetsAt: block.resetsAt } : exhausted[0];
+  if (modelLimit) {
+    return { kind: 'near_limit', label: `${modelScopeLabel(modelLimit.key, windows)} limited${resetsSuffix(modelLimit.resetsAt, now)}`, resetsAt: modelLimit.resetsAt };
+  }
+
+  let top: UsageWindow | undefined;
+  for (const w of windows) {
+    if (w.usedPct === null || !unexpired(w.resetsAt)) continue;   // unknown, or the window already reset
+    if (!top || w.usedPct > (top.usedPct ?? -1)) top = w;
+  }
+  if (top && top.usedPct !== null && top.usedPct >= NEAR_LIMIT_PCT) {
+    return { kind: 'near_limit', label: `Near limit · ${windowShortLabel(top)} ${Math.round(top.usedPct)}%`, resetsAt: top.resetsAt };
+  }
+  const warning = u?.warning;
+  if (warning && unexpired(warning.resetsAt)) {
+    const pct = warning.usedPct === null ? '' : ` ${Math.round(warning.usedPct)}%`;
+    return { kind: 'near_limit', label: `Near limit${pct ? ` ·${pct}` : ''}`, resetsAt: warning.resetsAt };
+  }
+
+  return { kind: 'available', label: currentAccountId !== undefined ? 'Available' : 'Connected' };
+}

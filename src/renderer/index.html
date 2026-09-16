@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      CSP: scripts only from the app bundle ('wasm-unsafe-eval' for shiki's oniguruma WASM engine);
+      inline styles are required by shiki token spans, xterm.js and Radix positioning.
+      connect-src is 'self' only: the dev server's HMR socket (localhost) is added while serving (vite.renderer.config.ts).
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'"
+    />
+    <title>MuxCode</title>
+    <!-- No favicon file: an empty data URL stops the dev server's /favicon.ico 404. -->
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

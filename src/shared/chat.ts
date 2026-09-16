@@ -1,0 +1,21 @@
+// Chat items rendered by the transcript view (docs/ARCHITECTURE.md §3). Pure TS.
+
+/**
+ * `structuredTruncated`: the structured result (`tool_use_result`) was larger than MAX_STRUCTURED_CHARS (~64 KB) and was trimmed to its
+ * small fields (or dropped); `text` is unaffected (it has its own cap, `truncated`).
+ */
+export interface ToolResultView { text: string; isError: boolean; truncated?: boolean; structured?: unknown; structuredTruncated?: boolean }
+export type ChatItem =
+  | { kind: 'user'; id: string; text: string; imageCount?: number; ts: number; segmentIndex: number; synthetic?: boolean;
+      handoffSummary?: boolean }   // first user message of a `summary` segment: rendered as a collapsed "Handoff summary" card
+  | { kind: 'assistant_text'; id: string; messageId?: string; text: string; streaming?: boolean; ts: number; segmentIndex: number; parentToolUseId?: string | null }
+  | { kind: 'thinking'; id: string; text: string; streaming?: boolean; ts: number; segmentIndex: number; parentToolUseId?: string | null }
+  | { kind: 'tool_use'; id: string; toolUseId: string; name: string; input: unknown;
+      status: 'running' | 'done' | 'error' | 'denied'; result?: ToolResultView;
+      parentToolUseId?: string | null; ts: number; segmentIndex: number }
+  | { kind: 'system_note'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; segmentIndex: number }
+  | { kind: 'compact_boundary'; id: string; ts: number; preTokens?: number; segmentIndex: number }
+  | { kind: 'limit'; id: string; block: import('./models').LimitBlock; ts: number; segmentIndex: number }
+  | { kind: 'account_switch'; id: string; fromAccountId: string; toAccountId: string; ts: number; segmentIndex: number; cacheCreationTokens?: number;
+      handoffMode?: import('./models').HandoffMode }
+  | { kind: 'turn_result'; id: string; durationMs?: number; costUsd?: number; isError: boolean; ts: number; segmentIndex: number };

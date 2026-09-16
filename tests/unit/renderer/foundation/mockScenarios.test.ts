@@ -1,0 +1,81 @@
+// Mock scenarios (`?mock=`): each builds consistent placeholder state for the UI agents' visual QA.
+import { describe, expect, it } from 'vitest';
+import { accountAvailability } from '@shared/accounts';
+import { MOCK_SCENARIOS, createMockMux, isMockScenario } from '../../../../src/renderer/src/mock/mockMux';
+
+const availability = async (mux: ReturnType<typeof createMockMux>) => {
+  const [accounts, usage] = await Promise.all([mux.accounts.list(), mux.usage.getAll()]);
+  return Object.fromEntries(accounts.map((a) => [a.alias, accountAvailability(a, usage.find((u) => u.accountId === a.id)).kind]));
+};
+
+describe('mock scenarios', () => {
+  it('lists the scenario names', () => {
+    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running']);
+    expect(isMockScenario('limited')).toBe(true);
+    expect(isMockScenario('nope')).toBe(false);
+  });
+
+  it('default = the design state (claude-work limited on Carer home layout pass)', async () => {
+    const mux = createMockMux();
+    expect(await availability(mux)).toEqual({ claude: 'available', 'claude-work': 'limited', 'claude-client': 'available', 'claude-ops': 'disconnected' });
+    expect((await mux.conversations.open('conv-carer-home')).live.phase).toBe('limited');
+  });
+
+  it('limited: claude and claude-work are both limited', async () => {
+    const mux = createMockMux({ scenario: 'limited' });
+    const a = await availability(mux);
+    expect([a.claude, a['claude-work'], a['claude-client']]).toEqual(['limited', 'limited', 'available']);
+    expect((await mux.conversations.open('conv-repeat-rules')).live.phase).toBe('limited');
+  });
+
+  it('near-limit: nothing is limited, claude-work is near its 5-hour limit, the session is idle without a limit item', async () => {
+    const mux = createMockMux({ scenario: 'near-limit' });
+    const a = await availability(mux);
+    expect([a.claude, a['claude-work']]).toEqual(['near_limit', 'near_limit']);
+    const opened = await mux.conversations.open('conv-carer-home');
+    expect(opened.live.phase).toBe('idle');
+    expect(opened.items.some((i) => i.kind === 'limit')).toBe(false);
+  });
+
+  it('disconnected: claude-work needs sign-in and the session is closed with an error', async () => {
+    const mux = createMockMux({ scenario: 'disconnected' });
+    expect((await availability(mux))['claude-work']).toBe('disconnected');
+    const opened = await mux.conversations.open('conv-carer-home');
+    expect(opened.live).toMatchObject({ phase: 'closed', lastError: 'claude-work needs to be connected again' });
+  });
+
+  it('running: the main session runs a tool with a streaming reply', async () => {
+    const mux = createMockMux({ scenario: 'running' });
+    const opened = await mux.conversations.open('conv-carer-home');
+    expect(opened.live.phase).toBe('running');
+    expect(opened.items.at(-1)).toMatchObject({ kind: 'assistant_text', streaming: true });
+    expect(opened.items.some((i) => i.kind === 'tool_use' && i.status === 'running')).toBe(true);
+    const summary = (await mux.projects.summaries()).find((s) => s.conversation.id === 'conv-carer-home');
+    expect(summary).toMatchObject({ status: 'running', activity: { kind: 'tool', text: 'bash npm test -- CarerHome' } });
+    expect((await availability(mux))['claude-work']).toBe('available');
+  });
+
+  it('empty: one account, no workspaces, sessions or activity; recent repos remain', async () => {
+    const mux = createMockMux({ scenario: 'empty' });
+    expect((await mux.accounts.list()).map((a) => a.alias)).toEqual(['claude']);
+    expect(await mux.projects.list()).toEqual([]);
+    expect(await mux.projects.summaries()).toEqual([]);
+    expect(await mux.activity.list()).toEqual([]);
+    expect((await mux.projects.recentRepos()).length).toBeGreaterThan(0);
+  });
+
+  it('onboarding: nothing imported yet; scan finds profiles and importCandidates adds them', async () => {
+    const mux = createMockMux({ scenario: 'onboarding' });
+    const info = await mux.app.getInfo();
+    expect(info.settings.onboardingComplete).toBe(false);
+    expect(await mux.accounts.list()).toEqual([]);
+    const scan = await mux.setup.scan();
+    expect(scan.candidates.map((c) => [c.key, c.alreadyImportedAccountId])).toEqual([['<default>', undefined], ['/Users/alex/.claude-work', undefined]]);
+    const imported = await mux.setup.importCandidates([{ key: '<default>', alias: 'claude' }, { key: '/Users/alex/.claude-work', alias: 'claude-work' }]);
+    expect(imported.map((a) => [a.alias, a.monogram])).toEqual([['claude', 'CL'], ['claude-work', 'CW']]);
+    expect((await mux.usage.getAll()).length).toBe(2);
+    expect((await mux.app.getInfo()).settings.defaultAccountId).toBe(imported[0]!.id);
+    await mux.setup.completeOnboarding();
+    expect((await mux.app.getInfo()).settings.onboardingComplete).toBe(true);
+  });
+});

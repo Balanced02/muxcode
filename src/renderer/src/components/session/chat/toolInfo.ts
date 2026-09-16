@@ -1,0 +1,342 @@
+// Display helpers for tool_use items (DESIGN §4 tool summary card, diff card; §6.1 transcript). Pure: no React, no api.
+// Structured results follow the CLI's tool output shapes (sdk-tools.d.ts: FileReadOutput, GrepOutput, GlobOutput, FileEditOutput,
+// FileWriteOutput, BashOutput, WebFetchOutput); every field is read leniently and text fallbacks cover transcripts without them.
+
+import { structuredPatch } from 'diff';
+import type { ChatItem } from '@shared/chat';
+import { MINUS } from '../../../lib/format';
+
+export type ToolItem = Extract<ChatItem, { kind: 'tool_use' }>;
+type Obj = Record<string, unknown>;
+
+export const TASK_TOOLS: ReadonlySet<string> = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate']);
+/** Tools whose calls get a diff card (DESIGN §6.1). */
+export const EDIT_TOOLS: ReadonlySet<string> = new Set(['Edit', 'MultiEdit', 'Write']);
+/** Subagent tools: a row that expands to nested rows. */
+export const AGENT_TOOLS: ReadonlySet<string> = new Set(['Task', 'Agent']);
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+
+export function inputOf(item: ToolItem): Obj {
+  return isObj(item.input) ? item.input : {};
+}
+
+export function structuredOf(item: ToolItem): Obj | undefined {
+  const s = item.result?.structured;
+  return isObj(s) ? s : undefined;
+}
+
+/** `mcp__linear__get_issue` -> { server: 'linear', tool: 'get_issue' }. */
+export function parseMcpName(name: string): { server: string; tool: string } | undefined {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m ? { server: m[1]!, tool: m[2]! } : undefined;
+}
+
+/** Path relative to the session cwd when it lies inside it ("src/screens/CarerHome.tsx"), else unchanged. */
+export function relativePath(path: string, cwd?: string): string {
+  if (!path || !cwd) return path;
+  const base = cwd.replace(/\/+$/, '');
+  return path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path;
+}
+
+const firstLine = (text: string) => text.trim().split('\n', 1)[0]!.trim();
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/** Tool name as shown in the row (12.5/600): Read, Grep, Edit, Bash, WebFetch; MCP tools show their server. */
+export function toolVerb(item: ToolItem): string {
+  if (TASK_TOOLS.has(item.name)) return 'Tasks';
+  if (AGENT_TOOLS.has(item.name)) return 'Agent';
+  if (item.name === 'ExitPlanMode') return 'Plan';
+  if (item.name === 'AskUserQuestion') return 'Question';
+  const mcp = parseMcpName(item.name);
+  return mcp ? mcp.server : item.name;
+}
+
+/** Mono target: the path, pattern, command, URL or query the call acts on. */
+export function toolTarget(item: ToolItem, cwd?: string): string {
+  const i = inputOf(item);
+  switch (item.name) {
+    case 'Read':
+    case 'Edit':
+    case 'MultiEdit':
+    case 'Write':
+      return relativePath(str(i.file_path) || str(i.path), cwd);
+    case 'NotebookEdit':
+      return relativePath(str(i.notebook_path), cwd);
+    case 'Grep':
+      // A SrMh4 shows the pattern only; a glob filter is worth keeping ("useEffect  *.tsx").
+      return str(i.glob) ? `${str(i.pattern)}  ${str(i.glob)}` : str(i.pattern);
+    case 'Glob':
+      return str(i.pattern);
+    case 'Bash':
+      return firstLine(str(i.command));
+    case 'WebFetch':
+      return str(i.url).replace(/^https?:\/\//, '');
+    case 'WebSearch':
+      return str(i.query);
+    case 'Task':
+    case 'Agent':
+      return str(i.description) || str(i.subagent_type);
+    case 'TodoWrite': {
+      const todos = Array.isArray(i.todos) ? i.todos : [];
+      return `Updated ${todos.length} ${todos.length === 1 ? 'task' : 'tasks'}`;
+    }
+    case 'TaskCreate':
+      return str(i.subject) || str(i.content);
+    case 'TaskUpdate': {
+      const id = str(i.taskId) || String(num(i.taskId) ?? '');
+      const status = str(i.status);
+      return [id && `#${id}`, str(i.subject), status && `→ ${status.replace('_', ' ')}`].filter(Boolean).join(' ');
+    }
+    case 'ExitPlanMode':
+      return 'Plan ready for review';
+    case 'AskUserQuestion': {
+      const q = Array.isArray(i.questions) && isObj(i.questions[0]) ? str(i.questions[0].question) : str(i.question);
+      return oneLine(q);
+    }
+    default: {
+      const mcp = parseMcpName(item.name);
+      const firstArg = Object.values(i).find((v) => typeof v === 'string' || typeof v === 'number');
+      const arg = firstArg === undefined ? '' : oneLine(String(firstArg));
+      if (mcp) return arg ? `${mcp.tool}  ${arg}` : mcp.tool;
+      return arg;
+    }
+  }
+}
+
+export interface ToolMeta {
+  text?: string;
+  additions?: number;
+  deletions?: number;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function countLines(text: string): number {
+  const t = text.replace(/\n+$/, '');
+  return t ? t.split('\n').length : 0;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Right-aligned mono meta: "142 lines", "3 matches", "+18 −4" (additions/deletions), "4 tool uses". */
+export function toolMeta(item: ToolItem, childCount = 0): ToolMeta {
+  if (item.status === 'running') return {};
+  if (item.status === 'denied') return { text: 'denied' };
+  if (item.status === 'error') return { text: 'failed' };
+  const s = structuredOf(item);
+  const text = item.result?.text ?? '';
+  switch (item.name) {
+    case 'Read': {
+      const file = s && isObj(s.file) ? s.file : undefined;
+      const counted = /^(\d+) lines?$/.exec(text.trim());
+      const n = num(file?.numLines) ?? (counted ? Number(counted[1]) : countLines(text));
+      return { text: plural(n, 'line') };
+    }
+    case 'Grep': {
+      const matches = num(s?.numMatches);
+      if (matches !== undefined) return { text: plural(matches, 'match', 'matches') };
+      const lines = num(s?.numLines);
+      if (lines !== undefined && s?.mode === 'content') return { text: plural(lines, 'line') };
+      const files = num(s?.numFiles);
+      if (files !== undefined) return { text: plural(files, 'file') };
+      const found = /^Found (\d+) (file|line|match|occurrence)/i.exec(text.trim());
+      if (found) return { text: plural(Number(found[1]), found[2]!.toLowerCase(), found[2]!.toLowerCase() === 'match' ? 'matches' : undefined) };
+      if (/^No (matches|files) found/i.test(text.trim())) return { text: '0 matches' };
+      return { text: plural(countLines(text), 'match', 'matches') };
+    }
+    case 'Glob': {
+      const files = num(s?.numFiles) ?? (Array.isArray(s?.filenames) ? s.filenames.length : undefined);
+      if (files !== undefined) return { text: plural(files, 'file') };
+      if (/^No files found/i.test(text.trim())) return { text: '0 files' };
+      return { text: plural(countLines(text), 'file') };
+    }
+    case 'Edit':
+    case 'MultiEdit':
+    case 'Write': {
+      const { additions, deletions } = patchStats(editHunks(item));
+      return { additions, deletions };
+    }
+    case 'Bash': {
+      const out = bashOutput(item);
+      return { text: out.text ? plural(countLines(out.text), 'line') : 'no output' };
+    }
+    case 'WebFetch': {
+      const code = num(s?.code);
+      const bytes = num(s?.bytes);
+      return { text: [code, bytes !== undefined ? formatBytes(bytes) : undefined].filter((x) => x !== undefined).join(' · ') || undefined };
+    }
+    case 'WebSearch': {
+      const results = Array.isArray(s?.results) ? s.results.length : undefined;
+      return results !== undefined ? { text: plural(results, 'result') } : {};
+    }
+    case 'Task':
+    case 'Agent':
+      return childCount > 0 ? { text: plural(childCount, 'tool use') } : {};
+    default:
+      return {};
+  }
+}
+
+/** "+18 −4"; zero sides omitted. */
+export function formatStats(additions = 0, deletions = 0): string {
+  const parts = [additions > 0 ? `+${additions}` : '', deletions > 0 ? `${MINUS}${deletions}` : ''].filter(Boolean);
+  return parts.length ? parts.join(' ') : '0';
+}
+
+// ---- diffs ----------------------------------------------------------------------------------------------------------
+
+export interface Hunk { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }
+
+function hunksFrom(v: unknown): Hunk[] | undefined {
+  if (!Array.isArray(v) || v.length === 0) return undefined;
+  const out: Hunk[] = [];
+  for (const h of v) {
+    if (!isObj(h) || !Array.isArray(h.lines)) return undefined;
+    const lines = h.lines.filter((l): l is string => typeof l === 'string' && !l.startsWith('\\'));
+    // The patch is read by its declared line counts (lib/diff), so count them from the lines instead of trusting the record.
+    const oldLines = lines.filter((l) => !l.startsWith('+')).length;
+    const newLines = lines.filter((l) => !l.startsWith('-')).length;
+    out.push({ oldStart: num(h.oldStart) ?? 1, oldLines, newStart: num(h.newStart) ?? 1, newLines, lines });
+  }
+  return out;
+}
+
+const withNewline = (t: string) => (t === '' || t.endsWith('\n') ? t : `${t}\n`);
+const splitLines = (t: string) => (t === '' ? [] : t.replace(/\n$/, '').split('\n'));
+
+/** Line diffs beyond this edit distance are not computed (Myers is O(N·D): a 5k-line rewrite takes seconds). */
+export const MAX_DIFF_EDITS = 1_500;
+
+function stringHunks(oldText: string, newText: string): Hunk[] {
+  const a = withNewline(oldText);
+  const b = withNewline(newText);
+  if (a === b) return [];
+  const patch = structuredPatch('a', 'b', a, b, undefined, undefined, { context: 3, maxEditLength: MAX_DIFF_EDITS, timeout: 250 });
+  if (!patch) {
+    // Too different to diff cheaply: show it as a replacement.
+    const del = splitLines(a).map((l) => `-${l}`);
+    const add = splitLines(b).map((l) => `+${l}`);
+    return [{ oldStart: del.length ? 1 : 0, oldLines: del.length, newStart: add.length ? 1 : 0, newLines: add.length, lines: [...del, ...add] }];
+  }
+  return patch.hunks.map((h) => ({ ...h, lines: h.lines.filter((l) => !l.startsWith('\\')) }));
+}
+
+/** Items are immutable (a store update replaces the object), so their hunks are computed once per item. */
+const hunkCache = new WeakMap<ToolItem, Hunk[]>();
+
+/**
+ * Hunks for an Edit / MultiEdit / Write call: the CLI's `structuredPatch` when the result carries one (real line numbers),
+ * else computed from the input (old_string → new_string, each MultiEdit edit, or the written content against `originalFile`;
+ * a new file is all additions).
+ */
+export function editHunks(item: ToolItem): Hunk[] {
+  const cached = hunkCache.get(item);
+  if (cached) return cached;
+  const hunks = computeEditHunks(item);
+  hunkCache.set(item, hunks);
+  return hunks;
+}
+
+function computeEditHunks(item: ToolItem): Hunk[] {
+  const s = structuredOf(item);
+  const fromResult = hunksFrom(s?.structuredPatch);
+  if (fromResult) return fromResult;
+  const i = inputOf(item);
+  if (item.name === 'Edit') return stringHunks(str(i.old_string), str(i.new_string));
+  if (item.name === 'MultiEdit') {
+    const edits = Array.isArray(i.edits) ? i.edits.filter(isObj) : [];
+    return edits.flatMap((e) => stringHunks(str(e.old_string), str(e.new_string)));
+  }
+  if (item.name === 'Write') {
+    const content = str(i.content);
+    const original = typeof s?.originalFile === 'string' ? s.originalFile : undefined;
+    if (original !== undefined) return stringHunks(original, content);
+    const lines = content.replace(/\n$/, '').split('\n');
+    if (content === '') return [];
+    return [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: lines.length, lines: lines.map((l) => `+${l}`) }];
+  }
+  return [];
+}
+
+export function patchStats(hunks: Hunk[]): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const h of hunks) {
+    for (const l of h.lines) {
+      if (l.startsWith('+')) additions++;
+      else if (l.startsWith('-')) deletions++;
+    }
+  }
+  return { additions, deletions };
+}
+
+/** Unified patch text (hunk headers + lines) for DiffView. */
+export function hunksToPatch(hunks: Hunk[]): string {
+  return hunks.map((h) => `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@\n${h.lines.join('\n')}`).join('\n');
+}
+
+// ---- bash -----------------------------------------------------------------------------------------------------------
+
+// CSI (colours, cursor moves, erase), OSC (titles, hyperlinks; BEL or ST terminated), 8-bit CSI, and other two-byte escapes.
+const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]/g;
+
+/**
+ * Terminal output as plain text: ANSI escapes removed, CRLF normalised, and a line redrawn with bare `\r` (progress bars) reduced
+ * to what the terminal would finally show.
+ */
+export function stripAnsi(text: string): string {
+  if (!text.includes('\x1b') && !text.includes('\x9b') && !text.includes('\r')) return text;
+  return text
+    .replace(ANSI_RE, '')
+    .replace(/\r+\n/g, '\n')
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) return line;
+      const parts = line.split('\r').filter((p) => p !== '');
+      return parts.at(-1) ?? '';
+    })
+    .join('\n');
+}
+
+const outputCache = new WeakMap<ToolItem, { text: string; stderr: boolean }>();
+
+/**
+ * Output of a Bash call: stdout + stderr from the structured result, else the result text (ANSI stripped). Cached per item: the
+ * transcript model asks for it on every rebuild.
+ */
+export function bashOutput(item: ToolItem): { text: string; stderr: boolean } {
+  let out = outputCache.get(item);
+  if (!out) {
+    out = computeBashOutput(item);
+    outputCache.set(item, out);
+  }
+  return out;
+}
+
+function computeBashOutput(item: ToolItem): { text: string; stderr: boolean } {
+  const s = structuredOf(item);
+  if (s && (typeof s.stdout === 'string' || typeof s.stderr === 'string')) {
+    const out = stripAnsi(str(s.stdout)).replace(/\n+$/, '');
+    const err = stripAnsi(str(s.stderr)).replace(/\n+$/, '');
+    return { text: [out, err].filter(Boolean).join('\n'), stderr: !!err && !out };
+  }
+  return { text: stripAnsi(item.result?.text ?? '').replace(/\n+$/, ''), stderr: false };
+}
+
+/** Error / denial text worth showing under a failed row (first line, trimmed). */
+export function toolErrorLine(item: ToolItem): string {
+  if (item.status !== 'error' && item.status !== 'denied') return '';
+  const text = stripAnsi((item.result?.text ?? '').slice(0, 4_000)).replace(/<\/?tool_use_error>/g, '').trim();
+  // The CLI's standard rejection texts (ARCHITECTURE §3) add nothing to the "denied" meta; a reason the user typed does.
+  if (item.status === 'denied' && (!text || DENIAL_RE.test(text))) return '';
+  return text ? firstLine(text) : '';
+}
+
+const DENIAL_RE = /^(The user doesn't want to proceed with this tool use|Permission to use .+ has been denied|Permission for this tool use was denied|Claude requested permissions to )/;

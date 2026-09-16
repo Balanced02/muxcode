@@ -1,0 +1,384 @@
+// Service graph for the main process (docs/ARCHITECTURE.md §5.10). createServices() constructs every service in the
+// checklist order, connects their events into one MuxEvent stream and builds the MuxHandlers for the IPC glue (src/main/ipc/handlers.ts).
+// No electron import: index.ts passes the Electron pieces in (shell/dialog/clipboard, the notifier), so the whole graph runs in plain
+// node against the fake CLI and a temp HOME (tests/integration/main/handlers.test.ts).
+
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { MuxEvent, MuxHandlers } from '@shared/ipc';
+import type { AppSettings, BinaryInfo } from '@shared/models';
+import { AccountService, type AccountsFile } from './accounts/AccountService';
+import { readGlobalConfig } from './accounts/globalConfig';
+import { LoginRunner } from './accounts/LoginRunner';
+import { ActivityLog, type ActivityFile } from './activity/ActivityLog';
+import { resolveClaudeBinary } from './claude/binary';
+import { systemKeychain, type KeychainProbe } from './claude/keychain';
+import { accountFromInitialize, modelsFromInitialize, probeAccount } from './claude/probe';
+import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
+import { FileService } from './files/FileService';
+import { resolveGitBinary, type GitBinaryDeps } from './git/gitBinary';
+import { GitService, type GitServiceOptions } from './git/GitService';
+import { createHandlers, type HandlerScope } from './ipc/handlers';
+import { loginDir as defaultLoginDir, osUser, probeDir as defaultProbeDir } from './paths';
+import { RecentRepos } from './repos/RecentRepos';
+import { ConversationStore } from './sessions/ConversationStore';
+import { limitLabel } from './sessions/history';
+import type { SessionNotifier } from './sessions/notifier';
+import { SessionManager } from './sessions/SessionManager';
+import { TranscriptIndex } from './sessions/TranscriptIndex';
+import { defaultSettings, migrateSettings } from './settings';
+import { JsonStore } from './store/jsonStore';
+import { TerminalManager, type PtySpawn } from './terminal/TerminalManager';
+import { snapshotFromCachedUsage, UsageMonitor } from './usage/UsageMonitor';
+
+type Env = Record<string, string | undefined>;
+type Notice = Extract<MuxEvent, { type: 'notice' }>;
+
+/** The Electron APIs the handlers use (index.ts passes shell / dialog / clipboard; tests pass recorders). */
+export interface ElectronBindings {
+  appVersion: string;
+  platform: string;
+  openExternal(url: string): Promise<void>;
+  /** dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] }) → the first path, or null when cancelled. */
+  pickDirectory(): Promise<string | null>;
+  revealPath(path: string): void;
+  copyText(text: string): void;
+}
+
+export interface CreateServicesOptions {
+  home: string;                                        // paths.homeDir()
+  userData: string;                                    // paths.userDataDir()
+  electron: ElectronBindings;
+  user?: string;                                       // default paths.osUser()
+  /** Base env of every child. Default: the login-shell capture (§5.2), retried once in the background when it fell back. */
+  baseEnv?: Env;
+  keychain?: KeychainProbe;                            // default systemKeychain (attribute-only)
+  resolveBinary?: (settings: AppSettings) => Promise<BinaryInfo>;   // default resolveClaudeBinary
+  /** Absolute git binary. Default: resolveGitBinary(baseEnv.PATH) (first git that is not Apple's /usr/bin/git stub). */
+  gitBinary?: string;
+  notifier?: SessionNotifier;                          // limit notifications (createElectronNotifier)
+  /** Called with the stored settings after every app.updateSettings (index.ts: nativeTheme.themeSource). */
+  onSettingsChanged?: (settings: AppSettings) => void;
+  probeDir?: string;                                   // default paths.probeDir() (<userData>/probe)
+  loginDir?: string;                                   // default paths.loginDir() (<userData>/login, 0700)
+  // ---- test seams (never passed by index.ts) ----
+  captureShellEnv?: (o: { shell: string; timeoutMs?: number }) => Promise<ShellEnvCaptureResult>;
+  gitBinaryDeps?: GitBinaryDeps;
+  gitWatch?: GitServiceOptions['watch'];
+  ptySpawn?: PtySpawn;
+  /** JsonStore debounce for the app's own stores (default 250 ms). */
+  storeDebounceMs?: number;
+}
+
+export interface Services {
+  readonly home: string;
+  readonly userData: string;
+  readonly settingsStore: JsonStore<AppSettings>;
+  settings(): AppSettings;
+  updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+  baseEnv(): Env;
+  binary(): BinaryInfo;
+  readonly gitBinary: string;
+  readonly git: GitService;
+  readonly files: FileService;
+  readonly repos: RecentRepos;
+  readonly activity: ActivityLog;
+  readonly login: LoginRunner;
+  readonly accounts: AccountService;
+  readonly usage: UsageMonitor;
+  readonly store: ConversationStore;
+  readonly index: TranscriptIndex;
+  readonly sessions: SessionManager;
+  readonly terminals: TerminalManager;
+  readonly electron: ElectronBindings;
+  /** Every MuxEvent for the renderer (index.ts forwards them with createEventSender). Returns an unsubscribe function. */
+  onEvent(cb: (e: MuxEvent) => void): () => void;
+  /** Emits a `notice` MuxEvent. `persistent` notices are also re-sent to every window that (re)loads (startup conditions). */
+  notice(level: Notice['level'], message: string, o?: { persistent?: boolean }): void;
+  /** Persistent notices (missing claude binary, git stub without developer tools) for a freshly loaded window. */
+  startupNotices(): Notice[];
+  /** MuxHandlers for one sender (a webContents id): git.watch refs and terminal ids it opens are tracked per owner. */
+  handlersFor(owner: string): MuxHandlers;
+  /** Releases everything an owner holds (its git watch refs, its terminals): on reload, crash or destroy. Idempotent. */
+  releaseOwner(owner: string): Promise<void>;
+  /** Starts usage polling (after the window and IPC exist). */
+  start(): void;
+  /** Quit sequence (§5.10): usage.stop → terminals/sessions/accounts dispose → git.dispose → flush stores. Idempotent. */
+  dispose(): Promise<void>;
+}
+
+function userShell(): string | undefined {
+  try {
+    return os.userInfo().shell ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A retry of a capture that fell back gets more time: a slow rc file (nvm, conda) is the usual cause. */
+export const SHELL_ENV_RETRY_TIMEOUT_MS = 20_000;
+
+export async function createServices(o: CreateServicesOptions): Promise<Services> {
+  const home = o.home;
+  const userData = o.userData;
+  const bus = new EventEmitter();
+  bus.setMaxListeners(0);
+  const send = (e: MuxEvent) => bus.emit('event', e);
+  const persistentNotices: Notice[] = [];
+  const notice: Services['notice'] = (level, message, n) => {
+    const e: Notice = { type: 'notice', level, message };
+    if (n?.persistent && !persistentNotices.some((p) => p.message === message)) persistentNotices.push(e);
+    send(e);
+  };
+  let disposed = false;
+
+  // 1. dirs
+  const probeCwd = o.probeDir ?? defaultProbeDir();
+  const loginCwd = o.loginDir ?? defaultLoginDir();
+
+  // 2. settings
+  const defaults = () => defaultSettings(home, existsSync);
+  const settingsStore = new JsonStore<AppSettings>({
+    path: path.join(userData, 'settings.json'), defaults, migrate: (raw) => migrateSettings(raw, defaults()), debounceMs: o.storeDebounceMs,
+  });
+  await settingsStore.load();
+  const settings = () => settingsStore.get();
+
+  // 3. login-shell env (≤ 5 s, never rejects); a fallback is retried once in the background and refreshes baseEnv for later spawns.
+  let baseEnv: Env;
+  if (o.baseEnv) {
+    baseEnv = o.baseEnv;
+  } else {
+    const capture = o.captureShellEnv ?? ((c: { shell: string; timeoutMs?: number }) => runShellEnvCapture(c));
+    const shell = process.env.SHELL || userShell() || DEFAULT_SHELL;
+    const first = await capture({ shell });
+    baseEnv = first.env;
+    if (first.source === 'fallback') {
+      console.warn(`[muxcode] login shell environment not captured (${first.error ?? 'unknown error'}); retrying in the background`);
+      void capture({ shell, timeoutMs: SHELL_ENV_RETRY_TIMEOUT_MS }).then((r) => {
+        if (disposed) return;
+        if (r.source === 'shell') baseEnv = r.env;
+        else console.warn(`[muxcode] login shell environment retry failed (${r.error ?? 'unknown error'}); using the app environment`);
+      }, () => undefined);
+    }
+  }
+  const baseEnvFn = () => baseEnv;
+
+  // 4. claude binary
+  const resolveBinary = o.resolveBinary ?? resolveClaudeBinary;
+  let binaryInfo = await resolveBinary(settings());
+  const binary = () => binaryInfo;
+  let binaryNoticeText: string | undefined;
+  const binaryNotice = (info: BinaryInfo) => {
+    // A notice about an earlier binary no longer applies once a binary resolves (e.g. after a Settings change).
+    if (binaryNoticeText !== undefined) {
+      const i = persistentNotices.findIndex((n) => n.message === binaryNoticeText);
+      if (i >= 0) persistentNotices.splice(i, 1);
+      binaryNoticeText = undefined;
+    }
+    if (info.path) return;
+    binaryNoticeText = info.warning ?? 'No claude binary was found, so sessions cannot start.';
+    notice('error', binaryNoticeText, { persistent: true });
+  };
+  binaryNotice(binaryInfo);
+
+  let usage: UsageMonitor | undefined;
+  const updateSettings = async (patch: Partial<AppSettings>): Promise<AppSettings> => {
+    const current = settingsStore.get();
+    const input = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+    const next = migrateSettings({ ...current, ...input }, defaults());
+    settingsStore.set(next);
+    if (next.claudeBinary !== current.claudeBinary || next.customBinaryPath !== current.customBinaryPath) {
+      binaryInfo = await resolveBinary(next);
+      binaryNotice(binaryInfo);
+    }
+    usage?.syncAccounts();
+    try {
+      o.onSettingsChanged?.(settingsStore.get());
+    } catch (err) {
+      console.error('[muxcode] settings listener failed', err);
+    }
+    return settingsStore.get();
+  };
+
+  // 5. git, files, repos
+  let gitBinary = o.gitBinary;
+  if (!gitBinary) {
+    const r = await resolveGitBinary(baseEnv.PATH, o.gitBinaryDeps);
+    gitBinary = r.path;
+    if (r.notice) notice('warn', r.notice, { persistent: true });
+  }
+  const git = new GitService({ baseEnv: baseEnvFn, gitBinary, watch: o.gitWatch });
+  const files = new FileService({ git });
+  const repos = new RecentRepos({ roots: () => settings().reposRoots, git });
+
+  // 6. activity
+  const activity = new ActivityLog({
+    store: new JsonStore<ActivityFile>({ path: path.join(userData, 'activity.json'), defaults: () => ({ version: 1, entries: [] }), debounceMs: o.storeDebounceMs }),
+  });
+  await activity.load();
+
+  // 7. sign-in runner
+  const login = new LoginRunner({ binary: () => binaryInfo.path, baseEnv: baseEnvFn, loginDir: loginCwd, cwd: probeCwd });
+
+  // 8. accounts
+  const accounts = new AccountService({
+    store: new JsonStore<AccountsFile>({ path: path.join(userData, 'accounts.json'), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
+    home, user: o.user ?? osUser(), probeCwd, binary, baseEnv: baseEnvFn, settings, keychain: o.keychain ?? systemKeychain, login,
+    openExternal: (url) => o.electron.openExternal(url), updateSettings, activity,
+    gitInfo: () => git.info(), discoverRepos: () => repos.discover(),
+  });
+  await accounts.load();
+
+  // 9. usage (probes merge identity/models into the account; the cache is used only for the signed-in account, TF 4.3)
+  const monitor = new UsageMonitor({
+    accounts: () => accounts.list(),
+    settings,
+    probe: async (a) => {
+      const r = await probeAccount({ binary: binaryInfo.path, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true });
+      try {
+        accounts.applyProbeResult(a.id, r);
+      } catch {
+        /* the account was forgotten while the probe ran */
+      }
+      return r;
+    },
+    readCached: async (a) => {
+      const g = await readGlobalConfig(a.configDir, home);
+      const uuid = typeof g.oauthAccount?.accountUuid === 'string' ? g.oauthAccount.accountUuid : undefined;
+      return uuid && (!a.identity.accountUuid || a.identity.accountUuid === uuid) ? snapshotFromCachedUsage(a.id, g.cachedUsageUtilization, uuid) : undefined;
+    },
+  });
+  usage = monitor;
+
+  // 10. conversations + transcripts
+  const store = new ConversationStore({ dir: userData, debounceMs: o.storeDebounceMs });
+  await store.load();
+  const index = new TranscriptIndex({ home, accounts: () => accounts.list() });
+
+  // 11. sessions
+  const sessions = new SessionManager({
+    store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
+    mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
+    // A running session's initialize carries the account's model list: an account active before its first probe gets it too (TF 4.7).
+    onInitialize: (accountId, init) => {
+      try {
+        accounts.applyProbeResult(accountId, { ok: true, durationMs: 0, account: accountFromInitialize(init), models: modelsFromInitialize(init) });
+      } catch {
+        /* the account was forgotten meanwhile */
+      }
+    },
+  });
+  if (o.notifier) sessions.notifier = o.notifier;
+
+  // 12. terminals (the SAME lock as the chat sessions: one writer per Claude session id, §0 rule 6)
+  const terminals = new TerminalManager({
+    sessions, store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, lock: sessions.lock, index, settings, spawn: o.ptySpawn,
+    usage: monitor,   // switchAccount refuses a limited target like a chat continueOn
+    onBlock: (block, { conversationId }) => {
+      monitor.ingestBlock(block);
+      const alias = accounts.get(block.accountId)?.alias ?? 'An account';
+      const conversation = store.getConversation(conversationId);
+      const project = conversation ? store.getProject(conversation.projectId) : undefined;
+      activity.add({
+        kind: 'limit_hit', text: `${alias} reached its ${limitLabel(block.kind)} in ${project?.name ?? conversation?.title ?? 'a terminal'}`,
+        accountId: block.accountId, conversationId, ...(project ? { projectId: project.id } : {}),
+      });
+    },
+  });
+
+  // events
+  accounts.on('changed', (list) => {
+    send({ type: 'accounts.changed', accounts: list });
+    monitor.syncAccounts();
+  });
+  accounts.on('login', (attempt) => send({ type: 'login.changed', attempt }));
+  monitor.on('changed', (states) => send({ type: 'usage.changed', states }));
+  store.on('conversation', (conversation) => send({ type: 'conversation.updated', conversation }));
+  store.on('projects', (projects) => send({ type: 'projects.changed', projects }));
+  sessions.on('event', (e: MuxEvent) => send(e));
+  sessions.on('auth-failed', ({ accountId }: { accountId: string }) => {
+    void accounts.refresh(accountId).catch(() => undefined);
+  });
+  git.on('changed', (cwd: string) => send({ type: 'git.changed', cwd }));
+  activity.on('added', (entry) => send({ type: 'activity.added', entry }));
+
+  // handlers (per owner = per webContents)
+  const scopes = new Map<string, HandlerScope>();
+  const handlerDeps = {
+    home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index,
+    sessions, terminals,
+  };
+  const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
+  terminals.on('event', (e: MuxEvent) => {
+    if (e.type === 'terminal.exit') {
+      const owner = terminalOwners.get(e.terminalId);
+      owner?.scope.terminals.delete(e.terminalId);
+      terminalOwners.delete(e.terminalId);
+    }
+    send(e);
+  });
+
+  const scopeFor = (owner: string): HandlerScope => {
+    let scope = scopes.get(owner);
+    if (!scope) {
+      scope = { owner, released: false, watches: new Map(), terminals: new Set(), handlers: undefined };
+      scope.handlers = createHandlers(handlerDeps, scope, terminalOwners);
+      scopes.set(owner, scope);
+    }
+    return scope;
+  };
+
+  const releaseOwner = async (owner: string): Promise<void> => {
+    const scope = scopes.get(owner);
+    if (!scope) return;
+    scopes.delete(owner);
+    scope.released = true;
+    for (const [cwd, count] of scope.watches) for (let i = 0; i < count; i++) git.unwatch(cwd);
+    scope.watches.clear();
+    const ids = [...scope.terminals];
+    scope.terminals.clear();
+    await Promise.allSettled(ids.map((id) => terminals.close(id)));
+  };
+
+  let disposing: Promise<void> | undefined;
+  const services: Services = {
+    home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
+    accounts, usage: monitor, store, index, sessions, terminals, electron: o.electron,
+    onEvent(cb) {
+      const listener = (e: MuxEvent) => {
+        try {
+          cb(e);
+        } catch (err) {
+          console.error('[muxcode] event listener failed', e.type, err);
+        }
+      };
+      bus.on('event', listener);
+      return () => bus.off('event', listener);
+    },
+    notice,
+    startupNotices: () => persistentNotices.map((n) => ({ ...n })),
+    handlersFor: (owner) => scopeFor(owner).handlers!,
+    releaseOwner,
+    start() {
+      if (!disposed) monitor.start();
+    },
+    dispose() {
+      disposing ??= (async () => {
+        disposed = true;
+        monitor.stop();
+        await Promise.allSettled([...scopes.keys()].map((owner) => releaseOwner(owner)));
+        const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose()]);
+        for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
+        await login.dispose().catch(() => undefined);
+        git.dispose();
+        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush()]);
+        for (const r of flushed) if (r.status === 'rejected') console.error('[muxcode] saving app data failed', r.reason);
+      })();
+      return disposing;
+    },
+  };
+  return services;
+}

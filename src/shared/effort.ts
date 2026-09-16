@@ -1,0 +1,121 @@
+// Reasoning effort helpers (docs/ARCHITECTURE.md §2 EffortLevel, §5.8 effort). Pure TS: no node/electron imports.
+//
+// CLI 2.1.273 (verified with the pinned binary): `--effort <low|medium|high|xhigh|max>` sets the session's effort, the
+// `apply_flag_settings` control request with `{ settings: { effortLevel } }` changes it mid-session (`null` = the model's default),
+// and `get_settings` reports `applied.effort`: what the next request sends after model downgrades and organisation caps (`null` for a
+// model without effort, e.g. Haiku). The CLI keeps a session level across `set_model` and downgrades it per model (max -> high on a
+// model without max), so MuxCode clamps a requested level to the chosen model's `supportedEffortLevels` itself and sends that.
+
+import type { AccountModel, EffortLevel, SwitchEffort } from './models';
+import { modelFamily } from './usage/rank';
+
+/** Every level, lowest first. */
+export const EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/** Levels every effort-capable model accepts (a model whose list does not name its levels). */
+export const BASE_EFFORT_LEVELS: readonly EffortLevel[] = ['low', 'medium', 'high'];
+
+const LABELS: Readonly<Record<EffortLevel, string>> = {
+  low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max',
+};
+
+const DESCRIPTIONS: Readonly<Record<EffortLevel, string>> = {
+  low: 'Minimal thinking, fastest replies',
+  medium: 'Moderate thinking for everyday work',
+  high: 'Deep reasoning (the usual default)',
+  xhigh: 'Deeper than high for hard problems',
+  max: 'Maximum reasoning; slowest, uses the most allowance',
+};
+
+export function isEffortLevel(v: unknown): v is EffortLevel {
+  return typeof v === 'string' && (EFFORT_LEVELS as readonly string[]).includes(v);
+}
+
+/** "Low", "Medium", "High", "Extra high", "Max". */
+export function effortLabel(level: EffortLevel): string {
+  return LABELS[level];
+}
+
+/** One short line for a tooltip. */
+export function effortDescription(level: EffortLevel): string {
+  return DESCRIPTIONS[level];
+}
+
+export type EffortModelInfo = Pick<AccountModel, 'supportsEffort' | 'supportedEffortLevels'>;
+
+/**
+ * The levels a model accepts, lowest first: none when `supportsEffort` is false; its `supportedEffortLevels` when listed; else the
+ * base three (a model that is not in the list, or an entry from a CLI that does not describe effort).
+ */
+export function supportedLevels(model: EffortModelInfo | undefined): EffortLevel[] {
+  if (model?.supportsEffort === false) return [];
+  if (Array.isArray(model?.supportedEffortLevels)) return EFFORT_LEVELS.filter((l) => model.supportedEffortLevels!.includes(l));
+  return [...BASE_EFFORT_LEVELS];
+}
+
+/**
+ * `level` when `supported` has it, else the nearest lower supported level (max -> xhigh -> high -> medium -> low), else the lowest
+ * supported one. null for no level (model default) or a model without effort.
+ */
+export function clampEffort(level: EffortLevel | null | undefined, supported: readonly EffortLevel[]): EffortLevel | null {
+  if (!isEffortLevel(level) || supported.length === 0) return null;
+  if (supported.includes(level)) return level;
+  for (let i = EFFORT_LEVELS.indexOf(level) - 1; i >= 0; i--) {
+    if (supported.includes(EFFORT_LEVELS[i]!)) return EFFORT_LEVELS[i]!;
+  }
+  return EFFORT_LEVELS.find((l) => supported.includes(l)) ?? null;
+}
+
+const has1m = (value: string) => /\[1m\]$/i.test(value);
+
+/** The CLI's "use the plan default" entry. */
+export const DEFAULT_MODEL_VALUE = 'default';
+
+/**
+ * The list entry a model string refers to: the same value, else (for a resolved id such as `claude-opus-5[1m]` from system/init)
+ * an entry of the same family with the same `[1m]` suffix, else one of the same family. `default` only matches itself.
+ */
+export function findModelInfo<M extends AccountModel>(models: readonly M[] | undefined, value: string | undefined): M | undefined {
+  if (!models?.length || !value) return undefined;
+  const exact = models.find((m) => m.value === value);
+  if (exact || value === DEFAULT_MODEL_VALUE) return exact;
+  const family = modelFamily(value);
+  if (!family) return undefined;
+  const same = models.filter((m) => m.value !== DEFAULT_MODEL_VALUE && modelFamily(m.value) === family);
+  return same.find((m) => has1m(m.value) === has1m(value)) ?? same[0];
+}
+
+/**
+ * The levels `model` accepts on an account (`model` undefined = the account's default entry). An account whose model list is not
+ * known yet (never probed) offers every level: the CLI downgrades what its model lacks, and get_settings reports what it applied.
+ */
+export function supportedLevelsFor(models: readonly AccountModel[] | undefined, model: string | undefined): EffortLevel[] {
+  if (!models?.length) return [...EFFORT_LEVELS];
+  return supportedLevels(findModelInfo(models, model ?? DEFAULT_MODEL_VALUE));
+}
+
+/** The level to send for `requested` on `model` of an account (clampEffort over supportedLevelsFor); null = send none. */
+export function effortForModel(requested: EffortLevel | null | undefined, models: readonly AccountModel[] | undefined, model: string | undefined): EffortLevel | null {
+  return clampEffort(requested, supportedLevelsFor(models, model));
+}
+
+/**
+ * SwitchPreview.effort and its warning (kind 'effort'): the session's requested effort on the target account's model (`model` undefined =
+ * the target's default model, as continueOn passes it when the target lacks the session's model). `warning` only when that lowers it.
+ */
+export function switchEffort(
+  requested: EffortLevel | null | undefined, to: { alias: string; models?: readonly AccountModel[] }, model: string | undefined,
+): { effort: SwitchEffort; warning?: string } {
+  const req = isEffortLevel(requested) ? requested : null;
+  const target = effortForModel(req, to.models, model);
+  const effort: SwitchEffort = { requested: req, target, lowered: req !== null && target !== req };
+  if (!effort.lowered || !req) return { effort };
+  const row = findModelInfo(to.models, model ?? DEFAULT_MODEL_VALUE);
+  const name = row?.displayName?.replace(/\s*\(recommended\)\s*$/i, '') || model || 'The default model';
+  return {
+    effort,
+    warning: target
+      ? `${effortLabel(req)} effort isn't available for ${name} on ${to.alias}; the session uses ${effortLabel(target)}`
+      : `${name} on ${to.alias} has no effort setting; the session uses the model's default`,
+  };
+}

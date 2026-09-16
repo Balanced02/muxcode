@@ -1,0 +1,408 @@
+import { ArrowUp, AtSign, FileCode, GitBranch, ImageIcon, Paperclip, Square, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import type { Account, FileEntry } from '@shared/models';
+import { api } from '../../lib/api';
+import { NEUTRAL_ACCOUNT_COLOR } from '../../lib/accountColor';
+import { cn } from '../../lib/cn';
+import { useSessionStore } from '../../state/sessionStore';
+import { useUiStore } from '../../state/uiStore';
+import { Popover, PopoverAnchor, PopoverContent } from '../ui/Popover';
+import { Spinner } from '../ui/Spinner';
+import { Tooltip } from '../ui/Tooltip';
+import { basename, composePrompt } from './chat/mentions';
+
+export interface ComposerAttachment {
+  /** Path sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
+  path: string;
+  kind: 'file' | 'image';
+}
+
+export interface ComposerProps {
+  conversationId: string;
+  cwd?: string;
+  account?: Account;
+  /** "harbor" and "feature/carer-home" for the footer context. */
+  repoName?: string;
+  branch?: string;
+  /** A turn is running: the send button becomes stop (interrupt); esc interrupts. */
+  running?: boolean;
+  /** A permission request is waiting (esc / ↵ on an empty composer belong to the prompt). */
+  awaitingPermission?: boolean;
+  /** Why the composer can't send (limited / switching / disconnected); disables it and replaces the placeholder. */
+  disabledReason?: string;
+  /** Show a spinner in the send button (switching account). */
+  busy?: boolean;
+}
+
+/** Text before the caret ends in "@query": the mention being typed. */
+export function activeMention(text: string, caret: number): { start: number; query: string } | null {
+  const m = /(^|\s)@([^\s@"]*)$/.exec(text.slice(0, caret));
+  return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : null;
+}
+
+const SEARCH_LIMIT = 8;
+/** uiStore.focusComposer requests already served: each focuses one composer once. */
+const handledFocusRequests = new Set<number>();
+const MAX_TEXTAREA_PX = 220;
+
+/**
+ * Composer (DESIGN §4; A SrMh4): surface card, placeholder "Ask Claude to change something…", attach / @ mention / image, mono
+ * repo · branch, the session AccountLabel, and a send button that turns into stop while running. ↵ sends, ⇧↵ adds a newline.
+ * @ opens a files.search popover; picking a file adds a chip, and chips are sent as a trailing line of @-mentions.
+ */
+export function Composer({ conversationId, cwd, account, repoName, branch, running, awaitingPermission, disabledReason, busy }: ComposerProps) {
+  const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
+  const setDraft = useSessionStore((s) => s.setDraft);
+  const send = useSessionStore((s) => s.send);
+  const interrupt = useSessionStore((s) => s.interrupt);
+  const sending = useSessionStore((s) => !!s.sending[conversationId]);
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const disabled = !!disabledReason;
+
+  // A new session's composer takes the focus once it renders (NewSessionPopover → focusComposer).
+  const focusRequest = useUiStore((s) => (s.composerFocusRequest?.conversationId === conversationId ? s.composerFocusRequest.seq : 0));
+  useEffect(() => {
+    if (focusRequest === 0 || disabled || handledFocusRequests.has(focusRequest)) return;
+    const frame = requestAnimationFrame(() => {
+      if (!textareaRef.current) return;
+      handledFocusRequests.add(focusRequest);
+      textareaRef.current.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusRequest, disabled]);
+
+  // ---- @ mention popover ----
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [results, setResults] = useState<FileEntry[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [highlight, setHighlight] = useState(0);
+  const searchSeq = useRef(0);
+
+  useEffect(() => {
+    if (!mention || !cwd) {
+      searchSeq.current++;   // an answer still in flight belongs to a closed mention
+      setResults([]);
+      setSearching(false);
+      return;
+    }
+    const seq = ++searchSeq.current;
+    setSearching(true);
+    const t = setTimeout(() => {
+      const request = mention.query
+        ? api.files.search(cwd, mention.query, SEARCH_LIMIT)
+        : api.files.list(cwd, '').then((entries) => entries.filter((e) => e.type === 'file').slice(0, SEARCH_LIMIT));
+      request.then(
+        (found) => {
+          if (seq !== searchSeq.current) return;
+          setResults(found);
+          setHighlight(0);
+          setSearching(false);
+        },
+        () => {
+          if (seq !== searchSeq.current) return;
+          setResults([]);
+          setSearching(false);
+        },
+      );
+    }, mention.query ? 80 : 0);
+    return () => clearTimeout(t);
+  }, [mention, cwd]);
+
+  const updateMention = useCallback((text: string, caret: number) => {
+    const next = activeMention(text, caret);
+    setMention((prev) => (prev?.start === next?.start && prev?.query === next?.query ? prev : next));
+  }, []);
+
+  const addAttachment = (a: ComposerAttachment) => {
+    setAttachments((list) => (list.some((x) => x.path === a.path) ? list : [...list, a]));
+  };
+
+  const pickResult = (entry: FileEntry) => {
+    if (!mention) return;
+    const el = textareaRef.current;
+    const caret = el?.selectionStart ?? draft.length;
+    const next = draft.slice(0, mention.start) + draft.slice(caret);
+    setDraft(conversationId, next);
+    addAttachment({ path: entry.path, kind: 'file' });
+    setMention(null);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(mention.start, mention.start);
+    });
+  };
+
+  // ---- autosize ----
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_PX)}px`;
+  }, [draft]);
+
+  const canSend = !disabled && !sending && (draft.trim() !== '' || attachments.length > 0);
+
+  const submit = async () => {
+    if (!canSend) return;
+    const text = composePrompt(draft, attachments.map((a) => a.path));
+    const ok = await send(conversationId, text);
+    if (ok) {
+      setDraft(conversationId, '');
+      setAttachments([]);
+      setMention(null);
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    const popoverOpen = !!mention && (results.length > 0 || searching);
+    if (popoverOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = results.length || 1;
+        setHighlight((h) => (e.key === 'ArrowDown' ? (h + 1) % n : (h - 1 + n) % n));
+        return;
+      }
+      if ((e.key === 'Enter' || e.key === 'Tab') && results[highlight]) {
+        e.preventDefault();
+        pickResult(results[highlight]!);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && searching) {
+        e.preventDefault();   // the file list is still loading: ↵ must not send a half-typed mention
+        return;
+      }
+    }
+    if (e.key === 'Escape') {
+      if (mention) {
+        e.preventDefault();
+        setMention(null);
+        return;
+      }
+      if (awaitingPermission) return;   // the permission prompt denies
+      if (running) {
+        e.preventDefault();
+        void interrupt(conversationId);
+      }
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+      if (draft.trim() === '' && attachments.length === 0) {
+        if (!awaitingPermission) e.preventDefault();   // ↵ on an empty composer allows a waiting permission request
+        return;
+      }
+      e.preventDefault();
+      void submit();
+    }
+  };
+
+  const onChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
+    setDraft(conversationId, e.target.value);
+    updateMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
+  };
+
+  const onFiles = (e: ChangeEvent<HTMLInputElement>, kind: ComposerAttachment['kind']) => {
+    for (const file of Array.from(e.target.files ?? [])) {
+      const path = api.pathForFile(file) || file.name;
+      addAttachment({ path, kind: kind === 'image' || file.type.startsWith('image/') ? 'image' : 'file' });
+    }
+    e.target.value = '';
+    textareaRef.current?.focus();
+  };
+
+  const insertAt = () => {
+    const el = textareaRef.current;
+    if (!el || disabled) return;
+    const caret = el.selectionStart ?? draft.length;
+    const needsSpace = caret > 0 && !/\s/.test(draft[caret - 1]!);
+    const insert = `${needsSpace ? ' ' : ''}@`;
+    const next = draft.slice(0, caret) + insert + draft.slice(caret);
+    setDraft(conversationId, next);
+    const pos = caret + insert.length;
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(pos, pos);
+      updateMention(next, pos);
+    });
+  };
+
+  const color = account?.color ?? NEUTRAL_ACCOUNT_COLOR;
+  const context = [repoName, branch].filter(Boolean).join(' · ');
+  const popoverOpen = !!mention && !disabled && (results.length > 0 || searching || mention.query !== '');
+
+  return (
+    <div className="mx-auto w-full max-w-[832px] shrink-0 px-4 pt-2 pb-3.5" data-testid="composer">
+      <Popover open={popoverOpen} onOpenChange={(o) => !o && setMention(null)}>
+        <PopoverAnchor asChild>
+          <div
+            className={cn(
+              'flex flex-col gap-3 rounded-modal border border-border-strong bg-surface-2 pt-[11px] pr-3 pb-[9px] pl-3 transition-colors duration-150',
+              // Light: the input card is white and lifted (surface-2 is a pressed fill there, which would sink it into the canvas).
+              'light:bg-surface light:shadow-[0_1px_2px_rgb(20_20_18/0.04),0_6px_18px_-10px_rgb(20_20_18/0.14)]',
+              'focus-within:border-[color-mix(in_srgb,var(--mux-primary)_45%,var(--mux-border-strong))]',
+              disabled && 'opacity-80',
+            )}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) textareaRef.current?.focus();
+            }}
+          >
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-1.5" aria-label="Attached files">
+                {attachments.map((a) => (
+                  <span
+                    key={a.path}
+                    className="inline-flex h-[22px] max-w-[240px] min-w-0 items-center gap-[5px] rounded-chip border border-border bg-surface px-[7px] font-mono text-[10.5px] text-text-2 light:bg-surface-2"
+                    title={a.path}
+                    data-testid="composer-chip"
+                  >
+                    {a.kind === 'image' ? <ImageIcon size={11} aria-hidden className="shrink-0 text-text-3" /> : <FileCode size={11} aria-hidden className="shrink-0 text-text-3" />}
+                    <span className="truncate">{basename(a.path)}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${basename(a.path)}`}
+                      onClick={() => setAttachments((list) => list.filter((x) => x.path !== a.path))}
+                      className="-mr-1 flex size-4 shrink-0 items-center justify-center rounded-[4px] text-text-3 hover:bg-surface-3 hover:text-text"
+                    >
+                      <X size={10} aria-hidden />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <textarea
+              ref={textareaRef}
+              value={draft}
+              rows={1}
+              disabled={disabled}
+              aria-label="Message Claude"
+              data-permission-keys="composer"
+              placeholder={disabledReason ?? 'Ask Claude to change something…'}
+              onChange={onChange}
+              onKeyDown={onKeyDown}
+              onSelect={(e) => updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+              onBlur={() => {
+                // Close the file list once focus has really left (the @ button and a picked row hand focus straight back).
+                setTimeout(() => {
+                  if (document.activeElement !== textareaRef.current) setMention(null);
+                }, 150);
+              }}
+              className="selectable block max-h-[220px] min-h-5 w-full resize-none bg-transparent text-[13.5px] leading-5 text-text outline-none placeholder:text-text-3 disabled:cursor-not-allowed"
+            />
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <ToolbarIcon icon={Paperclip} label="Attach file" disabled={disabled} onClick={() => fileInputRef.current?.click()} />
+                <ToolbarIcon icon={AtSign} label="Mention a file" disabled={disabled} onClick={insertAt} />
+                <ToolbarIcon icon={ImageIcon} label="Attach image" disabled={disabled} onClick={() => imageInputRef.current?.click()} />
+                {context && (
+                  <>
+                    <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
+                    <span className="flex min-w-0 items-center gap-[5px]" title={context}>
+                      <GitBranch size={11} aria-hidden className="shrink-0 text-text-4" />
+                      <span className="truncate font-mono text-[10.5px] text-text-3">{context}</span>
+                    </span>
+                  </>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-2.5">
+                {account && (
+                  <span className="flex min-w-0 items-center gap-1.5" data-testid="composer-account">
+                    <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+                    <span className="truncate font-mono text-[10.5px] text-[color-mix(in_srgb,var(--mux-text-2)_85%,var(--mux-text-3))]">{account.alias}</span>
+                  </span>
+                )}
+                {running && !busy ? (
+                  <Tooltip content="Stop" shortcut="esc">
+                    <button
+                      type="button"
+                      aria-label="Stop"
+                      onClick={() => void interrupt(conversationId)}
+                      className="flex size-[26px] items-center justify-center rounded-control bg-surface-3 text-text transition-colors duration-150 hover:bg-surface-hover"
+                    >
+                      <Square size={10} fill="currentColor" aria-hidden />
+                    </button>
+                  </Tooltip>
+                ) : (
+                  <Tooltip content="Send" shortcut="↵">
+                    <button
+                      type="button"
+                      aria-label="Send"
+                      // Empty draft: announced as unavailable but drawn at full strength (A SrMh4); a blocked session dims it.
+                      disabled={disabled}
+                      aria-disabled={!canSend || undefined}
+                      onClick={() => void submit()}
+                      className="flex size-[26px] items-center justify-center rounded-control bg-primary text-on-primary transition-colors duration-150 hover:bg-primary-hover disabled:opacity-40 aria-disabled:hover:bg-primary"
+                    >
+                      {busy || sending ? <Spinner size={13} /> : <ArrowUp size={14} strokeWidth={2.4} aria-hidden />}
+                    </button>
+                  </Tooltip>
+                )}
+              </div>
+            </div>
+          </div>
+        </PopoverAnchor>
+        <PopoverContent
+          side="top"
+          align="start"
+          width="lg"
+          sideOffset={6}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+          onInteractOutside={(e) => {
+            if (textareaRef.current?.contains(e.target as Node)) e.preventDefault();
+          }}
+          className="p-1"
+          data-testid="mention-popover"
+        >
+          <div className="flex items-center gap-2 px-2 pt-1 pb-1.5 text-[10.5px] font-semibold tracking-[0.06em] text-text-3 uppercase">
+            <span className="flex-1">Files</span>
+            {searching && <Spinner size={11} />}
+          </div>
+          {results.length === 0 ? (
+            <div className="px-2 py-2 text-[12px] text-text-3">{searching ? 'Searching…' : `No files match “${mention?.query ?? ''}”`}</div>
+          ) : (
+            <ul role="listbox" aria-label="Files">
+              {results.map((r, i) => {
+                const dir = r.path.includes('/') ? r.path.slice(0, r.path.lastIndexOf('/')) : '';
+                return (
+                  <li
+                    key={r.path}
+                    role="option"
+                    aria-selected={i === highlight}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setHighlight(i)}
+                    onClick={() => pickResult(r)}
+                    className={cn('flex h-8 min-w-0 cursor-default items-center gap-2.5 rounded-[7px] px-2', i === highlight && 'bg-surface-hover')}
+                  >
+                    <FileCode size={13} aria-hidden className="shrink-0 text-text-3" />
+                    <span className="shrink-0 truncate text-[12.5px] font-medium text-text">{r.name}</span>
+                    <span className="min-w-0 truncate font-mono text-[11px] text-text-3">{dir}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </PopoverContent>
+      </Popover>
+      <input ref={fileInputRef} type="file" multiple hidden tabIndex={-1} onChange={(e) => onFiles(e, 'file')} />
+      <input ref={imageInputRef} type="file" accept="image/*" multiple hidden tabIndex={-1} onChange={(e) => onFiles(e, 'image')} />
+    </div>
+  );
+}
+
+function ToolbarIcon({ icon: Icon, label, onClick, disabled }: { icon: typeof Paperclip; label: string; onClick(): void; disabled?: boolean }) {
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        aria-label={label}
+        disabled={disabled}
+        onClick={onClick}
+        className="-m-1 flex size-[22px] shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors duration-150 hover:bg-surface-3 hover:text-text disabled:pointer-events-none disabled:opacity-40"
+      >
+        <Icon size={14} strokeWidth={2} aria-hidden />
+      </button>
+    </Tooltip>
+  );
+}

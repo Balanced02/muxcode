@@ -1,0 +1,330 @@
+// Command catalogue for the palette (DESIGN §6.6, A hDHZ0): ACCOUNTS / SESSION / PROJECTS / APP. Commands are built from a snapshot of
+// the stores (the session in the route, its project and account) and run against uiStore / the stores / api. Pure builder + a hook.
+
+import {
+  ArrowLeftRight, CircleStop, FileText, Folder, FolderPlus, FolderSearch, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
+  MessageSquarePlus, Moon, PencilLine, Settings, SquareTerminal, Sun, UserRoundPlus, Users, type LucideProps,
+} from 'lucide-react';
+import type { ComponentType } from 'react';
+import type { Account, AccountUsageState, Project, SessionSummary } from '@shared/models';
+import { accountAvailability } from '@shared/accounts';
+import { api, errorMessage } from '../../lib/api';
+import { plural, tildify } from '../../lib/format';
+import { routeProjectId, type Route } from '../../lib/router';
+import { shortcutGlyph } from '../../lib/shortcuts';
+import { useAccountsStore } from '../../state/accountsStore';
+import { useAppStore } from '../../state/appStore';
+import { useHandoffStore } from '../../state/handoffStore';
+import type { RankableCommand } from '../../state/paletteStore';
+import { useProjectsStore } from '../../state/projectsStore';
+import { bestSwitchTarget, useSwitcherStore } from '../../state/switcherStore';
+import { selectRightPanelVisible, useUiStore } from '../../state/uiStore';
+import { useUsageStore } from '../../state/usageStore';
+
+export interface PaletteCommand extends RankableCommand {
+  icon: ComponentType<LucideProps>;
+  /** Shortcut glyph shown in a key pill ("⌘⇧A"). */
+  shortcut?: string;
+  /** Listed but not runnable (e.g. an effort level the session's model does not accept); `meta` says why. */
+  disabled?: boolean;
+  run(): void | Promise<void>;
+  /** ⌘↵ "Run in new session", where it means something (starts a new session instead of acting on this one). */
+  runInNewSession?(): void;
+}
+
+export interface PaletteContext {
+  route: Route;
+  /** Session in the route (session or handoff). */
+  summary?: SessionSummary;
+  /** The session's project, else the selected project. */
+  project?: Project;
+  projects: readonly Project[];
+  accounts: readonly Account[];
+  usage: Readonly<Record<string, AccountUsageState | undefined>>;
+  home?: string;
+  theme: 'dark' | 'light';
+  now?: number;
+  /** Messages in the route's session (countMessages), when its transcript is loaded; the handoff command's meta. */
+  messageCount?: number;
+}
+
+const ACTIVE_PHASES = new Set(['starting', 'running', 'requires_action', 'switching']);
+
+/** The account the session runs on (live state first). */
+export function sessionAccountId(summary: SessionSummary | undefined): string | undefined {
+  return summary?.live?.accountId ?? summary?.accountId;
+}
+
+/**
+ * A good account to continue a session on, without a round trip: selectable for "This session" (not current, limited, disconnected,
+ * or outside the project policy), available before near-limit, then the lowest weekly usage. usage.rankFor refines it when run.
+ */
+export function suggestAccount(c: Pick<PaletteContext, 'accounts' | 'usage' | 'project' | 'now'>, currentId: string | undefined): Account | undefined {
+  // The same rule as the switcher's initial highlight, so the palette meta, ⌘⇧A and the banner's Switch account agree.
+  return bestSwitchTarget({ accounts: c.accounts, usage: c.usage, currentAccountId: currentId, allowedAccountIds: c.project?.allowedAccountIds, now: c.now });
+}
+
+const notifyError = (message: string) => (err: unknown): void => {
+  useAppStore.getState().pushNotice({ level: 'error', message, detail: errorMessage(err) });
+};
+
+/** Open the right panel (Changes + terminal dock) even below the auto-hide width. */
+function revealRightPanel() {
+  const ui = useUiStore.getState();
+  if (!selectRightPanelVisible(ui)) ui.toggleRightPanel();
+}
+
+/** Best target from usage.rankFor, falling back to the local suggestion; opens the switcher when there is none. */
+async function continueOnBestAccount(c: PaletteContext, conversationId: string, mode?: 'summary') {
+  const currentId = sessionAccountId(c.summary);
+  let target: string | undefined;
+  try {
+    const ranked = await useUsageStore.getState().rankFor(conversationId);
+    const accounts = useAccountsStore.getState().accounts;
+    const usage = useUsageStore.getState().states;
+    const allowed = c.project?.allowedAccountIds;
+    // Only accounts the switcher would offer for "This session": ranking knows nothing about the project policy, and usage may have
+    // changed since the (cached) ranking.
+    target = ranked.find((r) => {
+      const a = accounts.find((x) => x.id === r.accountId);
+      if (!r.eligible || !a || a.id === currentId || (allowed && !allowed.includes(a.id))) return false;
+      const kind = accountAvailability(a, usage[a.id], currentId ?? '').kind;
+      return kind !== 'limited' && kind !== 'disconnected';
+    })?.accountId;
+  } catch {
+    /* ranking unavailable: use the local suggestion */
+  }
+  target ??= suggestAccount(c, currentId)?.id;
+  if (mode) {
+    const handoff = useHandoffStore.getState();
+    const d = handoff.draft;
+    // Already on that handoff screen: switch its mode; otherwise the view picks the request up when it opens.
+    if (d && d.conversationId === conversationId && (!target || d.toAccountId === target)) handoff.setMode(mode);
+    else handoff.requestMode(conversationId, mode);
+  }
+  const ui = useUiStore.getState();
+  if (target) ui.navigate({ name: 'handoff', conversationId, toAccountId: target });
+  else ui.openSwitcher({ conversationId });
+}
+
+export function buildCommands(c: PaletteContext): PaletteCommand[] {
+  const ui = () => useUiStore.getState();
+  const summary = c.summary;
+  const conversationId = summary?.conversation.id;
+  const currentId = sessionAccountId(summary);
+  const current = c.accounts.find((a) => a.id === currentId);
+  const suggested = conversationId ? suggestAccount(c, currentId) : undefined;
+  const project = c.project;
+  const newSessionIn = (projectId?: string) => () => ui().openNewSession({ projectId: projectId ?? project?.id });
+  const out: PaletteCommand[] = [];
+
+  // ---- ACCOUNTS ----
+  if (conversationId) {
+    out.push({
+      id: 'switch-account',
+      section: 'accounts',
+      label: 'Switch account for this session',
+      keywords: ['change account', 'use another account', 'limit'],
+      meta: current && suggested ? `${current.alias} → ${suggested.alias}` : current?.alias,
+      icon: ArrowLeftRight,
+      shortcut: shortcutGlyph('switcher'),
+      run: () => ui().openSwitcher({ conversationId }),
+      runInNewSession: newSessionIn(summary?.conversation.projectId),
+    });
+    out.push({
+      id: 'continue-other-account',
+      section: 'accounts',
+      label: 'Continue session with another account',
+      keywords: ['handoff', 'resume', 'limit'],
+      meta: 'carries local context',
+      icon: GitCompareArrows,
+      run: () => continueOnBestAccount(c, conversationId),
+      runInNewSession: newSessionIn(summary?.conversation.projectId),
+    });
+  } else {
+    out.push({
+      id: 'default-account',
+      section: 'accounts',
+      label: 'Set default account',
+      keywords: ['switch account', 'new sessions'],
+      meta: c.accounts.find((a) => a.id === useAppStore.getState().settings?.defaultAccountId)?.alias,
+      icon: ArrowLeftRight,
+      shortcut: shortcutGlyph('switcher'),
+      run: () => ui().openSwitcher(),
+    });
+  }
+  out.push({
+    id: 'add-account',
+    section: 'accounts',
+    label: 'Add Claude account',
+    keywords: ['connect', 'sign in', 'login'],
+    meta: 'OAuth',
+    icon: UserRoundPlus,
+    run: () => ui().openSignIn(),
+  });
+  if (c.accounts.length > 0) {
+    out.push({
+      id: 'rename-alias',
+      section: 'accounts',
+      label: 'Rename account alias',
+      keywords: ['name'],
+      icon: PencilLine,
+      run: () => {
+        useSwitcherStore.getState().requestRename();
+        ui().openSwitcher({ conversationId });
+      },
+    });
+  }
+
+  // ---- SESSION ----
+  if (project) {
+    out.push({
+      id: 'new-session',
+      section: 'session',
+      label: `New session in ${project.name}`,
+      keywords: ['create', 'start'],
+      icon: MessageSquarePlus,
+      shortcut: shortcutGlyph('newSession'),
+      run: newSessionIn(project.id),
+      runInNewSession: newSessionIn(project.id),
+    });
+  } else if (c.projects.length > 0) {
+    out.push({ id: 'new-session', section: 'session', label: 'New session', keywords: ['create', 'start'], icon: MessageSquarePlus, shortcut: shortcutGlyph('newSession'), run: newSessionIn() });
+  }
+  if (summary && conversationId) {
+    const phase = summary.live?.phase;
+    out.push({
+      id: 'summarise-handoff',
+      section: 'session',
+      label: 'Summarise this session for handoff',
+      keywords: ['summary', 'handoff', 'continue'],
+      meta: c.messageCount ? plural(c.messageCount, 'message') : undefined,   // DESIGN §6.6 "14 messages"; nothing until the transcript loads
+      icon: FileText,
+      run: () => continueOnBestAccount(c, conversationId, 'summary'),
+    });
+    out.push({
+      id: 'open-terminal',
+      section: 'session',
+      label: 'Open terminal',
+      keywords: ['shell', 'zsh', 'dock'],
+      icon: SquareTerminal,
+      shortcut: shortcutGlyph('terminal'),
+      run: () => {
+        if (c.route.name !== 'session') ui().navigate({ name: 'session', conversationId, tab: 'chat' });
+        ui().setTerminalOpen(true);
+        revealRightPanel();
+      },
+    });
+    const files = summary.changes?.files ?? 0;
+    out.push({
+      id: 'show-git-changes',
+      section: 'session',
+      label: 'Show git changes',
+      keywords: ['diff', 'status', 'files'],
+      meta: summary.changes ? `${files} ${files === 1 ? 'file' : 'files'}` : undefined,
+      icon: GitBranch,
+      run: () => ui().navigate({ name: 'session', conversationId, tab: 'git' }),
+    });
+    if (files > 0) {
+      out.push({
+        id: 'commit-changes',
+        section: 'session',
+        label: 'Commit changes',
+        keywords: ['git commit'],
+        meta: `${files} ${files === 1 ? 'file' : 'files'}`,
+        icon: GitCommitHorizontal,
+        run: () => {
+          ui().navigate({ name: 'session', conversationId, tab: 'git' });
+          ui().focusCommitMessage();   // the Git tab's commit box focuses its message once it renders
+        },
+      });
+    }
+    if (phase && phase !== 'closed') {
+      const interrupt = ACTIVE_PHASES.has(phase);
+      out.push({
+        id: 'stop-interrupt',
+        section: 'session',
+        label: 'Stop / Interrupt',
+        keywords: ['cancel', 'halt', 'kill'],
+        meta: interrupt ? 'interrupts the turn' : 'stops the process',
+        icon: CircleStop,
+        run: () =>
+          (interrupt ? api.conversations.interrupt(conversationId) : api.conversations.stop(conversationId)).catch(
+            notifyError(interrupt ? "Couldn't interrupt the session" : "Couldn't stop the session"),
+          ),
+      });
+    }
+    out.push(...effortCommands(summary, current));
+  }
+
+  // ---- PROJECTS ----
+  const ordered = [...c.projects].sort((a, b) => Number(a.id === project?.id) - Number(b.id === project?.id) || (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
+  for (const p of ordered) {
+    out.push({
+      id: `open-project:${p.id}`,
+      section: 'projects',
+      label: `Open project — ${p.name}`,
+      keywords: [p.name, 'workspace', 'repository'],
+      meta: tildify(p.path, c.home),
+      icon: Folder,
+      run: () => ui().navigate({ name: 'workspace', projectId: p.id }),
+      runInNewSession: newSessionIn(p.id),
+    });
+  }
+  out.push({
+    id: 'new-project',
+    section: 'projects',
+    label: 'New project',
+    keywords: ['clone', 'create', 'workspace'],
+    icon: FolderPlus,
+    shortcut: shortcutGlyph('newWorkspace'),
+    run: () => ui().setNewWorkspaceOpen(true),
+  });
+  out.push({
+    id: 'add-project',
+    section: 'projects',
+    label: 'Add project…',
+    keywords: ['open folder', 'repository', 'workspace'],
+    icon: FolderSearch,
+    run: async () => {
+      try {
+        const path = await api.app.pickDirectory();
+        if (!path) return;
+        const added = await api.projects.add(path);
+        const store = useProjectsStore.getState();
+        if (!store.projects.some((p) => p.id === added.id)) store.applyProjects([...store.projects, added]);
+        ui().navigate({ name: 'workspace', projectId: added.id });
+      } catch (err) {
+        notifyError("Couldn't add the project")(err);
+      }
+    },
+  });
+  out.push({
+    id: 'mission-control',
+    section: 'projects',
+    label: 'Mission Control',
+    keywords: ['board', 'overview', 'sessions'],
+    icon: LayoutGrid,
+    shortcut: shortcutGlyph('mission'),
+    run: () => ui().navigate({ name: 'mission' }),
+  });
+
+  // ---- APP ----
+  out.push({ id: 'accounts', section: 'app', label: 'Accounts', keywords: ['manage accounts', 'usage'], icon: Users, run: () => ui().navigate({ name: 'accounts' }) });
+  out.push({ id: 'settings', section: 'app', label: 'Settings', keywords: ['preferences'], icon: Settings, shortcut: shortcutGlyph('settings'), run: () => ui().navigate({ name: 'settings' }) });
+  out.push({
+    id: 'toggle-theme',
+    section: 'app',
+    label: 'Toggle theme',
+    keywords: ['dark mode', 'light mode', 'appearance'],
+    meta: c.theme === 'dark' ? 'dark → light' : 'light → dark',
+    icon: c.theme === 'dark' ? Sun : Moon,
+    run: () => useAppStore.getState().toggleTheme(),
+  });
+  return out;
+}
+
+/** The project a palette opened on this route acts on. */
+export function paletteProjectId(route: Route, summary: SessionSummary | undefined, selectedProjectId: string | undefined): string | undefined {
+  return summary?.conversation.projectId ?? routeProjectId(route) ?? selectedProjectId;
+}

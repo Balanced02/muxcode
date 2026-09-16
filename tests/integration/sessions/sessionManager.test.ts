@@ -1,0 +1,589 @@
+// SessionManager against the fake CLI (ARCHITECTURE §5.8, §5.16, §0 rules 5–7; TF 3.3–3.9, 4.2, 4.5, 5.2–5.6).
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChatItem } from '@shared/chat';
+import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
+import { CLEAN_START_PROMPT } from '../../../src/main/sessions/SessionManager';
+import { listTranscripts, projectSlug, readJsonl, setScenario, writeLiveSession } from '../../fixtures/home.mjs';
+import { alive, makeHarness, type Harness } from './harness';
+
+let H: Harness;
+
+beforeEach(async () => {
+  H = await makeHarness();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await H.cleanup();
+});
+
+type Kind<K extends ChatItem['kind']> = Extract<ChatItem, { kind: K }>;
+const ofKind = <K extends ChatItem['kind']>(items: ChatItem[], kind: K) => items.filter((i): i is Kind<K> => i.kind === kind);
+const texts = (items: ChatItem[], kind: 'user' | 'assistant_text') => ofKind(items, kind).map((i) => i.text);
+const argAfter = (argv: string[], flag: string) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+
+describe('send', () => {
+  it('starts a new session on the default profile with a clean env, --session-id and no system prompt', async () => {
+    const requests = vi.spyOn(ClaudeProcess.prototype, 'request');
+    H.extraEnv.FAKE_CLAUDE_DELAY_MS = '40';                            // deltas slower than the ~30 fps flush
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    expect(conv.initialAccountId).toBe(H.personal.id);
+    expect(conv.segments).toEqual([]);
+    expect(H.log()).toHaveLength(0);                                  // lazy: nothing runs before the first send
+
+    const state = await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    expect(state.phase).toBe('idle');
+    expect(state.accountId).toBe(H.personal.id);
+    expect(state.model).toBe('claude-sonnet-4-6');
+    expect(state.mcpServers?.map((s) => s.name)).toContain('linear');
+
+    const items = H.items(conv.id);
+    expect(texts(items, 'user')).toEqual(['Remember the codeword PAPAYA-42']);
+    const replies = ofKind(items, 'assistant_text');
+    expect(replies.map((r) => r.text)).toEqual(['Echo: Remember the codeword PAPAYA-42']);
+    expect(replies.every((r) => !r.streaming)).toBe(true);
+    expect(ofKind(items, 'turn_result')).toHaveLength(1);
+    // streamed deltas arrive as streaming updates of one item before the committed block replaces it in place
+    const streamed = H.events.filter((e) => e.type === 'session.items' && e.items.some((i) => i.kind === 'assistant_text' && i.streaming));
+    expect(streamed.length).toBeGreaterThan(0);
+    expect(streamed.every((e) => e.type === 'session.items' && e.items.every((i) => i.kind !== 'assistant_text' || i.id === replies[0]!.id))).toBe(true);
+
+    const stored = H.store.getConversation(conv.id)!;
+    expect(stored.segments).toHaveLength(1);
+    const seg = stored.segments[0]!;
+    expect(seg.accountId).toBe(H.personal.id);
+    expect(seg.configDir).toBeNull();
+    expect(seg.handoffMode).toBeUndefined();
+    expect(seg.transcriptPath).toBe(path.join(H.home, '.claude', 'projects', projectSlug(H.repo), `${seg.claudeSessionId}.jsonl`));
+    expect(fs.existsSync(seg.transcriptPath)).toBe(true);
+    expect(listTranscripts(H.workProfile.dir)).toEqual([]);
+
+    const log = H.log();
+    expect(log).toHaveLength(1);
+    const line = log[0]!;
+    expect(line.leakedKeys).toEqual([]);
+    expect(line.CLAUDE_CONFIG_DIR).toBeNull();
+    expect(line.CLAUDE_CODE_ENTRYPOINT).toBe('sdk-ts');
+    expect(line.hasUser && line.hasHome).toBe(true);
+    expect(line.cwd).toBe(H.repo);
+    expect(argAfter(line.argv, '--permission-mode')).toBe('default');
+    expect(argAfter(line.argv, '--session-id')).toBe(seg.claudeSessionId);
+    expect(argAfter(line.argv, '--permission-prompt-tool')).toBe('stdio');
+    expect(argAfter(line.argv, '--output-format')).toBe('stream-json');
+    expect(line.argv).toContain('--include-partial-messages');
+    expect(line.argv).not.toContain('--resume');
+    expect(line.argv.some((a) => /system-prompt/.test(a))).toBe(false);
+    const inits = requests.mock.calls.filter((c) => c[0] === 'initialize');
+    expect(inits).toHaveLength(1);
+    expect(inits[0]![1] === undefined || !('systemPrompt' in (inits[0]![1] as object))).toBe(true);
+
+    expect(stored.title).toBe('Remember the codeword PAPAYA-42');
+    expect(H.activity.list().map((e) => e.kind)).toContain('session_created');
+    expect(H.activity.list().find((e) => e.kind === 'session_created')!.text).toBe('Started New session in harbor');
+  });
+
+  it('reuses the live process, and after stop + restart resumes the same session with --resume and an explicit model', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    const first = await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    const second = await H.sendAndWait(conv.id, 'Second message');
+    expect(second.pid).toBe(first.pid);
+    expect(H.log()).toHaveLength(1);
+    const sid = H.store.getConversation(conv.id)!.segments[0]!.claudeSessionId;
+
+    await H.sm.stop(conv.id);
+    expect(H.state(conv.id)!.phase).toBe('closed');
+    expect(H.state(conv.id)!.pid).toBeUndefined();
+    expect(alive(first.pid)).toBe(false);
+    expect(H.sm.lock.holder(sid)).toBeUndefined();
+
+    await H.restart();
+    const opened = await H.sm.open(conv.id);
+    expect(opened.live.phase).toBe('closed');
+    expect(texts(opened.items, 'user')).toEqual(['Remember the codeword PAPAYA-42', 'Second message']);
+    expect(texts(opened.items, 'assistant_text')).toEqual(['Echo: Remember the codeword PAPAYA-42', 'Echo: Second message']);
+
+    await H.sendAndWait(conv.id, 'What was the codeword?');
+    expect(texts(H.items(conv.id), 'assistant_text')).toContain('The codeword is PAPAYA-42.');
+    const log = H.log();
+    expect(log).toHaveLength(2);
+    expect(argAfter(log[1]!.argv, '--resume')).toBe(sid);
+    expect(log[1]!.argv).not.toContain('--session-id');
+    expect(log[1]!.argv).not.toContain('--fork-session');
+    expect(argAfter(log[1]!.argv, '--model')).toBe('claude-sonnet-4-6');
+    const conversation = H.store.getConversation(conv.id)!;
+    expect(conversation.segments).toHaveLength(1);
+    const userRecords = readJsonl(conversation.segments[0]!.transcriptPath).filter((r) => r.type === 'user');
+    expect(userRecords).toHaveLength(3);                                // appended in place
+  });
+
+  it('answers permission requests: allow runs the tool, deny marks it denied', async () => {
+    setScenario(H.defaultProfile.dir, 'permission');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'Create the output file');
+    const waiting = await H.waitFor(() => {
+      const s = H.state(conv.id);
+      return s?.phase === 'requires_action' && s.pendingPermissions.length === 1 ? s : undefined;
+    }, 'a permission request');
+    const req = waiting.pendingPermissions[0]!;
+    expect(req.toolName).toBe('Write');
+    expect(req.title).toBe('Claude wants to create fake-output.txt');
+    expect(req.blockedPath).toBe(path.join(H.repo, 'fake-output.txt'));
+    expect(req.suggestions).toEqual([{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }]);
+    await expect(H.sm.respondPermission(conv.id, 'no-such-request', { behavior: 'allow' })).rejects.toThrow(/No pending permission/);
+
+    await H.sm.respondPermission(conv.id, req.requestId, { behavior: 'allow' });
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 1, 'the allowed turn');
+    const allowed = ofKind(H.items(conv.id), 'tool_use').find((t) => t.toolUseId === req.toolUseId)!;
+    expect(allowed.status).toBe('done');
+    expect(allowed.result?.text).toContain('File created successfully');
+
+    await H.sm.send(conv.id, 'Create it again');
+    const second = await H.waitFor(() => H.state(conv.id)?.pendingPermissions[0], 'a second permission request');
+    await H.sm.respondPermission(conv.id, second.requestId, { behavior: 'deny', message: 'Not now' });
+    const state = await H.waitFor(() => {
+      const s = H.state(conv.id);
+      return s?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 2 ? s : undefined;
+    }, 'the denied turn');
+    expect(state.pendingPermissions).toEqual([]);
+    const denied = ofKind(H.items(conv.id), 'tool_use').find((t) => t.toolUseId === second.toolUseId)!;
+    expect(denied.status).toBe('denied');
+    expect(texts(H.items(conv.id), 'assistant_text')).toContain("Understood, I won't write the file.");
+  });
+});
+
+describe('respondPermission: Always allow (updatedPermissions)', () => {
+  it('forwards the CLI suggestions of the request; a forged rule or mode is rejected and nothing is answered (§0 rule 4)', async () => {
+    setScenario(H.defaultProfile.dir, 'permission');
+    const respond = vi.spyOn(ClaudeProcess.prototype, 'respond');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'Create the output file');
+    const req = await H.waitFor(() => H.state(conv.id)?.pendingPermissions[0], 'a permission request');
+    expect(req.suggestions).toEqual([{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }]);
+    const modeBefore = H.state(conv.id)!.permissionMode;
+    expect(modeBefore).not.toBe('bypassPermissions');
+
+    const forgedRule = { type: 'addRules', behavior: 'allow', destination: 'userSettings', rules: [{ toolName: 'Bash' }] };
+    const forgedMode = { type: 'setMode', mode: 'bypassPermissions', destination: 'userSettings' };
+    const allow = (updatedPermissions: unknown[]) => H.sm.respondPermission(conv.id, req.requestId, { behavior: 'allow', updatedPermissions });
+    await expect(allow([forgedRule])).rejects.toThrow(/does not match the CLI suggestions/);
+    await expect(allow([forgedMode])).rejects.toThrow(/does not match the CLI suggestions/);
+    await expect(allow([...req.suggestions!, forgedRule])).rejects.toThrow(/does not match the CLI suggestions/);   // one forged entry is enough
+    await expect(allow([{ ...(req.suggestions![0] as object), destination: 'userSettings' }])).rejects.toThrow(/does not match/);
+    expect(respond).not.toHaveBeenCalled();
+    expect(H.state(conv.id)).toMatchObject({ permissionMode: modeBefore, phase: 'requires_action' });
+    expect(H.state(conv.id)!.pendingPermissions.map((p) => p.requestId)).toEqual([req.requestId]);
+
+    // The suggestion as the renderer sends it back (key order changed by the round trip does not matter).
+    await allow([{ destination: 'session', mode: 'acceptEdits', type: 'setMode' }]);
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(respond.mock.calls[0]![1]).toMatchObject({ behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] });
+    expect(H.state(conv.id)!.permissionMode).toBe('acceptEdits');
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 1, 'the allowed turn');
+  });
+});
+
+describe('turn control', () => {
+  it('interrupt ends a running turn; setModel / setPermissionMode reach the live process and the next spawn', async () => {
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '20000';
+    setScenario(H.defaultProfile.dir, 'slow');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'Take your time');
+    await H.waitFor(() => H.state(conv.id)?.phase === 'running', 'the slow turn');
+    await H.sm.interrupt(conv.id);
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').some((t) => t.isError), 'the interrupted turn');
+    expect(ofKind(H.items(conv.id), 'assistant_text').every((t) => !t.streaming)).toBe(true);
+    setScenario(H.defaultProfile.dir, null);
+
+    await H.sm.setModel(conv.id, 'opus');
+    await H.sm.setPermissionMode(conv.id, 'acceptEdits');
+    expect(H.state(conv.id)).toMatchObject({ model: 'opus', permissionMode: 'acceptEdits' });
+    expect(H.store.getConversation(conv.id)).toMatchObject({ model: 'opus', permissionMode: 'acceptEdits' });
+    const live = await H.sendAndWait(conv.id, 'Hello');
+    expect(live).toMatchObject({ model: 'opus', permissionMode: 'acceptEdits' });   // from the next system/init
+    await expect(H.sm.setPermissionMode(conv.id, 'yolo' as never)).rejects.toThrow(/Unknown permission mode/);
+
+    await H.sm.stop(conv.id);
+    await H.sendAndWait(conv.id, 'Hello again');
+    const argv = H.log()[1]!.argv;
+    expect(argAfter(argv, '--model')).toBe('opus');
+    expect(argAfter(argv, '--permission-mode')).toBe('acceptEdits');
+  });
+});
+
+describe('limits', () => {
+  it('limit_on_first_turn on the Team profile: phase limited, one limit item, segment ended, usage block, activity, notification', async () => {
+    setScenario(H.workProfile.dir, 'limit_on_first_turn');
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    const state = await H.sendAndWait(conv.id, 'Refactor the header');
+    expect(state.phase).toBe('limited');
+    expect(state.limit).toMatchObject({ accountId: H.work.id, kind: 'five_hour', scope: 'account' });
+    expect(state.limit!.resetsAt).toBeGreaterThan(Date.now());
+
+    const limits = ofKind(H.items(conv.id), 'limit');
+    expect(limits).toHaveLength(1);
+    expect(limits[0]!.block.kind).toBe('five_hour');
+    const seg = H.store.getConversation(conv.id)!.segments[0]!;
+    expect(seg.endReason).toBe('limit_5h');
+    expect(seg.endedAt).toBeTypeOf('number');
+    expect(H.log()[0]!.CLAUDE_CONFIG_DIR).toBe(H.work.configDir);
+    expect(seg.transcriptPath.startsWith(path.join(H.workProfile.dir, 'projects'))).toBe(true);
+
+    const usage = H.usage.getAll().find((s) => s.accountId === H.work.id)!;
+    expect(usage.block).toMatchObject({ kind: 'five_hour', resetsAt: state.limit!.resetsAt });
+    const hit = H.activity.list().find((e) => e.kind === 'limit_hit')!;
+    expect(hit).toMatchObject({ accountId: H.work.id, conversationId: conv.id, text: 'claude-work reached its session limit in harbor' });
+    expect(H.notifications).toHaveLength(1);
+    expect(H.notifications[0]!.title).toBe('claude-work reached its session limit');
+
+    await expect(H.sm.send(conv.id, 'Try again')).rejects.toThrow(/claude-work isn't available for new requests/);
+    const summaries = await H.sm.summaries();
+    expect(summaries.find((s) => s.conversation.id === conv.id)).toMatchObject({ status: 'awaiting', activity: { kind: 'limited', text: 'session limit reached' } });
+
+    await H.restart();
+    const opened = await H.sm.open(conv.id);
+    const reopened = ofKind(opened.items, 'limit');
+    expect(reopened).toHaveLength(1);
+    expect(reopened[0]!.id).toBe(limits[0]!.id);                   // same id live and from the transcript
+    expect((await H.sm.summaries()).find((s) => s.conversation.id === conv.id)!.activity?.kind).toBe('limited');
+  });
+});
+
+describe('continueOn', () => {
+  async function limitedOnWork(): Promise<string> {
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    setScenario(H.workProfile.dir, 'limit_on_first_turn');
+    const s = await H.sendAndWait(conv.id, 'Keep refactoring the header');
+    expect(s.phase).toBe('limited');
+    setScenario(H.workProfile.dir, null);
+    return conv.id;
+  }
+
+  it('full_history: Team -> personal needs the cross-org acknowledgement, forks exactly per TF 3.5 and recalls the codeword', async () => {
+    const id = await limitedOnWork();
+    const source = H.store.latestSegment(id)!;
+    const shaBefore = H.sha(source.transcriptPath);
+
+    await expect(H.sm.continueOn(id, H.personal.id, { mode: 'full_history', message: 'What was the codeword?' }))
+      .rejects.toThrow(/organization/);
+    expect(H.state(id)!.phase).toBe('limited');                       // nothing was stopped
+    expect(H.log()).toHaveLength(1);
+
+    await H.sm.continueOn(id, H.personal.id, { mode: 'full_history', acknowledgeCrossOrg: true, message: 'What was the codeword?' });
+    await H.waitFor(() => texts(H.items(id), 'assistant_text').includes('The codeword is PAPAYA-42.') && H.state(id)?.phase === 'idle', 'the recalled codeword');
+
+    const conv = H.store.getConversation(id)!;
+    expect(conv.segments).toHaveLength(2);
+    const [seg0, seg1] = conv.segments;
+    expect(seg0!.endReason).toBe('limit_5h');                          // the limit end stays
+    expect(seg1).toMatchObject({ index: 1, accountId: H.personal.id, configDir: null, handoffMode: 'full_history', forkedFromSegmentId: seg0!.id });
+    expect(seg1!.transcriptPath).toBe(path.join(H.home, '.claude', 'projects', projectSlug(H.repo), `${seg1!.claudeSessionId}.jsonl`));
+
+    const log = H.log();
+    expect(log).toHaveLength(2);
+    const fork = log[1]!;
+    expect(fork.CLAUDE_CONFIG_DIR).toBeNull();
+    expect(fork.leakedKeys).toEqual([]);
+    expect(fork.cwd).toBe(H.repo);
+    expect(argAfter(fork.argv, '--resume')).toBe(source.transcriptPath);
+    expect(path.isAbsolute(argAfter(fork.argv, '--resume')!)).toBe(true);
+    expect(fork.argv).toContain('--fork-session');
+    expect(argAfter(fork.argv, '--session-id')).toBe(seg1!.claudeSessionId);
+    expect(argAfter(fork.argv, '--model')).toBe('claude-sonnet-4-6');
+    expect(argAfter(fork.argv, '--permission-mode')).toBe('default');
+    expect(alive(log[0]!.pid)).toBe(false);                            // the source process was stopped
+
+    const divider = await H.waitFor(() => ofKind(H.items(id), 'account_switch').find((d) => d.cacheCreationTokens !== undefined), 'the switch cost');
+    expect(divider).toMatchObject({ fromAccountId: H.work.id, toAccountId: H.personal.id, handoffMode: 'full_history', cacheCreationTokens: 9485, segmentIndex: 1 });
+    await H.waitFor(() => H.store.getConversation(id)!.segments[1]!.firstTurnCacheCreationTokens === 9485, 'firstTurnCacheCreationTokens');
+    expect(H.state(id)).toMatchObject({ accountId: H.personal.id, limit: undefined });
+
+    // never written into the source profile
+    expect(H.sha(source.transcriptPath)).toBe(shaBefore);
+    expect(listTranscripts(H.workProfile.dir).map((t) => t.sessionId)).toEqual([source.claudeSessionId]);
+    expect(H.activity.list().find((e) => e.kind === 'account_switched')).toMatchObject({ text: 'Switched harbor to claude', accountId: H.personal.id });
+
+    await H.restart();
+    const opened = await H.sm.open(id);
+    const users = texts(opened.items, 'user');
+    expect(users.filter((t) => t === 'Remember the codeword PAPAYA-42')).toHaveLength(1);    // fork duplicates dropped
+    expect(new Set(opened.items.map((i) => i.id)).size).toBe(opened.items.length);
+    const at = opened.items.findIndex((i) => i.kind === 'account_switch');
+    expect(opened.items[at]).toMatchObject({ handoffMode: 'full_history', cacheCreationTokens: 9485 });
+    expect(opened.items.slice(0, at).every((i) => i.segmentIndex === 0)).toBe(true);
+    expect(opened.items.slice(at + 1).every((i) => i.segmentIndex === 1)).toBe(true);
+    expect(texts(opened.items.slice(at + 1), 'assistant_text')).toContain('The codeword is PAPAYA-42.');
+    expect(ofKind(opened.items, 'limit')).toHaveLength(1);
+  });
+
+  it('summary: a new session on the target whose first frame is the rendered summary; reopen stitches both segments', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    const preview = await H.sm.handoffPreview(conv.id, H.personal.id);
+    expect(preview).toMatchObject({ fromAccountId: H.work.id, toAccountId: H.personal.id, crossesOrgBoundary: true, blockedByProjectPolicy: false,
+      modelAvailable: true, mcpBefore: ['github'], mcpAfter: ['linear'], recommendedMode: 'full_history' });
+    expect(preview.contextTokens).toBeGreaterThan(0);
+    expect(preview.package.items).toHaveLength(6);
+    expect(preview.warnings).toContain("This conversation's history is sent to claude (personal account)");
+    const pkg = { ...preview.package, sections: { ...preview.package.sections, next: 'Keep the header work going.' } };
+
+    await H.sm.continueOn(conv.id, H.personal.id, { mode: 'summary', acknowledgeCrossOrg: true, package: pkg, message: 'Carry on with the header.' });
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 2, 'the summary turn');
+
+    const fresh = H.log()[1]!;
+    expect(fresh.argv).not.toContain('--resume');
+    expect(fresh.argv).not.toContain('--fork-session');
+    const seg1 = H.store.getConversation(conv.id)!.segments[1]!;
+    expect(argAfter(fresh.argv, '--session-id')).toBe(seg1.claudeSessionId);
+    expect(seg1.handoffMode).toBe('summary');
+    expect(seg1.forkedFromSegmentId).toBeUndefined();
+
+    const summaryItem = ofKind(H.items(conv.id), 'user').find((u) => u.handoffSummary)!;
+    expect(summaryItem.segmentIndex).toBe(1);
+    expect(summaryItem.text.startsWith('Continuing a session from another account. Handoff summary:\n\nPROJECT\nharbor — Branch main')).toBe(true);
+    for (const head of ['\n\nOBJECTIVE\n', '\n\nDECISIONS\n', '\n\nNEXT\nKeep the header work going.']) expect(summaryItem.text).toContain(head);
+    expect(summaryItem.text.endsWith('\n\nCarry on with the header.')).toBe(true);
+    const firstUser = readJsonl(seg1.transcriptPath).find((r) => r.type === 'user');
+    expect(firstUser.message.content).toBe(summaryItem.text);
+    expect(H.activity.list().map((e) => e.kind)).toEqual(expect.arrayContaining(['account_switched', 'handoff_summarised']));
+
+    await H.restart();
+    const opened = await H.sm.open(conv.id);
+    expect(new Set(opened.items.map((i) => i.id)).size).toBe(opened.items.length);
+    expect(texts(opened.items, 'user').filter((t) => t === 'Remember the codeword PAPAYA-42')).toHaveLength(1);
+    const at = opened.items.findIndex((i) => i.kind === 'account_switch');
+    expect(opened.items[at]).toMatchObject({ fromAccountId: H.work.id, toAccountId: H.personal.id, handoffMode: 'summary' });
+    const after = opened.items.slice(at + 1);
+    expect(after[0]).toMatchObject({ kind: 'user', handoffSummary: true, segmentIndex: 1 });
+    expect(ofKind(after, 'user').filter((u) => u.handoffSummary)).toHaveLength(1);
+  });
+
+  it('clean: a new session whose only context is the message (default prompt when none)', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    await H.sm.continueOn(conv.id, H.personal.id, { mode: 'clean', acknowledgeCrossOrg: true });
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 2, 'the clean turn');
+    const line = H.log()[1]!;
+    expect(line.argv).not.toContain('--resume');
+    expect(line.CLAUDE_CONFIG_DIR).toBeNull();
+    const seg1 = H.store.getConversation(conv.id)!.segments[1]!;
+    expect(seg1.handoffMode).toBe('clean');
+    const segItems = H.items(conv.id).filter((i) => i.segmentIndex === 1);
+    expect(texts(segItems, 'user')).toEqual([CLEAN_START_PROMPT]);
+    expect(ofKind(segItems, 'user')[0]!.handoffSummary).toBeUndefined();
+    expect(texts(segItems, 'assistant_text')).toEqual([`Echo: ${CLEAN_START_PROMPT}`]);
+    expect(readJsonl(seg1.transcriptPath).filter((r) => r.type === 'user').map((r) => r.message.content)).toEqual([CLEAN_START_PROMPT]);
+  });
+
+  it('respects the project allowedAccountIds policy', async () => {
+    H.store.updateProject(H.project.id, { allowedAccountIds: [H.work.id] });
+    await expect(H.sm.create(H.project.id, { accountId: H.personal.id })).rejects.toThrow(/claude is not allowed in harbor/);
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    const preview = await H.sm.previewSwitch(conv.id, H.personal.id);
+    expect(preview).toMatchObject({ blockedByProjectPolicy: true, crossesOrgBoundary: true });
+    // Every warning carries its kind (same order), so the handoff screen can skip what its banners and org notice already say.
+    expect(preview.warningKinds).toHaveLength(preview.warnings.length);
+    expect(preview.warningKinds).toEqual(expect.arrayContaining(['project_policy', 'cross_org']));
+    expect(preview.warnings[preview.warningKinds!.indexOf('cross_org')]).toBe("This conversation's history is sent to claude (personal account)");
+    for (const mode of ['full_history', 'summary', 'clean'] as const) {
+      await expect(H.sm.continueOn(conv.id, H.personal.id, { mode, acknowledgeCrossOrg: true })).rejects.toThrow(/claude is not allowed in harbor/);
+    }
+    expect(H.state(conv.id)!.phase).toBe('idle');
+    expect(H.log()).toHaveLength(1);
+    expect(H.store.getConversation(conv.id)!.segments).toHaveLength(1);
+  });
+});
+
+describe('single writer', () => {
+  it('refuses to spawn while another process (any profile) or a terminal holds the session id', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.stop(conv.id);
+    const sid = H.store.latestSegment(conv.id)!.claudeSessionId;
+
+    const file = writeLiveSession(H.defaultProfile.dir, { sessionId: sid, cwd: H.repo });   // a live pid: this test process
+    await expect(H.sm.send(conv.id, 'Again')).rejects.toThrow(`This session is open in another Claude Code process (pid ${process.pid})`);
+    const other = writeLiveSession(H.workProfile.dir, { sessionId: sid, cwd: H.repo, pid: process.ppid });
+    fs.rmSync(file);
+    await expect(H.sm.send(conv.id, 'Again')).rejects.toThrow(`(pid ${process.ppid})`);      // the registry of every profile is checked
+    fs.rmSync(other);
+    expect(H.log()).toHaveLength(1);
+
+    expect(H.sm.lock.acquire(sid, 'terminal:t1')).toBe(true);
+    await expect(H.sm.send(conv.id, 'Again')).rejects.toThrow(/open in a terminal/);
+    H.sm.lock.release(sid, 'terminal:t1');
+
+    await H.sendAndWait(conv.id, 'Again');
+    expect(H.log()).toHaveLength(2);
+    expect(H.sm.lock.holder(sid)).toBe(`chat:${conv.id}`);
+    await H.sm.releaseForTerminal(conv.id);
+    expect(H.sm.lock.holder(sid)).toBeUndefined();
+    expect(H.state(conv.id)!.phase).toBe('closed');
+  });
+});
+
+describe('worktrees and summaries', () => {
+  it('creates a worktree session and reports running / awaiting / review / idle', async () => {
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '8000';
+
+    const wt = await H.sm.create(H.project.id, { accountId: H.personal.id, title: 'Availability sync fix', worktree: { branch: 'session/availability-sync' } });
+    expect(wt.worktree).toMatchObject({ branch: 'session/availability-sync', baseBranch: 'main', createdByApp: true });
+    expect(wt.cwd).toBe(wt.worktree!.path);
+    expect(wt.cwd.startsWith(`${H.settings.worktreesRoot}/`)).toBe(true);
+    expect(fs.existsSync(path.join(wt.cwd, 'README.md'))).toBe(true);
+    expect(wt.titleSource).toBe('user');
+
+    // The review session edits src/app.ts (an uncommitted change in the shared project folder); a second session in the same folder
+    // only talks: it sees the same git status but did not make the change, so it stays idle.
+    setScenario(H.defaultProfile.dir, 'edit');
+    const review = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(review.id, 'Change the app constant');
+    expect(fs.readFileSync(path.join(H.repo, 'src', 'app.ts'), 'utf8')).toBe('export const app = 1; // edited\n');
+    setScenario(H.defaultProfile.dir, 'ok');
+    const bystander = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(bystander.id, 'What does this project do?');
+
+    setScenario(H.workProfile.dir, 'permission');
+    const awaiting = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sm.send(awaiting.id, 'Write the output file');
+    await H.waitFor(() => H.state(awaiting.id)?.pendingPermissions.length === 1, 'the permission request');
+
+    setScenario(H.defaultProfile.dir, 'slow');
+    const running = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(running.id, 'Take your time');
+    await H.waitFor(() => H.state(running.id)?.phase === 'running', 'the slow turn');
+
+    const summaries = await H.sm.summaries();
+    const byId = new Map(summaries.map((s) => [s.conversation.id, s]));
+    expect(byId.get(running.id)!.status).toBe('running');
+    expect(byId.get(awaiting.id)).toMatchObject({ status: 'awaiting', accountId: H.work.id, activity: { kind: 'question', text: 'Claude wants to create fake-output.txt' } });
+    expect(byId.get(review.id)).toMatchObject({ status: 'review', branch: 'main', activity: { kind: 'finished' } });
+    expect(byId.get(review.id)!.changes).toMatchObject({ files: 1, additions: 1, deletions: 1 });
+    expect(byId.get(bystander.id)).toMatchObject({ status: 'idle', activity: { kind: 'finished' }, changes: { files: 1 } });
+    expect(byId.get(wt.id)).toMatchObject({ status: 'idle', branch: 'session/availability-sync', accountId: H.personal.id, changes: { files: 0 } });
+    expect(summaries[0]!.conversation.updatedAt).toBeGreaterThanOrEqual(summaries[summaries.length - 1]!.conversation.updatedAt);
+    await H.waitFor(() => H.events.some((e) => e.type === 'summaries.changed' && e.summaries.length === 5), 'summaries.changed');
+
+    expect(H.activity.list().filter((e) => e.kind === 'session_created')).toHaveLength(5);
+    expect(H.sm.terminalCommand(review.id)).toBe(`cd ${H.repo} && claude --resume ${H.store.latestSegment(review.id)!.claudeSessionId}`);
+    expect(H.sm.terminalCommand(awaiting.id)).toBe(`cd ${H.repo} && CLAUDE_CONFIG_DIR=${H.work.configDir} claude --resume ${H.store.latestSegment(awaiting.id)!.claudeSessionId}`);
+    expect(H.sm.terminalCommand(wt.id)).toBe(`cd ${wt.cwd} && claude`);
+
+    await H.sm.stop(running.id);
+    expect(H.state(running.id)!.phase).toBe('closed');
+    await H.sm.removeWorktree(wt.id);
+    expect(fs.existsSync(wt.cwd)).toBe(false);
+    expect(H.store.getConversation(wt.id)!.cwd).toBe(H.repo);
+    expect(H.store.getConversation(wt.id)!.worktree).toBeUndefined();
+  });
+});
+
+describe('failures and dispose', () => {
+  it('an unexpected exit is phase error with the stderr tail; a startup failure rejects send; dispose leaves no process or timer', async () => {
+    const crashed = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    const s = await H.sendAndWait(crashed.id, 'Hello');
+    process.kill(s.pid!, 'SIGKILL');
+    const err = await H.waitFor(() => (H.state(crashed.id)?.phase === 'error' ? H.state(crashed.id) : undefined), 'phase error');
+    expect(err.lastError).toMatch(/^Claude Code exited unexpectedly \(SIGKILL\)/);
+    expect(err.pid).toBeUndefined();
+    expect(H.sm.lock.holder(H.store.latestSegment(crashed.id)!.claudeSessionId)).toBeUndefined();
+    await H.sendAndWait(crashed.id, 'Are you back?');                   // a send restarts it
+    expect(H.state(crashed.id)!.lastError).toBeUndefined();
+
+    H.extraEnv.FAKE_CLAUDE_EXIT_ON_START = '2';
+    H.extraEnv.FAKE_CLAUDE_EXIT_MESSAGE = 'fake-claude: simulated startup failure';
+    const broken = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await expect(H.sm.send(broken.id, 'Hello')).rejects.toThrow('fake-claude: simulated startup failure');
+    expect(H.state(broken.id)).toMatchObject({ phase: 'error', lastError: 'fake-claude: simulated startup failure' });
+    expect(H.store.getConversation(broken.id)!.segments).toEqual([]);
+    delete H.extraEnv.FAKE_CLAUDE_EXIT_ON_START;
+    delete H.extraEnv.FAKE_CLAUDE_EXIT_MESSAGE;
+
+    setScenario(H.defaultProfile.dir, 'permission');
+    const pending = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(pending.id, 'Write it');
+    await H.waitFor(() => H.state(pending.id)?.pendingPermissions.length === 1, 'a pending permission');
+    setScenario(H.defaultProfile.dir, 'slow');
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '20000';
+    const slow = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(slow.id, 'Take your time');
+    await H.waitFor(() => H.state(slow.id)?.phase === 'running', 'a running turn');
+    const limited = await limitedFor(H);
+    H.sm.scheduleResumeAtReset(limited);
+    expect(H.state(limited)!.scheduledResumeAt).toBe(H.state(limited)!.limit!.resetsAt);
+
+    const started = Date.now();
+    await H.sm.dispose();
+    expect(Date.now() - started).toBeLessThan(8000);
+    const pids = H.log().map((l) => l.pid);
+    expect(pids.length).toBeGreaterThanOrEqual(5);
+    expect(pids.filter(alive)).toEqual([]);
+    expect(H.sm.activeTimerCount()).toBe(0);
+    for (const id of [crashed.id, pending.id, slow.id]) expect(H.state(id)!.phase).toBe('closed');
+    expect(H.state(limited)!.phase).toBe('limited');
+    await expect(H.sm.send(slow.id, 'After dispose')).rejects.toThrow(/shutting down/);
+  });
+});
+
+describe('auth failure and scheduled resume', () => {
+  it('authentication_failed: phase error, needs sign-in, segment ended with auth, auth-failed event; a later send reopens it', async () => {
+    const failed: unknown[] = [];
+    H.sm.on('auth-failed', (e) => failed.push(e));
+    setScenario(H.workProfile.dir, 'auth_failed');
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    const state = await H.sendAndWait(conv.id, 'Hello', (s) => s.phase === 'error');
+    expect(state.lastError).toBe('claude-work needs to sign in again');
+    expect(H.store.latestSegment(conv.id)).toMatchObject({ endReason: 'auth' });
+    expect(failed).toEqual([{ accountId: H.work.id, conversationId: conv.id }]);
+    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message.startsWith('claude-work needs to sign in again'))).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(H.state(conv.id)!.phase).toBe('error');                      // the idle frame after the result does not hide it
+
+    setScenario(H.workProfile.dir, null);                               // signed in again
+    const ok = await H.sendAndWait(conv.id, 'Hello again');
+    expect(ok.phase).toBe('idle');
+    expect(ok.lastError).toBeUndefined();
+    const seg = H.store.latestSegment(conv.id)!;
+    expect(seg.endReason).toBeUndefined();
+    expect(seg.endedAt).toBeUndefined();
+    expect(H.log()).toHaveLength(1);
+  });
+
+  it('resumes a limited session on the same account after the reset', async () => {
+    const id = await limitedFor(H);
+    const limit = H.state(id)!.limit!;
+    await H.sm.stop(id);
+    expect(H.state(id)!.phase).toBe('limited');                         // stopping keeps the limit visible
+    await expect(H.sm.send(id, 'Too early')).rejects.toThrow(/isn't available/);
+    setScenario(H.workProfile.dir, null);
+
+    H.sm.scheduleResumeAtReset(id);
+    expect(H.state(id)!.scheduledResumeAt).toBe(limit.resetsAt);
+    H.sm.cancelScheduledResume(id);
+    expect(H.state(id)!.scheduledResumeAt).toBeUndefined();
+
+    H.clock.offsetMs = limit.resetsAt! - Date.now() + 61_000;            // the reset has passed
+    H.sm.scheduleResumeAtReset(id);
+    await H.waitFor(() => texts(H.items(id), 'assistant_text').includes('Echo: Continue from where you left off.') && H.state(id)?.phase === 'idle', 'the resumed turn');
+    const s = H.state(id)!;
+    expect(s.limit).toBeUndefined();
+    expect(s.scheduledResumeAt).toBeUndefined();
+    const seg = H.store.latestSegment(id)!;
+    expect(seg.endReason).toBeUndefined();
+    expect(H.store.getConversation(id)!.segments).toHaveLength(1);
+    expect(H.log()[1]!.argv[H.log()[1]!.argv.indexOf('--resume') + 1]).toBe(seg.claudeSessionId);
+    expect(H.sm.activeTimerCount()).toBeLessThanOrEqual(1);              // at most the debounced summaries
+  });
+});
+
+/** A conversation limited on the work profile (for a scheduled resume timer). */
+async function limitedFor(h: Harness): Promise<string> {
+  setScenario(h.workProfile.dir, 'limit_on_first_turn');
+  const conv = await h.sm.create(h.project.id, { accountId: h.work.id });
+  const s = await h.sendAndWait(conv.id, 'Hit the limit');
+  expect(s.phase).toBe('limited');
+  return conv.id;
+}

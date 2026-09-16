@@ -1,0 +1,760 @@
+// Contract conformance: every type and module signature in docs/ARCHITECTURE.md §2–§5 is transcribed here and compared
+// with the implementation at the type level (checked by `npm run typecheck`; vitest runs the few runtime checks).
+// If a contract changes, update ARCHITECTURE.md and this file in the same change.
+import { EventEmitter } from 'node:events';
+import type { IpcMainInvokeEvent } from 'electron';
+import type { USAGE_LIMIT_ERROR_PREFIXES as SdkUsageLimitPrefixes } from '@anthropic-ai/claude-agent-sdk';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+
+import type {
+  Account, AccountAvailabilityInfo, AccountFlags, AccountId, AccountIdentity, AccountUsageState, ActivityEntry, AppInfo, AppSettings,
+  AuthStatus, BinaryInfo, Conversation, DiscoveredSession, FileEntry, FilePreview, GitBranches, GitCommitResult, GitDiff,
+  GitInstallInfo, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, HandoffSections, LimitBlock, LimitWarning,
+  LiveSessionState, McpServerInfo, MissionStatus, PermissionMode, Project, RankedCandidate, RecentRepo, ScanResult, Segment,
+  SegmentEndReason, SessionActivity, SessionSummary, ShellAliasInfo, SwitchPreview, TaskItem, UsageSnapshot, UsageWindow,
+  WorktreeInfo, WorktreeRemovalPreview,
+} from '@shared/models';
+import type { AccountModel, EffortLevel, SwitchEffort, SwitchWarningKind } from '@shared/models';
+import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
+import type * as Effort from '@shared/effort';
+import type { ChatItem } from '@shared/chat';
+import type {
+  ContinueOnOptions, CreateConversationOptions, EarlierHistory, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
+  OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, ShellAliasPreview, TerminalOpenOptions,
+} from '@shared/ipc';
+import { IPC_CHANNELS, splitChannel } from '@shared/ipc';
+import type { GetUsageResponse, HostControlRequest, InitializeResponse, SystemInitFrame } from '@shared/protocol';
+
+import type * as SharedAccounts from '@shared/accounts';
+import type * as Tasks from '@shared/transcript/tasks';
+import type * as Mission from '@shared/transcript/mission';
+import type * as Reducer from '@shared/transcript/reducer';
+import type * as Classify from '@shared/usage/classify';
+import { USAGE_LIMIT_ERROR_PREFIXES } from '@shared/usage/classify';
+import type * as Rank from '@shared/usage/rank';
+import type * as Format from '@shared/usage/format';
+
+import type * as Paths from '../../src/main/paths';
+import type * as Settings from '../../src/main/settings';
+import type * as Store from '../../src/main/store/jsonStore';
+import type * as ShellEnv from '../../src/main/env/shellEnv';
+import type * as ChildEnv from '../../src/main/env/childEnv';
+import type * as Binary from '../../src/main/claude/binary';
+import type * as Keychain from '../../src/main/claude/keychain';
+import type * as Args from '../../src/main/claude/args';
+import type * as Proc from '../../src/main/claude/ClaudeProcess';
+import type * as Probe from '../../src/main/claude/probe';
+import type * as Rc from '../../src/main/accounts/rcParser';
+import type * as GlobalConfig from '../../src/main/accounts/globalConfig';
+import type * as AuthStatusMod from '../../src/main/accounts/authStatus';
+import type * as Naming from '../../src/main/accounts/naming';
+import type * as Scanner from '../../src/main/accounts/scanner';
+import type * as Login from '../../src/main/accounts/LoginRunner';
+import type * as Accounts from '../../src/main/accounts/AccountService';
+import type * as Usage from '../../src/main/usage/UsageMonitor';
+import type * as Jsonl from '../../src/main/sessions/jsonl';
+import type * as Index from '../../src/main/sessions/TranscriptIndex';
+import type * as Conversations from '../../src/main/sessions/ConversationStore';
+import type * as ConfigDiff from '../../src/main/sessions/configDiff';
+import type * as Lock from '../../src/main/sessions/liveLock';
+import type * as Sessions from '../../src/main/sessions/SessionManager';
+import type * as Terminal from '../../src/main/terminal/TerminalManager';
+import type * as Register from '../../src/main/ipc/register';
+import type * as Git from '../../src/main/git/GitService';
+import type * as Files from '../../src/main/files/FileService';
+import type * as Repos from '../../src/main/repos/RecentRepos';
+import type * as ShellAlias from '../../src/main/accounts/shellAlias';
+import type * as Mcp from '../../src/main/accounts/mcp';
+import type * as Activity from '../../src/main/activity/ActivityLog';
+import type * as Handoff from '../../src/main/sessions/handoff';
+
+type Env = Record<string, string | undefined>;
+type ModelEntry = {
+  value: string; displayName?: string; description?: string;
+  supportsEffort?: boolean; supportedEffortLevels?: ('low' | 'medium' | 'high' | 'xhigh' | 'max')[]; supportsAdaptiveThinking?: boolean;
+};
+
+describe('ARCHITECTURE §3 reducer', () => {
+  it('matches', () => {
+    expectTypeOf<Reducer.TranscriptState>().toExtend<{ items: ChatItem[]; index: Map<string, number> }>();
+    expectTypeOf<typeof Reducer.createTranscriptState>().toEqualTypeOf<() => Reducer.TranscriptState>();
+    expectTypeOf<typeof Reducer.applyFrame>().toEqualTypeOf<
+      (s: Reducer.TranscriptState, frame: unknown, ctx: { segmentIndex: number; now: number }) => ChatItem[]>();
+    expectTypeOf<typeof Reducer.applyRecord>().toEqualTypeOf<
+      (s: Reducer.TranscriptState, record: unknown, ctx: { segmentIndex: number }) => ChatItem[]>();
+    expectTypeOf<typeof Reducer.itemsFromRecords>().toEqualTypeOf<(records: unknown[], ctx: { segmentIndex: number }) => ChatItem[]>();
+  });
+});
+
+describe('ARCHITECTURE §2 domain (v2 additions)', () => {
+  it('matches', () => {
+    expectTypeOf<Account['monogram']>().toEqualTypeOf<string>();
+    expectTypeOf<Account['mcpServers']>().toEqualTypeOf<McpServerInfo[] | undefined>();
+    expectTypeOf<Account['shellAlias']>().toEqualTypeOf<ShellAliasInfo | undefined>();
+    expectTypeOf<Account['needsNaming']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<McpServerInfo>().toEqualTypeOf<{ name: string; source: 'user' | 'project' | 'local' | 'plugin' | 'claude.ai' | 'unknown';
+      status?: 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled' }>();
+    expectTypeOf<ShellAliasInfo>().toEqualTypeOf<{ name: string; file: string; line: number; installedByApp: boolean }>();
+    expectTypeOf<AccountAvailabilityInfo>().toEqualTypeOf<{
+      kind: 'current' | 'available' | 'limited' | 'near_limit' | 'disconnected' | 'overridden'; label: string; resetsAt?: number | null }>();
+    expectTypeOf<GitInstallInfo>().toEqualTypeOf<{ installed: boolean; version?: string; userName?: string; userEmail?: string }>();
+    expectTypeOf<ScanResult>().toExtend<{ git: GitInstallInfo; recentRepos: RecentRepo[]; reposRoot?: string }>();
+    expectTypeOf<Project['lastOpenedAt']>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<WorktreeInfo>().toEqualTypeOf<{ path: string; branch: string; baseBranch: string; createdByApp: boolean }>();
+    expectTypeOf<HandoffMode>().toEqualTypeOf<'full_history' | 'summary' | 'clean'>();
+    expectTypeOf<Segment['handoffMode']>().toEqualTypeOf<HandoffMode | undefined>();
+    expectTypeOf<Conversation['worktree']>().toEqualTypeOf<WorktreeInfo | undefined>();
+    expectTypeOf<Conversation['initialAccountId']>().toEqualTypeOf<AccountId | undefined>();
+    expectTypeOf<LiveSessionState['mcpServers']>().toEqualTypeOf<McpServerInfo[] | undefined>();
+    // reasoning effort (§2 EffortLevel; the SDK's EffortLevel, `--effort` / apply_flag_settings effortLevel)
+    expectTypeOf<EffortLevel>().toEqualTypeOf<SdkEffortLevel>();
+    expectTypeOf<EffortLevel>().toEqualTypeOf<'low' | 'medium' | 'high' | 'xhigh' | 'max'>();
+    expectTypeOf<AccountModel>().toEqualTypeOf<ModelEntry>();
+    expectTypeOf<Account['models']>().toEqualTypeOf<AccountModel[] | undefined>();
+    expectTypeOf<Conversation['effort']>().toEqualTypeOf<EffortLevel | null | undefined>();
+    expectTypeOf<LiveSessionState['effort']>().toEqualTypeOf<{ requested?: EffortLevel | null; applied?: EffortLevel | null } | undefined>();
+    expectTypeOf<AppSettings['defaultEffort']>().toEqualTypeOf<EffortLevel | null | undefined>();
+    expectTypeOf<SwitchEffort>().toEqualTypeOf<{ requested: EffortLevel | null; target: EffortLevel | null; lowered: boolean }>();
+    expectTypeOf<SwitchPreview['effort']>().toEqualTypeOf<SwitchEffort | undefined>();
+    expectTypeOf<'effort'>().toExtend<SwitchWarningKind>();
+    expectTypeOf<typeof Effort.supportedLevels>().toEqualTypeOf<(model: Pick<AccountModel, 'supportsEffort' | 'supportedEffortLevels'> | undefined) => EffortLevel[]>();
+    expectTypeOf<typeof Effort.clampEffort>().toEqualTypeOf<(level: EffortLevel | null | undefined, supported: readonly EffortLevel[]) => EffortLevel | null>();
+    expectTypeOf<typeof Effort.effortLabel>().toEqualTypeOf<(level: EffortLevel) => string>();
+    expectTypeOf<typeof Effort.effortForModel>().toEqualTypeOf<
+      (requested: EffortLevel | null | undefined, models: readonly AccountModel[] | undefined, model: string | undefined) => EffortLevel | null>();
+    expectTypeOf<HandoffPackage>().toEqualTypeOf<{
+      items: { key: 'objective' | 'conversation' | 'files' | 'working_tree' | 'decisions' | 'tasks'; label: string; detail: string; included: boolean }[];
+      sections: { project: string; objective: string; decisions: string; next: string };
+      wordCount: number; messageCount: number; generatedBy: 'local' | 'claude'; generatedAt: number }>();
+    expectTypeOf<HandoffPreview>().toExtend<SwitchPreview>();
+    expectTypeOf<Omit<HandoffPreview, keyof SwitchPreview>>().toEqualTypeOf<{
+      mcpBefore: string[]; mcpAfter: string[]; recommendedMode: HandoffMode; package: HandoffPackage }>();
+    expectTypeOf<MissionStatus>().toEqualTypeOf<'running' | 'awaiting' | 'review' | 'idle'>();
+    expectTypeOf<SessionSummary>().toEqualTypeOf<{
+      conversation: Conversation; live?: LiveSessionState; status: MissionStatus; accountId?: AccountId; branch?: string;
+      activity?: { kind: 'tool' | 'question' | 'finished' | 'error' | 'limited'; text: string; at: number };
+      changes?: { files: number; additions: number; deletions: number } }>();
+    expectTypeOf<ActivityEntry>().toEqualTypeOf<{
+      id: string; ts: number;
+      kind: 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created' | 'session_created' | 'limit_hit' | 'account_disconnected';
+      text: string; projectId?: string; conversationId?: string; accountId?: string }>();
+    expectTypeOf<GitStatus>().toEqualTypeOf<{ isRepo: boolean; root?: string; branch?: string; head?: string; upstream?: string; ahead: number; behind: number;
+      files: { path: string; oldPath?: string; status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?'; staged: boolean; additions: number; deletions: number; binary?: boolean }[];
+      additions: number; deletions: number; error?: string }>();
+    expectTypeOf<GitDiff>().toEqualTypeOf<{ path: string; patch: string; truncated: boolean; binary: boolean }>();
+    expectTypeOf<GitCommitResult>().toEqualTypeOf<{ ok: boolean; commit?: string; summary?: string; error?: string }>();
+    expectTypeOf<GitBranches>().toEqualTypeOf<{ current?: string; local: string[] }>();
+    expectTypeOf<RecentRepo>().toEqualTypeOf<{ path: string; name: string; branch?: string; lastCommitSubject?: string; lastCommitAt?: number }>();
+    expectTypeOf<FileEntry>().toEqualTypeOf<{ path: string; name: string; type: 'file' | 'dir'; size?: number; ignored?: boolean }>();
+    expectTypeOf<FilePreview>().toEqualTypeOf<{ path: string; content: string; truncated: boolean; binary: boolean; language?: string; size: number }>();
+    expectTypeOf<TaskItem>().toEqualTypeOf<{ id: string; content: string; activeForm?: string; status: 'pending' | 'in_progress' | 'completed' }>();
+    expectTypeOf<Pick<AppSettings, 'defaultAccountId' | 'worktreesRoot' | 'reposRoots' | 'rightPanelOpen' | 'offerShellAliases'>>().toEqualTypeOf<{
+      defaultAccountId?: AccountId; worktreesRoot: string; reposRoots: string[]; rightPanelOpen: boolean; offerShellAliases: boolean }>();
+    expectTypeOf<AppInfo['git']>().toEqualTypeOf<GitInstallInfo | undefined>();
+    expectTypeOf<Extract<ChatItem, { kind: 'user' }>['handoffSummary']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<Extract<ChatItem, { kind: 'account_switch' }>['handoffMode']>().toEqualTypeOf<HandoffMode | undefined>();
+  });
+
+  it('shared helpers (accounts, tasks, mission)', () => {
+    expectTypeOf<typeof SharedAccounts.accountMonogram>().toEqualTypeOf<(alias: string) => string>();
+    expectTypeOf<typeof SharedAccounts.accountAvailability>().toEqualTypeOf<
+      (a: Account, u: AccountUsageState | undefined, currentAccountId?: string, now?: number) => AccountAvailabilityInfo>();
+    expectTypeOf<typeof SharedAccounts.ALIAS_RE>().toEqualTypeOf<RegExp>();
+    expectTypeOf<typeof SharedAccounts.ACCOUNT_COLORS>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<typeof SharedAccounts.NEAR_LIMIT_PCT>().toEqualTypeOf<85>();
+    expectTypeOf<typeof Tasks.tasksFromItems>().toEqualTypeOf<(items: ChatItem[]) => TaskItem[]>();
+    expectTypeOf<typeof Mission.missionStatus>().toEqualTypeOf<
+      (live: LiveSessionState | undefined, o: { lastTurnOk: boolean; hasUncommittedChanges: boolean }) => MissionStatus>();
+    expectTypeOf<typeof Mission.missionActivity>().toEqualTypeOf<(items: ChatItem[], live: LiveSessionState | undefined) => SessionActivity | undefined>();
+  });
+});
+
+describe('ARCHITECTURE §4 IPC', () => {
+  it('lists every MuxApi method exactly once', () => {
+    expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
+    const perGroup: Record<string, number> = {};
+    for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 22, git: 8, files: 3, activity: 1, terminal: 4 });
+    expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
+    expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
+    expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
+    expectTypeOf<MuxApi['pathForFile']>().toEqualTypeOf<(file: File) => string>();
+  });
+
+  it('v2 methods and events', () => {
+    type A = MuxApi['accounts']; type P = MuxApi['projects']; type C = MuxApi['conversations'];
+    expectTypeOf<ShellAliasPreview>().toEqualTypeOf<{ aliasName: string; line: string; file: string; alreadyPresent: boolean }>();
+    expectTypeOf<A['setDefault']>().toEqualTypeOf<(accountId: AccountId | null) => Promise<AppSettings>>();
+    expectTypeOf<A['previewShellAlias']>().toEqualTypeOf<(accountId: AccountId, aliasName?: string) => Promise<ShellAliasPreview | null>>();
+    expectTypeOf<A['installShellAlias']>().toEqualTypeOf<(accountId: AccountId) => Promise<ShellAliasInfo>>();
+    expectTypeOf<A['mcpServers']>().toEqualTypeOf<(accountId: AccountId, cwd?: string) => Promise<McpServerInfo[]>>();
+    expectTypeOf<A['confirmNaming']>().toEqualTypeOf<(id: AccountId) => Promise<Account>>();
+    expectTypeOf<ProjectPatch>().toEqualTypeOf<Partial<Pick<Project, 'name' | 'defaultAccountId' | 'allowedAccountIds' | 'lastOpenedAt'>>>();
+    expectTypeOf<P['update']>().toEqualTypeOf<(id: string, patch: ProjectPatch) => Promise<Project>>();
+    expectTypeOf<P['recentRepos']>().toEqualTypeOf<() => Promise<RecentRepo[]>>();
+    expectTypeOf<P['clone']>().toEqualTypeOf<(url: string, parentDir: string) => Promise<Project>>();
+    expectTypeOf<P['summaries']>().toEqualTypeOf<() => Promise<SessionSummary[]>>();
+    expectTypeOf<CreateConversationOptions>().toEqualTypeOf<{ accountId: AccountId; model?: string; permissionMode?: PermissionMode; title?: string;
+      worktree?: { branch: string; baseBranch?: string }; effort?: EffortLevel | null }>();
+    expectTypeOf<C['setEffort']>().toEqualTypeOf<(id: string, effort: EffortLevel | null) => Promise<void>>();
+    expectTypeOf<ContinueOnOptions>().toEqualTypeOf<{ mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }>();
+    expectTypeOf<C['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
+    expectTypeOf<C['handoffPreview']>().toEqualTypeOf<(id: string, toAccountId: AccountId) => Promise<HandoffPreview>>();
+    expectTypeOf<C['regenerateHandoffSummary']>().toEqualTypeOf<(id: string, toAccountId: AccountId, opts?: { acknowledgeCrossOrg?: boolean }) => Promise<HandoffPackage>>();
+    expectTypeOf<C['continueOn']>().toEqualTypeOf<(id: string, toAccountId: AccountId, opts: ContinueOnOptions) => Promise<void>>();
+    expectTypeOf<C['tasks']>().toEqualTypeOf<(id: string) => Promise<TaskItem[]>>();
+    expectTypeOf<C['remove']>().toEqualTypeOf<(id: string) => Promise<void>>();
+    expectTypeOf<MuxApi['git']>().toEqualTypeOf<{
+      status(cwd: string): Promise<GitStatus>;
+      diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;
+      commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;
+      branches(cwd: string): Promise<GitBranches>;
+      removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;
+      previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;
+      watch(cwd: string): Promise<void>;
+      unwatch(cwd: string): Promise<void> }>();
+    // hardening: history windows, retracted output, worktree removal preview
+    expectTypeOf<C['open']>().toEqualTypeOf<(id: string, opts?: { limit?: number }) => Promise<OpenConversationResult>>();
+    expectTypeOf<OpenConversationResult>().toEqualTypeOf<{ conversation: Conversation; items: ChatItem[]; live: LiveSessionState; earlier?: EarlierHistory }>();
+    expectTypeOf<EarlierHistory>().toEqualTypeOf<{ count: number; messages: number; taskItems: ChatItem[] }>();
+    expectTypeOf<C['loadEarlier']>().toEqualTypeOf<(id: string, beforeItemId: string, limit?: number) => Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>>();
+    expectTypeOf<Extract<MuxEvent, { type: 'session.items' }>>().toEqualTypeOf<
+      { type: 'session.items'; conversationId: string; items: ChatItem[]; reset?: boolean; removedIds?: string[]; earlier?: EarlierHistory }>();
+    expectTypeOf<WorktreeRemovalPreview>().toEqualTypeOf<{ path: string; branch: string; changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated: boolean }>();
+    expectTypeOf<MuxApi['files']>().toEqualTypeOf<{
+      list(cwd: string, dir?: string): Promise<FileEntry[]>;
+      read(cwd: string, path: string): Promise<FilePreview>;
+      search(cwd: string, query: string, limit?: number): Promise<FileEntry[]> }>();
+    expectTypeOf<MuxApi['activity']>().toEqualTypeOf<{ list(limit?: number): Promise<ActivityEntry[]> }>();
+    expectTypeOf<TerminalOpenOptions>().toEqualTypeOf<{ cols: number; rows: number; kind?: 'shell' | 'claude' }>();
+    expectTypeOf<MuxApi['terminal']['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string }>>();
+    expectTypeOf<Extract<MuxEvent, { type: 'activity.added' }>>().toEqualTypeOf<{ type: 'activity.added'; entry: ActivityEntry }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'git.changed' }>>().toEqualTypeOf<{ type: 'git.changed'; cwd: string }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'summaries.changed' }>>().toEqualTypeOf<{ type: 'summaries.changed'; summaries: SessionSummary[] }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'projects.changed' }>>().toEqualTypeOf<{ type: 'projects.changed'; projects: Project[] }>();
+    // integration: native application menu (§5.10)
+    expectTypeOf<Extract<MuxEvent, { type: 'menu' }>>().toEqualTypeOf<{ type: 'menu'; action: MenuAction }>();
+    expectTypeOf<MenuAction>().toEqualTypeOf<
+      'settings' | 'newSession' | 'newProject' | 'addProject' | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl'
+      | 'commandPalette' | 'toggleTheme' | 'switchAccount' | 'interruptSession' | 'renameSession'>();
+  });
+});
+
+describe('ARCHITECTURE §5.1 paths / §5.1b jsonStore', () => {
+  it('matches', () => {
+    expectTypeOf<typeof Paths.homeDir>().toEqualTypeOf<() => string>();
+    expectTypeOf<typeof Paths.userDataDir>().toEqualTypeOf<() => string>();
+    expectTypeOf<typeof Paths.probeDir>().toEqualTypeOf<() => string>();
+    expectTypeOf<typeof Paths.loginDir>().toEqualTypeOf<() => string>();
+    expectTypeOf<typeof Paths.osUser>().toEqualTypeOf<() => string>();
+
+    expectTypeOf<typeof Store.readJsonFile>().toEqualTypeOf<<T = unknown>(file: string) => Promise<T | undefined>>();
+    expectTypeOf<typeof Store.writeJsonAtomic>().toEqualTypeOf<
+      (file: string, data: unknown, o?: { mode?: number; pretty?: boolean }) => Promise<void>>();
+    expectTypeOf<Store.JsonStoreOptions<number>>().toEqualTypeOf<{
+      path: string; defaults: () => number; migrate?: (raw: unknown) => number; debounceMs?: number; mode?: number; now?: () => number }>();
+    type S = Store.JsonStore<number>;
+    expectTypeOf<ConstructorParameters<typeof Store.JsonStore<number>>>().toEqualTypeOf<[o: Store.JsonStoreOptions<number>]>();
+    expectTypeOf<S['path']>().toEqualTypeOf<string>();
+    expectTypeOf<S['isLoaded']>().toEqualTypeOf<boolean>();
+    expectTypeOf<S['isDirty']>().toEqualTypeOf<boolean>();
+    expectTypeOf<S['load']>().toEqualTypeOf<() => Promise<number>>();
+    expectTypeOf<S['get']>().toEqualTypeOf<() => number>();
+    expectTypeOf<S['set']>().toEqualTypeOf<(value: number) => void>();
+    expectTypeOf<S['update']>().toEqualTypeOf<(fn: (current: number) => number | void) => number>();
+    expectTypeOf<S['scheduleSave']>().toEqualTypeOf<() => void>();
+    expectTypeOf<S['flush']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<S['dispose']>().toEqualTypeOf<() => void>();
+
+    expectTypeOf<typeof Settings.defaultSettings>().toEqualTypeOf<(home: string, exists: (p: string) => boolean) => AppSettings>();
+    expectTypeOf<typeof Settings.migrateSettings>().toEqualTypeOf<(raw: unknown, defaults: AppSettings) => AppSettings>();
+  });
+});
+
+describe('ARCHITECTURE §5.2 env / §5.3 binary, keychain, args', () => {
+  it('matches', () => {
+    expectTypeOf<typeof ShellEnv.captureLoginShellEnv>().toEqualTypeOf<
+      (opts?: { shell?: string; timeoutMs?: number }) => Promise<Record<string, string>>>();
+    expectTypeOf<typeof ChildEnv.buildChildEnv>().toEqualTypeOf<
+      (base: Env, account: { configDir: string | null },
+        opts?: { forLogin?: boolean; browserHelper?: string; extra?: Record<string, string>; home?: string; user?: string }) => Record<string, string>>();
+    expectTypeOf<typeof ChildEnv.sanitizePath>().toEqualTypeOf<(path: string | undefined) => string>();
+
+    expectTypeOf<typeof Binary.resolveClaudeBinary>().toEqualTypeOf<(settings: AppSettings) => Promise<BinaryInfo>>();
+    expectTypeOf<typeof Keychain.credentialsServiceName>().toEqualTypeOf<(configDir: string | null) => string>();
+    expectTypeOf<Keychain.KeychainProbe>().toEqualTypeOf<{
+      itemExists(service: string, account: string): Promise<boolean>; listServices(): Promise<{ service: string; account: string }[]> }>();
+    expectTypeOf<typeof Keychain.systemKeychain>().toEqualTypeOf<Keychain.KeychainProbe>();
+
+    expectTypeOf<typeof Args.sessionArgs>().toEqualTypeOf<(o: { model?: string; permissionMode: PermissionMode; resume?: string; forkSession?: boolean;
+      sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null }) => string[]>();
+    expectTypeOf<typeof Args.probeArgs>().toEqualTypeOf<() => string[]>();
+    expectTypeOf<typeof Args.terminalArgs>().toEqualTypeOf<
+      (o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; effort?: EffortLevel | null }) => string[]>();
+    expectTypeOf<typeof Args.oneShotArgs>().toEqualTypeOf<(o: { model: string }) => string[]>();
+  });
+});
+
+describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
+  it('matches', () => {
+    expectTypeOf<Proc.ClaudeProcessOptions>().toEqualTypeOf<{
+      binary: string; cwd: string; env: Record<string, string>; args: string[];
+      onFrame: (frame: any) => void;
+      onStderr?: (text: string) => void;
+      onExit?: (code: number | null, signal: NodeJS.Signals | null) => void }>();
+    type P = Proc.ClaudeProcess;
+    expectTypeOf<typeof Proc.ClaudeProcess.spawn>().toEqualTypeOf<(o: Proc.ClaudeProcessOptions) => P>();
+    expectTypeOf<P['pid']>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<P['exited']>().toEqualTypeOf<boolean>();
+    expectTypeOf<P['send']>().toEqualTypeOf<(frame: object) => void>();
+    expectTypeOf<P['request']>().toEqualTypeOf<<T = any>(subtype: string, payload?: object, timeoutMs?: number) => Promise<T>>();
+    expectTypeOf<P['respond']>().toEqualTypeOf<(requestId: string, response: object) => void>();
+    expectTypeOf<P['respondError']>().toEqualTypeOf<(requestId: string, error: string) => void>();
+    expectTypeOf<P['sendUser']>().toEqualTypeOf<(text: string) => void>();
+    expectTypeOf<P['closeInput']>().toEqualTypeOf<() => void>();
+    expectTypeOf<P['kill']>().toEqualTypeOf<(signal?: NodeJS.Signals) => void>();
+    expectTypeOf<P['waitForExit']>().toEqualTypeOf<(timeoutMs?: number) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>>();
+
+    expectTypeOf<Probe.ProbeResult>().toEqualTypeOf<{
+      ok: boolean; durationMs: number; error?: string;
+      account?: { email?: string; organization?: string; subscriptionType?: string; apiProvider?: string };
+      models?: ModelEntry[];
+      usage?: GetUsageResponse }>();
+    expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; configDir: string | null; baseEnv: Env;
+      cwd: string; usage: boolean; timeoutMs?: number }) => Promise<Probe.ProbeResult>>();
+  });
+});
+
+describe('ARCHITECTURE §5.6 accounts', () => {
+  it('matches', () => {
+    expectTypeOf<Rc.RcHit>().toEqualTypeOf<{ file: string; line: number; aliasName?: string; rawValue: string; configDir: string; literal: string }>();
+    expectTypeOf<typeof Rc.parseRcContent>().toEqualTypeOf<(content: string, file: string, home: string) => Rc.RcHit[]>();
+    expectTypeOf<typeof Rc.RC_FILES>().toEqualTypeOf<string[]>();
+
+    expectTypeOf<GlobalConfig.GlobalConfigInfo>().toEqualTypeOf<{ path: string; exists: boolean; oauthAccount?: Record<string, unknown>;
+      cachedUsageUtilization?: { fetchedAtMs: number; accountUuid?: string; utilization: unknown }; mcpServerNames: string[] }>();
+    expectTypeOf<typeof GlobalConfig.readGlobalConfig>().toEqualTypeOf<(configDir: string | null, home: string) => Promise<GlobalConfig.GlobalConfigInfo>>();
+    expectTypeOf<typeof GlobalConfig.identityFromOauthAccount>().toEqualTypeOf<(o: Record<string, unknown> | undefined) => AccountIdentity>();
+    expectTypeOf<typeof GlobalConfig.readProfileFlags>().toEqualTypeOf<
+      (configDir: string | null, home: string) => Promise<Omit<AccountFlags, 'keychainItem'>>>();
+
+    expectTypeOf<typeof AuthStatusMod.runAuthStatus>().toEqualTypeOf<
+      (o: { binary: string; configDir: string | null; baseEnv: Env; cwd: string }) => Promise<AuthStatus>>();
+
+    expectTypeOf<typeof Naming.proposeAlias>().toEqualTypeOf<
+      (i: { aliasName?: string; configDir: string | null; identity: AccountIdentity }, taken: string[]) => string>();
+    expectTypeOf<typeof Naming.planLabel>().toEqualTypeOf<(identity: AccountIdentity) => string | undefined>();
+    expectTypeOf<typeof Naming.accountKind>().toEqualTypeOf<(identity: AccountIdentity) => Account['kind']>();
+    expectTypeOf<typeof Naming.ACCOUNT_PALETTE>().toEqualTypeOf<string[]>();
+    expectTypeOf<typeof Naming.slugForDir>().toEqualTypeOf<(alias: string, existing: string[]) => string>();
+
+    expectTypeOf<Scanner.ScanDeps>().toEqualTypeOf<{ home: string; binary: BinaryInfo; baseEnv: Env; keychain: Keychain.KeychainProbe;
+      user: string; probeCwd: string; existingAccounts: Account[]; runAuthStatus?: typeof AuthStatusMod.runAuthStatus;
+      readFile?: (p: string) => Promise<string | null>;
+      gitInfo?: () => Promise<GitInstallInfo>; discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }> }>();
+    expectTypeOf<typeof Scanner.scanSystem>().toEqualTypeOf<(d: Scanner.ScanDeps) => Promise<ScanResult>>();
+
+    type L = Login.LoginRunner;
+    expectTypeOf<L>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof Login.LoginRunner>>().toEqualTypeOf<
+      [o: { binary: () => string; baseEnv: () => Env; loginDir: string; cwd: string; timeoutMs?: number }]>();
+    expectTypeOf<L['start']>().toEqualTypeOf<(o: { configDir: string; emailHint?: string; sso?: boolean }) => LoginAttemptInfo>();
+    expectTypeOf<L['submitCode']>().toEqualTypeOf<(attemptId: string, code: string) => void>();
+    expectTypeOf<L['cancel']>().toEqualTypeOf<(attemptId: string) => void>();
+    expectTypeOf<L['get']>().toEqualTypeOf<(attemptId: string) => LoginAttemptInfo | undefined>();
+
+    expectTypeOf<Accounts.AccountsFile>().toEqualTypeOf<{ version: 1; accounts: Account[] }>();
+    expectTypeOf<Accounts.AccountPatch>().toEqualTypeOf<{ alias?: string; color?: string; tierWeight?: number }>();
+    expectTypeOf<Accounts.BeginLoginOptions>().toEqualTypeOf<{ alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId }>();
+    expectTypeOf<Accounts.AccountServiceOptions>().toEqualTypeOf<{
+      store: Store.JsonStore<Accounts.AccountsFile>;
+      home: string; user: string; probeCwd: string;
+      binary: () => BinaryInfo; baseEnv: () => Env; settings: () => AppSettings;
+      keychain: Keychain.KeychainProbe; login: Login.LoginRunner; openExternal: (url: string) => Promise<void>;
+      updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+      activity?: Activity.ActivityLog;
+      gitInfo?: () => Promise<GitInstallInfo>; discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>;
+      scan?: typeof Scanner.scanSystem; runAuthStatus?: typeof AuthStatusMod.runAuthStatus; probe?: typeof Probe.probeAccount;
+      listMcpServers?: typeof Mcp.listMcpServers;
+      shellAliases?: { preview: typeof ShellAlias.previewShellAlias; install: typeof ShellAlias.installShellAlias; rename: typeof ShellAlias.renameShellAlias };
+      now?: () => number; newId?: () => string }>();
+    type A = Accounts.AccountService;
+    expectTypeOf<A>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof Accounts.AccountService>>().toEqualTypeOf<[o: Accounts.AccountServiceOptions]>();
+    expectTypeOf<A['load']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<A['list']>().toEqualTypeOf<() => Account[]>();
+    expectTypeOf<A['get']>().toEqualTypeOf<(id: AccountId) => Account | undefined>();
+    expectTypeOf<A['findByConfigDir']>().toEqualTypeOf<(configDir: string | null) => Account | undefined>();
+    expectTypeOf<A['scan']>().toEqualTypeOf<MuxApi['setup']['scan']>();
+    expectTypeOf<A['importCandidates']>().toEqualTypeOf<MuxApi['setup']['importCandidates']>();
+    expectTypeOf<A['update']>().toEqualTypeOf<(id: AccountId, patch: Accounts.AccountPatch) => Promise<Account>>();
+    expectTypeOf<A['refresh']>().toEqualTypeOf<MuxApi['accounts']['refresh']>();
+    expectTypeOf<A['applyProbeResult']>().toEqualTypeOf<(id: AccountId, result: Probe.ProbeResult) => void>();
+    expectTypeOf<A['forget']>().toEqualTypeOf<MuxApi['accounts']['forget']>();
+    expectTypeOf<A['removeAppOwned']>().toEqualTypeOf<MuxApi['accounts']['removeAppOwned']>();
+    expectTypeOf<A['beginLogin']>().toEqualTypeOf<(opts: Accounts.BeginLoginOptions) => Promise<LoginAttemptInfo>>();
+    expectTypeOf<A['openLoginUrl']>().toEqualTypeOf<MuxApi['accounts']['openLoginUrl']>();
+    expectTypeOf<A['submitLoginCode']>().toEqualTypeOf<MuxApi['accounts']['submitLoginCode']>();
+    expectTypeOf<A['cancelLogin']>().toEqualTypeOf<MuxApi['accounts']['cancelLogin']>();
+    expectTypeOf<A['setDefault']>().toEqualTypeOf<MuxApi['accounts']['setDefault']>();
+    expectTypeOf<A['previewShellAlias']>().toEqualTypeOf<MuxApi['accounts']['previewShellAlias']>();
+    expectTypeOf<A['installShellAlias']>().toEqualTypeOf<MuxApi['accounts']['installShellAlias']>();
+    expectTypeOf<A['mcpServers']>().toEqualTypeOf<MuxApi['accounts']['mcpServers']>();
+    expectTypeOf<A['confirmNaming']>().toEqualTypeOf<MuxApi['accounts']['confirmNaming']>();
+    expectTypeOf<A['flush']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<A['dispose']>().toEqualTypeOf<() => Promise<void>>();
+  });
+});
+
+// Exact strings the SDK 0.3.273 ships (TF 4.2). `satisfies` fails the typecheck if they differ from sdk.d.ts.
+const SDK_PREFIXES = [
+  "You've hit your", "You've reached your", "You're out of usage credits", 'Your org is out of usage · add funds to continue',
+  'Your org is out of usage · contact your admin', "Your seat type doesn't include usage credits", "Your seat type doesn't include usage",
+  'Your usage allocation has been disabled by your admin', "Your group's usage limit is set to $0", 'Fable 5 requires usage credits',
+  "You're out of extra usage", "Your seat type doesn't include extra usage",
+] as const satisfies typeof SdkUsageLimitPrefixes;
+
+describe('ARCHITECTURE §5.7 usage', () => {
+  it('matches', () => {
+    expect(USAGE_LIMIT_ERROR_PREFIXES).toEqual([...SDK_PREFIXES]);
+    expectTypeOf<typeof Classify.USAGE_LIMIT_ERROR_PREFIXES>().toEqualTypeOf<string[]>();
+    expectTypeOf<typeof Classify.windowsFromGetUsage>().toEqualTypeOf<(r: GetUsageResponse) => UsageWindow[]>();
+    expectTypeOf<typeof Classify.windowsFromRateLimitInfo>().toEqualTypeOf<(info: any) => UsageWindow[]>();
+    expectTypeOf<typeof Classify.classifyRateLimitEvent>().toEqualTypeOf<(accountId: string, info: any, now: number) =>
+      { windows: UsageWindow[]; block?: LimitBlock; warning?: LimitWarning; billingViaOverage?: boolean }>();
+    expectTypeOf<typeof Classify.classifyResultFrame>().toEqualTypeOf<(accountId: string, frame: any, now: number, lastEventBlock?: LimitBlock) =>
+      { block?: LimitBlock; transient?: boolean }>();
+    expectTypeOf<typeof Classify.classifyTranscriptRecord>().toEqualTypeOf<(accountId: string, record: any, now: number) => { block?: LimitBlock }>();
+    expectTypeOf<typeof Classify.parseIsoToMs>().toEqualTypeOf<(s: string | null | undefined) => number | null>();
+
+    expectTypeOf<typeof Rank.rankAccounts>().toEqualTypeOf<(i: { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string;
+      sessionModel?: string; now: number; allowedAccountIds?: string[] }) => RankedCandidate[]>();
+    expectTypeOf<typeof Rank.blockAppliesToModel>().toEqualTypeOf<(block: LimitBlock, sessionModel?: string) => boolean>();
+    expectTypeOf<typeof Rank.activeBlockFor>().toEqualTypeOf<
+      (states: readonly AccountUsageState[], accountId: string, sessionModel: string | undefined, now: number) => LimitBlock | undefined>();
+    expectTypeOf<typeof Rank.modelOffered>().toEqualTypeOf<(account: Pick<Account, 'models'>, model: string | undefined) => boolean | null>();
+
+    expectTypeOf<typeof Format.formatResetsIn>().toEqualTypeOf<(resetsAt: number | null, now: number) => string>();
+    expectTypeOf<typeof Format.formatAge>().toEqualTypeOf<(ms: number) => string>();
+    expectTypeOf<typeof Format.usageBand>().toEqualTypeOf<(pct: number | null) => 'none' | 'ok' | 'warn' | 'high' | 'critical'>();
+
+    type U = Usage.UsageMonitor;
+    expectTypeOf<U>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof Usage.UsageMonitor>>().toEqualTypeOf<[o: {
+      accounts: () => Account[]; probe: (a: Account) => Promise<Probe.ProbeResult>; readCached: (a: Account) => Promise<UsageSnapshot | undefined>;
+      settings: () => AppSettings; now?: () => number; setTimer?: typeof setTimeout }]>();
+    expectTypeOf<U['start']>().toEqualTypeOf<() => void>();
+    expectTypeOf<U['stop']>().toEqualTypeOf<() => void>();
+    expectTypeOf<U['getAll']>().toEqualTypeOf<() => AccountUsageState[]>();
+    expectTypeOf<U['refresh']>().toEqualTypeOf<(accountId?: string) => Promise<AccountUsageState[]>>();
+    expectTypeOf<U['ingestRateLimitEvent']>().toEqualTypeOf<(accountId: string, info: any) => void>();
+    expectTypeOf<U['ingestBlock']>().toEqualTypeOf<(block: LimitBlock) => void>();
+    expectTypeOf<U['markActive']>().toEqualTypeOf<(accountId: string, active: boolean) => void>();
+    expectTypeOf<U['boostCandidates']>().toEqualTypeOf<(accountIds: string[]) => void>();
+  });
+});
+
+describe('ARCHITECTURE §5.8 sessions', () => {
+  it('matches', () => {
+    expectTypeOf<typeof Jsonl.readJsonlRecords>().toEqualTypeOf<(path: string, o?: { limitBytes?: number }) => Promise<any[]>>();
+    expectTypeOf<typeof Jsonl.readHeadTail>().toEqualTypeOf<(path: string, headLines: number, tailBytes: number) => Promise<{ head: any[]; tail: any[] }>>();
+    expectTypeOf<typeof Jsonl.extractTitle>().toEqualTypeOf<(head: any[], tail: any[]) => string>();
+    expectTypeOf<typeof Jsonl.projectSlug>().toEqualTypeOf<(realPath: string) => string>();
+
+    expectTypeOf<ConstructorParameters<typeof Index.TranscriptIndex>>().toEqualTypeOf<[o: { home: string; accounts: () => Account[] }]>();
+    expectTypeOf<Index.TranscriptIndex['scanProject']>().toEqualTypeOf<(projectPath: string) => Promise<DiscoveredSession[]>>();
+    expectTypeOf<Index.TranscriptIndex['findLiveHolders']>().toEqualTypeOf<(sessionId: string) => Promise<{ configDir: string | null; pid: number }[]>>();
+
+    expectTypeOf<Conversations.ProjectsFile>().toEqualTypeOf<{ version: 1; projects: Project[] }>();
+    expectTypeOf<Conversations.ConversationsFile>().toEqualTypeOf<{ version: 1; conversations: Conversation[] }>();
+    expectTypeOf<Conversations.ProjectPatch>().toEqualTypeOf<ProjectPatch>();
+    expectTypeOf<Conversations.ConversationPatch>().toEqualTypeOf<
+      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort'>>>();
+    expectTypeOf<Conversations.NewConversationInput>().toEqualTypeOf<{ projectId: string; cwd?: string; title?: string;
+      model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
+      effort?: EffortLevel | null }>();
+    expectTypeOf<Conversations.NewSegmentInput>().toEqualTypeOf<Omit<Segment, 'id' | 'index'>>();
+    expectTypeOf<Conversations.ConversationStoreOptions>().toEqualTypeOf<{ dir: string; debounceMs?: number; now?: () => number; newId?: () => string;
+      realpath?: (p: string) => Promise<string> }>();
+    type C = Conversations.ConversationStore;
+    expectTypeOf<C>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof Conversations.ConversationStore>>().toEqualTypeOf<[o: Conversations.ConversationStoreOptions]>();
+    expectTypeOf<C['load']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<C['flush']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<C['listProjects']>().toEqualTypeOf<() => Project[]>();
+    expectTypeOf<C['getProject']>().toEqualTypeOf<(id: string) => Project | undefined>();
+    expectTypeOf<C['findProjectByPath']>().toEqualTypeOf<(realPath: string) => Project | undefined>();
+    expectTypeOf<C['addProject']>().toEqualTypeOf<(path: string) => Promise<Project>>();
+    expectTypeOf<C['updateProject']>().toEqualTypeOf<(id: string, patch: Conversations.ProjectPatch) => Project>();
+    expectTypeOf<C['removeProject']>().toEqualTypeOf<(id: string) => void>();
+    expectTypeOf<C['listConversations']>().toEqualTypeOf<(projectId: string, o?: { includeArchived?: boolean }) => Conversation[]>();
+    expectTypeOf<C['listAllConversations']>().toEqualTypeOf<(o?: { includeArchived?: boolean }) => Conversation[]>();
+    expectTypeOf<C['getConversation']>().toEqualTypeOf<(id: string) => Conversation | undefined>();
+    expectTypeOf<C['createConversation']>().toEqualTypeOf<(input: Conversations.NewConversationInput) => Conversation>();
+    expectTypeOf<C['updateConversation']>().toEqualTypeOf<(id: string, patch: Conversations.ConversationPatch) => Conversation>();
+    expectTypeOf<C['renameConversation']>().toEqualTypeOf<(id: string, title: string) => Conversation>();
+    expectTypeOf<C['archiveConversation']>().toEqualTypeOf<(id: string) => Conversation>();
+    expectTypeOf<C['removeConversation']>().toEqualTypeOf<(id: string) => void>();
+    expectTypeOf<C['findBySessionId']>().toEqualTypeOf<(claudeSessionId: string) => { conversation: Conversation; segment: Segment } | undefined>();
+    expectTypeOf<C['appendSegment']>().toEqualTypeOf<(conversationId: string, segment: Conversations.NewSegmentInput) => Segment>();
+    expectTypeOf<C['updateSegment']>().toEqualTypeOf<(conversationId: string, segmentId: string, patch: Partial<Conversations.NewSegmentInput>) => Segment>();
+    expectTypeOf<C['endSegment']>().toEqualTypeOf<(conversationId: string, segmentId: string, reason: SegmentEndReason, at?: number) => Segment>();
+    expectTypeOf<C['latestSegment']>().toEqualTypeOf<(conversationId: string) => Segment | undefined>();
+    expectTypeOf<C['currentAccountId']>().toEqualTypeOf<(conversationId: string) => AccountId | undefined>();
+
+    expectTypeOf<typeof ConfigDiff.diffProfiles>().toEqualTypeOf<
+      (a: { configDir: string | null }, b: { configDir: string | null }, home: string) => Promise<string[]>>();
+
+    expectTypeOf<Lock.LiveLock['acquire']>().toEqualTypeOf<(sessionId: string, owner: string) => boolean>();
+    expectTypeOf<Lock.LiveLock['release']>().toEqualTypeOf<(sessionId: string, owner: string) => void>();
+    expectTypeOf<Lock.LiveLock['holder']>().toEqualTypeOf<(sessionId: string) => string | undefined>();
+
+    type M = Sessions.SessionManager;
+    type Open = OpenConversationResult;
+    expectTypeOf<M>().toExtend<EventEmitter>();
+    expectTypeOf<Sessions.PermissionDecision>().toEqualTypeOf<Parameters<MuxApi['conversations']['respondPermission']>[2]>();
+    expectTypeOf<Sessions.SessionManagerOptions>().toEqualTypeOf<{
+      store: Conversations.ConversationStore; accounts: () => Account[]; binary: () => BinaryInfo; baseEnv: () => Env;
+      usage: Usage.UsageMonitor; index: Index.TranscriptIndex; home: string;
+      git: Git.GitService; activity: Activity.ActivityLog; settings: () => AppSettings;
+      now?: () => number; newId?: () => string;
+      mcpServers?: (account: Account, cwd: string) => Promise<McpServerInfo[]>;
+      regenerate?: typeof Handoff.regenerateWithClaude;
+      onInitialize?: (accountId: string, init: InitializeResponse) => void }>();
+    expectTypeOf<ConstructorParameters<typeof Sessions.SessionManager>>().toEqualTypeOf<[o: Sessions.SessionManagerOptions]>();
+    expectTypeOf<M['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
+    expectTypeOf<M['open']>().toEqualTypeOf<(conversationId: string, opts?: { limit?: number }) => Promise<Open>>();
+    expectTypeOf<M['loadEarlier']>().toEqualTypeOf<(conversationId: string, beforeItemId: string, limit?: number) => Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>>();
+    expectTypeOf<M['previewRemoveWorktree']>().toEqualTypeOf<(conversationId: string) => Promise<WorktreeRemovalPreview>>();
+    expectTypeOf<RemoveWorktreeOptions>().toEqualTypeOf<{ force?: boolean; expected?: { changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated?: boolean } }>();
+    expectTypeOf<M['assertWorktreeRemovable']>().toEqualTypeOf<(conversationId: string, opts?: RemoveWorktreeOptions) => Promise<void>>();
+    expectTypeOf<M['assertCanContinueOn']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o: ContinueOnOptions) =>
+      { mode: HandoffMode; to: Account; fromId: string | undefined }>();
+    expectTypeOf<M['send']>().toEqualTypeOf<(conversationId: string, text: string) => Promise<void>>();
+    expectTypeOf<M['interrupt']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
+    expectTypeOf<M['stop']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
+    expectTypeOf<M['setModel']>().toEqualTypeOf<(conversationId: string, model: string) => Promise<void>>();
+    expectTypeOf<M['setEffort']>().toEqualTypeOf<(conversationId: string, effort: EffortLevel | null) => Promise<void>>();
+    expectTypeOf<M['setPermissionMode']>().toEqualTypeOf<(conversationId: string, mode: PermissionMode) => Promise<void>>();
+    expectTypeOf<M['respondPermission']>().toEqualTypeOf<(conversationId: string, requestId: string, decision: Sessions.PermissionDecision) => Promise<void>>();
+    expectTypeOf<M['previewSwitch']>().toEqualTypeOf<(conversationId: string, toAccountId: string) => Promise<SwitchPreview>>();
+    expectTypeOf<M['handoffPreview']>().toEqualTypeOf<(conversationId: string, toAccountId: string) => Promise<HandoffPreview>>();
+    expectTypeOf<M['regenerateHandoffSummary']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }) => Promise<HandoffPackage>>();
+    expectTypeOf<M['continueOn']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o: ContinueOnOptions) => Promise<void>>();
+    expectTypeOf<M['tasks']>().toEqualTypeOf<(conversationId: string) => Promise<TaskItem[]>>();
+    expectTypeOf<M['summaries']>().toEqualTypeOf<() => Promise<SessionSummary[]>>();
+    expectTypeOf<M['removeWorktree']>().toEqualTypeOf<(conversationId: string, opts?: RemoveWorktreeOptions) => Promise<void>>();
+    expectTypeOf<M['scheduleResumeAtReset']>().toEqualTypeOf<(conversationId: string) => void>();
+    expectTypeOf<M['cancelScheduledResume']>().toEqualTypeOf<(conversationId: string) => void>();
+    expectTypeOf<M['terminalCommand']>().toEqualTypeOf<(conversationId: string) => string>();
+    expectTypeOf<M['releaseForTerminal']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
+    expectTypeOf<M['dispose']>().toEqualTypeOf<() => Promise<void>>();
+    // additive (implementation, §5.8)
+    expectTypeOf<M['lock']>().toEqualTypeOf<Lock.LiveLock>();
+    expectTypeOf<M['rename']>().toEqualTypeOf<(conversationId: string, title: string) => Promise<Conversation>>();
+    expectTypeOf<M['importDiscovered']>().toEqualTypeOf<(projectId: string, session: DiscoveredSession) => Promise<Conversation>>();
+    expectTypeOf<M['remove']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
+    expectTypeOf<M['liveState']>().toEqualTypeOf<(conversationId: string) => LiveSessionState | undefined>();
+    expectTypeOf<M['refreshHistory']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
+  });
+});
+
+describe('ARCHITECTURE §5.9 terminal / §5.10 IPC glue', () => {
+  it('matches', () => {
+    type T = Terminal.TerminalManager;
+    expectTypeOf<T>().toExtend<EventEmitter>();
+    expectTypeOf<Terminal.PtyLike>().toEqualTypeOf<{
+      readonly pid: number;
+      onData(cb: (data: string) => void): { dispose(): void };
+      onExit(cb: (e: { exitCode: number; signal?: number }) => void): { dispose(): void };
+      write(data: string): void; resize(cols: number, rows: number): void; kill(signal?: string): void }>();
+    expectTypeOf<Terminal.PtySpawn>().toEqualTypeOf<
+      (file: string, args: string[], o: { name: string; cols: number; rows: number; cwd: string; env: Record<string, string> }) => Terminal.PtyLike>();
+    expectTypeOf<Terminal.TerminalManagerOptions>().toEqualTypeOf<{
+      sessions: Sessions.SessionManager; store: Conversations.ConversationStore; accounts: () => Account[]; binary: () => BinaryInfo; baseEnv: () => Env;
+      spawn?: Terminal.PtySpawn;
+      settings?: () => AppSettings; lock?: Lock.LiveLock; index?: Pick<Index.TranscriptIndex, 'findLiveHolders'>;
+      onBlock?: (block: LimitBlock, o: { terminalId: string; conversationId: string }) => void;
+      usage?: { getAll(): AccountUsageState[] };
+      now?: () => number; newId?: () => string; killGraceMs?: number; pollMs?: number }>();
+    expectTypeOf<ConstructorParameters<typeof Terminal.TerminalManager>>().toEqualTypeOf<[o: Terminal.TerminalManagerOptions]>();
+    expectTypeOf<T['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string }>>();
+    expectTypeOf<T['write']>().toEqualTypeOf<(id: string, data: string) => void>();
+    expectTypeOf<T['resize']>().toEqualTypeOf<(id: string, cols: number, rows: number) => void>();
+    expectTypeOf<T['close']>().toEqualTypeOf<(id: string) => Promise<void>>();
+    expectTypeOf<T['switchAccount']>().toEqualTypeOf<(terminalId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }) => Promise<{ terminalId: string }>>();
+    expectTypeOf<T['dispose']>().toEqualTypeOf<() => Promise<void>>();
+
+    expectTypeOf<Register.IpcMainLike>().toEqualTypeOf<{
+      handle(channel: string, listener: (event: IpcMainInvokeEvent, ...args: any[]) => unknown): void; removeHandler(channel: string): void }>();
+    expectTypeOf<Register.EventTarget>().toEqualTypeOf<{ send(channel: string, ...args: unknown[]): void; isDestroyed(): boolean }>();
+    expectTypeOf<Register.RegisterIpcOptions>().toEqualTypeOf<{ isTrustedSender?: (event: IpcMainInvokeEvent) => boolean }>();
+    expectTypeOf<typeof Register.registerIpc>().toEqualTypeOf<
+      (ipc: Register.IpcMainLike, handlers: MuxHandlers | ((event: IpcMainInvokeEvent) => MuxHandlers), o?: Register.RegisterIpcOptions) => () => void>();
+    expectTypeOf<typeof Register.createEventSender>().toEqualTypeOf<(targets: () => Register.EventTarget[]) => (e: MuxEvent) => void>();
+  });
+});
+
+describe('ARCHITECTURE §5.11 git / §5.12 files / §5.13 repos', () => {
+  it('matches', () => {
+    expectTypeOf<Git.GitExec>().toEqualTypeOf<(args: string[], o: { cwd: string; input?: string; env: Record<string, string>; maxBuffer?: number; timeoutMs?: number })
+      => Promise<{ code: number; stdout: string; stderr: string }>>();
+    expectTypeOf<Git.GitServiceOptions>().toEqualTypeOf<{ baseEnv: () => Env; gitBinary?: string; exec?: Git.GitExec; watchDebounceMs?: number;
+      maxPatchBytes?: number; watch?: (dir: string, onChange: (relPath: string) => void) => () => void }>();
+    type G = Git.GitService;
+    expectTypeOf<G>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof Git.GitService>>().toEqualTypeOf<[o: Git.GitServiceOptions]>();
+    expectTypeOf<G['info']>().toEqualTypeOf<() => Promise<GitInstallInfo>>();
+    expectTypeOf<G['repoRoot']>().toEqualTypeOf<(cwd: string) => Promise<string | null>>();
+    expectTypeOf<G['status']>().toEqualTypeOf<MuxApi['git']['status']>();
+    expectTypeOf<G['diff']>().toEqualTypeOf<MuxApi['git']['diff']>();
+    expectTypeOf<G['commit']>().toEqualTypeOf<MuxApi['git']['commit']>();
+    expectTypeOf<G['branches']>().toEqualTypeOf<MuxApi['git']['branches']>();
+    expectTypeOf<G['lastCommit']>().toEqualTypeOf<(cwd: string) => Promise<{ subject: string; at: number } | null>>();
+    expectTypeOf<G['listFiles']>().toEqualTypeOf<(cwd: string) => Promise<string[]>>();
+    expectTypeOf<G['addWorktree']>().toEqualTypeOf<(o: { repo: string; branch: string; baseBranch?: string; root: string }) => Promise<WorktreeInfo>>();
+    expectTypeOf<G['listWorktrees']>().toEqualTypeOf<(repo: string) => Promise<{ path: string; branch?: string; head?: string }[]>>();
+    expectTypeOf<G['removeWorktree']>().toEqualTypeOf<(repo: string, worktreePath: string, opts?: { force?: boolean }) => Promise<void>>();
+    expectTypeOf<G['clone']>().toEqualTypeOf<(url: string, parentDir: string) => Promise<string>>();
+    expectTypeOf<G['watch']>().toEqualTypeOf<(cwd: string) => void>();
+    expectTypeOf<G['unwatch']>().toEqualTypeOf<(cwd: string) => void>();
+    expectTypeOf<G['dispose']>().toEqualTypeOf<() => void>();
+
+    expectTypeOf<Files.FileServiceOptions>().toEqualTypeOf<{ git: Git.GitService; maxReadBytes?: number; maxWalkEntries?: number;
+      realpath?: (p: string) => Promise<string> }>();
+    expectTypeOf<ConstructorParameters<typeof Files.FileService>>().toEqualTypeOf<[o: Files.FileServiceOptions]>();
+    expectTypeOf<Files.FileService['list']>().toEqualTypeOf<MuxApi['files']['list']>();
+    expectTypeOf<Files.FileService['read']>().toEqualTypeOf<MuxApi['files']['read']>();
+    expectTypeOf<Files.FileService['search']>().toEqualTypeOf<MuxApi['files']['search']>();
+    expectTypeOf<typeof Files.WALK_SKIP_DIRS>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<typeof Files.resolveInside>().toEqualTypeOf<(cwd: string, p: string, realpath?: (p: string) => Promise<string>) => Promise<string>>();
+    expectTypeOf<typeof Files.fuzzyScore>().toEqualTypeOf<(query: string, path: string) => number | null>();
+    expectTypeOf<typeof Files.languageForPath>().toEqualTypeOf<(path: string) => string | undefined>();
+
+    expectTypeOf<Repos.RecentReposOptions>().toEqualTypeOf<{ roots: () => string[]; git: Git.GitService; maxDepth?: number; limit?: number;
+      ttlMs?: number; now?: () => number }>();
+    expectTypeOf<ConstructorParameters<typeof Repos.RecentRepos>>().toEqualTypeOf<[o: Repos.RecentReposOptions]>();
+    expectTypeOf<Repos.RecentRepos['list']>().toEqualTypeOf<(o?: { refresh?: boolean }) => Promise<RecentRepo[]>>();
+    expectTypeOf<Repos.RecentRepos['discover']>().toEqualTypeOf<() => Promise<{ repos: RecentRepo[]; reposRoot?: string }>>();
+    expectTypeOf<typeof Repos.defaultReposRoots>().toEqualTypeOf<(home: string, exists: (p: string) => boolean) => string[]>();
+  });
+});
+
+describe('ARCHITECTURE §5.14 shell alias + MCP / §5.15 activity / §5.16 handoff', () => {
+  it('matches', () => {
+    type Deps = { home: string; shell?: string; readFile?: (p: string) => Promise<string | null>;
+      appendFile?: (p: string, text: string) => Promise<void>; writeFile?: (p: string, text: string) => Promise<void> };
+    expectTypeOf<ShellAlias.ShellAliasDeps>().toEqualTypeOf<Deps>();
+    expectTypeOf<typeof ShellAlias.APP_ALIAS_MARKER>().toEqualTypeOf<'# added by MuxCode'>();
+    expectTypeOf<ShellAlias.ShellKind>().toEqualTypeOf<'zsh' | 'bash' | 'fish'>();
+    expectTypeOf<typeof ShellAlias.shellKind>().toEqualTypeOf<(shell: string | undefined) => ShellAlias.ShellKind>();
+    expectTypeOf<typeof ShellAlias.rcFileFor>().toEqualTypeOf<(kind: ShellAlias.ShellKind, home: string) => string>();
+    expectTypeOf<typeof ShellAlias.aliasLine>().toEqualTypeOf<(o: { aliasName: string; configDir: string; home: string; kind: ShellAlias.ShellKind }) => string>();
+    expectTypeOf<typeof ShellAlias.findAliasLines>().toEqualTypeOf<
+      (content: string, aliasName: string) => { line: number; text: string; installedByApp: boolean }[]>();
+    expectTypeOf<typeof ShellAlias.previewShellAlias>().toEqualTypeOf<(o: { aliasName: string; configDir: string } & Deps) => Promise<ShellAliasPreview>>();
+    expectTypeOf<typeof ShellAlias.installShellAlias>().toEqualTypeOf<(o: { aliasName: string; configDir: string } & Deps) => Promise<ShellAliasInfo>>();
+    expectTypeOf<typeof ShellAlias.renameShellAlias>().toEqualTypeOf<
+      (o: { from: ShellAliasInfo; aliasName: string; configDir: string } & Deps) => Promise<ShellAliasInfo | null>>();
+
+    expectTypeOf<Mcp.McpListOptions>().toEqualTypeOf<{ configDir: string | null; home: string; cwd?: string; readFile?: (p: string) => Promise<string | null> }>();
+    expectTypeOf<typeof Mcp.listMcpServers>().toEqualTypeOf<(o: Mcp.McpListOptions) => Promise<McpServerInfo[]>>();
+    expectTypeOf<typeof Mcp.mergeLiveMcpStatus>().toEqualTypeOf<(servers: McpServerInfo[], initMcpServers: unknown) => McpServerInfo[]>();
+
+    expectTypeOf<Activity.ActivityFile>().toEqualTypeOf<{ version: 1; entries: ActivityEntry[] }>();
+    expectTypeOf<Activity.NewActivityEntry>().toEqualTypeOf<Omit<ActivityEntry, 'id' | 'ts'> & { ts?: number }>();
+    expectTypeOf<Activity.ActivityLogOptions>().toEqualTypeOf<{ store: Store.JsonStore<Activity.ActivityFile>; max?: number; now?: () => number; newId?: () => string }>();
+    type L = Activity.ActivityLog;
+    expectTypeOf<L>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof Activity.ActivityLog>>().toEqualTypeOf<[o: Activity.ActivityLogOptions]>();
+    expectTypeOf<L['load']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<L['add']>().toEqualTypeOf<(entry: Activity.NewActivityEntry) => ActivityEntry>();
+    expectTypeOf<L['list']>().toEqualTypeOf<(limit?: number) => ActivityEntry[]>();
+    expectTypeOf<L['flush']>().toEqualTypeOf<() => Promise<void>>();
+
+    expectTypeOf<typeof Handoff.SUMMARY_MODE_MIN_TOKENS>().toEqualTypeOf<100_000>();
+    expectTypeOf<typeof Handoff.recommendMode>().toEqualTypeOf<(contextTokens: number | undefined) => HandoffMode>();
+    expectTypeOf<typeof Handoff.buildHandoffPackage>().toEqualTypeOf<
+      (conversation: Conversation, items: ChatItem[], git: GitStatus | undefined, tasks: TaskItem[], now: number) => HandoffPackage>();
+    expectTypeOf<typeof Handoff.renderHandoffSummary>().toEqualTypeOf<(pkg: HandoffPackage, message?: string) => string>();
+    expectTypeOf<typeof Handoff.transcriptExcerpt>().toEqualTypeOf<(items: ChatItem[], maxChars?: number) => string>();
+    expectTypeOf<typeof Handoff.parseSectionsJson>().toEqualTypeOf<(text: string) => HandoffSections | null>();
+    expectTypeOf<Handoff.RegenerateOptions>().toEqualTypeOf<{ binary: string; account: { configDir: string | null }; baseEnv: Env; cwd: string;
+      package: HandoffPackage; excerpt: string; model?: string; timeoutMs?: number; spawn?: typeof Proc.ClaudeProcess.spawn; now?: () => number }>();
+    expectTypeOf<typeof Handoff.regenerateWithClaude>().toEqualTypeOf<(o: Handoff.RegenerateOptions) => Promise<HandoffPackage>>();
+  });
+});
+
+describe('ARCHITECTURE §4b protocol (v2 additions)', () => {
+  it('matches', () => {
+    expectTypeOf<Extract<HostControlRequest, { subtype: 'rename_session' }>>().toEqualTypeOf<
+      { subtype: 'rename_session'; title: string; source?: string; session_id?: string }>();
+    expectTypeOf<Extract<HostControlRequest, { subtype: 'mcp_status' }>>().toEqualTypeOf<{ subtype: 'mcp_status' }>();
+    // initialize never carries systemPrompt (§0 rule 5)
+    expectTypeOf<Extract<HostControlRequest, { subtype: 'initialize' }>>().not.toHaveProperty('systemPrompt');
+    expectTypeOf<SystemInitFrame>().toExtend<{ type: 'system'; subtype: 'init'; session_id: string; cwd: string; model?: string;
+      permissionMode?: string; mcp_servers?: { name: string; status: string }[]; claude_code_version?: string; apiKeySource?: string }>();
+  });
+});
+
+// Runtime half: every module named in §2b–§5.16 loads in plain node (no electron / node-pty at import time) and exports the
+// documented names with the documented kind. Constants that are part of the contract are compared by value.
+describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names', () => {
+  const fnNames = (mod: Record<string, unknown>, names: string[]) => names.filter((n) => typeof mod[n] !== 'function');
+
+  it('shared helpers', async () => {
+    const accounts = await import('@shared/accounts');
+    expect(fnNames(accounts, ['accountMonogram', 'accountAvailability'])).toEqual([]);
+    expect(accounts.ALIAS_RE.source).toBe('^[a-z0-9][a-z0-9-]{0,31}$');
+    expect(accounts.NEAR_LIMIT_PCT).toBe(85);
+    expect(fnNames(await import('@shared/transcript/tasks'), ['tasksFromItems'])).toEqual([]);
+    expect(fnNames(await import('@shared/transcript/mission'), ['missionStatus', 'missionActivity', 'activityFromItems', 'toolActivityText'])).toEqual([]);
+    expect(fnNames(await import('@shared/transcript/reducer'), ['createTranscriptState', 'applyFrame', 'applyRecord', 'itemsFromRecords', 'recordUuid', 'isChainRecord', 'takeRemovedIds', 'capStructured'])).toEqual([]);
+    expect(fnNames(await import('@shared/transcript/window'), ['historyWindow', 'earlierHistory', 'countMessages', 'taskSeed'])).toEqual([]);
+    expect(fnNames(await import('@shared/transcript/mission'), ['lastTurnMadeEdits'])).toEqual([]);
+    expect(fnNames(accounts, ['crossesOrgBoundary'])).toEqual([]);
+  });
+
+  it('main modules', async () => {
+    const git = await import('../../src/main/git/GitService');
+    expect(new git.GitService({ baseEnv: () => ({}) })).toBeInstanceOf(EventEmitter);
+    const files = await import('../../src/main/files/FileService');
+    expect(fnNames(files, ['FileService', 'resolveInside', 'fuzzyScore', 'languageForPath'])).toEqual([]);
+    expect([...files.WALK_SKIP_DIRS].sort()).toEqual(
+      ['node_modules', '.git', 'dist', 'build', 'out', '.next', '.turbo', '.cache', 'coverage', 'target', 'DerivedData', '.venv'].sort());
+    const repos = await import('../../src/main/repos/RecentRepos');
+    expect(fnNames(repos, ['RecentRepos', 'defaultReposRoots'])).toEqual([]);
+    const shellAlias = await import('../../src/main/accounts/shellAlias');
+    expect(shellAlias.APP_ALIAS_MARKER).toBe('# added by MuxCode');
+    expect(fnNames(shellAlias, ['shellKind', 'rcFileFor', 'aliasLine', 'findAliasLines', 'previewShellAlias', 'installShellAlias', 'renameShellAlias'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/accounts/mcp'), ['listMcpServers', 'mergeLiveMcpStatus'])).toEqual([]);
+    const activity = await import('../../src/main/activity/ActivityLog');
+    expect(fnNames(activity, ['ActivityLog'])).toEqual([]);
+    const handoff = await import('../../src/main/sessions/handoff');
+    expect(handoff.SUMMARY_MODE_MIN_TOKENS).toBe(100_000);
+    expect(fnNames(handoff, ['recommendMode', 'buildHandoffPackage', 'renderHandoffSummary', 'transcriptExcerpt', 'parseSectionsJson', 'regenerateWithClaude'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/claude/args'), ['sessionArgs', 'probeArgs', 'terminalArgs', 'oneShotArgs'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/settings'), ['defaultSettings', 'migrateSettings'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/accounts/scanner'), ['scanSystem'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/accounts/AccountService'), ['AccountService'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/sessions/ConversationStore'), ['ConversationStore'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/sessions/SessionManager'), ['SessionManager', 'stderrForUi'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/claude/stderrForUi'), ['stderrForUi', 'redactForUi'])).toEqual([]);
+    expect(fnNames(await import('@shared/permissions'), ['matchingPermissionSuggestions', 'canonicalJson'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/pageLifecycle'), ['trackPageLifecycle'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/sessions/history'), ['loadConversationItems', 'crossesOrgBoundary'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/sessions/notifier'), ['createElectronNotifier'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/terminal/TerminalManager'), ['TerminalManager'])).toEqual([]);
+    // integration (§5.10): the service graph, the handlers and the menu load without electron
+    expect(fnNames(await import('../../src/main/services'), ['createServices'])).toEqual([]);
+    const handlers = await import('../../src/main/ipc/handlers');
+    expect(fnNames(handlers, ['createHandlers', 'assertExternalUrl', 'assertAbsolutePath'])).toEqual([]);
+    expect(handlers.EXTERNAL_URL_PROTOCOLS).toEqual(['https:', 'http:', 'mailto:']);
+    expect(fnNames(await import('../../src/main/menu'), ['buildAppMenuTemplate'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/git/gitBinary'), ['resolveGitBinary', 'xcodeSelectOk', 'gitSearchDirs'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/windowState'), ['restoreBounds', 'migrateWindowState'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/claude/keychain'), ['createJsonFileKeychain'])).toEqual([]);
+    const naming = await import('../../src/main/accounts/naming');
+    expect(naming.ACCOUNT_PALETTE).toEqual(['#D97757', '#8C7AE6', '#4E9F72', '#5B8DEF', '#C99A45', '#D66BA0']);
+  });
+});

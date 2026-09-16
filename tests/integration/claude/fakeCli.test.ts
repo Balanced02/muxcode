@@ -1,0 +1,246 @@
+// CLI core against the fake CLI in a temp HOME (ARCHITECTURE §5.2–§5.5, §7; TF 1.5, 4.7, 5.6).
+// Real profiles are never touched: HOME/MUXCODE_HOME point at a temp dir and the fake CLI refuses real ~/.claude* paths.
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { probeArgs, sessionArgs } from '../../../src/main/claude/args';
+import { ClaudeProcess, ControlRequestError } from '../../../src/main/claude/ClaudeProcess';
+import { probeAccount } from '../../../src/main/claude/probe';
+import { buildChildEnv } from '../../../src/main/env/childEnv';
+import {
+  addProfile, FAKE_CLAUDE_BIN, fakeClaudeEnv, listTranscripts, makeTempHome, makeUsage, readInvocationLog, setScenario, setUsage,
+  writeDefaultProfile, type InvocationLogLine, type TempHome,
+} from '../../fixtures/home.mjs';
+
+let h: TempHome;
+let logFile: string;
+let probeCwd: string;
+let projectCwd: string;
+let workDir: string;
+let defaultDir: string;
+const savedMuxHome = process.env.MUXCODE_HOME;
+const NOW = Date.now();
+
+/** Env a developer shell could leak into the app; every one of these must be scrubbed. */
+const LEAK_BAIT = {
+  CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SESSION_ID: 'parent-session', ANTHROPIC_API_KEY: 'fake-not-a-key',
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', CLAUDE_CONFIG_DIR: '/Users/alex/.claude-other', CLAUDE_CODE_OAUTH_TOKEN: 'fake-not-a-token',
+  CLAUDE_CODE_RETRY_WATCHDOG: '1', AI_AGENT: 'claude', NODE_OPTIONS: '--max-old-space-size=4096', DEBUG: '1',
+};
+
+function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
+  return { ...LEAK_BAIT, ...fakeClaudeEnv(h.home, { extra: { FAKE_CLAUDE_LOG: logFile, ...extra } }) };
+}
+
+function logFor(pid: number | undefined): InvocationLogLine | undefined {
+  return readInvocationLog(logFile).find((l) => l.pid === pid);
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+beforeAll(() => {
+  h = makeTempHome();
+  process.env.MUXCODE_HOME = h.home;
+  logFile = h.path('fake-claude.log');
+  probeCwd = h.path('Library/Application Support/MuxCode/probe');
+  projectCwd = h.path('Projects/harbor');
+  mkdirSync(probeCwd, { recursive: true });
+  mkdirSync(projectCwd, { recursive: true });
+  defaultDir = writeDefaultProfile(h.home, {
+    account: { email: 'alex@example.com', orgType: 'claude_max' },
+    usage: makeUsage({ fiveHour: 12, sevenDay: 40, now: NOW }),
+  }).dir;
+  workDir = addProfile(h.home, 'work', {
+    account: { email: 'work@example.com', orgType: 'claude_team', orgName: 'Acme Ltd' },
+    usage: makeUsage({ fiveHour: 91, sevenDay: 63, sevenDayOpus: 100, now: NOW }),
+  }).dir;
+});
+
+afterAll(() => {
+  if (savedMuxHome === undefined) delete process.env.MUXCODE_HOME;
+  else process.env.MUXCODE_HOME = savedMuxHome;
+  h?.cleanup();
+});
+
+describe('probeAccount', () => {
+  it('default profile: account, models and .fake-usage.json usage; clean env with CLAUDE_CONFIG_DIR unset', async () => {
+    const r = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, baseEnv: baseEnv(), cwd: probeCwd, usage: true });
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    expect(r.durationMs).toBeGreaterThan(0);
+    expect(r.account).toEqual({ email: 'alex@example.com', organization: "alex@example.com's Organization", subscriptionType: 'Claude Max', apiProvider: 'firstParty' });
+    expect(r.models?.length).toBeGreaterThan(0);
+    for (const m of r.models!) expect(typeof m.value).toBe('string');
+    expect(r.usage?.rate_limits?.five_hour?.utilization).toBe(12);
+    expect(r.usage?.rate_limits?.seven_day?.utilization).toBe(40);
+
+    const lines = readInvocationLog(logFile).filter((l) => l.CLAUDE_CONFIG_DIR === null);
+    expect(lines).toHaveLength(1);
+    const line = lines[0];
+    expect(line.argv).toEqual(probeArgs());
+    expect(line.leakedKeys).toEqual([]);
+    expect(line.hasUser).toBe(true);
+    expect(line.hasHome).toBe(true);
+    expect(line.CLAUDE_CODE_ENTRYPOINT).toBe('sdk-ts');
+    expect(line.cwd).toBe(probeCwd);
+    expect(listTranscripts(defaultDir)).toEqual([]);   // TF 4.7: a probe leaves no transcript
+    expect(alive(line.pid)).toBe(false);
+  });
+
+  it('custom profile: exact CLAUDE_CONFIG_DIR, its own account and usage', async () => {
+    const r = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: workDir, baseEnv: baseEnv(), cwd: probeCwd, usage: true });
+    expect(r.ok).toBe(true);
+    expect(r.account).toMatchObject({ email: 'work@example.com', organization: 'Acme Ltd', subscriptionType: 'Claude Team' });
+    expect(r.usage?.rate_limits?.five_hour?.utilization).toBe(91);
+    expect(r.usage?.rate_limits?.seven_day_opus?.utilization).toBe(100);
+
+    const lines = readInvocationLog(logFile).filter((l) => l.CLAUDE_CONFIG_DIR === workDir);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].leakedKeys).toEqual([]);
+    expect(lines[0].hasUser && lines[0].hasHome).toBe(true);
+    expect(listTranscripts(workDir)).toEqual([]);
+  });
+
+  it('initialize only (usage: false) sends no get_usage', async () => {
+    setUsage(workDir, makeUsage({ fiveHour: 5, now: NOW }));
+    const r = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: workDir, baseEnv: baseEnv({ FAKE_CLAUDE_HANG: 'get_usage' }), cwd: probeCwd, usage: false, timeoutMs: 5000 });
+    expect(r.ok).toBe(true);
+    expect(r.usage).toBeUndefined();
+    expect(r.account?.email).toBe('work@example.com');
+  });
+
+  it('overall timeout -> ok:false, process killed, never throws', async () => {
+    const before = readInvocationLog(logFile).length;
+    const t0 = Date.now();
+    const r = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, baseEnv: baseEnv({ FAKE_CLAUDE_HANG: 'get_usage' }), cwd: probeCwd, usage: true, timeoutMs: 800 });
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/timed out after 800 ms/);
+    expect(r.account?.email).toBe('alex@example.com');    // initialize had answered
+    expect(Date.now() - t0).toBeLessThan(5000);
+    const line = readInvocationLog(logFile)[before];
+    expect(alive(line.pid)).toBe(false);
+  });
+
+  it('startup failure, missing binary and invalid config dirs -> ok:false with a useful error', async () => {
+    const crash = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, cwd: probeCwd, usage: true,
+      baseEnv: baseEnv({ FAKE_CLAUDE_EXIT_ON_START: '2', FAKE_CLAUDE_EXIT_MESSAGE: 'fake startup failure' }) });
+    expect(crash.ok).toBe(false);
+    expect(crash.error).toMatch(/exited \(code 2\)/);
+    expect(crash.error).toMatch(/fake startup failure/);
+
+    const missing = await probeAccount({ binary: h.path('no-such-claude'), configDir: null, cwd: probeCwd, usage: true, baseEnv: baseEnv() });
+    expect(missing.ok).toBe(false);
+    expect(missing.error).toMatch(/could not be started|ENOENT/);
+
+    const before = readInvocationLog(logFile).length;
+    for (const configDir of ['', '~/.claude-work', `${workDir}/`, h.path('.claude')]) {
+      const r = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir, cwd: probeCwd, usage: false, baseEnv: baseEnv() });
+      expect(r.ok, configDir).toBe(false);
+      expect(r.error).toMatch(/CLAUDE_CONFIG_DIR/);
+    }
+    expect(readInvocationLog(logFile)).toHaveLength(before);   // nothing was spawned
+  });
+});
+
+describe('ClaudeProcess session against the fake CLI', () => {
+  it('a turn yields system/init, stream_event, assistant, result; unknown control subtype rejects; closing stdin exits 0', async () => {
+    const sessionId = randomUUID();
+    const frames: any[] = [];
+    const env = buildChildEnv(baseEnv(), { configDir: workDir });
+    const proc = ClaudeProcess.spawn({
+      binary: FAKE_CLAUDE_BIN, cwd: projectCwd, env,
+      args: sessionArgs({ permissionMode: 'default', sessionId, includePartialMessages: true, model: 'sonnet' }),
+      onFrame: (f) => frames.push(f),
+    });
+    try {
+      const init = await proc.request('initialize');
+      expect(init.account.email).toBe('work@example.com');
+      expect(init.current_permission_mode).toBe('default');
+
+      proc.sendUser('hello from Harbor');
+      const t0 = Date.now();
+      while (!frames.some((f) => f.type === 'result')) {
+        if (Date.now() - t0 > 10_000) throw new Error(`no result; frames: ${frames.map((f) => f.type).join(',')}`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const types = frames.map((f) => (f.type === 'system' ? `system/${f.subtype}` : f.type));
+      for (const t of ['system/init', 'stream_event', 'assistant', 'result']) expect(types).toContain(t);
+      expect(types.indexOf('system/init')).toBeLessThan(types.indexOf('assistant'));
+      expect(types).not.toContain('keep_alive');
+      expect(types).not.toContain('control_response');
+      const initFrame = frames.find((f) => f.type === 'system' && f.subtype === 'init');
+      expect(initFrame.session_id).toBe(sessionId);
+      const text = frames.filter((f) => f.type === 'assistant').flatMap((f) => f.message.content).filter((b: any) => b.type === 'text').map((b: any) => b.text).join('');
+      expect(text).toBe('Echo: hello from Harbor');
+      expect(frames.find((f) => f.type === 'result').is_error).toBe(false);
+
+      const err = await proc.request('no_such_subtype').catch((e) => e);
+      expect(err).toBeInstanceOf(ControlRequestError);
+      expect(err.message).toBe('Unsupported control request subtype: no_such_subtype');
+      const ctx = await proc.request('get_context_usage');
+      expect(ctx.totalTokens).toBeGreaterThan(0);
+
+      proc.closeInput();
+      expect(await proc.waitForExit(5000)).toEqual({ code: 0, signal: null });
+      expect(listTranscripts(workDir).map((t) => t.sessionId)).toContain(sessionId);
+      const line = logFor(proc.pid);
+      expect(line?.leakedKeys).toEqual([]);
+      expect(line?.CLAUDE_CONFIG_DIR).toBe(workDir);
+      expect(line?.CLAUDE_CODE_ENTRYPOINT).toBe('sdk-ts');
+    } finally {
+      proc.kill('SIGKILL');
+      await proc.waitForExit(1000);
+    }
+  });
+
+  it('permission round trip: can_use_tool arrives via onFrame and respond() continues the turn; keep_alive is dropped', async () => {
+    setScenario(defaultDir, 'permission');
+    const frames: any[] = [];
+    let proc!: ClaudeProcess;
+    proc = ClaudeProcess.spawn({
+      binary: FAKE_CLAUDE_BIN, cwd: projectCwd, env: buildChildEnv(baseEnv({ FAKE_CLAUDE_SLOW_MS: '1600' }), { configDir: null }),
+      args: sessionArgs({ permissionMode: 'default', sessionId: randomUUID() }),
+      onFrame: (f) => {
+        frames.push(f);
+        if (f.type === 'control_request' && f.request.subtype === 'can_use_tool') {
+          proc.respond(f.request_id, { behavior: 'allow', updatedInput: f.request.input, toolUseID: f.request.tool_use_id });
+        }
+      },
+    });
+    try {
+      await proc.request('initialize');
+      proc.sendUser('please write the file');
+      const t0 = Date.now();
+      while (!frames.some((f) => f.type === 'result')) {
+        if (Date.now() - t0 > 10_000) throw new Error('no result');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(frames.some((f) => f.type === 'control_request' && f.request.subtype === 'can_use_tool')).toBe(true);
+      const final = frames.filter((f) => f.type === 'assistant').at(-1);
+      expect(final.message.content[0].text).toBe('Created fake-output.txt.');
+
+      setScenario(defaultDir, 'slow');
+      frames.length = 0;
+      proc.sendUser('slowly');
+      const t1 = Date.now();
+      while (!frames.some((f) => f.type === 'result')) {
+        if (Date.now() - t1 > 10_000) throw new Error('no slow result');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(frames.map((f) => f.type)).not.toContain('keep_alive');
+      proc.closeInput();
+      expect((await proc.waitForExit(5000)).code).toBe(0);
+    } finally {
+      setScenario(defaultDir, null);
+      proc.kill('SIGKILL');
+      await proc.waitForExit(1000);
+    }
+  }, 20_000);
+});

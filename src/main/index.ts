@@ -1,0 +1,335 @@
+// MuxCode main process bootstrap (docs/ARCHITECTURE.md §1, §5.10): single instance, the window (bounds persisted), the
+// application menu, the service graph (src/main/services.ts) behind IPC, and the quit sequence.
+
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, screen, session, shell,
+  type IpcMainInvokeEvent, type OpenDialogOptions,
+} from 'electron';
+import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel, type MenuAction, type MuxEvent, type MuxHandlers } from '@shared/ipc';
+import { createJsonFileKeychain } from './claude/keychain';
+import { assertExternalUrl } from './ipc/handlers';
+import { createEventSender, registerIpc } from './ipc/register';
+import { buildAppMenuTemplate } from './menu';
+import { trackPageLifecycle } from './pageLifecycle';
+import { homeDir, userDataDir } from './paths';
+import { createServices, type Services } from './services';
+import { createElectronNotifier } from './sessions/notifier';
+import { JsonStore } from './store/jsonStore';
+import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, type WindowStateFile } from './windowState';
+
+app.setName('MuxCode');
+
+// Tests (and anyone who wants an isolated instance) point Electron's own userData at a temp dir.
+// Must happen before requestSingleInstanceLock(), which is scoped to the userData dir.
+if (process.env.MUXCODE_USER_DATA) {
+  app.setPath('userData', process.env.MUXCODE_USER_DATA);
+}
+
+const DEV = !app.isPackaged;
+// Dev-only preview: MUXCODE_PREVIEW_MOCK=<scenario> runs the UI on the in-memory mock (src/renderer/src/mock) and builds no services.
+const previewMock = DEV ? process.env.MUXCODE_PREVIEW_MOCK || undefined : undefined;
+const devUrl = DEV ? process.env.ELECTRON_RENDERER_URL || undefined : undefined;
+const rendererIndex = path.join(__dirname, '../renderer/index.html');
+
+// DESIGN §2 `bg` tokens (globals.css --mux-bg), so the window never flashes a different colour before the renderer paints.
+const DARK_BG = '#0D0E10';
+const LIGHT_BG = '#FAFAF9';
+/** The quit sequence gets this long before the app exits anyway (a hung CLI or git must not keep MuxCode open). */
+const QUIT_TIMEOUT_MS = 10_000;
+
+let mainWindow: BrowserWindow | null = null;
+let services: Services | undefined;
+/** Set in whenReady: resolves with the services (undefined on the preview mock); rejects with a startup failure. */
+let servicesReady: Promise<Services | undefined> | undefined;
+let windowState: JsonStore<WindowStateFile> | undefined;
+/** webContents ids whose page finished loading (menu actions and startup notices can be delivered). */
+const loadedContents = new Set<number>();
+const pendingMenuActions = new Map<number, MenuAction[]>();
+
+/** Renderer permissions (Electron session permission handlers) the app grants: everything else is denied. */
+const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set(['clipboard-sanitized-write']);
+
+function isAllowedPermission(permission: string): boolean {
+  return ALLOWED_PERMISSIONS.has(permission);
+}
+
+function windowBackground(): string {
+  return nativeTheme.shouldUseDarkColors ? DARK_BG : LIGHT_BG;
+}
+
+/** The renderer page this app loads (dev server origin, or out/renderer/index.html); anything else is not trusted. */
+function isAppUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (devUrl) return u.origin === new URL(devUrl).origin;
+    return u.protocol === 'file:' && path.normalize(fileURLToPath(u)) === path.normalize(rendererIndex);
+  } catch {
+    return false;
+  }
+}
+
+/** IPC only from the main frame of one of our windows showing the app page (§5.10). */
+function isTrustedSender(e: IpcMainInvokeEvent): boolean {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || win.isDestroyed()) return false;
+  const frame = e.senderFrame;
+  const main = e.sender.mainFrame;
+  if (!frame || frame.processId !== main.processId || frame.routingId !== main.routingId) return false;
+  return isAppUrl(frame.url);
+}
+
+/** Handlers for a sender. Until the services exist, calls wait for them (a startup failure rejects with its message). */
+function resolveHandlers(e: IpcMainInvokeEvent): MuxHandlers {
+  const owner = String(e.sender.id);
+  return services ? services.handlersFor(owner) : waitingHandlers(owner);
+}
+
+function waitingHandlers(owner: string): MuxHandlers {
+  const api: Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>> = {};
+  for (const channel of IPC_CHANNELS) {
+    const { group, method } = splitChannel(channel);
+    (api[group] ??= {})[method] = async (...args: unknown[]) => {
+      const s = await servicesReady;
+      if (!s) throw new Error('MuxCode services are not running (preview mock)');
+      const target = s.handlersFor(owner)[group] as unknown as Record<string, (...a: unknown[]) => unknown>;
+      return target[method]!.apply(target, args);
+    };
+  }
+  return api as unknown as MuxHandlers;
+}
+
+async function startServices(): Promise<Services> {
+  const home = homeDir();
+  // An isolated instance (MUXCODE_HOME, e.g. E2E) must not run the real user's rc files, and a test keychain replaces the login
+  // keychain there (unpackaged builds only): ARCHITECTURE §0 rule 8.
+  const isolated = !!process.env.MUXCODE_HOME;
+  const keychainFile = DEV ? process.env.MUXCODE_KEYCHAIN_FILE || undefined : undefined;
+  const pickOptions: OpenDialogOptions = { properties: ['openDirectory', 'createDirectory'] };
+  const s = await createServices({
+    home,
+    userData: userDataDir(),
+    electron: {
+      appVersion: app.getVersion(),
+      platform: process.platform,
+      openExternal: (url) => shell.openExternal(url),
+      async pickDirectory() {
+        const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+        const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, pickOptions) : await dialog.showOpenDialog(pickOptions);
+        return r.canceled ? null : r.filePaths[0] ?? null;
+      },
+      revealPath: (p) => shell.showItemInFolder(p),
+      copyText: (text) => clipboard.writeText(text),
+    },
+    ...(isolated ? { baseEnv: { ...process.env } } : {}),
+    ...(keychainFile ? { keychain: createJsonFileKeychain(keychainFile) } : {}),
+    notifier: createElectronNotifier({ Notification, BrowserWindow }),
+    // Native UI (menus, dialogs, the traffic lights and the window background) follows the app theme setting.
+    onSettingsChanged: (settings) => {
+      nativeTheme.themeSource = settings.theme;
+    },
+  });
+  nativeTheme.themeSource = s.settings().theme;
+  services = s;
+  s.onEvent(createEventSender(() => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) => w.webContents)));
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && loadedContents.has(win.webContents.id)) sendStartupNotices(win, s);
+  }
+  s.start();
+  return s;
+}
+
+function sendStartupNotices(win: BrowserWindow, s: Services): void {
+  for (const n of s.startupNotices()) sendEvent(win, n);
+}
+
+function sendEvent(win: BrowserWindow, e: MuxEvent): void {
+  if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(EVENT_CHANNEL, e);
+}
+
+function saveWindowState(win: BrowserWindow): void {
+  if (!windowState || win.isDestroyed()) return;
+  const maximized = win.isMaximized();
+  const fullScreen = win.isFullScreen();
+  windowState.set({
+    version: 1, bounds: maximized || fullScreen ? win.getNormalBounds() : win.getBounds(),
+    ...(maximized ? { maximized: true } : {}), ...(fullScreen ? { fullScreen: true } : {}),
+  });
+}
+
+function createMainWindow(): BrowserWindow {
+  const saved = windowState?.get();
+  const bounds = restoreBounds(saved?.bounds, screen.getAllDisplays().map((d) => d.workArea));
+  const win = new BrowserWindow({
+    title: 'MuxCode',
+    ...bounds,
+    minWidth: MIN_WINDOW_SIZE.width,
+    minHeight: MIN_WINDOW_SIZE.height,
+    show: false,
+    titleBarStyle: 'hiddenInset',
+    // Native buttons are ~14 px tall: y = (40 px title bar - 14) / 2 centres them on the title-bar controls (DESIGN §0 R1).
+    trafficLightPosition: { x: 14, y: 13 },
+    backgroundColor: windowBackground(),
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  win.once('ready-to-show', () => {
+    if (saved?.maximized) win.maximize();
+    win.show();
+  });
+
+  for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const) {
+    win.on(event as 'resize', () => saveWindowState(win));
+  }
+  win.on('close', () => saveWindowState(win));
+
+  const contents = win.webContents;
+  const contentsId = contents.id;
+  const owner = String(contentsId);
+
+  // Links open in the default browser (http/https/mailto only); the window itself never navigates away from the app.
+  contents.setWindowOpenHandler(({ url }) => {
+    try {
+      void shell.openExternal(assertExternalUrl(url));
+    } catch {
+      /* refused scheme */
+    }
+    return { action: 'deny' };
+  });
+  contents.on('will-navigate', (event, url) => {
+    if (url !== contents.getURL()) event.preventDefault();
+  });
+
+  // Per-window resources (git watch refs, terminals) are released when the page really goes away: a committed navigation or reload, an
+  // error page, a crash or close (§5.10). Not on did-start-navigation: it also fires for a navigation will-navigate cancels (a file
+  // dropped outside a drop zone), which would kill the window's terminals while the page stays (pageLifecycle.ts).
+  trackPageLifecycle(contents, {
+    onPageGone: () => {
+      loadedContents.delete(contentsId);
+      void services?.releaseOwner(owner);
+    },
+    onLoaded: () => {
+      loadedContents.add(contentsId);
+      if (services) sendStartupNotices(win, services);
+      const queued = pendingMenuActions.get(contentsId) ?? [];
+      pendingMenuActions.delete(contentsId);
+      for (const action of queued) sendEvent(win, { type: 'menu', action });
+    },
+    onDestroyed: () => pendingMenuActions.delete(contentsId),
+  });
+
+  if (devUrl) {
+    void win.loadURL(previewMock ? `${devUrl}?mock=${encodeURIComponent(previewMock)}` : devUrl);
+  } else {
+    void win.loadFile(rendererIndex, previewMock ? { search: `mock=${previewMock}` } : undefined);
+  }
+
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+  return win;
+}
+
+/** Shows the main window (re-creating it after it was closed, macOS keeps the app running). */
+function showMainWindow(): BrowserWindow {
+  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
+  else {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  }
+  return mainWindow;
+}
+
+/** One `menu` event to the focused window (or the main window, re-created when needed); delivered once the page has loaded. */
+function sendMenuAction(action: MenuAction): void {
+  const focused = BrowserWindow.getFocusedWindow();
+  const win = focused && !focused.isDestroyed() ? focused : showMainWindow();
+  const id = win.webContents.id;
+  if (loadedContents.has(id)) sendEvent(win, { type: 'menu', action });
+  else pendingMenuActions.set(id, [...(pendingMenuActions.get(id) ?? []), action]);
+}
+
+function installMenu(): void {
+  const template = buildAppMenuTemplate({
+    appName: 'MuxCode',
+    dev: DEV,
+    send: sendMenuAction,
+    openExternal: (url) => void shell.openExternal(url),
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+nativeTheme.on('updated', () => {
+  for (const w of BrowserWindow.getAllWindows()) w.setBackgroundColor(windowBackground());
+});
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (app.isReady()) showMainWindow();
+  });
+
+  app.whenReady().then(async () => {
+    app.setAboutPanelOptions({ applicationName: 'MuxCode', applicationVersion: app.getVersion() });
+    // Electron grants renderer permission requests by default. The app needs none (clipboard and notifications go through main), except
+    // the sanitized clipboard write the preview mock uses (no more than app.copyText already allows).
+    session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(isAllowedPermission(permission)));
+    session.defaultSession.setPermissionCheckHandler((_contents, permission) => isAllowedPermission(permission));
+    windowState = new JsonStore<WindowStateFile>({
+      path: path.join(userDataDir(), 'window-state.json'), defaults: () => ({ version: 1 }), migrate: migrateWindowState,
+    });
+    await windowState.load().catch(() => undefined);
+    installMenu();
+
+    if (previewMock) {
+      servicesReady = Promise.resolve(undefined);
+    } else {
+      servicesReady = startServices();
+      servicesReady.catch((err: unknown) => console.error('[muxcode] starting services failed', err));
+      registerIpc(ipcMain, resolveHandlers, { isTrustedSender });
+    }
+
+    mainWindow = createMainWindow();
+
+    powerMonitor.on('resume', () => services?.usage.syncAccounts());
+    // Clicking the Dock icon with no window open (macOS keeps the app running after the last window closes) opens a new one.
+    app.on('activate', () => {
+      showMainWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  // Quit sequence (§5.10): stop polling, stop sessions and terminals gracefully, flush every store; bounded by QUIT_TIMEOUT_MS.
+  let quitState: 'running' | 'stopping' | 'done' = 'running';
+  app.on('before-quit', (event) => {
+    if (quitState === 'done') return;
+    event.preventDefault();
+    if (quitState === 'stopping') return;
+    quitState = 'stopping';
+    for (const w of BrowserWindow.getAllWindows()) saveWindowState(w);
+    const shutdown = (async () => {
+      const s = services ?? (servicesReady ? await Promise.race([servicesReady.catch(() => undefined), delay(QUIT_TIMEOUT_MS / 2)]) : undefined);
+      await Promise.allSettled([s?.dispose(), windowState?.flush()]);
+    })();
+    void Promise.race([shutdown, delay(QUIT_TIMEOUT_MS)]).then(() => {
+      quitState = 'done';
+      app.quit();
+    });
+  });
+}
+
+function delay(ms: number): Promise<undefined> {
+  return new Promise((resolve) => setTimeout(() => resolve(undefined), ms));
+}

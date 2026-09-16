@@ -1,0 +1,575 @@
+// The main-process service graph and IPC handlers (ARCHITECTURE §5.10) against the fake CLI, a temp HOME (a default profile +
+// one shell-alias profile), a temp userData dir, a fake keychain and a temp git repository. No Electron: createServices() takes the
+// Electron bindings as recorders. One or more calls per MuxApi group, plus the guards and the per-window release.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IPC_CHANNELS, splitChannel, type MuxEvent, type MuxHandlers } from '@shared/ipc';
+import type { AccountUsageState, LiveSessionState } from '@shared/models';
+import type { KeychainProbe } from '../../../src/main/claude/keychain';
+import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
+import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
+import {
+  addProfile, aliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, readInvocationLog, writeDefaultProfile, writeRcFile,
+  writeTranscript, type ProfileInfo, type TempHome,
+} from '../../fixtures/home.mjs';
+import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
+import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
+
+const USER = 'alex';
+const TEAM_MODELS = [
+  { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5 with 1M context · Best for everyday, complex tasks' },
+  { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5 · Efficient for routine tasks' },
+  { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+];
+const LEAK_BAIT = { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_API_KEY: 'fake-not-a-key', AI_AGENT: 'claude' };
+
+let h: TempHome;
+let outside: string;
+let userData: string;
+let logFile: string;
+let gitFx: GitFixture;
+let repo: string;
+let work: ProfileInfo;
+let blankDir: string;
+let pty: ChildPtyFactory;
+let s: Services;
+let api: MuxHandlers;
+let events: MuxEvent[];
+let calls: { openExternal: string[]; revealed: string[]; copied: string[] };
+const savedMuxHome = process.env.MUXCODE_HOME;
+
+const keychain: KeychainProbe = { itemExists: async () => false, listServices: async () => [] };
+
+function electron(): ElectronBindings {
+  return {
+    appVersion: '0.1.0-test', platform: 'darwin',
+    openExternal: async (url) => void calls.openExternal.push(url),
+    pickDirectory: async () => repo,
+    revealPath: (p) => void calls.revealed.push(p),
+    copyText: (t) => void calls.copied.push(t),
+  };
+}
+
+/** path -> sha256 of every file under dir (profile write detection). */
+function snapshot(dir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (d: string) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) out.set(p, createHash('sha256').update(fs.readFileSync(p)).digest('hex'));
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+async function waitFor<T>(fn: () => T | undefined | null | false, what: string, timeoutMs = 15_000): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+const lastState = (conversationId: string): LiveSessionState | undefined => {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type === 'session.state' && e.state.conversationId === conversationId) return e.state;
+  }
+  return undefined;
+};
+
+beforeEach(async () => {
+  h = makeTempHome({ prefix: 'muxcode-handlers-' });
+  outside = makeTempDir('muxcode-handlers-out-');
+  userData = path.join(outside, 'userData');
+  fs.mkdirSync(userData, { recursive: true });
+  logFile = path.join(outside, 'fake-claude.log');
+  process.env.MUXCODE_HOME = h.home;
+  const now = Date.now();
+  writeDefaultProfile(h.home, { account: { email: 'alex@example.com', orgType: 'claude_max' }, usage: makeUsage({ fiveHour: 12, sevenDay: 40, now }) });
+  work = addProfile(h.home, 'work', {
+    account: { email: 'alex@acme.example', orgType: 'claude_team', orgName: 'Acme Ltd' }, models: TEAM_MODELS,
+    usage: makeUsage({ fiveHour: 30, sevenDay: 55, subscriptionType: 'team', now }),
+  });
+  // An alias to a dir that exists but has no global config: listed by the scan, never given to `claude auth status`.
+  blankDir = path.join(h.home, '.claude-blank');
+  fs.mkdirSync(blankDir);
+  writeRcFile(h.home, '.zshrc', ['# test rc', aliasLine('claude-work', '~/.claude-work'), aliasLine('claude-blank', '~/.claude-blank')]);
+
+  gitFx = makeGitFixture('muxcode-handlers-git-');
+  repo = gitFx.initRepo('harbor', { 'README.md': '# Harbor\n', 'src/app.ts': 'export const app = 1;\n' });
+  pty = childPtyFactory();
+  events = [];
+  calls = { openExternal: [], revealed: [], copied: [] };
+
+  s = await createServices({
+    home: h.home, userData, user: USER, electron: electron(), keychain,
+    baseEnv: {
+      ...LEAK_BAIT, ...fakeClaudeEnv(h.home, { extra: { FAKE_CLAUDE_LOG: logFile } }), SHELL: '/bin/sh',
+      GIT_CONFIG_GLOBAL: gitFx.gitconfig, GIT_CONFIG_NOSYSTEM: '1',
+    },
+    resolveBinary: async () => ({ path: FAKE_CLAUDE_BIN, version: '2.1.273', source: 'env' }),
+    gitBinaryDeps: { developerToolsInstalled: async () => true },
+    probeDir: path.join(userData, 'probe'), loginDir: path.join(userData, 'login'),
+    gitWatch: () => () => {}, ptySpawn: pty.spawn, storeDebounceMs: 5,
+  });
+  fs.mkdirSync(path.join(userData, 'probe'), { recursive: true });
+  s.onEvent((e) => events.push(e));
+  api = s.handlersFor('window-1');
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await s?.dispose();
+  await pty?.killAll();
+  gitFx?.cleanup();
+  h?.cleanup();
+  fs.rmSync(outside, { recursive: true, force: true });
+  if (savedMuxHome === undefined) delete process.env.MUXCODE_HOME;
+  else process.env.MUXCODE_HOME = savedMuxHome;
+});
+
+/** Scan + import both signed-in profiles, like onboarding does. */
+async function onboard() {
+  const scan = await api.setup.scan();
+  const def = scan.candidates.find((c) => c.configDir === null)!;
+  const team = scan.candidates.find((c) => c.configDir === work.configDir)!;
+  const list = await api.setup.importCandidates([{ key: def.key, alias: def.proposedAlias }, { key: team.key, alias: team.proposedAlias }]);
+  await api.setup.completeOnboarding();
+  return { scan, personal: list.find((a) => a.configDir === null)!, team: list.find((a) => a.configDir === work.configDir)! };
+}
+
+describe('handlers', () => {
+  it('cover every MuxApi method (IPC_CHANNELS)', () => {
+    const missing = IPC_CHANNELS.filter((channel) => {
+      const { group, method } = splitChannel(channel);
+      return typeof (api[group] as unknown as Record<string, unknown>)[method] !== 'function';
+    });
+    expect(missing).toEqual([]);
+    expect(s.handlersFor('window-1')).toBe(api);
+    expect(s.handlersFor('window-2')).not.toBe(api);
+  });
+
+  it('app: real AppInfo, validated settings, guarded shell calls', async () => {
+    const info = await api.app.getInfo();
+    expect(info).toMatchObject({ name: 'MuxCode', version: '0.1.0-test', platform: 'darwin', home: h.home, userDataDir: userData });
+    expect(info.binary).toMatchObject({ path: FAKE_CLAUDE_BIN, version: '2.1.273' });
+    expect(info.settings.onboardingComplete).toBe(false);
+    expect(info.git?.installed).toBe(true);
+    expect(info.git?.userName).toBe('Alex');
+
+    const next = await api.app.updateSettings({ idlePollMinutes: 15, worktreesRoot: 'relative/path' } as never);
+    expect(next.idlePollMinutes).toBe(15);
+    expect(next.worktreesRoot).toBe(`${h.home}/.muxcode/worktrees`);   // a relative path falls back to the default
+    await s.dispose();
+    expect(JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8')).idlePollMinutes).toBe(15);
+  });
+
+  it('app: openExternal only opens http/https/mailto, revealPath only absolute paths', async () => {
+    await api.app.openExternal('https://claude.ai/oauth/authorize?code=true');
+    await api.app.openExternal('mailto:alex@example.com');
+    await expect(api.app.openExternal('file:///etc/passwd')).rejects.toThrow(/file:/);
+    await expect(api.app.openExternal('javascript:alert(1)')).rejects.toThrow();
+    await expect(api.app.openExternal('not a url')).rejects.toThrow();
+    expect(calls.openExternal).toEqual(['https://claude.ai/oauth/authorize?code=true', 'mailto:alex@example.com']);
+
+    await api.app.revealPath(repo);
+    await expect(api.app.revealPath('relative/dir')).rejects.toThrow(/absolute/);
+    expect(calls.revealed).toEqual([repo]);
+    await api.app.copyText('claude --resume abc');
+    expect(calls.copied).toEqual(['claude --resume abc']);
+    expect(await api.app.pickDirectory()).toBe(repo);
+  });
+
+  it('setup: the scan finds both profiles, runs auth status only where a global config exists and writes nothing into profiles', async () => {
+    const before = snapshot(h.home);
+    const scan = await api.setup.scan();
+    expect(snapshot(h.home)).toEqual(before);
+
+    const byDir = new Map(scan.candidates.map((c) => [c.configDir, c]));
+    expect(byDir.get(null)).toMatchObject({ status: 'ready', proposedAlias: 'claude', exists: true });
+    expect(byDir.get(work.configDir)).toMatchObject({ status: 'ready', proposedAlias: 'claude-work' });
+    expect(byDir.get(blankDir)).toMatchObject({ exists: true, status: 'needs_signin' });
+    expect(byDir.get(blankDir)!.authStatus).toBeUndefined();
+
+    const authRuns = readInvocationLog(logFile).filter((l) => l.argv.includes('auth'));
+    expect(authRuns.map((l) => l.CLAUDE_CONFIG_DIR).sort()).toEqual([work.configDir, null].sort());
+    expect(authRuns.every((l) => l.leakedKeys.length === 0)).toBe(true);
+
+    const { personal, team } = await onboard();
+    expect(personal.alias).toBe('claude');
+    expect(team).toMatchObject({ alias: 'claude-work', kind: 'organization' });
+    expect((await api.app.getInfo()).settings.onboardingComplete).toBe(true);
+    expect(events.some((e) => e.type === 'accounts.changed' && e.accounts.length === 2)).toBe(true);
+    expect((await api.activity.list()).map((e) => e.kind)).toContain('account_connected');
+  });
+
+  it('accounts + usage: probes fill models and usage; rankFor ranks for a session; mcpServers is cwd-guarded', async () => {
+    const { personal, team } = await onboard();
+    expect(await api.accounts.list()).toHaveLength(2);
+    const settings = await api.accounts.setDefault(team.id);
+    expect(settings.defaultAccountId).toBe(team.id);
+
+    const states: AccountUsageState[] = await api.usage.refresh(personal.id);
+    expect(states.find((x) => x.accountId === personal.id)?.snapshot?.windows.some((w) => w.key === 'five_hour')).toBe(true);
+    await api.usage.refresh(team.id);
+    const accounts = await api.accounts.list();
+    expect(accounts.find((a) => a.id === personal.id)?.models?.map((m) => m.value)).toEqual(['default', 'opus[1m]', 'claude-fable-5-1[1m]', 'sonnet', 'haiku']);
+    expect(accounts.find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(['default', 'sonnet', 'haiku']);
+    expect(events.some((e) => e.type === 'usage.changed')).toBe(true);
+
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id, model: 'claude-fable-5-1[1m]' });
+    const ranked = await api.usage.rankFor(conv.id);
+    expect(ranked.map((r) => r.accountId).sort()).toEqual([personal.id, team.id].sort());
+    expect(ranked.at(-1)).toMatchObject({ accountId: personal.id, eligible: false });
+    // The Team profile has no Fable: the handoff preview says the session's model is not available there.
+    const preview = await api.conversations.previewSwitch(conv.id, team.id);
+    expect(preview.modelAvailable).toBe(false);
+
+    await expect(api.accounts.mcpServers(personal.id, '/etc')).rejects.toThrow(/Not a MuxCode project/);
+    await expect(api.accounts.mcpServers(personal.id, project.path)).resolves.toEqual(expect.any(Array));
+  });
+
+  it('a live session fills its account models from initialize when no probe ran yet (active accounts are not polled, TF 4.7)', async () => {
+    const { team } = await onboard();
+    expect((await api.accounts.list()).find((a) => a.id === team.id)?.models ?? []).toEqual([]);
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: team.id });
+    await api.conversations.send(conv.id, 'Plan the routine editor');
+    await waitFor(() => lastState(conv.id)?.phase === 'idle' && events.some((e) => e.type === 'session.items' && e.conversationId === conv.id
+      && e.items.some((i) => i.kind === 'turn_result')), 'the first turn');
+    expect((await api.accounts.list()).find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(['default', 'sonnet', 'haiku']);
+    expect(events.some((e) => e.type === 'accounts.changed' && e.accounts.find((a) => a.id === team.id)?.models?.length === 3)).toBe(true);
+  });
+
+  it('conversations.continueOn: a model the target account lacks is not forced on it (the target default runs)', async () => {
+    const { personal, team } = await onboard();
+    await api.usage.refresh(team.id);                                    // the Team profile's models: no Fable
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id, model: 'claude-fable-5-1[1m]' });
+    await api.conversations.send(conv.id, 'Plan the routine editor');
+    await waitFor(() => lastState(conv.id)?.phase === 'idle' && events.some((e) => e.type === 'session.items' && e.conversationId === conv.id
+      && e.items.some((i) => i.kind === 'turn_result')), 'the first turn');
+    const argAfter = (argv: string[], flag: string) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
+    expect(argAfter(readInvocationLog(logFile).filter((l) => l.argv.includes('--input-format')).at(-1)!.argv, '--model')).toBe('claude-fable-5-1[1m]');
+
+    await expect(api.conversations.continueOn(conv.id, team.id, { mode: 'clean' })).rejects.toThrow(/organization/);   // §0 rule 7
+    await api.conversations.continueOn(conv.id, team.id, { mode: 'clean', acknowledgeCrossOrg: true });
+    const last = readInvocationLog(logFile).filter((l) => l.argv.includes('--input-format')).at(-1)!;
+    expect(last.CLAUDE_CONFIG_DIR).toBe(work.configDir);
+    expect(last.argv).not.toContain('--model');
+    expect((await api.conversations.open(conv.id)).conversation.model).toBeUndefined();
+    expect((await api.activity.list()).find((e) => e.kind === 'account_switched')?.text).toBe('Switched harbor to claude-work');
+  });
+
+  it('conversations.continueOn (full_history) with a Claude terminal: a limited target is refused before the TUI stops; the chat view follows the switch', async () => {
+    const { personal, team } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    await api.conversations.open(conv.id);                               // the chat view is open
+    const claude = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'claude' });
+    const output = () => events.filter((e) => e.type === 'terminal.data' && e.terminalId === claude.terminalId).map((e) => (e as { data: string }).data).join('');
+    await api.terminal.write(claude.terminalId, 'remember the lighthouse\n');
+    await waitFor(() => output().includes('Echo: remember the lighthouse'), 'the TUI reply');
+    const exited = () => events.some((e) => e.type === 'terminal.exit' && e.terminalId === claude.terminalId);
+
+    s.usage.ingestBlock({ accountId: team.id, kind: 'five_hour', scope: 'account', resetsAt: Date.now() + 3_600_000, observedAt: Date.now() });
+    await expect(api.conversations.continueOn(conv.id, team.id, { mode: 'full_history', acknowledgeCrossOrg: true })).rejects.toThrow(/claude-work is limited/);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(exited()).toBe(false);
+    expect(s.terminals.info(claude.terminalId)).toMatchObject({ accountId: personal.id });
+    expect(s.store.getConversation(conv.id)!.segments).toHaveLength(1);
+    expect(pty.calls).toHaveLength(1);
+
+    const realGetAll = s.usage.getAll.bind(s.usage);   // the limit reset
+    vi.spyOn(s.usage, 'getAll').mockImplementation(() => realGetAll().map((x) => (x.accountId === team.id ? { ...x, block: undefined } : x)));
+    const mark = events.length;
+    await api.conversations.continueOn(conv.id, team.id, { mode: 'full_history', acknowledgeCrossOrg: true });
+    expect(s.store.latestSegment(conv.id)).toMatchObject({ accountId: team.id, handoffMode: 'full_history' });
+    // The chat view (no process: the TUI is the writer) gets the switch divider and the new account without reopening.
+    await waitFor(() => events.slice(mark).some((e) => e.type === 'session.items' && e.conversationId === conv.id && e.reset
+      && e.items.some((i) => i.kind === 'account_switch' && i.toAccountId === team.id)), 'a history reset with the switch');
+    await waitFor(() => lastState(conv.id)?.accountId === team.id, 'the chat state on the target account');
+    expect(exited()).toBe(false);
+    await api.terminal.close(claude.terminalId);
+  });
+
+  it('conversations.continueOn (summary / clean) with a Claude terminal: every check runs before it closes, and only the Claude terminal closes', async () => {
+    const { personal, team } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    const claude = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'claude' });
+    const shell = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'shell' });
+    expect(s.terminals.claudeTerminalFor(conv.id)).toBe(claude.terminalId);
+    const exited = (terminalId: string) => events.some((e) => e.type === 'terminal.exit' && e.terminalId === terminalId);
+
+    // Refused handoffs: a missing organization acknowledgement (§0 rule 7), a limited target, a policy that excludes the target.
+    await expect(api.conversations.continueOn(conv.id, team.id, { mode: 'summary' })).rejects.toThrow(/organization/);
+    s.usage.ingestBlock({ accountId: team.id, kind: 'five_hour', scope: 'account', resetsAt: Date.now() + 3_600_000, observedAt: Date.now() });
+    await expect(api.conversations.continueOn(conv.id, team.id, { mode: 'clean', acknowledgeCrossOrg: true })).rejects.toThrow(/limited/);
+    await api.projects.update(project.id, { allowedAccountIds: [personal.id] });
+    await expect(api.conversations.continueOn(conv.id, team.id, { mode: 'summary', acknowledgeCrossOrg: true })).rejects.toThrow(/not allowed/);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(exited(claude.terminalId)).toBe(false);
+    expect(exited(shell.terminalId)).toBe(false);
+    expect(s.terminals.info(claude.terminalId)).toMatchObject({ kind: 'claude' });
+    expect(s.terminals.info(shell.terminalId)).toMatchObject({ kind: 'shell' });
+
+    // A valid summary handoff closes the TUI (the new chat process becomes the writer); the dock shell keeps running.
+    await api.projects.update(project.id, { allowedAccountIds: undefined });
+    const realGetAll = s.usage.getAll.bind(s.usage);   // the limit reset
+    vi.spyOn(s.usage, 'getAll').mockImplementation(() => realGetAll().map((x) => (x.accountId === team.id ? { ...x, block: undefined } : x)));
+    await api.conversations.continueOn(conv.id, team.id, { mode: 'summary', acknowledgeCrossOrg: true });
+    await waitFor(() => exited(claude.terminalId), 'the Claude terminal closes');
+    expect(exited(shell.terminalId)).toBe(false);
+    expect(s.terminals.claudeTerminalFor(conv.id)).toBeUndefined();
+    expect(s.terminals.info(shell.terminalId)).toMatchObject({ kind: 'shell' });
+    expect(s.store.latestSegment(conv.id)).toMatchObject({ accountId: team.id, handoffMode: 'summary' });
+    await api.terminal.close(shell.terminalId);
+  });
+
+  it('projects + conversations: add logs activity, sessions lists discovered transcripts, a chat turn runs on the fake CLI', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    expect(await api.projects.add(repo)).toEqual(project);                 // idempotent, one activity entry
+    expect((await api.activity.list()).filter((e) => e.kind === 'workspace_created').map((e) => e.text)).toEqual(['Added project harbor']);
+    expect(events.some((e) => e.type === 'projects.changed')).toBe(true);
+    expect(await api.projects.list()).toHaveLength(1);
+
+    const t = writeTranscript(path.join(h.home, '.claude'), { cwd: project.path, turns: [{ user: 'Fix the flaky test', assistant: 'Done.' }] });
+    const listed = await api.projects.sessions(project.id);
+    expect(listed.discovered.map((d) => d.transcriptPath)).toEqual([t.path]);
+    expect(listed.discovered[0]!.linkedConversationId).toBeUndefined();
+
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    await api.conversations.send(conv.id, 'Remember the codeword PAPAYA-42');
+    await waitFor(() => events.some((e) => e.type === 'session.items' && e.conversationId === conv.id && e.items.some((i) => i.kind === 'turn_result'))
+      && lastState(conv.id)?.phase === 'idle', 'the first turn');
+    const opened = await api.conversations.open(conv.id);
+    expect(opened.items.filter((i) => i.kind === 'assistant_text').map((i) => (i as { text: string }).text)).toEqual(['Echo: Remember the codeword PAPAYA-42']);
+    expect((await api.projects.summaries()).map((x) => x.conversation.id)).toEqual([conv.id]);
+    expect(await api.conversations.terminalCommand(conv.id)).toContain('claude --resume');
+    expect(await api.conversations.tasks(conv.id)).toEqual([]);
+    const log = readInvocationLog(logFile).filter((l) => l.argv.includes('--input-format'));
+    expect(log.every((l) => l.leakedKeys.length === 0 && l.CLAUDE_CODE_ENTRYPOINT === 'sdk-ts')).toBe(true);
+
+    await api.conversations.archive(conv.id);
+    expect((await api.projects.sessions(project.id)).conversations).toEqual([]);
+    await api.projects.remove(project.id);
+    expect(await api.projects.list()).toEqual([]);
+  });
+
+  it('git + files: cwd-guarded; commit logs activity; watch refs are per window and released with it', async () => {
+    const project = await api.projects.add(repo);
+    await expect(api.git.status('/')).rejects.toThrow(/Not a MuxCode project/);
+    await expect(api.files.read(path.dirname(repo), 'harbor/README.md')).rejects.toThrow(/Not a MuxCode project/);
+
+    gitFx.write(repo, 'src/new.ts', 'export const n = 2;\n');
+    const status = await api.git.status(project.path);
+    expect(status).toMatchObject({ isRepo: true, branch: 'main' });
+    expect(status.files.map((f) => f.path)).toEqual(['src/new.ts']);
+    expect((await api.git.branches(project.path)).local).toEqual(['main']);
+    expect((await api.git.diff(project.path, 'src/new.ts')).patch).toContain('+export const n = 2;');
+    expect((await api.files.list(project.path)).map((f) => f.name)).toEqual(['src', 'README.md']);
+    expect((await api.files.search(project.path, 'new')).map((f) => f.path)).toEqual(['src/new.ts']);
+    expect((await api.files.read(project.path, 'README.md')).content).toBe('# Harbor\n');
+
+    const result = await api.git.commit(project.path, 'Add n');
+    expect(result.ok).toBe(true);
+    expect((await api.activity.list()).find((e) => e.kind === 'committed')).toMatchObject({ text: 'Committed 1 file on main', projectId: project.id });
+
+    const watched: string[] = [];
+    const unwatched: string[] = [];
+    const git = s.git as unknown as { watch(c: string): void; unwatch(c: string): void };
+    const realWatch = git.watch.bind(git);
+    const realUnwatch = git.unwatch.bind(git);
+    git.watch = (c) => { watched.push(c); realWatch(c); };
+    git.unwatch = (c) => { unwatched.push(c); realUnwatch(c); };
+    const other = s.handlersFor('window-2');
+    await api.git.watch(project.path);
+    await api.git.watch(project.path);
+    await other.git.watch(project.path);
+    await other.git.unwatch(project.path);
+    await other.git.unwatch(project.path);                               // below its own refs: ignored
+    expect(unwatched).toHaveLength(1);
+    await s.releaseOwner('window-1');
+    expect(watched).toHaveLength(3);
+    expect(unwatched).toHaveLength(3);
+    await s.releaseOwner('window-1');                                    // idempotent
+    expect(unwatched).toHaveLength(3);
+  });
+
+  it('terminal: a window\'s terminals close when it is released; archive closes a session\'s terminals', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    const { terminalId } = await api.terminal.open(conv.id, { cols: 100, rows: 30, kind: 'shell' });
+    await api.terminal.write(terminalId, 'echo muxcode-terminal-ok\n');
+    await waitFor(() => events.some((e) => e.type === 'terminal.data' && e.terminalId === terminalId && e.data.includes('muxcode-terminal-ok')), 'shell output');
+    await api.terminal.resize(terminalId, 120, 40);
+    expect(pty.calls[0]!.env.MUXCODE_SESSION_ID).toBe(conv.id);
+
+    await s.releaseOwner('window-1');
+    await waitFor(() => events.some((e) => e.type === 'terminal.exit' && e.terminalId === terminalId), 'terminal exit on release');
+
+    const again = s.handlersFor('window-1');
+    const second = await again.terminal.open(conv.id, { cols: 80, rows: 24 });
+    await again.conversations.archive(conv.id);
+    await waitFor(() => events.some((e) => e.type === 'terminal.exit' && e.terminalId === second.terminalId), 'terminal exit on archive');
+  });
+
+  it('git.removeWorktree: refuses ignored files before anything stops, lists them, then closes the terminals and removes with force', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id, worktree: { branch: 'session/cleanup' } });
+    const wt = conv.worktree!;
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'dist/\n');   // shared by every worktree of the repo
+    fs.mkdirSync(path.join(wt.path, 'dist'));
+    fs.writeFileSync(path.join(wt.path, 'dist', 'bundle.js'), 'built\n');
+    const { terminalId } = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'shell' });
+
+    await expect(api.git.removeWorktree(conv.id)).rejects.toThrow(/ignored entry \(dist\/\)/);
+    expect(events.some((e) => e.type === 'terminal.exit' && e.terminalId === terminalId)).toBe(false);   // nothing was stopped
+    expect(fs.existsSync(path.join(wt.path, 'dist', 'bundle.js'))).toBe(true);
+    expect(await api.git.previewRemoveWorktree(conv.id)).toEqual({ path: wt.path, branch: 'session/cleanup', changedFiles: [], ignoredFiles: ['dist/'], ignoredTruncated: false });
+
+    const reviewed = await api.git.previewRemoveWorktree(conv.id);
+    await expect(api.git.removeWorktree(conv.id, { force: true })).rejects.toThrow(/lists you reviewed/);   // force needs what the user saw
+    expect(events.some((e) => e.type === 'terminal.exit' && e.terminalId === terminalId)).toBe(false);
+    await api.git.removeWorktree(conv.id, { force: true, expected: reviewed });
+    await waitFor(() => events.some((e) => e.type === 'terminal.exit' && e.terminalId === terminalId), 'the worktree shell closes');
+    expect(fs.existsSync(wt.path)).toBe(false);
+    expect((await api.projects.sessions(project.id)).conversations.find((c) => c.id === conv.id)).toMatchObject({ cwd: project.path });
+    await expect(api.git.previewRemoveWorktree(conv.id)).rejects.toThrow(/no worktree/);
+  });
+
+  it('git.removeWorktree with force: a file written after the reviewed preview refuses the removal before anything stops', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id, worktree: { branch: 'session/agent-edits' } });
+    const wt = conv.worktree!;
+    fs.writeFileSync(path.join(wt.path, 'README.md'), '# Harbor, edited by the agent\n');
+    fs.writeFileSync(path.join(wt.path, 'notes.md'), 'draft\n');
+    const { terminalId } = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'shell' });
+    const reviewed = await api.git.previewRemoveWorktree(conv.id);
+    expect(reviewed.changedFiles.sort()).toEqual(['README.md', 'notes.md']);
+
+    // While the dialog was open, the agent (or a shell) wrote more: the confirmation did not cover it.
+    fs.mkdirSync(path.join(wt.path, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(wt.path, 'src', 'late.ts'), 'export const late = 1;\n');
+    await expect(api.git.removeWorktree(conv.id, { force: true, expected: reviewed })).rejects.toThrow(/changed since you reviewed it \(src\/late\.ts\)/);
+    await expect(api.git.removeWorktree(conv.id, { force: true, expected: { changedFiles: 'README.md', ignoredFiles: [] } as never })).rejects.toThrow(/lists you reviewed/);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(events.some((e) => e.type === 'terminal.exit' && e.terminalId === terminalId)).toBe(false);   // nothing was stopped
+    expect(fs.readFileSync(path.join(wt.path, 'src', 'late.ts'), 'utf8')).toBe('export const late = 1;\n');
+    expect((await api.projects.sessions(project.id)).conversations.find((c) => c.id === conv.id)?.worktree?.path).toBe(wt.path);
+
+    // A file the user reviewed that is gone by now is fine: nothing outside the reviewed lists is deleted.
+    fs.rmSync(path.join(wt.path, 'notes.md'));
+    fs.rmSync(path.join(wt.path, 'src', 'late.ts'));
+    await api.git.removeWorktree(conv.id, { force: true, expected: reviewed });
+    expect(fs.existsSync(wt.path)).toBe(false);
+  });
+
+  it('SessionManager.removeWorktree checks again after the chat process stopped (it may write while stopping)', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id, worktree: { branch: 'session/stopping' } });
+    const wt = conv.worktree!;
+    fs.writeFileSync(path.join(wt.path, 'notes.md'), 'draft\n');
+    const reviewed = await api.git.previewRemoveWorktree(conv.id);
+    await api.conversations.send(conv.id, 'Plan the berth editor');
+    await waitFor(() => lastState(conv.id)?.phase === 'idle' && events.some((e) => e.type === 'session.items' && e.conversationId === conv.id
+      && e.items.some((i) => i.kind === 'turn_result')), 'the first turn');
+    const sm = s.sessions as unknown as { stopProcess: (...a: unknown[]) => Promise<void> };
+    const realStop = sm.stopProcess.bind(s.sessions);
+    vi.spyOn(sm, 'stopProcess').mockImplementation(async (...a: unknown[]) => {
+      await realStop(...a);
+      fs.writeFileSync(path.join(wt.path, 'written-on-exit.md'), 'late\n');   // e.g. a hook or tool that finished on the way out
+    });
+    await expect(s.sessions.removeWorktree(conv.id, { force: true, expected: reviewed })).rejects.toThrow(/written-on-exit\.md/);
+    expect(fs.existsSync(path.join(wt.path, 'written-on-exit.md'))).toBe(true);
+  });
+
+  it('dispose runs the quit sequence and flushes every store', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    await api.conversations.create(project.id, { accountId: personal.id, title: 'Carer home layout pass' });
+    await s.dispose();
+    await s.dispose();                                                   // idempotent
+    for (const f of ['settings.json', 'accounts.json', 'projects.json', 'conversations.json', 'activity.json']) {
+      expect(fs.existsSync(path.join(userData, f)), f).toBe(true);
+    }
+    expect(JSON.parse(fs.readFileSync(path.join(userData, 'conversations.json'), 'utf8')).conversations[0].title).toBe('Carer home layout pass');
+    await expect(api.conversations.create(project.id, { accountId: personal.id })).rejects.toThrow();
+  });
+});
+
+describe('createServices', () => {
+  it('surfaces a missing claude binary and a git stub without developer tools as startup notices', async () => {
+    const home = makeTempHome({ prefix: 'muxcode-handlers-notice-' });
+    const data = makeTempDir('muxcode-handlers-notice-data-');
+    try {
+      const x = await createServices({
+        home: home.home, userData: data, user: USER, electron: electron(), keychain,
+        baseEnv: { PATH: '/usr/bin:/bin', HOME: home.home },
+        resolveBinary: async () => ({ path: '', version: null, source: 'bundled', warning: 'The bundled claude binary is missing and no system install was found.' }),
+        gitBinaryDeps: {
+          isExecutable: (p) => p === '/usr/bin/git', realpath: (p) => p, developerToolsInstalled: async () => false,
+        },
+        probeDir: path.join(data, 'probe'), loginDir: path.join(data, 'login'), gitWatch: () => () => {},
+      });
+      try {
+        expect(x.gitBinary).toBe('/usr/bin/git');
+        expect(x.startupNotices().map((n) => n.level)).toEqual(['error', 'warn']);
+        expect(x.startupNotices()[0]!.message).toMatch(/bundled claude binary is missing/);
+        expect(x.startupNotices()[1]!.message).toMatch(/xcode-select --install/);
+      } finally {
+        await x.dispose();
+      }
+    } finally {
+      home.cleanup();
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  });
+
+  it('retries a login-shell capture that fell back and uses the retried env for later spawns', async () => {
+    const home = makeTempHome({ prefix: 'muxcode-handlers-env-' });
+    const data = makeTempDir('muxcode-handlers-env-data-');
+    const captures: (number | undefined)[] = [];
+    let release!: () => void;
+    const retried = new Promise<void>((r) => { release = r; });
+    try {
+      const x = await createServices({
+        home: home.home, userData: data, user: USER, electron: electron(), keychain,
+        captureShellEnv: async ({ timeoutMs }): Promise<ShellEnvCaptureResult> => {
+          captures.push(timeoutMs);
+          if (captures.length === 1) return { env: { PATH: '/usr/bin:/bin' }, source: 'fallback', error: 'timed out', durationMs: 5000 };
+          await retried;
+          return { env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin', MUXCODE_TEST_MARK: 'login-shell' }, source: 'shell', durationMs: 7000 };
+        },
+        resolveBinary: async () => ({ path: FAKE_CLAUDE_BIN, version: '2.1.273', source: 'env' }),
+        gitBinary: '/usr/bin/git',
+        probeDir: path.join(data, 'probe'), loginDir: path.join(data, 'login'), gitWatch: () => () => {},
+      });
+      try {
+        expect(captures).toEqual([undefined, 20_000]);
+        expect(x.baseEnv().MUXCODE_TEST_MARK).toBeUndefined();
+        release();
+        await waitFor(() => x.baseEnv().MUXCODE_TEST_MARK === 'login-shell', 'the retried env');
+      } finally {
+        await x.dispose();
+      }
+    } finally {
+      home.cleanup();
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  });
+});

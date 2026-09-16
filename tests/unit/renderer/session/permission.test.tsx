@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+// Permission card (DESIGN §6.1): ↵ allows, esc denies, not while typing or inside an overlay; Always allow only with suggestions;
+// queue count; diff preview for edits.
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LiveSessionState, PermissionRequest } from '@shared/models';
+import { PermissionPrompt } from '../../../../src/renderer/src/components/session/PermissionPrompt';
+import { api } from '../../../../src/renderer/src/lib/api';
+import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
+import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
+import { HARBOR, installDomShims, resetSessionStore } from './fixtures';
+
+beforeAll(installDomShims);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useUiStore.getState().closeAllOverlays();
+});
+
+const bash: PermissionRequest = {
+  requestId: 'perm-1', toolName: 'Bash', displayName: 'Bash', toolUseId: 'toolu_1', title: 'Overwrite the generated migration?',
+  input: { command: 'npm run db:generate -- --force', description: 'Regenerate the availability migration' },
+};
+const edit: PermissionRequest = {
+  requestId: 'perm-2', toolName: 'Edit', toolUseId: 'toolu_2',
+  input: { file_path: `${HARBOR}/src/sync/availability.ts`, old_string: "export const RETRIES = 1;", new_string: 'export const RETRIES = 3;' },
+  suggestions: [{ type: 'addRules', rules: [{ toolName: 'Edit' }], behavior: 'allow', destination: 'session' }],
+};
+
+function setup(requests: PermissionRequest[]) {
+  resetSessionStore();
+  const live: LiveSessionState = { conversationId: 'conv-1', phase: 'requires_action', mode: 'chat', accountId: 'acc-claude', permissionMode: 'default', pendingPermissions: requests };
+  useSessionStore.setState({ sessions: { 'conv-1': { status: 'ready', items: [], index: {}, live } } });
+  const respond = vi.spyOn(api.conversations, 'respondPermission').mockResolvedValue(undefined);
+  function Harness() {
+    const pending = useSessionStore((s) => s.sessions['conv-1']?.live?.pendingPermissions ?? []);
+    return <PermissionPrompt conversationId="conv-1" requests={pending} />;
+  }
+  render(<Harness />);
+  return { respond };
+}
+
+describe('PermissionPrompt keyboard shortcuts', () => {
+  beforeEach(() => resetSessionStore());
+
+  it('↵ allows the first request and the next one in the queue shows', async () => {
+    const { respond } = setup([bash, edit]);
+    expect(screen.getByText('1 of 2')).toBeTruthy();
+    expect(screen.getByText('Overwrite the generated migration?')).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Enter' });
+    });
+    expect(respond).toHaveBeenCalledWith('conv-1', 'perm-1', { behavior: 'allow' });
+    expect(screen.queryByText('1 of 2')).toBeNull();
+    expect(screen.getByText('Allow Claude to use Edit?')).toBeTruthy();
+  });
+
+  it('esc denies', async () => {
+    const { respond } = setup([bash]);
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+    });
+    expect(respond).toHaveBeenCalledWith('conv-1', 'perm-1', { behavior: 'deny', message: expect.any(String) });
+    expect(screen.queryByTestId('permission-prompt')).toBeNull();
+  });
+
+  it('ignores ↵ while typing in a non-empty field, with modifiers, or while an overlay is open', async () => {
+    const { respond } = setup([bash]);
+    const input = document.createElement('textarea');
+    input.setAttribute('data-permission-keys', 'composer');   // the composer
+    input.value = 'still typing';
+    document.body.appendChild(input);
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.keyDown(window, { key: 'Enter', shiftKey: true });
+      fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+    });
+    expect(respond).not.toHaveBeenCalled();
+    useUiStore.getState().setPaletteOpen(true);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    expect(respond).not.toHaveBeenCalled();
+    useUiStore.getState().setPaletteOpen(false);
+    input.value = '';
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' });   // an empty composer passes ↵ to the prompt
+    });
+    expect(respond).toHaveBeenCalledTimes(1);
+    input.remove();
+  });
+
+  it('esc and ↵ in another text field (the commit message box) never answer the prompt', async () => {
+    const { respond } = setup([bash]);
+    const commit = document.createElement('textarea');
+    commit.setAttribute('aria-label', 'Commit message');
+    commit.value = 'Fix the availability sync';
+    document.body.appendChild(commit);
+    const search = document.createElement('input');
+    document.body.appendChild(search);
+    await act(async () => {
+      fireEvent.keyDown(commit, { key: 'Escape' });
+      fireEvent.keyDown(commit, { key: 'Enter' });
+    });
+    commit.value = '';
+    await act(async () => {
+      fireEvent.keyDown(commit, { key: 'Enter' });   // an empty commit box is not the composer: no allow
+      fireEvent.keyDown(commit, { key: 'Escape' });
+      fireEvent.keyDown(search, { key: 'Escape' });
+      fireEvent.keyDown(search, { key: 'Enter' });
+    });
+    expect(respond).not.toHaveBeenCalled();
+    expect(screen.getByText('Overwrite the generated migration?')).toBeTruthy();
+    // The composer still hands esc to the prompt.
+    const composer = document.createElement('textarea');
+    composer.setAttribute('data-permission-keys', 'composer');
+    document.body.appendChild(composer);
+    await act(async () => {
+      fireEvent.keyDown(composer, { key: 'Escape' });
+    });
+    expect(respond).toHaveBeenCalledWith('conv-1', 'perm-1', { behavior: 'deny', message: expect.any(String) });
+    commit.remove();
+    search.remove();
+    composer.remove();
+  });
+
+  it('ignores a key the page already handled (e.g. esc closing the mention popover)', async () => {
+    const { respond } = setup([bash]);
+    const onKey = (e: KeyboardEvent) => e.preventDefault();
+    document.body.addEventListener('keydown', onKey);
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+    });
+    document.body.removeEventListener('keydown', onKey);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('offers Always allow only with suggestions and sends them as updatedPermissions', async () => {
+    setup([bash]);
+    expect(screen.queryByRole('button', { name: /Always allow/ })).toBeNull();
+    cleanup();
+    vi.restoreAllMocks();
+    const { respond } = setup([edit]);
+    fireEvent.click(screen.getByRole('button', { name: /Always allow/ }));
+    await act(async () => {});
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(respond).toHaveBeenCalledWith('conv-1', 'perm-2', { behavior: 'allow', updatedPermissions: edit.suggestions });
+  });
+
+  it('previews an edit as a diff', () => {
+    setup([edit]);
+    const diff = screen.getByTestId('diff-view');
+    expect([...diff.querySelectorAll('[data-kind]')].map((r) => r.getAttribute('data-kind'))).toEqual(['del', 'add']);
+  });
+
+  it('restores the request when answering fails', async () => {
+    const { respond } = setup([bash]);
+    respond.mockRejectedValueOnce(new Error('session closed'));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Deny/ }));
+    });
+    expect(screen.getByText('Overwrite the generated migration?')).toBeTruthy();
+  });
+});

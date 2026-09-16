@@ -1,0 +1,409 @@
+// Placeholder data for the mock backend (docs/DESIGN.md: projects Harbor / Tempo / Lumen Studio / Nimbus API; accounts claude /
+// claude-work / claude-client / claude-ops; @example.com emails; made-up ids and all-zero UUIDs). Browser-only: no node/electron imports.
+// `createMockData(t0, scenario)` builds a fresh mutable state; the group mocks (setupMock, sessionMock, gitMock, terminalMock,
+// handoffMock) and mockMux.ts read and mutate it through the MockContext (context.ts).
+
+import type {
+  Account,
+  AccountId,
+  AccountUsageState,
+  ActivityEntry,
+  AppSettings,
+  BinaryInfo,
+  Conversation,
+  DiscoveredSession,
+  GitFileChange,
+  GitInstallInfo,
+  LiveSessionState,
+  McpServerInfo,
+  Project,
+  RecentRepo,
+  Segment,
+  UsageSnapshot,
+  WorktreeInfo,
+} from '@shared/models';
+import type { ChatItem } from '@shared/chat';
+import { ACCOUNT_COLORS } from '@shared/accounts';
+import { EFFORT_LEVELS } from '@shared/effort';
+import { MOCK_ACCOUNT_IDS, mockCarerHomeItems, mockShortItems } from './mockChat';
+
+export { MOCK_ACCOUNT_IDS };
+
+export const MOCK_HOME = '/Users/alex';
+export const MIN = 60_000;
+export const HOUR = 60 * MIN;
+export const DAY = 24 * HOUR;
+
+/** `?mock=` scenarios (lib/api.ts). `default` is the design state: claude-work limited on "Carer home layout pass". */
+export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running'] as const;
+export type MockScenario = (typeof MOCK_SCENARIOS)[number];
+export const isMockScenario = (s: string): s is MockScenario => (MOCK_SCENARIOS as readonly string[]).includes(s);
+
+export const MOCK_PROJECT_IDS = { harbor: 'proj-harbor', tempo: 'proj-tempo', lumen: 'proj-lumen', nimbus: 'proj-nimbus' } as const;
+export const MOCK_MAIN_CONVERSATION_ID = 'conv-carer-home';
+
+export interface MockData {
+  scenario: MockScenario;
+  settings: AppSettings;
+  binary: BinaryInfo;
+  git: GitInstallInfo;
+  models: NonNullable<Account['models']>;
+  /** Imported accounts (accounts.list). */
+  accounts: Account[];
+  /** Every Claude profile "on this machine" (setup.scan candidates; importCandidates copies from here). */
+  machineProfiles: Account[];
+  usage: AccountUsageState[];
+  projects: Project[];
+  conversations: Conversation[];
+  items: Map<string, ChatItem[]>;
+  discovered: DiscoveredSession[];
+  live: Map<string, LiveSessionState>;
+  changesByCwd: Map<string, GitFileChange[]>;
+  branchByCwd: Map<string, string>;
+  activity: ActivityEntry[];
+  recentRepos: RecentRepo[];
+}
+
+export const mcp = (source: McpServerInfo['source'], ...names: string[]): McpServerInfo[] => names.map((name) => ({ name, source }));
+export const accountFlags = (o: Partial<Account['flags']> = {}): Account['flags'] => ({
+  plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: true, ...o,
+});
+export const usageSnapshot = (
+  accountId: AccountId, fiveHour: number, week: number, fiveResets: number | null, weekResets: number, observedAt: number,
+): UsageSnapshot => ({
+  accountId, source: 'probe', observedAt, extraUsageEnabled: false,
+  windows: [
+    { key: 'five_hour', label: 'Session', usedPct: fiveHour, resetsAt: fiveResets },   // windowLabel (shared/usage/classify)
+    { key: 'seven_day', label: 'Weekly', usedPct: week, resetsAt: weekResets },
+  ],
+});
+/** A model-scoped window (Fable weekly, Opus weekly) next to the account windows (windowLabel in shared/usage/classify). */
+export const withModelWindow = (snapshot: UsageSnapshot, window: UsageSnapshot['windows'][number]): UsageSnapshot => ({
+  ...snapshot, windows: [...snapshot.windows, window],
+});
+export const slugOfPath = (path: string) => path.replace(/[^A-Za-z0-9]/g, '-');
+
+export function createMockData(t0: number, scenario: MockScenario = 'default'): MockData {
+  const HOME = MOCK_HOME;
+  const A = MOCK_ACCOUNT_IDS;
+  const P = MOCK_PROJECT_IDS;
+
+  const settings: AppSettings = {
+    onboardingComplete: true,
+    claudeBinary: 'bundled',
+    idlePollMinutes: 10,
+    warnThresholdPct: 85,
+    confirmCrossOrgSwitch: true,
+    theme: 'dark',
+    newAccountDirPrefix: `${HOME}/.claude-`,
+    defaultPermissionMode: 'default',
+    defaultAccountId: A.claude,
+    worktreesRoot: `${HOME}/.muxcode/worktrees`,
+    reposRoots: [`${HOME}/Projects`],
+    rightPanelOpen: true,
+    offerShellAliases: true,
+    defaultEffort: null,
+  };
+  const binary: BinaryInfo = {
+    path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
+    version: '2.1.273',
+    source: 'bundled',
+    systemPath: `${HOME}/.local/bin/claude`,
+    systemVersion: '2.1.273',
+  };
+  const git: GitInstallInfo = { installed: true, version: '2.50.1', userName: 'Alex Example', userEmail: 'alex@example.com' };
+
+  // ---- accounts ----------------------------------------------------------------------------------------------
+  // The CLI 2.1.273 `initialize` lineup (tests/fixtures/fake-claude.mjs returns the same); the Team profile has no Fable.
+  // Effort support as the 2.1.273 initialize reports it: low..max on default/Opus/Fable/Sonnet, none on Haiku.
+  const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true };
+  const models: NonNullable<Account['models']> = [
+    { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5 with 1M context · Best for everyday, complex tasks', ...effort },
+    { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5 with 1M context', ...effort },
+    { value: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', ...effort },
+    { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5 · Efficient for routine tasks', ...effort },
+    { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers', supportsEffort: false },
+  ];
+  const teamModels = models.filter((m) => !m.value.includes('fable'));
+  const machineProfiles: Account[] = [
+    {
+      id: A.claude, alias: 'claude', monogram: 'CL', color: ACCOUNT_COLORS[0]!, configDir: null,
+      origins: [{ kind: 'default' }], appOwned: false,
+      identity: {
+        accountUuid: '00000000-0000-4000-8000-00000000a001', organizationUuid: '00000000-0000-4000-8000-00000000b001',
+        email: 'alex@example.com', displayName: 'Alex', organizationName: "alex@example.com's Organization",
+        organizationType: 'claude_max', organizationRateLimitTier: 'default_claude_max_20x', subscriptionType: 'max',
+      },
+      planLabel: 'Max 20x', kind: 'personal', status: 'ready', flags: accountFlags(), tierWeight: 1, models,
+      mcpServers: mcp('user', 'linear', 'github'),
+      addedAt: t0 - 30 * DAY, lastCheckedAt: t0 - 4 * MIN,
+    },
+    {
+      id: A.work, alias: 'claude-work', monogram: 'CW', color: ACCOUNT_COLORS[1]!, configDir: `${HOME}/.claude-work`,
+      origins: [{ kind: 'shellAlias', aliasName: 'claude-work', file: `${HOME}/.zshrc`, line: 6 }], appOwned: false,
+      identity: {
+        accountUuid: '00000000-0000-4000-8000-00000000a002', organizationUuid: '00000000-0000-4000-8000-00000000b002',
+        email: 'work@example.com', displayName: 'Alex', organizationName: 'Acme Ltd', organizationType: 'claude_team',
+        organizationRole: 'user', organizationRateLimitTier: 'default_team', userRateLimitTier: 'default_claude_max_5x',
+        seatTier: 'team_tier_1', subscriptionType: 'team',
+      },
+      planLabel: 'Team · 5x seat', kind: 'organization', status: 'ready', flags: accountFlags({ policyLimits: true }), tierWeight: 1, models: teamModels,
+      mcpServers: mcp('user', 'linear', 'github', 'sentry'),
+      shellAlias: { name: 'claude-work', file: `${HOME}/.zshrc`, line: 6, installedByApp: false },
+      addedAt: t0 - 30 * DAY, lastCheckedAt: t0 - 2 * MIN,
+    },
+    {
+      id: A.client, alias: 'claude-client', monogram: 'CC', color: ACCOUNT_COLORS[2]!, configDir: `${HOME}/.claude-client`,
+      origins: [{ kind: 'createdByApp' }], appOwned: true,
+      identity: {
+        accountUuid: '00000000-0000-4000-8000-00000000a003', organizationUuid: '00000000-0000-4000-8000-00000000b003',
+        email: 'client@example.com', organizationName: "client@example.com's Organization", organizationType: 'claude_pro', subscriptionType: 'pro',
+      },
+      planLabel: 'Pro', kind: 'personal', status: 'ready', flags: accountFlags(), tierWeight: 1, models,
+      mcpServers: mcp('user', 'figma'),
+      shellAlias: { name: 'claude-client', file: `${HOME}/.zshrc`, line: 12, installedByApp: true },
+      addedAt: t0 - 1 * DAY, lastCheckedAt: t0 - 9 * MIN,
+    },
+    {
+      id: A.ops, alias: 'claude-ops', monogram: 'CO', color: ACCOUNT_COLORS[3]!, configDir: `${HOME}/.claude-ops`,
+      origins: [{ kind: 'discoveredDir' }], appOwned: false,
+      identity: {
+        accountUuid: '00000000-0000-4000-8000-00000000a004', organizationUuid: '00000000-0000-4000-8000-00000000b002',
+        email: 'ops@example.com', organizationName: 'Acme Ltd', organizationType: 'claude_team', subscriptionType: 'team',
+      },
+      planLabel: 'Team', kind: 'organization', status: 'needs_signin', statusDetail: 'Signed out', flags: accountFlags({ keychainItem: false }),
+      tierWeight: 1, mcpServers: [],
+      addedAt: t0 - 12 * DAY, lastCheckedAt: t0 - 3 * HOUR,
+    },
+  ];
+  let accounts: Account[] = machineProfiles.map((a) => structuredClone(a));
+
+  // ---- usage -------------------------------------------------------------------------------------------------
+  const observedAt = t0 - 4 * MIN;
+  const workBlockResets = t0 + 72 * MIN;
+  let usage: AccountUsageState[] = [
+    {
+      accountId: A.claude, probing: false, nextProbeAt: t0 + 6 * MIN,
+      snapshot: withModelWindow(usageSnapshot(A.claude, 12, 40, t0 + 2 * HOUR + 13 * MIN, t0 + 3 * DAY, observedAt),
+        { key: 'seven_day_overage_included', label: 'Fable weekly', usedPct: 23, resetsAt: t0 + 3 * DAY }),
+    },
+    {
+      accountId: A.work, snapshot: { ...usageSnapshot(A.work, 100, 64, workBlockResets, t0 + 4 * DAY, observedAt), source: 'live' }, probing: false,
+      block: { accountId: A.work, kind: 'five_hour', scope: 'account', resetsAt: workBlockResets, observedAt: t0 - 2 * MIN, message: "You've hit your session limit" },
+    },
+    { accountId: A.client, snapshot: usageSnapshot(A.client, 3, 18, null, t0 + 5 * DAY, observedAt), probing: false, nextProbeAt: t0 + 6 * MIN },
+    { accountId: A.ops, probing: false, lastProbeError: 'Not signed in' },
+  ];
+
+  // ---- projects / conversations ------------------------------------------------------------------------------
+  let projects: Project[] = [
+    { id: P.harbor, path: `${HOME}/Projects/harbor`, name: 'Harbor', addedAt: t0 - 20 * DAY, defaultAccountId: A.work, lastOpenedAt: t0 - 18 * MIN },
+    { id: P.tempo, path: `${HOME}/Projects/tempo`, name: 'Tempo', addedAt: t0 - 14 * DAY, defaultAccountId: A.claude, lastOpenedAt: t0 - 2 * HOUR },
+    { id: P.lumen, path: `${HOME}/Projects/lumen`, name: 'Lumen Studio', addedAt: t0 - 2 * DAY, defaultAccountId: A.client, lastOpenedAt: t0 - 2 * DAY },
+    { id: P.nimbus, path: `${HOME}/Projects/nimbus-api`, name: 'Nimbus API', addedAt: t0 - 40 * DAY, lastOpenedAt: t0 - 5 * DAY },
+  ];
+  const projectPath = (id: string) => projects.find((p) => p.id === id)!.path;
+  const segment = (index: number, accountId: AccountId, cwd: string, startedAt: number, extra: Partial<Segment> = {}): Segment => {
+    const sid = `00000000-0000-4000-9000-${String(Math.floor(startedAt / 1000) % 1_000_000_000_000).padStart(12, '0')}`;
+    const configDir = accounts.find((a) => a.id === accountId)?.configDir ?? null;
+    return {
+      id: `seg-${sid.slice(-8)}-${index}`, index, accountId, configDir, claudeSessionId: sid,
+      transcriptPath: `${configDir ?? `${HOME}/.claude`}/projects/${slugOfPath(cwd)}/${sid}.jsonl`, startedAt, ...extra,
+    };
+  };
+  const conv = (id: string, projectId: string, title: string, accountId: AccountId, minutesAgo: number, extra: Partial<Conversation> = {}): Conversation => {
+    const cwd = extra.worktree?.path ?? projectPath(projectId);
+    const createdAt = t0 - (minutesAgo + 30) * MIN;
+    return {
+      id, projectId, title, cwd, createdAt, updatedAt: t0 - minutesAgo * MIN, model: 'opus[1m]', permissionMode: 'acceptEdits', origin: 'app',
+      initialAccountId: accountId, segments: [segment(0, accountId, cwd, createdAt)], ...extra,
+    };
+  };
+  const harborPath = projectPath(P.harbor);
+  const carerSegments = [
+    segment(0, A.claude, harborPath, t0 - 64 * MIN, { endedAt: t0 - 18 * MIN, endReason: 'manual' }),
+    segment(1, A.work, harborPath, t0 - 18 * MIN, { handoffMode: 'full_history', firstTurnCacheCreationTokens: 38_120, endedAt: t0 - 2 * MIN, endReason: 'limit_5h' }),
+  ];
+  carerSegments[1]!.forkedFromSegmentId = carerSegments[0]!.id;
+  const availabilityWorktree: WorktreeInfo = {
+    path: `${HOME}/.muxcode/worktrees/harbor/session-availability-sync`, branch: 'session/availability-sync', baseBranch: 'main', createdByApp: true,
+  };
+  let conversations: Conversation[] = [
+    conv(MOCK_MAIN_CONVERSATION_ID, P.harbor, 'Carer home layout pass', A.claude, 2, { segments: carerSegments }),
+    conv('conv-routine-editor', P.harbor, 'Routine editor work', A.work, 120),
+    conv('conv-availability', P.harbor, 'Availability sync fix', A.claude, 6, { worktree: availabilityWorktree, model: 'claude-fable-5-1[1m]', effort: 'max' }),
+    conv('conv-onboarding-copy', P.harbor, 'Onboarding copy pass', A.client, 2 * 24 * 60),
+    conv('conv-repeat-rules', P.tempo, 'Weekly repeat rules', A.claude, 1, { effort: 'high' }),
+    conv('conv-calendar-import', P.tempo, 'Import from calendar', A.claude, 24 * 60),
+    conv('conv-token-sweep', P.tempo, 'Design tokens sweep', A.work, 60),
+    conv('conv-pr-review', P.lumen, 'PR review and merge', A.client, 20),
+    conv('conv-expo-sdk', P.lumen, 'Expo SDK bump', A.client, 4 * 24 * 60),
+    conv('conv-household-split', P.nimbus, 'Household service split', A.claude, 5 * 24 * 60),
+  ];
+  const items = new Map<string, ChatItem[]>();
+  items.set(MOCK_MAIN_CONVERSATION_ID, mockCarerHomeItems(t0));
+  for (const c of conversations) {
+    if (items.has(c.id)) continue;
+    items.set(c.id, mockShortItems(t0, `Let's work on: ${c.title.toLowerCase()}.`, `Done a first pass on ${c.title.toLowerCase()}.`, Math.max(1, Math.round((t0 - c.updatedAt) / MIN))));
+  }
+  let discovered: DiscoveredSession[] = [
+    {
+      configDir: null, accountId: A.claude, sessionId: '00000000-0000-4000-9000-0000000d0001',
+      transcriptPath: `${HOME}/.claude/projects/${slugOfPath(harborPath)}/00000000-0000-4000-9000-0000000d0001.jsonl`,
+      cwd: harborPath, title: 'Shift card spacing audit', firstPrompt: 'Audit spacing in ShiftCard against the theme scale.',
+      gitBranch: 'main', lastModified: t0 - 26 * HOUR, sizeBytes: 184_311, entrypoint: 'cli',
+    },
+  ];
+
+  const live = new Map<string, LiveSessionState>();
+  const accountOf = (c: Conversation) => c.segments.at(-1)?.accountId ?? c.initialAccountId ?? A.claude;
+  const baseLive = (id: string, extra: Partial<LiveSessionState>): LiveSessionState => {
+    const c = conversations.find((x) => x.id === id)!;
+    return { conversationId: c.id, phase: 'closed', mode: 'chat', accountId: accountOf(c), model: c.model, permissionMode: c.permissionMode, pendingPermissions: [], ...extra };
+  };
+  const workMcpLive = mcp('user', 'linear', 'github', 'sentry').map((s) => ({ ...s, status: 'connected' as const }));
+  live.set(MOCK_MAIN_CONVERSATION_ID, baseLive(MOCK_MAIN_CONVERSATION_ID, {
+    phase: 'limited', contextTokens: 38_400, costUsd: 1.84, limit: usage[1]!.block, mcpServers: workMcpLive,
+  }));
+  live.set('conv-repeat-rules', baseLive('conv-repeat-rules', { phase: 'running', pid: 48_201, contextTokens: 21_900, effort: { requested: 'high', applied: 'high' } }));
+  live.set('conv-availability', baseLive('conv-availability', {
+    // Max requested; the organisation caps effort at Extra high (get_settings applied.effort).
+    phase: 'requires_action', pid: 48_377, contextTokens: 12_300, effort: { requested: 'max', applied: 'xhigh' },
+    pendingPermissions: [{
+      requestId: 'perm-1', toolName: 'Bash', displayName: 'Bash', toolUseId: 'toolu_perm_1', title: 'Overwrite the generated migration?',
+      input: { command: 'npm run db:generate -- --force', description: 'Regenerate the availability migration' },
+    }],
+  }));
+  live.set('conv-token-sweep', baseLive('conv-token-sweep', { phase: 'idle', pid: 48_110 }));
+  live.set('conv-pr-review', baseLive('conv-pr-review', { phase: 'idle', pid: 48_052 }));
+
+  // ---- git ---------------------------------------------------------------------------------------------------
+  const change = (path: string, status: GitFileChange['status'], additions: number, deletions: number): GitFileChange => ({ path, status, staged: false, additions, deletions });
+  const changesByCwd = new Map<string, GitFileChange[]>([
+    [harborPath, [
+      change('src/screens/CarerHome.tsx', 'M', 18, 4),
+      change('src/components/ShiftCard.tsx', 'M', 6, 2),
+      change('src/components/Avatar.tsx', 'A', 41, 0),
+      change('src/theme/spacing.ts', 'M', 3, 1),
+      change('__tests__/CarerHome.test.tsx', 'M', 12, 0),
+      change('package.json', 'M', 1, 1),
+      change('src/theme/colors.ts', 'M', 4, 1),
+      change('src/hooks/useBreakpoint.ts', 'A', 28, 0),
+      change('src/screens/ShiftDetail.tsx', 'M', 13, 5),
+    ]],
+    [`${HOME}/Projects/tempo`, [change('src/routines/RoutineEditor.tsx', 'M', 30, 8), change('src/routines/repeat.ts', 'A', 8, 1)]],
+    [availabilityWorktree.path, [change('src/sync/availability.ts', 'M', 22, 6)]],
+  ]);
+  const branchByCwd = new Map<string, string>([
+    [harborPath, 'feature/carer-home'],
+    [`${HOME}/Projects/tempo`, 'feat/routines'],
+    [availabilityWorktree.path, availabilityWorktree.branch],
+  ]);
+
+  // ---- activity / repos --------------------------------------------------------------------------------------
+  let activity: ActivityEntry[] = [
+    { id: 'act-5', ts: t0 - 2 * DAY, kind: 'workspace_created', text: 'Added project Lumen Studio', projectId: P.lumen },
+    { id: 'act-4', ts: t0 - 1 * DAY, kind: 'account_connected', text: 'Connected claude-client', accountId: A.client },
+    { id: 'act-3', ts: t0 - 2 * HOUR, kind: 'committed', text: 'Committed 4 files on feat/routines', projectId: P.tempo },
+    { id: 'act-2', ts: t0 - 1 * HOUR, kind: 'handoff_summarised', text: 'Summarised session for handoff', conversationId: 'conv-token-sweep' },
+    { id: 'act-1', ts: t0 - 18 * MIN, kind: 'account_switched', text: 'Switched Harbor to claude-work', projectId: P.harbor, conversationId: MOCK_MAIN_CONVERSATION_ID, accountId: A.work },
+  ];
+  const recentRepos: RecentRepo[] = [
+    { path: `${HOME}/Projects/harbor`, name: 'harbor', branch: 'feature/carer-home', lastCommitSubject: 'fix(carer-home): responsive header row', lastCommitAt: t0 - 18 * MIN },
+    { path: `${HOME}/Projects/tempo`, name: 'tempo', branch: 'feat/routines', lastCommitSubject: 'feat(routines): weekly repeat rules', lastCommitAt: t0 - 2 * HOUR },
+    { path: `${HOME}/Projects/lumen`, name: 'lumen', branch: 'main', lastCommitSubject: 'chore: bump expo sdk', lastCommitAt: t0 - 2 * DAY },
+    { path: `${HOME}/Projects/nimbus-api`, name: 'nimbus-api', branch: 'main', lastCommitSubject: 'refactor: split household service', lastCommitAt: t0 - 5 * DAY },
+  ];
+
+  // ---- scenarios ---------------------------------------------------------------------------------------------
+  const setUsage = (id: AccountId, patch: Partial<AccountUsageState>) => {
+    usage = usage.map((u) => (u.accountId === id ? { accountId: id, probing: false, ...patch } : u));
+  };
+  const dropCarerLimitItem = () => items.set(MOCK_MAIN_CONVERSATION_ID, (items.get(MOCK_MAIN_CONVERSATION_ID) ?? []).filter((i) => i.kind !== 'limit'));
+  const workSnapshot = (fiveHour: number, week: number) => ({ ...usageSnapshot(A.work, fiveHour, week, t0 + 72 * MIN, t0 + 4 * DAY, observedAt), source: 'live' as const });
+
+  switch (scenario) {
+    case 'default':
+      break;
+    case 'limited': {
+      // Both claude and claude-work are limited; only claude-client can take new requests.
+      const resets = t0 + 3 * HOUR + 10 * MIN;
+      setUsage(A.claude, {
+        snapshot: usageSnapshot(A.claude, 100, 71, resets, t0 + 3 * DAY, observedAt),
+        block: { accountId: A.claude, kind: 'five_hour', scope: 'account', resetsAt: resets, observedAt: t0 - 6 * MIN, message: "You've hit your session limit" },
+      });
+      live.set('conv-repeat-rules', { ...live.get('conv-repeat-rules')!, phase: 'limited', limit: usage[0]!.block });
+      break;
+    }
+    case 'near-limit': {
+      setUsage(A.work, {
+        snapshot: workSnapshot(92, 64),
+        warning: { accountId: A.work, kind: 'five_hour', usedPct: 92, resetsAt: t0 + 72 * MIN, observedAt: t0 - 2 * MIN },
+      });
+      setUsage(A.claude, { snapshot: usageSnapshot(A.claude, 34, 88, t0 + 2 * HOUR, t0 + 3 * DAY, observedAt) });
+      live.set(MOCK_MAIN_CONVERSATION_ID, { ...live.get(MOCK_MAIN_CONVERSATION_ID)!, phase: 'idle', limit: undefined, pid: 48_420, warning: usage[1]!.warning });
+      const seg = conversations[0]!.segments[1]!;
+      delete seg.endedAt;
+      delete seg.endReason;
+      dropCarerLimitItem();
+      break;
+    }
+    case 'disconnected': {
+      accounts = accounts.map((a) => (a.id === A.work ? { ...a, status: 'needs_signin', statusDetail: 'Signed out', flags: accountFlags({ policyLimits: true, keychainItem: false }) } : a));
+      setUsage(A.work, { lastProbeError: 'Not signed in' });
+      live.set(MOCK_MAIN_CONVERSATION_ID, { ...live.get(MOCK_MAIN_CONVERSATION_ID)!, phase: 'closed', limit: undefined, lastError: 'claude-work needs to be connected again' });
+      conversations[0]!.segments[1]!.endReason = 'auth';
+      dropCarerLimitItem();
+      break;
+    }
+    case 'running': {
+      setUsage(A.work, { snapshot: workSnapshot(71, 58) });
+      const seg = conversations[0]!.segments[1]!;
+      delete seg.endedAt;
+      delete seg.endReason;
+      dropCarerLimitItem();
+      const list = items.get(MOCK_MAIN_CONVERSATION_ID)!;
+      list.push(
+        { kind: 'user', id: 'u-run-1', text: 'Yes, run the snapshot tests.', ts: t0 - 40_000, segmentIndex: 1 },
+        {
+          kind: 'tool_use', id: 'msg_run:0', toolUseId: 'toolu_bash_run', name: 'Bash', status: 'running', ts: t0 - 30_000, segmentIndex: 1,
+          input: { command: 'npm test -- CarerHome', description: 'Run the CarerHome tests' },
+        },
+        { kind: 'assistant_text', id: 'msg_run:1', messageId: 'msg_run', text: 'Running the CarerHome snapshot tests', streaming: true, ts: t0 - 8_000, segmentIndex: 1 },
+      );
+      live.set(MOCK_MAIN_CONVERSATION_ID, { ...live.get(MOCK_MAIN_CONVERSATION_ID)!, phase: 'running', limit: undefined, pid: 48_420 });
+      break;
+    }
+    case 'empty': {
+      accounts = accounts.filter((a) => a.id === A.claude);
+      usage = usage.filter((u) => u.accountId === A.claude);
+      projects = [];
+      conversations = [];
+      items.clear();
+      live.clear();
+      changesByCwd.clear();
+      discovered = [];
+      activity = [];
+      break;
+    }
+    case 'onboarding': {
+      settings.onboardingComplete = false;
+      delete settings.defaultAccountId;
+      accounts = [];
+      usage = [];
+      projects = [];
+      conversations = [];
+      items.clear();
+      live.clear();
+      changesByCwd.clear();
+      discovered = [];
+      activity = [];
+      break;
+    }
+  }
+
+  return {
+    scenario, settings, binary, git, models, accounts, machineProfiles, usage, projects, conversations, items, discovered, live,
+    changesByCwd, branchByCwd, activity, recentRepos,
+  };
+}

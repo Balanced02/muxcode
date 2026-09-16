@@ -1,0 +1,382 @@
+# MuxCode — Build Notes
+
+This file records the toolchain decisions made while setting up the project (2026-09-16). Read `docs/ARCHITECTURE.md` for the contracts.
+
+Machine: Apple M4 Max, macOS 27, Node 26.5.0, npm 11.17.0, Xcode 27 beta CLT, Python 3.14.
+
+---
+
+## 1. Versions
+
+| Package | Installed | Range in package.json | Notes |
+|---|---|---|---|
+| electron | 44.4.1 | ^44.4.1 | Node 24.21.0, Chrome 152, NODE_MODULE_VERSION 149, N-API 10 |
+| electron-vite | 5.0.0 | ^5.0.0 | peers on `vite ^5 \|\| ^6 \|\| ^7` |
+| vite | 7.3.6 | ^7.3.6 | **not 8**: electron-vite 5 does not accept vite 8 |
+| @vitejs/plugin-react | 5.2.0 | ^5.2.0 | 6.x peers on `vite ^8` only |
+| react / react-dom | 19.3.0 | ^19.3.0 | |
+| typescript | 6.0.3 | ~6.0.3 | see §2 |
+| tailwindcss / @tailwindcss/vite | 4.3.3 | ^4.3.3 | `@tailwindcss/vite` accepts vite 5–8 |
+| zustand | 5.0.15 | ^5.0.15 | |
+| react-markdown / remark-gfm | 10.1.0 / 4.0.1 | | |
+| shiki | 4.4.3 | ^4.4.3 | |
+| diff | 9.0.0 | ^9.0.0 | ships its own types; **no `@types/diff`** (8.0.0 is a deprecated stub) |
+| lucide-react | 1.46.0 | | |
+| @radix-ui/react-dialog / -popover / -dropdown-menu / -tooltip | 1.1.23 / 1.1.23 / 2.1.24 / 1.2.16 | | |
+| @radix-ui/react-select / -switch / -checkbox / -scroll-area / -collapsible / -radio-group / -toggle-group | 2.3.7 / 1.3.7 / 1.3.11 / 1.2.18 / 1.1.20 / 1.4.7 / 1.1.19 | | added by renderer-foundation (devDependencies, installed with `--ignore-scripts`) |
+| cmdk | 1.1.1 | ^1.1.1 | added by renderer-foundation; **currently unused** (the palette is hand-built, `components/palette`), a candidate for removal |
+| clsx | 2.1.1 | | |
+| node-pty | 1.1.0 | ^1.1.0 | works with Electron 44 as-is (§3) |
+| @xterm/xterm / @xterm/addon-fit | 6.0.0 / 0.11.0 | | |
+| @anthropic-ai/claude-agent-sdk | 0.3.273 | **0.3.273 (exact)** | types + pinned CLI |
+| @anthropic-ai/claude-agent-sdk-darwin-arm64 | 0.3.273 | (optionalDependency of the SDK) | the CLI binary, 2.1.273 |
+| vitest | 5.0.1 | ^5.0.1 | peers on vite 6.4–8, fine with 7.3.6 |
+| jsdom | 30.0.1 | ^30.0.1 | |
+| @testing-library/react / @testing-library/dom | 16.3.3 / 10.4.2 | | `dom` added explicitly (required peer) |
+| @playwright/test / playwright | 1.63.0 | ^1.63.0 | |
+| electron-builder | 26.15.3 | ^26.15.3 | |
+| @electron/rebuild | 4.2.0 | ^4.2.0 | electron-builder also bundles it and prints a "consider removing" note; kept because it was asked for |
+| @types/node | 24.13.5 | ^24.13.5 | matches Electron 44's Node 24 (`electron` itself depends on `@types/node ^24.9`) |
+| @types/react / @types/react-dom | 19.3.0 | ^19.3.0 | |
+
+`dependencies` holds only `node-pty` and `@anthropic-ai/claude-agent-sdk`: these are the packages electron-vite externalizes for main
+and electron-builder packages. Everything else, including renderer libraries (bundled by Vite), is in `devDependencies`.
+
+## 2. Peer-dependency and version decisions
+
+- **No `--force` and no `--legacy-peer-deps`.** A plain `npm install` resolves cleanly. `npm ls` reports only the SDK's other-platform
+  optional binaries as UNMET OPTIONAL, which is expected.
+- **vite 7.3.6 + @vitejs/plugin-react 5.2.0.** The latest releases are vite 8.3 and plugin-react 6.1, but electron-vite 5.0.0 (the latest
+  stable; 6.0 is in beta) peers on vite ≤7, and plugin-react 6 requires vite 8. There is one vite in the tree (`npm ls vite`: all deduped).
+- **TypeScript 6.0.3 rather than 7.0.2.** TS 7 (the native port) is `latest` on npm. The brief preferred 5.x/6.x, and 6.0.3 typechecks the
+  whole project cleanly. TS 6 defaults to be aware of (all set explicitly in our tsconfigs): `types` defaults to `[]`, so node/vite types are listed;
+  `baseUrl` is deprecated, so `paths` are relative to the tsconfig; `strict` is on.
+- **Agent SDK peers.** `@anthropic-ai/claude-agent-sdk@0.3.273` declares non-optional peers `zod ^4`, `@anthropic-ai/sdk >=0.93`
+  and `@modelcontextprotocol/sdk ^1.29`. npm auto-installs them (zod 4.6.5, @anthropic-ai/sdk 0.126.0, @modelcontextprotocol/sdk 1.30.0).
+  They are needed only so that `sdk.d.ts` resolves its type imports. Nothing imports them at runtime, and they are not packaged (verified).
+- **npm 11 `allowScripts`.** npm 11.17 warns about install scripts that have not been reviewed, and says a future release will block them.
+  `npm approve-scripts node-pty esbuild electron-winstaller` wrote pinned `allowScripts` entries into package.json, so node-pty's
+  install script (`prebuild.js || node-gyp rebuild`) keeps running after an npm upgrade.
+- **Electron 44 downloads its binary lazily.** The `electron` package no longer has a postinstall step. The first `electron` CLI run or
+  `require('electron')` from Node downloads it (or run `node node_modules/electron/install.js`). It was downloaded once during setup.
+- **`postinstall`: `electron-builder install-app-deps`**, which runs @electron/rebuild for node-pty against Electron 44.4.1/arm64.
+
+## 3. Native module: node-pty
+
+**Outcome: node-pty 1.1.0 (stable) works under Electron 44. The beta and the homebridge fork were not needed.**
+
+- node-pty 1.x is N-API (`node-addon-api`), so its ABI is stable across Node and Electron. The package ships `prebuilds/darwin-arm64`, and
+  `electron-builder install-app-deps` also produces `node_modules/node-pty/build/Release/{pty.node,spawn-helper}`. node-pty loads
+  `build/Release` before `prebuilds/`.
+- Caveat: `prebuilds/darwin-arm64/spawn-helper` is mode 0644 in the tarball. It is only a problem if `build/Release` is missing, because
+  a non-executable helper makes `posix_spawn` fail. `build/Release/spawn-helper` is 0755.
+- `scripts/check-native.cjs` requires node-pty, spawns `/bin/echo muxcode-pty-ok` in a pty and checks the output and exit code.
+  ```text
+  $ ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/check-native.cjs      (npm run check:native)
+  [check-native] node-pty loaded under electron 44.4.1 (node 24.21.0, modules 149)
+  [check-native] pty output: "muxcode-pty-ok" exitCode=0 signal=0
+  [check-native] OK
+  ```
+  It also passes under plain Node 26.5.
+- **Packaged check.** `electron-builder --mac dir --arm64` was run once to validate `electron-builder.yml`, and the output was then deleted. The same script, run with the
+  packaged Electron (`ELECTRON_RUN_AS_NODE=1 MuxCode.app/Contents/MacOS/MuxCode`) against
+  `Resources/app.asar/node_modules/node-pty`, loads `pty.node` and `spawn-helper` from `app.asar.unpacked` and prints `OK`.
+  node-pty rewrites `app.asar` to `app.asar.unpacked` for the helper path itself.
+- electron-vite leaves node-pty external: it is in `dependencies` and also listed in `build.externalizeDeps.include`. Import it lazily in
+  `TerminalManager`, so unit tests that never open a terminal never load the native addon.
+
+## 4. Pinned CLI binary: resolution
+
+**Dev (unpackaged).** The platform package has no `exports` map, so the subpath resolves directly:
+```js
+require.resolve('@anthropic-ai/claude-agent-sdk-darwin-arm64/claude')
+// -> <repo>/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude   (mode 0755, 202 MB, Mach-O arm64)
+```
+Running it with a scratch HOME and CLAUDE_CONFIG_DIR (it creates no files for `--version`) prints `2.1.273 (Claude Code)`.
+
+**Packaged.** `electron-builder.yml` puts `node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**` under `asarUnpack`. Verified in a `--dir` build:
+```text
+require.resolve (from app.asar/out/main/index.js)
+  -> …/MuxCode.app/Contents/Resources/app.asar/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude
+replace /app\.asar([\/])/ with 'app.asar.unpacked$1'
+  -> …/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude
+<unpacked> --version -> 2.1.273 (Claude Code)
+```
+Electron's `child_process` patch also happened to run the `app.asar` path. **Still always pass the `app.asar.unpacked` path**, because node-pty
+spawns natively and gets no asar redirection, and the path is shown to users in the "copy terminal command" string.
+
+Recommended logic for `claude/binary.ts` (`resolveClaudeBinary`):
+```ts
+function bundledClaudePath(): string {
+  const p = require.resolve('@anthropic-ai/claude-agent-sdk-darwin-arm64/claude');
+  return p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+}
+// order: process.env.MUXCODE_CLAUDE_BIN (source 'env') > settings.claudeBinary ('custom' -> customBinaryPath, 'system' -> ~/.local/bin/claude
+// or PATH lookup, 'bundled' -> bundledClaudePath()). Version: execFile(bin, ['--version']) with buildChildEnv(), parse /^(\d+\.\d+\.\d+)/.
+```
+`MUXCODE_CLAUDE_BIN=tests/fixtures/fake-claude.mjs` is a `#!/usr/bin/env node` script. Spawn it directly, since it is executable, and make sure
+`node` is on the child PATH, which `sanitizePath` handles.
+
+Only the binary is packaged. The asar excludes the SDK's JS bundles and `.d.ts` files (keeping its package.json and LICENSE), which leaves app.asar at about 1 MB.
+The .app is about 500 MB, of which 203 MB is the CLI binary.
+
+## 5. SDK type names (for `import type` from `@anthropic-ai/claude-agent-sdk`)
+
+Read from `node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts` (0.3.273). Useful exports:
+
+- **Messages (stdout frames):** `SDKMessage` (union), `SDKAssistantMessage`, `SDKUserMessage`, `SDKUserMessageReplay`, `SDKResultMessage`,
+  `SDKResultSuccess`, `SDKResultError`, `SDKSystemMessage` (init), `SDKPartialAssistantMessage` (stream_event), `SDKCompactBoundaryMessage`,
+  `SDKStatusMessage`, `SDKAPIRetryMessage`, `SDKRateLimitEvent`, `SDKRateLimitInfo`, `SDKPermissionDeniedMessage`, `SDKPermissionDenial`,
+  `SDKToolProgressMessage`, `SDKToolUseSummaryMessage`, `SDKTaskStartedMessage`, `SDKTaskProgressMessage`, `SDKTaskUpdatedMessage`,
+  `SDKTaskNotificationMessage`, `SDKSessionStateChangedMessage`, `SDKNotificationMessage`, `SDKHookStartedMessage`, `SDKHookProgressMessage`,
+  `SDKHookResponseMessage`, `SDKAuthStatusMessage`, `SDKLocalCommandOutputMessage`, `SDKInformationalMessage`, `SDKConversationResetMessage`,
+  `SDKControlRequestProgressMessage`, `SDKAssistantMessageError`
+- **Control protocol:** `SDKControlRequest` (envelope `{type:'control_request', request_id, request}`), `SDKControlResponse`,
+  `SDKControlInitializeResponse`, `SDKControlGetUsageResponse`, `SDKControlGetContextUsageResponse`, `SDKControlInterruptResponse`,
+  `SDKControlListPermissionRulesResponse`, `SDKControlReadFileResponse`. The inner request unions (`SDKControlRequestInner`,
+  `SDKControlPermissionRequest` = can_use_tool, `SDKControlGetUsageRequest`, `ControlResponse`, `ControlErrorResponse`) are declared
+  but **not exported**. `src/shared/protocol.ts` defines local equivalents.
+- **Permissions:** `PermissionUpdate`, `PermissionUpdateDestination`, `PermissionRuleValue`, `PermissionBehavior`, `PermissionMode`,
+  `PermissionResult`, `CanUseTool`
+- **Account / models / usage:** `AccountInfo`, `ModelInfo`, `ModelUsage`, `NonNullableUsage`, `SDKSessionInfo`, `SDKContextUsage`, `FastModeState`,
+  `TerminalReason`, `ExitReason`, `ApiKeySource`
+- **Runtime constants** (in `sdk.mjs`; do **not** import at runtime): `USAGE_LIMIT_ERROR_PREFIXES`, `USAGE_WARNING_PREFIXES`,
+  `USAGE_TRANSITION_PREFIXES`, `ORG_POLICY_LIMIT_PREFIXES`. `shared/usage/classify.ts` holds a copy of the limit prefixes (TF 4.2).
+
+`src/shared/protocol.ts` re-exports these types: `AccountInfo, ModelInfo, PermissionUpdate, SDKAssistantMessage, SDKCompactBoundaryMessage,
+SDKControlGetUsageResponse, SDKControlInitializeResponse, SDKControlRequest, SDKControlResponse, SDKMessage, SDKPartialAssistantMessage,
+SDKPermissionDeniedMessage, SDKRateLimitEvent, SDKRateLimitInfo, SDKResultMessage, SDKSystemMessage, SDKUserMessage`.
+They resolve to real types in both tsconfig projects: `skipLibCheck` is on, and the auto-installed peers satisfy the SDK's own imports.
+
+## 6. Contract deviations and additions (all written back into ARCHITECTURE.md)
+
+1. **`src/shared/ipc.ts`** (additive): `EVENT_CHANNEL`, `IPC_CHANNELS` (`as const satisfies readonly IpcChannel[]`, with a compile-time
+   check that fails if a MuxApi method has no channel), `IpcChannel`, `MuxApiGroup`, `MuxHandlers`, `splitChannel()`. §4.
+2. **`src/shared/protocol.ts`**: a local lenient `GetUsageResponse` instead of aliasing `SDKControlGetUsageResponse`. The live body has
+   `limits[]`, `seven_day_overage_included` and codename keys, and nullable fields, which the SDK type lacks. It also defines minimal wire frame types:
+   `WireFrame`, `UserInputFrame`, `ControlRequestFrame`, `ControlResponseFrame`, `ControlSuccessResponse`, `ControlErrorResponse`,
+   `ControlCancelRequestFrame`, `KeepAliveFrame`, `HostControlRequest`, `InitializeResponse`, `CanUseToolRequest`, `CanUseToolResponse`,
+   `RateLimitInfoWire`, `RateLimitEventFrame`.
+3. **`store/jsonStore.ts`**: its API was unspecified. It is now §5.1b (`readJsonFile`, `writeJsonAtomic`, `JsonStore<T>`) and fully implemented.
+4. **`AccountService`**: the class API is now explicit in §5.6 and covers `setup.scan`, `setup.importCandidates` and all `accounts.*` methods.
+   `app.*` and `setup.completeOnboarding` are served in main from a settings `JsonStore` plus Electron APIs.
+5. **`ConversationStore`**: the class API is now explicit in §5.8 (projects, conversations, segments, `currentAccountId`).
+6. **`SessionManager`**: the `setModel` / `setPermissionMode` / `respondPermission` signatures are spelled out, with
+   `PermissionDecision = Parameters<MuxApi['conversations']['respondPermission']>[2]`.
+7. **`TerminalManager`**: it emits `'event'` (MuxEvent), the same event name SessionManager uses. The doc previously said only "emits MuxEvent".
+8. **`ipc/register.ts`**: new §5.10 (`registerIpc`, `createEventSender`, `IpcMainLike`, `EventTarget`). Implemented, since it is generic glue.
+9. **`RC_FILES`** holds paths **relative to home** (`.zshrc`, …), because home is injectable (`MUXCODE_HOME`).
+10. `USAGE_LIMIT_ERROR_PREFIXES` is filled with the 12 TF 4.2 strings. (`ACCOUNT_PALETTE` originally had the 5 TF 7.4 colours; see item 23.)
+11. `TranscriptState` has only `items` and `index` so far. The implementer adds internal fields.
+12. `paths.ts` treats empty env values as unset. `index.ts` calls `app.setPath('userData', MUXCODE_USER_DATA)` before taking the single-instance lock.
+13. Stubs that return a Promise **reject** with `not implemented: <name>` rather than throw synchronously. The signatures are unchanged.
+
+**contracts-v2 (same day): ARCHITECTURE §9 folded into §2–§5.** Everything below is written into ARCHITECTURE.md; §9 is now a changelog.
+
+14. **Shared:** `models.ts` gained every §9.1 type; `chat.ts` gained `user.handoffSummary` and `account_switch.handoffMode`; `protocol.ts` gained
+    `SystemInitFrame` and the `rename_session` / `mcp_status` control subtypes; new `accounts.ts` (**implemented**: `accountMonogram`,
+    `accountAvailability`, `ALIAS_RE`, `ACCOUNT_COLORS`, `NEAR_LIMIT_PCT`), `transcript/tasks.ts` and `transcript/mission.ts` (stubs).
+15. `accountAvailability` takes an optional 4th `now` (default `Date.now()`) so it is testable; precedence is disconnected > limited > current >
+    overridden > near_limit > available (a limited *current* account shows as limited). The `AccountAvailability` type and the named
+    `AccountAvailabilityInfo` live in `models.ts` and are re-exported by `accounts.ts`.
+16. **IPC beyond the §9.2 draft:** `accounts.previewShellAlias(accountId, aliasName?)` (live preview while typing), `git.watch/unwatch(cwd)`
+    (ref-counted; says which cwds emit `git.changed`), `git.removeWorktree(id, { force? })`, event `projects.changed` (ConversationStore already
+    emitted `'projects'`), `AppInfo.git` (greeting + user monogram without a scan), and the preload-local `pathForFile(file)`
+    (`webUtils.getPathForFile`, for the drop zone). `MuxLocalKey = 'onEvent' | 'pathForFile'`; `MuxApiGroup`/`MuxHandlers` exclude both.
+    Named option types: `CreateConversationOptions`, `ContinueOnOptions`, `TerminalOpenOptions`, `ShellAliasPreview`, `ProjectPatch`.
+17. `continueOn` now **requires** `mode`. `Conversation.initialAccountId` stores `create`'s `accountId` until the first segment exists (it had
+    nowhere to live); `currentAccountId` falls back to it. `conversations.create` is served by `SessionManager.create` (worktrees), not ConversationStore.
+18. `ConversationStore`: `listAllConversations()`, `ConversationPatch` adds `initialAccountId`/`worktree`, `NewConversationInput` adds both,
+    default title "New session", `ProjectPatch` is the shared one (adds `lastOpenedAt`).
+19. `SessionSummary` adds `accountId` and `branch`; `SessionActivity` is a named type; `LiveSessionState.mcpServers` carries live init status.
+20. `SessionManager` takes a named `SessionManagerOptions` (adds `git`, `activity`, `settings`, `newId`, injectable `mcpServers`, `regenerate`)
+    and gains `create`, `handoffPreview`, `regenerateHandoffSummary`, `tasks`, `summaries`, `removeWorktree`. History loading switched from
+    "latest segment's transcript" to per-segment stitching (fork duplicates dropped), as §9.3 specified.
+21. `handoff.ts`: `buildHandoffPackage(..., now)` takes `now` for determinism; added `SUMMARY_MODE_MIN_TOKENS`, `renderHandoffSummary`,
+    `transcriptExcerpt`, `parseSectionsJson`, `RegenerateOptions`; `args.oneShotArgs({ model })` builds the regenerate argv (flags checked
+    against the SDK bundle: `--tools ''`, `--max-turns`, `--no-session-persistence`).
+22. `missionStatus`: phase `limited` maps to `awaiting` (§9.3 was silent); signature `(live, { lastTurnOk, hasUncommittedChanges })` plus
+    `missionActivity(items, live)`.
+23. `naming.ACCOUNT_PALETTE` is now `[...ACCOUNT_COLORS]` (DESIGN §2), replacing the TF 7.4 palette.
+24. New `src/main/settings.ts` (**implemented**): `defaultSettings(home, exists)` and `migrateSettings(raw, defaults)`; `RecentRepos.defaultReposRoots`
+    is implemented too.
+25. `TerminalManager` takes a named `TerminalManagerOptions` with an injectable `spawn?: PtySpawn` (tests never load node-pty) and gains
+    `dispose()`; `open(id, opts?: TerminalOpenOptions)` replaces the `size` parameter.
+26. `ScanDeps` and `AccountServiceOptions` gain `gitInfo?` / `discoverRepos?`; `AccountServiceOptions` also gains `updateSettings` (required),
+    `activity?`, `listMcpServers?`, `shellAliases?`. `AccountService` gains `setDefault`, `previewShellAlias`, `installShellAlias`, `mcpServers`.
+27. `GitStatus` semantics pinned down: one entry per path, repo-root-relative paths, untracked lines count as additions; `FileEntry` paths are cwd-relative.
+28. The renderer mock now uses the DESIGN placeholder data (accounts claude / claude-work / claude-client / claude-ops, workspaces Harbor /
+    Tempo / Lumen Studio / Nimbus API, 10 sessions covering all four Mission Control statuses, claude-work limited) and implements every new
+    method without calling unimplemented shared stubs. The E2E smoke test expects 4 account rows and the new preload keys.
+
+**contracts-v2 review (same day): adversarial pass.** All written into ARCHITECTURE.md (§9 changelog lists them).
+
+29. `ipc.ts` gains a compile-time duplicate check (`DuplicateChannels`): listing a channel twice now fails the typecheck, naming it.
+30. `accountAvailability` fixes: model-scoped limits (scope `model` blocks; `seven_day_opus` / `seven_day_sonnet` /
+    `seven_day_overage_included` / `model:*` windows at 100 %) give `near_limit` "Opus limited · resets …" instead of making the whole
+    account `limited` (TF 4.5); the reset label adds the weekday whenever the reset is not on today's local date (the old "≥20 h" rule
+    printed "resets 3:45 PM" at 8 PM for tomorrow afternoon). `accountMonogram` composes NFC and keeps one code point per letter (`ß`→S).
+31. `missionStatus`: awaiting > running > review; `review` requires phase `idle` (restores the §9.3 draft; a closed session viewed after a
+    restart must not jump to "Ready to review"). `missionActivity`: a pending permission wins (title ?? displayName ?? toolName).
+32. `migrateSettings` requires absolute paths for `newAccountDirPrefix`, `worktreesRoot`, `reposRoots[]`, `customBinaryPath` (a `~` prefix would
+    otherwise reach account creation and break the exact config-dir rule); `app.updateSettings` runs patches through it.
+33. Contract hardening in the doc (no code yet): IPC cwd guard for `git.*`/`files.*`; `GIT_DIR`-style env removal and `--` for renderer
+    arguments in GitService; shell terminal env without `CLAUDE_CODE_ENTRYPOINT`; exact MCP global-config path for the default profile;
+    exact shell-alias escaping (zsh/bash recipe verified against real shells, fish unverified).
+34. The mock's `continueOn` now rejects like SessionManager (disconnected target, project policy, org crossing without
+    `acknowledgeCrossOrg`), follows the mission precedence, and `RecentRepo.name` is the dir basename.
+35. New tests: `tests/unit/preload.test.ts` (electron mocked: every channel reaches `ipcRenderer.invoke`, `onEvent` unsubscribe,
+    `pathForFile` fallback), a runtime half of `contracts.test.ts` (every §2b–§5.16 module loads in node and exports the documented names and
+    constants), and adversarial cases in `accounts.test.ts` (checked in four time zones), `settings.test.ts` and `mockMux.test.ts`.
+
+## 7. Configuration summary
+
+- `tsconfig.json`: solution file referencing `tsconfig.node.json` (main, preload, shared, tests, configs) and `tsconfig.web.json`
+  (renderer, shared, `tests/unit/renderer`). Both use `strict`, `moduleResolution: bundler`, `noEmit`, and `composite` for editor project references.
+  Paths: `@shared/*` in both, and `@renderer/*` in web.
+- `electron.vite.config.ts`: main, preload and renderer builds. The `@shared` alias applies to all three, the renderer also gets `@renderer`, node-pty is externalized, and the renderer
+  plugins come from `vite.renderer.config.ts` (react, tailwind, and a **dev-only CSP relax**, `relaxCspForDevServer`: plugin-react's inline
+  react-refresh preamble needs `script-src 'unsafe-inline'` and the HMR client needs `ws://localhost:* http://localhost:*` in `connect-src`
+  while serving; production `out/renderer/index.html` keeps the strict CSP, checked by `tests/unit/csp.test.ts` and the E2E smoke).
+- CSP (`src/renderer/index.html`): `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'` (shiki's oniguruma WASM); `style-src 'self'
+  'unsafe-inline'` (shiki spans, xterm.js, Radix positioning); `img-src 'self' data: blob:`; `font-src 'self' data:`; `connect-src 'self'` (no
+  localhost in production: an injected script could otherwise reach local services such as the CLI's sign-in callback, TF 1.8); `worker-src
+  'self' blob:`; `object-src 'none'`. Main denies renderer permission requests and checks except `clipboard-sanitized-write`.
+- Output: `package.json` has no `"type": "module"`, so main and preload build to CommonJS (`out/main/index.js`, `out/preload/index.js`). The
+  preload runs **sandboxed**: it bundles `@shared/ipc` and requires only `electron`.
+- `vitest.config.ts`: node environment by default (renderer component tests opt in with `// @vitest-environment jsdom`). Includes
+  `tests/unit/**/*.test.{ts,tsx}` and `tests/integration/**/*.test.ts`, or only `tests/live/**/*.test.ts` when `MUXCODE_LIVE=1`
+  (with `passWithNoTests`). The setup file `tests/setup/scrubEnv.ts` deletes inherited `CLAUDE*` / `ANTHROPIC_*` / `AI_AGENT`.
+- `playwright.config.ts`: `tests/e2e`, 1 worker, `outputDir: test-results/playwright`. Playwright wipes its outputDir, so named
+  screenshots such as `test-results/smoke.png` sit beside it.
+- `electron-builder.yml`: appId `app.muxcode`, mac arm64 dmg, `identity: null`, `notarize: false`, `hardenedRuntime: false`, `asarUnpack`
+  for node-pty and the CLI binary package. It excludes `out/renderer-web`, source maps, the SDK's JS and `.d.ts` bundles, and node-pty sources and tests.
+
+## 8. How to run
+
+```sh
+npm install                 # postinstall rebuilds node-pty for Electron
+npm run check:native        # node-pty under Electron's ABI
+npm run typecheck           # tsc node + web
+npm test                    # vitest unit (+ integration)
+npm run build               # electron-vite build -> out/
+npm run test:e2e            # builds (pretest:e2e), then Playwright _electron on the real backend (temp HOME + fake CLI): smoke + 8 journeys; screenshots test-results/smoke*.png, test-results/e2e/<journey>/*-{dark,light}.png
+npm run dev                 # Electron + Vite dev server (HMR)
+npm run dev:web             # renderer only, plain browser, mock backend (http://localhost:5174)
+VITE_CACHE_DIR=node_modules/.vite-<you> npx vite --config vite.renderer.config.ts --port <port> --strictPort   # parallel dev servers (own optimizer cache each)
+node tests/ui/shoot.mjs --url 'http://localhost:<port>/#/…' --out test-results/ui/<area>/x.png [--theme light] [--actions '<json>']   # screenshots (click/type/press/hover/wait/scroll/mousedown/mousemove/mouseup)
+npm run check:terminal      # fake claude TUI through real node-pty under Electron's ABI (new session, resume, fork into a second profile)
+npm run build:web           # renderer only -> out/renderer-web (not packaged)
+npm run dist                # builds (predist), then unsigned arm64 dmg in dist/
+npm run test:live                  # opt-in real-account check (tests/live/realSetup.test.ts): scan, probes, 3 haiku turns (new session,
+                                   # full-history fork, summary handoff) in a scratch git repo, then deletes the scratch slug dirs.
+                                   # MUXCODE_LIVE_CWD=<empty scratch dir>, MUXCODE_LIVE_LOG_DIR=<dir outside the repo> (diagnostics hold real data)
+```
+
+Results on 2026-09-16: typecheck ✔, `npm test` 3 files / 19 tests ✔, build ✔, `vite build --config vite.renderer.config.ts` ✔,
+`test:e2e` 3 tests ✔, `check:native` ✔. `electron-builder --mac dir --arm64` ✔ (validation only; output deleted). `npm run dev` and
+`dev:web` render with no console errors (checked over CDP and headless Chromium).
+
+Verifier re-run (same day): typecheck ✔, `npm test` 5 files / 31 tests ✔ (adds `tests/unit/contracts.test.ts`, a type-level transcription of
+every ARCHITECTURE §3/§5 signature plus a check that `USAGE_LIMIT_ERROR_PREFIXES` equals the SDK's constant, and `tests/unit/ipcRegister.test.ts`),
+build ✔, `test:e2e` 3 tests ✔ (the preload test now compares the exposed methods with `IPC_CHANNELS` exactly), `check:native` ✔,
+pinned binary `--version` → `2.1.273 (Claude Code)` with a scratch HOME (no files created), `node tests/fixtures/fake-claude.smoke.mjs` 17/17 ✔.
+
+contracts-v2 re-run (same day): typecheck ✔, `npm test` 7 files / 51 tests ✔ (adds `tests/unit/shared/accounts.test.ts`,
+`tests/unit/settings.test.ts`, the v2 sections of `contracts.test.ts` and the rewritten `tests/unit/renderer/mockMux.test.ts`), build ✔,
+`test:e2e` 3 tests ✔ (preload exposes all 67 channels plus `onEvent` and `pathForFile`), `check:privacy` clean.
+
+contracts-v2 review re-run (same day): typecheck ✔ (node + web), the module tests `contracts`, `shared/accounts`, `settings`,
+`renderer/mockMux`, `ipcRegister`, `preload`, `smoke` 7 files / 52 tests ✔, `check:privacy` clean. Build and E2E were not re-run in the
+review (the concurrency rules reserve them for the gate). Build-relevant changes: a type-level check plus one `true` constant in `ipc.ts`
+(bundled by the preload), `shared/accounts.ts`, `main/settings.ts` and the renderer mock.
+
+## 9. Known issues / notes for implementers
+
+- **Services are wired** (ARCHITECTURE §5.10): `src/main/services.ts` builds the graph, `src/main/ipc/handlers.ts` serves every `MuxApi`
+  method, `src/main/index.ts` registers them. The window opens immediately; IPC calls made while the services start (login-shell capture
+  ≤ 5 s, `claude --version`) wait for them.
+- **Environment switches** (all optional): `MUXCODE_HOME` (temp HOME; also skips the login-shell capture, `baseEnv` = `process.env`),
+  `MUXCODE_USER_DATA` (temp userData + single-instance scope), `MUXCODE_CLAUDE_BIN` (fake CLI), `MUXCODE_KEYCHAIN_FILE=<json>` (unpackaged
+  builds only: `{ "items": [{ "service", "account" }] }` instead of the login keychain), `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only:
+  UI on the mock, no services).
+- **Real-data check (integration, 2026-09-16):** the built app with a scratch `MUXCODE_USER_DATA` and the real HOME captured the login shell,
+  resolved the bundled 2.1.273 binary and Homebrew/CLT git, scanned two real profiles (auth status only where a global config exists),
+  imported them, probed usage (Session / Weekly / Fable weekly windows) and models (the 2.1.273 lineup below), opened the palette from the
+  View menu, re-created the window on `activate` after it was closed, and quit cleanly. No console errors. Screenshots stayed outside the repo.
+- **CLI 2.1.273 `initialize` models** (what the fake CLI and the mock now return): `default` "Default (recommended)" — "Opus 5 with 1M
+  context · Best for everyday, complex tasks"; `opus[1m]` "Opus (1M context)" — "Opus 5 with 1M context"; `claude-fable-5-1[1m]` "Fable" —
+  "Fable 5.1 · Most capable for your hardest and longest-running tasks"; `sonnet` "Sonnet" — "Sonnet 5 · Efficient for routine tasks";
+  `haiku` "Haiku" — "Haiku 4.5 · Fastest for quick answers".
+- The electron-vite renderer build is **not minified** (677 kB). That is electron-vite's default and harmless for a local app;
+  set `renderer.build.minify` if it matters. The standalone `build:web` output is minified (245 kB).
+- **E2E runs on the real backend.** `tests/e2e/smoke.spec.ts` builds a temp HOME with `tests/fixtures/home.mjs` (a default profile + a
+  `claude-work` shell-alias profile), copies the fake CLI into the temp dir (screenshots never show the checkout path), and launches the
+  built app with `MUXCODE_HOME`, `MUXCODE_USER_DATA`, `MUXCODE_CLAUDE_BIN`, `MUXCODE_KEYCHAIN_FILE` and a temp `GIT_CONFIG_GLOBAL`. It checks
+  the window, menu and preload, `app.getInfo`, onboarding with the two detected accounts, and that importing them writes `accounts.json`
+  with every CLI run free of leaked `CLAUDE*`/`ANTHROPIC_*` keys, Finish setup, the menu, and the quit flush. Playwright's CommonJS loader
+  reaches the ESM fixture only through `await import('../fixtures/home.mjs')`.
+- **Menu accelerators in E2E:** Electron offers a key event to the native menu only when the renderer left it unhandled *and* it carries a
+  native NSEvent. Keys injected over CDP (`page.keyboard.press`) carry none, so an E2E run cannot press ⌘K into the menu: the smoke test
+  checks that the renderer ignores the combo and clicks the menu item programmatically instead.
+- **E2E journeys** (`tests/e2e/journeys/01…08-*.spec.ts`, harness `tests/e2e/support/harness.ts`): onboarding + sign-in, project + session
+  (worktree, streaming, rename), permission, limit + full-history switch, summary/clean handoff, git/files/tasks, terminal dock, navigation.
+  Each spec builds its own world: temp HOME with the default profile (alex@example.com, Max) and `~/.claude-work` (work@example.com, Team,
+  Acme Ltd, alias line and a neutral zsh `PROMPT` in `~/.zshrc`), `.fake-usage.json` per profile, a `harbor` repo under `~/Projects` (3 commits,
+  3 uncommitted changes), a file keychain, a gitconfig for Alex and `USER=alex`. It launches `out/` and stubs, in the main process,
+  `dialog.showOpenDialog` (`setPickDirectory`), `shell.openExternal` / `showItemInFolder`, `clipboard.writeText` and `Notification.show`, so a
+  run never opens a browser, Finder or a notification and never touches the real clipboard. Journeys 2–8 import the accounts over IPC
+  (`setup.*`). Menu-owned ⌘ shortcuts are clicked in the native menu (`clickMenu`); ⌘[ and Esc are real key presses. Screenshots go to
+  `test-results/e2e/<journey>/<name>-{dark,light}.png` through the `?theme=` hash override. One journey against the current `out/`:
+  `npx playwright test tests/e2e/journeys/04-limit-switch.spec.ts` (build first); `E2E_KEEP=1` keeps the temp world. The fake CLI's `todo`
+  scenario feeds the Tasks journey. 44 tests (8 journeys + smoke) take about a minute.
+- **Renderer screenshots:** `npx playwright install chromium` timed out twice during renderer-foundation. `tests/ui/shoot.mjs` uses
+  `SHOOT_CHROMIUM_PATH` first, then Playwright's bundled Chromium, then the newest cached `~/Library/Caches/ms-playwright/chromium-*`
+  (revision 1237 on this machine). Screenshots go under `test-results/` (gitignored).
+- `vite.renderer.config.ts` takes `VITE_CACHE_DIR` (default `node_modules/.vite-web`) so several dev servers can run at once.
+- Playwright's own Chromium (revision 1243) is not downloaded. `_electron` tests don't need it. For browser-only renderer screenshots, run
+  `npx playwright install chromium`, or pass `executablePath` pointing at an already-cached Chromium.
+- `node-pty/prebuilds/darwin-arm64/spawn-helper` lacks the exec bit (see §3). If `build/Release` is ever missing, `chmod +x` it or re-run `npm install`.
+- A fresh clone downloads the Electron binary the first time `electron` runs (§2).
+- **Hardening of the gate's MEDIUM issues (2026-09-16):** retracted CLI output leaves the transcript (`session.items` `removedIds`; frame
+  names from the SDK types, `supersedes` and `model_refusal_fallback.retracted_message_uuids`, not yet seen live); structured tool results
+  over ~64 KB are trimmed (`structuredTruncated`) and conversations open newest 300 items first ("Load earlier messages"); the dock starts
+  its login shell only after 400 ms on screen and shells of sessions nobody shows or uses for 15 min are closed (a quiet dev server in such
+  a shell goes too); the CLI, `auth login` and ptys are killed by process group on SIGKILL escalation; "Ready to review" needs an edit in the
+  session's last turn; removing a worktree lists changed and ignored files and needs `force`. Main still parses a whole transcript when it
+  loads a session, but `open` re-reads only when a segment or its transcript changed (size, mtime), and only the capped items stay in memory.
+- Bump `@anthropic-ai/claude-agent-sdk` only together with a re-run of TF 8.4's re-verification suite. The binary version is part of the contract (2.1.273).
+
+## 10. Module status (gate, 2026-09-16)
+
+Every module was implemented and then adversarially reviewed by a separate agent; the gate applied the cross-module REQUESTS, made all
+checks green and audited the hard rules. Test counts are the module's own files at the end of its review (plus gate additions).
+
+| Module | Files | Status | Tests |
+|---|---|---|---|
+| contracts-v2 | `src/shared/{models,chat,ipc,protocol,accounts}.ts`, `main/settings.ts`, preload, ARCHITECTURE §2–§5 | implemented + reviewed; gate: `conversations.remove`, `regenerateHandoffSummary` opts, shared `crossesOrgBoundary`, billing model blocks `near_limit` | contracts 17, shared/accounts 17, settings 4, preload 4 |
+| claude-core | `main/env/*`, `main/claude/*` | implemented + reviewed (7 bugs fixed) | 162 in 14 files |
+| usage-pure | `shared/usage/{classify,rank,format}.ts` | implemented + reviewed (9 bugs fixed) | 330 in 4 files |
+| reducer | `shared/transcript/{reducer,tasks,mission,window}.ts` | implemented + reviewed (10 bugs fixed); hardening: retracted output evicted, structured results capped, history pages, `lastTurnMadeEdits` | 88 in 6 files (+14 in 2) |
+| sessions-data | `main/sessions/{jsonl,TranscriptIndex,ConversationStore,configDiff,liveLock}.ts`, `main/activity/ActivityLog.ts` | implemented + reviewed (8 bugs fixed); gate: `removeConversation`, activity tests no longer leak temp dirs | 101 in 12 files (+1) |
+| git-files | `main/git/GitService.ts`, `main/files/FileService.ts`, `main/repos/RecentRepos.ts` | implemented + reviewed (9 bugs fixed); gate: commit refuses conflicted files | 102 in 6 files |
+| accounts | `main/accounts/*` | implemented + reviewed (11 bugs fixed) | 271 in 13 files |
+| usage-monitor | `main/usage/UsageMonitor.ts` | implemented + reviewed (7 bugs fixed) | 75 in 3 files |
+| session-manager | `main/sessions/{SessionManager,handoff,history,notifier}.ts` | implemented + reviewed (14 bugs fixed); gate: `remove`, `importDiscovered` re-scan, regenerate cross-org acknowledgement | 62 module tests (+1) |
+| terminal | `main/terminal/*`, `scripts/check-terminal.cjs`, `tests/fixtures/fake-claude-interactive.mjs` | implemented + reviewed (12 bugs fixed); gate: contract pinned, flaky fs.watch test hardened | 43 |
+| renderer-foundation | `renderer/src/{lib,state,components/ui,components/layout,mock}` | implemented + reviewed (12 bugs fixed); gate: R3 back stack + `BackButton`, Dialog pass-throughs, ⌘J reveal, commit focus request, mock fidelity | 129 + gate backStack 5 |
+| renderer-layout-rev | TitleBar R1, `ResizablePanes`, `shellLayout` | implemented + reviewed (3 bugs fixed); gate: reduced-motion transitions off, `minWidth` 1002 | 47 |
+| renderer-onboarding | `components/onboarding`, `state/setupStore.ts`, `mock/setupMock.ts` | implemented + reviewed (14 bugs fixed); gate: background clicks ignored while signing in | 88 |
+| renderer-home | sidebar, home, accounts, settings | implemented + reviewed (15 bugs fixed); gate: real "Remove from MuxCode", Back button on Accounts/Settings | 133 |
+| renderer-session | `components/session`, `state/sessionStore.ts`, `mock/sessionMock.ts` | implemented + reviewed (12 bugs fixed) | 101 |
+| renderer-panels | `components/{panels,terminal}`, `state/{gitStore,terminalStore}.ts` | implemented + reviewed (8 bugs fixed); gate: Git tab commit box focus | 62 (+1) |
+| renderer-switching | switcher, handoff, palette, mission | implemented + reviewed (8 bugs fixed); gate: Regenerate needs the org acknowledgement, Back button on Mission Control | 67 |
+| integration | `src/main/{index,services,menu,windowState}.ts`, `main/ipc/handlers.ts`, `main/git/gitBinary.ts`, renderer `lib/{menuActions,models}.ts`, model pickers, usage details | implemented: every MuxApi method wired (typecheck-proven), per-window release, menu, lifecycle, real-data check | handlers 12, menu 6, gitBinary 5, windowState 3, keychainFile 1, ipcRegister +1, menuActions 7, models 4, newSession +2, contracts pins; E2E 6 on the real backend |
+
+Gate results (same day): `npm run typecheck` ✔ (node + web), `npm test` 125 files / 1931 tests ✔, `node tests/fixtures/fake-claude.smoke.mjs`
+17/17 ✔, `npm run check:native` ✔, `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/check-terminal.cjs` ✔ (also
+`npm run check:terminal`), `npm run build` ✔, `npm run test:e2e` 3 ✔, `npm run check:privacy` clean (including `designs/designs.pen`).
+
+Integration results (same day): `npm run typecheck` ✔ (node + web), `npm test` 132 files / 1972 tests ✔, `node tests/fixtures/fake-claude.smoke.mjs`
+17/17 ✔, `npm run build` ✔, `npm run test:e2e` 6 ✔ (real backend, no mock), `npm run check:native` ✔, `npm run check:terminal` ✔,
+`npm run check:privacy` clean.

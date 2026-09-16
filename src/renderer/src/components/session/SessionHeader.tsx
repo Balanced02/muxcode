@@ -1,0 +1,150 @@
+import { Pencil } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import type { ChatItem } from '@shared/chat';
+import type { EarlierHistory } from '@shared/ipc';
+import type { Account, Conversation, LiveSessionState } from '@shared/models';
+import { cn } from '../../lib/cn';
+import { formatTokens } from '../../lib/format';
+import { shortcutGlyph } from '../../lib/shortcuts';
+import { countMessages, useSessionStore } from '../../state/sessionStore';
+import { useUiStore } from '../../state/uiStore';
+import { AccountChip } from '../ui/Account';
+import { IconButton } from '../ui/IconButton';
+import { ModelEffortPicker } from './ModelEffortPicker';
+import { Skeleton } from '../ui/Surfaces';
+
+export interface SessionHeaderProps {
+  conversationId: string;
+  conversation?: Conversation;
+  items: ChatItem[];
+  /** History not loaded yet: its messages count too. */
+  earlier?: EarlierHistory;
+  live?: LiveSessionState;
+  account?: Account;
+  /** The transcript is still loading: no message count yet ("0 messages" would read as lost history). */
+  loading?: boolean;
+}
+
+/** Header 52 (DESIGN §5, §6.1; A SrMh4): title (rename in place) + meta · model pill · Session account chip (⌘⇧A). */
+export function SessionHeader({ conversationId, conversation, items, earlier, live, account, loading }: SessionHeaderProps) {
+  const openSwitcher = useUiStore((s) => s.openSwitcher);
+  const messages = countMessages(items, earlier);
+  const context = live?.contextTokens;
+
+  return (
+    <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4" data-testid="session-header">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        {conversation ? <EditableTitle conversationId={conversationId} title={conversation.title} /> : <Skeleton height={14} width={220} />}
+        <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-[14px] whitespace-nowrap text-text-3">
+          {loading ? (
+            <span className="inline-flex items-center" aria-label="Loading messages" data-testid="session-header-messages-loading">
+              <Skeleton height={10} width={64} />
+            </span>
+          ) : (
+            <span>{messages === 1 ? '1 message' : `${messages} messages`}</span>
+          )}
+          {context !== undefined && (
+            <>
+              <span aria-hidden className="text-text-4">·</span>
+              <span>{formatTokens(context)} context</span>
+            </>
+          )}
+          <span aria-hidden className="text-text-4">·</span>
+          <span className="truncate">Saved locally</span>
+        </div>
+      </div>
+
+      {/* Model & effort (the model list and effort levels come from the session account's CLI initialize response). */}
+      <ModelEffortPicker conversationId={conversationId} conversation={conversation} live={live} account={account} />
+
+      <AccountChip
+        variant="session"
+        account={account}
+        shortcut={shortcutGlyph('switcher')}
+        placeholder="No account"
+        onClick={() => openSwitcher({ conversationId })}
+        title="Switch account for this session"
+      />
+    </header>
+  );
+}
+
+/** Session title, renamable by double-click or the pencil (DESIGN §0 R1): Enter saves, Esc cancels, blur saves. */
+export function EditableTitle({ conversationId, title }: { conversationId: string; title: string }) {
+  const rename = useSessionStore((s) => s.rename);
+  const renameRequest = useUiStore((s) => s.renameRequest);
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(title);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+
+  useEffect(() => {
+    if (!editing) return;
+    const el = inputRef.current;
+    el?.focus();
+    el?.select();
+  }, [editing]);
+
+  const start = () => {
+    done.current = false;
+    setValue(title);
+    setEditing(true);
+  };
+
+  // Session › Rename… in the native menu (uiStore.requestRename).
+  const handledRequest = useRef(renameRequest?.seq ?? 0);
+  useEffect(() => {
+    if (!renameRequest || renameRequest.seq === handledRequest.current) return;
+    handledRequest.current = renameRequest.seq;
+    if (renameRequest.conversationId === conversationId) start();
+  }, [renameRequest, conversationId]);
+  const finish = (save: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    setEditing(false);
+    if (save && value.trim() && value.trim() !== title) void rename(conversationId, value);
+  };
+
+  if (editing) {
+    return (
+      <input
+        ref={inputRef}
+        value={value}
+        aria-label="Session title"
+        maxLength={200}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={() => finish(true)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            finish(true);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            finish(false);
+          }
+        }}
+        className="selectable -mx-1.5 -my-px h-[19px] min-w-0 rounded-[5px] border border-primary bg-surface-2 px-1.5 text-[13.5px] leading-[17px] font-semibold text-text outline-none"
+      />
+    );
+  }
+  return (
+    <div className="group/title flex min-w-0 items-center gap-1">
+      <h1
+        className={cn('type-session-title min-w-0 truncate leading-[17px]')}
+        title={`${title} — double-click to rename`}
+        onDoubleClick={start}
+        data-testid="session-title"
+      >
+        {title}
+      </h1>
+      <IconButton
+        icon={Pencil}
+        label="Rename session"
+        size="xs"
+        onClick={start}
+        className="-my-1 opacity-0 group-hover/title:opacity-100 focus-visible:opacity-100"
+      />
+    </div>
+  );
+}

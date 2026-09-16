@@ -1,0 +1,66 @@
+// argv builders (docs/ARCHITECTURE.md §5.3, TF 5.1, 5.2, 5.6).
+// Sessions always pass --permission-mode (TF 5.2). No builder ever passes a system-prompt flag: Claude Code's default prompt applies
+// (ARCHITECTURE §0 rule 5). Values are separate argv elements (spawned without a shell), so nothing here is shell-quoted.
+
+import type { EffortLevel, PermissionMode } from '@shared/models';
+import { isEffortLevel } from '@shared/effort';
+
+const STREAM_JSON = ['--output-format', 'stream-json', '--verbose', '--input-format', 'stream-json'] as const;
+/** No MCP servers: probes and one-shot turns must not start the profile's servers (TF 4.7). */
+const NO_MCP = ['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'] as const;
+/** Injected into every hosted TUI so a limit stops the session instead of waiting for the reset (TF 4.8). */
+export const TERMINAL_SETTINGS = { autoContinueAtUsageLimit: false } as const;
+
+function assertResumeCombo(o: { resume?: string; forkSession?: boolean; sessionId?: string }): void {
+  // The CLI rejects --session-id together with --resume unless --fork-session is also given (TF 3.4, TF 5.2).
+  if (o.sessionId !== undefined && o.resume !== undefined && !o.forkSession) {
+    throw new Error('sessionId together with resume requires forkSession (TF 3.4)');
+  }
+}
+
+export function sessionArgs(o: { model?: string; permissionMode: PermissionMode; resume?: string; forkSession?: boolean;
+  sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null }): string[] {
+  // -> ['--output-format','stream-json','--verbose','--input-format','stream-json','--permission-prompt-tool','stdio',
+  //     '--permission-mode',mode, ('--model',m)?, ('--effort',level)?, ('--resume',r)?, '--fork-session'?, ('--session-id',id)?,
+  //     '--include-partial-messages'?, ('--settings', JSON)?, ('--add-dir', d)*]
+  assertResumeCombo(o);
+  const args: string[] = [...STREAM_JSON, '--permission-prompt-tool', 'stdio', '--permission-mode', o.permissionMode];
+  if (o.model !== undefined) args.push('--model', o.model);
+  // Callers pass the level already clamped to the model (shared/effort.ts effortForModel); null/undefined = the model's default.
+  if (isEffortLevel(o.effort)) args.push('--effort', o.effort);
+  if (o.resume !== undefined) args.push('--resume', o.resume);
+  if (o.forkSession) args.push('--fork-session');
+  if (o.sessionId !== undefined) args.push('--session-id', o.sessionId);
+  if (o.includePartialMessages) args.push('--include-partial-messages');
+  if (o.settings !== undefined) args.push('--settings', JSON.stringify(o.settings));
+  for (const dir of o.addDirs ?? []) args.push('--add-dir', dir);   // not restored on resume: callers re-pass them (TF 5.2)
+  return args;
+}
+
+export function probeArgs(): string[] {              // stream-json in/out + --verbose + --strict-mcp-config --mcp-config '{"mcpServers":{}}'
+  return [...STREAM_JSON, ...NO_MCP];
+}
+
+export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode;
+  effort?: EffortLevel | null }): string[] {
+  // interactive TUI: ('--resume',r)?, '--fork-session'?, ('--session-id',id)?, ('--model',m)?, ('--effort',level)?, ('--permission-mode',mode)?,
+  // always '--settings' '{"autoContinueAtUsageLimit":false}'
+  assertResumeCombo(o);
+  const args: string[] = [];
+  if (o.resume !== undefined) args.push('--resume', o.resume);
+  if (o.forkSession) args.push('--fork-session');
+  if (o.sessionId !== undefined) args.push('--session-id', o.sessionId);
+  if (o.model !== undefined) args.push('--model', o.model);
+  if (isEffortLevel(o.effort)) args.push('--effort', o.effort);
+  if (o.permissionMode !== undefined) args.push('--permission-mode', o.permissionMode);
+  args.push('--settings', JSON.stringify(TERMINAL_SETTINGS));
+  return args;
+}
+
+export function oneShotArgs(o: { model: string }): string[] {
+  // one non-persisted, tool-less turn (handoff summary regeneration, §5.16):
+  // -> ['--output-format','stream-json','--verbose','--input-format','stream-json','--no-session-persistence','--max-turns','1',
+  //     '--permission-mode','plan','--tools','','--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--model',model]
+  return [...STREAM_JSON, '--no-session-persistence', '--max-turns', '1', '--permission-mode', 'plan', '--tools', '', ...NO_MCP,
+    '--model', o.model];
+}

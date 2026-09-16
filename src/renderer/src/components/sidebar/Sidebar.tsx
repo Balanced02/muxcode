@@ -1,0 +1,568 @@
+// Claude Code-style sidebar (DESIGN §0 R1): New session ⌘⇧N + Search ⌘F rows; project groups with session rows (status mark, title,
+// account badge ↔ relative time, inline rename, row menu); "Add project…" (also: drop a folder on the sidebar); footer Accounts,
+// Mission Control ⌘O, Settings ⌘,. Data: projects.summaries() via projectsStore (ARCHITECTURE §6 renderer data rules).
+
+import {
+  Archive, Copy, FolderOpen, FolderPlus, FolderX, LayoutGrid, Pencil, Plus, RefreshCw, Search, Settings, SquareTerminal, Trash2, Users, X,
+  ArrowLeftRight, SlidersHorizontal,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Conversation, Project, SessionSummary } from '@shared/models';
+import { api, errorMessage } from '../../lib/api';
+import { cn } from '../../lib/cn';
+import { routeConversationId } from '../../lib/router';
+import { shortcutGlyph } from '../../lib/shortcuts';
+import { useAccountsStore } from '../../state/accountsStore';
+import { useAppStore } from '../../state/appStore';
+import { useProjectsStore } from '../../state/projectsStore';
+import { useTerminalStore } from '../../state/terminalStore';
+import { useUiStore } from '../../state/uiStore';
+import { ConfirmDialog } from '../home/ConfirmDialog';
+import {
+  addDroppedFolders, cssEscape, isFileDrag, newSessionAnchorKey, openNewSessionFor, pickAndAddProject, removeProject,
+} from '../home/projectActions';
+import { DropdownMenuItem, DropdownMenuSeparator } from '../ui/DropdownMenu';
+import { ShortcutHint } from '../ui/Kbd';
+import { NavRow } from '../ui/NavRow';
+import { Skeleton } from '../ui/Surfaces';
+import { PointerMenu, type MenuPoint } from './PointerMenu';
+import { RemoveWorktreeDialog } from './RemoveWorktreeDialog';
+import { ProjectGroup } from './ProjectGroup';
+import {
+  buildGroups, mostRecentProjectId, readCollapsedGroups, readGroupSorts, writeCollapsedGroups, writeGroupSorts, type SessionSort,
+} from './sidebarModel';
+
+type MenuState =
+  | { kind: 'session'; summary: SessionSummary; point: MenuPoint }
+  | { kind: 'project'; project: Project; point: MenuPoint };
+
+type ConfirmState =
+  | { kind: 'session'; summary: SessionSummary }
+  | { kind: 'project'; project: Project }
+  | { kind: 'worktree'; summary: SessionSummary };
+
+let handledSearchRequest = 0;
+
+/** Minute clock for the relative times on hover. */
+function useMinuteClock(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  return now;
+}
+
+export function Sidebar() {
+  const projects = useProjectsStore((s) => s.projects);
+  const summaries = useProjectsStore((s) => s.summaries);
+  const projectsStatus = useProjectsStore((s) => s.status.projects);
+  const projectsError = useProjectsStore((s) => s.errors.projects);
+  const selectedProjectId = useProjectsStore((s) => s.selectedProjectId);
+  const accounts = useAccountsStore((s) => s.accounts);
+  const route = useUiStore((s) => s.route);
+  const navigate = useUiStore((s) => s.navigate);
+  const searchFocusRequest = useUiStore((s) => s.searchFocusRequest);
+  const newSessionOpen = useUiStore((s) => !!s.newSession);
+  // Highlight the row only while the popover hangs off it (not when it was opened from a group + or the project overview).
+  const newSessionFromTop = newSessionOpen && newSessionAnchorKey() === 'top';
+  const pushNotice = useAppStore((s) => s.pushNotice);
+  const now = useMinuteClock();
+
+  const [query, setQuery] = useState('');
+  const [collapsed, setCollapsed] = useState<string[]>(readCollapsedGroups);
+  const [sorts, setSorts] = useState<Record<string, SessionSort>>(readGroupSorts);
+  const [filters, setFilters] = useState<Record<string, string>>({});
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const [renamingId, setRenamingId] = useState<string>();
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  // The last target, so the dialog keeps its title while it animates out after `confirm` is cleared.
+  const [lastConfirm, setLastConfirm] = useState<ConfirmState | null>(null);
+  useEffect(() => {
+    if (confirm) setLastConfirm(confirm);
+  }, [confirm]);
+  const shownConfirm = confirm ?? lastConfirm;
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const menuReturnFocus = useRef<HTMLElement | null>(null);
+
+  const selectedId = routeConversationId(route);
+
+  // ⌘F: focus the search field once per request (a remount, e.g. back from Mission Control, must not steal focus again). When
+  // ⌘F opened a hidden sidebar, this mounts with the new request and focuses.
+  useEffect(() => {
+    if (searchFocusRequest === 0 || searchFocusRequest === handledSearchRequest) return;
+    handledSearchRequest = searchFocusRequest;
+    searchRef.current?.focus();
+    searchRef.current?.select();
+  }, [searchFocusRequest]);
+
+  const groups = useMemo(
+    () => buildGroups({ projects, summaries, accounts, query, groupQueries: filters, sorts }),
+    [projects, summaries, accounts, query, filters, sorts],
+  );
+  const searching = query.trim().length > 0;
+
+  const toggleCollapsed = (id: string) => {
+    setCollapsed((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      writeCollapsedGroups(next);
+      return next;
+    });
+  };
+  const setSort = (id: string, sort: SessionSort) => {
+    setSorts((prev) => {
+      const next = { ...prev };
+      if (sort === 'recent') delete next[id];
+      else next[id] = sort;
+      writeGroupSorts(next);
+      return next;
+    });
+  };
+  const setFilter = (id: string, value: string | undefined) => {
+    // Opening the filter on a collapsed group expands it, otherwise the field would stay hidden.
+    if (value !== undefined && collapsed.includes(id)) toggleCollapsed(id);
+    setFilters((prev) => {
+      const next = { ...prev };
+      if (value === undefined) delete next[id];
+      else next[id] = value;
+      return next;
+    });
+  };
+
+  const openSession = (s: SessionSummary) => navigate({ name: 'session', conversationId: s.conversation.id, tab: 'chat' });
+
+  const newSession = () => {
+    if (newSessionFromTop) return useUiStore.getState().closeNewSession();
+    const projectId = mostRecentProjectId(projects, summaries, selectedProjectId);
+    if (!projectId) return useUiStore.getState().setNewWorkspaceOpen(true);
+    openNewSessionFor(projectId, 'top');
+  };
+
+  const finishRename = useCallback(async (s: SessionSummary, title: string | undefined) => {
+    // Enter / Esc keep keyboard focus on the row; a blur (click elsewhere) leaves focus where the user put it.
+    const keyboard = document.activeElement instanceof HTMLInputElement && document.activeElement.getAttribute('aria-label') === 'Session title';
+    setRenamingId(undefined);
+    if (keyboard) {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-session-row="${cssEscape(s.conversation.id)}"]`)?.focus({ preventScroll: true }));
+    }
+    // The latest record, not the row's snapshot from when editing started (conversation.updated may have landed meanwhile).
+    const prev = useProjectsStore.getState().summaries.find((x) => x.conversation.id === s.conversation.id)?.conversation ?? s.conversation;
+    if (!title || title === prev.title) return;
+    const store = useProjectsStore.getState();
+    store.applyConversation({ ...prev, title });   // optimistic
+    try {
+      const updated = await api.conversations.rename(prev.id, title);
+      useProjectsStore.getState().applyConversation(updated);
+    } catch (err) {
+      const current = useProjectsStore.getState().summaries.find((x) => x.conversation.id === prev.id)?.conversation;
+      if (current?.title === title) useProjectsStore.getState().applyConversation({ ...current, title: prev.title });
+      pushNotice({ level: 'error', message: "Couldn't rename the session", detail: errorMessage(err) });
+    }
+  }, [pushNotice]);
+
+  const openMenu = (m: MenuState) => {
+    menuReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setMenu(m);
+  };
+
+  const onDragEnter = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDragging(true);
+  };
+  const onDragOver = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+  const onDragLeave = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragging(false);
+  };
+  const onDrop = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragging(false);
+    void addDroppedFolders(e);
+  };
+
+  const loading = projectsStatus === 'loading' && projects.length === 0;
+
+  // Arrow-key navigation between the rows of the list (group headers, sessions, "Show N more", "Add project…"): ↑/↓, Home/End;
+  // ← on a session goes to its group header and collapses an open header; → expands a collapsed header or enters it.
+  const onNavKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('input, textarea, [role="menu"]')) return;
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>('[data-sidebar-item]')];
+    if (items.length === 0) return;
+    // A header's hover action counts as its header.
+    const current = target.closest<HTMLElement>('[data-sidebar-item]')
+      ?? target.closest('[data-project-group]')?.querySelector<HTMLElement>('[data-sidebar-item="group"]')
+      ?? null;
+    const i = current ? items.indexOf(current) : -1;
+    const focus = (el: HTMLElement | undefined | null) => {
+      if (!el) return;
+      e.preventDefault();
+      el.focus();
+    };
+    const kind = current?.dataset.sidebarItem;
+    switch (e.key) {
+      case 'ArrowDown':
+        return focus(items[Math.min(items.length - 1, i + 1)]);
+      case 'ArrowUp':
+        if (i <= 0) return focus(searchRef.current);
+        return focus(items[i - 1]);
+      case 'Home':
+        return focus(items[0]);
+      case 'End':
+        return focus(items[items.length - 1]);
+      case 'ArrowLeft': {
+        const header = current?.closest('[data-project-group]')?.querySelector<HTMLElement>('[data-sidebar-item="group"]');
+        if (kind === 'group' && current?.getAttribute('aria-expanded') === 'true') {
+          e.preventDefault();
+          return current.click();
+        }
+        if (kind !== 'group') return focus(header);
+        return;
+      }
+      case 'ArrowRight':
+        if (kind !== 'group' || !current) return;
+        e.preventDefault();
+        if (current.getAttribute('aria-expanded') !== 'true') return current.click();
+        return focus(items[i + 1]?.closest('[data-project-group]') === current.closest('[data-project-group]') ? items[i + 1] : undefined);
+    }
+  };
+
+  return (
+    <div
+      className="relative flex min-h-0 flex-1 flex-col"
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      data-testid="sidebar"
+    >
+      <div className="flex shrink-0 flex-col gap-px px-2 pt-2 pb-1.5">
+        <button
+          type="button"
+          onClick={newSession}
+          data-new-session-anchor="top"
+          data-new-session-side="right"
+          aria-keyshortcuts="Meta+Shift+N"
+          className={cn(
+            'group flex h-[30px] w-full items-center gap-[9px] rounded-control px-[9px] text-left text-[13px] font-medium transition-colors duration-150',
+            newSessionFromTop ? 'bg-chrome-selected text-text' : 'text-text-2 hover:bg-chrome-hover hover:text-text',
+          )}
+        >
+          <Plus aria-hidden size={15} strokeWidth={2} className="shrink-0 text-text-3 group-hover:text-text-2" />
+          <span className="min-w-0 flex-1 truncate">New session</span>
+          <ShortcutHint>{shortcutGlyph('newSession')}</ShortcutHint>
+        </button>
+        <label className="group flex h-[30px] w-full cursor-text items-center gap-[9px] rounded-control px-[9px] text-[13px] transition-colors duration-150 hover:bg-chrome-hover focus-within:bg-chrome-hover">
+          <Search aria-hidden size={15} strokeWidth={2} className="shrink-0 text-text-3" />
+          <input
+            ref={searchRef}
+            type="text"
+            value={query}
+            placeholder="Search"
+            aria-label="Search sessions"
+            aria-keyshortcuts="Meta+F"
+            spellCheck={false}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                if (query) setQuery('');
+                else e.currentTarget.blur();
+              } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
+                const first = document.querySelector<HTMLElement>('[data-testid="sidebar"] [data-session-row]');
+                if (first) {
+                  e.preventDefault();
+                  if (e.key === 'Enter') first.click();
+                  else first.focus();
+                }
+              }
+            }}
+            className="selectable h-full min-w-0 flex-1 bg-transparent font-medium text-text outline-none placeholder:font-medium placeholder:text-text-2"
+          />
+          {query ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => {
+                setQuery('');
+                searchRef.current?.focus();
+              }}
+              className="flex size-4 shrink-0 items-center justify-center rounded-[4px] text-text-3 hover:bg-chrome-selected hover:text-text"
+            >
+              <X aria-hidden size={11} />
+            </button>
+          ) : (
+            <ShortcutHint>{shortcutGlyph('search')}</ShortcutHint>
+          )}
+        </label>
+      </div>
+
+      <nav aria-label="Projects and sessions" onKeyDown={onNavKeyDown} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pt-1.5 pb-3">
+        {loading ? (
+          <div className="flex flex-col gap-2.5 px-2 pt-2" aria-busy="true" aria-label="Loading sessions">
+            <Skeleton height={10} width="45%" />
+            <Skeleton lines={4} height={10} />
+            <Skeleton height={10} width="35%" className="mt-2" />
+            <Skeleton lines={2} height={10} />
+          </div>
+        ) : projectsError && projects.length === 0 ? (
+          <div role="alert" className="flex flex-col items-start gap-2 px-2 pt-2 text-[12px] text-text-2">
+            <span>Couldn't load projects.</span>
+            <span className="selectable font-mono text-[11px] break-words text-text-3">{projectsError}</span>
+            <button
+              type="button"
+              onClick={() => void useProjectsStore.getState().load()}
+              className="inline-flex items-center gap-1.5 rounded-control px-1.5 py-1 font-medium text-text-2 hover:bg-chrome-hover hover:text-text"
+            >
+              <RefreshCw aria-hidden size={12} /> Retry
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {projects.length === 0 && (
+              <p className="px-2 pt-1 text-[12px] leading-relaxed text-text-3">Add a project folder to start a Claude session in it.</p>
+            )}
+            {searching && groups.length === 0 && (
+              <p className="px-2 pt-1 text-[12px] text-text-3" role="status">
+                No sessions match “{query.trim()}”.
+              </p>
+            )}
+            {groups.map((g) => (
+              <ProjectGroup
+                key={g.project.id}
+                group={g}
+                accounts={accounts}
+                collapsed={collapsed.includes(g.project.id)}
+                searching={searching}
+                expanded={expanded.includes(g.project.id)}
+                sort={sorts[g.project.id] ?? 'recent'}
+                filter={filters[g.project.id]}
+                selectedId={selectedId}
+                renamingId={renamingId}
+                now={now}
+                onToggleCollapsed={() => toggleCollapsed(g.project.id)}
+                onToggleExpanded={() =>
+                  setExpanded((prev) => (prev.includes(g.project.id) ? prev.filter((x) => x !== g.project.id) : [...prev, g.project.id]))}
+                onSortChange={(sort) => setSort(g.project.id, sort)}
+                onFilterChange={(value) => setFilter(g.project.id, value)}
+                onNewSession={() => openNewSessionFor(g.project.id, `group:${g.project.id}`)}
+                onProjectMenu={(point) => openMenu({ kind: 'project', project: g.project, point })}
+                onOpenSession={openSession}
+                onStartRename={(s) => setRenamingId(s.conversation.id)}
+                onFinishRename={(s, title) => void finishRename(s, title)}
+                onSessionMenu={(s, point) => openMenu({ kind: 'session', summary: s, point })}
+              />
+            ))}
+            {!searching && (
+              <button
+                type="button"
+                data-sidebar-item="add"
+                onClick={() => void pickAndAddProject()}
+                className="group flex h-[30px] w-full items-center gap-2 rounded-control px-[7px] text-left text-[13px] text-text-3 transition-colors duration-150 hover:bg-chrome-hover hover:text-text-2"
+              >
+                <FolderPlus aria-hidden size={13} strokeWidth={2} className="shrink-0" />
+                <span className="truncate">Add project…</span>
+              </button>
+            )}
+          </div>
+        )}
+      </nav>
+
+      <div className="flex shrink-0 flex-col gap-px border-t border-border-soft px-2.5 py-2">
+        <NavRow
+          icon={Users}
+          label="Accounts"
+          selected={route.name === 'accounts'}
+          trailing={<span className="text-[11px] text-text-4 tabular">{accounts.length}</span>}
+          onClick={() => navigate({ name: 'accounts' })}
+        />
+        <NavRow
+          icon={LayoutGrid}
+          label="Mission Control"
+          selected={route.name === 'mission'}
+          trailing={<ShortcutHint className="text-[11px]">{shortcutGlyph('mission')}</ShortcutHint>}
+          onClick={() => navigate({ name: 'mission' })}
+        />
+        <NavRow
+          icon={Settings}
+          label="Settings"
+          selected={route.name === 'settings'}
+          trailing={<ShortcutHint className="text-[11px]">{shortcutGlyph('settings')}</ShortcutHint>}
+          onClick={() => navigate({ name: 'settings' })}
+        />
+      </div>
+
+      {dragging && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-1.5 z-10 flex flex-col items-center justify-center gap-2 rounded-card border border-dashed border-primary bg-[color-mix(in_srgb,var(--mux-primary)_8%,var(--mux-chrome))] text-center"
+        >
+          <FolderPlus size={18} className="text-primary" />
+          <span className="text-[12.5px] font-medium text-text">Drop a folder to add a project</span>
+        </div>
+      )}
+
+      <PointerMenu
+        point={menu?.point ?? null}
+        onClose={() => setMenu(null)}
+        label={menu?.kind === 'project' ? `${menu.project.name} actions` : 'Session actions'}
+        returnFocus={() => menuReturnFocus.current}
+      >
+        {menu?.kind === 'session' && (
+          <SessionMenuItems
+            conversation={menu.summary.conversation}
+            onRename={() => {
+              menuReturnFocus.current = null;
+              setRenamingId(menu.summary.conversation.id);
+            }}
+            onRemove={() => setConfirm({ kind: 'session', summary: menu.summary })}
+            onRemoveWorktree={() => setConfirm({ kind: 'worktree', summary: menu.summary })}
+          />
+        )}
+        {menu?.kind === 'project' && (
+          <>
+            <DropdownMenuItem icon={SlidersHorizontal} onSelect={() => navigate({ name: 'workspace', projectId: menu.project.id })}>
+              Project settings
+            </DropdownMenuItem>
+            <DropdownMenuItem icon={FolderOpen} onSelect={() => void revealPath(menu.project.path)}>
+              Reveal in Finder
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem icon={Trash2} destructive onSelect={() => setConfirm({ kind: 'project', project: menu.project })}>
+              Remove from MuxCode
+            </DropdownMenuItem>
+          </>
+        )}
+      </PointerMenu>
+
+      <ConfirmDialog
+        open={confirm?.kind === 'project'}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={shownConfirm?.kind === 'project' ? `Remove ${shownConfirm.project.name} from MuxCode?` : 'Remove project'}
+        confirmLabel="Remove from MuxCode"
+        tone="danger"
+        onConfirm={async () => {
+          if (confirm?.kind === 'project' && !(await removeProject(confirm.project))) throw new Error("Couldn't remove the project");
+        }}
+      >
+        MuxCode forgets this project and its session list. The folder, its git history and the Claude transcripts stay on disk.
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={confirm?.kind === 'session'}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={shownConfirm?.kind === 'session' ? `Remove “${shownConfirm.summary.conversation.title}” from MuxCode?` : 'Remove session'}
+        confirmLabel="Remove from MuxCode"
+        tone="danger"
+        onConfirm={async () => {
+          if (confirm?.kind === 'session') await removeSession(confirm.summary.conversation);
+        }}
+      >
+        The session disappears from MuxCode. Its Claude transcript stays on disk, so you can still resume it from a terminal.
+      </ConfirmDialog>
+      <RemoveWorktreeDialog
+        open={confirm?.kind === 'worktree'}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        conversation={shownConfirm?.kind === 'worktree' ? shownConfirm.summary.conversation : undefined}
+      />
+    </div>
+  );
+}
+
+function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWorktree }: {
+  conversation: Conversation; onRename(): void; onRemove(): void; onRemoveWorktree(): void;
+}) {
+  const navigate = useUiStore((s) => s.navigate);
+  return (
+    <>
+      <DropdownMenuItem icon={Pencil} shortcut="F2" onSelect={onRename}>
+        Rename
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        icon={ArrowLeftRight}
+        shortcut={shortcutGlyph('switcher')}
+        onSelect={() => useUiStore.getState().openSwitcher({ conversationId: conversation.id })}
+      >
+        Switch account…
+      </DropdownMenuItem>
+      <DropdownMenuItem icon={SquareTerminal} onSelect={() => navigate({ name: 'session', conversationId: conversation.id, tab: 'terminal' })}>
+        Open in terminal
+      </DropdownMenuItem>
+      <DropdownMenuItem icon={Copy} onSelect={() => void copyResumeCommand(conversation.id)}>
+        Copy resume command
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem icon={Archive} onSelect={() => void archiveSession(conversation)}>
+        Archive
+      </DropdownMenuItem>
+      {conversation.worktree?.createdByApp && (
+        <DropdownMenuItem icon={FolderX} destructive onSelect={onRemoveWorktree}>
+          Remove worktree…
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuItem icon={Trash2} destructive onSelect={onRemove}>
+        Remove from MuxCode
+      </DropdownMenuItem>
+    </>
+  );
+}
+
+async function revealPath(path: string): Promise<void> {
+  try {
+    await api.app.revealPath(path);
+  } catch (err) {
+    useAppStore.getState().pushNotice({ level: 'error', message: "Couldn't reveal the folder", detail: errorMessage(err) });
+  }
+}
+
+/** conversations.terminalCommand → clipboard (DESIGN §0 R1 "Copy resume command"). */
+export async function copyResumeCommand(conversationId: string): Promise<void> {
+  const { pushNotice } = useAppStore.getState();
+  try {
+    const command = await api.conversations.terminalCommand(conversationId);
+    await api.app.copyText(command);
+    pushNotice({ level: 'success', message: 'Resume command copied', detail: command });
+  } catch (err) {
+    pushNotice({ level: 'error', message: "Couldn't copy the resume command", detail: errorMessage(err) });
+  }
+}
+
+/** Drop a session from the store, close its terminals (they would keep running until quit) and leave its route (archive / remove). */
+function forgetSessionLocally(conversation: Conversation): void {
+  void useTerminalStore.getState().closeAll(conversation.id).catch(() => undefined);
+  const store = useProjectsStore.getState();
+  store.applySummaries(store.summaries.filter((s) => s.conversation.id !== conversation.id));
+  const ui = useUiStore.getState();
+  if (routeConversationId(ui.route) === conversation.id) ui.navigate({ name: 'workspace', projectId: conversation.projectId }, { replace: true });
+}
+
+export async function archiveSession(conversation: Conversation): Promise<void> {
+  const { pushNotice } = useAppStore.getState();
+  try {
+    await api.conversations.archive(conversation.id);
+    forgetSessionLocally(conversation);
+    pushNotice({ level: 'success', message: `Archived “${conversation.title}”` });
+  } catch (err) {
+    pushNotice({ level: 'error', message: "Couldn't archive the session", detail: errorMessage(err) });
+  }
+}
+
+/** "Remove from MuxCode": conversations.remove (app record only; never deletes transcripts, ARCHITECTURE §4). */
+export async function removeSession(conversation: Conversation): Promise<void> {
+  await api.conversations.remove(conversation.id);
+  forgetSessionLocally(conversation);
+  useAppStore.getState().pushNotice({ level: 'success', message: `Removed “${conversation.title}” from MuxCode` });
+}

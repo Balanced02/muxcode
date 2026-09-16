@@ -1,0 +1,356 @@
+// Domain model (docs/ARCHITECTURE.md §2). Pure TS: no node/electron imports.
+// All timestamps are epoch milliseconds.
+
+export type AccountId = string;
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';
+/** Reasoning effort (`--effort`, apply_flag_settings `effortLevel`; the SDK's EffortLevel). `max` exists on select models only. */
+export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** One entry of an account's CLI model list (initialize `models[]`, SDK ModelInfo subset). Effort fields are absent when unknown. */
+export interface AccountModel {
+  value: string; displayName?: string; description?: string;
+  supportsEffort?: boolean;               // false: the model takes no effort level (e.g. Haiku)
+  supportedEffortLevels?: EffortLevel[];  // the levels the model accepts
+  supportsAdaptiveThinking?: boolean;
+}
+
+export interface AccountIdentity {
+  accountUuid?: string; organizationUuid?: string;
+  email?: string; displayName?: string;
+  organizationName?: string; organizationType?: string;   // claude_max | claude_pro | claude_team | claude_enterprise | …
+  organizationRole?: string;
+  organizationRateLimitTier?: string; userRateLimitTier?: string; seatTier?: string;
+  subscriptionType?: string;                               // from auth status / initialize: max | pro | team | enterprise
+}
+
+export type AccountOrigin =
+  | { kind: 'default' }
+  | { kind: 'shellAlias'; aliasName: string; file: string; line: number }
+  | { kind: 'discoveredDir' }
+  | { kind: 'createdByApp' };
+
+export type AccountStatus =
+  | 'ready' | 'needs_signin' | 'plaintext_credentials' | 'subscription_overridden' | 'duplicate' | 'error';
+
+export interface AccountFlags {
+  plaintextCredentials: boolean;   // <dir>/.credentials.json exists
+  apiKeyOverride: boolean;         // settings.json apiKeyHelper or env.ANTHROPIC_*
+  policyLimits: boolean;           // policy-limits.json present
+  keychainItem: boolean;           // Claude Code-credentials[-h8] exists (attribute check)
+}
+
+export interface Account {
+  id: AccountId;
+  alias: string;
+  color: string;                   // hex
+  configDir: string | null;        // null = default profile (CLAUDE_CONFIG_DIR unset)
+  origins: AccountOrigin[];
+  appOwned: boolean;               // only app-created dirs can be logged out / deleted by the app
+  identity: AccountIdentity;
+  planLabel?: string;              // "Max 20x", "Team · 5x seat", "Pro"
+  kind: 'personal' | 'organization' | 'unknown';
+  status: AccountStatus;
+  statusDetail?: string;
+  flags: AccountFlags;
+  tierWeight: number;              // ranking weight, default 1
+  models?: AccountModel[];         // from initialize probe (value, displayName, description, effort support)
+  addedAt: number;
+  lastCheckedAt?: number;
+  monogram: string;                // accountMonogram(alias) (src/shared/accounts.ts); recomputed on every alias change
+  mcpServers?: McpServerInfo[];    // last known servers for this profile (accounts/mcp.ts); names + source only
+  shellAlias?: ShellAliasInfo;     // alias that launches this profile (found in an rc file or installed by the app)
+  needsNaming?: boolean;           // created by a sign-in whose Name this account step was not answered yet; cleared by accounts.update(alias) / confirmNaming
+}
+
+export type McpServerSource = 'user' | 'project' | 'local' | 'plugin' | 'claude.ai' | 'unknown';
+export type McpServerStatus = 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled';
+/** Read-only view of one MCP server. Never carries env, headers, args or URLs (they can hold secrets). */
+export interface McpServerInfo { name: string; source: McpServerSource; status?: McpServerStatus }
+
+export interface ShellAliasInfo {
+  name: string;                    // e.g. "claude-work"
+  file: string;                    // absolute rc file path
+  line: number;                    // 1-based
+  installedByApp: boolean;         // the line carries the "# added by MuxCode" marker
+}
+
+/** UI status vocabulary for an account (derived by accountAvailability() in src/shared/accounts.ts). */
+export type AccountAvailability = 'current' | 'available' | 'limited' | 'near_limit' | 'disconnected' | 'overridden';
+export interface AccountAvailabilityInfo { kind: AccountAvailability; label: string; resetsAt?: number | null }
+
+export interface AuthStatus {
+  loggedIn: boolean; authMethod?: string; apiProvider?: string; apiKeySource?: string;
+  email?: string; orgId?: string; orgName?: string; subscriptionType?: string;
+  configDirectory?: string; projectsDirectory?: string | null;
+  exitCode: number; error?: string;
+}
+
+export interface BinaryInfo {
+  path: string; version: string | null; source: 'bundled' | 'system' | 'custom' | 'env';
+  systemPath?: string; systemVersion?: string | null; warning?: string;
+}
+
+export interface ScanCandidate {
+  key: string;                     // stable key: configDir ?? '<default>'
+  configDir: string | null;
+  origins: AccountOrigin[];
+  exists: boolean;
+  keychainService: string;
+  identity: AccountIdentity;
+  authStatus?: AuthStatus;
+  proposedAlias: string;
+  planLabel?: string;
+  kind: Account['kind'];
+  status: AccountStatus;
+  flags: AccountFlags;
+  sessionCount: number;
+  newestSessionAt?: number;
+  cachedUsage?: UsageSnapshot;
+  duplicateOfKey?: string;
+  alreadyImportedAccountId?: AccountId;
+  warnings: string[];
+}
+
+/** `git --version` + global identity (first launch, greeting, user monogram). */
+export interface GitInstallInfo { installed: boolean; version?: string; userName?: string; userEmail?: string }
+
+export interface ScanResult {
+  candidates: ScanCandidate[];
+  orphanKeychainServices: string[];
+  binary: BinaryInfo;
+  scannedAt: number;
+  git: GitInstallInfo;
+  recentRepos: RecentRepo[];       // RecentRepos.discover() (top 20)
+  reposRoot?: string;              // the settings.reposRoots entry holding the most repos ("14 in ~/Projects")
+}
+
+// ---- usage ----
+export type WindowKey =
+  | 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | `model:${string}`;
+export interface UsageWindow { key: WindowKey; label: string; usedPct: number | null; resetsAt: number | null; }
+export type UsageSource = 'live' | 'probe' | 'cache' | 'transcript';
+export interface UsageSnapshot {
+  accountId: AccountId; windows: UsageWindow[]; observedAt: number; source: UsageSource;
+  extraUsageEnabled?: boolean; subscriptionType?: string; error?: string;
+}
+export interface LimitBlock {
+  accountId: AccountId; kind: WindowKey | 'unknown'; scope: 'account' | 'model' | 'billing';
+  resetsAt: number | null; message?: string; observedAt: number;
+}
+export interface LimitWarning { accountId: AccountId; kind: WindowKey | 'unknown'; usedPct: number | null; resetsAt: number | null; observedAt: number; }
+export interface AccountUsageState {
+  accountId: AccountId; snapshot?: UsageSnapshot; block?: LimitBlock; warning?: LimitWarning;
+  probing: boolean; lastProbeError?: string; nextProbeAt?: number;
+}
+export interface RankedCandidate {
+  accountId: AccountId; eligible: boolean; headroomPct: number | null; score: number;
+  reason: string;                  // "most weekly headroom", "limited until 3:45 PM", "needs sign-in"
+  availableAt?: number | null; dataAgeMs?: number;
+}
+
+// ---- projects / conversations ----
+// UI naming: "Workspace" = Project, "Session" = Conversation.
+export interface Project {
+  id: string; path: string;        // realpath
+  name: string; addedAt: number;
+  defaultAccountId?: AccountId;
+  allowedAccountIds?: AccountId[]; // undefined = any account
+  lastOpenedAt?: number;
+}
+
+/** A git worktree created for one conversation (GitService.addWorktree). */
+export interface WorktreeInfo {
+  path: string;                    // absolute; <settings.worktreesRoot>/<repoName>/<branchSlug>
+  branch: string;                  // e.g. "session/availability-sync"
+  baseBranch: string;              // branch/commit it was created from
+  createdByApp: boolean;           // only app-created worktrees may be removed by the app
+}
+
+/**
+ * git.previewRemoveWorktree: what removing a session's app-created worktree deletes. `git worktree remove` deletes ignored files
+ * (build output, .env files, node_modules) without asking, so the app requires `force` whenever either list is non-empty and the
+ * confirmation lists them.
+ */
+export interface WorktreeRemovalPreview {
+  path: string; branch: string;
+  changedFiles: string[];          // modified, staged and untracked paths (worktree-relative)
+  ignoredFiles: string[];          // ignored paths; a wholly ignored folder is one `dir/` entry
+  ignoredTruncated: boolean;       // more ignored entries than listed
+}
+
+/** How a segment was started from the previous one (DESIGN §6.3). */
+export type HandoffMode = 'full_history' | 'summary' | 'clean';
+
+export type SegmentEndReason = 'limit_5h' | 'limit_week' | 'limit_model' | 'manual' | 'auth' | 'closed';
+export interface Segment {
+  id: string; index: number;
+  accountId: AccountId; configDir: string | null;
+  claudeSessionId: string;
+  transcriptPath: string;          // absolute; basename `<claudeSessionId>.jsonl`
+  startedAt: number; endedAt?: number; endReason?: SegmentEndReason;
+  forkedFromSegmentId?: string;
+  firstTurnCacheCreationTokens?: number;
+  handoffMode?: HandoffMode;       // undefined for the first segment (and v1 data = full_history)
+}
+
+export interface Conversation {
+  id: string; projectId: string; title: string;
+  cwd: string;                     // worktree?.path ?? project.path
+  createdAt: number; updatedAt: number;
+  model?: string; permissionMode: PermissionMode;
+  segments: Segment[];
+  origin: 'app' | 'imported';
+  archived?: boolean;
+  initialAccountId?: AccountId;    // account picked at creation; used until the first segment exists
+  worktree?: WorktreeInfo;
+  titleSource?: 'auto' | 'user';   // §9.4: undefined = 'auto' (SessionManager may update the title); 'user' = renamed, never auto-titled
+  effort?: EffortLevel | null;     // requested reasoning effort; undefined/null = the model's default. Clamped per model at use (shared/effort.ts)
+}
+
+export interface DiscoveredSession {
+  configDir: string | null; accountId?: AccountId;
+  sessionId: string; transcriptPath: string; cwd: string;
+  title: string; firstPrompt?: string; gitBranch?: string;
+  lastModified: number; sizeBytes: number; entrypoint?: string;
+  linkedConversationId?: string;
+}
+
+// ---- live session ----
+export type SessionPhase =
+  | 'closed' | 'starting' | 'idle' | 'running' | 'requires_action' | 'limited' | 'switching' | 'error';
+export interface PermissionRequest {
+  requestId: string; toolName: string; displayName?: string; input: unknown; toolUseId: string;
+  title?: string; description?: string; decisionReason?: string; blockedPath?: string;
+  suggestions?: unknown[];
+}
+export interface LiveSessionState {
+  conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
+  accountId: AccountId; pid?: number; model?: string; permissionMode: PermissionMode;
+  contextTokens?: number; costUsd?: number;
+  pendingPermissions: PermissionRequest[];
+  limit?: LimitBlock; warning?: LimitWarning;
+  scheduledResumeAt?: number;
+  lastError?: string;
+  mcpServers?: McpServerInfo[];    // from the running process's system/init.mcp_servers (live status)
+  /** requested: the level MuxCode sent the process (clamped to its model; null = model default); applied: what the CLI reports it
+   *  sends (get_settings applied.effort, after model downgrades and org caps; null = no effort parameter; absent = not known yet). */
+  effort?: { requested?: EffortLevel | null; applied?: EffortLevel | null };
+}
+
+export type TerminalKind = 'shell' | 'claude';
+
+/** What a SwitchPreview warning is about, so a screen that already shows that fact elsewhere (a banner, the org notice) can skip it. */
+export type SwitchWarningKind = 'same_account' | 'disconnected' | 'limited' | 'project_policy' | 'cross_org' | 'model' | 'large_context' | 'effort';
+
+/** The session's effort on the target: `requested` (Conversation.effort), `target` = clamped to the target's model, `lowered` when they differ. */
+export interface SwitchEffort { requested: EffortLevel | null; target: EffortLevel | null; lowered: boolean }
+
+export interface SwitchPreview {
+  fromAccountId: AccountId; toAccountId: AccountId;
+  crossesOrgBoundary: boolean;
+  blockedByProjectPolicy: boolean;
+  modelAvailable: boolean | null;  // null = unknown
+  contextTokens?: number;
+  configDiffs: string[];           // human-readable "what changes" lines
+  targetUsage?: UsageSnapshot;
+  warnings: string[];
+  warningKinds?: SwitchWarningKind[];   // warningKinds[i] is the kind of warnings[i] (same length and order)
+  effort?: SwitchEffort;           // the effort the session uses on the target (warning kind 'effort' when lowered)
+}
+
+// ---- handoff (continue with another account; DESIGN §6.3) ----
+export type ContextItemKey = 'objective' | 'conversation' | 'files' | 'working_tree' | 'decisions' | 'tasks';
+export interface HandoffContextItem { key: ContextItemKey; label: string; detail: string; included: boolean }
+export interface HandoffSections { project: string; objective: string; decisions: string; next: string }   // editable summary
+export interface HandoffPackage {
+  items: HandoffContextItem[];     // always the six keys, in ContextItemKey order
+  sections: HandoffSections;
+  wordCount: number;               // words in sections
+  messageCount: number;            // human + assistant text messages summarised
+  generatedBy: 'local' | 'claude';
+  generatedAt: number;
+}
+export interface HandoffPreview extends SwitchPreview {
+  mcpBefore: string[];             // server names on the source account (for this cwd)
+  mcpAfter: string[];              // server names on the target account (for this cwd)
+  recommendedMode: HandoffMode;    // recommendMode(contextTokens)
+  package: HandoffPackage;         // buildHandoffPackage(), local and deterministic
+}
+
+// ---- mission control / sidebar / home ----
+export type MissionStatus = 'running' | 'awaiting' | 'review' | 'idle';
+export interface SessionActivity { kind: 'tool' | 'question' | 'finished' | 'error' | 'limited'; text: string; at: number }
+export interface SessionSummary {
+  conversation: Conversation;
+  live?: LiveSessionState;
+  status: MissionStatus;           // missionStatus() in src/shared/transcript/mission.ts
+  accountId?: AccountId;           // latest segment's account ?? initialAccountId ?? project default
+  branch?: string;                 // worktree branch, else the cwd's current branch
+  activity?: SessionActivity;
+  changes?: { files: number; additions: number; deletions: number };   // uncommitted changes in cwd
+}
+
+export type ActivityKind =
+  | 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created'
+  | 'session_created' | 'limit_hit' | 'account_disconnected';
+export interface ActivityEntry {
+  id: string; ts: number;
+  kind: ActivityKind;
+  text: string;                    // "Switched Harbor to claude-work"
+  projectId?: string; conversationId?: string; accountId?: AccountId;
+}
+
+// ---- git / files / tasks ----
+export type GitFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';   // U = unmerged, ? = untracked
+export interface GitFileChange {
+  path: string;                    // repo-root relative, posix separators
+  oldPath?: string;                // renames/copies
+  status: GitFileStatus; staged: boolean;
+  additions: number; deletions: number; binary?: boolean;
+}
+export interface GitStatus {
+  isRepo: boolean; root?: string; branch?: string; head?: string; upstream?: string;
+  ahead: number; behind: number;
+  files: GitFileChange[];
+  additions: number; deletions: number;   // totals over files
+  error?: string;
+}
+export interface GitDiff { path: string; patch: string; truncated: boolean; binary: boolean }
+export interface GitCommitResult { ok: boolean; commit?: string; summary?: string; error?: string }
+export interface GitBranches { current?: string; local: string[] }
+export interface RecentRepo { path: string; name: string; branch?: string; lastCommitSubject?: string; lastCommitAt?: number }
+export interface FileEntry {
+  path: string;                    // cwd-relative, posix separators
+  name: string; type: 'file' | 'dir'; size?: number; ignored?: boolean;
+}
+export interface FilePreview {
+  path: string;                    // cwd-relative
+  content: string;                 // '' when binary
+  truncated: boolean; binary: boolean; language?: string;
+  size: number;                    // bytes on disk
+}
+export interface TaskItem { id: string; content: string; activeForm?: string; status: 'pending' | 'in_progress' | 'completed' }
+
+export interface AppSettings {
+  onboardingComplete: boolean;
+  claudeBinary: 'bundled' | 'system' | 'custom';
+  customBinaryPath?: string;
+  idlePollMinutes: number;         // default 10
+  warnThresholdPct: number;        // default 85
+  confirmCrossOrgSwitch: boolean;  // default true
+  theme: 'system' | 'light' | 'dark';
+  newAccountDirPrefix: string;     // default "<home>/.claude-" (absolute, resolved at use)
+  defaultPermissionMode: PermissionMode;  // default 'default'
+  defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault); undefined = first ready account
+  worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
+  reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
+  rightPanelOpen: boolean;         // default true
+  offerShellAliases: boolean;      // default true
+  defaultEffort?: EffortLevel | null;   // default null = the model's default; new sessions clamp it to their model
+}
+
+export interface AppInfo {
+  name: 'MuxCode'; version: string; platform: string;
+  home: string; userDataDir: string; binary: BinaryInfo; settings: AppSettings;
+  git?: GitInstallInfo;            // GitService.info(), cached
+}

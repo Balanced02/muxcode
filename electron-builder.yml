@@ -1,0 +1,37 @@
+appId: app.muxcode
+productName: MuxCode
+copyright: Copyright © 2026 MuxCode contributors
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+  - '!out/renderer-web/**'
+  - '!**/*.map'
+  # The agent SDK is used for types only at build time; the app needs just the darwin-arm64 binary package.
+  - '!**/node_modules/@anthropic-ai/claude-agent-sdk/{*.mjs,*.js,*.d.ts,manifest*.json}'
+  - '!**/node_modules/node-pty/lib/**/*.test.js'
+  - '!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}'
+  - '!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}'
+  - '!**/node_modules/node-pty/{src,deps,third_party,scripts,typings,binding.gyp}'
+  - '!**/node_modules/node-pty/build/{.deps,obj.target,node-addon-api}'
+  - '!**/node_modules/node-pty/prebuilds/{win32-*,darwin-x64}'
+asarUnpack:
+  - node_modules/node-pty/**
+  - node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**
+npmRebuild: true
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch:
+        - arm64
+  # Personal use: unsigned, not notarized.
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  notarize: false
+dmg:
+  sign: false
+  artifactName: ${productName}-${version}-${arch}.${ext}

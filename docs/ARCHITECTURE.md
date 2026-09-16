@@ -1,0 +1,2528 @@
+# MuxCode — Architecture & Contracts
+
+MuxCode is a personal macOS desktop app (Electron + React + TypeScript) for running Claude Code sessions across
+several Claude subscription accounts. Each account is one Claude Code config dir. When the account running a
+conversation hits a usage limit, the user picks another account and the conversation continues there with its full history.
+
+**Read `docs/technical-findings.md` for the verified facts behind every rule below.** Section numbers like (TF 3.5) point into it.
+
+---
+
+## 0. Non-negotiable rules
+
+1. **Never read, copy, store, log or refresh OAuth tokens or API keys.** The unmodified `claude` binary does every sign-in
+   (`claude auth login`) and owns every credential. Keychain access is attribute-only
+   (`/usr/bin/security find-generic-password -a $USER -s <service>` with no `-w`/`-g`, and `security dump-keychain` with no `-d`). (TF 1.3, 8.2)
+2. **An account is an exact config-dir string.** The default account is `configDir: null`, which means `CLAUDE_CONFIG_DIR` is **unset** in the
+   child env. Other accounts use the exact absolute string, byte for byte: never `""`, never `~`, no trailing slash, and never
+   `$HOME/.claude` (that is a different identity). (TF 1.3)
+3. **Build every child env explicitly** with `buildChildEnv()` (TF 1.5). Drop inherited `CLAUDE*`, `ANTHROPIC_*`, `AI_AGENT`,
+   `NODE_OPTIONS` and `DEBUG`. Keep `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`/`LC_*`, `SSH_AUTH_SOCK` and `PATH` (with `/usr/bin` ahead of any other
+   `security`). Set `CLAUDE_CONFIG_DIR` only for non-default accounts.
+4. **Never modify imported profiles** (the default `~/.claude`, `~/.claude-work`, etc.). The only writes allowed are the ones the CLI makes itself during
+   sessions and login. The app never deletes or logs out a dir it did not create.
+5. **Talk to the CLI over the stream-json control protocol directly** (TF 5.6). Do not use the Agent SDK's `query()` or its session
+   helpers. Use the SDK package only for **types** (`import type`) and as the source of the **pinned CLI binary**.
+   - Never send `systemPrompt` in `initialize`, so Claude Code's default prompt applies.
+   - Always pass `--permission-mode` explicitly.
+6. **One writer per session.** A conversation segment has at most one live CLI process, whether chat or terminal. Before starting a
+   process, confirm no other process holds that session id, by checking the app's own lock plus every managed profile's `sessions/*.json` with `kill(pid,0)`.
+7. **Account switching is user-initiated.** v1 has no automatic failover. Continuing a conversation across an org boundary
+   (personal ↔ organization account, or different `organizationUuid`) needs an explicit confirmation, and a project can restrict which accounts may run it.
+8. **Tests never touch real profiles.** Unit and E2E tests use a temp `HOME` (`MUXCODE_HOME`), a temp userData dir (`MUXCODE_USER_DATA`), a fake
+   keychain and the fake CLI (`MUXCODE_CLAUDE_BIN=tests/fixtures/fake-claude.mjs`). Live tests are opt-in (`MUXCODE_LIVE=1`), use
+   `--model haiku`, run in a scratch cwd and delete the scratch slug dirs they create.
+
+9. **Public repo, no personal data.** Code, mocks, fixtures, tests, docs, screenshots and design files must never contain real names, emails,
+   organisation names, account or org UUIDs, machine paths (`/Users/<real name>`), keychain hashes of real paths, or real project names.
+   Use placeholders: `alex@example.com`, `Acme Ltd`, `/Users/alex`, workspaces `Harbor`/`Tempo`/`Lumen Studio`/`Nimbus API`, accounts `claude`/`claude-work`/`claude-client`/`claude-ops`.
+   `npm run check:privacy` (`scripts/check-privacy.mjs`) must pass. It checks a local gitignored `.personal-denylist` plus generic patterns.
+   At runtime the app shows the user's own data (their accounts, git name) and never sends it anywhere.
+
+---
+
+## 1. Stack & layout
+
+- Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
+- Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, tooltip), clsx.
+- Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit`.
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.273` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.273) and the types.
+- Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
+- Packaging: electron-builder, mac arm64 dmg, unsigned (personal use). `node-pty` and the claude binary are `asarUnpack`ed.
+
+```text
+src/
+  shared/                     pure TS, no node/electron imports; used by main + renderer
+    models.ts                 domain types (§2)
+    chat.ts                   ChatItem types (§3)
+    ipc.ts                    MuxApi interface, channel names, event payloads (§4)
+    protocol.ts               wire frame types (subset) + GetUsageResponse (§4b)
+    accounts.ts               accountMonogram, accountAvailability, crossesOrgBoundary, ALIAS_RE, ACCOUNT_COLORS (pure) (§2b)
+    transcript/reducer.ts     stream frames / JSONL records -> ChatItem[] (pure)
+    transcript/tasks.ts       tasksFromItems: latest TodoWrite / Task* state (pure) (§3)
+    transcript/mission.ts     missionStatus + missionActivity + lastTurnMadeEdits for SessionSummary (pure) (§3)
+    transcript/window.ts      history pages: historyWindow, earlierHistory, countMessages, taskSeed (pure) (§3)
+    usage/classify.ts         limit classification + normalization (pure) (TF 4.4, 4.5)
+    usage/rank.ts             headroom ranking (pure) (TF 4.6)
+    usage/format.ts           "resets in 2h 13m · 3:00 PM" etc. (pure)
+  main/
+    index.ts                  app bootstrap: single instance, BrowserWindow (bounds persisted), menu, IPC registration, quit
+    services.ts               createServices(): the service graph, event stream, per-window handlers (no electron import)
+    menu.ts                   native application menu template (menu actions -> `menu` events)
+    windowState.ts            window bounds restore helpers
+    ipc/register.ts           registerIpc (one handle per channel, trusted-sender check), createEventSender
+    ipc/handlers.ts           MuxHandlers from the services (guards, per-window git watch refs / terminals)
+    git/gitBinary.ts          resolve the git binary from the login-shell PATH (skip Apple's /usr/bin/git stub)
+    paths.ts                  home/userData/probe/login dirs (honours MUXCODE_HOME, MUXCODE_USER_DATA)
+    processGroup.ts           killProcessGroup(pid, signal): kill(-pid) for the CLI's and ptys' process groups
+    settings.ts               AppSettings defaults + tolerant migrate (§5.1c)
+    store/jsonStore.ts        atomic JSON persistence (write tmp + rename), debounced
+    env/shellEnv.ts           capture login-shell env once
+    env/childEnv.ts           buildChildEnv() (TF 1.5)
+    claude/binary.ts          resolve pinned/system/custom binary + version
+    claude/keychain.ts        service-name hash, attribute-only existence checks, dump
+    claude/args.ts            argv builders for sessions / probes / terminal
+    claude/ClaudeProcess.ts   spawn + NDJSON framing + control request correlation
+    claude/probe.ts           initialize + get_usage probe (no model call)
+    accounts/rcParser.ts      shell rc CLAUDE_CONFIG_DIR discovery (TF 2)
+    accounts/globalConfig.ts  read .claude.json / .config.json (oauthAccount, cachedUsageUtilization, mcpServers)
+    accounts/authStatus.ts    `claude auth status` runner
+    accounts/naming.ts        alias proposal, plan label, kind, colour (TF 1.11)
+    accounts/scanner.ts       setup scan (TF 2)
+    accounts/LoginRunner.ts   `claude auth login` driver (TF 1.8)
+    accounts/shellAlias.ts    preview/install/rename a `# added by MuxCode` shell alias (§5.14)
+    accounts/mcp.ts           MCP server names per profile + live status merge, read-only (§5.14)
+    accounts/AccountService.ts accounts CRUD, import, login orchestration, remove, default, shell alias, MCP
+    usage/UsageMonitor.ts     per-account usage state, polling policy (TF 4.7), rate-limit ingest
+    sessions/jsonl.ts         streaming JSONL reader, head/tail helpers, title extraction
+    sessions/TranscriptIndex.ts scan every managed profile's projects/ for a project path
+    sessions/ConversationStore.ts projects + conversations + segments persistence
+    sessions/liveLock.ts      in-memory app lock (cross-profile sessions/*.json liveness: TranscriptIndex.findLiveHolders)
+    sessions/configDiff.ts    "what changes" between two profiles (TF 3.4 config switch)
+    sessions/handoff.ts       handoff package (local), summary render, regenerate on the target account (§5.16)
+    sessions/SessionManager.ts live chat sessions: create (+worktree), spawn, frames, permissions, limits, continueOn modes, summaries (TF 3.5)
+    sessions/history.ts       per-segment history from transcripts (fork dedupe, dividers, limit items, subagent nesting), tail info, small helpers
+    sessions/notifier.ts      limit notification when no window is focused (electron passed in by index.ts)
+    terminal/TerminalManager.ts node-pty terminals: login shell (default) or interactive claude; transcript tail for limits
+    git/GitService.ts         git via execFile: status/diff/commit/branches, worktrees, clone, watch (§5.11)
+    files/FileService.ts      Files tab list/read/search inside a cwd (§5.12)
+    repos/RecentRepos.ts      recently used repos under settings.reposRoots (§5.13)
+    activity/ActivityLog.ts   activity.json feed, capped at 500 (§5.15)
+  preload/index.ts            contextBridge: window.mux = MuxApi
+  renderer/
+    index.html
+    src/main.tsx, App.tsx
+    src/lib/api.ts            returns window.mux or the mock (browser/dev)
+    src/mock/mockMux.ts       in-memory MuxApi (accounts, usage, projects, scan, login)
+    src/mock/mockChat.ts      scripted conversation frames for the mock
+    src/state/*.ts            zustand stores
+    src/components/…          UI (§6)
+tests/
+  fixtures/fake-claude.mjs    protocol-speaking fake CLI (§7)
+  fixtures/fake-claude.smoke.mjs  plain-node self-test of the fake: `node tests/fixtures/fake-claude.smoke.mjs [filter]`
+  fixtures/home.mjs (+ .d.mts) helpers to build temp HOME trees, profiles, transcripts, BROWSER capture, invocation log
+  setup/scrubEnv.ts           vitest setupFile: deletes inherited CLAUDE*/ANTHROPIC_* env vars
+  unit/contracts.test.ts      type-level transcription of §2–§5 signatures; update it with any contract change
+  unit/shared/*.test.ts       pure shared helpers (accounts.ts, …)
+  unit/**/*.test.ts           typechecked by tsconfig.node.json
+  unit/renderer/**/*.test.ts  renderer-side unit tests, typechecked by tsconfig.web.json (DOM lib)
+  e2e/*.spec.ts
+  live/*.test.ts              opt-in real-account tests
+scripts/check-native.cjs      node-pty load + spawn check under Electron's ABI
+electron.vite.config.ts       main / preload / renderer builds (alias @shared -> src/shared; renderer also @renderer)
+vite.renderer.config.ts       standalone renderer (plain browser + mock): `npm run dev:web`
+```
+
+See `docs/BUILD-NOTES.md` for pinned versions, native-module and binary-resolution notes.
+
+App data dir: `~/Library/Application Support/MuxCode/` (`app.setName('MuxCode')`), holding `accounts.json`, `projects.json`,
+`conversations.json`, `settings.json`, `activity.json`, `login/` (per-attempt BROWSER helper scripts + url files), `probe/` (fixed probe cwd), and `logs/`.
+Worktrees the app creates live under `settings.worktreesRoot` (default `~/.muxcode/worktrees/<repo>/<branch-slug>`), outside the data dir.
+
+**Naming.** "Project" in the UI (DESIGN §0 R1; earlier designs said "Workspace") is `Project` in code (the route is still `#/w/<projectId>`,
+`name: 'workspace'`, and the activity kind `workspace_created`); "Session" in the UI is `Conversation` in code (a chain of `Segment`s, one per account run).
+
+---
+
+## 2. Domain model (`src/shared/models.ts`)
+
+All timestamps in the app are **epoch milliseconds**. The block below is the file verbatim (minus its header comment).
+
+```ts
+export type AccountId = string;
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';
+
+export interface AccountIdentity {
+  accountUuid?: string; organizationUuid?: string;
+  email?: string; displayName?: string;
+  organizationName?: string; organizationType?: string;   // claude_max | claude_pro | claude_team | claude_enterprise | …
+  organizationRole?: string;
+  organizationRateLimitTier?: string; userRateLimitTier?: string; seatTier?: string;
+  subscriptionType?: string;                               // from auth status / initialize: max | pro | team | enterprise
+}
+
+export type AccountOrigin =
+  | { kind: 'default' }
+  | { kind: 'shellAlias'; aliasName: string; file: string; line: number }
+  | { kind: 'discoveredDir' }
+  | { kind: 'createdByApp' };
+
+export type AccountStatus =
+  | 'ready' | 'needs_signin' | 'plaintext_credentials' | 'subscription_overridden' | 'duplicate' | 'error';
+
+export interface AccountFlags {
+  plaintextCredentials: boolean;   // <dir>/.credentials.json exists
+  apiKeyOverride: boolean;         // settings.json apiKeyHelper or env.ANTHROPIC_*
+  policyLimits: boolean;           // policy-limits.json present
+  keychainItem: boolean;           // Claude Code-credentials[-h8] exists (attribute check)
+}
+
+export interface Account {
+  id: AccountId;
+  alias: string;
+  color: string;                   // hex
+  configDir: string | null;        // null = default profile (CLAUDE_CONFIG_DIR unset)
+  origins: AccountOrigin[];
+  appOwned: boolean;               // only app-created dirs can be logged out / deleted by the app
+  identity: AccountIdentity;
+  planLabel?: string;              // "Max 20x", "Team · 5x seat", "Pro"
+  kind: 'personal' | 'organization' | 'unknown';
+  status: AccountStatus;
+  statusDetail?: string;
+  flags: AccountFlags;
+  tierWeight: number;              // ranking weight, default 1
+  models?: { value: string; displayName?: string; description?: string }[];  // from initialize probe
+  addedAt: number;
+  lastCheckedAt?: number;
+  monogram: string;                // accountMonogram(alias) (src/shared/accounts.ts); recomputed on every alias change
+  mcpServers?: McpServerInfo[];    // last known servers for this profile (accounts/mcp.ts); names + source only
+  shellAlias?: ShellAliasInfo;     // alias that launches this profile (found in an rc file or installed by the app)
+  needsNaming?: boolean;           // created by a sign-in whose Name this account step was not answered yet; cleared by accounts.update(alias) / confirmNaming
+}
+
+export type McpServerSource = 'user' | 'project' | 'local' | 'plugin' | 'claude.ai' | 'unknown';
+export type McpServerStatus = 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled';
+/** Read-only view of one MCP server. Never carries env, headers, args or URLs (they can hold secrets). */
+export interface McpServerInfo { name: string; source: McpServerSource; status?: McpServerStatus }
+
+export interface ShellAliasInfo {
+  name: string;                    // e.g. "claude-work"
+  file: string;                    // absolute rc file path
+  line: number;                    // 1-based
+  installedByApp: boolean;         // the line carries the "# added by MuxCode" marker
+}
+
+/** UI status vocabulary for an account (derived by accountAvailability() in src/shared/accounts.ts). */
+export type AccountAvailability = 'current' | 'available' | 'limited' | 'near_limit' | 'disconnected' | 'overridden';
+export interface AccountAvailabilityInfo { kind: AccountAvailability; label: string; resetsAt?: number | null }
+
+export interface AuthStatus {
+  loggedIn: boolean; authMethod?: string; apiProvider?: string; apiKeySource?: string;
+  email?: string; orgId?: string; orgName?: string; subscriptionType?: string;
+  configDirectory?: string; projectsDirectory?: string | null;
+  exitCode: number; error?: string;
+}
+
+export interface BinaryInfo {
+  path: string; version: string | null; source: 'bundled' | 'system' | 'custom' | 'env';
+  systemPath?: string; systemVersion?: string | null; warning?: string;
+}
+
+export interface ScanCandidate {
+  key: string;                     // stable key: configDir ?? '<default>'
+  configDir: string | null;
+  origins: AccountOrigin[];
+  exists: boolean;
+  keychainService: string;
+  identity: AccountIdentity;
+  authStatus?: AuthStatus;
+  proposedAlias: string;
+  planLabel?: string;
+  kind: Account['kind'];
+  status: AccountStatus;
+  flags: AccountFlags;
+  sessionCount: number;
+  newestSessionAt?: number;
+  cachedUsage?: UsageSnapshot;
+  duplicateOfKey?: string;
+  alreadyImportedAccountId?: AccountId;
+  warnings: string[];
+}
+
+/** `git --version` + global identity (first launch, greeting, user monogram). */
+export interface GitInstallInfo { installed: boolean; version?: string; userName?: string; userEmail?: string }
+
+export interface ScanResult {
+  candidates: ScanCandidate[];
+  orphanKeychainServices: string[];
+  binary: BinaryInfo;
+  scannedAt: number;
+  git: GitInstallInfo;
+  recentRepos: RecentRepo[];       // RecentRepos.discover() (top 20)
+  reposRoot?: string;              // the settings.reposRoots entry holding the most repos ("14 in ~/Projects")
+}
+
+// ---- usage ----
+export type WindowKey =
+  | 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | `model:${string}`;
+export interface UsageWindow { key: WindowKey; label: string; usedPct: number | null; resetsAt: number | null; }
+export type UsageSource = 'live' | 'probe' | 'cache' | 'transcript';
+export interface UsageSnapshot {
+  accountId: AccountId; windows: UsageWindow[]; observedAt: number; source: UsageSource;
+  extraUsageEnabled?: boolean; subscriptionType?: string; error?: string;
+}
+export interface LimitBlock {
+  accountId: AccountId; kind: WindowKey | 'unknown'; scope: 'account' | 'model' | 'billing';
+  resetsAt: number | null; message?: string; observedAt: number;
+}
+export interface LimitWarning { accountId: AccountId; kind: WindowKey | 'unknown'; usedPct: number | null; resetsAt: number | null; observedAt: number; }
+export interface AccountUsageState {
+  accountId: AccountId; snapshot?: UsageSnapshot; block?: LimitBlock; warning?: LimitWarning;
+  probing: boolean; lastProbeError?: string; nextProbeAt?: number;
+}
+export interface RankedCandidate {
+  accountId: AccountId; eligible: boolean; headroomPct: number | null; score: number;
+  reason: string;                  // "most weekly headroom", "limited until 3:45 PM", "needs sign-in"
+  availableAt?: number | null; dataAgeMs?: number;
+}
+
+// ---- projects / conversations ----
+// UI naming: "Workspace" = Project, "Session" = Conversation.
+export interface Project {
+  id: string; path: string;        // realpath
+  name: string; addedAt: number;
+  defaultAccountId?: AccountId;
+  allowedAccountIds?: AccountId[]; // undefined = any account
+  lastOpenedAt?: number;
+}
+
+/** A git worktree created for one conversation (GitService.addWorktree). */
+export interface WorktreeInfo {
+  path: string;                    // absolute; <settings.worktreesRoot>/<repoName>/<branchSlug>
+  branch: string;                  // e.g. "session/availability-sync"
+  baseBranch: string;              // branch/commit it was created from
+  createdByApp: boolean;           // only app-created worktrees may be removed by the app
+}
+
+/** git.previewRemoveWorktree: what removing it deletes. Either list non-empty -> removal needs `force` (after the UI listed them). */
+export interface WorktreeRemovalPreview {
+  path: string; branch: string;
+  changedFiles: string[];          // modified, staged and untracked paths (worktree-relative)
+  ignoredFiles: string[];          // ignored paths `git worktree remove` deletes silently; a wholly ignored folder is one `dir/` entry
+  ignoredTruncated: boolean;       // more ignored entries than listed (IGNORED_LIST_MAX 200)
+}
+
+/** How a segment was started from the previous one (DESIGN §6.3). */
+export type HandoffMode = 'full_history' | 'summary' | 'clean';
+
+export type SegmentEndReason = 'limit_5h' | 'limit_week' | 'limit_model' | 'manual' | 'auth' | 'closed';
+export interface Segment {
+  id: string; index: number;
+  accountId: AccountId; configDir: string | null;
+  claudeSessionId: string;
+  transcriptPath: string;          // absolute; basename `<claudeSessionId>.jsonl`
+  startedAt: number; endedAt?: number; endReason?: SegmentEndReason;
+  forkedFromSegmentId?: string;
+  firstTurnCacheCreationTokens?: number;
+  handoffMode?: HandoffMode;       // undefined for the first segment (and v1 data = full_history)
+}
+
+export interface Conversation {
+  id: string; projectId: string; title: string;
+  cwd: string;                     // worktree?.path ?? project.path
+  createdAt: number; updatedAt: number;
+  model?: string; permissionMode: PermissionMode;
+  segments: Segment[];
+  origin: 'app' | 'imported';
+  archived?: boolean;
+  initialAccountId?: AccountId;    // account picked at creation; used until the first segment exists
+  worktree?: WorktreeInfo;
+  titleSource?: 'auto' | 'user';   // §9.4: undefined = 'auto' (SessionManager may update the title); 'user' = renamed, never auto-titled
+}
+
+export interface DiscoveredSession {
+  configDir: string | null; accountId?: AccountId;
+  sessionId: string; transcriptPath: string; cwd: string;
+  title: string; firstPrompt?: string; gitBranch?: string;
+  lastModified: number; sizeBytes: number; entrypoint?: string;
+  linkedConversationId?: string;
+}
+
+// ---- live session ----
+export type SessionPhase =
+  | 'closed' | 'starting' | 'idle' | 'running' | 'requires_action' | 'limited' | 'switching' | 'error';
+export interface PermissionRequest {
+  requestId: string; toolName: string; displayName?: string; input: unknown; toolUseId: string;
+  title?: string; description?: string; decisionReason?: string; blockedPath?: string;
+  suggestions?: unknown[];
+}
+export interface LiveSessionState {
+  conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
+  accountId: AccountId; pid?: number; model?: string; permissionMode: PermissionMode;
+  contextTokens?: number; costUsd?: number;
+  pendingPermissions: PermissionRequest[];
+  limit?: LimitBlock; warning?: LimitWarning;
+  scheduledResumeAt?: number;
+  lastError?: string;
+  mcpServers?: McpServerInfo[];    // from the running process's system/init.mcp_servers (live status)
+}
+
+export type TerminalKind = 'shell' | 'claude';
+
+/** What a SwitchPreview warning is about, so a screen that already shows that fact elsewhere (a banner, the org notice) can skip it. */
+export type SwitchWarningKind = 'same_account' | 'disconnected' | 'limited' | 'project_policy' | 'cross_org' | 'model' | 'large_context';
+
+export interface SwitchPreview {
+  fromAccountId: AccountId; toAccountId: AccountId;
+  crossesOrgBoundary: boolean;
+  blockedByProjectPolicy: boolean;
+  modelAvailable: boolean | null;  // null = unknown
+  contextTokens?: number;
+  configDiffs: string[];           // human-readable "what changes" lines
+  targetUsage?: UsageSnapshot;
+  warnings: string[];
+  warningKinds?: SwitchWarningKind[];   // warningKinds[i] is the kind of warnings[i] (same length and order)
+}
+
+// ---- handoff (continue with another account; DESIGN §6.3) ----
+export type ContextItemKey = 'objective' | 'conversation' | 'files' | 'working_tree' | 'decisions' | 'tasks';
+export interface HandoffContextItem { key: ContextItemKey; label: string; detail: string; included: boolean }
+export interface HandoffSections { project: string; objective: string; decisions: string; next: string }   // editable summary
+export interface HandoffPackage {
+  items: HandoffContextItem[];     // always the six keys, in ContextItemKey order
+  sections: HandoffSections;
+  wordCount: number;               // words in sections
+  messageCount: number;            // human + assistant text messages summarised
+  generatedBy: 'local' | 'claude';
+  generatedAt: number;
+}
+export interface HandoffPreview extends SwitchPreview {
+  mcpBefore: string[];             // server names on the source account (for this cwd)
+  mcpAfter: string[];              // server names on the target account (for this cwd)
+  recommendedMode: HandoffMode;    // recommendMode(contextTokens)
+  package: HandoffPackage;         // buildHandoffPackage(), local and deterministic
+}
+
+// ---- mission control / sidebar / home ----
+export type MissionStatus = 'running' | 'awaiting' | 'review' | 'idle';
+export interface SessionActivity { kind: 'tool' | 'question' | 'finished' | 'error' | 'limited'; text: string; at: number }
+export interface SessionSummary {
+  conversation: Conversation;
+  live?: LiveSessionState;
+  status: MissionStatus;           // missionStatus() in src/shared/transcript/mission.ts
+  accountId?: AccountId;           // latest segment's account ?? initialAccountId ?? project default
+  branch?: string;                 // worktree branch, else the cwd's current branch
+  activity?: SessionActivity;
+  changes?: { files: number; additions: number; deletions: number };   // uncommitted changes in cwd
+}
+
+export type ActivityKind =
+  | 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created'
+  | 'session_created' | 'limit_hit' | 'account_disconnected';
+export interface ActivityEntry {
+  id: string; ts: number;
+  kind: ActivityKind;
+  text: string;                    // "Switched Harbor to claude-work"
+  projectId?: string; conversationId?: string; accountId?: AccountId;
+}
+
+// ---- git / files / tasks ----
+export type GitFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';   // U = unmerged, ? = untracked
+export interface GitFileChange {
+  path: string;                    // repo-root relative, posix separators
+  oldPath?: string;                // renames/copies
+  status: GitFileStatus; staged: boolean;
+  additions: number; deletions: number; binary?: boolean;
+}
+export interface GitStatus {
+  isRepo: boolean; root?: string; branch?: string; head?: string; upstream?: string;
+  ahead: number; behind: number;
+  files: GitFileChange[];
+  additions: number; deletions: number;   // totals over files
+  error?: string;
+}
+export interface GitDiff { path: string; patch: string; truncated: boolean; binary: boolean }
+export interface GitCommitResult { ok: boolean; commit?: string; summary?: string; error?: string }
+export interface GitBranches { current?: string; local: string[] }
+export interface RecentRepo { path: string; name: string; branch?: string; lastCommitSubject?: string; lastCommitAt?: number }
+export interface FileEntry {
+  path: string;                    // cwd-relative, posix separators
+  name: string; type: 'file' | 'dir'; size?: number; ignored?: boolean;
+}
+export interface FilePreview {
+  path: string;                    // cwd-relative
+  content: string;                 // '' when binary
+  truncated: boolean; binary: boolean; language?: string;
+  size: number;                    // bytes on disk
+}
+export interface TaskItem { id: string; content: string; activeForm?: string; status: 'pending' | 'in_progress' | 'completed' }
+
+export interface AppSettings {
+  onboardingComplete: boolean;
+  claudeBinary: 'bundled' | 'system' | 'custom';
+  customBinaryPath?: string;
+  idlePollMinutes: number;         // default 10
+  warnThresholdPct: number;        // default 85
+  confirmCrossOrgSwitch: boolean;  // default true
+  theme: 'system' | 'light' | 'dark';
+  newAccountDirPrefix: string;     // default "<home>/.claude-" (absolute, resolved at use)
+  defaultPermissionMode: PermissionMode;  // default 'default'
+  defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault); undefined = first ready account
+  worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
+  reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
+  rightPanelOpen: boolean;         // default true
+  offerShellAliases: boolean;      // default true
+}
+
+export interface AppInfo {
+  name: 'MuxCode'; version: string; platform: string;
+  home: string; userDataDir: string; binary: BinaryInfo; settings: AppSettings;
+  git?: GitInstallInfo;            // GitService.info(), cached
+}
+```
+
+### 2b. Account helpers (`src/shared/accounts.ts`, pure, implemented)
+
+```ts
+export const ALIAS_RE: RegExp;                    // /^[a-z0-9][a-z0-9-]{0,31}$/
+export const ACCOUNT_COLORS: readonly string[];   // DESIGN §2 order: '#D97757' '#8C7AE6' '#4E9F72' '#5B8DEF' '#C99A45' '#D66BA0'
+export const NEAR_LIMIT_PCT = 85;
+export function accountMonogram(alias: string): string;
+export function accountAvailability(a: Account, u: AccountUsageState | undefined, currentAccountId?: string, now?: number /* Date.now() */): AccountAvailabilityInfo;
+export function crossesOrgBoundary(from: Account | undefined, to: Account): boolean;   // §0 rule 7, one rule for main and renderer (see below)
+export type { AccountAvailability, AccountAvailabilityInfo };   // re-exported from models.ts
+```
+- **Alias style** (DESIGN §2, B `GFAXV`): the default profile is `claude`; a profile launched by a shell alias keeps the alias name
+  (`claude-work`); anything else is `claude-<slug>` (slug from the org name for team/enterprise, the email domain label for
+  non-public domains, else `personal`, then `2`, `3`, … on collision). Every alias matches `ALIAS_RE` and is unique.
+  `naming.proposeAlias` produces it; `AccountService.update/importCandidates` reject aliases that don't match or are taken.
+- **Monogram** (DESIGN §2): NFC, split on `-` `_` `.` `/` and whitespace; two or more words → first letter of each of the first two,
+  one word → its first two letters (a one-character alias gives one letter, `x`→X); each letter uppercased to one code point
+  (`ß`→S); `?` when no word is left. `claude`→CL, `claude-work`→CW, `claude-client`→CC, `claude-ops`→CO, `my-team-acct`→MT.
+  `Account.monogram` stores it and is recomputed on every alias change.
+- **Colours:** new accounts take `ACCOUNT_COLORS[count % 6]`; `naming.ACCOUNT_PALETTE` is the same list (it replaced the TF 7.4 palette).
+- **Availability**, first match wins:
+
+  | kind | when | label |
+  |---|---|---|
+  | `disconnected` | status `needs_signin` / `error` | Disconnected |
+  | `limited` | an unexpired `block` (resetsAt null or > now) with scope `account` or `billing` whose kind is `five_hour` / `seven_day` / `unknown`, or a `five_hour` / `seven_day` window ≥100 % that has not reset | Limited · resets 3:45 PM (`formatResetTime`: "Thu 9:00 PM" within 6 days, "Sep 23 9:00 PM" beyond, local time; "Limited" when unknown) |
+  | `current` | `a.id === currentAccountId` | Current |
+  | `overridden` | status `subscription_overridden` | API key override |
+  | `near_limit` | 1. a model-scoped limit: an unexpired block of a model window kind (scope `model`, or `billing` such as the Fable credits block, as `rankAccounts` applies blocks by kind), or any other window ≥100 % (TF 4.5: other models still run) | Opus limited · resets Thu 9:00 PM (Sonnet, the `model:` name, else the window label) |
+  | | 2. else a window that has not reset at ≥ `NEAR_LIMIT_PCT` | Near limit · 5h 92% (`wk`, model name) |
+  | | 3. else an unexpired `warning` | Near limit · 80% |
+  | `available` | otherwise | Available (with a session context), Connected (without) |
+
+  `resetsAt` is set for `limited` and `near_limit`. Limited/disconnected rows are not selectable for "This session" (DESIGN §6.2);
+  a model-limited (`near_limit`) account stays selectable.
+- **Org boundary** (`crossesOrgBoundary`): crossing unless both accounts are known, have the same known `kind` (not `unknown`) and the
+  same non-empty `organizationUuid`. SessionManager (`previewSwitch`, `continueOn`, `regenerateHandoffSummary`), TerminalManager
+  (`switchAccount`, re-exported there and from `sessions/history.ts`) and the renderer mock all use this one function.
+
+---
+
+## 3. Chat items (`src/shared/chat.ts`)
+
+```ts
+export interface ToolResultView { text: string; isError: boolean; truncated?: boolean; structured?: unknown; structuredTruncated?: boolean }
+export type ChatItem =
+  | { kind: 'user'; id: string; text: string; imageCount?: number; ts: number; segmentIndex: number; synthetic?: boolean;
+      handoffSummary?: boolean }   // first user message of a `summary` segment: rendered as a collapsed "Handoff summary" card
+  | { kind: 'assistant_text'; id: string; messageId?: string; text: string; streaming?: boolean; ts: number; segmentIndex: number; parentToolUseId?: string | null }
+  | { kind: 'thinking'; id: string; text: string; streaming?: boolean; ts: number; segmentIndex: number; parentToolUseId?: string | null }
+  | { kind: 'tool_use'; id: string; toolUseId: string; name: string; input: unknown;
+      status: 'running' | 'done' | 'error' | 'denied'; result?: ToolResultView;
+      parentToolUseId?: string | null; ts: number; segmentIndex: number }
+  | { kind: 'system_note'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; segmentIndex: number }
+  | { kind: 'compact_boundary'; id: string; ts: number; preTokens?: number; segmentIndex: number }
+  | { kind: 'limit'; id: string; block: import('./models').LimitBlock; ts: number; segmentIndex: number }
+  | { kind: 'account_switch'; id: string; fromAccountId: string; toAccountId: string; ts: number; segmentIndex: number; cacheCreationTokens?: number;
+      handoffMode?: import('./models').HandoffMode }
+  | { kind: 'turn_result'; id: string; durationMs?: number; costUsd?: number; isError: boolean; ts: number; segmentIndex: number };
+```
+
+Reducer (`src/shared/transcript/reducer.ts`), pure and deterministic:
+
+```ts
+export interface TranscriptState { items: ChatItem[]; index: Map<string, number>; /* internal: open blocks, tool map */ }
+export function createTranscriptState(): TranscriptState;
+// live stream frames (assistant/user/stream_event/result/system/*/rate_limit_event are passed through; unknown ignored)
+export function applyFrame(s: TranscriptState, frame: unknown, ctx: { segmentIndex: number; now: number }): ChatItem[]; // returns changed items
+// JSONL transcript records (compact JSON objects already parsed); skips metadata/attachment records; hides isMeta/synthetic
+export function applyRecord(s: TranscriptState, record: unknown, ctx: { segmentIndex: number }): ChatItem[];
+export function itemsFromRecords(records: unknown[], ctx: { segmentIndex: number }): ChatItem[];
+export function recordUuid(record: unknown): string | undefined;          // for dropping fork duplicates by uuid (§5.8)
+export function isChainRecord(record: unknown): boolean;                   // user/assistant/attachment/system record with a uuid (TF 3.1)
+export const MAX_TOOL_RESULT_CHARS: number;                                // 200 * 1024; longer tool result text is cut, `truncated: true`
+export const MAX_STRUCTURED_CHARS: number;                                 // 64 * 1024; larger structured results are trimmed, `structuredTruncated: true`
+export function capStructured(value: unknown, max?: number): { value: unknown; truncated: boolean };
+export function takeRemovedIds(s: TranscriptState): string[];              // item ids retracted since the last call (session.items removedIds)
+export const CONTINUE_PROMPT = 'Continue from where you left off.';
+```
+
+Rules:
+- `assistant` frames arrive one per completed content block and share `message.id`. The item id is `${message.id}:${blockIndex}`, or the record uuid for JSONL
+  (`${uuid}:${i}` for a multi-block record). Frames and records carry the same uuid, so a record applied onto live state updates the live item instead of adding one,
+  in either order: a record read while its block is still streaming (or before its committed frame) takes over that item, and the frame then keeps it.
+- `stream_event` deltas upsert a `streaming: true` item, which is replaced in place (same id, position and ts) when the committed `assistant` block arrives,
+  in either order relative to `content_block_stop`. A committed block matches its stream block by tool id, then same text, then lowest open index.
+  `message_stop` / `result` drop the flag from blocks that never got a committed frame (interrupts). Empty text/thinking blocks produce no item.
+  At `result` a tool block that was only streamed (never committed, so it never ran) goes from `running` to `error`. A replayed stream of a finished block changes nothing.
+- Abandoned streams: when a thread (same `parent_tool_use_id`) closes a stream with uncommitted blocks (`message_stop`, a new `message_start`, or a committed
+  frame of a message that was never streamed) and the CLI retries before any `user` frame or `result` on that thread, the retry's blocks take over those
+  partial items in place (same kind, in order; a tool keeps the item but not the old tool id).
+- Retracted output is evicted (TF 5.3, SDK types): an `assistant` frame's `supersedes: uuid[]` (applied before the frame itself) and
+  `system/model_refusal_fallback.retracted_message_uuids` (frames and, leniently, records) remove the named messages' items: an item whose
+  id is the uuid or `<uuid>:<i>` (JSONL), items aliased to `<uuid>#<block>` (live blocks, `${message.id}:${index}` ids), and the tool calls
+  whose results a named `user` message carried (tombstones of the refused leg). Unknown or repeated uuids are a no-op; a later result for an
+  evicted tool call does not bring it back. The removed ids are collected for `takeRemovedIds(s)` (an id that is put again is no longer
+  reported). A main-thread fallback (`scope` 'session' or absent) adds one `info` note (its `content`, else "The response was declined and is
+  retried with <fallback_model>"; id = the frame uuid).
+- The reducer tolerates a caller that inserts items into `items` without updating `index` (the index is rebuilt when it is stale); ids stay unique.
+- `tool_result` blocks inside `user` frames/records attach to the matching `tool_use` item (by `tool_use_id`) and set its status. A result `is_error` becomes `error`. A `system/permission_denied` for that tool id becomes `denied`
+  (records: `toolDenialKind`, or the CLI's rejection texts: "The user doesn't want to proceed with this tool use…", "Permission to use X has been denied…",
+  "Permission for this tool use was denied…", "Claude requested permissions to …"). Result text is a string or the text blocks joined by newlines (`[image]` / `[document]` placeholders);
+  `tool_use_result` / `toolUseResult` is kept as `structured` when the message holds one result, capped by `capStructured` (over
+  `MAX_STRUCTURED_CHARS` the object keeps its smallest fields that fit, in their original order, a too-large nested object keeps its own small
+  fields, a too-large non-object is dropped; `structuredTruncated: true`), as are server tool result contents. A result that arrives before its tool_use is held until it appears.
+- Records with `isApiErrorMessage` and frames with `error` become `system_note` level error (subagent errors are skipped; they surface in the Task result).
+  The reducer has no account, so it never creates `limit` items: SessionManager adds them from `classify` (§5.8 limit handling).
+- `result` → `turn_result` (`durationMs` = `duration_ms`, `costUsd` = cumulative `total_cost_usd`); an error result with non-empty `errors[]` also adds an error note.
+  `system/api_retry` → one `warn` note per turn, updated by later attempts. `system/compact_boundary` (frames and records, even `isMeta`) → divider with `preTokens`.
+  `system/local_command_output` → `info` note. Other system subtypes, `rate_limit_event`, control frames and unknown types are ignored.
+- Only human text becomes a `user` item. `isMeta` records, compact summaries, `origin.kind` other than `human` (task notifications, peers), `<system-reminder>` /
+  `<local-command-stdout>` / `<task-notification>` wrappers, and `tool_result`-only user records are skipped. A `<command-name>` wrapper (user record or
+  `system/local_command`) becomes a compact `info` note ("/model sonnet"), `<bash-input>` becomes "! cmd", and "[Request interrupted by user…]" becomes
+  "Interrupted by user". A prompt queued mid-turn exists only as an `attachment` `queued_command` (`commandMode: 'prompt'`) and becomes a `user` item.
+  The synthetic "Continue from where you left off." is kept with `synthetic: true`, including the `isMeta` copy the CLI writes for an API-error tail; the
+  `<synthetic>` "No response requested." that follows it is skipped (TF 3.4).
+- Subagent content (`parent_tool_use_id` / `isSidechain`) is tagged with `parentToolUseId` so the UI can nest it under its Task/Agent tool card. Sidechain
+  records carry no parent tool id (TF 3.1 `subagents/agent-*.jsonl`), so they are skipped unless the caller sets `parentToolUseId` on the record (from `.meta.json` `toolUseId`).
+- `applyRecord` applies records in file order (no leaf/branch selection) and is idempotent; `applyFrame` is idempotent for frames with a uuid.
+- The reducer never sets `handoffSummary` / `handoffMode`; SessionManager adds them when it stitches segments (§5.8).
+
+Derived views (pure):
+
+```ts
+// src/shared/transcript/tasks.ts
+export function tasksFromItems(items: ChatItem[]): TaskItem[];
+// latest `TodoWrite` tool_use input `todos[]` ({content, activeForm?, status}; id = todo id, else 1-based index; a repeated id falls back to the
+// index, then `<index>-<n>`, so ids are unique), or the fold of every
+// `TaskCreate` / `TaskUpdate` tool_use input in order when the session uses the Task tools; subagent items ignored; [] when none.
+// The most recent of the two kinds decides. TaskCreate {subject, activeForm?}: id from structured result {task: {id}}, else "Task #n" in the
+// result text, else the next number. TaskUpdate {taskId, status?, subject?, activeForm?}: patches; status 'deleted' removes. Error/denied
+// calls and structured {success: false} are ignored.
+
+// src/shared/transcript/mission.ts
+export function missionStatus(live: LiveSessionState | undefined, o: { lastTurnOk: boolean; hasUncommittedChanges: boolean }): MissionStatus;
+// first match wins: awaiting: pendingPermissions non-empty, or phase requires_action|limited · running: phase starting|running|switching
+// review: phase idle && lastTurnOk && hasUncommittedChanges · idle: everything else (closed, error, no live state, idle without changes)
+// SessionManager.summaries passes hasUncommittedChanges = the cwd has uncommitted changes AND lastTurnMadeEdits(items), so sessions sharing a
+// folder are not all "Ready to review".
+export const FILE_EDITING_TOOLS: ReadonlySet<string>;                        // Edit, Write, MultiEdit, NotebookEdit, Bash
+export function lastTurnMadeEdits(items: readonly ChatItem[]): boolean;
+// the items after the newest `user` item (subagent calls included) hold an Edit/Write/MultiEdit/NotebookEdit call that is `done`, or a
+// Bash call that ran (`done`, or `error` unless the result starts with `<tool_use_error>`); denied, failed-edit and running calls do not count
+export function missionActivity(items: ChatItem[], live: LiveSessionState | undefined): SessionActivity | undefined;
+// a pending permission wins -> question (title ?? displayName ?? toolName; at = its tool_use item's ts, else the newest item's ts);
+// else the newest relevant item: running tool_use -> tool ("bash npm test -- CarerHome"); limit item -> limited;
+// error turn_result / error system_note -> error; successful turn_result -> finished. at = item ts. undefined when none.
+// texts: tool = toolActivityText(name, input); limited = TF 4.2 label + " reached" ("session limit reached"); error = first line of the
+// error note (of that turn), else "error"; finished = "finished"; question at = 0 with no items. One line (whitespace collapsed), ≤ 120 chars;
+// a blank title/displayName falls through to the next label.
+export function activityFromItems(items: ChatItem[]): SessionActivity | undefined;   // missionActivity(items, undefined)
+export function toolActivityText(name: string, input: unknown): string;
+// "bash <first line of command>", "read|edit|write <last 2 path segments>", "grep|glob <pattern>", "fetch <host>", "search <query>",
+// "agent <description>", "update tasks" (TodoWrite/TaskCreate/TaskUpdate), "<server> <tool>" for mcp__server__tool, else the lowercased name.
+```
+JSONL history has no `result` records, so items loaded from transcripts alone yield no `finished` activity; only live turns add `turn_result`.
+
+```ts
+// src/shared/transcript/window.ts (history pages, §4 conversations.open `limit` / loadEarlier)
+export const HISTORY_PAGE_ITEMS = 300;
+export function historyWindow(items: readonly ChatItem[], end: number, limit?: number): { items: ChatItem[]; earlier?: EarlierHistory };
+// the page ending before index `end`: at most `limit` items, moved back so every subagent item's parent tool call (nested too) is on the
+// page, and to the turn's `user` item when that is at most limit/4 further back; `earlier` = earlierHistory(items, start)
+export function earlierHistory(items: readonly ChatItem[], start: number): EarlierHistory | undefined;   // undefined when start is 0
+export function countMessages(items: readonly ChatItem[], end?: number): number;   // human prompts (not synthetic) + top-level assistant texts
+export function taskSeed(items: readonly ChatItem[], end?: number): ChatItem[];
+// every top-level TaskCreate/TaskUpdate call and the newest top-level TodoWrite, in order: tasksFromItems([...seed, ...later]) equals
+// tasksFromItems of the whole list
+```
+
+---
+
+## 4. IPC contract (`src/shared/ipc.ts`)
+
+The preload script exposes `window.mux: MuxApi`. Every group method is `ipcRenderer.invoke('<channel>', …args)` with channel
+`"<group>:<method>"`, for example `accounts:list`. Events go main→renderer on channel `mux:event` with payload `MuxEvent`.
+`onEvent` and `pathForFile` (`MuxLocalKey`) are implemented inside the preload and have no channel.
+
+```ts
+export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
+
+/** accounts.previewShellAlias result. `line` is exactly what installShellAlias appends. */
+export interface ShellAliasPreview { aliasName: string; line: string; file: string; alreadyPresent: boolean }
+
+/** conversations.create options. `worktree` creates `git worktree add -b <branch> … <baseBranch ?? current branch>` first. */
+export interface CreateConversationOptions {
+  accountId: AccountId; model?: string; permissionMode?: PermissionMode; title?: string;
+  worktree?: { branch: string; baseBranch?: string };
+}
+
+/** conversations.continueOn options (DESIGN §6.3). `package` is the (edited) summary for mode 'summary'. */
+export interface ContinueOnOptions { mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }
+
+/**
+ * git.removeWorktree options. `force` deletes changed and ignored files, but only those the user reviewed: `expected` is the
+ * WorktreeRemovalPreview the confirmation listed (required with `force`). Main refuses when the worktree now holds a changed or
+ * ignored path that is not in it ("The worktree changed since you reviewed it").
+ */
+export interface RemoveWorktreeOptions {
+  force?: boolean;
+  expected?: { changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated?: boolean };
+}
+
+export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */ }
+
+export type ProjectPatch = Partial<Pick<Project, 'name' | 'defaultAccountId' | 'allowedAccountIds' | 'lastOpenedAt'>>;
+
+/** Items before a history page (open `limit`, loadEarlier): count, their message count, their task tool calls (window.ts taskSeed). */
+export interface EarlierHistory { count: number; messages: number; taskItems: ChatItem[] }
+export interface OpenConversationResult { conversation: Conversation; items: ChatItem[]; live: LiveSessionState; earlier?: EarlierHistory }
+
+export interface MuxApi {
+  app: {
+    getInfo(): Promise<AppInfo>;
+    updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+    openExternal(url: string): Promise<void>;
+    pickDirectory(): Promise<string | null>;
+    revealPath(path: string): Promise<void>;
+    copyText(text: string): Promise<void>;
+  };
+  setup: {
+    scan(): Promise<ScanResult>;
+    importCandidates(selection: { key: string; alias: string; color?: string }[]): Promise<Account[]>;
+    completeOnboarding(): Promise<void>;
+  };
+  accounts: {
+    list(): Promise<Account[]>;
+    update(id: AccountId, patch: { alias?: string; color?: string; tierWeight?: number }): Promise<Account>;
+    refresh(id: AccountId): Promise<Account>;                          // auth status + probe identity/models
+    forget(id: AccountId): Promise<void>;                              // remove from app only
+    removeAppOwned(id: AccountId): Promise<void>;                      // logout + delete dir (appOwned only)
+    beginLogin(opts: { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId }): Promise<LoginAttemptInfo>;
+    openLoginUrl(attemptId: string): Promise<void>;
+    submitLoginCode(attemptId: string, code: string): Promise<void>;
+    cancelLogin(attemptId: string): Promise<void>;
+    setDefault(accountId: AccountId | null): Promise<AppSettings>;     // "All new sessions" (settings.defaultAccountId; null clears)
+    previewShellAlias(accountId: AccountId, aliasName?: string): Promise<ShellAliasPreview | null>;  // null for the default profile
+    installShellAlias(accountId: AccountId): Promise<ShellAliasInfo>;  // appends one marked line to the $SHELL rc file (UI confirms first)
+    mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]>;
+    confirmNaming(id: AccountId): Promise<Account>;                    // keeps the alias as it is: clears Account.needsNaming (Name this account › Skip)
+  };
+  usage: {
+    getAll(): Promise<AccountUsageState[]>;
+    refresh(accountId?: AccountId): Promise<AccountUsageState[]>;      // probe now (all when omitted)
+    rankFor(conversationId: string): Promise<RankedCandidate[]>;
+  };
+  projects: {
+    list(): Promise<Project[]>;
+    add(path: string): Promise<Project>;
+    update(id: string, patch: ProjectPatch): Promise<Project>;
+    remove(id: string): Promise<void>;
+    sessions(projectId: string): Promise<{ conversations: Conversation[]; discovered: DiscoveredSession[] }>;
+    recentRepos(): Promise<RecentRepo[]>;
+    clone(url: string, parentDir: string): Promise<Project>;           // git clone into parentDir, then add
+    summaries(): Promise<SessionSummary[]>;                            // every non-archived session (home, sidebar, mission control)
+  };
+  conversations: {
+    create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;
+    importDiscovered(projectId: string, session: DiscoveredSession): Promise<Conversation>;
+    open(id: string, opts?: { limit?: number }): Promise<OpenConversationResult>;   // limit: newest page only (window.ts historyWindow)
+    loadEarlier(id: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>;   // the page before an item
+    rename(id: string, title: string): Promise<Conversation>;
+    archive(id: string): Promise<void>;
+    remove(id: string): Promise<void>;                                  // app record only: stops the session; transcripts/worktrees stay
+    send(id: string, text: string): Promise<void>;
+    interrupt(id: string): Promise<void>;
+    stop(id: string): Promise<void>;
+    setModel(id: string, model: string): Promise<void>;
+    setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
+    respondPermission(id: string, requestId: string, decision:
+      { behavior: 'allow'; updatedPermissions?: unknown[] } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;   // updatedPermissions: only the request's own suggestions
+    previewSwitch(id: string, toAccountId: AccountId): Promise<SwitchPreview>;
+    handoffPreview(id: string, toAccountId: AccountId): Promise<HandoffPreview>;
+    regenerateHandoffSummary(id: string, toAccountId: AccountId, opts?: { acknowledgeCrossOrg?: boolean }): Promise<HandoffPackage>;  // one short model call on the TARGET account; an org crossing needs acknowledgeCrossOrg (§0 rule 7)
+    continueOn(id: string, toAccountId: AccountId, opts: ContinueOnOptions): Promise<void>;
+    scheduleResumeAtReset(id: string): Promise<void>;
+    cancelScheduledResume(id: string): Promise<void>;
+    terminalCommand(id: string): Promise<string>;                      // copyable `CLAUDE_CONFIG_DIR=… claude --resume …`
+    tasks(id: string): Promise<TaskItem[]>;
+  };
+  git: {
+    status(cwd: string): Promise<GitStatus>;
+    diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;
+    commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;   // stages paths (or all changes), commits; never pushes
+    branches(cwd: string): Promise<GitBranches>;
+    removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;  // app-created only; changed or ignored files need force + the reviewed lists
+    previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;       // what removal deletes (the UI confirms with it)
+    watch(cwd: string): Promise<void>;                                 // ref-counted; emits git.changed while watched
+    unwatch(cwd: string): Promise<void>;
+  };
+  files: {
+    list(cwd: string, dir?: string): Promise<FileEntry[]>;              // direct children of dir (cwd-relative, default '')
+    read(cwd: string, path: string): Promise<FilePreview>;             // path must resolve inside cwd
+    search(cwd: string, query: string, limit?: number): Promise<FileEntry[]>;   // fuzzy, files only (@-mentions, Files filter)
+  };
+  activity: {
+    list(limit?: number): Promise<ActivityEntry[]>;                    // newest first
+  };
+  terminal: {
+    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
+    write(terminalId: string, data: string): Promise<void>;
+    resize(terminalId: string, cols: number, rows: number): Promise<void>;
+    close(terminalId: string): Promise<void>;
+  };
+  onEvent(cb: (e: MuxEvent) => void): () => void;
+  /** Absolute path of a dropped File (Electron webUtils.getPathForFile, preload-local; '' when unknown). */
+  pathForFile(file: File): string;
+}
+
+export type MuxEvent =
+  | { type: 'session.items'; conversationId: string; items: ChatItem[]; reset?: boolean; removedIds?: string[]; earlier?: EarlierHistory }   // upsert by id (reset = replace all); removedIds (retracted output, §3) go first; earlier (additive): with reset, the history before `items` that was not sent (loadEarlier pages it)
+  | { type: 'session.state'; state: LiveSessionState }
+  | { type: 'conversation.updated'; conversation: Conversation }
+  | { type: 'usage.changed'; states: AccountUsageState[] }
+  | { type: 'accounts.changed'; accounts: Account[] }
+  | { type: 'login.changed'; attempt: LoginAttemptInfo }
+  | { type: 'terminal.data'; terminalId: string; data: string }
+  | { type: 'terminal.exit'; terminalId: string; exitCode: number | null }
+  | { type: 'terminal.limit'; terminalId: string; conversationId: string; block: LimitBlock }
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string }
+  | { type: 'activity.added'; entry: ActivityEntry }
+  | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
+  | { type: 'summaries.changed'; summaries: SessionSummary[] }
+  | { type: 'projects.changed'; projects: Project[] }
+  | { type: 'menu'; action: MenuAction };                                // native application menu item (§5.10)
+
+// native application menu (§5.10)
+export type MenuAction =
+  | 'settings' | 'newSession' | 'newProject' | 'addProject'
+  | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl' | 'commandPalette' | 'toggleTheme'
+  | 'switchAccount' | 'interruptSession' | 'renameSession';
+export const MENU_ACTIONS: readonly MenuAction[];              // every action; a compile-time check fails if one is missing
+export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>>;   // accelerators the menu owns (⌘, ⌘⇧N ⌘N ⌘⇧C ⌘J ⌘O ⌘K ⌘⇧A)
+
+// channel helpers (also in src/shared/ipc.ts)
+export const EVENT_CHANNEL = 'mux:event';
+export type MuxLocalKey = 'onEvent' | 'pathForFile';
+export type MuxApiGroup = Exclude<keyof MuxApi, MuxLocalKey>;
+export type IpcChannel = { [G in MuxApiGroup]: `${G}:${Extract<keyof MuxApi[G], string>}` }[MuxApiGroup];
+export type MuxHandlers = Omit<MuxApi, MuxLocalKey>;           // what main registers
+export const IPC_CHANNELS: readonly IpcChannel[];              // every "<group>:<method>"; a compile-time check fails if one is missing
+export function splitChannel(channel: IpcChannel): { group: MuxApiGroup; method: string };
+```
+
+The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a method to a `MuxApi` group means adding its channel string
+to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
+(`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 20, git 7,
+files 3, activity 1, terminal 4.
+
+Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
+`files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
+renderer got from a `Project` or `Conversation`; main rejects `files.*` paths that resolve outside it.
+**Menu events.** `menu` is the only event not produced by a service: main sends one per click or accelerator of a native menu item to the
+focused window (queued until a re-created window has loaded). The renderer runs it through the same path as the keyboard shortcut
+(§6.1 `lib/menuActions.ts`), and with the Electron bridge its keydown registry lets the `MENU_ACCELERATORS` combos pass to the menu, so a
+shortcut never runs twice.
+
+**cwd guard (defence in depth):** the IPC glue rejects `git.*` and `files.*` calls whose `cwd` is not exactly a known `Project.path`
+or `Conversation.cwd` (archived included), so a compromised renderer cannot read or commit anywhere on disk. `git.diff`/`git.commit`
+paths must not be absolute or contain `..` segments.
+
+### 4b. Wire types (`src/shared/protocol.ts`)
+
+Types only (`import type` from the SDK, nothing bundled). Decode leniently: every interface allows unknown keys.
+- Re-exported SDK types: `AccountInfo, ModelInfo, PermissionUpdate, SDKAssistantMessage, SDKCompactBoundaryMessage, SDKControlGetUsageResponse,
+  SDKControlInitializeResponse, SDKControlRequest, SDKControlResponse, SDKMessage, SDKPartialAssistantMessage, SDKPermissionDeniedMessage,
+  SDKRateLimitEvent, SDKRateLimitInfo, SDKResultMessage, SDKSystemMessage, SDKUserMessage`.
+- `GetUsageResponse` (TF 4.3): a local lenient shape instead of `SDKControlGetUsageResponse`, because the live body has `limits[]`,
+  `seven_day_overage_included`, codename keys and nullable fields the SDK type lacks. Parts: `UsageWindowWire`, `ModelScopedUsageWire`,
+  `UsageLimitEntryWire`, `ExtraUsageWire`.
+- Frames (TF 5.6): `WireFrame`, `UserInputFrame`, `ControlRequestFrame<R>`, `ControlSuccessResponse<T>`, `ControlErrorResponse`,
+  `ControlResponseFrame<T>`, `ControlCancelRequestFrame`, `KeepAliveFrame`, `HostControlRequest` (initialize without `systemPrompt`, interrupt,
+  set_permission_mode, set_model, get_usage, get_context_usage, rename_session `{title, source?, session_id?}`, mcp_status), `InitializeResponse`,
+  `CanUseToolRequest`, `CanUseToolResponse`, `RateLimitInfoWire` (`SDKRateLimitInfo` + `unifiedWindows`, `rateLimitGraceActive`), `RateLimitEventFrame`,
+  `SystemInitFrame` (`session_id`, `cwd`, `model?`, `permissionMode?`, `mcp_servers?: {name, status}[]`, `claude_code_version?`, `apiKeySource?`, `memory_paths?`; TF 5.3).
+
+---
+
+## 5. Main-process module contracts
+
+### 5.1 `paths.ts`
+```ts
+export function homeDir(): string;          // MUXCODE_HOME ?? os.homedir()
+export function userDataDir(): string;      // MUXCODE_USER_DATA ?? app.getPath('userData')  (call app.setName('MuxCode') first)
+export function probeDir(): string;         // <userData>/probe (mkdir -p)
+export function loginDir(): string;         // <userData>/login (0700)
+export function osUser(): string;           // process.env.USER ?? os.userInfo().username
+```
+Empty `MUXCODE_HOME` / `MUXCODE_USER_DATA` / `USER` values count as unset. `src/main/index.ts` also calls
+`app.setPath('userData', MUXCODE_USER_DATA)` before taking the single-instance lock, so Electron's own data goes there too.
+
+### 5.1b `store/jsonStore.ts`
+```ts
+export async function readJsonFile<T = unknown>(file: string): Promise<T | undefined>;   // undefined if missing; throws SyntaxError on bad JSON
+export async function writeJsonAtomic(file: string, data: unknown, o?: { mode?: number /* 0o600 */; pretty?: boolean }): Promise<void>;
+// serialize -> mkdir -p -> write `<file>.tmp-<pid>-<rand>` + fsync -> rename over file
+export interface JsonStoreOptions<T> { path: string; defaults: () => T; migrate?: (raw: unknown) => T; debounceMs?: number /* 250 */;
+  mode?: number; now?: () => number; }
+export class JsonStore<T> {
+  constructor(o: JsonStoreOptions<T>);
+  readonly path: string; readonly isLoaded: boolean; readonly isDirty: boolean;
+  load(): Promise<T>;            // missing -> defaults(); corrupt JSON or throwing migrate -> copy to `<path>.corrupt-<ts>`, defaults()
+  get(): T;
+  set(value: T): void;           // + scheduleSave()
+  update(fn: (current: T) => T | void): T;   // mutate in place or return a replacement; + scheduleSave()
+  scheduleSave(): void;          // debounced; timer is unref'd
+  flush(): Promise<void>;        // write now if dirty; writes are serialized
+  dispose(): void;               // cancel a pending debounced save
+}
+```
+
+### 5.1c `settings.ts` (implemented)
+```ts
+export function defaultSettings(home: string, exists: (p: string) => boolean): AppSettings;
+// onboardingComplete false, claudeBinary 'bundled', idlePollMinutes 10, warnThresholdPct 85, confirmCrossOrgSwitch true, theme 'system',
+// newAccountDirPrefix '<home>/.claude-', defaultPermissionMode 'default', worktreesRoot '<home>/.muxcode/worktrees',
+// reposRoots defaultReposRoots(home, exists), rightPanelOpen true, offerShellAliases true (defaultAccountId unset)
+export function migrateSettings(raw: unknown, defaults: AppSettings): AppSettings;
+// known keys with the right type override the defaults; unknown keys and bad values are dropped; non-objects -> defaults
+```
+The settings store is `new JsonStore<AppSettings>({ path: <userData>/settings.json, defaults: () => defaultSettings(home, existsSync),
+migrate: (raw) => migrateSettings(raw, defaultSettings(home, existsSync)) })`. Path settings (`newAccountDirPrefix`, `worktreesRoot`,
+`reposRoots[]`, `customBinaryPath`) must be absolute (`/…`; `~`, `$HOME` and relative values fall back to the default).
+`app.updateSettings(patch)` stores `migrateSettings({ ...current, ...patch }, defaults)`, so a patch is validated the same way and a
+key set to `undefined` clears an optional setting.
+
+### 5.2 `env/shellEnv.ts`, `env/childEnv.ts`
+```ts
+export async function captureLoginShellEnv(opts?: { shell?: string; timeoutMs?: number }): Promise<Record<string, string>>;
+// runs `$SHELL -lic` printing a delimiter + `env -0`; parses NUL-separated; caches; falls back to process.env on failure/timeout
+export function buildChildEnv(base: Record<string, string | undefined>, account: { configDir: string | null },
+  opts?: { forLogin?: boolean; browserHelper?: string; extra?: Record<string, string>; home?: string; user?: string }): Record<string, string>;
+export function sanitizePath(path: string | undefined): string;   // ensure /usr/bin before others; add ~/.local/bin, /opt/homebrew/bin
+```
+Implemented behaviour (additive exports: `assertValidConfigDir(configDir, home)`, `sanitizePathFor(path, home)`, `DROPPED_KEY_RE`,
+`DROPPED_KEYS`, `LOGIN_DROPPED_KEYS`, `CLIENT_APP`; `runShellEnvCapture({ shell?, timeoutMs?, env? })`, `parseMarkedEnv`,
+`resetLoginShellEnvCache`):
+- **shellEnv:** `$SHELL` (else the user-database shell, else `/bin/zsh`) `-lic` in its own process group; the start/end markers are random
+  and assembled by `printf` at run time; only the bytes between them are parsed; it finishes as soon as the end marker arrives (a background
+  job from an rc file may hold stdout open). Drops the capture shell's own `_`, `PWD`, `OLDPWD`, `SHLVL`. Timeout 5 s (the group is
+  SIGKILLed) → `process.env`. One cached promise per shell; never rejects. The script runs `/usr/bin/env -0` (an rc alias or function named
+  `env` cannot break it); after the end marker the pipe is drained but no longer buffered (a background job is not SIGPIPEd); 16 MB of
+  output without both markers gives up early. A `timeoutMs` of NaN means the default; values beyond `setTimeout`'s range are capped.
+- **buildChildEnv:** `HOME` = `opts.home` ?? `MUXCODE_HOME` ?? `base.HOME` ?? `os.homedir()` (empty counts as unset); `USER` = `opts.user` ??
+  `base.USER` ?? `process.env.USER` ?? `os.userInfo().username`. `CLAUDE_AGENT_SDK_CLIENT_APP=muxcode/<package.json version>`.
+  `configDir` validation throws for `""`, a NUL byte, any path segment starting with `~` (so `com~apple~CloudDocs` stays valid), a relative
+  path, a trailing `/`, and `<HOME>/.claude` (compared as given, and NFC + `//`, `/./`, `/../` normalised, so `<HOME>//.claude` is rejected
+  too). `extra` is applied last but may not contain `CLAUDE_CONFIG_DIR` (throws).
+- **sanitizePath:** `/usr/bin` first, then the input order; empty and relative entries are dropped (they resolve against the child's cwd),
+  `~`/`~/…` entries are expanded, trailing slashes trimmed, duplicates removed; `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` are
+  appended when missing; an unset/empty PATH, or one with no usable entry (`:`, `.`), starts from launchd's `/usr/bin:/bin:/usr/sbin:/sbin`. `sanitizePath` expands `~` with
+  `MUXCODE_HOME ?? os.homedir()`; buildChildEnv uses the child's HOME.
+
+### 5.3 `claude/binary.ts`, `claude/keychain.ts`, `claude/args.ts`
+```ts
+export async function resolveClaudeBinary(settings: AppSettings): Promise<BinaryInfo>;
+// order: MUXCODE_CLAUDE_BIN (source 'env') > settings (custom|system|bundled). bundled = require.resolve of
+// '@anthropic-ai/claude-agent-sdk-darwin-arm64/claude' (in packaged app: app.asar.unpacked path). Version via `<bin> --version`.
+// Always also report systemPath/systemVersion (~/.local/bin/claude etc.) and warn when system is newer than the one in use.
+
+export function credentialsServiceName(configDir: string | null): string;       // TF 1.3 (NFC + sha256 first 8 hex)
+export interface KeychainProbe { itemExists(service: string, account: string): Promise<boolean>; listServices(): Promise<{ service: string; account: string }[]>; }
+export const systemKeychain: KeychainProbe;                                        // /usr/bin/security, attribute-only
+
+export function sessionArgs(o: { model?: string; permissionMode: PermissionMode; resume?: string; forkSession?: boolean;
+  sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[] }): string[];
+// -> ['--output-format','stream-json','--verbose','--input-format','stream-json','--permission-prompt-tool','stdio',
+//     '--permission-mode',mode, ('--model',m)?, ('--resume',r)?, '--fork-session'?, ('--session-id',id)?, '--include-partial-messages'?,
+//     ('--settings', JSON)?]
+export function probeArgs(): string[];              // stream-json in/out + --verbose + --strict-mcp-config --mcp-config '{"mcpServers":{}}'
+export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode }): string[];
+// always includes --settings '{"autoContinueAtUsageLimit":false}'
+export function oneShotArgs(o: { model: string }): string[];   // handoff summary regeneration (§5.16)
+// -> stream-json in/out + --verbose + --no-session-persistence + --max-turns 1 + --permission-mode plan + --tools '' +
+//    --strict-mcp-config --mcp-config '{"mcpServers":{}}' + --model <model>   (the SDK passes the same flags; TF 5.6)
+```
+Implemented behaviour:
+- **binary** (additive: `resolveClaudeBinaryWith(settings, deps)`, `bundledClaudePath(resolve?, exists?)`, `runVersion(bin, baseEnv, home)`,
+  `systemClaudeCandidates(home)`, `parseClaudeVersion`, `compareVersions`, `unpackedAsarPath`): a relative `MUXCODE_CLAUDE_BIN` is resolved
+  against `process.cwd()`. System candidates, in order: `<home>/.local/bin/claude` (home = `paths.homeDir()`), `/opt/homebrew/bin/claude`,
+  `/usr/local/bin/claude` (first executable file). `custom` without an absolute `customBinaryPath`, or `system` with no install, falls back to
+  bundled with a `warning`; a missing bundled package (or a resolved `app.asar.unpacked` path that does not exist on disk) falls back to the
+  system install, else `path: ''`, `version: null` and a warning.
+  `--version` runs via `execFile` (10 s) with `buildChildEnv(process.env, { configDir: null }, { home })`. `warning` also covers a failing
+  `--version` and a newer system install (`systemVersion` is `null` when its `--version` fails; `systemPath`/`systemVersion` are omitted when
+  there is no system install).
+- **keychain** (additive: `createSystemKeychain(exec?: SecurityExec)`, `parseDumpKeychain(text)`, `CLAUDE_SERVICE_RE`, `SECURITY_BIN`):
+  `credentialsServiceName('')` is `Claude Code-credentials` (the CLI treats `""` as unset). `itemExists` = exit 0 (44 and every other outcome,
+  including a timeout, → false; 5 s). `listServices` parses whatever `dump-keychain` printed (15 s, 64 MB), keeping `genp` items whose
+  `svce` matches `^Claude Code(-credentials)?(-[0-9a-f]{8})?$`, deduped (a missing `acct` gives `account: ''`; each `class:` line starts a
+  new item; spacing around `"name"<type>=value` is lenient). A unit test scans `keychain.ts` for `-w`/`-g`/`-d` literals.
+  `createJsonFileKeychain(file)` (integration, test seam): the same probe over `{ "items": [{ "service", "account" }] }`, re-read on every
+  call (missing/corrupt file = no items); `index.ts` uses it only for `MUXCODE_KEYCHAIN_FILE` in unpackaged builds (E2E).
+- **args:** `sessionArgs` appends `('--add-dir', d)*` after `--settings`. `sessionArgs`/`terminalArgs` throw when `sessionId` and `resume`
+  are both set without `forkSession` (TF 3.4). `terminalArgs` order: `--resume`, `--fork-session`, `--session-id`, `--model`,
+  `--permission-mode`, `--settings`. No builder ever emits a system-prompt flag.
+
+### 5.4 `claude/ClaudeProcess.ts`
+```ts
+export interface ClaudeProcessOptions {
+  binary: string; cwd: string; env: Record<string, string>; args: string[];
+  onFrame: (frame: any) => void;                    // every stdout JSON object except control_response to our own requests
+  onStderr?: (text: string) => void;
+  onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+}
+export class ClaudeProcess {
+  static spawn(o: ClaudeProcessOptions): ClaudeProcess;
+  readonly pid?: number;
+  get exited(): boolean;
+  send(frame: object): void;                                         // JSON.stringify + '\n'
+  request<T = any>(subtype: string, payload?: object, timeoutMs?: number): Promise<T>; // control_request; rejects on error response/timeout/exit
+  respond(requestId: string, response: object): void;                // control_response success
+  respondError(requestId: string, error: string): void;
+  sendUser(text: string): void;                                      // {type:'user',message:{role:'user',content:text},parent_tool_use_id:null,session_id:''}
+  closeInput(): void;
+  kill(signal?: NodeJS.Signals): void;
+  waitForExit(timeoutMs?: number): Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+}
+```
+NDJSON: handle partial lines, very long lines, and non-JSON lines (forward to stderr log). Ignore `keep_alive`.
+
+Implemented behaviour (additive: `trySend(frame): boolean`, `stderrTail(): string` (last 64 KB of stderr plus non-JSON stdout lines),
+`spawnError?: Error`, a public `constructor(child, { onFrame, onStderr?, onExit?, cwd? })` for tests, `NdjsonDecoder`, `MAX_TIMER_MS`, and
+`ControlRequestError { subtype; requestId; kind: 'error' | 'timeout' | 'exit' | 'not_sent' }` as every `request()` rejection):
+- Lines are split on raw bytes and decoded when complete (split multi-byte UTF-8, CRLF, blank lines, >5 MB lines). A line that is not a JSON
+  object goes to `onStderr`/`stderrTail` as `[stdout, not JSON] …` (cut at 8 KB).
+- `request()` ids are `mux-<n>`; the payload is spread into `request` and `subtype` wins. A `success` resolves `response.response ?? {}`;
+  an `error` rejects with the CLI's `error` string as the message. Default timeout 30 s; a non-finite, ≤0 or > 2^31-1 ms `timeoutMs` disables
+  it (the same bound applies to `waitForExit`). On timeout it sends `control_cancel_request` and rejects; a late answer to an own `mux-<n>` id
+  is dropped, never passed to `onFrame`. `initialize` with a `systemPrompt` key rejects without sending (`not_sent`), and `trySend`/`send`
+  refuse a raw `initialize` control_request carrying `systemPrompt` too (returns false, `console.error`). A payload that cannot be
+  serialised rejects `not_sent` and leaves nothing pending.
+- After `exit` (or `closeInput()`) `send`/`respond`/`respondError`/`sendUser` are no-ops and `trySend` returns false; `request` rejects
+  (`exit` / `not_sent`). The process counts as exited on `close`, or 2 s after `exit` when a grandchild holds the pipes; then remaining
+  output is flushed, pending requests reject (`exit`), `onExit` runs once and `waitForExit` resolves. A binary (or cwd) that cannot be
+  started gives `pid` undefined, `spawnError`, and exit `{ code: null, signal: null }`. `spawn()` never throws: failures Node raises
+  synchronously (an empty binary path such as `resolveClaudeBinary`'s `path: ''`, a cwd that is a file, a NUL byte in argv/env) set
+  `spawnError` before `spawn()` returns; `onStderr`/`onExit` still run on the next tick.
+- `waitForExit(timeoutMs)`: SIGTERM after `timeoutMs`, SIGKILL 2 s later; without `timeoutMs` it waits indefinitely.
+- **Process group** (`src/main/processGroup.ts` `killProcessGroup(pid, signal)` = `kill(-pid)`): `spawn()` starts the CLI `detached` (setsid),
+  so it leads its own process group with the MCP servers and tool commands it starts. `kill('SIGKILL')` goes to the whole group (also after
+  the CLI exited while something still holds its pipes); other signals go to the CLI. When a CLI that `kill()` signalled exits, the rest of
+  its group is SIGKILLed. A clean exit (`closeInput`) leaves the group alone. Instances built with the public constructor (tests) signal the
+  child only. LoginRunner runs `auth login` detached too and its SIGKILL escalation kills the group.
+- Exceptions thrown by `onFrame`/`onStderr`/`onExit` are caught and logged with `console.error`; the stream keeps going.
+
+### 5.5 `claude/probe.ts`
+```ts
+export interface ProbeResult {
+  ok: boolean; durationMs: number; error?: string;
+  account?: { email?: string; organization?: string; subscriptionType?: string; apiProvider?: string };
+  models?: { value: string; displayName?: string; description?: string }[];
+  usage?: GetUsageResponse;
+}
+export async function probeAccount(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
+  cwd: string; usage: boolean; timeoutMs?: number }): Promise<ProbeResult>;
+// spawn(probeArgs) -> initialize -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
+```
+Implemented behaviour (additive: `accountFromInitialize`, `modelsFromInitialize`, `DEFAULT_PROBE_TIMEOUT_MS` 20 s, `PROBE_EXIT_GRACE_MS` 3 s):
+env = `buildChildEnv(baseEnv, { configDir })`; `initialize` is sent with no payload. Never throws: an invalid `configDir`, a spawn failure, an
+early exit (the error names the exit code and the last stderr line), or the overall timeout (the process is SIGKILLed) give `ok: false`.
+When `initialize` succeeded but `get_usage` failed, `account`/`models` are kept and `ok` is false. After success stdin is closed;
+`waitForExit(3000)` sends SIGTERM at 3 s and SIGKILL 2 s later. `timeoutMs` NaN means the default; `Infinity` (or > 2^31-1 ms) means no
+overall timeout.
+
+### 5.6 Accounts
+```ts
+// rcParser.ts (TF 2 step 1b; fixes earlier-menu-bar-app bugs listed in TF 2)
+export interface RcHit { file: string; line: number; aliasName?: string; rawValue: string; configDir: string /* expanded absolute */; literal: string }
+export function parseRcContent(content: string, file: string, home: string): RcHit[];
+export const RC_FILES: string[]; // relative to home, in order: .zshrc .zprofile .zshenv .bashrc .bash_profile .profile .config/fish/config.fish
+
+// globalConfig.ts
+export interface GlobalConfigInfo { path: string; exists: boolean; oauthAccount?: Record<string, unknown>;
+  cachedUsageUtilization?: { fetchedAtMs: number; accountUuid?: string; utilization: unknown };
+  mcpServerNames: string[]; }
+export async function readGlobalConfig(configDir: string | null, home: string): Promise<GlobalConfigInfo>;
+export function identityFromOauthAccount(o: Record<string, unknown> | undefined): AccountIdentity;
+export async function readProfileFlags(configDir: string | null, home: string): Promise<Omit<AccountFlags, 'keychainItem'>>;
+
+// authStatus.ts
+export async function runAuthStatus(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>; cwd: string }): Promise<AuthStatus>;
+
+// naming.ts (TF 1.11)
+export function proposeAlias(i: { aliasName?: string; configDir: string | null; identity: AccountIdentity }, taken: string[]): string;
+// v2 alias style (§2b): default profile -> 'claude'; shell alias -> its name; else 'claude-<slug>'; matches ALIAS_RE; not in taken
+export function planLabel(identity: AccountIdentity): string | undefined;
+export function accountKind(identity: AccountIdentity): Account['kind'];
+export const ACCOUNT_PALETTE: string[]; // = [...ACCOUNT_COLORS] (§2b, DESIGN §2)
+export function slugForDir(alias: string, existing: string[]): string;   // "work" -> ".claude-work" suffix uniqueness
+
+// scanner.ts
+export interface ScanDeps { home: string; binary: BinaryInfo; baseEnv: Record<string, string | undefined>; keychain: KeychainProbe;
+  user: string; probeCwd: string; existingAccounts: Account[]; runAuthStatus?: typeof runAuthStatus; readFile?: (p: string) => Promise<string | null>;
+  gitInfo?: () => Promise<GitInstallInfo>;                                   // GitService.info; absent -> { installed: false }
+  discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>; // RecentRepos.discover; absent -> no repos
+}
+export async function scanSystem(d: ScanDeps): Promise<ScanResult>;   // fills ScanResult.git / recentRepos / reposRoot from the two deps
+
+// LoginRunner.ts (TF 1.8)
+export class LoginRunner extends EventEmitter {   // emits 'changed' (LoginAttemptInfo)
+  constructor(o: { binary: () => string; baseEnv: () => Record<string, string | undefined>; loginDir: string; cwd: string; timeoutMs?: number });
+  start(o: { configDir: string; emailHint?: string; sso?: boolean }): LoginAttemptInfo;
+  submitCode(attemptId: string, code: string): void;
+  cancel(attemptId: string): void;
+  get(attemptId: string): LoginAttemptInfo | undefined;
+}
+
+// AccountService.ts: owns accounts.json; import from scan; beginLogin creates <prefix><slug> (0700) for new accounts, runs LoginRunner,
+// on success runs auth status + probe, verifies email/uuid, detects duplicates, emits accounts.changed; forget; removeAppOwned (logout + rm -rf, appOwned only)
+export interface AccountsFile { version: 1; accounts: Account[] }
+export interface AccountPatch { alias?: string; color?: string; tierWeight?: number }
+export interface BeginLoginOptions { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId }
+export interface AccountServiceOptions {
+  store: JsonStore<AccountsFile>;                       // <userData>/accounts.json
+  home: string; user: string; probeCwd: string;
+  binary: () => BinaryInfo; baseEnv: () => Record<string, string | undefined>; settings: () => AppSettings;
+  keychain: KeychainProbe; login: LoginRunner; openExternal: (url: string) => Promise<void>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;   // the settings store (accounts.setDefault)
+  activity?: ActivityLog;
+  gitInfo?: () => Promise<GitInstallInfo>;                                   // passed to scanSystem
+  discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>; // passed to scanSystem
+  scan?: typeof scanSystem; runAuthStatus?: typeof runAuthStatus; probe?: typeof probeAccount;   // injectable for tests
+  listMcpServers?: typeof listMcpServers;
+  shellAliases?: { preview: typeof previewShellAlias; install: typeof installShellAlias; rename: typeof renameShellAlias };
+  now?: () => number; newId?: () => string;
+}
+export class AccountService extends EventEmitter {     // emits 'changed' (Account[]) -> accounts.changed; 'login' (LoginAttemptInfo) -> login.changed
+  constructor(o: AccountServiceOptions);
+  load(): Promise<void>;
+  list(): Account[];
+  get(id: AccountId): Account | undefined;
+  findByConfigDir(configDir: string | null): Account | undefined;        // exact byte-for-byte match
+  scan(): Promise<ScanResult>;                                            // setup.scan; remembers the result for importCandidates
+  importCandidates(selection: { key: string; alias: string; color?: string }[]): Promise<Account[]>;   // setup.importCandidates
+  update(id: AccountId, patch: AccountPatch): Promise<Account>;           // accounts.update (an alias also clears needsNaming)
+  confirmNaming(id: AccountId): Promise<Account>;                         // accounts.confirmNaming: clears needsNaming, keeps the alias
+  refresh(id: AccountId): Promise<Account>;                               // accounts.refresh: auth status + initialize probe
+  applyProbeResult(id: AccountId, result: ProbeResult): void;             // merge identity/models from a probe run elsewhere
+  forget(id: AccountId): Promise<void>;                                   // accounts.forget (app only)
+  removeAppOwned(id: AccountId): Promise<void>;                           // accounts.removeAppOwned (TF 1.9)
+  beginLogin(opts: BeginLoginOptions): Promise<LoginAttemptInfo>;         // accounts.beginLogin
+  openLoginUrl(attemptId: string): Promise<void>;                         // accounts.openLoginUrl (openExternal)
+  submitLoginCode(attemptId: string, code: string): Promise<void>;        // accounts.submitLoginCode
+  cancelLogin(attemptId: string): Promise<void>;                          // accounts.cancelLogin
+  setDefault(accountId: AccountId | null): Promise<AppSettings>;          // accounts.setDefault: settings.defaultAccountId (null clears; unknown id rejects)
+  previewShellAlias(accountId: AccountId, aliasName?: string): Promise<ShellAliasPreview | null>;  // null for the default profile
+  installShellAlias(accountId: AccountId): Promise<ShellAliasInfo>;       // stores Account.shellAlias; emits 'changed'; rejects for the default profile
+  mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]>;   // listMcpServers; caches the cwd-less list in Account.mcpServers (AccountsView requests it per account)
+  flush(): Promise<void>;
+  dispose(): Promise<void>;                                               // cancel running logins + flush
+}
+```
+v2 behaviour: every Account carries `monogram` (recomputed on alias change) and, when known, `shellAlias` (from a `shellAlias` origin or an
+app install). `update()` validates aliases against `ALIAS_RE` + uniqueness and, when the account's alias line is app-added, calls
+`renameShellAlias`. Activity: `account_connected` on login success and import, `account_disconnected` on forget/removeAppOwned.
+
+Implemented behaviour (accounts):
+- **rcParser** (additive: `rcDialect(file)`, `intendedDir(hit, home)`): a quote-aware tokenizer per dialect (fish for `*.fish`, bash for
+  `.bashrc`/`.bash_profile`/`.profile`, else zsh). Alias bodies are re-parsed as at run time, so `~` and `$HOME`/`${HOME}` expand inside a
+  single-quoted body; an explicitly quoted value keeps its literal (`CLAUDE_CONFIG_DIR='~/.x'` → `configDir: '~/.x'`, `'$HOME/.x'` →
+  `'$HOME/.x'`), so `configDir` is not always absolute. Other variables and command substitutions give no hit. Alias names may hold any
+  character except whitespace, quotes and `=` (`claude-work`); function names become `aliasName`; `alias -s` is ignored; fish `set` needs `-x`.
+  zsh/bash here-document bodies are skipped (only when the terminator line exists), so their text never yields hits or opens quotes.
+  A differential test sources every form in real `zsh -f` and `bash --norc` (3.2 and 5.x) and compares the strings the shell passes.
+- **globalConfig** (additive: `readTextOrNull`, `profileDir`, `globalConfigPaths`, `resolveGlobalConfigPath`, `loadGlobalConfig(configDir, home,
+  readFile?)`, `parseGlobalConfig`, `mcpServerKeys`, `settingsOverrideSubscription`): a corrupt file is `exists: true` with no fields.
+  `identityFromOauthAccount` keeps non-empty strings (`fullName` stands in for a missing `displayName`). `apiKeyOverride` = settings.json
+  `apiKeyHelper` (non-empty), or an `env` key `ANTHROPIC_*` other than the model selectors (`*MODEL*`), `CLAUDE_CODE_OAUTH_TOKEN`, or a truthy
+  `CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY`. `.credentials.json` / `policy-limits.json` are checked with `fs.access` only.
+- **authStatus** (additive: `runAuthStatusWith(o, { timeoutMs })`, `parseAuthStatusOutput`, `AUTH_STATUS_TIMEOUT_MS` 10 s): the global-config
+  check uses the child's HOME (buildChildEnv); an invalid `configDir` (buildChildEnv throws), a missing binary, a spawn error or the timeout
+  (SIGKILL) give `{ loggedIn: false, exitCode: -1, error }`; unparsable output keeps the exit code and sets `error`.
+- **naming** (additive: `kebab`, `orgSlug`, `registrableLabel`, `emailDomainLabel`, `isPublicMailDomain`, `sanitizeAlias`, `colorForIndex`):
+  `claude-<slug>` slug order: org name for team/enterprise (legal suffixes such as Ltd/Inc/LLC/GmbH/Pty stripped; "…'s Organization" skipped) →
+  when an email exists, its registrable label (`mail.acme.co.uk` → `acme`) unless it is a public mailbox, else `personal` → the dir basename
+  without `.claude-` → `personal`. An alias name outside `ALIAS_RE` is kebab-cased. Any collision (alias, default or slug) continues with
+  `claude-2`, `claude-3`, …. `planLabel` falls back to `subscriptionType` (`Claude Max` → Max) and gives `Enterprise · 5x seat` like Team;
+  `accountKind` counts `free` as personal. `slugForDir` compares slugs, basenames (`.claude-work`, `.claude-work.lock`) and paths;
+  `claude` → `account`.
+- **scanner** (additive: `scanSystemWith(d, { launchctlGetenv?, now?, concurrency? })`, `deriveAccountStatus`, `mergeIdentity`, `flagWarnings`,
+  `cachedUsageSnapshot`, `countSessions`, `normalizeConfigDirSpelling`, `DEFAULT_CANDIDATE_KEY` `'<default>'`, `CACHED_USAGE_STALE_MS` 1 h):
+  - Candidate order: default, rc hits (RC_FILES order), `baseEnv.CLAUDE_CONFIG_DIR` and `launchctl getenv` (run only when `home` is
+    `os.homedir()`, so never for a temp HOME), then the globs (sorted; `*.lock` and dirs without `.claude.json`/`.config.json` skipped).
+  - Keys are the normalised spelling (`//`, `/./`, trailing `/` removed); a hit whose shell string differs gets a warning, and its keychain
+    item is checked too ("The Keychain login belongs to the spelling …"). A literal `~`/`$HOME` hit adds a warning to the intended dir's
+    candidate (created only if that dir exists; a literal `'~/.claude'` warns on the default candidate) and no origin. An alias pointing at `<home>/.claude` is its own `error` candidate (no
+    auth status). A realpath different from the dir adds a warning. Aliases give `shellAlias` origins; exports and inline assignments
+    give `discoveredDir` plus a warning. Missing dirs are listed (`exists: false`, `needs_signin`).
+  - Only keychain items with `account === user` count. Orphans are `Claude Code[-credentials]-<h8>` items matching no spelling of any
+    candidate, rc hit or existing account, plus the unsuffixed items when there is no default profile.
+  - `auth status` runs only for valid, existing dirs with a global config. Status precedence: `error` > `needs_signin` (missing dir; auth
+    status signed out; or, when it could not run, no oauthAccount / no keychain item or `.credentials.json`) > `subscription_overridden`
+    (flag, `apiKeySource`, or auth method `api_key_helper`/`api_key`/`oauth_token`/`third_party`) > `plaintext_credentials` (file without a
+    keychain item; with one it is a warning) > `ready`. Identity = oauthAccount, plus auth status `subscriptionType` (and email/org when
+    missing). Dedupe by `accountUuid|organizationUuid` in scan order: later ones get `duplicateOfKey`, a "Same Claude account as <alias>"
+    warning, and status `duplicate` when they were `ready`.
+  - `cachedUsage.accountId` = `alreadyImportedAccountId ?? key`; older than 1 h adds a warning. `proposedAlias` of an imported candidate is
+    its account alias. `git` / `recentRepos` / `reposRoot` come from the deps (a rejection counts as absent).
+- **LoginRunner** (additive: `startWith({ configDir: string | null, … })` for re-login of the default profile, whose `info.configDir` is then
+  `<HOME>/.claude` for display only; `urlToOpen(attemptId)`, `waitForExit(attemptId)`, `dispose()`, `parseLoginStdout`, `stripTerminalEscapes`,
+  `DEFAULT_LOGIN_TIMEOUT_MS`, `LOGIN_KILL_GRACE_MS` 5 s, `isValidEmailHint`):
+  - The manual URL counts once whitespace follows it, or when it ends the output and nothing more arrives for 250 ms (or the CLI exits).
+    An `--email` hint with whitespace/control characters, no `@`, or a leading `-` fails the attempt before anything is spawned.
+    "Invalid code" is matched on the stderr collected since the last paste (it may arrive in pieces). The url file is removed again 1 s
+    after the attempt settles (a late BROWSER helper).
+  - States: `starting` → `awaiting_browser` (first URL known) → `verifying` (after `submitCode`) → `success`/`error`/`cancelled`;
+    `awaiting_code` (+ `error`) when the CLI rejects a pasted line ("Invalid code…"), and it keeps waiting.
+  - `info.url` is the manual URL (the automatic one until it arrives); `urlToOpen` prefers the automatic URL (captured by polling
+    `<attemptId>.url` every 100 ms). Only `https:` URLs are accepted.
+  - `submitCode` throws for unknown/ended attempts or an empty code, sends only the first line, and appends `#<state>` when there is no `#`.
+  - Success needs `Login successful.` (it follows the prompt on the same line) and exit 0; otherwise `Login failed: …` from stderr, or
+    `Sign-in exited with code N: <last stderr line>`. Timeout/cancel send SIGTERM, then SIGKILL after 5 s. An attempt settles on `close`,
+    or 2 s after `exit` when a grandchild holds the pipes; then the helper and url file are removed.
+- **AccountService**:
+  - `importCandidates` validates the whole selection first (known keys, no key twice, `ALIAS_RE`, `#RRGGBB`, `assertValidConfigDir`, unique
+    final aliases) and resolves with **every** account. New accounts: `appOwned: false`, colour `ACCOUNT_COLORS[count % 6]`, `statusDetail`
+    = first warning when not ready, `shellAlias` from the alias origin in the `$SHELL` rc file (else the first), `installedByApp` when that
+    line carries the marker. Imported keys update alias (with shell-alias rename), colour, identity, flags, status and merge origins.
+  - Duplicates are recomputed over all accounts after import, login, refresh, forget and remove: a later account with the same
+    `accountUuid|organizationUuid` is `duplicate` ("Same Claude account as <alias>"), and a stale `duplicate` returns to `ready`.
+  - `beginLogin` (new): the alias is validated first, then the dir `<newAccountDirPrefix><slugForDir(alias ?? 'account')>` is created with
+    non-recursive `mkdir` 0700 (existing names, `.lock` leftovers and account dirs are skipped; `EEXIST` retries). Relogin: same dir
+    (the default profile via `startWith(null)`), `--email` = the hint or the account's email, rejected while another sign-in runs for that
+    dir. `login` events mirror the runner, but a CLI success is reported as `verifying` until auth status (must be logged in) + probe
+    (`usage: false`) finish, then `success` with `accountId`. A new account without an alias gets `proposeAlias(identity)`.
+  - **Unnamed accounts** (additive): the account a new sign-in creates carries `needsNaming: true` (already in the `accounts.changed`
+    that precedes `login.changed` success, and persisted in `accounts.json`), so the renderer can resume Name this account after a reload,
+    crash or restart. It is cleared by `update` with an `alias` (also the unchanged one), by `confirmNaming` (the user kept the proposal:
+    Skip, or closing the step; emits `changed` only when it was set) and by `importCandidates` of that profile with an alias. A relogin
+    and colour/tier updates never touch it; `load` keeps only a literal `true`.
+  - A relogin whose `accountUuid` changed fails the attempt and sets the account to `error` ("Signed in as … instead of …"); an email
+    different from the hint only sets `statusDetail`. After `error`/`cancelled` (and once the CLI exited), a dir created for the attempt is
+    deleted with its `.lock` sibling only when it holds no credentials (no `oauthAccount` in `.claude.json`, no `.credentials.json`, no
+    keychain item).
+  - `openLoginUrl` rejects ended attempts, missing and non-https URLs.
+  - `beginLogin` rejects an unusable `emailHint` (`isValidEmailHint`) before creating anything; a relogin falls back to the account's email
+    only when it is usable.
+  - `removeAppOwned` refuses non-app-owned accounts, `/`, a dir that contains the home dir, a dir that is now a symlink (logout would clear
+    the target profile), and a running sign-in. It keeps everything when
+    `auth logout` (30 s) exits non-zero, else removes the dir and `<realpath(dir)>.lock`. `forget`/`removeAppOwned` clear a matching
+    `settings.defaultAccountId`.
+  - `refresh` skips the probe when the status is `needs_signin`/`error` and keeps the last identity when the profile is signed out.
+    `applyProbeResult` normalises `subscriptionType` (`Claude Team` → `team`). `update` also validates `color` (`#RRGGBB`) and `tierWeight`
+    (finite, ≥ 0). Shell alias calls pass `baseEnv().SHELL`. `load` repairs `accounts.json` (drops entries without id/alias/configDir or with
+    a repeated id; fills defaults; recomputes monograms).
+
+`setup.completeOnboarding`, `app.getInfo` and `app.updateSettings` are served in main from a `JsonStore<AppSettings>` (`settings.json`, §5.1c);
+`app.openExternal/pickDirectory/revealPath/copyText` use Electron `shell`, `dialog` and `clipboard` directly (§5.10).
+
+### 5.7 Usage
+```ts
+// shared/usage/classify.ts (pure; TF 4.4-4.5)
+export const USAGE_LIMIT_ERROR_PREFIXES: string[];
+export function windowsFromGetUsage(r: GetUsageResponse): UsageWindow[];
+export function windowsFromRateLimitInfo(info: any): UsageWindow[];
+export function classifyRateLimitEvent(accountId: string, info: any, now: number): { windows: UsageWindow[]; block?: LimitBlock; warning?: LimitWarning; billingViaOverage?: boolean };
+export function classifyResultFrame(accountId: string, frame: any, now: number, lastEventBlock?: LimitBlock): { block?: LimitBlock; transient?: boolean };
+export function classifyTranscriptRecord(accountId: string, record: any, now: number): { block?: LimitBlock } ;
+export function parseIsoToMs(s: string | null | undefined): number | null;   // tolerant: micro/no fractions, +00:00
+// helpers (additive):
+export const WINDOW_KEYS: readonly ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_overage_included'];
+export function windowLabel(key: WindowKey): string;          // Session | Weekly | Opus weekly | Sonnet weekly | Fable weekly | "<name> weekly"
+export function limitScopeForKind(kind: WindowKey | 'unknown'): LimitBlock['scope'];   // five_hour/seven_day/unknown account, else model
+export function windowsFromUsageBody(body: unknown): UsageWindow[];   // get_usage.rate_limits or cachedUsageUtilization.utilization
+export function effectiveUsedPct(w: UsageWindow, now: number): number | null;   // reset passed -> 0
+export function isUsageLimitText(text: unknown): text is string;
+export function limitKindFromText(text: string): WindowKey | 'unknown';
+
+// shared/usage/rank.ts (pure; TF 4.6)
+export function rankAccounts(i: { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string;
+  sessionModel?: string; now: number; allowedAccountIds?: string[] }): RankedCandidate[];
+// helpers (additive): rankAccountsWith(i, o: UsageFormatOptions) (fixed zone/locale for the reason text),
+// modelFamily(model): 'opus'|'sonnet'|'haiku'|'fable'|undefined, windowAppliesToModel(key, sessionModel): boolean,
+// MIN_HEADROOM_PCT = 5, STALE_USAGE_MS = 15 min, TIE_POINTS = 3
+
+// shared/usage/format.ts
+export function formatResetsIn(resetsAt: number | null, now: number): string;   // "resets in 2h 13m · 3:00 PM" / "Thu 9:00 PM" / "window not started"
+export function formatAge(ms: number): string;                                  // "live", "checked 4m ago"
+export function usageBand(pct: number | null): 'none' | 'ok' | 'warn' | 'high' | 'critical';  // <50 ok, <75 warn, <90 high, >=90 critical
+// helpers (additive): interface UsageFormatOptions { locale?: string /* 'en-US' */; timeZone?: string /* local */ }
+export function formatCompactUsage(windows: readonly UsageWindow[] | null | undefined, now?: number): string;   // "5h 12% · wk 40%" (DESIGN §6.2)
+export function formatResetsInWith(resetsAt: number | null, now: number, o: UsageFormatOptions): string;
+export function formatResetTime(at: number, now: number, o?: UsageFormatOptions): string;   // "3:45 PM" today, "Thu 9:00 PM" < 7 days, else "Sep 23 9:00 PM"
+export function formatWindowReset(w: UsageWindow, now: number, o?: UsageFormatOptions): string;   // null reset: "window not started" only at 0 %, else ''
+export function formatDuration(ms: number): string;   // "45m", "2h 13m", "2d 4h" (minutes rounded down, TF 7.3; "<1m", "0m")
+export function formatPct(pct: number | null): string;   // "12%", clamped 0–100, 99.6 -> "99%", null -> "—"
+```
+
+Rules (implemented):
+- **Normalization (TF 4.4).** `rate_limit_event` utilization ×100 (may exceed 100), resetsAt epoch s → ms; get_usage/cache windows 0–100 as-is
+  (null stays null), ISO via `parseIsoToMs` (no zone = UTC). A null window object (`seven_day_opus: null`) is not a window of the plan and is omitted.
+  An event `resetsAt` above 1e11 is already ms and is kept as is.
+- **Classification (TF 4.5).** Scope: five_hour/seven_day (and `unknown`) → `account`; opus/sonnet/overage_included/`model:*` → `model`;
+  rateLimitType `overage`, `errorCode: credits_required`, and texts from the non-generic prefixes (credits, org, seat, allocation, group,
+  "Fable 5 requires usage credits", extra usage) → `billing`. "Fable 5 requires usage credits" has kind `seven_day_overage_included`.
+  A text starting with `API Error:` never blocks, on any path (TF 4.2 false positives): `classifyResultFrame` returns `transient` for it on a
+  429 even after a rejected event, and `classifyTranscriptRecord` returns `{}` even when `quotaLimits` is rejected. Otherwise
+  `classifyResultFrame` only looks at `is_error: true` frames: a rejected event block of this turn wins (429 or usage text; only a usage-limit
+  text fills its `message`); else a usage-limit text blocks (any status), any other 429 is `transient`, anything else `{}`.
+  `classifyTranscriptRecord` also accepts a stream `assistant` frame with `error` (no `isApiErrorMessage` on the wire).
+- **Ranking (TF 4.6).** One candidate per input account, including the current one (ineligible, "current account", sorted last). Reason
+  precedence: current → not allowed → status ≠ ready → limited (applicable unexpired block, or a relevant window with headroom < 5; even on
+  stale data) → no usage data → stale (also when `observedAt` is not a finite number; `dataAgeMs` is then omitted). Ineligible order:
+  refreshable (stale/no data), limited (soonest `availableAt` first), status, not allowed, current. A block applies by its **kind**, whatever its
+  scope: five_hour/seven_day/`unknown` always, a model window (billing ones included) only when it matches the session model family. A
+  non-finite reset counts as unknown (`availableAt: null`).
+- **Format.** Reset countdowns round minutes down (TF 7.3): under a minute or past → "resets now", 59m 59s → "resets in 59m · …",
+  23h 59m 59s → "resets in 23h 59m · …", 24 h → "resets Thu 9:00 PM". The default zone is resolved on every call, so the clock follows a system
+  zone change. NaN / Infinity instants never throw ('' from `formatResetTime`).
+
+```ts
+// main/usage/UsageMonitor.ts
+export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountUsageState[])
+  constructor(o: { accounts: () => Account[]; probe: (a: Account) => Promise<ProbeResult>; readCached: (a: Account) => Promise<UsageSnapshot | undefined>;
+    settings: () => AppSettings; now?: () => number; setTimer?: typeof setTimeout });
+  start(): void; stop(): void;
+  getAll(): AccountUsageState[];
+  refresh(accountId?: string): Promise<AccountUsageState[]>;
+  ingestRateLimitEvent(accountId: string, info: any): void;       // from live sessions
+  ingestBlock(block: LimitBlock): void;
+  markActive(accountId: string, active: boolean): void;            // active accounts are not polled (TF 4.7)
+  boostCandidates(accountIds: string[]): void;                     // near-limit: poll top candidates every 3 min
+  // additive:
+  syncAccounts(): void;                                            // re-read accounts() + settings(), re-arm wake-ups; call on AccountService 'changed', settings change, powerMonitor 'resume'
+}
+// helpers (additive): snapshotFromGetUsage(accountId, usage, observedAt, o?: { source?; subscriptionType? }): UsageSnapshot,
+// snapshotFromCachedUsage(accountId, cachedUsageUtilization, expectedAccountUuid): UsageSnapshot | undefined (uuid must match, TF 4.3),
+// needsCandidateBoost(state, now): boolean (unexpired warning, five_hour >= 80 %, seven_day >= 90 %),
+// constants MIN_PROBE_SPACING_MS 3 min, DEFAULT_IDLE_POLL_MINUTES 10, IDLE_JITTER_FRACTION 0.1, BOOST_INTERVAL_MS 3 min, BOOST_DURATION_MS 30 min,
+// MAX_BACKOFF_MS 30 min, MANUAL_REFRESH_SPACING_MS 30 s, RESET_PROBE_DELAY_MS 60 s, EMIT_THROTTLE_MS 250, STALE_IDENTICAL_PROBES 5,
+// PROBE_WATCHDOG_MS 60 s, START_DELAY_MS 2 s, START_STAGGER_MS 1 s, MAX_WAKE_DELAY_MS 5 min, BOOST_FIVE_HOUR_PCT 80, BOOST_SEVEN_DAY_PCT 90,
+// STALE_USAGE_ERROR
+```
+
+UsageMonitor rules (implemented):
+- **Accounts.** Every public call and every timer re-reads `accounts()`, so accounts added or removed at runtime are picked up. New accounts
+  load their cache and probe after 2 s, even when that cache is fresh (only a probe fills `Account.models` and identity; found by the live
+  check: right after onboarding the model pickers stayed empty for up to 10 min). A removed account's running probe is kept: if the same id comes back, it joins that probe and the
+  3 min spacing still holds. `getAll()` follows `accounts()` order. Unknown ids are ignored everywhere.
+- **start()** asks `readCached` once per account. Only a cached snapshot newer than the one held is kept. The first automatic probes run at
+  2 s + 1 s × index, or later when a cached snapshot is fresh. `stop()` clears every poll and emit timer. A probe still running keeps its
+  60 s watchdog (cleared when it settles), so a `refresh()` waiting on it still resolves; it updates the state without emitting.
+  `start()` after `stop()` resumes.
+- **Automatic probes (TF 4.7).** They skip `needs_signin` and `error` accounts. An account that becomes connected again drops the
+  backoff of its failed (manual) probes and is probed as soon as the 3 min spacing allows.
+  - Idle accounts are probed every `idlePollMinutes`: default 10 when missing or ≤ 0, never under 3 min. The interval is measured from
+    the end of the last probe or the newest observation, whichever is later. Jitter of 0–10 % is re-rolled after each probe.
+  - Active accounts (`markActive`, a plain flag the caller aggregates over its sessions) get no idle or boost polls.
+  - Boosted accounts are probed every 3 min, without jitter. `boostCandidates` is additive: each call renews the named ids for 30 min, and
+    other ids keep their own expiry.
+  - Follow-ups run for active accounts too:
+    - a block or a ≥ 100 % window is probed at `resetsAt + 60 s`;
+    - a block without a reset time is probed as soon as possible, then retried on the backoff schedule until a probe succeeds or the
+      block goes away.
+  - All automatic probes of one account start at least 3 min apart.
+- **refresh(id?)** probes right away, with no id meaning every account that is not disconnected, active ones included. An explicit id
+  probes even a disconnected account. It joins a running probe (single flight) and skips an account whose last probe started under 30 s
+  ago. It resolves with `getAll()` after those probes settle and never rejects. A probe that never settles fails after 60 s.
+- **Failures.** A probe fails when it throws, rejects, returns `ok: false`, returns no usage, or returns `rate_limits: null`. The last
+  snapshot is kept, `lastProbeError` is set, and the interval doubles per failure up to 30 min. A success clears the error and the backoff.
+- **Snapshot** = `snapshotFromGetUsage`: `windowsFromGetUsage`, plus `extraUsageEnabled` from `rate_limits.extra_usage.is_enabled`,
+  plus `subscription_type`, else initialize's `subscriptionType`.
+  - **Stale data.** After 5 identical window sets in a row with a reset already in the past, the snapshot gets `error: STALE_USAGE_ERROR`
+    and the `observedAt` of the first of them, and backs off. Live data or different numbers end this.
+- **Live events.** `ingestRateLimitEvent` merges event windows into the snapshot (`source: 'live'`, other windows, `extraUsageEnabled`
+  and `subscriptionType` kept).
+  - `allowed`, `allowed_warning` or extra usage serving requests clear five_hour/seven_day/unknown blocks. Model blocks stay.
+  - `rejected` adds a block. Serving through extra usage sets `extraUsageEnabled`.
+  - `allowed_warning` or grace sets the warning; `allowed` and `rejected` clear it.
+- **Blocks** (`ingestBlock` or events) are kept per kind. A later block of the same kind without a reset keeps the known reset.
+  - A block without a reset takes its window's reset from the next probe that shows that window exhausted. An `unknown` account-scope
+    block takes the latest exhausted five_hour/seven_day reset.
+  - A block without a reset expires after 5 h (five_hour), 7 d (other windows) or 1 day (unknown/billing). Expired blocks are ignored.
+  - `state.block` is the most severe unexpired block: five_hour/seven_day/unknown first, then the later reset. It disappears at
+    `resetsAt`, with an emit even when no new data arrives.
+- **Warning** = the live event warning, or the highest window at ≥ `settings.warnThresholdPct` that has not reset, whichever shows
+  more usage. It disappears at its reset.
+- **'changed'** carries the full `AccountUsageState[]` and fires at most every 250 ms. The first change goes out on the next tick; later
+  changes are merged into one trailing emit that carries the final state. It is not emitted when nothing visible changed, and a listener
+  that throws is logged.
+- **Clock and timers.** Everything uses the injected `now` and `setTimer` (never the global clock or timers when both are injected).
+  Cancelled callbacks are ignored through tokens, so an injected scheduler needs no clear function; only handles with `hasRef` (Node
+  timers) go to `clearTimeout`. Deadlines are wall-clock instants: no wake-up is armed more than `MAX_WAKE_DELAY_MS` (5 min) ahead, because
+  timers do not run while the Mac sleeps, so an overdue probe, block expiry or boost end is noticed within 5 min of waking (at once on
+  `syncAccounts()`). A wall clock set back does not stall polling (future probe/observation times are clamped to now).
+  `syncAccounts()` always re-emits when the visible state changed (e.g. a new `warnThresholdPct`).
+
+### 5.8 Sessions
+```ts
+// sessions/jsonl.ts
+export async function readJsonlRecords(path: string, o?: { limitBytes?: number }): Promise<any[]>;  // tolerant of partial last line
+export async function readHeadTail(path: string, headLines: number, tailBytes: number): Promise<{ head: any[]; tail: any[] }>;
+export function extractTitle(head: any[], tail: any[]): string;     // custom-title > ai-title > last-prompt > first human text
+export function projectSlug(realPath: string): string;              // TF 3.2
+
+// sessions/TranscriptIndex.ts
+export class TranscriptIndex {
+  constructor(o: { home: string; accounts: () => Account[] });
+  scanProject(projectPath: string): Promise<DiscoveredSession[]>;   // every account's projects/<slug(path)>/*.jsonl + worktree/child slugs with prefix
+  findLiveHolders(sessionId: string): Promise<{ configDir: string | null; pid: number }[]>;   // sessions/*.json + kill(pid,0)
+}
+
+// sessions/ConversationStore.ts  (projects.json + conversations.json; app data only, never touches transcripts)
+export interface ProjectsFile { version: 1; projects: Project[] }
+export interface ConversationsFile { version: 1; conversations: Conversation[] }
+export type { ProjectPatch } from '@shared/ipc';   // Partial<Pick<Project, 'name' | 'defaultAccountId' | 'allowedAccountIds' | 'lastOpenedAt'>>
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree'>>;
+export interface NewConversationInput { projectId: string; cwd?: string /* default worktree?.path ?? project path */; title?: string /* "New session" */;
+  model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo }
+export type NewSegmentInput = Omit<Segment, 'id' | 'index'>;
+export interface ConversationStoreOptions { dir: string /* userData */; debounceMs?: number; now?: () => number; newId?: () => string;
+  realpath?: (p: string) => Promise<string> }
+export class ConversationStore extends EventEmitter {  // emits 'conversation' (Conversation) -> conversation.updated; 'projects' (Project[]) -> projects.changed
+  constructor(o: ConversationStoreOptions);
+  load(): Promise<void>; flush(): Promise<void>;
+  // projects
+  listProjects(): Project[];                                              // projects.list
+  getProject(id: string): Project | undefined;
+  findProjectByPath(realPath: string): Project | undefined;
+  addProject(path: string): Promise<Project>;                             // projects.add: realpath, dedupe, name = basename
+  updateProject(id: string, patch: ProjectPatch): Project;                // projects.update
+  removeProject(id: string): void;                                        // projects.remove (+ its conversations, app store only)
+  // conversations
+  listConversations(projectId: string, o?: { includeArchived?: boolean }): Conversation[];   // projects.sessions (app half)
+  listAllConversations(o?: { includeArchived?: boolean }): Conversation[];                  // every project, newest updatedAt first (summaries)
+  getConversation(id: string): Conversation | undefined;
+  createConversation(input: NewConversationInput): Conversation;          // conversations.create / importDiscovered (no segments until first send)
+  updateConversation(id: string, patch: ConversationPatch): Conversation; // bumps updatedAt; a key present with undefined clears the field
+  renameConversation(id: string, title: string): Conversation;            // conversations.rename (sets titleSource 'user', §9.4)
+  setAutoTitle(id: string, title: string): Conversation | undefined;      // additive (§9.4): only while titleSource !== 'user'; undefined (no event) when unchanged
+  archiveConversation(id: string): Conversation;                          // conversations.archive
+  removeConversation(id: string): void;                                   // additive: conversations.remove (app record + segments only; no event; unknown id throws)
+  findBySessionId(claudeSessionId: string): { conversation: Conversation; segment: Segment } | undefined;  // DiscoveredSession.linkedConversationId
+  // segments
+  appendSegment(conversationId: string, segment: NewSegmentInput): Segment;          // next index, new id
+  updateSegment(conversationId: string, segmentId: string, patch: Partial<NewSegmentInput>): Segment;
+  endSegment(conversationId: string, segmentId: string, reason: SegmentEndReason, at?: number): Segment;
+  latestSegment(conversationId: string): Segment | undefined;
+  currentAccountId(conversationId: string): AccountId | undefined;        // latest segment's account, else initialAccountId, else project default
+}
+
+// sessions/configDiff.ts
+export async function diffProfiles(a: { configDir: string | null }, b: { configDir: string | null }, home: string): Promise<string[]>;
+// settings.json model, hooks, permissions.allow count, enabledPlugins count, outputStyle; CLAUDE.md presence; user MCP server names; policy-limits.json
+
+// sessions/liveLock.ts
+export class LiveLock { acquire(sessionId: string, owner: string): boolean; release(sessionId: string, owner: string): void; holder(sessionId: string): string | undefined }
+
+// sessions/SessionManager.ts (TF 3.5)
+export type PermissionDecision = Parameters<MuxApi['conversations']['respondPermission']>[2];
+export interface SessionManagerOptions {
+  store: ConversationStore; accounts: () => Account[]; binary: () => BinaryInfo; baseEnv: () => Record<string, string | undefined>;
+  usage: UsageMonitor; index: TranscriptIndex; home: string;
+  git: GitService; activity: ActivityLog; settings: () => AppSettings;       // worktreesRoot, defaultPermissionMode, confirmCrossOrgSwitch
+  now?: () => number; newId?: () => string;                                  // newId: uuid v4 for --session-id
+  mcpServers?: (account: Account, cwd: string) => Promise<McpServerInfo[]>;   // default accounts/mcp listMcpServers
+  regenerate?: typeof regenerateWithClaude;                                  // injectable for tests
+  onInitialize?: (accountId: string, init: InitializeResponse) => void;      // additive (E2E journeys): a live session's initialize
+  // (account + model list); services.ts merges it with accounts.applyProbeResult, so an account that was active before its first probe
+  // (active accounts are not polled, TF 4.7) still gets Account.models
+}
+export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, conversation.updated, summaries.changed, notice)
+  constructor(o: SessionManagerOptions);
+  create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;   // conversations.create
+  open(conversationId: string, opts?: { limit?: number }): Promise<OpenConversationResult>;   // limit: historyWindow page + earlier
+  send(conversationId: string, text: string): Promise<void>;          // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
+  interrupt(conversationId: string): Promise<void>;
+  stop(conversationId: string): Promise<void>;                         // interrupt if running, closeInput, wait, release lock
+  setModel(conversationId: string, model: string): Promise<void>;
+  setPermissionMode(conversationId: string, mode: PermissionMode): Promise<void>;
+  respondPermission(conversationId: string, requestId: string, decision: PermissionDecision): Promise<void>;
+  previewSwitch(conversationId: string, toAccountId: string): Promise<SwitchPreview>;
+  handoffPreview(conversationId: string, toAccountId: string): Promise<HandoffPreview>;
+  regenerateHandoffSummary(conversationId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }): Promise<HandoffPackage>;
+  continueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): Promise<void>;
+  scheduleResumeAtReset(conversationId: string): void; cancelScheduledResume(conversationId: string): void;
+  terminalCommand(conversationId: string): string;
+  tasks(conversationId: string): Promise<TaskItem[]>;                  // tasksFromItems(items)
+  summaries(): Promise<SessionSummary[]>;                              // projects.summaries
+  removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // git.removeWorktree
+  releaseForTerminal(conversationId: string): Promise<void>;          // stop chat process so the terminal becomes the single writer
+  dispose(): Promise<void>;
+  // additive (implementation):
+  readonly lock: LiveLock;                                             // the app's single-writer lock: pass it to TerminalManager (`lock`)
+  notifier?: SessionNotifier;                                          // sessions/notifier.ts createElectronNotifier({ Notification, BrowserWindow })
+  rename(conversationId: string, title: string): Promise<Conversation>;              // conversations.rename (§9.4)
+  importDiscovered(projectId: string, session: DiscoveredSession): Promise<Conversation>;   // conversations.importDiscovered (§9.4 titles; re-scans, see below)
+  remove(conversationId: string): Promise<void>;                     // conversations.remove: stop like `stop`, drop the live entry, store.removeConversation
+  liveState(conversationId: string): LiveSessionState | undefined;    // integration: copy of the live state (usage.rankFor's session model); no I/O
+  refreshHistory(conversationId: string): Promise<void>;              // a loaded idle session re-reads a changed history (reset) and syncs its idle state; never rejects
+  loadEarlier(conversationId: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>;   // conversations.loadEarlier
+  previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;   // git.previewRemoveWorktree
+  assertWorktreeRemovable(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // no force: rejects changed or ignored files; force: rejects any not in opts.expected
+  assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): { mode: HandoffMode; to: Account; fromId: string | undefined };   // continueOn's checks, no side effects
+  activeTimerCount(): number;                                          // test seam
+  // events besides 'event': 'auth-failed' ({ accountId, conversationId })
+}
+export function stderrForUi(tail: string, n: number, env?: Record<string, string | undefined>): string;   // re-export of claude/stderrForUi.ts: last n stderr lines, secrets redacted
+// shared/permissions.ts: matchingPermissionSuggestions(updates, suggestions) -> updates, or throws "Permission update does not match the CLI suggestions"
+// claude/stderrForUi.ts: stderrForUi (above), redactForUi(text, env?) for one CLI message
+// sessions/notifier.ts
+export interface SessionNotification { conversationId: string; title: string; body: string }
+export type SessionNotifier = (n: SessionNotification) => void;
+export function createElectronNotifier(electron: ElectronNotificationApi, onClick?: (conversationId: string) => void): SessionNotifier;
+```
+**Session data (implemented).**
+- `readJsonlRecords` keeps only lines that parse to a JSON object (blank, invalid, partial lines skipped; a BOM is stripped).
+  `readHeadTail` uses one fd and never reads the middle; a head line over 4 MiB is skipped but counted, the head scan stops after 8 MiB,
+  and the tail drops a partial first line. Head and tail overlap for files shorter than `tailBytes`.
+- `extractTitle`: the newest non-blank record of each kind wins (a `custom-title` is used verbatim); a `last-prompt` that is a bare slash
+  command (`/clear`, `/model opus`) is skipped; human text skips `isMeta`, sidechain, compact-summary, `toolUseResult`, records whose
+  `origin.kind` is not `human` (`task-notification`, `peer`, `auto-continuation`), tool-result/image-only records,
+  `<command-…>`/`<local-command-…>`/`<bash-…>`/`<task-notification>` wrappers, interruptions and the synthetic
+  "Continue from where you left off."; whitespace collapsed, at most 120 code points (a cut ends with `…`); `''` when nothing is usable.
+- `scanProject(path)`: realpaths `path` first (a missing folder is used as given; a relative or empty path gives `[]`); in every
+  distinct profile dir (the first account wins when two resolve to one dir), `projects/` dirs named
+  `slug` or starting with `slug-` (for a slug over 200 chars: the 200-char prefix + `-`); top-level `*.jsonl` except `agent-*.jsonl`;
+  keeps a session only when its first recorded `cwd` is `path` or inside `path/` and its first chain record is not a sidechain. Head 40
+  lines + tail 64 KB. `title` falls back to "Untitled session"; `firstPrompt` ≤200 code points; `gitBranch` is the newest non-empty one;
+  `linkedConversationId` is left to the caller. Newest mtime first, at most 200 (a `console.warn` with counts only when more exist).
+  One file reached through two profiles (symlinked `projects/`) is listed once, for the first account; the same `sessionId` in two
+  different files (a copied transcript) gives two rows, so key rows by `transcriptPath`.
+  App worktrees under `settings.worktreesRoot` are not under the project path: scan `worktree.path` separately.
+- `findLiveHolders`: every distinct profile's `sessions/<pid>.json` (never the `.key` files) whose `sessionId` matches and whose pid
+  answers `kill(pid, 0)` (EPERM = alive); a missing or invalid `pid` field falls back to the file name, an empty id gives `[]`.
+  Pid reuse is not ruled out (TF 3.5 `procStart` is not compared).
+- `ConversationStore`: getters and events return copies. `addProject` rejects a relative or empty path and a path that is not a folder
+  (the folder check is skipped when `realpath` is injected); a new project gets `lastOpenedAt = addedAt` and emits `'projects'`, an
+  existing one is returned unchanged without an event. `updateProject`/`updateConversation` apply only the `ProjectPatch`/
+  `ConversationPatch` keys with valid values (renderer input: `path`, `id`, `cwd`, `segments` never change; `undefined` or `null` clears
+  an optional field; a wrong type or a worktree without an absolute `path` is ignored). `updateConversation` with a `worktree` key (set or
+  cleared) also sets `cwd = worktree?.path ?? project.path`; `title` and `permissionMode` cannot be cleared; titles are single-line and
+  `renameConversation` rejects a blank one. `appendSegment` uses max index + 1 and drops keys whose value is undefined. `endSegment` is
+  idempotent: an ended segment is returned unchanged without an event (a later `closed` cannot overwrite `limit_5h`; correct with
+  `updateSegment`). Unknown ids throw (`removeProject` is a no-op). Lists are newest `updatedAt` first. Conversations whose project is
+  missing (a crash between the two debounced writes) are hidden from `listAllConversations`/`findBySessionId` but kept on disk; on load a
+  duplicate id keeps its first entry.
+- `diffProfiles(a, b)` lists only differences, as `Label: <a> → <b>`: `Model`, `Hooks` (event names), `Allowed permission rules`,
+  `CLAUDE.md`, `MCP servers`, `Policy limits`, `Enabled plugins`, `Output style`. It never outputs hook commands, MCP env/URLs or rule text.
+- `ActivityLog.load` drops malformed entries, sorts by ts and trims to `max`; `add` keeps ts order (an explicit older `ts` is inserted in
+  place; a non-finite `ts` becomes now).
+
+**create.** `permissionMode` defaults to `settings.defaultPermissionMode`. With `worktree`, `GitService.addWorktree({ repo: project.path,
+branch, baseBranch: baseBranch ?? current branch, root: settings.worktreesRoot })` runs first and the result is stored on the conversation;
+`cwd = worktree.path`. `initialAccountId = opts.accountId`. Logs `session_created`. No process starts until the first send.
+
+**Loading history.** Build items per segment from that segment's own transcript with `itemsFromRecords`. For segment k>0, drop records whose
+uuid appears in segment k-1's transcript (fork duplicates; a `full_history` segment's transcript starts with the copied chain). Concatenate,
+inserting an `account_switch` item (with the segment's `handoffMode`) at each boundary. In a `summary` segment the first user item gets
+`handoffSummary: true`.
+
+**Limit handling.** On `rate_limit_event`, call `usage.ingestRateLimitEvent`. When a block is found for the active account, set phase `limited`,
+add a `limit` item, end the segment with `endReason`, log `limit_hit`, and show a desktop notification if the window is not focused.
+Live `system/init.mcp_servers` are merged into `LiveSessionState.mcpServers` with `mergeLiveMcpStatus` (§5.14).
+
+**handoffPreview** = `previewSwitch` + `mcpBefore`/`mcpAfter` (server names for cwd on each account) + `recommendMode(contextTokens)` +
+`buildHandoffPackage(conversation, items, git status of cwd, tasks, now)`. No model call. **regenerateHandoffSummary** runs
+`regenerateWithClaude` on the target account and logs `handoff_summarised`.
+
+**continueOn.** Rejects when the target is blocked by project policy, needs sign-in, or crosses an org boundary without
+`acknowledgeCrossOrg` (when `settings.confirmCrossOrgSwitch`). Every mode: stop the source → check live holders (§0 rule 6) → new Segment
+with `handoffMode` → `account_switch` item → log `account_switched` ("Switched Harbor to claude-work").
+- `full_history` (TF 3.5): spawn the target with `--resume <abs transcript> --fork-session --session-id <uuid> --model <m>`; send
+  `message ?? "Continue from where you left off."`; record `cache_creation_input_tokens` of the first result as `firstTurnCacheCreationTokens`;
+  re-apply the title with `rename_session`.
+- `summary`: stop the source, start a NEW session on the target (`--session-id <uuid>`, no resume). The first user frame is
+  `renderHandoffSummary(o.package ?? built package, o.message)`.
+- `clean`: a new session on the target whose first user frame is `message`, else `"Let's continue working on this project."` (the target
+  process starts right away, which also confirms the account works; TF 3.5 step 5).
+
+**summaries().** One `SessionSummary` per non-archived conversation, newest first: `status = missionStatus(live, { lastTurnOk,
+hasUncommittedChanges: the cwd has uncommitted changes && lastTurnMadeEdits(items) })` (only the session whose last turn edited files is
+"Ready to review"; the others sharing that folder stay idle), `activity = missionActivity(items, live)` (items of loaded conversations only), `accountId` =
+`store.currentAccountId`, `branch` = worktree branch else `GitService.status(cwd).branch`, `changes` from that status (one call per
+distinct cwd). Emits `summaries.changed`, debounced ~500 ms, when a phase, item or git state changes.
+
+**removeWorktree.** App-created worktrees only (`worktree.createdByApp`). `assertWorktreeRemovable(id, opts)` runs before anything stops.
+Without `force` it rejects a worktree with changed or ignored files ("Removing this worktree deletes 2 changed files and 3 ignored entries
+(.env, dist/, …). Review the list and confirm to remove it."); `previewRemoveWorktree` returns the lists (GitService.worktreeRemovalPreview)
+for the UI. With `force`, `opts.expected` (the lists the user confirmed) is required, and every changed and ignored path git reports now
+must be in it ("The worktree changed since you reviewed it (src/late.ts). Review the list again before removing it."); an `expected` whose
+ignored list was truncated covers any ignored entry, and a reviewed path that is gone is fine. Files written inside an ignored folder entry
+(`dist/`) are covered by that entry. Then: stop the session, the same check again (the stopping process may have written files), then
+`GitService.removeWorktree(project.path, worktree.path, { force })`, clear `worktree` and set `cwd` back to the project path.
+
+**SessionManager (implemented).**
+- **Spawn** (lazy, on send or continueOn): every spawn first checks `lock` (a holder `terminal:<id>` → "This session is open in a terminal")
+  and `index.findLiveHolders` for the written id and any source id → `This session is open in another Claude Code process (pid N)`; then
+  `lock.acquire(sid, 'chat:<conversationId>')`, env `buildChildEnv(baseEnv(), { configDir }, { home })`, `initialize` with no payload
+  (awaited, 60 s; a failure rejects with the CLI's last stderr lines, e.g. "No conversation found with session ID: …", and sets phase
+  `error`). The segment is recorded only after `initialize` succeeded. New session: `--session-id <newId()>`, transcript
+  `<profile>/projects/<slug(realpath cwd)>/<sid>.jsonl`. After a turn, when that file is missing, the dir of `system/init.memory_paths.auto`
+  (only a hint: auto memory uses the git-root slug, TF 3.1, so it is never applied eagerly) and then `<profile>/projects/*/` are searched.
+  Existing segment: `--resume <sid>` when `<profile>/projects/<slug(realpath cwd)>/<sid>.jsonl` exists, else `--resume <absolute
+  transcriptPath>` (a missing recorded path is first searched in `<profile>/projects/*/` and corrected in the store), else (never written)
+  `--session-id <sid>`; `--model` = conversation model ?? last `system/init` model ?? the transcript tail's newest real assistant model.
+  Resuming an ended segment (a limit or auth end) clears `endedAt`/`endReason`. A `system/init.session_id` different from the requested one
+  is followed (segment id/path and lock updated, `notice`). `usage.markActive(account, true)` while any process of that account lives
+  (reference counted per account). A spawn never replaces a live process, and a send that waited on another start does not spawn once a
+  switch has begun.
+- **Items:** the host user frame carries a uuid and goes through `applyFrame`; `session.items` events are coalesced (~30 fps) while text
+  streams and flushed at once for committed blocks, results and host items. Item ids: `limit:<uuid of the API error frame/record>` (the same
+  live and reloaded; `limit:<segment id>` when synthesized for a segment that ended on a limit without a record) and `switch:<segment id>`.
+  A tool the user denied with a custom message is shown `denied`. On exit, streaming items stop streaming and running tools of the segment
+  become `error`. Items the reducer retracted (`takeRemovedIds` after each frame) leave the queue and are flushed at once as `removedIds`.
+- **History** (`history.loadConversationItems`): reads each segment's whole transcript plus `<sid>/subagents/agent-*.jsonl` (records get
+  `parentToolUseId` from `.meta.json` `toolUseId`, merged by timestamp). A divider is inserted when the account changes or the segment has a
+  `handoffMode` (missing = `full_history` for v1 data). The previous segment's uuids are dropped only from fork segments (`full_history` or
+  missing); `summary` and `clean` segments keep every record. Every call that uses the items or the idle state (`open`, `loadEarlier`, `send`,
+  `continueOn`, `handoffPreview`/`previewSwitch`, `regenerateHandoffSummary`, `tasks`) first checks a session no process runs, starts or
+  switches: when the history key changed (every segment's id, account, path, end, handoff data, and its transcript's and `subagents/` dir's
+  size + mtime) the transcripts are re-read, and a re-read that replaces items loaded before emits `session.items` `reset` with the newest
+  `HISTORY_PAGE_ITEMS` page plus `earlier` (and drops the chat's `contextTokens`: the transcript tail is newer). The key is taken again
+  synchronously when a chat process exits (its own writes are already in the items, which also keep live-only items such as `turn_result`),
+  so only another writer (a Claude terminal, another app) causes a re-read. The idle state follows the record (account, permission mode,
+  model; a `limit` of an account that is no longer the session's current account is dropped, `limited` → `closed`, with that account's
+  warning, cost and context size). `refreshHistory(id)` runs that check for a loaded idle session in the background: TerminalManager calls
+  it when a Claude terminal exits, and every store `'conversation'` event for such a session triggers it (a terminal switchAccount segment,
+  a terminal limit end), so an open chat view follows without reopening. Items keep
+  capped structured results (§3), and `open(id, { limit })` / `loadEarlier(id, beforeItemId, limit = HISTORY_PAGE_ITEMS)` send one page at a
+  time (`historyWindow`; a limit that is not a positive integer means every item, at most 100 000); `loadEarlier` rejects when the item is no
+  longer in the conversation ("This part of the conversation changed. Open the session again to load it.").
+- **Phases:** `starting` during spawn; `session_state_changed` running/requires_action/idle map directly, but `limited` and `error` are kept
+  until the next send, and `switching` while continueOn runs. A `result` also ends the turn (older CLIs without state frames).
+  `can_use_tool` → `pendingPermissions` (+ `requires_action`); other CLI requests get an error response; `control_cancel_request` removes
+  the request. `respondPermission` (TF 5.5): allow `{behavior, updatedInput: original input, updatedPermissions?, toolUseID}`, deny
+  `{behavior, message (default: the CLI's rejection text), interrupt?, toolUseID}`. The CLI writes `updatedPermissions` into the account's
+  settings (e.g. `userSettings`), so each entry must structurally equal (sorted keys) one of the request's `permission_suggestions`
+  (`matchingPermissionSuggestions`); otherwise, or when the request has none, it rejects with "Permission update does not match the CLI
+  suggestions", nothing is answered and the request stays pending. Only a checked `setMode` entry changes `permissionMode`; it is stored on
+  the conversation like `setPermissionMode` (without a second control request), so a resume, `continueOn` and a Claude terminal start in
+  it. The mock rejects the same.
+- **Limits:** `rate_limit_event` → `usage.ingestRateLimitEvent` and `classifyRateLimitEvent` (a rejected block is kept for the turn; a
+  warning sets `live.warning` and boosts the two best other ready accounts, as does `needsCandidateBoost`). `result` →
+  `classifyResultFrame(…, lastEventBlock)`: a block sets phase `limited` + `live.limit`, adds one `limit` item (deduped by kind + resetsAt
+  per segment), ends the segment (`limit_5h`/`limit_week`/`limit_model`), `usage.ingestBlock`, activity `limit_hit` ("claude-work reached
+  its session limit in Harbor") and `notifier` (once per limit). The process stays alive. `send` rejects ("claude-work isn't available for
+  new requests …") while the usage monitor still holds an unexpired block for the account that applies to the session's model (a
+  model-scoped block such as `seven_day_opus` only while the session runs that model, `windowAppliesToModel`, TF 4.5), and clears the limit
+  otherwise, and also when no process runs and the limit's account is no longer the session's current account (a Claude terminal continued
+  it elsewhere). The same rule (`activeBlockFor`, `@shared/usage/rank`) applies to a continueOn target, a terminal `switchAccount` target
+  and a scheduled resume. `contextTokens` is the usage (input + cache creation + cache read + output) of the latest main-thread, non-synthetic
+  `assistant` frame (`contextTokensFromUsage`, as `readTailInfo`), never a `result`'s usage, which adds up every API request of the turn. `stop` keeps phase `limited`. A session without a live
+  entry whose latest segment ended on a limit while the monitor still holds an applicable block starts in phase `limited` with that block
+  (after a restart: `open`, `send`, and `summaries()` status `awaiting`). `scheduleResumeAtReset` needs a known reset (else it throws;
+  also while switching), sets `scheduledResumeAt = resetsAt`, and at `resetsAt + 60 s` (timers step at most 5 min, re-checking the wall
+  clock) sends "Continue from where you left off." when the monitor shows no block (else it waits for the next reset). `stop`,
+  `releaseForTerminal` and `continueOn` cancel a scheduled resume.
+- **Auth:** an `assistant` frame with `error: "authentication_failed"` → phase `error`, `lastError` "<alias> needs to sign in again",
+  segment end `auth`, a `notice`, and the `'auth-failed'` event (index.ts can refresh the account). Unexpected exit (non-zero or signal) →
+  phase `error`, `lastError` "Claude Code exited unexpectedly (code N | SIGNAL)" + the last stderr lines; exit 0 or a requested stop →
+  `closed`. Every stderr-derived UI string goes through `stderrForUi` (`claude/stderrForUi.ts`, re-exported here): `lastError`, the probe
+  error (usage meter), `claude auth status` errors (scan warnings, `statusDetail`), LoginRunner errors (sign-in dialog) and the
+  regenerate notice (its error `result` text too, through `redactForUi`). ClaudeProcess's non-JSON stdout echoes are dropped, and
+  `sk-ant-…`, `Bearer …`/`Basic …`, secret-looking `key=value` pairs, `scheme://user:password@` credentials and the values of
+  secret-looking child env keys are redacted before the text is cut (§0 rule 1).
+- **continueOn** also rejects the current account, an unknown mode, and a target whose usage state holds an unexpired block that applies
+  to the session's model. Its checks are `assertCanContinueOn` (public, no side effects: no live entry is created and nothing loads), run
+  once up front and again after the history loaded and a start in flight finished. Once the checks pass it cancels a scheduled resume, sets `switching`, waits for a start already in flight, and
+  prepares everything that can fail on input (source transcript, model, rendered summary, argv) before it stops the source. Stopping
+  interrupts a turn that is still running (tracked independently of the phase) and waits for its result or idle (TF 3.5 step 3.1). The
+  source segment is ended `manual` (an earlier limit/auth end stays) only after the target initialized; a model the target's CLI model
+  list (`Account.models`) lacks (same value or family, `SwitchPreview.modelAvailable === false`, e.g. Fable on a Team seat) is not passed:
+  the target starts on its default model and `conversation.model` is cleared once the target initialized; on failure the phase returns to
+  idle/limited/closed with `lastError` and the conversation keeps its source segment. A source transcript missing at its recorded path is
+  searched in `<profile>/projects/*/` (and corrected) before `full_history` falls back to `clean` (no transcript on disk). The explicit model
+  is passed in every mode. `summary` uses `o.package` when it is a well-formed package (else a freshly built one) and flags the first user
+  item `handoffSummary`; a `message` that is not a string is ignored. Only a message the user wrote can auto-title an unnamed session (never
+  the summary or a default prompt). Limit and auth frames of the stopping source do not change the `switching` phase. After the switch
+  `limit`/`warning`/cost/context are cleared; a user title is re-applied with `rename_session` (TF 3.5 step 6). Activity: `account_switched`
+  "Switched <project name> to <alias>", plus `handoff_summarised` "Summarised session for handoff" for `summary`.
+- **stop during a switch** cancels it: `stop` marks the switch aborted; continueOn checks after stopping the source and after every
+  holder check, and before it records the target's segment (right after `initialize`, with nothing awaited in between), that the switch was
+  not aborted and the session is neither archived nor removed; otherwise the started target is killed and continueOn rejects ("The account
+  switch was cancelled because the session was stopped" / "This session was removed"), so `conversations.archive` and `projects.remove`
+  (which stop first) never leave a turn running on the target. A session already archived rejects continueOn. In every spawn a failing store
+  write after `initialize` (e.g. the conversation was removed meanwhile) kills the new process like a failed `initialize`.
+- **releaseForTerminal** rejects while a switch is in flight ("This session is switching accounts…"): the process being started belongs to
+  the new segment.
+- **regenerateHandoffSummary** rejects a target that needs sign-in, is not allowed by the project's `allowedAccountIds`, crosses an
+  organization boundary without `acknowledgeCrossOrg` (while `settings.confirmCrossOrgSwitch`; the excerpt is conversation content, §0
+  rule 7), or is blocked, before any call; a failed model call returns the local package and emits a `warn` notice (only a successful
+  call logs `handoff_summarised`).
+- **importDiscovered** does not trust the renderer's `DiscoveredSession`: it re-runs `index.scanProject` for the project path and the
+  project's app worktrees and matches `transcriptPath` exactly; the scanned `cwd`, `configDir`/`accountId` and `sessionId` are used
+  ("This session was not found in <project>" otherwise). It does not check the project's `allowedAccountIds`: it only writes metadata,
+  and everything that runs the session (chat send, `continueOn`, both terminal kinds) enforces the policy. Concurrent imports of one
+  transcript share one call, and the linked-session check runs again right before the record is created, so one Claude session never gets
+  two conversations (also through a copied transcript with the same session id).
+- **remove** rejects while a switch is in flight; it cancels a scheduled resume, stops the process (interrupting a running turn), forgets
+  the live entry and removes the app record. Transcripts, the Claude session and an app-created worktree stay on disk. The IPC glue closes
+  the conversation's claude terminals first (TerminalManager single-writer lock).
+- **Titles (§9.4):** the first prompt titles a conversation still named "New session"; after every turn (and on `open`) the newest
+  `ai-title` record in the last 64 KB of the transcript (or an `ai-title` frame) is applied with `store.setAutoTitle`. `create` with a
+  non-blank `title` and `rename` make the title `'user'`; `importDiscovered` does so when the transcript has a `custom-title`.
+- **summaries():** git status is cached per cwd for 15 s and dropped on `git 'changed'`; sessions without loaded items take their activity
+  from the latest transcript's tail (cached by size + mtime), including limit items. `summaries.changed` is debounced 500 ms after state
+  changes, store `'conversation'`/`'projects'` events and git changes.
+- **terminalCommand:** `cd <cwd> && [CLAUDE_CONFIG_DIR=<dir>] claude [--resume <sid>]`, POSIX-quoted where needed.
+- **dispose:** interrupts running turns, closes stdin, waits (SIGTERM after 2 s, SIGKILL 2 s later), clears every timer and listener; later
+  calls that would spawn reject ("MuxCode is shutting down").
+
+### 5.9 Terminal (`terminal/TerminalManager.ts`)
+```ts
+export interface PtyLike { readonly pid: number; onData(cb: (data: string) => void): { dispose(): void };
+  onExit(cb: (e: { exitCode: number; signal?: number }) => void): { dispose(): void }; write(data: string): void; resize(cols: number, rows: number): void; kill(signal?: string): void }
+export type PtySpawn = (file: string, args: string[], o: { name: string; cols: number; rows: number; cwd: string; env: Record<string, string> }) => PtyLike;
+export interface TerminalManagerOptions { sessions: SessionManager; store: ConversationStore; accounts: () => Account[]; binary: () => BinaryInfo;
+  baseEnv: () => Record<string, string | undefined>; spawn?: PtySpawn /* default: lazy require('node-pty').spawn */
+  // additive, all optional (terminal implementation):
+  settings?: () => AppSettings;                      // confirmCrossOrgSwitch for switchAccount (default: confirm)
+  lock?: LiveLock;                                   // the app's single-writer lock: pass the SAME instance as SessionManager's
+  index?: Pick<TranscriptIndex, 'findLiveHolders'>;  // refuse a claude terminal while another process writes the session (§0 rule 6)
+  onBlock?: (block: LimitBlock, o: { terminalId: string; conversationId: string }) => void;   // e.g. usage ingest + activity limit_hit
+  usage?: { getAll(): AccountUsageState[] };         // switchAccount refuses a limited target (UsageMonitor), like SessionManager.continueOn
+  now?: () => number; newId?: () => string /* uuid v4 for --session-id */; killGraceMs?: number /* 2000 */; pollMs?: number /* 1000 */ }
+export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent: terminal.data / terminal.exit / terminal.limit)
+  constructor(o: TerminalManagerOptions);
+  open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;   // default 80×24, kind 'shell'
+  write(id: string, data: string): void; resize(id: string, cols: number, rows: number): void; close(id: string): Promise<void>;
+  switchAccount(terminalId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }): Promise<{ terminalId: string }>;  // kind 'claude': kill pty -> new pty with --resume <abs> --fork-session --session-id
+  dispose(): Promise<void>;                                                                  // kill every pty
+  // additive: info(terminalId): TerminalInfo | undefined; claudeTerminalFor(conversationId): string | undefined
+}
+// terminal/ptyFactory.ts: nodePtySpawn (node-pty required on first spawn only, wrapped by withGroupKill(pty): kill('SIGKILL') kills the
+// pty's process group, other signals go to the pty). terminal/transcriptTail.ts: TranscriptTail.
+```
+- `kind: 'shell'` (default for the Terminal tab and dock) runs the user's login shell (`$SHELL -l` from baseEnv, else `/bin/zsh`) in the
+  conversation cwd. Env = `buildChildEnv(base, account)` minus `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_AGENT_SDK_CLIENT_APP` (an interactive
+  `claude` typed by the user must not identify as the SDK; TF 1.5, TF 8.3 q13) + `TERM=xterm-256color` + `MUXCODE_SESSION_ID=<conversationId>`,
+  so `claude` typed there uses the session's account. No single-writer lock is needed; it does not resume the session. An account the
+  project's `allowedAccountIds` excludes rejects ("claude is not allowed in Harbor", §0 rule 7); an account that needs sign-in may open a
+  shell (that is where `claude auth login` runs).
+- `kind: 'claude'` runs the interactive TUI on the session with the single-writer rules: `releaseForTerminal` → spawn the binary with
+  `terminalArgs` (resume the latest segment's sid, or a new `--session-id`) in the cwd, env = childEnv(account) + `TERM=xterm-256color`; tail the
+  segment transcript (fs.watch + poll) and run `classifyTranscriptRecord` on new lines → `terminal.limit`.
+
+**Terminal (implemented).**
+- **Env (both kinds)**, `buildTerminalEnv`: `buildChildEnv(base, account)` minus `CLAUDE_CODE_ENTRYPOINT`/`CLAUDE_AGENT_SDK_CLIENT_APP` (the
+  claude kind's TUI is not the SDK either), minus the launching terminal's per-process and identity keys (`PWD`, `OLDPWD`, `SHLVL`, `_`,
+  `COLUMNS`, `LINES`, `TERM_PROGRAM*`, `TERM_SESSION_ID`, `LC_TERMINAL*`, `COLORFGBG`, `TMUX*`, `STY`, `WINDOWID`, `WT_SESSION`,
+  `TERMINAL_EMULATOR`, `INSIDE_EMACS`, `VTE_VERSION`, `ELECTRON_*`, `ITERM_*`, `KITTY_*`, `WEZTERM_*`, `ALACRITTY_*`, `GHOSTTY_*`, `VSCODE_*`),
+  plus `TERM=xterm-256color`, `COLORTERM=truecolor`, `MUXCODE_SESSION_ID=<conversationId>` and `LANG=en_US.UTF-8` when no locale is set.
+  `$SHELL` is used only when absolute. The account is `store.currentAccountId`; an account that is no longer connected rejects.
+- **open (claude):** at most one claude terminal per conversation (a second `open` rejects; a shell beside it is fine). Order:
+  session/cwd/account/project policy (`allowedAccountIds`, same message as a chat send)/account needing sign-in (`needs_signin` or `error`:
+  "<alias> needs sign-in")/config-dir/binary checks (a failing open never stops the chat) → `releaseForTerminal` → the same checks again → for an
+  existing latest segment `findLiveHolders(sid)` must be empty → `lock.acquire(sid, 'terminal:<id>')` (rejects when the chat or another
+  terminal holds it) → tail started → spawn → Segment `{ accountId, configDir, claudeSessionId,
+  transcriptPath: <profile>/projects/<slug(realpath cwd)>/<sid>.jsonl, startedAt }` only for a session without segments. A latest segment
+  whose transcript file does not exist yet (nothing was ever sent) is started with `--session-id <its sid>` instead of `--resume`. The
+  segment stays open when the TUI exits (the session goes on). `--permission-mode` is always passed (conversation, else
+  `settings().defaultPermissionMode`, else `default`). A `dispose` during any await makes the open reject without spawning.
+- **Events:** output produced before `open` resolves is delivered right after it (so the renderer knows the id first). `terminal.exit` is
+  emitted once per terminal; its `exitCode` is `null` when the process died from a signal. `write`/`resize` after the exit or during a switch
+  are ignored; sizes are clamped to 1–2000.
+- **close/dispose:** SIGHUP, SIGKILL after `killGraceMs` (2 s; node-pty children lead their own session and group, and `withGroupKill` sends
+  the SIGKILL to the group, so MCP servers and tool commands of a TUI that ignores SIGHUP die too), then a last transcript pass, watchers and poll timer stopped, lock released,
+  `terminal.exit`. Idempotent; `close` resolves after the exit event. `dispose` also refuses new terminals.
+- **Transcript tail** (`TranscriptTail`, read-only): watches the segment's project dir and `<sid>/` (recursive) and polls every `pollMs`;
+  existing files are read from their end, files that appear later (a new session, a fork, `<sid>/subagents/**/*.jsonl`) from the start;
+  appended bytes are split on raw newlines (a partial or multi-byte tail waits for the next pass), truncation or replacement (a new inode,
+  a smaller size, or changed bytes just before the offset) restarts at 0, a leading BOM is ignored, a line over 64 MiB is dropped. Only
+  lines containing `"isApiErrorMessage"` or `"error":` are parsed (plus `"type":"assistant"` lines while a reported block is remembered).
+  A record timestamped before the terminal's start (a `--fork-session` copy, TF 3.4) is history. A block from
+  `classifyTranscriptRecord(accountId, record, now)` is deduped by uuid and by `accountId + kind + resetsAt` (TF 4.2), then: `terminal.limit`
+  → `store.endSegment(reason)` (`five_hour` → `limit_5h`, `seven_day` → `limit_week`, model windows → `limit_model`, `unknown` → `limit_5h`,
+  or `limit_model` for scope `model`) → `onBlock`. The `kind + resetsAt` memory is per segment (cleared by a switch) and forgets blocks
+  recorded before a later main-chain reply from a real model (not sidechain, not `<synthetic>`), so a new hit after a reset is reported
+  even when `resetsAt` is null (Fable variant).
+- **switchAccount** rejects (terminal untouched) when: not a running claude terminal, already switching, unknown target, same account,
+  `allowedAccountIds` excludes it, target `needs_signin`/`error`, or an org crossing (different `kind` or `organizationUuid`; kind
+  `unknown` or a missing `organizationUuid` on either side also counts as crossing) without `acknowledgeCrossOrg` while
+  `settings().confirmCrossOrgSwitch` (default true); when `usage` holds an unexpired block for the target that applies to the session's model
+  (`activeBlockFor`; message "<alias> is limited · resets in …", checked before and again after the holder check); also when
+  `findLiveHolders(source sid)` shows another process (checked whether or not the transcript exists). The session's model is
+  `conversation.model`, else the newest real assistant model in the source transcript's tail (read again after the kill when the transcript
+  only appeared then); a model the target's `Account.models` lacks (`modelOffered` false) is not passed and is cleared from the conversation
+  once the new segment exists. Then: kill (SIGHUP → SIGKILL) and wait → last pass of the old tail → release the old lock → (a `close` during
+  the kill ends here: the source segment stays open) → `endSegment(source, 'manual')` (an earlier limit end stays) → lock the new uuid →
+  new tail → new pty (latest size) with `--resume <absolute source transcriptPath> --fork-session --session-id <uuid> --model
+  --permission-mode --settings` and the target's env → Segment `{ handoffMode: 'full_history', forkedFromSegmentId }` (no absolute source
+  transcript on disk after the kill: `--session-id` only and `handoffMode: 'clean'`). The terminal id stays; the replaced
+  pty emits no `terminal.exit`; a dim "── Continuing on <alias> ──" line is written (control characters stripped). A failure after the
+  kill ends the terminal (`terminal.exit`). Logging `account_switched` is left to the caller.
+- **Exit of a claude terminal** (after `terminal.exit`): `sessions.refreshHistory(conversationId)`, so a chat view of the session shows the
+  TUI's turns (§5.8 History).
+- **Fake:** `tests/fixtures/fake-claude-interactive.mjs` is the TUI stand-in (see its header). `scripts/check-terminal.cjs` runs it through
+  the real node-pty under Electron's ABI: `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/check-terminal.cjs`.
+
+### 5.10 IPC glue (`ipc/register.ts`, `ipc/handlers.ts`), services (`services.ts`) and bootstrap (`index.ts`) (implemented)
+```ts
+// ipc/register.ts
+export interface IpcMainLike { handle(channel: string, listener: (event: IpcMainInvokeEvent, ...args: any[]) => unknown): void; removeHandler(channel: string): void }
+export interface EventTarget { send(channel: string, ...args: unknown[]): void; isDestroyed(): boolean }   // WebContents subset
+export interface RegisterIpcOptions { isTrustedSender?: (event: IpcMainInvokeEvent) => boolean }
+export function registerIpc(ipc: IpcMainLike, handlers: MuxHandlers | ((event: IpcMainInvokeEvent) => MuxHandlers), o?: RegisterIpcOptions): () => void;
+// one handle per IPC_CHANNELS entry -> handlers[group][method](...args) (a resolver is called per invocation, after the trust check); returns unregister
+export function createEventSender(targets: () => EventTarget[]): (e: MuxEvent) => void;                   // send on EVENT_CHANNEL to every live target
+
+// services.ts (no electron import: index.ts passes the Electron pieces; tests build the whole graph in node)
+export interface ElectronBindings { appVersion: string; platform: string; openExternal(url: string): Promise<void>;
+  pickDirectory(): Promise<string | null>; revealPath(path: string): void; copyText(text: string): void }
+export interface CreateServicesOptions {
+  home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
+  baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
+  keychain?: KeychainProbe /* systemKeychain */; resolveBinary?: (s: AppSettings) => Promise<BinaryInfo> /* resolveClaudeBinary */;
+  gitBinary?: string /* resolveGitBinary(baseEnv.PATH) */; notifier?: SessionNotifier; probeDir?: string; loginDir?: string;
+  // test seams, never passed by index.ts:
+  captureShellEnv?: (o: { shell: string; timeoutMs?: number }) => Promise<ShellEnvCaptureResult>; gitBinaryDeps?: GitBinaryDeps;
+  gitWatch?: GitServiceOptions['watch']; ptySpawn?: PtySpawn; storeDebounceMs?: number;
+}
+export interface Services {
+  home; userData; settingsStore: JsonStore<AppSettings>; settings(): AppSettings; updateSettings(patch): Promise<AppSettings>;
+  baseEnv(): Env; binary(): BinaryInfo; gitBinary: string;
+  git; files; repos; activity; login; accounts; usage; store; index; sessions; terminals; electron;
+  onEvent(cb: (e: MuxEvent) => void): () => void;            // every MuxEvent for the renderer
+  notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to each window load
+  handlersFor(owner: string): MuxHandlers;                     // one handlers object per renderer webContents (owner = webContents id)
+  releaseOwner(owner: string): Promise<void>;                  // unwatch its git refs, close its terminals (reload / crash / destroy); idempotent
+  start(): void;                                               // usage.start()
+  dispose(): Promise<void>;                                    // quit sequence, idempotent
+}
+export async function createServices(o: CreateServicesOptions): Promise<Services>;
+
+// ipc/handlers.ts
+export function createHandlers(deps: HandlerDeps, scope: HandlerScope, terminalOwners: TerminalOwners): MuxHandlers;   // `satisfies MuxHandlers`
+export const EXTERNAL_URL_PROTOCOLS: readonly string[];      // ['https:', 'http:', 'mailto:']
+export function assertExternalUrl(url: unknown): string; export function assertAbsolutePath(p: unknown, what?: string): string;
+
+// git/gitBinary.ts, menu.ts, windowState.ts, claude/keychain.ts (additive)
+export async function resolveGitBinary(pathValue: string | undefined, deps?: GitBinaryDeps): Promise<{ path: string; notice?: string }>;
+export function buildAppMenuTemplate(o: { appName: string; dev: boolean; send(action: MenuAction): void; openExternal(url: string): void }): MenuItemConstructorOptions[];
+export function restoreBounds(saved: Rect | undefined, workAreas: Rect[]): Partial<Rect> & { width: number; height: number };
+export function createJsonFileKeychain(file: string): KeychainProbe;   // { items: [{ service, account }] }, re-read per call (test seam)
+```
+
+**Service graph** (`createServices`, in this order; arrows = constructor dependencies):
+```text
+settings JsonStore (<userData>/settings.json, defaultSettings + migrateSettings)
+baseEnv  = login-shell capture (runShellEnvCapture, 5 s) ─ fallback? → background retry (20 s) replaces baseEnv for later spawns
+binary   = resolveBinary(settings)                        (re-resolved when claudeBinary / customBinaryPath change)
+git      = GitService{ baseEnv, gitBinary = resolveGitBinary(baseEnv.PATH) }  → files = FileService{git}, repos = RecentRepos{roots, git}
+activity = ActivityLog{ JsonStore activity.json }
+login    = LoginRunner{ binary, baseEnv, loginDir, cwd: probeDir }
+accounts = AccountService{ accounts.json, home, user, probeCwd, binary, baseEnv, settings, keychain, login, openExternal, updateSettings,
+                           activity, gitInfo: git.info, discoverRepos: repos.discover }
+usage    = UsageMonitor{ accounts.list, settings, probe: probeAccount(usage) → accounts.applyProbeResult, readCached: cachedUsageUtilization (TF 4.3 uuid rule) }
+store    = ConversationStore{ userData }; index = TranscriptIndex{ home, accounts.list }
+sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home, git, activity, settings, mcpServers: accounts.mcpServers,
+                           onInitialize: accounts.applyProbeResult(initialize account + models) } + notifier
+terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: sessions.lock (the SAME lock), index, settings, usage,
+                            onBlock: usage.ingestBlock + activity limit_hit }
+```
+
+**Events** (all into one stream; `index.ts` forwards it with `createEventSender(() => every window's webContents)`): AccountService
+`'changed'` → `accounts.changed` (+ `usage.syncAccounts()`), `'login'` → `login.changed`; UsageMonitor `'changed'` → `usage.changed`;
+ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → `projects.changed`; SessionManager and TerminalManager `'event'` as
+is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.refresh(accountId)`; GitService
+`'changed'` → `git.changed`; ActivityLog `'added'` → `activity.added`; startup conditions → `notice` (a missing claude binary: `error`; git
+missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent on every window load). `powerMonitor 'resume'` →
+`usage.syncAccounts()`. Native menu → `menu` (§4).
+
+**Guards** (`ipc/handlers.ts`): cwd guard for `git.status/diff/commit/branches/watch`, `files.*` and `accounts.mcpServers(…, cwd)`: the cwd
+must equal a `Project.path` or a `Conversation.cwd` (archived included), else "Not a MuxCode project or session folder: <cwd>";
+`git.unwatch` is not guarded but never drops below the calling window's own refs. `app.openExternal`: `https:`/`http:`/`mailto:` only
+(claude.ai / claude.com sign-in and docs links are https). `app.revealPath` and the `projects.clone` destination: absolute paths only.
+`app.copyText` stringifies. IPC is accepted only from the main frame of one of the app's windows whose URL is the app page (the dev
+server origin, or `out/renderer/index.html`), checked by `isTrustedSender` before handlers resolve.
+
+**Per window** (`handlersFor(owner)`, owner = webContents id): `git.watch` refs and opened terminal ids are recorded per owner and released
+by `releaseOwner` when the page really went away (`pageLifecycle.ts`): `did-navigate` (a committed cross-document navigation, a reload),
+`did-fail-load` for the main frame other than ERR_ABORTED (an error page), `render-process-gone` and `destroyed`. Never on
+`did-start-navigation`: Electron also emits it, before `will-navigate`, for a navigation `will-navigate` cancels (a file dropped outside a
+drop zone), and the page stays. The renderer also cancels unhandled drops (`lib/dropGuard.ts`). A `terminal.open` that resolves after its
+window went away closes the new pty. `terminal.exit` forgets the id. Archive, remove and project removal close every terminal of the
+conversation, whichever window opened it; a non-`full_history` `continueOn` closes only its Claude terminal, after its checks passed.
+
+**Handlers** (every MuxApi method; `satisfies MuxHandlers` makes the typecheck prove it, and `tests/integration/main/handlers.test.ts`
+walks `IPC_CHANNELS`):
+
+| IPC | served by |
+|---|---|
+| `app.getInfo` | `{ name: 'MuxCode', version: app.getVersion(), platform, home, userDataDir, binary (incl. warning, systemPath/systemVersion), settings, git: await git.info() }` |
+| `app.updateSettings(patch)` | `migrateSettings({ ...current, ...patch }, defaults)` → store; re-resolve the binary when `claudeBinary`/`customBinaryPath` changed; `usage.syncAccounts()` |
+| `app.openExternal/pickDirectory/revealPath/copyText` | Electron `shell.openExternal` (scheme-checked) / `dialog.showOpenDialog(focused window, openDirectory + createDirectory)` → first path or null / `shell.showItemInFolder` (absolute) / `clipboard.writeText` |
+| `setup.scan/importCandidates`, `accounts.*` (13) | AccountService (scan gets `gitInfo` = GitService.info, `discoverRepos` = RecentRepos.discover); `mcpServers` cwd-guarded |
+| `setup.completeOnboarding` | `updateSettings({ onboardingComplete: true })` |
+| `usage.getAll/refresh` | UsageMonitor |
+| `usage.rankFor(id)` | `rankAccounts({ accounts, states: usage.getAll(), currentAccountId: store.currentAccountId(id) ?? '', sessionModel: sessions.liveState(id)?.model ?? conversation.model, now, allowedAccountIds: project.allowedAccountIds })` |
+| `projects.list/update` | ConversationStore |
+| `projects.add` | `store.addProject`; when the project count grew, activity `workspace_created` "Added project <name>" |
+| `projects.remove` | close the terminals and `sessions.stop` of each of its conversations (archived included), then `store.removeProject` |
+| `projects.sessions` | `{ conversations: store.listConversations(id), discovered }`: `index.scanProject` of the project path and of every app worktree path of its conversations, deduped by `transcriptPath`, newest first, `linkedConversationId` from `store.findBySessionId` |
+| `projects.recentRepos` / `projects.summaries` | `repos.list()` / `sessions.summaries()` |
+| `projects.clone` | `store.addProject(await git.clone(url, parent))` + activity `workspace_created` "Cloned project <name>" |
+| `conversations.archive` | close its terminals, `await sessions.stop(id)`, `store.archiveConversation(id)` |
+| `conversations.remove` | close its terminals, `await sessions.remove(id)` |
+| `conversations.continueOn` | `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` + activity `account_switched`; other modes → `sessions.assertCanContinueOn` first (a refused handoff closes nothing), then close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
+| every other `conversations.*` | SessionManager method of the same name (sync `scheduleResumeAtReset`, `cancelScheduledResume`, `terminalCommand` wrapped) |
+| `git.status/diff/branches/watch/unwatch` | GitService (cwd guard; per-window watch refs) |
+| `git.commit` | `git.status` first (branch, file count), `git.commit`; on `ok` activity `committed` "Committed N files on <branch>" (N = `paths.length` or the files in that status) |
+| `git.removeWorktree` | `sessions.assertWorktreeRemovable(id, opts)` first (nothing stops for a refused removal: without `force` changed or ignored files, with `force` any path not in `opts.expected`); then close the conversation's terminals (they run in the folder that goes away) and `sessions.removeWorktree(id, opts)` (checks again after the stop) |
+| `git.previewRemoveWorktree` | `sessions.previewRemoveWorktree` |
+| `files.*` | FileService (cwd guard) |
+| `activity.list` | ActivityLog |
+| `terminal.open/write/resize/close` | TerminalManager (per-window terminal ids) |
+
+**Bootstrap and lifecycle** (`index.ts`):
+- `app.setName('MuxCode')`, `app.setPath('userData', MUXCODE_USER_DATA)` and the single-instance lock stay first; a second instance
+  shows (or re-creates) the main window.
+- `whenReady`: load `<userData>/window-state.json`, install the application menu, `registerIpc(ipcMain, resolver, { isTrustedSender })`,
+  start `createServices` **and create the window at once** (a deviation from the checklist order, so the window is not blank for the
+  shell-env capture and `--version` runs): until the services exist, every handler awaits them; a startup failure rejects every call with
+  its message, which the renderer's "couldn't reach its backend" screen shows. Then events are forwarded, startup notices are sent to
+  loaded windows and `usage.start()` runs.
+- Window: 1360×860 default, `minWidth` 1002 / `minHeight` 640, `titleBarStyle: 'hiddenInset'`, `trafficLightPosition { x: 14, y: 13 }`,
+  sandboxed preload. Bounds (normal bounds when maximized or full screen, plus the maximized flag) are saved on move/resize/close and
+  restored only when the title bar is visible on a connected display (else just the size); links open externally through the same scheme
+  check; the page never navigates away. Renderer permission requests and checks are denied (`session.defaultSession`
+  permission handlers) except `clipboard-sanitized-write`; notifications and the clipboard go through main.
+- `window-all-closed` keeps the app running on macOS; `activate` (Dock click) shows the main window or re-creates it after it was closed.
+- `before-quit` (first time): `preventDefault`, save the window state, `services.dispose()` (`usage.stop()`, release every window,
+  `Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose()])`, `login.dispose()`, `git.dispose()`, flush the
+  settings, conversation and activity stores) and the window-state flush, bounded by 10 s; then `app.quit()` again.
+- `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only) loads the UI on the mock and builds no services and no IPC handlers; the menu still
+  sends `menu` events (the renderer reads them from `window.mux.onEvent`).
+- Isolation / tests: `MUXCODE_HOME` set → no login-shell capture (the real user's rc files are not run for a temp HOME; `baseEnv` =
+  `process.env`); `MUXCODE_KEYCHAIN_FILE=<json>` (unpackaged only) → `createJsonFileKeychain` instead of the login keychain;
+  `MUXCODE_CLAUDE_BIN` as §5.3.
+
+**Application menu** (`menu.ts`, macOS): **MuxCode** (About, Settings… ⌘,, Services, Hide ⌘H, Hide Others, Show All, Quit ⌘Q) ·
+**File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Window) · **Edit** (roles: undo, redo, cut, copy, paste, pasteAndMatchStyle,
+delete, selectAll; text inputs need them) · **View** (Toggle Sidebar, Toggle Right Panel ⌘⇧C, Toggle Terminal ⌘J, Mission Control ⌘O,
+Command Palette… ⌘K, Toggle Theme, dev only: Reload, Force Reload, Toggle Developer Tools; Enter Full Screen) · **Session** (Switch
+Account… ⌘⇧A, Interrupt, Rename…) · **Window** (role) · **Help** (Claude Code Documentation). Items that are app actions send one `menu`
+event (§4); the accelerators are `MENU_ACCELERATORS`.
+
+**Git binary** (`git/gitBinary.ts`): candidates are the captured login-shell `PATH` entries in order, then `/opt/homebrew/bin`,
+`/usr/local/bin`, `/usr/bin`; the first executable `git` that is not Apple's `/usr/bin/git` stub (also through a symlink) wins. With only
+the stub, `xcode-select -p` decides: it works (developer tools installed) → `/usr/bin/git`; it fails → still `/usr/bin/git` plus a
+persistent `warn` notice ("run xcode-select --install or install Git with Homebrew"). No git at all → `git` plus a notice. Resolved once
+at startup (the Homebrew locations are always searched, so a fallback env still finds Homebrew git).
+
+### 5.11 Git (`git/GitService.ts`)
+```ts
+export type GitExec = (args: string[], o: { cwd: string; input?: string; env: Record<string, string>; maxBuffer?: number; timeoutMs?: number })
+  => Promise<{ code: number; stdout: string; stderr: string }>;   // resolves on non-zero exit; rejects only when git cannot start
+export interface GitServiceOptions {
+  baseEnv: () => Record<string, string | undefined>;
+  gitBinary?: string;              // default 'git' on the sanitized PATH
+  exec?: GitExec;                  // default execFile(gitBinary), no shell
+  watchDebounceMs?: number;        // 500
+  maxPatchBytes?: number;          // 400_000
+  watch?: (dir: string, onChange: (relPath: string) => void) => () => void;   // default recursive fs.watch
+}
+export class GitService extends EventEmitter {   // emits 'changed' (cwd: string) -> git.changed
+  constructor(o: GitServiceOptions);
+  info(): Promise<GitInstallInfo>;                                          // `--version` + `config --global user.name/user.email`; cached
+  repoRoot(cwd: string): Promise<string | null>;                             // `rev-parse --show-toplevel`
+  status(cwd: string): Promise<GitStatus>;                                   // git.status
+  diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;          // git.diff
+  commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;       // git.commit
+  branches(cwd: string): Promise<GitBranches>;                               // git.branches
+  lastCommit(cwd: string): Promise<{ subject: string; at: number } | null>;  // `log -1 --format=%s%x00%ct` (at in ms)
+  listFiles(cwd: string): Promise<string[]>;                                 // `ls-files --cached --others --exclude-standard -z`, cwd-relative
+  addWorktree(o: { repo: string; branch: string; baseBranch?: string; root: string }): Promise<WorktreeInfo>;
+  listWorktrees(repo: string): Promise<{ path: string; branch?: string; head?: string }[]>;
+  removeWorktree(repo: string, worktreePath: string, opts?: { force?: boolean }): Promise<void>;   // no force: rejects dirty or ignored files
+  ignoredFiles(cwd: string, limit?: number): Promise<{ paths: string[]; truncated: boolean }>;     // additive; IGNORED_LIST_MAX 200
+  worktreeRemovalPreview(worktreePath: string): Promise<{ changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated: boolean }>;   // additive
+  clone(url: string, parentDir: string): Promise<string>;                   // returns the new repo path
+  watch(cwd: string): void; unwatch(cwd: string): void;                     // ref-counted
+  dispose(): void;
+}
+```
+- Every call runs `git` through `execFile` (no shell) with `cwd` and env = `buildChildEnv(baseEnv(), { configDir: null })` minus git's
+  repository-selecting variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+  `GIT_COMMON_DIR`, `GIT_PREFIX`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`; set when the app or `npm test` runs inside a git hook) +
+  `GIT_OPTIONAL_LOCKS=0` + `GIT_TERMINAL_PROMPT=0` (and without `CLAUDE_CODE_ENTRYPOINT`/`CLAUDE_AGENT_SDK_CLIENT_APP`, as for the shell
+  terminal, so hooks that start `claude` do not inherit them). Never pushes, never fetches. Arguments that come from the renderer (paths, branch
+  names, URLs) are passed after `--` (with `--literal-pathspecs`) or validated so they cannot be read as options (a branch or URL starting with `-` is rejected).
+- **status:** `status --porcelain=v2 --branch -z --untracked-files=all --find-renames` + `diff --numstat -z -M HEAD` (the empty tree when
+  there is no HEAD, so unstaged edits of added files count too), run at the repo root. One `GitFileChange` per path (a tracked entry wins over
+  an untracked one); `staged` = the index differs from HEAD; additions/deletions are working tree vs HEAD; untracked files count their lines as
+  additions (regular files, first 2 MB, first 2 000 files; a symlink counts 1 and is never followed); binaries are 0/0 with `binary: true`.
+  A staged rename whose working-tree content is no longer similar keeps the origin's deleted lines in its counts. `head` is the 7-char abbreviation. Outside a repo: `{ isRepo: false, ahead: 0, behind: 0, files: [], additions: 0, deletions: 0 }`, no throw.
+- **diff:** `staged: true` → `diff --cached` (HEAD vs index), `staged: false` → `diff` (index vs working tree), omitted → `diff HEAD`
+  (working tree vs HEAD, matching the `GitStatus` counts); a staged rename diffs against its origin. Untracked files:
+  `diff --no-index -- /dev/null <path>` (empty for `staged: true`). Patches over `maxPatchBytes` are cut at a line boundary (a longer first
+  line at a UTF-8 character boundary) with `truncated: true`.
+- **commit:** without `paths` (or when they cover every change): `add -A`, then `commit -F -` with the message on stdin. With a subset:
+  `add -A` for the selected paths whose working tree differs, then `commit -F - --only -- <paths + rename origins>`, so other staged changes
+  stay staged (a path staged as new or as a rename target and then deleted is left out of `--only`: it is in neither HEAD nor the index). Hooks run; a failure returns `{ ok: false, error: stderr || stdout }` (staged files stay staged). Empty message or nothing to
+  commit → `ok: false` without committing. A commit that would include a conflicted (unmerged) file returns `ok: false` ("Resolve the
+  merge conflict in <path> before committing") without staging anything: `add` would mark it resolved and commit its markers. `summary` is the first line of stdout; `commit` = `rev-parse --short HEAD`.
+- **Worktrees:** `worktree add -b <branch> -- <root>/<repoName>/<branchSlug> <base>` (branchSlug = branch with `/` → `-`; `-2`, `-3`, … when
+  that dir exists; adds are serialised per `<root>/<repoName>`, and when the dir appears between the check and the add the next suffix is tried),
+  `worktree list --porcelain -z`, `worktree remove [--force]` (git refuses modified or untracked files without force; the branch is kept).
+  git deletes *ignored* files without asking, so `removeWorktree` without `force` first lists them (`ignoredFiles`: `ls-files --others
+  --ignored --exclude-standard --directory -z`, sorted, entries inside a listed `dir/` folded into it) and rejects when there are any
+  ("The worktree has ignored files that removing it deletes (.env, dist/, …); remove it with force to delete them"); a worktree git cannot
+  inspect (its folder is gone) is passed to `worktree remove` as before. `worktreeRemovalPreview(path)` = changed paths from `status
+  --porcelain=v2 -z -uall` plus `ignoredFiles` (rejects outside a worktree).
+  `worktree add -b` creates the branch before it checks the target, so a failed add deletes the branch it created (never an existing one).
+- **clone:** `clone -- <url> <parentDir>/<name from url>`; rejects when the target exists.
+- **Watching:** a ref-counted, debounced recursive watch on the repo root, plus a linked worktree's git dir (it lives outside the worktree),
+  ignoring `.git/objects`, `.git/logs`, `.git/fsmonitor--daemon` and `node_modules`, emits `'changed'` with the watched cwd (at the latest
+  4 debounce periods into a steady stream of changes). The renderer calls `git.watch` for the session on screen and `git.unwatch` when it leaves.
+- Tests use temp git repos (with `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` pointed at temp files) or an injected `exec`.
+
+### 5.12 Files (`files/FileService.ts`)
+```ts
+export interface FileServiceOptions { git: GitService; maxReadBytes?: number /* 1_048_576 */; maxWalkEntries?: number /* 20_000 */;
+  realpath?: (p: string) => Promise<string> }
+export const WALK_SKIP_DIRS: readonly string[];   // node_modules .git dist build out .next .turbo .cache coverage target DerivedData .venv
+export class FileService {
+  constructor(o: FileServiceOptions);
+  list(cwd: string, dir?: string): Promise<FileEntry[]>;                     // files.list
+  read(cwd: string, path: string): Promise<FilePreview>;                     // files.read
+  search(cwd: string, query: string, limit?: number): Promise<FileEntry[]>;  // files.search (default limit 50)
+}
+export async function resolveInside(cwd: string, p: string, realpath?: (p: string) => Promise<string>): Promise<string>;  // rejects outside realpath(cwd)
+export function fuzzyScore(query: string, path: string): number | null;       // subsequence, case-insensitive; null = no match; higher is better
+export function languageForPath(path: string): string | undefined;            // shiki language id
+```
+- **list:** direct children of `dir`, dirs first then files, alphabetical. Inside a repo from `GitService.listFiles` (ignored files omitted);
+  outside, `readdir` skipping `WALK_SKIP_DIRS`. `size` for files. Files deleted in the working tree are dropped; symlinks are listed by name.
+  When git has nothing under a subdirectory (a nested repository or submodule) or lists no files at all, `readdir` is used instead.
+  The `ls-files` result is reused for 2 s per cwd and dropped on every GitService `'changed'` event. A symlink never gets `size` (it would
+  be the target's); `.git` files (submodules, linked worktrees) are not listed.
+- **read:** up to `maxReadBytes` (`truncated` beyond); binary = a NUL byte in the first 8 KB → `content: ''`. Directories and non-regular files reject.
+- **search:** `fuzzyScore` over the same file list, best first, files only; empty query → `[]`. Scores favour consecutive runs, segment starts
+  and basename matches; shorter paths win ties. Whitespace in the query is ignored; files deleted in the working tree are skipped.
+- **Path safety:** every path is resolved with `resolveInside`; its realpath must stay inside `realpath(cwd)` (symlinks out are rejected,
+  "Path is outside the project: <path>").
+
+### 5.13 Recent repositories (`repos/RecentRepos.ts`)
+```ts
+export interface RecentReposOptions { roots: () => string[] /* settings.reposRoots */; git: GitService; maxDepth?: number /* 3 */;
+  limit?: number /* 20 */; ttlMs?: number /* 60_000 */; now?: () => number }
+export class RecentRepos {
+  constructor(o: RecentReposOptions);
+  list(o?: { refresh?: boolean }): Promise<RecentRepo[]>;                    // projects.recentRepos (cached ttlMs)
+  discover(): Promise<{ repos: RecentRepo[]; reposRoot?: string }>;          // setup.scan: + the root holding the most repos
+}
+export function defaultReposRoots(home: string, exists: (p: string) => boolean): string[];   // existing of ~/Projects ~/Developer ~/code ~/src (implemented)
+```
+Scans each root to `maxDepth` for dirs containing `.git` (never descending into a repo, `node_modules`, `Library`, dot-dirs or symlinked
+dirs, nor into a bare repository, which is not listed; at most 20 000 dirs and 10 s per scan across all roots), ranks by the newest mtime of `.git/HEAD` / `.git/index` (a `.git` file follows its `gitdir:`), keeps the
+top `limit`, then reads branch (`GitService.branches`) and `lastCommit`. `name` is the dir basename. Missing or relative roots are skipped;
+overlapping roots are deduped. The cache is also dropped when `roots()` changes; concurrent callers with the same roots share one scan. Read-only.
+
+### 5.14 Shell aliases (`accounts/shellAlias.ts`) and MCP servers (`accounts/mcp.ts`)
+```ts
+// shellAlias.ts
+export const APP_ALIAS_MARKER = '# added by MuxCode';
+export type ShellKind = 'zsh' | 'bash' | 'fish';
+export interface ShellAliasDeps { home: string; shell?: string /* $SHELL */; readFile?: (p: string) => Promise<string | null>;
+  appendFile?: (p: string, text: string) => Promise<void>; writeFile?: (p: string, text: string) => Promise<void> }
+export function shellKind(shell: string | undefined): ShellKind;                     // basename; unknown -> zsh
+export function rcFileFor(kind: ShellKind, home: string): string;                   // ~/.zshrc | ~/.bashrc | ~/.config/fish/config.fish
+export function aliasLine(o: { aliasName: string; configDir: string; home: string; kind: ShellKind }): string;
+export function findAliasLines(content: string, aliasName: string): { line: number; text: string; installedByApp: boolean }[];
+export async function previewShellAlias(o: { aliasName: string; configDir: string } & ShellAliasDeps): Promise<ShellAliasPreview>;
+export async function installShellAlias(o: { aliasName: string; configDir: string } & ShellAliasDeps): Promise<ShellAliasInfo>;
+export async function renameShellAlias(o: { from: ShellAliasInfo; aliasName: string; configDir: string } & ShellAliasDeps): Promise<ShellAliasInfo | null>;
+
+// mcp.ts
+export interface McpListOptions { configDir: string | null; home: string; cwd?: string; readFile?: (p: string) => Promise<string | null> }
+export async function listMcpServers(o: McpListOptions): Promise<McpServerInfo[]>;
+export function mergeLiveMcpStatus(servers: McpServerInfo[], initMcpServers: unknown): McpServerInfo[];
+```
+- **Alias line:** zsh/bash `alias claude-work='CLAUDE_CONFIG_DIR="$HOME/.claude-work" command claude'  # added by MuxCode`; fish
+  `alias claude-work 'env CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude'  # added by MuxCode`. The dir is written as `$HOME/<rest>` when under
+  home (never `~`), else the exact path, so the shell passes the byte-identical string (TF 1.3). The rest of the path is escaped for the
+  double-quoted layer (zsh/bash: `\` `"` `$` `` ` ``; fish: `\` `"` `$`) and then for that shell's single-quoted alias body (zsh/bash: `'`→`'\''`;
+  fish: `\`→`\\`, `'`→`\'`), so no character of the dir is expanded. Test vector: a dir with a space, `$`, `"`, `'` and `\` must round-trip
+  (a script holding the line then the alias, run with `zsh -f` / `bash --norc -O expand_aliases` and a temp `HOME`, with `printenv CLAUDE_CONFIG_DIR` in place of `claude`; the zsh/bash recipe was checked this way, the fish one is unverified). The default profile (`configDir: null`) never gets an alias;
+  `aliasName` must match `ALIAS_RE`.
+- **Idempotent:** an existing `alias <name>` in the rc file → `alreadyPresent: true` and install writes nothing. The app only appends. It never
+  edits or removes a line without the marker; on alias rename only the app-added line (still carrying the marker and the old name) is rewritten,
+  and only in an rc file that is valid UTF-8 and not hard-linked (a decode would turn other bytes into U+FFFD, the atomic replace would
+  split a hard link); otherwise the rename keeps the old line (null).
+- **MCP:** `user` = keys of `mcpServers` in the profile's global config (TF 1.1: the legacy `<dir>/.config.json` wins when present, where
+  `<dir>` is `configDir ?? <home>/.claude`; else `<home>/.claude.json` for the default profile and `<configDir>/.claude.json` otherwise),
+  `local` = keys of `projects[<cwd>].mcpServers` in the same file, `project` = keys of `<cwd>/.mcp.json` `mcpServers`. Deduped by name
+  (local > project > user), sorted. Live status comes from a session's `system/init.mcp_servers` via `mergeLiveMcpStatus` (unknown names are
+  appended: `plugin:` prefix → `plugin`, `claude.ai ` prefix → `claude.ai`, else `unknown`). Read-only; never returns server env, headers,
+  args, commands or URLs (they can contain secrets).
+
+Implemented behaviour (additive: `atomicReplaceFile(p, text)`):
+- **Writes:** install appends (`O_APPEND`, so a symlinked rc file stays a link and keeps its mode; a missing file is created 0644 with its parent
+  dir, e.g. `~/.config/fish`), after a `\n` when the file does not end with one. Rename writes a temp file next to the symlink-resolved target
+  with the same mode and renames it over the target.
+- **Install:** when rcParser can tell that an existing same-named alias selects another config dir, install rejects (writing nothing).
+  Only the byte-identical string matches: an alias passing a literal `~`, or a trailing `/`, for the same dir also rejects. rcParser hits
+  count as definitions too (`alias ll=… claude-work=…`) for preview, install and rename. Otherwise an existing definition returns its line info. `findAliasLines` also matches `name() {` and `function name` (never commented lines).
+- **Rename:** returns null when the new name is already defined on another line or the line would not change. A `.fish` file keeps fish
+  syntax, anything else gets the zsh/bash line.
+- **Round trip:** tested with real `/bin/zsh -f` and `/bin/bash --norc --noprofile -O expand_aliases` (temp `HOME`, a stub `claude` on `PATH`
+  printing `CLAUDE_CONFIG_DIR`) for dirs with a space, `'`, `"`, `$`, `\` and a backtick, inside and outside home; fish runs only when installed.
+- **MCP:** the `projects` key is tried as given and without a trailing slash. A throwing `readFile` counts as a missing file. A live entry with an
+  unknown status clears the stored status.
+
+### 5.15 Activity (`activity/ActivityLog.ts`)
+```ts
+export interface ActivityFile { version: 1; entries: ActivityEntry[] }   // oldest first on disk
+export type NewActivityEntry = Omit<ActivityEntry, 'id' | 'ts'> & { ts?: number };
+export interface ActivityLogOptions { store: JsonStore<ActivityFile> /* <userData>/activity.json */; max?: number /* 500 */; now?: () => number; newId?: () => string }
+export class ActivityLog extends EventEmitter {   // emits 'added' (ActivityEntry) -> activity.added
+  constructor(o: ActivityLogOptions);
+  load(): Promise<void>;
+  add(entry: NewActivityEntry): ActivityEntry;     // fills id/ts, trims to max, schedules a save, emits 'added'
+  list(limit?: number): ActivityEntry[];           // activity.list: newest first, default 50
+  flush(): Promise<void>;
+}
+```
+Who logs: SessionManager (`session_created`, `account_switched`, `handoff_summarised`, `limit_hit`), AccountService (`account_connected`,
+`account_disconnected`), the IPC glue (`workspace_created` on projects.add/clone, `committed` on a successful git.commit). Texts follow
+DESIGN §6.4 ("Switched Harbor to claude-work", "Connected claude-client", "Created workspace Lumen Studio").
+
+### 5.16 Handoff (`sessions/handoff.ts`)
+```ts
+export const SUMMARY_MODE_MIN_TOKENS = 100_000;
+export function recommendMode(contextTokens: number | undefined): HandoffMode;   // full_history below (or unknown), summary at/above
+export function buildHandoffPackage(conversation: Conversation, items: ChatItem[], git: GitStatus | undefined, tasks: TaskItem[], now: number): HandoffPackage;
+export function renderHandoffSummary(pkg: HandoffPackage, message?: string): string;
+export function transcriptExcerpt(items: ChatItem[], maxChars?: number /* 24_000 */): string;
+export function parseSectionsJson(text: string): HandoffSections | null;
+export interface RegenerateOptions { binary: string; account: { configDir: string | null } /* TARGET */; baseEnv: Record<string, string | undefined>;
+  cwd: string; package: HandoffPackage; excerpt: string; model?: string /* 'sonnet' */; timeoutMs?: number /* 90_000 */;
+  spawn?: typeof ClaudeProcess.spawn; now?: () => number }
+export async function regenerateWithClaude(o: RegenerateOptions): Promise<HandoffPackage>;
+```
+- **buildHandoffPackage** is deterministic and makes no model call. Items, in `ContextItemKey` order, all `included: true` (DESIGN §6.3):
+  - `objective` — from the title and the first/last human prompts (detail: the objective sentence);
+  - `conversation` — last assistant texts, condensed (detail "14 messages → 280 words");
+  - `files` — `file_path`/`path`/`notebook_path` inputs of tool_use items, deduped ("6 files");
+  - `working_tree` — from git ("6 changed · feature/carer-home", "clean · main", "not a git repository");
+  - `decisions` — assistant sentences containing decided/switched/chose/instead/will use ("4 entries");
+  - `tasks` — open TaskItems ("2 open").
+  Sections: `project` ("harbor — Branch feature/carer-home, 6 files modified."), `objective`, `decisions`, `next` (open tasks, else the last
+  assistant question/proposal). `wordCount` counts words across the sections; `generatedBy: 'local'`.
+- **renderHandoffSummary:** a one-line preamble ("Continuing a session from another account. Handoff summary:"), then PROJECT / OBJECTIVE /
+  DECISIONS / NEXT blocks for included items (plus the file list and open tasks when included), then `message`.
+- **regenerateWithClaude:** one short `ClaudeProcess` turn on the TARGET account with `oneShotArgs({ model })` (§5.3:
+  `--no-session-persistence`, `--max-turns 1`, `--permission-mode plan`, `--tools ''`, no MCP), env = `buildChildEnv(base, account)`,
+  `initialize` without `systemPrompt`, one user frame asking for the four sections as JSON; resolves with the new sections, recomputed
+  `wordCount`, `generatedBy: 'claude'`, keeping the item `included` flags. Rejects on an error result, a limit, a timeout or unparsable JSON.
+  The UI must say this uses the target account's allowance.
+
+Implemented behaviour (additive exports: `HANDOFF_PREAMBLE`, `regeneratePrompt(pkg, excerpt)`):
+- **Section format.** Generated lines carry prefixes so an excluded item drops what it contributed: `project` = "<cwd name> — Branch <b>,
+  N files modified." / "…, working tree clean." / "<cwd name> — not a git repository." + `Changed: a, b` (working tree, ≤ 15 + "(+N more)")
+  + `Files: a, b` (referenced files, most recently used first, cwd-relative); `objective` = the title (else the first prompt's first sentence,
+  else "Continue the work in this repository.") + `Initial request: …` + `Latest request: …` + `Progress: …` (first two sentences of the last
+  three top-level assistant texts, ≤ 600 chars); `decisions` = up to 6 most recent matching sentences as `- …` lines, else "No decisions
+  recorded."; `next` = open tasks as `- [~] …` (in progress) / `- [ ] …`, else the last assistant question, else its last proposal sentence
+  (next/should/could/would you like/let me know/shall/I can/I'll/I will), else "Review the current changes and decide the next step.".
+  Details: "1 file"/"N files", "1 entry"/"N entries", "N messages → W words" (W = `wordCount`). Human prompts exclude synthetic and
+  handoff-summary items; subagent texts are ignored.
+- **Render.** PROJECT is always rendered; without `working_tree` its first line keeps only the name and `Changed:` lines are dropped; without
+  `files` the `Files:` line is dropped. OBJECTIVE needs `objective` (its `Progress:` line needs `conversation`); DECISIONS needs `decisions`;
+  NEXT drops task lines without `tasks` and is omitted when empty. Blocks are separated by blank lines; the trimmed message comes last.
+  Renderer-edited packages are tolerated: `items` entries that are not objects are ignored (a missing item counts as included), and a
+  `message` that is not a string is ignored.
+- **Excerpt.** `User:` / `Assistant:` / `User (handoff summary):` lines (each ≤ 4000 chars), newest kept within the budget, oldest first.
+- **parseSectionsJson** tries each `{` (up to 64) with a string-aware brace match; string arrays become `- ` lines.
+- **regenerateWithClaude** pipelines `initialize` and the prompt (TF 5.4); an invalid config dir throws before spawning; error results name
+  a limit ("The target account is limited: …"); an early exit names the last stderr line; the timeout sends SIGTERM. Only top-level
+  assistant text counts; the `result` text is preferred.
+
+---
+
+## 6. UI (renderer)
+
+**`docs/DESIGN.md` is the UI spec.** Implement Variant A from `designs/designs.pen`, plus C's Mission Control. The fonts are Geist Sans and Geist Mono,
+not the .pen file's Inter and JetBrains Mono. The theme is dark-first, with a light theme derived from it. Every view must also run against
+`src/renderer/src/mock/mockMux.ts` when `window.mux` is absent, so it can be developed and screenshotted in a plain browser.
+
+Views and routes (hash router):
+
+| Route | View | Design |
+|---|---|---|
+| `#/onboarding` | First launch discovery → import detected accounts (aliases) → connect more accounts (OAuth sign-in + Name this account + optional shell alias) | A `AmE5L`, B `eXacd`, B `ry65w`, B `GFAXV` |
+| `#/home` | Workspace home (greeting, workspaces, recent projects, drop zone, accounts, recent activity) | A `J0H63` |
+| `#/w/<projectId>` | Workspace overview (its sessions, git summary, default account) | A `J0H63` pattern |
+| `#/s/<conversationId>[/<tab>]` | Active session: tabs `chat` · `files` · `git` · `tasks` · `terminal`, right panel Changes + commit + terminal dock | A `SrMh4`, B `smqda` |
+| `#/s/<conversationId>/handoff/<toAccountId>` | Continue with another account (full history · summary · clean) | A `LRtDc` |
+| `#/mission` | Mission Control board | C `HnVxs` |
+| `#/accounts` | Accounts management | C `GGacX`, B `SPkXQ` |
+| `#/settings` | Settings | (design language) |
+| `#/gallery` | Primitive gallery for visual QA | — |
+
+Overlays: the command palette (⌘K, A `hDHZ0`), the account switcher (⌘⇧A, A `HvNQ4`), the New session popover (A `J0H63`), New workspace (add folder / clone URL), the sign-in dialog and the permission prompt.
+
+Renderer data rules (v2):
+- Account badges use `Account.monogram` + `Account.color`; status text and dimming come from `accountAvailability()` (§2b), never ad-hoc checks.
+- Sidebar, home and Mission Control render `projects.summaries()` and patch it from `summaries.changed`; the Changes panel renders
+  `git.status(cwd)` and refetches on `git.changed` while `git.watch(cwd)` is active.
+- The drop zone gets a folder path with `window.mux.pathForFile(file)` and then calls `projects.add`; "paste a Git URL" calls `projects.clone`.
+- The handoff screen is `conversations.handoffPreview` → (optional `regenerateHandoffSummary`) → `continueOn({ mode, package, … })`.
+- Accounts page: an `Account.needsNaming` account shows a "Name <alias>" banner (`openSignIn({ namingAccountId })`); the row menu's
+  "Add shell alias…" (`accounts/ShellAliasDialog`, `canAddShellAlias`: no `shellAlias` and not the default profile) confirms the exact
+  `previewShellAlias` line before `installShellAlias` (offered regardless of `offerShellAliases`, which only governs the sign-in suggestion).
+
+### 6.1 Renderer foundation (`renderer-foundation`)
+
+Query params live after `?` inside the hash: `mock=<scenario>` forces the mock backend even inside Electron, `theme=light|dark` overrides the
+theme (screenshots), `latency=<ms>` slows every mock call. `navigate()` keeps `mock` and `theme`. Mock scenarios: `default` (the design state:
+claude-work limited on "Carer home layout pass"), `limited` (claude and claude-work limited), `near-limit`, `disconnected` (claude-work signed
+out), `empty` (one account, no workspaces), `onboarding` (nothing imported, `onboardingComplete: false`), `running` (the main session runs a tool).
+Onboarding QA knobs (`mock/setupMock.ts`, read once at load): `scan=many` (six candidates covering every status + an orphaned keychain item),
+`scan=none`, `scan=error`, `scan=slow`; `login=error` (sign-ins fail), `login=manual` (completes only after a pasted code; `bad…` is rejected).
+Like AccountService, the mock rejects an import selection with an invalid or clashing alias (changing nothing) and a second relogin while one runs for that account.
+
+| Module | Contents |
+|---|---|
+| `lib/api.ts` | `api` (window.mux or the mock), `hasBridge`, `isMock`, `mockScenario`, `errorMessage(err)` |
+| `lib/router.ts` | `Route` union + `SessionTab`, `parseHash`, `formatRoute`, `navigate(route, { replace?, query? })`, `subscribeLocation`, `readLocation` |
+| `lib/events.ts` | the single `api.onEvent` subscription: `onMuxEvent(cb)`, `onMuxEventType(type, cb)` (use these, never `api.onEvent`) |
+| `lib/shortcuts.ts` | DESIGN §7 registry: `SHORTCUTS`, `shortcutGlyph(id)`, `useShortcut(id, handler)` / `registerShortcutHandler` (LIFO override; return `false` to fall through; a throwing handler is logged and falls through), `installGlobalShortcuts`. Every entry is a ⌘-combo (fires in text inputs too); keys match by the typed Latin character, by physical `code` only for other layouts; while `signIn` is open the default actions pause (event not prevented). R3: `back` (⌘[) → `goBack()`; ⌘O on Mission Control goes back instead of re-opening it; `handleBackEscape(e)` (bubble-phase listener) goes back on `BACK_ROUTES` when no overlay, focused input/terminal, open dialog/menu/listbox or already-prevented Esc. ⌘J on a session (not its Terminal tab) whose right panel is hidden reveals the panel with the dock open; otherwise it toggles `terminalOpen`. ⌘⇧N: route project, else the selection, else `mostRecentProjectId`. Integration: `runShortcut(id, e?)` (view overrides → sign-in pause → default; handlers get `undefined` when the menu triggered it); `MENU_OWNED_SHORTCUTS` (palette, switcher, newSession, newWorkspace, terminal, rightPanel, mission, settings = `MENU_ACCELERATORS`, kept equal by a test) pass through `handleShortcutEvent` untouched once `setNativeMenuShortcuts(true)` (bootstrap, with the Electron bridge), except their key repeats, which are swallowed |
+| `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, `toggleSidebar`, `toggleTheme`, `interruptSession` (session/handoff route), `renameSession` → `uiStore.requestRename`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
+| `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else family + `[1m]` suffix, else family), `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), `DEFAULT_MODEL_VALUE` |
+| `lib/back.ts` | R3: `goBack()` = `uiStore.back(routeUsable)`; `routeUsable(route)` (false for a session no longer in `summaries` or a removed project, once those lists loaded); `backTarget()` (the route goBack opens, undefined = home) |
+| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)` |
+| `lib/format.ts`, `lib/diff.ts`, `lib/highlight.ts`, `lib/accountColor.ts`, `lib/cn.ts` | display formatters (`timeAgo`, `formatLineStats`, …; `formatResetTime` / `formatDuration` / `formatPct` delegate to `shared/usage/format`, `windowPct(w, now)` = `effectiveUsedPct`), patch/string diff rows (hunks read by their declared line counts), lazy shiki tokens (CodeBlock skips > `MAX_HIGHLIGHT_CHARS`), account tints, `cn` |
+| `state/appStore.ts` | `appInfo`, `settings`, `updateSettings`, resolved `theme`, `toggleTheme`, `notices` / `pushNotice` / `dismissNotice` |
+| `state/accountsStore.ts` | `accounts`, `loginAttempts` (login.changed), `refresh(id?)`, `setDefault(id \| null)`, `update`; `useAccount(id)` |
+| `state/usageStore.ts` | `states` by account id (usage.changed), `refresh(id?)`, `rankFor(conversationId, { force? })` (30 s cache, cleared on usage.changed); `useUsage(id)` |
+| `state/setupStore.ts` (renderer-onboarding) | `useSetupStore` (step `discover → import → connect`, `startScan({ force? })`, per-candidate `drafts {alias, import}` (a rescan keeps only the fields the user `edited`), `importSelected`, `importOne` (both no-ops while `importing`), `finish` → `setup.completeOnboarding` + settings), `useSignInStore` (SignInDialog flow `intro → waiting → naming → success`, `error`; subscribes to `login.changed` itself and applies only the current attempt's events, never moving it backwards or dropping a known URL; one `beginLogin` at a time; the dialog cancels a running attempt when closed, re-targeted or unmounted; an alias line is installed only when the checkbox is on, `offerShellAliases` is set and a preview of the alias being saved says it is not defined yet), **resume** (additive; nothing in either store advances or closes a step by itself: only user actions and the dialog's `open`/`reloginAccountId`/`namingAccountId` props change it): `useSetupStore` mirrors `step`, `scan`, `scanRevealed` (DiscoveryStep's checkmarks were shown once; `markScanRevealed`), `drafts`, `edited` and `advancedOpen` into sessionStorage `ONBOARDING_STORAGE_KEY` (`muxcode.onboarding`, try/catch; removed at the start of the flow and after `finish`) and starts from it, so a renderer reload resumes at the same step without a rescan or a second reveal (`parseOnboardingSnapshot` / `readOnboardingSnapshot` / `writeOnboardingSnapshot`: lenient, `import` without a scan falls back to `discover`, drafts only for that scan's candidates); `useSignInStore.reset({ namingAccountId })` opens straight at Name this account for a connected account, `saveName` calls `accounts.confirmNaming` when the alias stayed the same, `skipNaming()` (Skip, or closing on that step) keeps the proposal through `accounts.confirmNaming` (optimistic, never throws); `pendingNamingAccount(accounts)` is the first `needsNaming` account the step was not shown for in this page load (`resetNamingPrompts()` for tests), which OnboardingView opens with `openSignIn({ namingAccountId })` whenever no sign-in dialog is open, pure `validateAlias(alias, taken)`, `emailHintError(hint)` (mirrors main's `isValidEmailHint`), `defaultImport` / `importDefaults`, `draftErrors`, `originLabel`, `candidateStatus`, `stepForLogin`, `tildify` |
+| `state/projectsStore.ts` | `projects`, `summaries`, `recentRepos`, `activity` (projects/summaries/activity/conversation events), `status` + `errors` per resource, `selectedProjectId` / `selectedConversationId` (from the route); `groupSummariesByProject`, `useProject`, `useSummary` |
+| `state/uiStore.ts` | `route`, R3 back stack (`backStack` (previous routes, oldest first, `BACK_STACK_MAX` 20; `setLocation` records the previous route except onboarding/notFound, a route equal to it and tab changes inside one session), `canGoBack`, `previousSessionId`, `back(usable?)` (pops to the newest usable route that differs from the current one, else home; the resulting location change does not push), `BACK_ROUTES` mission/accounts/settings), `commitFocusRequest` / `focusCommitMessage()` (palette "Commit changes"), `renameRequest` / `requestRename(conversationId)` (menu Session › Rename…: the session header's title starts editing), overlays (`paletteOpen`, `switcher {conversationId?}`, `signIn {reloginAccountId?, namingAccountId?}`, `newSession {projectId?}`, `newWorkspaceOpen`; palette / switcher / New session / New workspace replace each other, sign-in closes the first three and stacks over New workspace), `sidebarOpen`, `rightPanelOpen` (+ `selectRightPanelVisible`: auto-hidden < 1180 px), `terminalOpen` / `terminalHeight`, `searchFocusRequest` (⌘F), `setSessionTab`; R2 pane sizes: `sidebarWidth` / `setSidebarWidth(w, persist?)`, `rightPanelWidth` / `setRightPanelWidth(w, persist?)`, `setTerminalHeight(h, persist?)` (preferences clamped to `PANE_SIZES`, persisted as `muxcode.pane.<key>`), `PANE_SIZES` (`sidebar` 200–420/248 collapse < 160, `rightPanel` 280–640/360 hide < 220, `terminalDock` 120–75 %/336, `listPreview` 220–520/300), `MAIN_MIN_WIDTH` 520, `paneStorageKey` / `readPaneSize` / `writePaneSize` (try/catch) |
+| `components/ui/*` | DESIGN §4 primitives (barrel `components/ui/index.ts`); `#/gallery` shows every one and its states. `Dialog` passes `onEscapeKeyDown` / `onPointerDownOutside` / `onInteractOutside` through to Radix (the switcher's inline rename keeps the modal open on Esc; the sign-in dialog ignores background clicks while waiting and on Name this account) |
+| `components/layout/*` | `BackButton {className?}` (R3 "← Back to <session title>" / "Back to Mission Control|Accounts|Settings" / "Back to sessions", tooltip with esc and ⌘[; on Mission Control's toolbar, Accounts and Settings), `AppShell {sidebar?, rightPanel?, titleCenter?, titleBar?}` (resizable side panes, see below), `TitleBar {center?, variant?, right?, sidebarToggle?, rightPanelToggle?}` (R1: no project selector, no connection status), `TitleBarSessionTitle` (default centre: "<session title> · <project>" in text-3 for session/handoff routes), `TitleBarCenter` (a view replaces the title-bar centre while mounted), `ResizablePanes` (`SplitPane`, `ResizeHandle`, `paneRange`, `HANDLE_PX`), `shellLayout` (`computeShellLayout`), `Placeholder` |
+| `components/ui/ResizeHandle.tsx` | R2 handle: 1 px `border` line, 6 px hit area, col-/row-resize cursor, `primary` 40 % on hover/drag, double-click reset, `role="separator"` with `aria-valuenow/min/max`, arrows ±10 px, Home/End; pointer capture, one update per animation frame, no text selection while dragging |
+
+**Resizable panes (DESIGN §0 R2).** Every split uses `SplitPane` from `components/layout/ResizablePanes`:
+`{ direction: 'horizontal' | 'vertical'; side: 'start' | 'end' (which child is sized); storageKey; defaultSize; minSize; maxSize: number | '<n>%'; collapseBelow?; onCollapse?(); size?; onSizeChange?(size, done); minOtherSize?; label?; step?; className?; sizedClassName?; fillClassName?; children: [start, end] }`.
+Uncontrolled panes persist themselves under `muxcode.pane.<storageKey>`; with `size` the owner persists (`done` is false for drag frames).
+Both panes are flex columns (`overflow-hidden`), so give children `flex-1`. A `null`/`false` sized child hides the pane and its handle without remounting the other child.
+The rendered size is clamped to `[minSize, maxSize]` and to the measured container minus `minOtherSize`. Dragging below `collapseBelow` calls `onCollapse` and keeps the size from before the drag.
+`size` is the *preference*: pass the stored value, not a pre-clamped one, so a collapse (and a double-click reset, which reports `defaultSize`) in a cramped container never overwrites it. Keyboard steps and drags report the new rendered size.
+AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and `computeShellLayout` keeps main ≥ 520 px (panes shrink, right first, then the right panel hides, then the sidebar). AppShell passes the stored widths as `size` and the fitted maxima as `maxSize`.
+- **Right panel split** (renderer-panels, `panels/RightPanel`): Changes above, terminal dock below; ⌘J toggles `terminalOpen`.
+  ```tsx
+  <SplitPane direction="vertical" side="end" storageKey="terminalDock" size={terminalHeight} onSizeChange={setTerminalHeight}
+    defaultSize={PANE_SIZES.terminalDock.default} minSize={PANE_SIZES.terminalDock.min} maxSize={PANE_SIZES.terminalDock.max}
+    minOtherSize={120} label="Resize terminal" className="flex-1">
+    <ChangesPanel … />
+    {terminalOpen && <TerminalView conversationId={…} kind="shell" variant="dock" />}
+  </SplitPane>
+  ```
+  As implemented, the dock also steps aside while this session's Terminal tab is on screen. `terminalOpen` is left as it is, and a 32 px bar under the Changes pane moves the terminal back. The same bar shows while the dock is hidden, and a click or ⌘J reopens it.
+- **Panels state (renderer-panels, additive).**
+  - `state/gitStore.ts`:
+    - `useGitStatus(cwd)` watches the cwd while mounted: a ref-counted `git.watch`/`unwatch`, one `git.status` load, and a refetch 250 ms after a burst of `git.changed`. It returns `{ status?, loadStatus, refreshing, error?, version, committing, commitError? }`.
+    - `useGitStore`: `filter` (`all`/`staged`/`unstaged`, shared by the Changes panel and the commit box), `load`, `commit(cwd, message, paths?)` (never throws; a failure sets `commitError` with ANSI escapes stripped; one commit per cwd at a time, a second call resolves `{ ok: false, error: COMMIT_IN_PROGRESS }` without calling git), `loadDiff`.
+    - Pure helpers: `filterChanges`, `sumChanges`, `splitChangePath`, `printablePath`, `cleanGitOutput`, `changeStats`, `commitPlan`, `suggestCommitMessage`.
+    - `CommitBox {cwd, status, sessionTitle?, className?, focusable?}`: a `focusable` box (the Git tab's) focuses its message once per `uiStore.focusCommitMessage()` request, also when it mounts right after the request.
+    - `commitPlan` passes the listed files' paths, so a file that changed after the last refresh is never committed unseen; only filter `all` with more than `COMMIT_EXPLICIT_PATHS_LIMIT` (1000) files commits every change.
+  - The Changes list renders only the rows in view once it has more than 150 files (`visibleChangeRange`); ↑/↓/PageUp/PageDown/Home/End and the drawer's previous / next scroll unrendered rows in.
+  - `state/terminalStore.ts`: terminal sessions per conversation outlive their views, so hiding the dock or switching tabs keeps the shell running.
+    - Actions: `open(conversationId, kind?, { cols, rows, activate })` allows one `claude` terminal per conversation; `reopen`, `close`, `closeAll(conversationId)`, `write`, `resize`, `setActive`, `toggleSplit`, `dismissLimit`.
+    - State per session: `status` (`opening`/`running`/`exited`/`error`), `exitCode`, and `limit` (from `terminal.limit`).
+    - Only one mounted `TerminalView` renders a conversation's terminals. The Terminal tab wins over the dock, and "Show here" claims them.
+    - The xterm instances live in `components/terminal/xtermScreens.ts`, and their DOM moves between views. `close` disposes one; an unmounted view only detaches it.
+    - The dock's automatic shell never takes keyboard focus (typing meant for the composer must not reach a shell); the Terminal tab and explicit actions do.
+    - On `pagehide` the store closes every live pty, so a reload never leaves a `claude` terminal holding the session's writer lock.
+    - Login shells are started and kept only for sessions someone uses: the dock (`TerminalView` variant `dock`, kind `shell`) starts its
+      automatic shell after `DOCK_SHELL_START_DELAY_MS` (400 ms) on screen with the window visible (a quiet placeholder meanwhile; clicking
+      through sessions starts none); the Terminal tab and the Claude TUI start at once. `sweepIdleTerminals(now?)` (every
+      `IDLE_SWEEP_INTERVAL_MS`, 1 min) closes the shells of conversations that no `TerminalView` shows, that are not the routed session, and
+      whose shells saw no input or output since max(opened, last shown, last activity) for `IDLE_TERMINAL_CLOSE_MS` (15 min). Claude TUI
+      terminals are never closed by it.
+  - `DiffDrawer` shows a change's `git.diff` over the main column. Its "Open in Git tab" button navigates to `#/s/<id>/git?file=<repo-relative path>`.
+- **Session state (renderer-session, additive).**
+  - `state/sessionStore.ts`: `useSessionStore` holds `sessions[conversationId] = { status, error?, conversation?, items, index, live?, earlier?, loadingEarlier?, answeredPermissions? }`, `drafts` and `sending`.
+    - `open(id, { force? })` calls `conversations.open(id, { limit: HISTORY_PAGE_ITEMS })` and keeps `earlier`. A `session.items` `reset` replaces the items and sets `earlier` to the event's (none: everything was sent). `session.items` / `session.state` / `conversation.updated` that arrive while it is in flight are replayed on top of the snapshot.
+    - `session.items` `removedIds` are dropped first (`removeItems`, pure). While `earlier` is set, an update for an unknown id older than the first loaded item belongs to the unloaded part and is not appended.
+    - `loadEarlier(id)` (→ `Promise<boolean>`) prepends `conversations.loadEarlier(id, firstItemId)` (duplicates dropped) and replaces `earlier`; a failure pushes an error notice and reopens the newest page. `countMessages(items, earlier?)` and `sessionTasks(items, earlier)` include the unloaded part.
+    - Events are subscribed once, by the first `open` (`ensureSessionEvents`). Updates for sessions that were never opened are dropped.
+    - `upsertItems(items, index, updates, reset?)` (pure) replaces an existing id in place and appends new ids; a batch never duplicates an id.
+    - Actions: `send` (trimmed, one at a time; the user item arrives through `session.items`, never optimistically), `interrupt`, `stop`, `setModel`, `setPermissionMode`.
+    - `respondPermission` removes the request optimistically and restores it on failure; `rename` is optimistic and also patches `projectsStore`.
+      A request id is answered at most once (`answeredPermissions`, the last 50 per session; resolves `false` for a repeat), and a later
+      `session.state` that still lists an answered id (emitted before main processed the answer) has it filtered out. The card also ignores auto-repeated keys.
+    - Hooks: `useSessionEntry(id)`, `useSessionItems(id)`, `useSessionTasks(id)` (`sessionTasks`, memoised), plus `countMessages(items, earlier?)`.
+    - `Transcript {items, running?, empty?, earlier?, onLoadEarlier?, loadingEarlier?}`: once every loaded block renders and `earlier` is set, a "Load N earlier messages" button calls `onLoadEarlier`; the prepended blocks keep the reader on the same content, and the task checklist includes `earlier.taskItems`.
+  - The transcript grouping is pure and reusable: `components/session/chat/blocks.ts` (`buildTranscript(items) → { blocks, children }`), `chat/toolInfo.ts` (tool verb/target/meta, `editHunks` from `structuredPatch` (line counts recounted from the lines) or the input, cached per item, a replacement hunk past `MAX_DIFF_EDITS` 1 500 line edits; `bashOutput` and `stripAnsi`), `chat/mentions.ts` (`composePrompt`: the composer sends file chips as a trailing line of `@path` mentions, quoted when the path has spaces; `parsePrompt` turns that line back into chips; an unquoted mention runs to the next whitespace, like the CLI's).
+  - Rendering limits: Bash output shows 12 lines / 2 000 chars collapsed and 64 000 chars expanded (Copy output copies all); a streaming text block re-renders its markdown at most every `clamp(chars / 200, 16, 200)` ms and highlights code once committed.
+  - The Git tab reads `?file=<repo-relative path>` from the route to preselect a file, and reuses `panels/CommitBox` under its list.
+- **List | preview** (renderer-session Files tab, renderer-panels/renderer-session Git tab), self-persisting, one key per tab:
+  ```tsx
+  <SplitPane direction="horizontal" side="start" storageKey="filesTab.list" defaultSize={PANE_SIZES.listPreview.default}
+    minSize={PANE_SIZES.listPreview.min} maxSize={PANE_SIZES.listPreview.max} minOtherSize={240} label="Resize file list" className="flex-1">
+    <FileList … />
+    <FilePreview … />
+  </SplitPane>
+  ```
+  Use `storageKey="gitTab.list"` for the Git tab. `#/gallery` has a live demo of both recipes.
+
+Component ownership and final props. `App.tsx` routes to them and mounts the overlays from `uiStore`; owners replace the bodies but keep the props.
+
+| Component (`src/renderer/src/components/…`) | Props | Owner |
+|---|---|---|
+| `onboarding/OnboardingView` | none | renderer-onboarding |
+| `onboarding/SignInDialog` | `{ open; onOpenChange(o); reloginAccountId?: string; namingAccountId?: string; onSuccess?(accountId: string) }` | renderer-onboarding |
+| `sidebar/Sidebar` | none | renderer-home |
+| `home/HomeView` | none | renderer-home |
+| `home/WorkspaceView` | `{ projectId: string }` | renderer-home |
+| `home/NewSessionPopover` | `{ projectId: string; open; onOpenChange(o) }` | renderer-home |
+| `home/NewWorkspaceDialog` | `{ open; onOpenChange(o) }` | renderer-home |
+| `accounts/AccountsView` | none | renderer-home |
+| `settings/SettingsView` | none | renderer-home |
+| `session/SessionView` | `{ conversationId: string; tab: 'chat' \| 'files' \| 'git' \| 'tasks' \| 'terminal' }` | renderer-session |
+| `panels/RightPanel` | `{ conversationId: string }` | renderer-panels |
+| `terminal/TerminalView` | `{ conversationId: string; kind: 'shell' \| 'claude'; variant: 'dock' \| 'tab' }` | renderer-panels |
+| `switcher/AccountSwitcher` | `{ open; onOpenChange(o); conversationId?: string }` | renderer-switching |
+| `handoff/HandoffView` | `{ conversationId: string; toAccountId: string }` | renderer-switching |
+| `palette/CommandPalette` | `{ open; onOpenChange(o) }` | renderer-switching |
+| `mission/MissionControlView` | none | renderer-switching |
+
+Models and usage details (integration): the session header's model pill and menu list the session account's `Account.models` (label =
+the chosen model's display name, "Default" for the plan default, the running `system/init` model as tooltip; an account not probed yet
+shows "…'s model list appears once MuxCode has checked the account" with a "Check now" item, never a fallback list). The New session
+popover has a Model select with the chosen account's models (default: the plan default; switching to an account without the pick falls
+back to its default; `model` is passed to `conversations.create` unless it is the default), and other accounts' options say "no <model>".
+The account switcher marks accounts whose list lacks the session's model ("No Fable"), and the handoff screen names the model from the
+source account's list. `UsageMini {details}` adds a tooltip with every window ("Fable weekly 23% · resets Thu 9:00 PM") and
+`ModelUsageMini` lists the model-scoped windows ("Fable 23%") under the Accounts view's usage column. The mock (`mock/data.ts`) carries
+the CLI 2.1.273 lineup, the Team account (claude-work) has no Fable, "Availability sync fix" runs on Fable, and claude has a Fable weekly
+window.
+
+Mock fidelity (gate): `usage.rankFor` is the shared `rankAccounts` (one candidate per account, the current one last), tasks are
+`tasksFromItems`, window labels follow `windowLabel` ("Session", "Weekly"), `conversations.remove` drops the record, `regenerateHandoffSummary`
+rejects a policy block or an unacknowledged org crossing, a clean `continueOn` without a message sends "Let's continue working on this
+project.", `beginLogin` rejects an unusable email hint, and `installShellAlias` rejects an alias name another account's alias already uses.
+Like AccountService, a mock sign-in creates its account with `needsNaming`, which `accounts.update` (alias), `accounts.confirmNaming` and a
+re-import clear.
+The renderer's handoff store blocks Regenerate until the org notice is acknowledged (`regenerateBlocker(target, usage, now?, { crossOrg,
+acknowledged })`) and passes `{ acknowledgeCrossOrg: true }`. The sidebar's "Remove from MuxCode" calls `conversations.remove`; archive and
+remove also close the session's terminals (`terminalStore.closeAll`). A session with an app-created worktree has "Remove worktree…" in its
+row menu: `sidebar/RemoveWorktreeDialog` loads `git.previewRemoveWorktree`, lists the uncommitted changes and the ignored files that are
+deleted, and removes with `force` only when those lists were shown non-empty ("Delete files and remove"; a clean one "Remove worktree").
+`ConfirmDialog` gains `confirmDisabled`. `BackButton` names a project overview target ("Back to Harbor"), and Settings shows it while its
+settings load (R3).
+
+Mock ownership (`src/renderer/src/mock/`, composed by `mockMux.ts` over `context.ts` + `data.ts`, all renderer-foundation; `createMockMux` wraps every group method so it always returns a promise, like `ipcRenderer.invoke`, and a synchronous throw in a slice becomes a rejection): `setupMock.ts`
+(setup.*, login, shell aliases) renderer-onboarding · `sessionMock.ts` (conversations.* except handoff, files.*) renderer-session ·
+`gitMock.ts` + `terminalMock.ts` renderer-panels · `handoffMock.ts` (previewSwitch, handoffPreview, regenerateHandoffSummary, continueOn,
+usage.rankFor) renderer-switching.
+
+---
+
+## 7. Fake CLI for tests (`tests/fixtures/fake-claude.mjs`)
+
+This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of CLI 2.1.273 MuxCode uses.
+Its header comment is the full reference (every env var and control file). Summary:
+- **Profile resolution** as TF 1.1: `CLAUDE_CONFIG_DIR` (non-empty) else `$HOME/.claude`; global config `<dir>/.config.json` if present, else
+  `$HOME/.claude.json` (default) or `<dir>/.claude.json` (custom). "Logged in" = `oauthAccount` present and no `<dir>/.fake-logged-out` marker.
+- **Safety guard:** exits 3 before touching anything if the profile dir or global config resolves to the real `~/.claude*` or `~/.claude.json`
+  (checked against `os.userInfo().homedir`, whatever `HOME` says). With `BROWSER` unset it launches nothing.
+- **Behaviour switches:** `FAKE_CLAUDE_SCENARIO` = `ok` (default) | `limit_on_first_turn` | `limit_after_n` (with `FAKE_CLAUDE_LIMIT_AFTER`) |
+  `permission` | `auth_failed` | `slow` | `todo` (a TodoWrite call with 1 completed / 1 in progress / 1 pending todo, its successful
+  tool_result, then a reply) | `edit` (an Edit call, no permission prompt, that really appends ` // edited` to the first line of
+  `FAKE_CLAUDE_EDIT_FILE`, cwd-relative, default `src/app.ts`, with the CLI's structured result; a missing file is a tool error); a `<dir>/.fake-scenario` file beats the env var and is re-read every turn. Also `FAKE_CLAUDE_LIMIT_TYPE`,
+  `FAKE_CLAUDE_LIMIT_TEXT`, `FAKE_CLAUDE_HANG=<subtypes>` (never answer those control requests), `FAKE_CLAUDE_EXIT_ON_START`, `FAKE_CLAUDE_DELAY_MS`,
+  `FAKE_CLAUDE_AI_TITLE` (an `ai-title` record after a process's first ok reply),
+  `FAKE_USAGE_JSON` / `.fake-usage.json`, `FAKE_MODELS_JSON` / `.fake-models.json`, `.fake-subscription`.
+- **`FAKE_CLAUDE_LOG`:** one JSON line per invocation: `{argv, cwd, CLAUDE_CONFIG_DIR (null = unset), CLAUDE_CODE_ENTRYPOINT, hasUser, hasHome, leakedKeys, pid}`.
+  `leakedKeys` lists every `CLAUDE*`/`ANTHROPIC_*` key except the ones the TF 1.5 recipe sets (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_ENTRYPOINT`,
+  `CLAUDE_AGENT_SDK_CLIENT_APP`), plus `AI_AGENT`, `NODE_OPTIONS` and `DEBUG` (§0 rule 3). Integration tests should assert it is `[]` and that `CLAUDE_CODE_ENTRYPOINT` is `sdk-ts`.
+- **`auth status [--text]`** (TF 1.6): the signed-out/signed-in JSON shapes, exit 0/1. `ANTHROPIC_API_KEY` adds `apiKeySource` and nulls
+  `subscriptionType`; token env vars give `authMethod: oauth_token`.
+- **`auth login [--claudeai|--console] [--email] [--sso]`** (TF 1.8): a real `127.0.0.1` `/callback` listener (404 elsewhere; 400 + exit 1 for a
+  missing code or wrong state), runs `BROWSER <auto URL>` as a single executable, prints the three TF lines (prompt without trailing newline),
+  wraps the manual URL in OSC-8 when a TF trigger env var is set, and accepts `code#state` on stdin (`badcode#…` fails with the 400 message; a line
+  without `#` prints "Invalid code" and keeps waiting; EOF is ignored). `FAKE_LOGIN_AUTO_COMPLETE_MS` (alias `FAKE_LOGIN_DELAY_MS`) completes
+  it on a timer. On success it writes `oauthAccount` (email from `FAKE_LOGIN_EMAIL` or `--email`; uuids derived from email/org so a re-login
+  keeps `accountUuid`), prints `Login successful.` and exits 0. `auth logout` clears `oauthAccount` + account caches and `.credentials.json`.
+- **Stream-json mode** (TF 5.6): `initialize` → `account {email, organization, subscriptionType: "Claude Max"…, apiProvider}` + models (default:
+  the CLI 2.1.273 lineup `default` "Default (recommended)", `opus[1m]` "Opus (1M context)", `claude-fable-5-1[1m]` "Fable", `sonnet`, `haiku`
+  with the real descriptions; `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. a Team profile without Fable);
+  `get_usage` → TF 4.3 shape (writes `cachedUsageUtilization` at most every 5 min); `interrupt`, `set_model`, `set_permission_mode`,
+  `get_context_usage`, `rename_session` (writes `custom-title`), `list_models`, `mcp_status` → success; unknown subtype →
+  `Unsupported control request subtype: <x>` and the process keeps running. `sessions/<pid>.json` is written at startup and removed on
+  exit/SIGTERM (143)/SIGINT; closing stdin while idle exits 0.
+  - A user message → `session_state_changed running`, `system/init` (session id = `--session-id`, a new uuid, or the resume/fork rules),
+    `rate_limit_event` (TF 4.2 units: fractions, epoch s), `stream_event` deltas with `--include-partial-messages`, one `assistant` frame per
+    block, optional `tool_use` + `can_use_tool` (scenario `permission`; auto-denied without `--permission-prompt-tool stdio`), `result`, `idle`.
+    The ok reply is `Echo: <prompt>`; a "codeword" question answers from the earliest user record in the loaded chain.
+  - Limit scenarios: `rate_limit_event` `rejected`, a synthetic `assistant` frame with `error:"rate_limit"` (no `quotaLimits` on the wire),
+    `result {subtype:"success", is_error:true, api_error_status:429}`, and a JSONL record with `isApiErrorMessage`, `apiErrorStatus` and `quotaLimits`
+    (the Fable variant carries `errorDetails` instead).
+  - Transcripts are compact JSONL at `<config>/projects/<slug(realpath cwd)>/<sid>.jsonl`. `--resume <id>` searches only the active profile
+    (slug dir, long-slug siblings, then a unique cross-project match); `--resume <abs path>` appends in place when the basename is `<sid>.jsonl`,
+    otherwise writes `dirname/<sid>.jsonl`; `--fork-session` copies the chain into the **current** profile with `sessionId` and `cwd` rewritten.
+    Not found → stderr `No conversation found with session ID: <id>` + a stream-json `error_during_execution` result, exit 1.
+    `--no-session-persistence` keeps the chain in memory only (no transcript is written), as the handoff one-shot expects.
+    `--session-id` with `--resume` but without `--fork-session` → the TF 3.4 error.
+- Also `-p` print mode and a minimal line-based interactive mode (no TUI) for node-pty terminal tests. Without `--input-format stream-json`,
+  `-p`/`--print`, `--version` or a subcommand it dispatches to `tests/fixtures/fake-claude-interactive.mjs` (banner with the profile —
+  `CLAUDE_CONFIG_DIR` set or unset —, the resume target, `TERM`/`COLORTERM`/`MUXCODE_SESSION_ID` and the pty size; echo when stdin is not a
+  tty; the same engine, scenarios and resume/fork rules; `exit` or EOF exits 0, SIGHUP 129; a resize prints `[resized <c>x<r>]`).
+
+---
+
+## 8. Build & scripts
+
+```text
+npm run dev          electron-vite dev
+npm run build        electron-vite build
+npm run typecheck    tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json
+npm test             vitest run (unit + integration with fake CLI)
+npm run test:e2e     playwright test (Electron, fake HOME + fake CLI)
+npm run test:live    MUXCODE_LIVE=1 vitest run tests/live   (real accounts; haiku; scratch cwd)
+npm run dist         electron-builder --mac dmg --arm64
+
+helpers
+npm run dev:web      vite --config vite.renderer.config.ts   (renderer in a plain browser against the mock)
+npm run build:web    vite build --config vite.renderer.config.ts   (-> out/renderer-web, not packaged)
+npm run check:native ELECTRON_RUN_AS_NODE=1 electron scripts/check-native.cjs   (node-pty under Electron's ABI)
+npm run check:terminal ELECTRON_RUN_AS_NODE=1 electron scripts/check-terminal.cjs   (fake claude TUI through real node-pty, resume + fork)
+node tests/fixtures/fake-claude.smoke.mjs   self-test of the fake CLI (plain node, temp HOMEs only)
+pretest:e2e, predist electron-vite build   (so e2e and dist always use a fresh out/)
+postinstall          electron-builder install-app-deps   (rebuild node-pty for Electron)
+```
+
+---
+
+## 9. Changelog
+
+- **v2 (design-driven scope, folded in by `contracts-v2`).** Domain additions in §2 (MCP servers, shell aliases, monograms, availability,
+  worktrees, handoff modes/packages, session summaries, activity, git/files/tasks, settings), account helpers §2b, chat item flags and
+  derived views §3, IPC additions §4 (`accounts.setDefault/previewShellAlias/installShellAlias/mcpServers`,
+  `projects.recentRepos/clone/summaries`, `conversations.handoffPreview/regenerateHandoffSummary/tasks`, `continueOn` modes, `create` worktrees,
+  `git.*`, `files.*`, `activity.list`, `terminal.open` kind, `pathForFile`, events `activity.added`/`git.changed`/`summaries.changed`/`projects.changed`),
+  and modules §5.1c, §5.11–§5.16 plus the extended §5.6, §5.8, §5.9 and §5.10. Build notes: `docs/BUILD-NOTES.md` §6.
+- **v2 review (adversarial pass on `contracts-v2`).** `IPC_CHANNELS` duplicates now fail the typecheck too (§4). §2b: model-scoped
+  limits are `near_limit` ("Opus limited · resets …"), not `limited` (TF 4.5); a reset shows its weekday unless it falls on today's local
+  date; monogram edge cases pinned (`x`→X, `ß`→S, NFC). §3: `missionStatus` precedence is awaiting > running > review, and `review` needs
+  phase `idle` again (as in the original §9.3 draft); `missionActivity` puts a pending permission first. §4: main-side cwd guard for
+  `git.*`/`files.*`. §5.1c: path settings must be absolute; `app.updateSettings` validates through `migrateSettings`. §5.9: the shell
+  terminal drops `CLAUDE_CODE_ENTRYPOINT`/`CLAUDE_AGENT_SDK_CLIENT_APP`. §5.11: git's repository-selecting env vars are removed and
+  renderer arguments cannot become options. §5.14: exact global-config path for the default profile; exact alias-line escaping.
+- **git/files/repos implementation.** §5.11: `git.diff` without `staged` is working tree vs HEAD (explicit `true`/`false` keep the
+  `--cached`/index meanings); status uses `-uall --find-renames` and the empty tree for repos without commits; a partial commit uses
+  `commit --only` so other staged changes stay staged; worktree dirs get a `-2` suffix when taken; the watch also covers a linked
+  worktree's git dir and ignores `node_modules`; git's env also drops the SDK markers. §5.12: nested repositories list from disk; deleted
+  files are skipped. §5.13: `Library` and symlinked dirs are skipped, `.git` files are followed.
+- **git/files/repos adversarial review.** §5.11: a subset commit may include files staged as new (or as a rename target) and then deleted;
+  `branches` sorts by name whatever `branch.sort` says; rename-with-rewrite counts, UTF-8-safe patch truncation, worktree-add races (per-dir
+  serialisation, orphan branch cleanup). §5.12: `ls-files` cache dropped on `'changed'`; no `size` for symlinks; `.git` files hidden;
+  `read` opens with `O_NOFOLLOW | O_NONBLOCK` and checks the opened handle. §5.13: bare repositories skipped; 10 s scan budget.
+- **accounts implementation.** §5.6 "Implemented behaviour (accounts)" and §5.14 notes:
+  - rcParser accepts dashed alias names and keeps quoted literals.
+  - The scanner gains `scanSystemWith`, spelling and literal-`~` warnings, an `error` candidate for aliases to `~/.claude`, launchctl only for the real home, and a status precedence.
+  - LoginRunner gains `startWith(null)` (default-profile relogin), `urlToOpen`, `waitForExit`, `dispose` and `awaiting_code` after a rejected paste.
+  - AccountService: `importCandidates` resolves with every account; a login reports `verifying` until the post-login checks finish; created dirs are removed after a failed attempt only while they hold no credentials; duplicates are recomputed across accounts.
+  - Shell aliases are appended (symlink- and mode-safe) and renamed by atomic replace.
+- **accounts adversarial review.** §5.6: rcParser skips here-documents; a scan duplicate only replaces `ready` (as documented); a literal
+  `'~/.claude'` warns on the default candidate; LoginRunner accepts a URL without a trailing newline after 250 ms, validates `--email`
+  hints (`isValidEmailHint`) and matches "Invalid code" across stderr chunks; `removeAppOwned` refuses `/` and symlinked dirs. §5.14:
+  install rejects a same-named alias that passes a literal `~` spelling; multi-alias lines count as definitions.
+- **sessions implementation (SessionManager + handoff).** §1: new `sessions/history.ts`, `sessions/notifier.ts`. §2/§9.4: `Conversation.titleSource`
+  added to models.ts; ConversationStore `renameConversation` sets `'user'`, new `setAutoTitle`, `titleSource` validated on load. §5.8:
+  SessionManager gains `lock`, `notifier`, `rename`, `importDiscovered`, `activeTimerCount` and the `'auth-failed'` event, plus the
+  "SessionManager (implemented)" notes; `clean` continuations send "Let's continue working on this project." when no message is given
+  (was: no frame). §5.16: section format and render rules, `HANDOFF_PREAMBLE`, `regeneratePrompt`; `regenerateHandoffSummary` falls back
+  to the local package with a notice. §7: fake CLI `FAKE_CLAUDE_AI_TITLE`.
+- **sessions adversarial review.** §5.8: a racing send/continueOn can no longer orphan a process (continueOn waits for a start in flight; a
+  spawn never replaces a live process); continueOn interrupts a still-running source turn (the `switching` phase had hidden it), cancels a
+  scheduled resume, validates and renders its input before stopping the source, and searches `projects/*/` for a moved source transcript
+  before falling back to `clean`; `stop`/`releaseForTerminal` cancel a scheduled resume and `releaseForTerminal`/`scheduleResumeAtReset`
+  reject while switching; `memory_paths.auto` is only a hint (git-root slug, TF 3.1); model-scoped blocks only block sessions on that
+  model; a limited session keeps phase `limited` after a restart (summaries status `awaiting`); fork dedupe applies to fork segments
+  only; `regenerateHandoffSummary` enforces the project policy; every stderr-derived UI string is redacted (`stderrForUi`). §5.16: malformed
+  renderer package items and non-string messages are ignored.
+
+- **gate (integration pass).** §4: new `conversations.remove(id)` (20 conversation channels; ConversationStore `removeConversation`,
+  SessionManager `remove`) and `regenerateHandoffSummary(id, to, { acknowledgeCrossOrg? })` (the excerpt is conversation content, §0 rule 7).
+  §2b: `crossesOrgBoundary` moved to `src/shared/accounts.ts` (one rule for SessionManager, TerminalManager, renderer mock); billing blocks of a
+  model window kind are `near_limit`; reset labels use `formatResetTime` (date form a week or more away). §5.8: `importDiscovered` re-scans
+  and matches `transcriptPath` instead of trusting renderer input. §5.10: IPC table rows for `remove`, archive (stop first) and `continueOn`
+  with a claude terminal open. §5.11: `commit` refuses conflicted files. §5.12: "outside the project". §6.1: R3 back stack, `BackButton`, Esc/⌘[/⌘O back, ⌘J reveals a hidden right
+  panel on a session, commit-message focus request, Dialog pass-throughs, mock fidelity. §7: the fake honours `--no-session-persistence`.
+  §8: `npm run check:terminal`. `TerminalManagerOptions`/`switchAccount` additions pinned in `contracts.test.ts`.
+
+- **integration (backend wired).** §4: `menu` MuxEvent, `MenuAction`, `MENU_ACTIONS`, `MENU_ACCELERATORS`. §5.10 (replaces the §5.10b
+  checklist): `services.ts` `createServices` (service graph, event stream, per-window handlers, startup notices, quit sequence),
+  `ipc/handlers.ts` (every MuxApi method, `satisfies MuxHandlers`; cwd guard, URL scheme and absolute-path guards), `registerIpc` accepts a
+  per-sender resolver, `index.ts` (single instance, window bounds in `window-state.json`, trusted-sender check, deferred handlers while the
+  services start, Dock re-open, bounded quit), `menu.ts` (native menu), `git/gitBinary.ts` (first non-stub git; stub without developer
+  tools → notice), login-shell capture retried in the background after a fallback, `MUXCODE_KEYCHAIN_FILE` / isolated `MUXCODE_HOME`.
+  §5.3: `createJsonFileKeychain`. §5.8: `SessionManager.liveState`; `continueOn` does not force a model the target account's list lacks.
+  §6.1: `lib/menuActions.ts`, `lib/models.ts`, `runShortcut` / `MENU_OWNED_SHORTCUTS`, `uiStore.renameRequest`; model pickers and usage
+  details from the CLI's own lists. §7: fake CLI default models = the 2.1.273 lineup.
+
+- **hardening (gate MEDIUM issues).** §3: retracted CLI output (`supersedes`, `model_refusal_fallback.retracted_message_uuids`) is evicted
+  (`takeRemovedIds`), with an info note for a main-thread fallback; structured tool results are capped at `MAX_STRUCTURED_CHARS`
+  (`capStructured`, `structuredTruncated`); new `transcript/window.ts` (`historyWindow`, `earlierHistory`, `countMessages`, `taskSeed`,
+  `HISTORY_PAGE_ITEMS`); `lastTurnMadeEdits`. §2: `WorktreeRemovalPreview`. §4: `session.items.removedIds`; `conversations.open(id, { limit })`
+  → `OpenConversationResult` with `earlier: EarlierHistory`; new `conversations.loadEarlier` (21 conversation channels) and
+  `git.previewRemoveWorktree` (8 git channels); `removeWorktree` needs `force` for ignored files too. §5.4: the CLI runs in its own process
+  group and SIGKILL escalation kills the group (`processGroup.ts`); LoginRunner too. §5.8: history pages, removals flushed as `removedIds`,
+  "Ready to review" only for the session whose last turn edited files, `previewRemoveWorktree` / `assertWorktreeRemovable`. §5.9:
+  `withGroupKill` for node-pty. §5.10: `git.removeWorktree` refuses before stopping anything, then closes the session's terminals. §5.11:
+  `ignoredFiles`, `worktreeRemovalPreview`. §6.1: Load earlier messages, lazy dock shell + idle shell sweep, Remove worktree dialog, R3
+  verified (Back button while Settings load, project overview label). §7: fake CLI scenario `edit`.
+- **E2E journeys (real app + fake CLI).** Eight Playwright `_electron` journeys (`tests/e2e/journeys`, harness `tests/e2e/support`;
+  BUILD-NOTES §9). Fixes they revealed: §5.8 `SessionManagerOptions.onInitialize` + §5.10 wiring (a session started before its account's
+  first probe left `Account.models` empty, so the model pill showed the raw model id); Mission Control title plurals; the permission prompt
+  shows a project-relative blocked path; a limit card of an account the session left has no "Options in the banner" action; Home's Recent
+  activity names a connected account by its current alias (the entry is written before Name this account). §7: fake CLI scenario `todo`.
+- **security-privacy pass.** §4: `RemoveWorktreeOptions` (`git.removeWorktree` force needs the reviewed lists); `respondPermission`
+  `updatedPermissions` limited to the request's suggestions (`shared/permissions.ts`). §5.8: `assertCanContinueOn`,
+  `assertWorktreeRemovable(id, opts)` (re-checked after the stop), `stderrForUi` moved to `claude/stderrForUi.ts` and applied to the probe,
+  auth status, LoginRunner and regenerate errors. §5.9: both terminal kinds enforce `allowedAccountIds`; the claude kind rejects an account
+  that needs sign-in. §5.10: per-window release on `did-navigate` / main-frame error page / crash / destroy (`pageLifecycle.ts`), not on
+  `did-start-navigation`; renderer drop guard; `continueOn` (summary/clean) checks before closing only the Claude terminal; renderer
+  permission requests denied. §5.14: rename refuses non-UTF-8 and hard-linked rc files. BUILD-NOTES §7: CSP `connect-src 'self'` in
+  production (localhost only while serving).
+- **correctness review (chat vs Claude terminal).** §4: `session.items.earlier` with `reset`. §5.8: `refreshHistory`; the history
+  freshness check runs in every call that uses the items (not only `open`), a re-read pushes a `reset`, and the key is re-taken when the
+  chat process exits; the idle state drops a limit of an account the session left (terminal `switchAccount`); a `setMode` "Always allow"
+  is stored; `contextTokens` from the latest assistant frame (not the turn's summed `result` usage); `stop` cancels a switch in flight and a
+  failing store write after `initialize` kills the new process; concurrent `importDiscovered` calls share one record. §5.9:
+  `TerminalManagerOptions.usage`; `switchAccount` refuses a limited target and follows the chat model rules (tail model, no model the
+  target lacks); a claude terminal exit calls `sessions.refreshHistory`. `@shared/usage/rank`: `blockAppliesToModel`, `activeBlockFor`,
+  `modelOffered`.
+
+### 9.4 UI revision 1 (owner feedback, see DESIGN.md §0)
+- **`Conversation.titleSource: 'auto' | 'user'`** (additive; default `'auto'`).
+- **SessionManager auto-titles.** While `titleSource === 'auto'`, it updates `conversation.title` from:
+  - (a) the newest `ai-title` record in the session transcript, whether it appears as a tailed record or a stream frame;
+  - (b) failing that, the first user prompt trimmed to a single line of 80 characters.
+- **`conversations.rename(id, title)`** sets `titleSource: 'user'`. When a process is live it also sends the `rename_session {title}` control request, and emits `conversation.updated` and `summaries.changed`.
+- **Imported sessions** start with the `extractTitle()` result. A title that came from a `custom-title` record counts as `'user'`.
+- **No workspace selector.** The UI never needs a "current workspace" concept beyond the selected session's project. The title bar shows the session title and project name only.
+- **Every pane is resizable.** Use `components/layout/ResizablePanes` (DESIGN.md §0 R2).
+
+- **R3 (DESIGN.md §0, implemented by the gate):** the Mission Control, Accounts and Settings routes render inside AppShell with the Sidebar, show a Back button, and support ⌘O, Esc and ⌘[. `uiStore` keeps a back stack (`back()`, `canGoBack`, `previousSessionId`); see §6.1 `uiStore`, `lib/back.ts`, `BackButton`.

@@ -1,0 +1,480 @@
+// Projects + conversations + segments persistence (docs/ARCHITECTURE.md §5.8).
+// Owns <userData>/projects.json and <userData>/conversations.json (via JsonStore: atomic, debounced). App data only: never touches transcripts.
+// Serves MuxApi `projects.list/add/update/remove`, the app-side half of `projects.sessions`, `conversations.importDiscovered`,
+// `conversations.rename`, `conversations.archive`; SessionManager uses createConversation (conversations.create, §5.8) and the segment API.
+// Every getter returns a copy, so callers cannot change stored state without going through the mutators.
+
+import { EventEmitter } from 'node:events';
+import { promises as fsp } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import type { AccountId, Conversation, EffortLevel, PermissionMode, Project, Segment, SegmentEndReason, WorktreeInfo } from '@shared/models';
+import { isEffortLevel } from '@shared/effort';
+import type { ProjectPatch } from '@shared/ipc';
+import { JsonStore } from '../store/jsonStore';
+
+export type { ProjectPatch };
+
+export interface ProjectsFile { version: 1; projects: Project[] }
+export interface ConversationsFile { version: 1; conversations: Conversation[] }
+
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort'>>;
+
+export interface NewConversationInput {
+  projectId: string;
+  cwd?: string;                      // default: worktree?.path ?? project path
+  title?: string;                    // default: "New session"
+  model?: string;
+  permissionMode: PermissionMode;
+  origin: Conversation['origin'];
+  initialAccountId?: AccountId;
+  worktree?: WorktreeInfo;
+  effort?: EffortLevel | null;       // null/undefined: not stored (the model's default)
+}
+
+export type NewSegmentInput = Omit<Segment, 'id' | 'index'>;
+
+export interface ConversationStoreOptions {
+  dir: string;                       // paths.userDataDir()
+  debounceMs?: number;
+  now?: () => number;
+  newId?: () => string;
+  realpath?: (p: string) => Promise<string>;
+}
+
+export const DEFAULT_CONVERSATION_TITLE = 'New session';
+
+const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const clone = <T>(v: T): T => structuredClone(v);
+
+/** One-line title: whitespace collapsed, trimmed. */
+function cleanTitle(title: string): string {
+  return title.replace(/\s+/g, ' ').trim();
+}
+
+const nonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+
+function isWorktreeInfo(v: unknown): v is WorktreeInfo {
+  return isObject(v) && nonEmptyString(v.path) && path.isAbsolute(v.path) && typeof v.branch === 'string'
+    && typeof v.baseBranch === 'string' && typeof v.createdByApp === 'boolean';
+}
+
+/**
+ * The valid part of a ProjectPatch. Patches arrive from the renderer (projects.update), so only the four ProjectPatch keys pass:
+ * `path`/`id` must never change, because the IPC cwd guard trusts `Project.path` (§4). A key set to undefined or null clears an
+ * optional field; a value of the wrong type is ignored; `name` cannot be cleared or blank.
+ */
+function sanitizeProjectPatch(patch: unknown): Record<string, unknown> {
+  const src = isObject(patch) ? patch : {};
+  const out: Record<string, unknown> = {};
+  if ('name' in src && typeof src.name === 'string' && cleanTitle(src.name)) out.name = cleanTitle(src.name);
+  if ('defaultAccountId' in src) {
+    if (src.defaultAccountId == null) out.defaultAccountId = undefined;
+    else if (nonEmptyString(src.defaultAccountId)) out.defaultAccountId = src.defaultAccountId;
+  }
+  if ('allowedAccountIds' in src) {
+    if (src.allowedAccountIds == null) out.allowedAccountIds = undefined;
+    else if (Array.isArray(src.allowedAccountIds)) out.allowedAccountIds = src.allowedAccountIds.filter(nonEmptyString);
+  }
+  if ('lastOpenedAt' in src) {
+    if (src.lastOpenedAt == null) out.lastOpenedAt = undefined;
+    else if (typeof src.lastOpenedAt === 'number' && Number.isFinite(src.lastOpenedAt)) out.lastOpenedAt = src.lastOpenedAt;
+  }
+  return out;
+}
+
+/** The valid part of a ConversationPatch (same rules; `title` and `permissionMode` cannot be cleared; `cwd`/`segments`/ids never pass). */
+function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
+  const src = isObject(patch) ? patch : {};
+  const out: Record<string, unknown> = {};
+  if ('title' in src && typeof src.title === 'string' && cleanTitle(src.title)) out.title = cleanTitle(src.title);
+  if ('permissionMode' in src && nonEmptyString(src.permissionMode)) out.permissionMode = src.permissionMode;
+  for (const key of ['model', 'initialAccountId'] as const) {
+    if (!(key in src)) continue;
+    if (src[key] == null || src[key] === '') out[key] = undefined;
+    else if (typeof src[key] === 'string') out[key] = src[key];
+  }
+  if ('archived' in src) {
+    if (src.archived == null) out.archived = undefined;
+    else if (typeof src.archived === 'boolean') out.archived = src.archived;
+  }
+  if ('effort' in src) {
+    // null (or undefined) clears it: the model's default effort. An unknown level is ignored.
+    if (src.effort == null) out.effort = undefined;
+    else if (isEffortLevel(src.effort)) out.effort = src.effort;
+  }
+  if ('worktree' in src) {
+    if (src.worktree == null) out.worktree = undefined;
+    else if (isWorktreeInfo(src.worktree)) {
+      const { path: wtPath, branch, baseBranch, createdByApp } = src.worktree;
+      out.worktree = { path: wtPath, branch, baseBranch, createdByApp };
+    }
+  }
+  return out;
+}
+
+/** Sets or (for `undefined`) deletes each key present in `patch`. */
+function applyPatch(target: Record<string, any>, patch: Record<string, any>, required: readonly string[] = []): void {
+  for (const key of Object.keys(patch)) {
+    const value = patch[key];
+    if (value === undefined) {
+      if (!required.includes(key)) delete target[key];
+    } else {
+      target[key] = isObject(value) || Array.isArray(value) ? clone(value) : value;
+    }
+  }
+}
+
+/** Keeps the first entry for each id. */
+function uniqueById<T extends { id: string }>(list: T[]): T[] {
+  const seen = new Set<string>();
+  return list.filter((x) => {
+    if (seen.has(x.id)) return false;
+    seen.add(x.id);
+    return true;
+  });
+}
+
+export function migrateProjectsFile(raw: unknown): ProjectsFile {
+  if (!isObject(raw)) throw new Error('projects.json: not an object');
+  const list: unknown[] = Array.isArray(raw.projects) ? raw.projects : [];
+  const projects = uniqueById(list.filter((p): p is Project => isObject(p) && typeof p.id === 'string' && typeof p.path === 'string'))
+    .map((p) => ({ ...p, name: typeof p.name === 'string' && p.name ? p.name : path.basename(p.path) || p.path,
+      addedAt: typeof p.addedAt === 'number' ? p.addedAt : 0 }));
+  return { version: 1, projects };
+}
+
+export function migrateConversationsFile(raw: unknown): ConversationsFile {
+  if (!isObject(raw)) throw new Error('conversations.json: not an object');
+  const list: unknown[] = Array.isArray(raw.conversations) ? raw.conversations : [];
+  const conversations = uniqueById(list
+    .filter((c): c is Conversation => isObject(c) && typeof c.id === 'string' && typeof c.projectId === 'string' && typeof c.cwd === 'string'))
+    .map((c) => ({
+      ...c,
+      title: typeof c.title === 'string' ? c.title : DEFAULT_CONVERSATION_TITLE,
+      createdAt: typeof c.createdAt === 'number' ? c.createdAt : 0,
+      updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : (typeof c.createdAt === 'number' ? c.createdAt : 0),
+      permissionMode: typeof c.permissionMode === 'string' ? c.permissionMode : 'default',
+      origin: c.origin === 'imported' ? 'imported' as const : 'app' as const,
+      segments: (Array.isArray(c.segments) ? c.segments : [])
+        .filter((s): s is Segment => isObject(s) && typeof s.id === 'string' && typeof s.claudeSessionId === 'string' && typeof s.index === 'number')
+        .sort((a, b) => a.index - b.index),
+    }));
+  // §9.4 titleSource: only 'auto' | 'user' survive a load (absent means 'auto').
+  for (const c of conversations) if ('titleSource' in c && c.titleSource !== 'auto' && c.titleSource !== 'user') delete c.titleSource;
+  for (const c of conversations) if ('effort' in c && !isEffortLevel(c.effort)) delete c.effort;   // only a known level is stored
+  return { version: 1, conversations };
+}
+
+export class ConversationStore extends EventEmitter {
+  // emits 'conversation' (Conversation)   -> MuxEvent conversation.updated
+  // emits 'projects'     (Project[])        -> MuxEvent projects.changed
+  private readonly projectsStore: JsonStore<ProjectsFile>;
+  private readonly conversationsStore: JsonStore<ConversationsFile>;
+  private readonly now: () => number;
+  private readonly newId: () => string;
+  private readonly realpath: (p: string) => Promise<string>;
+  private readonly customRealpath: boolean;
+
+  constructor(o: ConversationStoreOptions) {
+    super();
+    this.now = o.now ?? Date.now;
+    this.newId = o.newId ?? randomUUID;
+    this.customRealpath = !!o.realpath;
+    this.realpath = o.realpath ?? ((p) => fsp.realpath(p));
+    this.projectsStore = new JsonStore<ProjectsFile>({
+      path: path.join(o.dir, 'projects.json'),
+      defaults: () => ({ version: 1, projects: [] }),
+      migrate: migrateProjectsFile,
+      debounceMs: o.debounceMs,
+      now: o.now,
+    });
+    this.conversationsStore = new JsonStore<ConversationsFile>({
+      path: path.join(o.dir, 'conversations.json'),
+      defaults: () => ({ version: 1, conversations: [] }),
+      migrate: migrateConversationsFile,
+      debounceMs: o.debounceMs,
+      now: o.now,
+    });
+  }
+
+  /** Loads projects.json and conversations.json (missing -> empty; corrupt -> backed up by JsonStore, empty). */
+  async load(): Promise<void> {
+    await Promise.all([this.projectsStore.load(), this.conversationsStore.load()]);
+  }
+
+  /** Writes pending changes of both files. */
+  async flush(): Promise<void> {
+    await Promise.all([this.projectsStore.flush(), this.conversationsStore.flush()]);
+  }
+
+  private get projects(): Project[] {
+    return this.projectsStore.get().projects;
+  }
+
+  private get conversations(): Conversation[] {
+    return this.conversationsStore.get().conversations;
+  }
+
+  private emitProjects(): void {
+    this.projectsStore.scheduleSave();
+    this.emit('projects', this.listProjects());
+  }
+
+  private touch(c: Conversation): Conversation {
+    c.updatedAt = Math.max(this.now(), c.updatedAt);
+    this.conversationsStore.scheduleSave();
+    const copy = clone(c);
+    this.emit('conversation', copy);
+    return clone(c);
+  }
+
+  private project(id: string): Project {
+    const p = this.projects.find((x) => x.id === id);
+    if (!p) throw new Error(`Unknown project: ${id}`);
+    return p;
+  }
+
+  private conversation(id: string): Conversation {
+    const c = this.conversations.find((x) => x.id === id);
+    if (!c) throw new Error(`Unknown conversation: ${id}`);
+    return c;
+  }
+
+  // ---- projects ----
+
+  /** In the order they were added. */
+  listProjects(): Project[] {
+    return clone(this.projects);
+  }
+
+  getProject(id: string): Project | undefined {
+    const p = this.projects.find((x) => x.id === id);
+    return p && clone(p);
+  }
+
+  /** Exact match on the stored realpath. */
+  findProjectByPath(realPath: string): Project | undefined {
+    const p = this.projects.find((x) => x.path === realPath);
+    return p && clone(p);
+  }
+
+  /**
+   * projects.add: realpath()s the path; returns the existing project unchanged (no event) when already added. A new project gets
+   * name = basename and addedAt = lastOpenedAt = now, and emits 'projects'. A relative or empty path is rejected (it would
+   * resolve against the main process cwd).
+   */
+  async addProject(p: string): Promise<Project> {
+    if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error('A workspace needs an absolute folder path');
+    const real = await this.realpath(p);
+    if (!this.customRealpath) {
+      const st = await fsp.stat(real);
+      if (!st.isDirectory()) throw new Error('Not a folder');
+    }
+    const existing = this.projects.find((x) => x.path === real);   // checked after the await, so concurrent adds dedupe too
+    if (existing) return clone(existing);
+    const at = this.now();
+    const project: Project = { id: this.newId(), path: real, name: path.basename(real) || real, addedAt: at, lastOpenedAt: at };
+    this.projects.push(project);
+    this.emitProjects();
+    return clone(project);
+  }
+
+  /**
+   * projects.update. A key present with undefined clears an optional field (`name` cannot be cleared or blank). Only ProjectPatch
+   * keys with valid values apply; anything else (e.g. `path`, `id`) is ignored.
+   */
+  updateProject(id: string, patch: ProjectPatch): Project {
+    const p = this.project(id);
+    applyPatch(p as unknown as Record<string, any>, sanitizeProjectPatch(patch), ['name']);
+    this.emitProjects();
+    return clone(p);
+  }
+
+  /** projects.remove: removes the project and its conversations from the app store (transcripts are untouched). Unknown id: no-op. */
+  removeProject(id: string): void {
+    const i = this.projects.findIndex((x) => x.id === id);
+    if (i === -1) return;
+    this.projects.splice(i, 1);
+    const file = this.conversationsStore.get();
+    const kept = file.conversations.filter((c) => c.projectId !== id);
+    if (kept.length !== file.conversations.length) {
+      file.conversations = kept;
+      this.conversationsStore.scheduleSave();
+    }
+    this.emitProjects();
+  }
+
+  // ---- conversations ----
+
+  /** Newest updatedAt first. */
+  listConversations(projectId: string, o?: { includeArchived?: boolean }): Conversation[] {
+    return this.listAllConversations(o).filter((c) => c.projectId === projectId);
+  }
+
+  /**
+   * Every conversation of every project, newest updatedAt first (SessionManager.summaries). Conversations whose project is gone
+   * (a crash between the two debounced writes of removeProject) are hidden but kept on disk.
+   */
+  listAllConversations(o?: { includeArchived?: boolean }): Conversation[] {
+    const projectIds = new Set(this.projects.map((p) => p.id));
+    return this.conversations
+      .filter((c) => (o?.includeArchived || !c.archived) && projectIds.has(c.projectId))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map(clone);
+  }
+
+  getConversation(id: string): Conversation | undefined {
+    const c = this.conversations.find((x) => x.id === id);
+    return c && clone(c);
+  }
+
+  /** conversations.create / importDiscovered (then appendSegment). A new app conversation has no segments until the first send. */
+  createConversation(input: NewConversationInput): Conversation {
+    const project = this.project(input.projectId);
+    const at = this.now();
+    const c: Conversation = {
+      id: this.newId(),
+      projectId: project.id,
+      title: cleanTitle(input.title ?? '') || DEFAULT_CONVERSATION_TITLE,
+      cwd: input.cwd ?? input.worktree?.path ?? project.path,
+      createdAt: at,
+      updatedAt: at,
+      permissionMode: input.permissionMode,
+      segments: [],
+      origin: input.origin,
+    };
+    if (input.model !== undefined) c.model = input.model;
+    if (input.initialAccountId !== undefined) c.initialAccountId = input.initialAccountId;
+    if (input.worktree !== undefined) c.worktree = clone(input.worktree);
+    if (isEffortLevel(input.effort)) c.effort = input.effort;
+    this.conversations.push(c);
+    return this.touch(c);
+  }
+
+  /**
+   * Generic patch; bumps updatedAt; emits 'conversation'. A key present with value undefined clears the field (e.g. worktree);
+   * `title` and `permissionMode` cannot be cleared. Setting or clearing `worktree` also moves `cwd` to `worktree?.path ?? project.path`.
+   */
+  updateConversation(id: string, patch: ConversationPatch): Conversation {
+    const c = this.conversation(id);
+    const next = sanitizeConversationPatch(patch);
+    applyPatch(c as unknown as Record<string, any>, next, ['title', 'permissionMode']);
+    if ('worktree' in next) {
+      const project = this.projects.find((x) => x.id === c.projectId);
+      const cwd = (next.worktree as WorktreeInfo | undefined)?.path ?? project?.path;
+      if (cwd) c.cwd = cwd;
+    }
+    return this.touch(c);
+  }
+
+  /** conversations.rename (single line; rejects a blank title). A rename is a user title: `titleSource: 'user'` (§9.4). */
+  renameConversation(id: string, title: string): Conversation {
+    const clean = cleanTitle(title ?? '');
+    if (!clean) throw new Error('A session name is required');
+    this.conversation(id).titleSource = 'user';
+    return this.updateConversation(id, { title: clean });
+  }
+
+  /**
+   * §9.4 auto-title: sets the title only while `titleSource` is not 'user' (it stays 'auto'). Returns the updated conversation,
+   * or undefined (no event) when the title was set by the user, is blank, or is unchanged. Unknown ids throw.
+   */
+  setAutoTitle(id: string, title: string): Conversation | undefined {
+    const c = this.conversation(id);
+    const clean = cleanTitle(title ?? '');
+    if (c.titleSource === 'user' || !clean || clean === c.title) return undefined;
+    c.title = clean;
+    return this.touch(c);
+  }
+
+  /** conversations.archive */
+  archiveConversation(id: string): Conversation {
+    return this.updateConversation(id, { archived: true });
+  }
+
+  /**
+   * conversations.remove (additive): drops the conversation and its segments from conversations.json. The app record only:
+   * transcripts, Claude sessions and worktrees stay on disk. No event (the caller refreshes summaries). Unknown id throws.
+   */
+  removeConversation(id: string): void {
+    const file = this.conversationsStore.get();
+    const i = file.conversations.findIndex((c) => c.id === id);
+    if (i === -1) throw new Error(`Unknown conversation: ${id}`);
+    file.conversations.splice(i, 1);
+    this.conversationsStore.scheduleSave();
+  }
+
+  /**
+   * Conversation whose segments include this Claude session id (links DiscoveredSession.linkedConversationId). Archived included;
+   * conversations of a removed project are not.
+   */
+  findBySessionId(claudeSessionId: string): { conversation: Conversation; segment: Segment } | undefined {
+    const projectIds = new Set(this.projects.map((p) => p.id));
+    for (const c of this.conversations) {
+      if (!projectIds.has(c.projectId)) continue;
+      const s = c.segments.find((x) => x.claudeSessionId === claudeSessionId);
+      if (s) return { conversation: clone(c), segment: clone(s) };
+    }
+    return undefined;
+  }
+
+  // ---- segments ----
+
+  /** Appends a segment with the next index and a new id; emits 'conversation'. */
+  appendSegment(conversationId: string, segment: NewSegmentInput): Segment {
+    const c = this.conversation(conversationId);
+    const index = c.segments.reduce((max, s) => Math.max(max, s.index), -1) + 1;
+    const s = { ...clone(segment), id: this.newId(), index } as Segment;
+    for (const k of Object.keys(s) as (keyof Segment)[]) if (s[k] === undefined) delete s[k];
+    c.segments.push(s);
+    this.touch(c);
+    return clone(s);
+  }
+
+  /** Patches a segment (`id`/`index` are fixed; a key present with undefined clears an optional field). */
+  updateSegment(conversationId: string, segmentId: string, patch: Partial<NewSegmentInput>): Segment {
+    const c = this.conversation(conversationId);
+    const s = this.segment(c, segmentId);
+    const next: Record<string, any> = { ...patch };
+    delete next.id;
+    delete next.index;
+    applyPatch(s as unknown as Record<string, any>, next, ['accountId', 'configDir', 'claudeSessionId', 'transcriptPath', 'startedAt']);
+    this.touch(c);
+    return clone(s);
+  }
+
+  /**
+   * Sets endedAt (default now) and endReason. Idempotent: a segment that already ended is returned unchanged, without an event,
+   * so a later 'closed' (process exit) cannot overwrite 'limit_5h'. Use updateSegment to correct an end deliberately.
+   */
+  endSegment(conversationId: string, segmentId: string, reason: SegmentEndReason, at?: number): Segment {
+    const c = this.conversation(conversationId);
+    const s = this.segment(c, segmentId);
+    if (s.endedAt !== undefined) return clone(s);
+    s.endedAt = typeof at === 'number' && Number.isFinite(at) ? at : this.now();
+    s.endReason = reason;
+    this.touch(c);
+    return clone(s);
+  }
+
+  latestSegment(conversationId: string): Segment | undefined {
+    const c = this.conversations.find((x) => x.id === conversationId);
+    if (!c || c.segments.length === 0) return undefined;
+    return clone(c.segments.reduce((a, b) => (b.index > a.index ? b : a)));
+  }
+
+  /** Account of the latest segment, else conversation.initialAccountId, else the project default. */
+  currentAccountId(conversationId: string): AccountId | undefined {
+    const c = this.conversations.find((x) => x.id === conversationId);
+    if (!c) return undefined;
+    const latest = c.segments.length ? c.segments.reduce((a, b) => (b.index > a.index ? b : a)) : undefined;
+    return latest?.accountId ?? c.initialAccountId ?? this.projects.find((p) => p.id === c.projectId)?.defaultAccountId;
+  }
+
+  private segment(c: Conversation, segmentId: string): Segment {
+    const s = c.segments.find((x) => x.id === segmentId);
+    if (!s) throw new Error(`Unknown segment: ${segmentId}`);
+    return s;
+  }
+}

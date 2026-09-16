@@ -1,0 +1,498 @@
+@import 'tailwindcss';
+/* Geist Sans + Geist Mono, bundled locally (no network; CSP font-src 'self'). DESIGN.md: they replace Inter / JetBrains Mono. */
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+
+/*
+ * MuxCode design tokens (docs/DESIGN.md §2 Variant A). Dark is the default; <html data-theme="light"> switches to the light
+ * theme (appStore resolves AppSettings.theme and sets it). Light is designed in its own right (DESIGN §2 "Light theme"): tinted
+ * window chrome around a near-white canvas, WCAG AA text on every surface, darker status colours, soft shadows over a light scrim.
+ * Raw values live in --mux-* variables; Tailwind utilities map onto them via @theme inline:
+ *   bg-bg bg-surface bg-surface-2 bg-surface-3 bg-terminal bg-elevated · bg-chrome hover:bg-chrome-hover bg-chrome-selected
+ *   border-border border-border-soft border-border-strong
+ *   text-text text-text-2 text-text-3 text-text-4 text-transcript · bg-primary bg-primary-soft text-on-primary
+ *   text-success text-warning text-error text-purple text-blue (+ -soft tints) · bg-diff-add bg-diff-del …
+ * Mid-tones that the .pen file uses outside the named tokens (#55585E kbd hints, #191B1F modal fill, #33363C modal stroke,
+ * #1C0E07 text on primary) are named here so components never hard-code hex.
+ */
+
+@custom-variant light (&:where([data-theme='light'], [data-theme='light'] *));
+@custom-variant dark (&:where(:root:not([data-theme='light']), :root:not([data-theme='light']) *));
+
+:root {
+  color-scheme: dark;
+
+  /* surfaces */
+  --mux-bg: #0d0e10;
+  --mux-surface: #141518;
+  --mux-surface-2: #1a1c20;
+  --mux-surface-3: #212328;
+  --mux-surface-hover: #24262c; /* hovered/selected palette + switcher rows */
+  --mux-elevated: #191b1f; /* modals, popovers, menus */
+  --mux-elevated-footer: #141518;
+  --mux-terminal: #0a0b0d;
+  --mux-inset: #0f1013; /* segmented-control track, code/diff headers */
+  --mux-tool-card: #101114;
+  --mux-scrim: rgb(8 9 11 / 0.72);
+  /* window chrome (title bar + sidebar) and its row fills. Dark: the surface ladder; light tints the chrome (DESIGN §2). */
+  --mux-chrome: #141518;
+  --mux-chrome-hover: #1a1c20;
+  --mux-chrome-selected: #212328;
+
+  /* borders */
+  --mux-border: #27292e;
+  --mux-border-soft: #1f2126;
+  --mux-border-strong: #33363c;
+  --mux-input-border: #3c4046;
+
+  /* text */
+  --mux-text: #f3f3f2;
+  --mux-text-2: #96989d;
+  --mux-text-3: #6b6e74;
+  --mux-text-4: #55585e; /* shortcut glyphs, faint meta */
+  --mux-transcript: #dcddde;
+
+  /* brand + status */
+  --mux-primary: #d97757;
+  --mux-primary-hover: #e08565;
+  --mux-primary-soft: #33201a;
+  --mux-primary-text: #e09878; /* primary text on primary-soft ("Recommended") */
+  --mux-on-primary: #1c0e07;
+  --mux-on-primary-2: #7a4a2e; /* shortcut glyph on a primary button */
+  --mux-success: #4e9f72;
+  --mux-success-soft: #12241a;
+  --mux-success-text: #7fc79b;
+  --mux-warning: #c99a45;
+  --mux-warning-soft: #1a1815;
+  --mux-warning-border: #332f22;
+  --mux-warning-text: #d8b26a;
+  --mux-error: #d65c5c;
+  --mux-error-soft: #261517;
+  --mux-error-text: #e38c8c;
+  --mux-purple: #8c7ae6;
+  --mux-purple-text: #b6adf0;
+  --mux-blue: #5b8def;
+
+  /* diffs (DESIGN §4 diff card; values from the .pen diff block) */
+  --mux-diff-add: #0f2117;
+  --mux-diff-add-text: #8fd4ac;
+  --mux-diff-del: #220f11;
+  --mux-diff-del-text: #d99a9a;
+  --mux-diff-context: #84878d;
+  --mux-diff-gutter: #44474d;
+
+  /* account colour mixing (AccountMonogram): fill = colour at ~18 % over the surface, stroke ~45 %, text lifted toward white */
+  --mux-account-fill-pct: 18%;
+  --mux-account-stroke-pct: 45%;
+  --mux-account-text-mix: #ffffff;
+  --mux-account-text-pct: 78%;
+
+  --mux-shadow-modal: 0 28px 70px -10px rgb(0 0 0 / 0.69);
+  --mux-shadow-popover: 0 20px 54px -8px rgb(0 0 0 / 0.66);
+  --mux-focus: color-mix(in srgb, var(--mux-primary) 60%, transparent);
+
+  --mux-titlebar-height: 40px;
+  --mux-sidebar-width: 248px;
+  --mux-right-panel-width: 360px;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* One warm-neutral ramp (hue ~60°, the stone family that sits with the clay primary). Canvas and cards are near-white;
+     fills step down from them (surface-2 → surface-3), so a hover or pressed fill reads on white and on the canvas alike. */
+  --mux-bg: #fafaf9;
+  --mux-surface: #ffffff;
+  --mux-surface-2: #f2f2ef;
+  --mux-surface-3: #e8e8e4;
+  --mux-surface-hover: #eeeeea;
+  --mux-elevated: #ffffff;
+  --mux-elevated-footer: #f9f9f7;
+  --mux-terminal: #fbfbfa;
+  --mux-inset: #efefeb;
+  --mux-tool-card: #f7f7f5;
+  /* Light modals lift with a shadow; the scrim only dims the page a little (a dark veil reads as grey haze on white). */
+  --mux-scrim: rgb(20 20 18 / 0.16);
+  /* Tinted chrome frames the white canvas (macOS sidebar convention); its own hover/selected steps stay visible on the tint. */
+  --mux-chrome: #f3f3f0;
+  --mux-chrome-hover: #e9e9e5;
+  --mux-chrome-selected: #e3e3de;
+
+  --mux-border: #e3e3de;
+  --mux-border-soft: #ededea;
+  --mux-border-strong: #d3d3cd;
+  --mux-input-border: #c9c9c3;
+
+  /* WCAG AA: text 17:1, text-2 ≥ 5.6:1 and text-3 ≥ 4.5:1 on white, canvas, chrome and surface-2; text-4 (glyphs, faint meta) ≥ 3.2:1. */
+  --mux-text: #1b1b19;
+  --mux-text-2: #56575c;
+  --mux-text-3: #6c6d72;
+  --mux-text-4: #848589;
+  --mux-transcript: #27272a;
+
+  /* Primary keeps the dark #1C0E07 label (4.8:1); hover lightens so the label never drops below 4.5:1. Text in the primary hue
+     uses primary-text (5.7:1). Status colours are darkened to ≥ 4.5:1 on white, canvas and surface-2 (badges, "2 uncommitted"). */
+  --mux-primary: #c8643f;
+  --mux-primary-hover: #d2714c;
+  --mux-primary-soft: #fbeae3;
+  --mux-primary-text: #a54c2b;
+  --mux-on-primary: #1c0e07;
+  --mux-on-primary-2: #5a2f18;
+  --mux-success: #1f7a4a;
+  --mux-success-soft: #e4f2e9;
+  --mux-success-text: #1c6a41;
+  --mux-warning: #8f6614;
+  --mux-warning-soft: #fbf4e4;
+  --mux-warning-border: #e9d7ae;
+  --mux-warning-text: #7a5810;
+  --mux-error: #c23b3b;
+  --mux-error-soft: #fbe9e8;
+  --mux-error-text: #a53131;
+  --mux-purple: #6a55d0;
+  --mux-purple-text: #5540bd;
+  --mux-blue: #2f6bd6;
+
+  /* Diffs: rows tinted 12 % with the status colour over terminal-bg, row text in the -text tones (≥ 5.4:1 on the tint), context
+     in text-2 (7:1) and line numbers in text-4 (≥ 3:1 on a tinted row), so +/− rows separate clearly without shouting. */
+  --mux-diff-add: color-mix(in srgb, var(--mux-success) 12%, var(--mux-terminal));
+  --mux-diff-add-text: var(--mux-success-text);
+  --mux-diff-del: color-mix(in srgb, var(--mux-error) 12%, var(--mux-terminal));
+  --mux-diff-del-text: var(--mux-error-text);
+  --mux-diff-context: var(--mux-text-2);
+  --mux-diff-gutter: var(--mux-text-4);
+
+  /* Monograms on white: a 14 % tint with the colour taken 36 % toward black keeps every account colour ≥ 5:1 at 8–12 px bold. */
+  --mux-account-fill-pct: 14%;
+  --mux-account-stroke-pct: 40%;
+  --mux-account-text-mix: #000000;
+  --mux-account-text-pct: 64%;
+
+  /* Two-layer shadows: a 1 px contact shadow for the edge plus a soft, warm ambient drop. */
+  --mux-shadow-modal: 0 1px 3px rgb(20 20 18 / 0.08), 0 24px 64px -12px rgb(20 20 18 / 0.28);
+  --mux-shadow-popover: 0 1px 2px rgb(20 20 18 / 0.06), 0 12px 32px -10px rgb(20 20 18 / 0.2);
+  /* 60 % primary over white is 2.2:1; 85 % keeps the ring ≥ 3:1 (WCAG 1.4.11). */
+  --mux-focus: color-mix(in srgb, var(--mux-primary) 85%, transparent);
+}
+
+@theme inline {
+  --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Monaco, monospace;
+
+  --color-bg: var(--mux-bg);
+  --color-surface: var(--mux-surface);
+  --color-surface-2: var(--mux-surface-2);
+  --color-surface-3: var(--mux-surface-3);
+  --color-surface-hover: var(--mux-surface-hover);
+  --color-elevated: var(--mux-elevated);
+  --color-elevated-footer: var(--mux-elevated-footer);
+  --color-terminal: var(--mux-terminal);
+  --color-inset: var(--mux-inset);
+  --color-tool-card: var(--mux-tool-card);
+  --color-scrim: var(--mux-scrim);
+  --color-chrome: var(--mux-chrome);
+  --color-chrome-hover: var(--mux-chrome-hover);
+  --color-chrome-selected: var(--mux-chrome-selected);
+
+  --color-border: var(--mux-border);
+  --color-border-soft: var(--mux-border-soft);
+  --color-border-strong: var(--mux-border-strong);
+  --color-input-border: var(--mux-input-border);
+
+  --color-text: var(--mux-text);
+  --color-text-2: var(--mux-text-2);
+  --color-text-3: var(--mux-text-3);
+  --color-text-4: var(--mux-text-4);
+  --color-transcript: var(--mux-transcript);
+
+  --color-primary: var(--mux-primary);
+  --color-primary-hover: var(--mux-primary-hover);
+  --color-primary-soft: var(--mux-primary-soft);
+  --color-primary-text: var(--mux-primary-text);
+  --color-on-primary: var(--mux-on-primary);
+  --color-on-primary-2: var(--mux-on-primary-2);
+  --color-success: var(--mux-success);
+  --color-success-soft: var(--mux-success-soft);
+  --color-success-text: var(--mux-success-text);
+  --color-warning: var(--mux-warning);
+  --color-warning-soft: var(--mux-warning-soft);
+  --color-warning-border: var(--mux-warning-border);
+  --color-warning-text: var(--mux-warning-text);
+  --color-error: var(--mux-error);
+  --color-error-soft: var(--mux-error-soft);
+  --color-error-text: var(--mux-error-text);
+  --color-purple: var(--mux-purple);
+  --color-purple-text: var(--mux-purple-text);
+  --color-blue: var(--mux-blue);
+
+  /* account palette in assignment order (DESIGN §2; same list as ACCOUNT_COLORS) */
+  --color-account-1: #d97757;
+  --color-account-2: #8c7ae6;
+  --color-account-3: #4e9f72;
+  --color-account-4: #5b8def;
+  --color-account-5: #c99a45;
+  --color-account-6: #d66ba0;
+
+  --color-diff-add: var(--mux-diff-add);
+  --color-diff-add-text: var(--mux-diff-add-text);
+  --color-diff-del: var(--mux-diff-del);
+  --color-diff-del-text: var(--mux-diff-del-text);
+  --color-diff-context: var(--mux-diff-context);
+  --color-diff-gutter: var(--mux-diff-gutter);
+
+  /* radii (DESIGN §2): rounded-chip 6 · rounded-control 8 · rounded-input 9 · rounded-card 10 · rounded-modal 12 */
+  --radius-chip: 6px;
+  --radius-control: 8px;
+  --radius-input: 9px;
+  --radius-card: 10px;
+  --radius-modal: 12px;
+
+  --shadow-modal: var(--mux-shadow-modal);
+  --shadow-popover: var(--mux-shadow-popover);
+
+  --animate-pop-in: mux-pop-in 140ms ease-out;
+  --animate-pop-out: mux-pop-out 120ms ease-out;
+  --animate-modal-in: mux-modal-in 160ms ease-out;
+  --animate-modal-out: mux-modal-out 120ms ease-out;
+  --animate-fade-in: mux-fade-in 140ms ease-out;
+  --animate-fade-out: mux-fade-out 120ms ease-out;
+  --animate-shimmer: mux-shimmer 1.4s ease-in-out infinite;
+}
+
+/* DESIGN §7: 120–160 ms ease-out; popovers fade + 4 px rise, modals fade + scale 0.98 → 1. */
+@keyframes mux-pop-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes mux-pop-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(4px); }
+}
+@keyframes mux-modal-in {
+  from { opacity: 0; transform: scale(0.98); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes mux-modal-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.98); }
+}
+@keyframes mux-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes mux-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes mux-shimmer {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--mux-bg);
+    color: var(--mux-text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  code,
+  pre,
+  kbd,
+  samp {
+    font-family: var(--font-mono);
+  }
+
+  button {
+    cursor: default;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--mux-primary) 30%, transparent);
+  }
+
+  /* Focus ring (DESIGN §7): 2 px primary at 60 % with a 1 px offset, keyboard focus only.
+     Every element already carries the ring colour, so only outline-style changes on focus: `transition-colors` (which includes
+     outline-color) would otherwise animate the ring from currentColor (black in light) to primary on each Tab. Never reset it with the
+     `outline` shorthand (that sets outline-color back to currentColor). */
+  *,
+  ::before,
+  ::after {
+    outline-color: var(--mux-focus);
+  }
+  :focus-visible {
+    outline-style: solid;
+    outline-width: 2px;
+    outline-offset: 1px;
+  }
+  :focus:not(:focus-visible) {
+    outline-style: none;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--mux-text-3) 30%, transparent);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--mux-text-3) 55%, transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 1ms !important;
+      /* No transitions at all: a 1 ms duration would apply to every property (the default transition-property is
+         `all`), so inline layout changes (pane sizes, virtualised offsets, terminal sizes) would lag one frame. */
+      transition: none !important;
+    }
+  }
+}
+
+/* ---- typography roles (DESIGN §3) ---- */
+@utility type-display {
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--mux-text);
+}
+@utility type-page-title {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.005em;
+  color: var(--mux-text);
+}
+@utility type-session-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--mux-text);
+}
+@utility type-transcript {
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--mux-transcript);
+}
+@utility type-ui {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+@utility type-secondary {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--mux-text-2);
+}
+@utility type-section {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--mux-text-3);
+}
+@utility type-meta {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--mux-text-3);
+}
+@utility type-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+@utility type-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+/* ---- helpers ---- */
+/* The title bar is a window drag region (DESIGN §4). Every interactive descendant opts out automatically, so controls a view
+ * passes into the bar (TitleBarCenter, TitleBar `right`) never become unclickable in Electron. */
+@utility titlebar-drag {
+  -webkit-app-region: drag;
+  & :where(button, a[href], input, textarea, select, summary, [role='button'], [role='tab'], [role='menuitem'], [role='switch'], [role='checkbox'], [contenteditable='true'], [tabindex]:not([tabindex='-1'])) {
+    -webkit-app-region: no-drag;
+  }
+}
+
+@utility no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@utility selectable {
+  user-select: text;
+}
+
+@utility focus-ring {
+  &:focus-visible {
+    outline-style: solid;
+    outline-width: 2px;
+    outline-color: var(--mux-focus);
+    outline-offset: 1px;
+  }
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* ---- shiki / code ----
+ * lib/highlight.ts tokenises with both github-dark-default and github-light-default (defaultColor: false), so every token carries
+ * --shiki-dark / --shiki-light plus -font-style / -font-weight / -text-decoration variants; the active theme picks its set. The
+ * light theme is drawn for a white page, so it reads as designed on the #FBFBFA terminal-bg of CodeBlock and the Files preview. */
+.shiki-token {
+  color: var(--shiki-dark, inherit);
+  font-style: var(--shiki-dark-font-style, inherit);
+  font-weight: var(--shiki-dark-font-weight, inherit);
+  text-decoration: var(--shiki-dark-text-decoration, inherit);
+}
+:root[data-theme='light'] .shiki-token {
+  color: var(--shiki-light, inherit);
+  font-style: var(--shiki-light-font-style, inherit);
+  font-weight: var(--shiki-light-font-weight, inherit);
+  text-decoration: var(--shiki-light-text-decoration, inherit);
+}
+
+/* ---- xterm / terminal ----
+ * Colours come from xtermScreens.ts (terminalTheme: terminal-bg, transcript text, the per-theme ANSI palette). xterm.css hard-codes
+ * a black IME composition box; follow the tokens so composing text reads in both themes. */
+.mux-xterm .xterm .composition-view {
+  background: var(--mux-surface-3);
+  color: var(--mux-text);
+}

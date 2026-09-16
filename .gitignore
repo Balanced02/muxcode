@@ -1,0 +1,13 @@
+node_modules
+out
+dist
+test-results
+playwright-report
+*.log
+.DS_Store
+.vitest
+designs/exports/
+.personal-denylist
+test-results/
+out-dev
+out-play

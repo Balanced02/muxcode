@@ -1,0 +1,2121 @@
+# Claude Harness: Technical Reference
+
+> **Project note (MuxCode):** The project owner chose **Electron + React + TypeScript** over the SwiftUI recommendation in section 9 and in summary item 10. The Electron app follows the section 9.2 guidance for option (a): build the child `env` fully, speak the stream-json protocol directly instead of the SDK's `query()`, never send `systemPrompt`, always pass `--permission-mode`, pin the binary, and never use the SDK session helpers or `sessionStore`. Any Swift snippets below are for reference only; port them to TS. See `docs/ARCHITECTURE.md`.
+
+This is the implementation reference for a macOS app that manages several Claude subscription accounts for Claude Code and can continue a coding session on another account when one account hits its 5-hour or weekly limit.
+
+- **Date:** 2026-09-16
+- **Targets:**
+  - claude CLI **2.1.273**: native binary `~/.local/share/claude/versions/2.1.273`, sha256 `953e9880dbcb0b70f31c1f508de6a3fd389753d131688557fd992da9184693fb`, 212,228,880 bytes.
+  - `@anthropic-ai/claude-agent-sdk` **0.3.273**: ships that same binary byte for byte as `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`.
+- **Inputs:** six investigations (auth isolation, session portability, limit detection, SDK protocol, prior art, reuse of an earlier menu-bar app). An adversarial verifier re-checked each one. Where a verifier refuted or narrowed a claim, this document uses the corrected version and marks it **Corrected**.
+- **Safety record of the research:**
+  - No secrets were read or printed.
+  - Nothing in `~/.claude`, `~/.claude-work`, `~/.claude.json` or the keychain was modified. The only exceptions were scratch-derived `projects/<slug>` dirs, which were created and then removed.
+  - Experiments ran against throwaway config dirs, a fake `security` binary on PATH, a local mock API, or a dummy API key.
+  - Real model calls: 11 small haiku calls, total under $0.25.
+
+## How to read this
+
+| Tag | Meaning |
+|---|---|
+| **[R]** | Verified against real accounts and/or with real model calls |
+| **[E]** | Verified empirically with the real CLI, but with a fake `security` shim, mock API, dummy key, or throwaway dir |
+| **[S]** | Read from the CLI's embedded JS, `sdk.d.ts`/`sdk.mjs`, or app bundles (Conductor, Claude.app, a menu-bar usage app) |
+| **[D]** | Official docs (code.claude.com) or cited web sources |
+| **[I]** | Inference. Not verified. |
+| **LB** | Load-bearing: the app design depends on this |
+
+Everything tagged [S] and most [E] items describe **undocumented internals of 2.1.273**. A CLI update can change them. Section 8.4 lists the re-verification recipe.
+
+---
+
+## Summary: the facts the design rests on
+
+1. **An account is a config-dir identity string.** Run the default profile with `CLAUDE_CONFIG_DIR` **unset**. Run every other profile with the *exact* absolute path string, byte for byte. The keychain item name hashes that raw string: no `~` expansion, no trailing-slash trimming, no realpath. [R][E] LB
+2. **Keychain service** = `Claude Code-credentials`, plus `-<first 8 hex of sha256(NFC(dir))>` when `CLAUDE_CONFIG_DIR` is non-empty. `CLAUDE_SECURESTORAGE_CONFIG_DIR` overrides this whenever it is defined. The keychain account attribute is `$USER`, so the child environment must carry `USER` and `HOME`. [E] LB
+3. **Build every child environment explicitly.** Drop all inherited `CLAUDE*`/`ANTHROPIC_*` variables. Several of them silently override the account or break limit handling (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_RETRY_WATCHDOG`, `CLAUDE_CODE_PROJECT_DIR_NAME`, and others). [E][S] LB
+4. **Adding an account needs no TTY.** Run `CLAUDE_CONFIG_DIR=<new dir> claude auth login --claudeai`. The automatic URL can be intercepted through `BROWSER`, the manual URL is on stdout, and completion shows as exit 0 plus `Login successful.`. [E] LB
+5. **Cross-account continuation works [R] in both directions** (Max to Team and Team to Max). The recommended procedure: stop the old process, then from the original cwd run the target profile with `--resume <absolute transcript path> --fork-session --session-id <uuid>`. [R][E] LB
+6. **Prompt cache is a per-org prefix cache with a 1h TTL.** The first turn on a new account re-writes the conversation part of the cache, not necessarily the whole prompt. **Corrected.** [R] LB
+7. **Limit detection:** on the stream, only `rate_limit_event` carries structured limit data. The terminal `result` is `{subtype:"success", is_error:true, api_error_status:429}`. Transcripts carry `quotaLimits`. Never decide from text alone. [R][S] LB
+8. **Per-account usage costs no model call.** Spawn that account's CLI in stream-json mode, send `initialize`, then `get_usage {skip_behaviors:true}`. `cachedUsageUtilization` in `.claude.json` is refreshed **only** by `get_usage` and `/usage`, never by normal turns. **Corrected.** [R][S] LB
+9. **The Agent SDK is a thin wrapper around an NDJSON control protocol, and its defaults are traps:**
+   - The system prompt is empty.
+   - `env` replaces the environment instead of merging.
+   - `--permission-mode default` is always passed.
+   - Session helpers read a process-global `CLAUDE_CONFIG_DIR`.
+
+   [R][S] LB
+10. **Architecture:** a native SwiftUI app that speaks stream-json directly to a pinned CLI binary, with a WKWebView transcript renderer (section 9).
+
+---
+
+## 1. Accounts and auth
+
+### 1.1 What state makes up an account
+
+Claude Code derives every piece of per-account state from one string: the value of `CLAUDE_CONFIG_DIR`, or its absence. [S][E] LB
+
+Internal names used below:
+- `we()` = `(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")).normalize("NFC")`, memoized.
+- `RS()` = the credential-store dir. It is `CLAUDE_SECURESTORAGE_CONFIG_DIR` if that variable is defined (an empty value means `~/.claude`), otherwise `we()`.
+
+| State | Default profile (`CLAUDE_CONFIG_DIR` unset) | Custom profile (`CLAUDE_CONFIG_DIR=D`) | Tag |
+|---|---|---|---|
+| Config dir | `~/.claude` | `D` (raw string, NFC) | [S][E] |
+| Global config | `~/.claude.json` | `D/.claude.json` | [S][E] |
+| Legacy global config (wins if present) | `~/.claude/.config.json` | `D/.config.json` | [S] |
+| OAuth credential blob | keychain `Claude Code-credentials` | keychain `Claude Code-credentials-<sha8(D)>` | [E] |
+| Console API key (`--console` logins only) | keychain `Claude Code` | keychain `Claude Code-<sha8(D)>` | [E] |
+| Plaintext credential fallback | `~/.claude/.credentials.json` | `D/.credentials.json` | [E] |
+| Transcripts | `~/.claude/projects/` | `D/projects/` | [S][R] |
+| Live-session registry | `~/.claude/sessions/<pid>.json` | `D/sessions/<pid>.json` | [S] |
+| Refresh locks | `~/.claude/.oauth_refresh.lock` + legacy `~/.claude.lock` | `D/.oauth_refresh.lock` + legacy `<realpath(D)>.lock` (e.g. `~/.claude-work.lock`) | [S] |
+| Secure-storage write lock | `~/.claude/.storage-write` | `D/.storage-write` | [S] |
+| Other per-profile files | `settings.json`, `CLAUDE.md`, `plugins/`, `policy-limits.json` (+`.stamp.json`), `remote-settings.json`, `history.jsonl`, `file-history/`, `tasks/`, `plans/`, `session-env/`, `shell-snapshots/`, `backups/`, `debug/` | same, under `D` | [E][S] |
+
+The file name is really `.claude${OAUTH_FILE_SUFFIX}.json`. The suffix is `""` in prod, `-custom-oauth` when `CLAUDE_CODE_CUSTOM_OAUTH_URL` is set, and `-local-oauth` for local builds. Never set `CLAUDE_CODE_CUSTOM_OAUTH_URL`. [S]
+
+**Credential blob** stored in keychain `Claude Code-credentials[-h8]`. [S]
+- `claudeAiOauth`: `{accessToken, refreshToken, expiresAt (epoch ms), refreshTokenExpiresAt, scopes[], subscriptionType, rateLimitTier, clientId}`
+- Other top-level keys: `mcpOAuth`, `mcpOAuthClientConfig`, `mcpXaaIdp`, `mcpXaaIdpConfig`, `pluginSecrets`, `designOauth`, `coworkRemoteDevice`, `trustedDeviceToken`, `organizationUuid`, `enterpriseGateway`, `gatewayTrust`, `slackTag`.
+- So MCP-server OAuth and plugin secrets are also per account.
+- After an `invalid_grant` refresh failure, the CLI writes `accessToken:""`, `refreshToken:""`, `expiresAt:0`. Treat empty tokens as logged out.
+
+**`oauthAccount` in the global config.** These are the 20 keys present on both profiles. [E]
+`accountUuid, emailAddress, organizationUuid, hasExtraUsageEnabled, billingType, accountCreatedAt, subscriptionCreatedAt, ccOnboardingFlags, claudeCodeTrialEndsAt, claudeCodeTrialDurationDays, seatTier, displayName, fullName, profileFetchedAt, organizationRole, workspaceRole, organizationName, organizationType, organizationRateLimitTier, userRateLimitTier`
+- Login writes the first 13 keys (`wmt()`).
+- The role and org fields come from a separate ROLES_URL fetch.
+- A token refresh also re-fetches `/api/oauth/profile` and updates these fields. So a refresh writes both the credential store and `.claude.json`. [S]
+
+**Account caches cleared on logout** (`Sq()`). [S]
+`oauthAccount, additionalModelOptionsCache, additionalModelOptionsAnsweredAt, additionalModelCostsCache, modelAccessCache, orgModelDefaultCache, cachedArtifactRoster, lastSeenOrgDefaultUpdatedAt, clientDataCache, clientDataCacheSlots, autoCompactWindowsCache, cachedUsageUtilization, githubWebConnectionStatusCache, startupPrefetchedAt`
+
+**A worked example** (two profiles, placeholder values, non-secret fields only). [E]
+
+| | Default profile | Second profile |
+|---|---|---|
+| Launch | `CLAUDE_CONFIG_DIR` unset | `CLAUDE_CONFIG_DIR=/Users/alex/.claude-work` |
+| Shell alias | none | `alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work command claude'` in an rc file |
+| Global config | `~/.claude.json` | `~/.claude-work/.claude.json` |
+| Keychain item (acct `alex`) | `Claude Code-credentials` | `Claude Code-credentials-c381b4cb` |
+| emailAddress | alex@example.com | alex@acme.example |
+| organizationName | `alex@example.com's Organization` | `Acme Ltd` |
+| organizationType / tier | `claude_max` / `default_claude_max_20x` | `claude_team` / org `default_team`, user `default_claude_max_5x`, seat `team_tier_1` |
+| organizationRole | admin | user |
+| Extra usage | disabled (`cachedExtraUsageDisabledReason: org_level_disabled`) | disabled (`org_level_disabled`) |
+| settings.json | per profile: model, hooks, `permissions.allow`, … | per profile: `theme`, `tui`, … |
+| CLAUDE.md and other instruction files | present | absent |
+| User MCP servers (`.claude.json`) | per profile | per profile |
+| policy-limits.json | none | present (org policy keys) |
+| `.credentials.json` | absent | absent |
+| `projects/` sessions | several hundred | a few dozen |
+
+The two columns are the two kinds the app has to handle: a personal subscription on the default profile, and an
+organisation seat in a config dir of its own. Every per-profile row can differ between them, which is what the
+pre-switch diff in 8.1 is for.
+
+An attribute-only dump of the keychain shows one `Claude Code-credentials` item for the default profile plus one
+`Claude Code-credentials-<sha8>` per config dir that has been logged into (here `-c381b4cb`). Items belonging to other
+Claude tools sit next to them — Claude.app's `Claude Safe Storage`, and any menu-bar usage utility's own OAuth items — so
+match the service name exactly instead of scanning for a `Claude Code-credentials*` prefix. Two absences are worth
+checking for: there is no `Claude Code` API-key item, and the default profile has no `-dbec7fc2` item, the hash of the
+explicit `$HOME/.claude` spelling, because that spelling is a different identity (1.3). [E]
+
+### 1.2 The app's account model
+
+```text
+Account {
+  id: UUID                      // app-local
+  alias: String                 // editable
+  configDir: String?            // nil => default profile (CLAUDE_CONFIG_DIR unset). Otherwise the exact absolute path
+                                //   string, stored and passed byte for byte. Never "", never "~", no trailing "/",
+                                //   no symlinked components, never renamed after login.
+  identity: { accountUuid, organizationUuid, email, organizationName, organizationType,
+              organizationRateLimitTier, userRateLimitTier, seatTier }   // cached from .claude.json
+  origin: .defaultProfile | .shellAlias(name) | .discoveredDir | .createdByApp
+  appOwned: Bool                // only app-created dirs may be logged out or deleted by the app
+}
+```
+
+- Use `accountUuid + organizationUuid` as the stable identity. Two dirs can hold the same account. That works, but warn about it.
+- New dirs: create them as `/Users/<user>/.claude-<slug>`, with the slug picked once at creation, mode 0700. This matches the docs' `claude-work` convention and makes a matching shell alias trivial. Renaming the alias later never moves the dir. [I]
+
+### 1.3 Keychain rule (exact)
+
+Source (`chunk-4hvxqv7y.js`) [S], confirmed with a fake `security` binary on PATH that logs its argv. [E] LB
+
+```js
+var ZQ = "-credentials";
+function RS(){ let n=process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR; if(n!==void 0) return (n||join(homedir(),".claude")).normalize("NFC"); return we() }
+function xP(n=""){ let e=process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR,
+  t = e!==void 0 ? !e : !process.env.CLAUDE_CONFIG_DIR,
+  r = e!==void 0 ? e.normalize("NFC") : we(),
+  c = t ? "" : `-${sha256(r).hex.substring(0,8)}`;
+  return `Claude Code${OAUTH_FILE_SUFFIX}${n}${c}` }        // OAuth blob: xP(ZQ); legacy API key: xP()
+function XE(){ let n; try{ n=process.env.USER||os.userInfo().username }catch{ n="claude-code-user" }
+  if(!/^[a-zA-Z0-9._-]+$/.test(n)) return "claude-code-user"; return n }
+```
+
+Swift port:
+
+```swift
+import CryptoKit
+func claudeCredentialsService(env: [String: String], home: String) -> String {
+    let sec = env["CLAUDE_SECURESTORAGE_CONFIG_DIR"], cfg = env["CLAUDE_CONFIG_DIR"]
+    let noSuffix = sec != nil ? sec!.isEmpty : (cfg ?? "").isEmpty
+    guard !noSuffix else { return "Claude Code-credentials" }
+    let basis = (sec ?? cfg ?? home + "/.claude").precomposedStringWithCanonicalMapping   // NFC
+    let hex = SHA256.hash(data: Data(basis.utf8)).map { String(format: "%02x", $0) }.joined()
+    return "Claude Code-credentials-" + hex.prefix(8)
+}
+// Bun's os.userInfo().username echoes $USER. USER unset => "unknown"; USER "" or invalid => "claude-code-user".
+func claudeKeychainAccount(env: [String: String]) -> String {
+    guard let u = env["USER"] else { return "unknown" }
+    return u.range(of: "^[a-zA-Z0-9._-]+$", options: .regularExpression) != nil ? u : "claude-code-user"
+}
+```
+
+**Hash examples**:
+
+| `CLAUDE_CONFIG_DIR` string | Service suffix | Result |
+|---|---|---|
+| unset (or `""`) | none | `Claude Code-credentials` [E] |
+| `/Users/alex/.claude-work` | `-c381b4cb` | matches the existing item [E] |
+| `/Users/alex/.claude-work/` | `-6dad957d` | different identity, looks logged out [E] |
+| `~/.claude-work` (literal) | `-250d1b22` | different identity. The CLI also creates a literal `./~/` dir in the cwd [E] |
+| `/Users/alex/.claude` | `-dbec7fc2` | does not exist, so the **default account looks logged out** [E] |
+| a symlink to a dir, or `/tmp/...` vs `/private/tmp/...` | different | no realpath is applied [E] |
+| NFD-decomposed path | NFC hash | normalized [E] |
+
+**Account attribute.** **Corrected.**
+- The effective account is `$USER` when it matches `^[a-zA-Z0-9._-]+$`.
+- It is the literal `unknown` when `USER` is unset.
+- It is `claude-code-user` when `USER` is empty or invalid.
+- The real items use acct `alex`. A child spawned without `USER` will not find them. [E] LB
+- `HOME` matters too: `os.homedir()` follows `$HOME`. [E]
+
+**How the CLI touches the keychain.** [S][E]
+- It runs **`security` resolved through PATH**, not a hardcoded `/usr/bin/security`. A PATH shim caught every call. The harness controls PATH, so make sure `/usr/bin` comes before anything else that provides `security`.
+- **Read:** `security find-generic-password -a <acct> -w -s <svc>`, 2 s timeout. Exit 44 means not found.
+- **Startup prefetch:** reads both the `-credentials` item and the legacy `Claude Code<sfx>` item, 10 s timeout.
+- **Caching:** successful reads are cached per process for 30 s. Failed reads are retried after 1 s.
+- **Write:** `security -i` with stdin `add-generic-password -U -a "<acct>" -s "<svc>" -X "<hex(JSON)>"\n`. If the command line exceeds 4032 chars, it falls back to argv, which puts the hex-encoded secret in the process arguments.
+  - Items are updated in place: on a real install `cdat` is months older than `mdat`. [E]
+- **Delete:** `security delete-generic-password -a <acct> -s <svc>`. This happens on logout, and when a plaintext fallback write succeeds after a failed keychain write.
+- The binary also references `Claude Code-device-keys` and `Claude Code-doctor-probe`. The doctor probe item is created and then deleted by `claude doctor`. [S]
+
+**App-side existence check.** It reads no secret and triggers no prompt: `/usr/bin/security find-generic-password -a "$USER" -s "<service>"`. Exit 0 prints attributes; exit 44 means the item is missing. **Never pass `-w` or `-g`.** [E]
+
+### 1.4 Plaintext fallback (macOS)
+
+Storage is `keychain` with a fallback to `<RS()>/.credentials.json`. [S][E] LB
+
+- **Read.** The keychain is tried first. The plaintext file is read when the keychain item is missing **or when the keychain read errors**. Fake exit codes 36, 51 and 1 all still fell through to the plaintext file. **Corrected.**
+- **Write.** The keychain is tried first.
+  - If the keychain write succeeds and there was no keychain item before, the plaintext file is deleted.
+  - If the keychain write fails non-transiently, the CLI writes plaintext (mode 0600, stderr `Warning: Storing credentials in plaintext.`) and **deletes the keychain item** if one existed.
+  - A timeout (2 s) counts as transient: no fallback.
+- If both exist, the keychain wins and a stale plaintext file is left behind.
+- A fake plaintext blob with a made-up token gave `loggedIn:true`, `authMethod:"claude.ai"` and `subscriptionType` taken from the blob. [E]
+- **App rule:** if `<dir>/.credentials.json` exists, show "credentials stored in plaintext" and offer re-login once the keychain is healthy.
+
+### 1.5 Which credential wins, and the child environment recipe
+
+**Bearer token precedence** (`wc()`). [S][E]
+1. `--bare` or `CLAUDE_CODE_SIMPLE`: only `apiKeyHelper` is allowed. With stored credentials this gave `loggedIn:false`. [E]
+2. `ANTHROPIC_AUTH_TOKEN`
+3. `CLAUDE_CODE_OAUTH_TOKEN`
+4. `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` or the CCR token file
+5. `apiKeyHelper`
+6. An Anthropic profile in `~/.config/anthropic` (an implicit profile is skipped when a claude.ai login exists)
+7. Stored claude.ai OAuth from keychain or plaintext. This needs the `user:inference` scope and a non-empty `accessToken`.
+
+**API-key precedence** (`qh()`):
+1. `ANTHROPIC_API_KEY`. Used in non-interactive mode, or when approved in `customApiKeyResponses.approved`.
+2. `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`
+3. `apiKeyHelper`
+4. Keychain `Claude Code[-h8]`, or `primaryApiKey`
+
+**Subscription billing is disabled** (`tc()` false) in any of these cases. **Corrected (expanded).** [S]
+- `ANTHROPIC_AUTH_TOKEN` is set.
+- The API key source is `ANTHROPIC_API_KEY` or `apiKeyHelper`.
+- An `apiKeyHelper` setting merely exists.
+- `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR` is set.
+- An Anthropic profile is active.
+- The provider is not firstParty.
+- Bare mode is on.
+
+Two empirical checks [E]:
+- `ANTHROPIC_API_KEY=FAKE` on a dir with stored creds gives `apiKeySource:"ANTHROPIC_API_KEY"` and `subscriptionType:null`, while `authMethod` still reads `claude.ai`.
+- `CLAUDE_CODE_OAUTH_TOKEN` beats stored creds (`--text`: `Auth token: CLAUDE_CODE_OAUTH_TOKEN`).
+
+The docs list Bedrock, Vertex and Foundry provider switches ahead of all of these. [D]
+
+**Child environment recipe.** Use it for every `claude` process the app spawns: sessions, probes, login, status. LB
+
+```text
+START  from a captured login-shell env (a GUI app launched by launchd has a minimal PATH; capture once, e.g. /bin/zsh -lic, with delimiters) [I]
+DROP   every key matching ^CLAUDE  and ^ANTHROPIC_          (covers all of the below and future variants)
+         auth overrides:  ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL, CLAUDE_CODE_OAUTH_TOKEN,
+                          CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR, CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR,
+                          CLAUDE_CODE_OAUTH_REFRESH_TOKEN, CLAUDE_CODE_OAUTH_SCOPES, CLAUDE_CODE_OAUTH_CLIENT_ID,
+                          CLAUDE_CODE_CUSTOM_OAUTH_URL, CLAUDE_SECURESTORAGE_CONFIG_DIR, CLAUDE_CODE_SIMPLE,
+                          CLAUDE_CODE_SUBSCRIPTION_TYPE, CLAUDE_CODE_RATE_LIMIT_TIER, CLAUDE_CODE_ACCOUNT_UUID,
+                          CLAUDE_CODE_USER_EMAIL, CLAUDE_CODE_ORGANIZATION_UUID,
+                          CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH, CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH
+         parent-session leakage: CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_CHILD_SESSION,
+                          CLAUDE_CODE_MESSAGING_SOCKET, CLAUDE_CODE_MESSAGING_TOKEN, CLAUDE_PID, CLAUDE_EFFORT,
+                          CLAUDE_CODE_SESSION_KIND, CLAUDE_BG_BACKEND, CLAUDE_BG_AUTH_SNAPSHOT_PATH
+         behaviour breakers: CLAUDE_CODE_RETRY_WATCHDOG (turns limit 429s into up-to-6h sleeps),
+                          CLAUDE_CODE_PROJECT_DIR_NAME (renames the transcript slug dir),
+                          CLAUDE_CODE_REMOTE_MEMORY_DIR, CLAUDE_CODE_OAUTH_401_WAIT_MS, CLAUDE_CONFIG_DIR (re-set below)
+DROP   also: AI_AGENT, NODE_OPTIONS, DEBUG
+DROP   for `auth login` only (OSC-8 hyperlink triggers): TERM_PROGRAM, LC_TERMINAL, WT_SESSION, TERMINAL_EMULATOR, FORCE_HYPERLINK
+KEEP   HOME, USER, LOGNAME, SHELL, TMPDIR, LANG/LC_*, SSH_AUTH_SOCK, PATH (ensure /usr/bin precedes any other `security`)
+SET    CLAUDE_CONFIG_DIR=<exact string>     only for non-default accounts; never "" (unset it instead)
+SET    CLAUDE_CODE_ENTRYPOINT=sdk-ts        mirrors the SDK; avoids desktop-host special cases [I]
+SET    (optional) CLAUDE_AGENT_SDK_CLIENT_APP=claude-harness/<ver>   appears in User-Agent as client-app/… [S]
+ADD    per-account user-configured extras (whitelisted) last
+```
+
+Also scan each profile's `settings.json`. An `apiKeyHelper` key, or an `env` block setting `ANTHROPIC_*`, overrides the subscription from inside the profile. [S][I]
+
+`CLAUDE_CONFIG_DIR=""` does not mean "default". It selects the default account's credentials and `$HOME/.claude.json`, but `projects/`, `backups/` and settings resolve **relative to the cwd**. [E] **Corrected.**
+
+`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` (v2.1.251+) removes `CLAUDE_CONFIG_DIR` from the environment of Bash, hook and MCP subprocesses. A nested `claude` launched from such a session then falls back to the default profile. [D]
+
+### 1.6 `claude auth status`
+
+- **Output format.** Stdout is JSON by default; `--text` gives human-readable output. Exit code is 0 when logged in, 1 when not. It takes about 0.15 s. [E]
+- **Locality.** It is a **local presence check only** and never contacts the server. A made-up token gives `loggedIn:true`, and so does merely having `ANTHROPIC_API_KEY` in the environment. [E][S] LB
+- **Fresh dir output** (stderr empty, exit 1). [E]
+  ```json
+  {"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty", "analyticsDisabled": false,
+   "projectsDirectory": "<dir>/projects", "configDirectory": "<dir>"}
+  ```
+  `--text` prints `Not logged in. Run claude auth login to authenticate.`
+- **Logged-in output** adds `email`, `orgId`, `orgName` and `subscriptionType`, plus `apiKeySource` and `forcedLoginMethod` when relevant. [S]
+  - `subscriptionType` comes from the **credential blob**.
+  - `email`, `orgId` and `orgName` come from **`.claude.json` `oauthAccount`**. The two sources can disagree.
+- **`authMethod` values:** `none | claude.ai | api_key_helper | oauth_token | api_key | third_party`. `oauth_token` covers `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, FD/CCR and profile sources. [S]
+- **`configDirectory`** is printed raw, with any trailing slash kept. `projectsDirectory` is path-joined, and can be `null` when settings env sets a different `CLAUDE_CONFIG_DIR`. [E][S]
+- **Side effects.**
+  - In a dir without `.claude.json`, it creates `.claude.json` (0600), a leftover `.claude.json.lock/` dir, and `backups/.claude.json.backup.<ms>`.
+  - A second run did not rewrite `.claude.json`.
+  - **Only run it on dirs that already exist as profiles.** [E]
+
+### 1.7 Token refresh and concurrency
+
+All of this is [S].
+- **When a refresh triggers.** When `Date.now() + 300000 >= expiresAt`, or on a 401 (a forced refresh).
+- **Locks, all under `RS()`, so they follow `CLAUDE_SECURESTORAGE_CONFIG_DIR`:**
+  - `<RS()>/.oauth_refresh.lock` (proper-lockfile, stale 60 s, update 5 s).
+  - The legacy `${realpath(RS())}.lock`. For the default profile that is `~/.claude.lock`, **outside** the config dir.
+  - Retry policy: 5 retries with 1–2 s jitter, then `lock_busy` or `lock_timeout`.
+- **Inside the lock:**
+  1. Re-read storage strictly. A read failure means `lock_error`.
+  2. If another process already refreshed, adopt its token.
+  3. POST `https://platform.claude.com/v1/oauth/token` with `grant_type=refresh_token`, the stored scopes, a 30 s timeout, and `refresh_token_expires_in`.
+  4. Save with a compare-and-swap: write only if the stored `refreshToken` still equals the posted one, or is `""`. Otherwise `adopted_sibling`. Up to 3 attempts.
+- **On `invalid_grant`** (HTTP 400/401): mark the refresh token dead and blank the stored `claudeAiOauth`. Account-on-hold responses are tracked separately and are not blanked.
+- **Secure-storage mutations** also take `<RS()>/.storage-write` (stale 15 s, 10 retries).
+- **Many CLI processes on one profile** is a designed-for case. What breaks it is anything **outside** the CLI that refreshes or copies tokens. LB
+- **Separate `auth login` per dir.** It is likely, but **uncertain [I]**, that this gives each dir an independent grant with its own rotating refresh token. Each login does a fresh PKCE authorization-code exchange, but nothing in the binary shows the server's reuse-detection policy. To settle it: log one real account into two lab dirs, force a refresh in dir A, and confirm dir B still refreshes.
+- **Copying a credential blob between dirs is unsafe.** When one copy refreshes, the other copy's refresh token dies. [I, strongly supported]
+
+### 1.8 Adding an account from the GUI (step by step)
+
+Everything here is [E] unless marked; success is [S]. LB
+
+1. **Create the dir.** `mkdir -m 0700 /Users/<user>/.claude-<slug>`. Store the string verbatim.
+2. **Prepare the browser hook.** `BROWSER` is run as **one executable path, with no shell and no arguments**. A value with arguments fails silently: no browser opens, no error, and the URL is still printed. A per-attempt helper script (0700) could look like this:
+   ```sh
+   #!/bin/sh
+   printf '%s\n' "$1" > '/path/to/app-support/login/<attempt-id>.url'   # path baked in at generation time
+   ```
+   The app then opens the URL itself: default browser, a chosen browser profile, or a "Copy link" button. This matters because the browser may already be signed in to claude.ai as a *different* account. A host `browser` setting (`zl()?.browser`) overrides `$BROWSER`, but a fresh dir has no settings. [S]
+3. **Spawn** with stdin, stdout and stderr all as pipes. No TTY is needed; the process does not use Ink.
+   ```text
+   cwd: app support dir
+   env: childEnv(account) + CLAUDE_CONFIG_DIR=<dir> + BROWSER=<helper>   (OSC-8 triggers removed)
+   argv: claude auth login --claudeai [--email <hint>] [--sso]
+   ```
+   `--email` appends `login_hint`. `--sso` adds `login_method=sso`. `--console` uses `https://platform.claude.com/oauth/authorize` and creates an API key instead.
+4. **What the CLI does.**
+   - It starts a listener on `127.0.0.1:<random>` at `/callback`. Other paths return 404.
+   - It runs `BROWSER <automatic URL>`. The automatic URL's `redirect_uri` is `http://localhost:<port>/callback`.
+   - It prints this to stdout (the final line has no trailing newline; secrets redacted):
+     ```text
+     Opening browser to sign in…
+     If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers+user%3Afile_upload+user%3Aplugins&code_challenge=<REDACTED>&code_challenge_method=S256&state=<REDACTED>
+     Paste code here if prompted > 
+     ```
+     The automatic URL and the manual URL share the same `state` and `code_challenge`.
+5. **Parse stdout.** First strip OSC-8 sequences: `s/\x1b\]8;;[^\x07]*\x07//g`. **Corrected.** The URL is wrapped as `ESC]8;;URL BEL URL ESC]8;; BEL` even when stdout is piped if the inherited env has `TERM_PROGRAM` set to iTerm.app, iTerm2, ghostty, kitty, alacritty or Hyper, or `LC_TERMINAL` is one of those, or `TERM` contains `kitty`, or `WT_SESSION` is set, or `TERMINAL_EMULATOR=JetBrains-JediTerm`, or `FORCE_HYPERLINK` is truthy, or tmux ≥ 3.4. Then match `If the browser didn't open, visit: (\S+)`.
+6. **Manual-paste fallback.** Write `<code>#<state>\n` to stdin.
+   - The part after `#` is **not checked**; the CLI uses its own state. **Corrected.**
+   - A line without `#` prints stderr `Invalid code. Please make sure the full code was copied.` and the CLI keeps waiting.
+   - A bad code prints stderr `Login failed: Request failed with status code 400` and exits 1.
+   - Stdin EOF does **not** end the process.
+7. **Detect completion.**
+
+   | Outcome | Signal |
+   |---|---|
+   | Success | stdout `Login successful.\n`, exit 0 [S] |
+   | Wrong state on callback | HTTP 400 `Invalid state parameter`; stderr `Login failed: Invalid state parameter`; exit 1 |
+   | **Any** `GET /callback` without `code` | HTTP 400 `Authorization code not found`; stderr `Login failed: No authorization code received`; exit 1. **Never probe the port.** **Corrected** |
+   | Managed-policy org mismatch after token storage | policy message on stderr, exit 1 [S] |
+   | No built-in timeout | enforce ~10 min in the app, then SIGTERM, which exits 143 |
+
+   A failed exchange leaves any existing stored credentials untouched; the wipe only happens after a successful exchange. [S]
+8. **What a successful login does.** [S]
+   1. Wipes this dir's `claudeAiOauth`, `organizationUuid`, `trustedDeviceToken`, `enterpriseGateway` and `designOauth`. The old claudeAiOauth token is **not** revoked, but an old `designOauth` token **is**.
+   2. Fetches the profile and writes `oauthAccount`.
+   3. Calls ROLES_URL.
+   4. Writes the keychain item via `security -i`.
+   - **Logging into a dir that already holds a different account silently replaces it**, recorded as `account_switch`.
+9. **Post-login checks.**
+   - `claude auth status` should exit 0 with `loggedIn:true` and show `email`, `orgName`, `subscriptionType`.
+   - Optionally run an `initialize` probe (section 5.6), which returns `account {email, organization, subscriptionType, apiProvider}`.
+   - Read `oauthAccount.accountUuid` and `organizationUuid`.
+   - Warn if the email differs from the hint, or if the same `accountUuid+organizationUuid` already belongs to another alias.
+10. **Optional seeding.** Copy, don't symlink, `settings.json`, `CLAUDE.md`, `skills/`, `commands/` and `agents/` from a chosen profile. Never copy `.claude.json`, `.credentials.json`, `sessions/` or `projects/`.
+
+A non-interactive import path exists: `CLAUDE_CODE_OAUTH_REFRESH_TOKEN=<rt> CLAUDE_CODE_OAUTH_SCOPES="…" claude auth login`. It exchanges and rotates the supplied token and prints `Login successful.`. Without the scopes variable it exits 1 with `CLAUDE_CODE_OAUTH_SCOPES is required when using CLAUDE_CODE_OAUTH_REFRESH_TOKEN.` [E][S]. **Do not use it**; it spends a refresh token some other holder may own.
+
+### 1.9 Re-login, removal, orphans
+
+- **Re-login** (after `invalid_grant` blanks the tokens, or a 401): run the 1.8 flow in the **same** dir with `--email <known email>`, then confirm `accountUuid` did not change.
+- **Remove an app-created account:**
+  1. Confirm with the user.
+  2. Run `CLAUDE_CONFIG_DIR=<dir> claude auth logout`. [S][E] This:
+     - POSTs `https://platform.claude.com/v1/oauth/token/revoke` for the claudeAiOauth and designOauth refresh tokens;
+     - deletes **both** `Claude Code-credentials-<h>` and `Claude Code-<h>`;
+     - removes `.credentials.json`;
+     - clears `oauthAccount` and the caches.
+  3. Delete the dir and any `<realpath(dir)>.lock` sibling.
+- **Imported profiles** (the default profile, `~/.claude-work`): offer "Forget in app" only. Logout revokes the grant for the terminal alias too.
+- **Orphans:** deleting a dir without logging out leaves `Claude Code-credentials-<h8>` in the keychain and a live server-side grant. [D]
+
+### 1.10 Alternatives considered and rejected
+
+| Approach | Why not | Tag |
+|---|---|---|
+| Swap tokens in the single default slot (CCSwitcher, claude-swap, ccswitch, …) | Stale backups after refresh-token rotation. Running sessions pick up the swap after their 30 s cache expires. App holds tokens. | [D][S] |
+| `claude setup-token` + `CLAUDE_CODE_OAUTH_TOKEN` | Ink TUI (output needs a PTY [I]). 1-year token, scope `user:inference` only, no refresh, no identity metadata (`auth status` never prints email for `oauth_token`), usage fetch skipped (needs `user:profile`), no claude.ai connectors. Deleted from background spare-host envs on macOS. | [E][S][D] |
+| Copying keychain blobs between dirs | Refresh-token rotation kills the other copy. | [I] |
+| `CLAUDE_SECURESTORAGE_CONFIG_DIR` (one config dir, per-account credential dirs) | Works for auth selection [E]. But `oauthAccount`, `cachedUsageUtilization` and `policy-limits.json` in the shared `.claude.json`/dir mix across accounts. `auth status` identity can disagree with the credential. See 3.7. | [E][S] |
+| SDK `getOAuthToken` / `CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH` bridge | Only honoured when `CLAUDE_CODE_ENTRYPOINT` ∈ {claude-desktop, local-agent, claude-vscode}. Internal. | [S] |
+| `update_environment_variables` hot swap into a live process | Allow-listed to `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_SESSION_ACCESS_TOKEN`. Claude.app refuses ("fences") pushes when `accountUuid` differs. Not in the public SDK. | [S] |
+| Control requests `claude_authenticate` / `claude_oauth_callback` / `claude_oauth_wait_for_completion` | Exist in `sdk.mjs` (`Query.claudeAuthenticate` etc.). Untested; `auth login` already works headlessly. | [S] |
+| SDK `sessionStore` resume | Builds a temp config dir. On macOS it reads the keychain **only** when `CLAUDE_CONFIG_DIR` is unset, and writes the OAuth secret (minus the refresh token) to `<tmp>/.credentials.json`. For custom dirs it finds no credentials. | [S] |
+
+### 1.11 Alias auto-naming inputs
+
+| Input | Source | Example |
+|---|---|---|
+| Shell alias name | rc files (section 2) | `claude-work` → "Work" |
+| `organizationType` | `.claude.json` `oauthAccount` | `claude_max`/`claude_pro` = personal; `claude_team`/`claude_enterprise` = org |
+| `organizationName` | same | `Acme Ltd`; personal orgs look like `"<email>'s Organization"` (seen on one account only, so prefer `organizationType`) |
+| `emailAddress` domain | same | `example.dev` → "Example"; public mailbox domains (gmail, outlook, icloud, proton, …) → "Personal" |
+| `displayName` / `fullName` | same | `alexdev`, `Alex` |
+| Tiers | `organizationRateLimitTier`, `userRateLimitTier`, `seatTier` | `default_claude_max_20x` → "Max 20x"; Team + `default_claude_max_5x` → "Team · 5x seat" |
+| Dir name | config dir | `.claude-work` → "Work" |
+
+Algorithm [I]:
+1. Use the shell alias suffix if present, stripping the prefixes `claude-`, `claude_`, `cc-`, `cc_`.
+2. Otherwise, for org types (team or enterprise): `organizationName` with legal suffixes removed (`Limited|Ltd|Inc|LLC|GmbH|PBC`).
+3. Otherwise, for personal types: the second-level label of the email domain, unless the domain is a public mailbox; then "Personal".
+4. Otherwise the dir suffix.
+
+On a name collision, append the plan, then the email local part. Colour comes from a hash of `accountUuid`. Plan badges:
+- `claude_max` + `*_max_20x` → "Max 20x"; `*_max_5x` → "Max 5x"
+- `claude_pro` → "Pro"
+- `claude_team` → "Team", plus a seat hint from `userRateLimitTier`
+- `claude_enterprise` → "Enterprise"
+
+---
+
+## 2. Setup scan algorithm (first run)
+
+All steps are read-only, apart from `auth status` on existing profiles, which did not rewrite `.claude.json` on a second run. The only exception anywhere is the optional `get_usage`, which may write `cachedUsageUtilization`.
+
+```text
+1. CANDIDATES (collect raw strings + provenance)
+   a. default: present if ~/.claude/ or ~/.claude.json exists  -> configDir = nil
+   b. rc files, in order: ~/.zshrc ~/.zprofile ~/.zshenv ~/.bashrc ~/.bash_profile ~/.profile ~/.config/fish/config.fish
+      for each line containing CLAUDE_CONFIG_DIR whose first non-space char is not '#':
+        forms: `alias n='CLAUDE_CONFIG_DIR=X ...'`, `export CLAUDE_CONFIG_DIR=X`, `CLAUDE_CONFIG_DIR=X cmd`,
+               fish `set -gx CLAUDE_CONFIG_DIR X`, fish `alias n 'env CLAUDE_CONFIG_DIR=X claude'`, function bodies
+        token X: if quoted, up to the matching quote; else up to whitespace or ; & | )
+        name: `alias (\S+?)[= ]` (fish uses a space, not '=')
+        expand ~, $HOME, ${HOME} the way the shell will at run time (unquoted/double-quoted positions)
+   c. `launchctl getenv CLAUDE_CONFIG_DIR`; the app's own inherited CLAUDE_CONFIG_DIR (if launched from a terminal)
+   d. globs: ~/.claude-*/  and  ~/.config/claude*/  that contain .claude.json
+   e. (optional) Conductor: Settings > Environment `claudeEnvVars`, repo `.conductor/settings*.toml [environment_variables]`
+2. KEYCHAIN INVENTORY (attributes only)
+   `security dump-keychain` (no -d) -> collect "svce" values matching ^Claude Code(-credentials)?(-[0-9a-f]{8})?$ and their acct
+3. RECONCILE STRINGS
+   for each candidate string s (and, if expanded, its literal form): h = sha8(NFC(s)); mark "keychain match" if
+   "Claude Code-credentials-h" exists. Prefer the variant that matches an existing item: that is the byte string the
+   alias really passes. Keychain items whose hash matches no candidate -> "orphaned credential (unknown dir)".
+   Flag spelling variants (trailing slash, symlink, /tmp vs /private/tmp). Flag an alias whose dir equals $HOME/.claude:
+   it is NOT the default profile (item -dbec7fc2, config ~/.claude/.claude.json).
+4. PER CANDIDATE (existing dirs only)
+   a. read global config (default: ~/.claude.json; custom: <dir>/.config.json if present else <dir>/.claude.json):
+      oauthAccount, cachedUsageUtilization{fetchedAtMs, accountUuid}, cachedExtraUsageDisabledReason
+   b. flags: <RS>/.credentials.json exists (plaintext); settings.json has apiKeyHelper or env.ANTHROPIC_*;
+      policy-limits.json present; leftover lock dirs
+   c. `claude auth status` with childEnv(candidate) -> loggedIn, authMethod, apiKeySource, email, orgName, subscriptionType
+      (treat as "credentials present", not "valid")
+   d. optional, network: initialize + get_usage probe (5.6) -> account + live meters
+   e. sessions: count projects/*/*.jsonl and newest mtime (do not parse)
+5. DEDUPE by accountUuid+organizationUuid; group duplicates ("copy of Work").
+6. STATUS per row: Ready | Needs sign-in | Plaintext credentials | Subscription overridden (API key/helper) |
+   Duplicate account | Orphaned keychain item | Meters stale (fetchedAtMs age) | Org policy present
+7. CONFIRMATION SHEET: proposed alias (1.11), plan badge, email, meters with age, session count, Import/Skip.
+   Never modify an imported dir. Offer "Add account…" (1.8).
+```
+
+Worked example of the output, for the two profiles in 1.1:
+- **Personal** (default profile, Max 20x): 5h and weekly meters, several hundred sessions.
+- **Work** (`/Users/alex/.claude-work`, Team · 5x seat): found from the `claude-work` alias. One alias can appear in
+  several rc files (for example the same line in `.zshrc` and `.bashrc`); those are one candidate, deduped by the literal
+  value. The keychain item `c381b4cb` confirms the spelling.
+- No orphans.
+- Cross-reference: a menu-bar usage utility may hold its own OAuth items, keyed by accountUuid under its own service
+  name. They are not Claude Code's and must not be counted as profiles. [E]
+
+Known bugs in the profile discovery of an earlier menu-bar app (section 7), which step 1b fixes:
+- The default profile ignores the `home:` parameter.
+- Fish aliases produce junk names.
+- `set -gx` is not detected.
+- A trailing `;`, `&&` or `)` ends up in the path token.
+- A single-quoted `~` gets expanded, which a real shell would not do.
+- Only a leading `#` counts as a comment.
+
+---
+
+## 3. Sessions and continuation
+
+### 3.1 Storage inventory (per config dir)
+
+| Path | Keyed by | Contents | Tag |
+|---|---|---|---|
+| `projects/<slug>/<sid>.jsonl` | session | Main transcript, append-only JSONL | [R] |
+| `projects/<slug>/<sid>/subagents/agent-<id>.jsonl` + `.meta.json` (`agentType, description, toolUseId, spawnDepth`); `subagents/workflows/wf_<id>/` (`journal.jsonl` + per-agent transcripts/metas) | session | Sidechain transcripts. A majority of sessions have a `<sid>/` dir, but not all: in a scanned profile it was roughly three in five. Full background-work layout, meta fields and journal events: **TF 5.8**. | [E] |
+| `projects/<slug>/<sid>/tool-results/*` | session | Large tool outputs, referenced by **absolute** `persistedOutputPath` into this profile | [E] |
+| `projects/<slug>/<sid>/{workflows/, custom-title.json, remote-agents/, mcp-tasks/}` | session | `workflows/<runId>.json` run snapshot (written only when a run ends) + `workflows/scripts/<name>-<runId>.js` persisted script; remote/MCP task metas. See **TF 5.8**. | [E][S] |
+| `projects/<slug>/<sid>.{desktop-released.json, ccr-tip.json, precompact.json, dir-sync.json, cast}`, `.jsonl.compact.tmp.*`, `.jsonl.superseded-*` | session | Sidecars | [E][S] |
+| `projects/<slug>/memory/` (MEMORY.md) | project (git-root slug) | Auto memory. Every run creates this dir, even empty. `autoMemoryDirectory` or `CLAUDE_CODE_REMOTE_MEMORY_DIR` relocate it. | [E][S] |
+| `file-history/<sid>/<16hex>@v<n>` | session | Pre-edit backups for rewind, referenced by `file-history-snapshot`/`-delta` records | [E] |
+| `tasks/<sid>/{1.json…, .lock}` | session | Task items | [E] |
+| `session-env/<sid>/` | session | Env files from SessionStart hooks (all empty here) | [E] |
+| `sessions/<pid>.json` (+ secret `<pid>.<sha>.key`) | process | Live registry: `pid, sessionId, cwd, startedAt, procStart, version, peerProtocol, peerFeatures, kind, entrypoint, pidDomain, messagingSocketPath, name, nameSince, nameSource, status, statusUpdatedAt, updatedAt, bridgeSessionId` | [E] |
+| `history.jsonl` | global | Up-arrow prompt history. **`-p`/stream-json runs do not add to it.** | [E] |
+| `.claude.json` → `projects["<abs cwd>"]` | project | `allowedTools, mcpServers, hasTrustDialogAccepted, lastSessionId, lastCost, …` | [E] |
+| `plans/`, `shell-snapshots/`, `debug/<sid>.txt`, `backups/`, `todos/` (legacy) | various | | [E][S] |
+
+Important transcript record types:
+- **Chain records** (`user`, `assistant`, `attachment`, `system`) carry `parentUuid, isSidechain, uuid, timestamp, userType, entrypoint, cwd, sessionId, version, gitBranch`.
+- **Metadata records** (no uuid): `last-prompt{lastPrompt, leafUuid}`, `custom-title`, `ai-title`, `mode`, `atis-latch`, `queue-operation`, `pr-link`, `bridge-session`, `history-suppression`, `file-history-*`, `cost-state`, …
+- **Compaction:** `system` subtype `compact_boundary` has `parentUuid:null, logicalParentUuid`.
+- **Leaf selection:** the loader takes the leaf from `leafUuids`, otherwise the newest non-sidechain record, and walks `parentUuid` back from there. [E][S]
+
+### 3.2 Slug rule
+
+[S] confirmed by tests on long paths, case, `/tmp`, and unicode. [E] LB
+
+```js
+function k(e){ return e.replace(/[^a-zA-Z0-9]/g, "-") }                       // per UTF-16 code unit; case kept
+function bk(e){ let n=k(e); if(n.length<=200) return n; return `${n.slice(0,200)}-${Math.abs(P8(e)).toString(36)}` }
+function P8(e){ let r=0; for(let n=0;n<e.length;n++) r=(r<<5)-r+e.charCodeAt(n)|0; return r }   // hash of ORIGINAL path
+function i_(e){ return J6r() ?? bk(e) }   // J6r = CLAUDE_CODE_PROJECT_DIR_NAME, only if CLAUDE_CONFIG_DIR is set and it
+                                          // matches ^[A-Za-z0-9_-]{1,64}$ and is not con|prn|aux|nul|com\d|lpt\d
+function vu(){ return join(we(), "projects") }                              // root cannot be relocated
+```
+
+- **Input:** the **realpath of cwd**. Symlinks are resolved (`/tmp` → `/private/tmp`) and on-disk case is restored (`cd casedir` gave `…-CaseDir`).
+- **Unicode:** `é` becomes `-`; `🚀` becomes `--`, because it is two UTF-16 code units.
+
+Swift port:
+```swift
+func claudeProjectSlug(realPath p: String) -> String {
+    let s = String(p.utf16.map { u -> Character in
+        (48...57).contains(u) || (65...90).contains(u) || (97...122).contains(u) ? Character(UnicodeScalar(u)!) : "-" })
+    guard s.utf16.count > 200 else { return s }
+    var h: Int32 = 0
+    for u in p.utf16 { h = (h &<< 5) &- h &+ Int32(u) }
+    return String(s.prefix(200)) + "-" + String(abs(Int64(h)), radix: 36)
+}
+```
+
+Prefer not to depend on the slug at all [I]:
+- Find existing transcripts by scanning `projects/*/<sid>.jsonl`.
+- After a spawn, read the slug from `system/init.memory_paths.auto` (`<cfg>/projects/<slug>/memory/`).
+
+### 3.3 How resume finds a transcript
+
+- **`--resume <id>`** searches only inside the active config dir. [E][S] LB
+  1. `projects/<slug(realpath cwd)>/<id>.jsonl`, plus the `CLAUDE_CODE_PROJECT_DIR_NAME` alternate slug, plus sibling dirs that share the 200-char prefix of a long slug.
+  2. The same file name under each git worktree slug of the current repo, current worktree first (event `tengu_resume_worktree_fallback`).
+  3. A scan of all `projects/*/<id>.jsonl`, used **only if exactly one match** exists. A copy in the current project always wins; duplicates in two or more *other* projects give not-found.
+- The cross-project scan (step 3) **did not detect** a transcript written with spaced JSON separators. Step 1 accepted it. So anything the harness writes must be byte-faithful compact JSONL. [E]
+- **`--resume <absolute path>.jsonl`** works across config dirs. The session id is taken from the last message's `sessionId`. [R] LB
+- **`-p` mode** also accepts an exact session title for `--resume`. If several sessions match, it errors and lists their ids. [S]
+- **Not found:** exit 1, stderr `No conversation found with session ID: <id>`, and no API call. With `--output-format stream-json`, stdout **also** gets a result line. **Corrected.** [E]
+  ```json
+  {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"<id>","errors":["No conversation found with session ID: <id>"], …}
+  ```
+
+### 3.4 What happens on a cross-account resume or fork (verified behaviours)
+
+| Behaviour | Detail | Tag |
+|---|---|---|
+| Resume by id after copying the file into the target profile | Same `session_id`. Appends to the target copy only; the source sha is unchanged. The model recalled the earlier codeword in both directions. | [R] |
+| Resume by absolute path (no copy) | Appends **in place** to that file, keeps `session_id`, writes no transcript under the current profile. **Only when the basename is `<sessionId>.jsonl`.** Otherwise it creates `dirname/<sessionId>.jsonl` holding the whole re-serialized chain with `cwd` rewritten, and leaves the named file untouched. **Corrected** | [R] |
+| `--fork-session` | New id, new file in the **current** profile's `projects/<cwd-slug>/`. Chain records copied with `sessionId` **and `cwd`** rewritten (`promptId` differs on some). Uuids kept, no `forkedFrom`. Metadata records (`queue-operation`, `last-prompt`, `atis-latch`, custom titles) are not copied; fresh `ai-title`/`mode`/`atis-latch` are written. Source untouched. Works with a foreign path. | [R] by id; [E] mock API for foreign path |
+| `--fork-session --session-id <uuid>` | Caller chooses the fork's id. `--session-id` with `--resume` but without `--fork-session` fails: `Error: --session-id can only be used with --continue or --resume if --fork-session is also specified.` | [E] |
+| Thinking signatures | Not tied to an org. Team accepted Max-signed thinking blocks and vice versa, with exactly one API request. Control: a tampered signature got `400 … Invalid \`signature\` in \`thinking\` block`, then the CLI logged `[thinking] server rejected a thinking block; stripping all thinking blocks and retrying.` and added a `thinking_stripped` attachment. The strip-retry does **not** show in the result JSON. Mid-tool-loop switching is untested. | [R] |
+| Prompt cache | **Corrected**: a per-org prefix cache, `ephemeral_1h`. First turn on Team read 13,607 (shared system/tools prefix) and wrote 9,485. Switching back to Max within the TTL read 22,239 (its earlier conversation prefix) and wrote 4,405. `diagnostics.cache_miss_reason:{type:"previous_message_not_found"}` appears even with 60–96% cache reads, so it is **not** a full-miss indicator. Estimate switch cost from `usage.cache_creation_input_tokens`. | [R] |
+| Environment re-read | On resume the CLI appends delta attachments: `session_context {context:{userEmail}, changed:true, reason:"session_start"}`, `instructions` (CLAUDE.md added or removed), `mcp_instructions_delta`, `deferred_tools_delta`, and `environment` when cwd differs. The same account with the same config writes **no** `session_context` delta. The result JSON has no account field. | [R] |
+| API-error tail | If the last assistant record is an API error, the CLI appends synthetic `user: "Continue from where you left off."` and `assistant: "No response requested."` before the new prompt. | [E] (resume; fork [I]) |
+| System prompt | The `prompt_snapshot` attachment records `systemPrompt`/`tools`/`cliPrefix`, and **it is reused on resume**. A session started with the SDK's empty default prompt keeps it, including on another account. | [S][E] |
+| Account-bound records | `bridge-session{ownerAccountUuid, ownerOrganizationUuid}`, `artifact-autoreact-ledger{accountUuid}`, `history-suppression{cause:"migration"\|"restored_owner_mismatch", vetoedAgainstAccountUuid}`, `session_context.userEmail`, `atis-latch{atis}` (sent as `x-cc-atis`). None of them block a local resume. An owner mismatch only vetoes Remote Control bridge reattach and cloud history backfill. Resumes of real transcripts with these records succeeded under API-key auth [E]; the OAuth mismatch branch is source-only. | [R][E][S] |
+| Request metadata | `metadata.user_id` = JSON `{device_id, account_uuid, session_id}`, built from the current profile per request. | [E] |
+| Config switch | The target profile's hooks, permissions, CLAUDE.md, MCP servers, plugins, claude.ai connectors (a Team org can connect its own) and model default apply. Launch flags `--mcp-config`, `--settings`, `--add-dir`, `--plugin-dir` are **not** restored on resume. | [R][D] |
+
+### 3.5 Recommended continuation procedure
+
+Default: **fork into the target profile.** Reasons:
+- Each file has a single writer, and the target owns its segment.
+- The CLI serializes the copy itself, so there is no hand-copied JSONL.
+- The source stays untouched for rollback.
+- The app controls the id.
+
+Inputs: source segment `S {accountS, sid, transcriptPath (absolute, basename <sid>.jsonl), cwd, model}` and target account `T`.
+
+1. **Choose T** (section 4.6). Then:
+   - `claude auth status` for T: `loggedIn:true`, `authMethod:"claude.ai"`, no `apiKeySource`.
+   - Run the T probe `initialize` + `get_usage` (5.6).
+   - Check that `account.email` matches the alias.
+   - Check that `initialize.models` offers the session's model.
+   - Check that T's relevant windows have headroom.
+2. **Gather facts from S before stopping it**, if the process is alive:
+   - `get_context_usage` for the token count;
+   - `system/init.model`;
+   - the session's `cwd` (from `system/init.cwd` or the transcript's `cwd` field, realpath'd).
+3. **Stop S cleanly.** [S][E]
+   1. If a turn is running, send `interrupt` and wait for `result` or `session_state_changed{state:"idle"}`.
+   2. Close stdin. An idle CLI exits 0.
+   3. Wait for the pid to be gone.
+   4. Check every managed profile's `sessions/*.json` for `sessionId == sid` with a live pid (`kill(pid,0)`; compare `procStart` to rule out pid reuse [I]). The CLI's own guard does not protect across profiles (3.9).
+4. **Spawn on T** with cwd = S's cwd and env = `childEnv(T)`:
+   ```text
+   <claude> --output-format stream-json --verbose --input-format stream-json \
+     --resume /abs/path/to/<S cfg>/projects/<slug>/<sid>.jsonl --fork-session --session-id <new uuid v4> \
+     --model <explicit model> --permission-prompt-tool stdio --permission-mode <mode> --include-partial-messages
+   ```
+   - Send `initialize` **without** `systemPrompt`, which selects Claude Code's default prompt (5.6).
+   - Then send the user's next message, or `"Continue from where you left off."`, as a `user` frame.
+5. **Confirm:**
+   - `system/init.session_id` equals the new uuid;
+   - `system/init.memory_paths.auto` lies under T's config dir;
+   - `<T>/projects/<slug>/<new>.jsonl` exists;
+   - the first assistant frame is not `error:"rate_limit"` or `"authentication_failed"`.
+6. **Record lineage.** Draw a divider ("Continued on Personal · 14:02"). Show `usage.cache_creation_input_tokens` of the first turn as the switch cost. Re-apply the title with the `rename_session` control request. [S]
+7. **Keep the source transcript and its `<sid>/` dir.** The absolute tool-result and subagent paths still point there, and the source profile's 30-day sweep can delete them (3.7). Consider asking the user to set a larger `cleanupPeriodDays` in managed profiles.
+
+Optional [S, untested with fork]: `--resume-session-at <uuid>` resumes from a specific chain entry. It could fork from the last non-error message so the synthetic limit record is not carried forward.
+
+Large sessions:
+- Warn when context exceeds 100k tokens.
+- If T may lack 1M context for the model (e.g. `opus[1m]` on Team is untested), offer "compact first". Compaction must run on T, because S is limited: send `/compact` as the first user frame. [I]
+
+### 3.6 Alternative continuation routes
+
+| Route | Command | Pros | Cons | Tag |
+|---|---|---|---|---|
+| **Fork into target** (recommended) | T env: `--resume <abs S path> --fork-session --session-id <uuid>` | Single writer per file; target owns its segment; source untouched; app picks id | New id per hop (A→B→A copies the full chain each hop); non-chain metadata dropped; `<sid>/` dir and `file-history` not copied (rewind of pre-switch edits unavailable [I]) | [R]/[E] |
+| **Resume by path, same id** | T env: `--resume <abs S path>` | One id, one file, zero copies | Writes from account T into S's profile. The file stays under S's retention sweep and S's `/resume` picker, invisible to T's picker. Where new subagent/tool-results files land is untested. Basename must be `<sid>.jsonl`. | [R] |
+| **Copy, then resume by id** | Copy `<sid>.jsonl` (byte-faithful), `<sid>/`, optionally `file-history/<sid>/` and `tasks/<sid>/` into T at the same relative paths, then T env: `--resume <sid>` | T owns the session under the same id; terminal `CLAUDE_CONFIG_DIR=T claude --resume <sid>` works | Two diverging files with one id; must copy compact JSON exactly; must avoid ≥2-project duplicates; copied absolute paths still point into S | [R] |
+
+### 3.7 Sharing one transcript store across profiles, and the risks
+
+**Option A: symlink `projects/` of several profiles to one app-owned dir.**
+- **What works.** Writes, resume by id from another profile, and scans all follow the symlink. A dir symlinked at `projects/` itself is followed. [E] LB
+- **Retention.**
+  - Each profile's sweep does `readdir(<cfg>/projects)` and deletes transcripts older than its `cleanupPeriodDays` (default 30), along with `<id>/`, the sidecars, `.cast`, `.dir-sync.json`, `.jsonl.superseded-*` and the tmp mirror `<tmpdir>/claude-<uid>/<slug>/<id>`.
+  - The smallest period wins.
+  - Exceptions: transcripts from desktop-host entrypoints are exempt unless `desktopSessionCleanupPeriodDays` is set; the sweep pauses on settings validation errors or when a policy sets the period; entries under `projects/` that are themselves symlinks are skipped; some sweeps (`tiny_memory`) `lstat` and skip a symlinked root.
+  - Net effect: cleanup is uneven. [S]
+- **Concurrent writers.** There is no transcript lock (3.9).
+- **Shared auto memory.** `projects/<slug>/memory/` is shared too.
+- **Updates.** Updates have been reported to replace symlinks with real dirs (Maestro, conductor-hats). [D]
+- **Default profile.** It cannot be applied to `~/.claude` without modifying it, which the app must not do silently.
+- **Do not use `CLAUDE_CODE_PROJECT_DIR_NAME` for sharing.** It needs `CLAUDE_CONFIG_DIR`, only renames the slug dir, and would merge all cwds.
+
+**Option B: one config dir, per-account credentials via `CLAUDE_SECURESTORAGE_CONFIG_DIR`.**
+- For example, `CLAUDE_CONFIG_DIR=<shared>` with `CLAUDE_SECURESTORAGE_CONFIG_DIR=/Users/alex/.claude-work` hits keychain item `c381b4cb`. [E]
+- Refresh locks follow the credential dir, so token safety is preserved. [S]
+- Risks:
+  - `oauthAccount` and the account caches (`cachedUsageUtilization`, model access, policy files) in the shared `.claude.json`/dir mix across accounts;
+  - a refresh merges profile fields into the shared `oauthAccount`;
+  - `auth status` shows identity from the shared config but credentials from the other store;
+  - per-account settings, MCP and CLAUDE.md are lost.
+- Experimental only.
+
+**Verdict:** share nothing. Use fork (or resume by path) per switch, and let the app's index unify the view across profiles.
+
+### 3.8 Failure modes
+
+| Symptom | Cause | Handling |
+|---|---|---|
+| exit 1 + `No conversation found with session ID: <id>` (+ stream-json `error_during_execution` result) | Id not visible in this config dir / cwd; duplicates in ≥2 other projects; non-compact JSON in a foreign project | Resume by absolute path; never hand-write JSONL |
+| New file `<sid>.jsonl` appears next to a renamed transcript | Path resume of a file whose basename ≠ sessionId | Keep transcripts named `<id>.jsonl` |
+| Interleaved or forked chain, lost branch | Two processes writing one session (CLI guard is per config dir; `-p` path resumes check a random id; interactive holders don't block `-p`) | App-level lock (3.9) |
+| Immediate `result{is_error:true, api_error_status:429}` | Target also limited | Pre-check with `get_usage`; re-rank |
+| `assistant.error:"authentication_failed"` / 401 despite `auth status` loggedIn | Dead or revoked refresh token (`auth status` is local only) | Mark account "Needs sign-in"; re-login flow 1.8 |
+| `model_not_found`, `API Error: Usage credits required for 1M context …` | Model or context not available on target plan | Check `initialize.models`; pass `--model`; offer compact |
+| Startup exit on org policy | Managed `forceLoginOrgUUID`/`forceLoginMethod` mismatch | Surface stderr; exclude account |
+| Behaviour changes (tools, hooks, CLAUDE.md, MCP) | Target profile config applies; launch flags not restored | Show "what changes" list before switching |
+| Slower, costly first turn | Conversation portion re-cached on new org | Show `cache_creation_input_tokens`; compact for big sessions |
+| `thinking_stripped` attachment | Server rejected a thinking signature; CLI stripped and retried (invisible in result) | Informational |
+| Older tool outputs unreadable later | Source profile's retention sweep deleted `<sid>/tool-results` referenced by absolute path | Keep source; larger `cleanupPeriodDays` |
+| `/rewind` to pre-switch state fails | `file-history/<sid>` not migrated | Warn; optionally copy (untested) |
+| Session continues with empty system prompt | Session originally created with SDK default `systemPrompt:[""]`, persisted in `prompt_snapshot` | Always start sessions with the Claude Code prompt |
+| Remote Control / claude.ai history missing earlier turns | `restored_owner_mismatch` veto + `history-suppression` | Informational |
+| Personal content sent to work org (or reverse) | Continuation sends full history to the new org | Explicit confirmation when crossing personal↔org boundary |
+| Hangs for hours on a limit | `CLAUDE_CODE_RETRY_WATCHDOG` inherited, or Enterprise subscription (retries 429s) | Env scrub; treat enterprise specially |
+
+### 3.9 App-level lock and lineage model
+
+The CLI's live-session registry is `<configDir>/sessions/<pid>.json`, so it cannot see other profiles. Within one profile its guard is also weak. **Corrected.**
+- In `-p` mode the guard `yY()` only reports a holder whose `kind !== "interactive"`.
+- Path resumes check a freshly generated random id, so they never block.
+- No transcript lock file exists. [S]
+
+```text
+Conversation { id, title, repoRoot, cwd, createdAt, defaultAccountId? }
+Segment { id, conversationId, index, accountId, configDir (nil=default), claudeSessionId, transcriptPath,
+          startedAt, endedAt?, endReason: "limit_5h"|"limit_week"|"limit_model"|"manual"|"auth"|"closed",
+          forkedFromSegmentId?, firstTurnCacheCreationTokens? }
+ActiveLock { conversationId, pid, procStart, configDir, claudeSessionId }   // exactly one writer at a time
+```
+
+Use SQLite (GRDB) in the app's Application Support dir. Also index sessions the app did not start, by scanning every profile's `projects/`, and badge them "from terminal".
+
+---
+
+## 4. Limit detection
+
+### 4.1 Signal inventory
+
+| Signal | Where | Units | Freshness | Model call? | Tag |
+|---|---|---|---|---|---|
+| `rate_limit_event` (stream) | stdout of a session the app drives | `utilization` & `unifiedWindows.*.utilization`: fraction (usually 0–1, **can exceed 1**); `resetsAt`: epoch s | Every response that changes status or rounded % | Rides on real turns | [R][S] |
+| `result` with `is_error:true, api_error_status:429` | stdout | text | Turn end | yes | [R] (Conductor DB) |
+| `assistant` frame `error:"rate_limit"` | stdout | text only, **no `quotaLimits` on the wire** | Turn end | yes | [R] |
+| JSONL `quotaLimits` record | `projects/**/<sid>.jsonl` incl. `subagents/` | `resetsAt` epoch s | On hit | yes | [E] |
+| `get_usage` control request | stream-json control | 0–100, ISO `resets_at` | Live fetch (falls back to header or ≤1 h cache on failure) | **no** | [R][S] |
+| `cachedUsageUtilization` in `.claude.json` | file | 0–100, ISO | Written only by `get_usage`/`/usage`, ≥5 min apart | no | [E][S] |
+| `GET /api/oauth/usage` | network, own token | 0–100, ISO | Live | no | [S] (not for the app, see 4.3) |
+| StopFailure hook | `--settings` injection (TUI sessions) | error kind | Turn end | yes | [S] |
+| statusLine stdin `rate_limits` | `--settings` injection | `used_percentage` 0–100, `resets_at` epoch s | After first response; docs name Pro/Max only (Team may lack it) | yes | [D][S] |
+| Response headers `anthropic-ratelimit-unified-*` | only if proxying | fraction, epoch s | Per response | yes | [S] |
+
+### 4.2 Reactive signals: exact shapes
+
+**Stream `rate_limit_event`.** Real example, work profile, `allowed`. [R]
+```json
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1789566000,"rateLimitType":"five_hour",
+ "overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,
+ "unifiedWindows":{"five_hour":{"utilization":0,"resetsAt":1789566000},"seven_day":{"utilization":0.46,"resetsAt":1789754400}}},
+ "uuid":"<uuid>","session_id":"<uuid>"}
+```
+
+Typed fields (`sdk.d.ts` 5255–5291) [S]:
+- `status: 'allowed'|'allowed_warning'|'rejected'`
+- `resetsAt?`
+- `rateLimitType?: 'five_hour'|'seven_day'|'seven_day_opus'|'seven_day_sonnet'|'seven_day_overage_included'|'overage'`
+- `utilization?`
+- `overageStatus?`
+- `overageResetsAt?`
+- `overageDisabledReason?`, 13 values: `overage_not_provisioned|org_level_disabled|org_level_disabled_until|out_of_credits|seat_tier_level_disabled|member_level_disabled|seat_tier_zero_credit_limit|group_zero_credit_limit|member_zero_credit_limit|org_service_level_disabled|no_limits_configured|fetch_error|unknown`
+- `isUsingOverage?`, `overageInUse?`, `surpassedThreshold?`
+- `limitScope?: 'service'|'channel'|'group_pool'`
+- `errorCode?: 'credits_required'`
+- `canUserPurchaseCredits?`, `hasChargeableSavedPaymentMethod?`
+
+Untyped extras [S]:
+- `unifiedWindows {five_hour?, seven_day?, seven_day_overage_included?: {utilization, resetsAt}}`, containing only windows whose reset is in the future and less than 1 year away.
+- `rateLimitGraceActive: true`, present only while a grace latch is active.
+- `overagePeriodMonthly` / `overagePeriodChannel`: Slack spend telemetry, ignore.
+
+Renames compared with JSONL: `overageScope` becomes `limitScope`, and `org_spend_cap_reached` becomes `org_level_disabled_until`. `unifiedRateLimitFallbackAvailable`, `upgradePaths` and `lowPriority*` are dropped.
+
+When it is emitted [S]:
+- When the derived limits object changes (deep equality).
+- When `round(util*100)@reset` changes for the 5h, 7d or 7d_oi windows.
+- For **repeat** rejections, throttled to once per 30 s per `resetsAt`, gated on flag `tengu_gravel_chorus` (default true). The first rejection goes out via the status-change path.
+- **Only for claude.ai subscribers** (or a gateway).
+- Its position in the stream varies: it has arrived before `system/init` and after assistant frames. [R]
+
+A rejected event is source-derived and was not observed live: `status:"rejected"` with `rateLimitType` and `resetsAt`. `rejected` together with `isUsingOverage:true` means the plan window is exhausted but paid extra usage is serving requests. That is **not a stop**; `isUsingOverage = status==="rejected" && overageStatus ∈ {allowed, allowed_warning}`. Both real accounts have extra usage disabled. [S][E]
+
+**Stream `assistant` frame on a limit hit.** Real, from Conductor's DB. [R]
+```json
+{"type":"assistant","message":{"model":"<synthetic>","stop_reason":"stop_sequence",
+ "content":[{"type":"text","text":"You've hit your session limit · resets 2:10pm (UTC)"}],"usage":{"input_tokens":0,"output_tokens":0}},
+ "error":"rate_limit","request_id":"<id>","parent_tool_use_id":null,"session_id":"<uuid>","uuid":"<uuid>"}
+```
+There is no `quotaLimits`, `isApiErrorMessage` or `apiErrorStatus` on the wire. **Corrected.** LB
+
+**Stream `result`.** Real: 7 such records in Conductor's DB. [R] LB
+```json
+{"type":"result","subtype":"success","is_error":true,"api_error_status":429,
+ "result":"You've hit your session limit · resets 2:10pm (UTC)","stop_reason":"stop_sequence","terminal_reason":"api_error", …}
+```
+- It is **not** an `error_*` subtype.
+- `terminal_reason:"blocking_limit"` means context or prompt too long, not usage.
+- If the error text is in an internal set (e.g. `No response requested.`), `result` is `""`. [S]
+
+**JSONL record.** Real, redacted. [E] LB
+```json
+{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"requestId":"req_…",
+ "message":{"model":"<synthetic>","stop_reason":"stop_sequence","usage":{"input_tokens":0,"output_tokens":0},
+   "content":[{"type":"text","text":"You've hit your monthly spend limit · raise it at claude.ai/settings/usage?from=cc_cli_limit_message · your session limit resets 2pm (UTC)"}]},
+ "quotaLimits":{"status":"rejected","resetsAt":1789477200,"unifiedRateLimitFallbackAvailable":false,"rateLimitType":"five_hour",
+   "overageStatus":"rejected","overageDisabledReason":"org_level_disabled_until","isUsingOverage":false},
+ "entrypoint":"claude-desktop","sessionId":"…","version":"2.1.270","cwd":"<REDACTED>"}
+```
+- Optional `quotaLimits` keys: `upgradePaths:["upgrade_plan"]`, `lowPriorityOffer:"control"`, `lowPriorityRetryAfterSeconds:20`, `lowPriorityMaxWaitSeconds:1200`. The source can also add `overageResetsAt`, `overageScope`, `overageInUse`, `errorCode` and more.
+- `quotaLimits` is present from about 2.1.247 onward. It is absent in 2.1.219–2.1.233.
+- It is also absent in the **"Fable limit"** variant (`rateLimitType seven_day_overage_included`, not credits_required). That variant has `errorDetails: "429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",…}}"` instead.
+- Counts:
+  - Top-level transcripts: 830 unique rate_limit records, 709 with `quotaLimits`, all `status:"rejected"`.
+  - 666 of 839 raw records sit in `subagents/**/agent-*.jsonl`. Watch those files too.
+  - 9 records are duplicated across files. **Dedupe by uuid**, and by `(accountUuid, rateLimitType, resetsAt)`.
+- `unifiedRateLimitFallbackAvailable` was true on 89 of 709 records, all `seven_day`. Its meaning is unknown.
+
+**Limit texts are not reliable for classification.** [E]
+- "You've hit your monthly spend limit …" appears with both `five_hour` (139) and `seven_day` (135).
+- "weekly limit" texts also appear with `out_of_credits`.
+- Seen variants: `You've hit your session limit · resets 3pm (UTC)`, `… your weekly limit resets Sep 14 at 9pm (…)`, `You've hit your weekly limit · resets Aug 10 at 9pm (…)`, `You've reached your Fable limit. Switch to another model, or manage usage credits at …`.
+- The legacy formats `Claude AI usage limit reached|<epoch>` and `5-hour limit reached` exist nowhere.
+- Label map `o$`: `five_hour` → "session limit", `seven_day` → "weekly limit", `seven_day_opus` → "Opus limit", `seven_day_sonnet` → "Sonnet limit", `seven_day_overage_included` → "Fable limit", `overage` → "usage credit limit".
+
+**SDK prefix constants.** [S]
+- `USAGE_LIMIT_ERROR_PREFIXES`: `"You've hit your"`, `"You've reached your"`, `"You're out of usage credits"`, `"Your org is out of usage · add funds to continue"`, `"Your org is out of usage · contact your admin"`, `"Your seat type doesn't include usage credits"`, `"Your seat type doesn't include usage"`, `"Your usage allocation has been disabled by your admin"`, `"Your group's usage limit is set to $0"`, `"Fable 5 requires usage credits"`, `"You're out of extra usage"`, `"Your seat type doesn't include extra usage"`.
+  - Caveat: "You've hit your" also matches team shared-budget denials.
+  - Caveat: the CLI builds `${model} requires usage credits.`, so other model names won't match.
+- `USAGE_WARNING_PREFIXES`: `"You've used"`, `"You're close to"`.
+- `USAGE_TRANSITION_PREFIXES` has 6 entries.
+- `ORG_POLICY_LIMIT_PREFIXES`: `"This service is disabled for your org"`.
+
+**False positives.** `error:"rate_limit"` does **not** always mean a usage limit. [S] LB
+- `API Error: Server is temporarily limiting requests (not your usage limit) · …` (transient)
+- `API Error: Request rejected (429) · …`
+- `Opus is experiencing high load, please use /model to switch to Sonnet`, and the Fable variant
+- `API Error: Usage credits required for 1M context · …`
+- Per-model block overrides
+- `No response requested.`
+- A raw server message when only an overage-disabled-reason header is present
+
+**Retries.** [S] LB
+- A subscriber usage-limit 429 is not retried: no `system/api_retry` frame, immediate error. **Exceptions:**
+  - `subscriptionType === "enterprise"` retries.
+  - `CLAUDE_CODE_RETRY_WATCHDOG` sleeps until `anthropic-ratelimit-unified-reset`, capped at 6 h.
+  - An `x-should-retry:false` header forces no retry.
+  - Fast mode turns itself off and loops.
+- credits_required and spend-cap reasons never retry.
+- Approaching-limit warnings are **not** written to JSONL. Flag-gated wrap-up hints (`usageLimitNote:"wrap_up"|"release"`) exist but are off by default.
+- **Behaviour of the process after a hit:**
+  - `-p` single-prompt mode exits after the error result. Its exit code is untested.
+  - stream-json input mode stays alive; the app must stop sending turns.
+  - Interactive sessions with `autoContinueAtUsageLimit` wait for the reset.
+
+**StopFailure hook** (for embedded TUI sessions). [S]
+- Input: `{hook_event_name:"StopFailure", error:"rate_limit", error_details?, last_assistant_message?}`.
+- The matcher is the error kind.
+- Inject it with `--settings '{"hooks":{"StopFailure":[{"matcher":"rate_limit","hooks":[{"type":"command","command":"<helper>"}]}]},"autoContinueAtUsageLimit":false}'`. [I on merge semantics]
+
+### 4.3 Proactive signals
+
+**`get_usage` over the control protocol.** This is the primary proactive source. [R][S] LB
+
+Request: `{"type":"control_request","request_id":"u1","request":{"subtype":"get_usage","skip_behaviors":true}}`. It works right after `initialize`, before any user message.
+
+Response (real, default profile, trimmed):
+```json
+{"subscription_type":"max","rate_limits_available":true,
+ "rate_limits":{
+   "five_hour":{"utilization":3,"resets_at":"2026-09-16T13:30:00.355841+00:00","limit_dollars":null,"used_dollars":null,"remaining_dollars":null,"locked_reason":null},
+   "seven_day":{"utilization":70,"resets_at":"2026-09-17T09:00:00.355860+00:00", …},
+   "seven_day_oauth_apps":null,"seven_day_opus":null,"seven_day_sonnet":null,
+   "model_scoped":[{"display_name":"Fable","utilization":23,"resets_at":"…"}],
+   "limits":[{"kind":"session","group":"session","percent":3,"severity":"normal","resets_at":"…","scope":null,"is_active":false},
+             {"kind":"weekly_all","group":"weekly","percent":70,"severity":"normal","resets_at":"…","scope":null,"is_active":true},
+             {"kind":"weekly_scoped","group":"weekly","percent":23,"severity":"normal","resets_at":"…","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null},"is_active":false}],
+   "extra_usage":{"is_enabled":false,"monthly_limit":null,"used_credits":null,"utilization":null,"currency":null, …},
+   "spend":{…},"seven_day_breakdown":{"as_of":"…","window_started_at":"…","rows":[{"key":"claude_code","display_name":"…","percent":…}]},
+   "member_dashboard_available":false, "…codename keys…":null},
+ "session":{"total_cost_usd":0,"model_usage":{}, …},"behaviors":null}
+```
+
+- Work profile at the same time: `subscription_type:"team"`, `five_hour {utilization:0, resets_at:null}` (later a timestamp), `seven_day 46`.
+- `rate_limits_available` is false for API-key, Bedrock or Vertex auth, or when the token lacks the profile scope.
+- **Server resolution** [S]:
+  - It tries a live `GET /api/oauth/usage` (refresh-if-needed first; on 401, force refresh and retry once).
+  - On failure (HTTP 429 or an in-band `{error:{type:"rate_limit_error"}}`), it returns "seeded" data from that process's response headers, else from the persisted cache if it is under 1 h old. **An answer can be stale.**
+- **Side effects:**
+  - It writes `cachedUsageUtilization` when the last write was ≥5 min ago and `accountUuid` matches.
+  - It refreshes the OAuth token through the CLI's own locks, which is safe.
+- `skip_behaviors:true` skips a 7-day local transcript scan. Conductor omits it and pays for that scan.
+- The SDK exposes this as `query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({skipBehaviors:true})`.
+
+**`cachedUsageUtilization`.** Zero-network fallback. [E][S] LB
+- Shape: `{fetchedAtMs, accountUuid, utilization:<full /api/oauth/usage body>}`.
+- The only writer is `HEr()`, reached from `get_usage` or `/usage`. **Normal turns never refresh it. Corrected.** An idle profile's cache can be arbitrarily stale.
+- The CLI trusts it for up to 1 h as a fallback seed, and wipes it on an `accountUuid` mismatch.
+- App rule: use it only if `accountUuid == oauthAccount.accountUuid`, and label it with its age.
+
+**Body quirks.** [E][S]
+- `utilization` may be null.
+- `resets_at` sometimes lacks microseconds, e.g. `2026-09-18T18:00:00+00:00`.
+- A 0% window may or may not have a reset time.
+- `is_active` does not mean "window started".
+- Window objects carry `limit_dollars, used_dollars, remaining_dollars, locked_reason`.
+- Codename top-level keys come and go: `nimbus_quill`, `tangelo`, `cinder_cove`, … Decode leniently.
+
+**`GET https://api.anthropic.com/api/oauth/usage`.** [S]
+- Headers: `Authorization: Bearer`, `anthropic-beta: oauth-2025-04-20`, `Content-Type: application/json`.
+- The CLI sends UA `claude-cli/2.1.273 (external, <entrypoint>[, agent-sdk/x][, client-app/x])` with a 5 s timeout.
+- The CLI requires the `user:profile` scope.
+- Variants: `?at_wall=1&skip_spend=1` and `?cedar_ember=1&skip_spend=1`.
+- A third-party menu-bar client uses UA `claude-code/<ver>` and reports that a wrong UA returns persistent 429s.
+- **The app should not call this with CLI tokens.** That means reading secrets, and it risks refresh races. Use `get_usage` instead (policy, 8.2).
+
+**Client-side warning logic.** [S] Useful to mirror.
+- A header status of `allowed_warning` is normalized to `allowed`, then re-derived from `*-surpassed-threshold` headers or time-weighted thresholds:
+  - 5h: util ≥ 0.9 while ≤ 72% of the window has elapsed.
+  - 7d: 0.75 at 60%, 0.5 at 35%, 0.25 at 15%.
+- Warnings are hidden below 0.7.
+- A wrap-up hint fires at 5h ≥ 0.95. For `default_claude_max_5x` it is 0.99; for `default_claude_max_20x`, 0.9975.
+
+**Headers the CLI parses** (only relevant if proxying). [S]
+- `anthropic-ratelimit-unified-{status,reset,fallback,representative-claim,overage-status,overage-reset,overage-disabled-reason,overage-scope,overage-in-use,upgrade-paths,overage-period-monthly-utilization,overage-period-channel-utilization}`
+- `-{5h,7d,7d_oi,overage}-{utilization,reset,surpassed-threshold}`
+- `-grace-{status,5h-utilization,7d-utilization}`
+- `-slow-{retry-after,max-wait,budget-utilization,budget-reset,offer,status}`
+
+The CLI can also probe quota with a `max_tokens:1` request (`content:"quota"`). That is a real model call; **don't use it.** [S]
+
+### 4.4 Normalization on ingest
+
+| Source | utilization | reset |
+|---|---|---|
+| `rate_limit_event.rate_limit_info.utilization`, `unifiedWindows.*.utilization`, headers | ×100 (may exceed 100) | epoch s |
+| `get_usage`, `cachedUsageUtilization`, `/api/oauth/usage` windows, `limits[].percent` | as-is (0–100, nullable) | ISO-8601, with or without 6-digit fractions, `+00:00` → epoch s |
+| statusLine `used_percentage` | as-is | epoch s |
+| JSONL `quotaLimits.resetsAt` | n/a | epoch s |
+
+Swift: `ISO8601DateFormatter` with `.withFractionalSeconds` may reject microseconds. Use a tolerant parser that truncates the fraction (7.2).
+
+### 4.5 Classification
+
+```text
+state per account (key accountUuid):
+  windows[five_hour|seven_day|seven_day_opus|seven_day_sonnet|seven_day_overage_included|model_scoped:<name>] =
+      {usedPct, resetsAt?, observedAt, source: live|get_usage|cache|jsonl}
+  blocked? = {kind, resetsAt, scope: account|model|billing, observedAt}
+
+on rate_limit_event(i):
+  for (k,w) in i.unifiedWindows ?? {}: upsert(k, w.utilization*100, w.resetsAt, live)
+  if i.status=="rejected" && !i.isUsingOverage: block(i.rateLimitType ?? "unknown", i.resetsAt)
+  elif i.status=="rejected" && i.isUsingOverage: flag "billing via extra usage"
+  elif i.status=="allowed_warning" || i.rateLimitGraceActive: warn(i.rateLimitType, i.utilization, i.resetsAt)
+
+on result(r):
+  if r.is_error && r.api_error_status==429:
+     if last rate_limit_event rejected within this turn -> already blocked (use its type/reset)
+     elif startsWithAny(r.result, USAGE_LIMIT_ERROR_PREFIXES) && !r.result.hasPrefix("API Error:"):
+          block(parseTypeFromText(r.result) ?? "unknown", resetsAt: nil)  -> immediately run get_usage on this account
+     else: transient/throttle -> do not switch
+
+on jsonl assistant record (tailing, incl. subagents/, dedupe by uuid):
+  if isApiErrorMessage && error=="rate_limit":
+     if quotaLimits?.status=="rejected" && !quotaLimits.isUsingOverage: block(quotaLimits.rateLimitType, quotaLimits.resetsAt)
+     elif text startsWith "You've reached your Fable" -> block("seven_day_overage_included", nil)   // no quotaLimits
+     elif text startsWith "API Error:" -> ignore
+     elif startsWithAny(text, USAGE_LIMIT_ERROR_PREFIXES) -> block(parseTypeFromText(text), nil)
+
+scope(kind):  five_hour, seven_day                                   -> account-blocking
+              seven_day_opus, seven_day_sonnet, seven_day_overage_included, model_scoped -> model-blocking
+                  (offer "switch model on this account" alongside "switch account")
+              overage / credits errors / ORG_POLICY prefixes          -> billing/policy block (no auto-switch)
+clear block when now >= resetsAt; re-poll get_usage at resetsAt + 60 s
+```
+
+### 4.6 Ranking accounts by headroom
+
+```text
+inputs: candidate accounts (logged in, not auth-failed, != current), session model family, now, H = 60 min
+
+relevant(a) = [five_hour, seven_day] + model-scoped weekly window for the session's model (if present)
+for each window w in relevant(a):
+    used = (w.resetsAt != nil && w.resetsAt <= now) ? 0 : (w.usedPct ?? unknown)   // expired window = fresh
+    if w.resetsAt == nil && used == 0 -> used = 0   // "window not started"
+headroomNow(a) = min over relevant windows of (100 - used)           // unknown -> treat as stale, see below
+blockedUntil(a) = max resetsAt over relevant windows with used >= 98 or an active block
+
+eligible  = headroomNow >= 5 && data age <= 15 min (else refresh via get_usage first, then re-rank)
+score(a)  = headroomNow(a) * tierWeight(a)                            // tierWeight default 1.0, user-configurable
+            (percentages are not comparable across tiers: Max 20x vs Team "default_team" with a 5x seat)
+order     = score desc; ties (|Δ| < 3 points) broken by:
+            1. sooner seven_day reset first (use capacity that would otherwise expire)
+            2. per-project default account
+            3. fresher data
+            4. extra usage disabled (no surprise billing)
+ineligible accounts are listed as "available at <blockedUntil>" (if blockedUntil <= now + H, show "soon")
+```
+
+UI text:
+- "resets in 2h 13m · 3:00 PM" within 24 h; "Thu 9:00 PM" beyond that.
+- "window not started" when the reset is null and usage is 0.
+- Always show the source and age ("live", "checked 4m ago").
+
+### 4.7 Polling policy
+
+- **Active account:** rely on `rate_limit_event`. No polling.
+- **Idle accounts:** `get_usage` probe every 10 min, never less than 3 min apart per account. When the active account hits `allowed_warning`, or ≥80% on 5h, or ≥90% on 7d, poll the top two candidates every 3 min.
+- **On a limit card:** refresh all candidates whose data is more than 60 s old, in parallel. Each probe takes about 0.2 s to initialize, plus a network round trip.
+- **On a probe failure or rate limit:** double the interval up to 30 min and serve the last-known value with its age. `get_usage` may return seeded data silently. If `resets_at` and values are identical across many polls, treat the data as possibly stale. [I]
+- **After a reset:** re-poll at `resetsAt + 60 s`.
+- **Probe process hygiene:**
+  - Use a fixed probe cwd, e.g. `~/Library/Application Support/ClaudeHarness/probe`.
+  - An initialize-only probe created no transcript or slug dir. [R]
+  - Consider `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` so probes don't start MCP servers. Untested whether that affects `get_usage`. [I]
+
+### 4.8 Settings and env traps for limit handling
+
+- **Scrub `CLAUDE_CODE_RETRY_WATCHDOG`.** It turns limit hits into sleeps of up to 6 h. [S]
+- **Enterprise subscriptions retry usage 429s.** Detect `subscriptionType:"enterprise"` and apply a timeout. [S]
+- **Set `autoContinueAtUsageLimit:false`** in injected settings for any TUI session the app hosts, so the session stops instead of waiting. [S][D]
+- **Low-priority continuation:** an experimental `/low-priority` ("Continue now at lower priority · uses your weekly limit"), flag `tengu_toasty_breeze`, may make some 5h rejections non-terminal. Treat `quotaLimits.lowPriorityOffer` as informational. [S][E]
+
+---
+
+## 5. Driving sessions from a GUI
+
+### 5.1 Integration surface and binary
+
+- **The integration surface is the stream-json control protocol.** `@anthropic-ai/claude-agent-sdk` 0.3.273 is a wrapper around it (`ProcessTransport` + `Query`). [S][R]
+- **The SDK ships the CLI as a native binary** in platform optionalDependencies (`@anthropic-ai/claude-agent-sdk-{darwin-arm64,darwin-x64,linux-*,win32-*}`). There is no `cli.js`.
+  - `manifest.json` carries sha256 and size for all 8 binaries.
+  - `sdkCompat.testedWrapperVersions` lists 0.3.233–0.3.272; 0.3.273 itself is not listed. [E]
+- **Resolution without `pathToClaudeCodeExecutable`:** `createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk-<platform>-<arch>/claude")`, which must also exist on disk. On failure it throws `Native CLI binary for <platform>-<arch> not found. Reinstall … without --omit=optional, or set options.pathToClaudeCodeExecutable.` [S][E]
+- **How the SDK launches a path:** a path not ending in `.js/.mjs/.ts/.tsx/.jsx` is spawned directly. `executableArgs` are still put in front of the CLI args. [E]
+- **The SDK spawns without `-p`.** Captured argv [R]:
+  - Chat with approvals: `--output-format stream-json --verbose --input-format stream-json --model haiku --permission-prompt-tool stdio --permission-mode default --include-partial-messages`
+  - Resume without approvals: `--output-format stream-json --verbose --input-format stream-json --model haiku --resume=<sid> --permission-mode default`
+
+### 5.2 SDK options that matter, and the traps
+
+| Option | Wire effect | Guidance | Tag |
+|---|---|---|---|
+| `env` | **Replaces** the child env (no `PATH`/`HOME` unless you include them). Then adds `CLAUDE_CODE_ENTRYPOINT=sdk-ts` only if absent (an inherited `cli` stays), `CLAUDE_AGENT_SDK_VERSION`; deletes `NODE_OPTIONS`, `DEBUG` (`DEBUG="1"` if `DEBUG_CLAUDE_AGENT_SDK` truthy). With no `env` option it strips `CLAUDE_CODE_QUESTION_EXTENDED`/`_OPTIONAL_DESCRIPTIONS`. `query()` also sets `process.env.CLAUDE_AGENT_SDK_VERSION` **in the host**. | Build the full env (1.5) | [E] |
+| `systemPrompt` | Sent in `initialize`. **Unset → `systemPrompt:[""]` (empty; replaces Claude Code's prompt).** Preset → no `systemPrompt` key (+`appendSystemPrompt`, `excludeDynamicSections`, `systemPromptSnapshot`). String → `[string]`, and sets `omitGitStatus`. Persisted in `prompt_snapshot` and reused on resume. | Always `{type:'preset', preset:'claude_code'}` | [R][E] |
+| `permissionMode` | `--permission-mode` **always passed, default `default`** (except undocumented `resolvePermissionModeInCli`). A profile's `permissions.defaultMode` is likely ignored [I]. | Pass explicitly | [E] |
+| `canUseTool` | `--permission-prompt-tool stdio`; throws if `permissionPromptToolName` also set. Without it, "ask" decisions are denied (`system/permission_denied`, best-effort; `result.permission_denials`, authoritative). | Required for approval UI | [R] |
+| `settingSources` | Omitted → flag not passed → all sources load. `[]` isolates; `'project'` needed for CLAUDE.md. | Leave default so the account's profile config applies | [S] |
+| `resume` / `continue` / `forkSession` / `sessionId` / `resumeSessionAt` / `resumeDropsTurn` | `--resume=`, `--continue`, `--fork-session`, `--session-id=`, `--resume-session-at=`, `--resume-drops-turn=` | `sessionId` with resume requires `forkSession` | [E][S] |
+| `persistSession:false` | `--no-session-persistence` | Probes (not needed for initialize-only) | [S] |
+| `model` / `fallbackModel` | `--model` / `--fallback-model` (throws if equal) | Always explicit on resume | [S] |
+| `includePartialMessages` / `includeHookEvents` | `--include-partial-messages` / `--include-hook-events` | Streaming UI | [R] |
+| `thinking` | adaptive or enabled-without-budget → `--thinking adaptive`; `budgetTokens` → `--max-thinking-tokens N`; disabled → `--thinking disabled`; `display` → `--thinking-display` | Thinking text was empty by default. Try `display:'summarized'` [I] | [S] |
+| `effort`, `maxTurns`, `maxBudgetUsd`, `taskBudget` | `--effort`, `--max-turns`, `--max-budget-usd`, `--task-budget` | | [S] |
+| `allowedTools` / `disallowedTools` / `tools` | `--allowedTools a,b` / `--disallowedTools` / `--tools` | | [S] |
+| `mcpServers` / `strictMcpConfig` | `--mcp-config '{"mcpServers":…}'`; in-process servers → `initialize.sdkMcpServers` + `mcp_message` | | [S] |
+| `hooks` | `initialize.hooks = {Event:[{matcher, hookCallbackIds, timeout}]}` → CLI sends `hook_callback` | Not needed; `canUseTool` covers approvals | [S] |
+| `settings` / `managedSettings` | `--settings <json\|path>` / `--managed-settings <json>` | Inject `autoContinueAtUsageLimit:false`, hooks | [S] |
+| `additionalDirectories` | `--add-dir` repeated | Not restored on resume: re-pass | [S][D] |
+| `enableFileCheckpointing` | `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=true` | Needed for `rewind_files` | [S] |
+| `pathToClaudeCodeExecutable`, `spawnClaudeCodeProcess`, `abortController`, `stderr`, `debug(File)` | custom spawn; abort = stdin EOF, ~2 s grace, then signal | Pin binary | [S][E] |
+| `sessionStore` | temp config dir + credential copy | **Avoid** (1.10) | [S] |
+
+### 5.3 Message union and UI mapping
+
+`SDKMessage` = `assistant | user | user(replay) | result | system(init) | stream_event | system/compact_boundary | system/status | system/api_retry | control progress | model_refusal_fallback | model_refusal_no_fallback | system/local_command_output | system/hook_started | hook_progress | hook_response | plugin_install | tool_progress | auth_status | system/task_notification | task_started | task_updated | task_progress | system/background_tasks_changed | system/thinking_tokens | system/session_state_changed | worker_shutting_down | system/commands_changed | system/notification | files_persisted | tool_use_summary | memory_recall | rate_limit_event | elicitation_complete | system/permission_denied | prompt_suggestion | mirror_error | system/informational | conversation_reset`. [S]
+
+The CLI's stdout can also carry `active_goal`, `control_request`, `control_response`, `control_cancel_request`, `keep_alive`, `transcript_mirror`, `system/post_turn_summary`, `system/task_summary` and `autocompact_state`. **Ignore unknown types.**
+
+| Frame | Key fields | UI use | Tag |
+|---|---|---|---|
+| `system/init` | `session_id, cwd` (realpath), `model, permissionMode, tools[], mcp_servers[{name,status}], slash_commands, skills, plugins, agents, apiKeySource ("none" for OAuth), claude_code_version, output_style, capabilities` (e.g. `interrupt_receipt_v1, interrupt_cancel_queued_v1, msg_lifecycle_v1`), untyped `memory_paths.auto, messaging_socket_path, fast_mode_state` | Session header, version gate, slug discovery | [R] |
+| `stream_event` | `event`: `message_start`, `content_block_start` (thinking/text/tool_use), `content_block_delta` (`text_delta`, `thinking_delta{thinking, estimated_tokens}`, `signature_delta`, `input_json_delta`), `content_block_stop`, `message_delta{stop_reason, usage}`, `message_stop`; `ttft_ms?` | Live typing | [R] |
+| `assistant` | One frame **per completed content block**, sharing `message.id`; `stop_reason:null` and non-final usage on those frames; `error?` (`authentication_failed, oauth_org_not_allowed, account_on_hold, verification_required, billing_error, rate_limit, overloaded, invalid_request, model_not_found, server_error, unknown, max_output_tokens, cloud_credential_error`); `parent_tool_use_id` (subagent), `request_id` | Committed blocks; error cards | [R][S] |
+| `user` | `tool_result` blocks, `tool_use_result` (structured), `isSynthetic` | Tool result cards | [S] |
+| `result` | `subtype` (`success` or `error_during_execution/error_max_turns/error_max_budget_usd/error_max_structured_output_retries` + `errors[]`), `is_error, api_error_status, result, num_turns, stop_reason, terminal_reason, duration_ms, total_cost_usd` (cumulative per process), `usage` (incl. `cache_creation_input_tokens`, `cache_read_input_tokens`), `modelUsage{…contextWindow…}, permission_denials[]` | Turn end, cost, limit detection | [R] |
+| `system/session_state_changed` | `state: idle\|running\|requires_action` (`idle` is the authoritative turn-over signal) | Busy indicator | [S] |
+| `system/status` | `status: requesting\|compacting\|null` | Spinner | [R] |
+| `system/thinking_tokens` | `estimated_tokens, estimated_tokens_delta` | Thinking meter | [R] |
+| `system/api_retry` | `attempt, max_retries, retry_delay_ms, error_status, error` | "Retrying…" | [S] |
+| `system/compact_boundary` | `compact_metadata{trigger, pre_tokens, post_tokens?}` | Divider | [S] |
+| `system/permission_denied` | `tool_name, tool_use_id, message` | Denied chip | [R] |
+| `rate_limit_event` | 4.2 | Meters, limit card | [R] |
+| `tool_progress`, `system/task_*`, `system/background_tasks_changed` (replace semantics) | | Long-running tool UI | [S] |
+
+### 5.4 Streaming input and lifecycle
+
+- **Multi-turn.** Keep stdin open and write one `user` frame per turn. With the SDK, use `query({prompt: AsyncIterable<SDKUserMessage>})`.
+  - `SDKUserMessage` = `{type:'user', message: MessageParam, parent_tool_use_id:null, session_id?, uuid?, priority?: 'now'|'next'|'later', shouldQuery?: boolean (false = append without a turn), origin?: {kind:'human'}, isSynthetic?, timestamp?}`
+  - String `content` is accepted on the wire. [R]
+- **Messages written while a turn runs** [B] (2.1.273, read from the binary; not exercised live). The stdin loop never waits for the turn:
+  every `user` frame is queued at once (`priority` defaults to `next`; queue order now < next < later, first-in-first-out within one).
+  - **`next`** (the default) is folded INTO the running turn: after each round of tool calls the turn takes every queued `now`/`next`
+    prompt and hands it to the model as a `queued_command` attachment. With no further tool call it runs as the next turn right after the
+    `result`, merged with other matching queued prompts (same priority, no slash command, no inlined images) into one turn.
+  - **`now`** aborts the running turn (reason `interrupt`) as soon as it is queued, then runs first.
+  - **`later`** is never folded into a running turn: it waits for the turn (and any `now`/`next`) to finish, and merges only with other
+    `later` prompts. With no turn running it starts one at once.
+  - Slash-command prompts (string content starting with `/`) are never folded in or merged.
+  - `session_state_changed: idle` comes once, when the queue is empty, not between queued turns. A plain `interrupt` leaves the queue
+    (`still_queued[]` runs right after the aborted `result`); `interrupt {cancel_queued:true}` clears it (`cancelled[]` = their uuids).
+    `cancel_async_message {message_uuid}` → `{cancelled: boolean}` removes one still-queued message. Hosts also get
+    `command_lifecycle {command_uuid, state: queued|started|completed|cancelled|discarded|refused}` frames (not in the public types).
+  - **MuxCode** writes every frame with `priority: "later"` and keeps its own queue while a turn runs (ARCHITECTURE §5.8), so a message
+    typed mid-turn never redirects the turn it arrives in; "interrupt and send" interrupts first. It does not rely on `command_lifecycle`
+    or `cancel_async_message`, which were read statically only.
+- **String prompt.** The SDK writes one frame and closes stdin after the first `result`.
+- **Iterable prompt.** Stdin stays open until the iterable ends.
+  - If the host has bidirectional needs, stdin stays open until at least the first `result`. Bidirectional needs = `canUseTool`, `hooks`, SDK MCP servers, `onElicitation`, `onUserDialog`, `getOAuthToken`, `getHostAuthToken`, or `workSecretAnswerer`.
+  - Otherwise stdin closes as soon as the iterable ends, possibly before the CLI has answered anything. **Corrected.** [E]
+- **Pipelining.** `initialize` and the first `user` frame can be sent together. The CLI accepts the user frame before answering initialize. [R]
+- **Frame order.**
+  - No `system/init` is emitted until the first user message.
+  - `rate_limit_event` and `system/*` frames have no fixed position. [R]
+  - A `result` ends a turn, but informational frames can follow it.
+- **Exit.** Closing stdin while idle exits 0. [R]
+- **Warm processes.** `startup({options, initializeTimeoutMs})` returns a pre-initialized `WarmQuery`. The raw-protocol equivalent is to spawn and send `initialize` ahead of time.
+- **Query methods and the control subtypes they send:**
+  - `interrupt({cancelQueued})` → `interrupt`. Response: `{still_queued[], cancelled?}`.
+  - `setPermissionMode` → `set_permission_mode`
+  - `setModel` → `set_model`
+  - `setMaxThinkingTokens` → `set_max_thinking_tokens`
+  - `applyFlagSettings` → `apply_flag_settings`
+  - `accountInfo()`: read from the initialize response
+  - `supportedModels`, `supportedCommands`, `supportedAgents`
+  - `mcpServerStatus` → `mcp_status`; `reconnectMcpServer` → `mcp_reconnect`; `toggleMcpServer` → `mcp_toggle`; `setMcpServers` → `mcp_set_servers`
+  - `getContextUsage` → `get_context_usage`
+  - `usage_EXPERIMENTAL…` → `get_usage`
+  - `readFile` → `read_file`
+  - `rewindFiles` → `rewind_files`
+  - `stopTask` → `stop_task`
+  - `backgroundTasks` → `background_tasks`
+  - `reloadPlugins`, `reloadSkills`, `reloadOutputStyles`
+  - Undocumented, JS only: `getSettings`, `getHooksListing`, `listPermissionRules`, `cancelAsyncMessage`, `setCwd`, `askSideQuestion`, `generateSessionTitle`, `mcpAuthenticate`, `claudeAuthenticate`, …
+
+### 5.5 Permission callback
+
+```ts
+type CanUseTool = (toolName: string, input: Record<string, unknown>, options: {
+  signal: AbortSignal; suggestions?: PermissionUpdate[]; blockedPath?: string; decisionReason?: string; title?: string;
+  displayName?: string; description?: string; defaultToNo?: boolean; suppressAlwaysAllowRule?: boolean;
+  toolUseID: string; agentID?: string; requestId: string; matchedAskRule?: {source; toolName; ruleContent?} })
+  => Promise<PermissionResult | null>
+type PermissionResult =
+  | { behavior:'allow'; updatedInput?: Record<string,unknown>; updatedPermissions?: PermissionUpdate[]; toolUseID?: string;
+      decisionClassification?: 'user_temporary'|'user_permanent'|'user_reject' }
+  | { behavior:'deny'; message: string; interrupt?: boolean; toolUseID?: string; decisionClassification?: … }
+// PermissionUpdate: addRules|replaceRules|removeRules {rules:[{toolName, ruleContent?}], behavior, destination}
+//                 | setMode {mode, destination} | addDirectories|removeDirectories {directories, destination}
+// destination: userSettings|projectSettings|localSettings|session|cliArg
+```
+
+- If `updatedInput` is missing or empty, the original input is used. [S][R]
+- If the callback returns `null`, the SDK sends no reply. Only do that when answering out of band.
+- If the callback throws, the SDK sends a control response with subtype `error`.
+- In "strict" answer mode (headless and cloud paths), an `updatedInput` that changes the call is refused with a deny. [S]
+- A real `can_use_tool` request looked like this. [R]
+  ```json
+  {"type":"control_request","request_id":"<id>","request":{"subtype":"can_use_tool","tool_name":"Write","display_name":"…",
+   "input":{…},"description":"…","permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}],"tool_use_id":"toolu_…"}}
+  ```
+  Other possible fields: `blocked_path, decision_reason, decision_reason_type, classifier_approvable, suppress_always_allow_rule, default_to_no, matched_ask_rule, title, agent_id, requires_user_interaction`.
+- **AskUserQuestion** [S][B] (2.1.273, the binary read statically; the answer path exercised against the fake CLI only). With
+  `--permission-prompt-tool stdio` the question arrives as an ordinary `can_use_tool` request: `tool_name`/`display_name`
+  `"AskUserQuestion"`, `input: {questions, metadata?}` (any `answers` the model wrote are dropped), `requires_user_interaction: true`, no
+  `title` or suggestions. `request_user_dialog` (`permission_ask_user_question`) is only used by the terminal UI, never on stdio.
+  - **Input:** 1–4 questions with unique texts, each `{question, header (≤ 12 chars, not enforced), options: 2–4 {label, description,
+    preview?}, multiSelect (default false)}`. There is no "Other" option: the host provides its own free-text field.
+  - **Answering:** `{behavior: "allow", updatedInput: {...input, answers: {[question text]: answer}, annotations?: {[question text]: {notes?,
+    preview?}}}, toolUseID}`. A multi-select answer is the labels joined with `", "` (a label holding `", "` or `"` JSON-quoted); free
+    text is the answer string. The updated input is schema-checked (unknown keys ignored). Missing or empty `answers` is not an error:
+    Claude is told "The user did not answer the questions.".
+  - **What Claude receives** (never an error): only option labels → `Your questions have been answered: "Q"="A", "Q2"="B, C". You can now
+    continue with these answers in mind.`; any free text → `The user answered: … Read the answers carefully — …`; unanswered questions are
+    left out. A deny passes its `message` through as an error tool result (`interrupt: true` also ends the turn).
+  - **Modes:** it needs user interaction, so it asks even in bypassPermissions, acceptEdits and plan and with allow rules; `dontAsk` denies it
+    ("…running in don't ask mode"); `auto` may deny it through the classifier, otherwise asks. No CLI-side timeout on `can_use_tool`.
+  - **MuxCode** renders a question card and answers with `answers` (ARCHITECTURE §5.8 · §6); a Skip is an allow with no answers.
+
+### 5.6 Wire protocol for a non-JS (Swift) client
+
+Verified against 2.1.273 unless marked.
+
+**Spawn** (no `-p`):
+```text
+<claude> --output-format stream-json --verbose --input-format stream-json
+         [--model <m>] [--permission-prompt-tool stdio] [--permission-mode <mode>] [--include-partial-messages]
+         [--resume=<sid>|<abs path>] [--fork-session] [--session-id=<uuid>] [--setting-sources=user,project,local]
+         [--add-dir <d>]... [--mcp-config <json>] [--settings <json>] [--no-session-persistence]
+cwd = project dir (CLI uses its realpath); env = childEnv(account) (1.5)
+```
+
+**Framing.** UTF-8 NDJSON, one JSON object per line, in both directions. Read stdout line by line with a growable buffer; lines can be large. Drain stderr separately.
+
+**Host → CLI:**
+```json
+{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}
+{"type":"user","message":{"role":"user","content":"Reply with the word PONG"},"parent_tool_use_id":null,"session_id":""}
+{"type":"control_request","request_id":"r2","request":{"subtype":"interrupt"}}
+{"type":"control_request","request_id":"r3","request":{"subtype":"set_permission_mode","mode":"acceptEdits"}}
+{"type":"control_request","request_id":"r4","request":{"subtype":"set_model","model":"sonnet"}}
+{"type":"control_request","request_id":"r5","request":{"subtype":"get_usage","skip_behaviors":true}}
+{"type":"control_request","request_id":"r6","request":{"subtype":"get_context_usage"}}
+{"type":"control_cancel_request","request_id":"r5"}
+```
+- `initialize` without a `systemPrompt` key uses Claude Code's default prompt. **Never send `[""]`.**
+- Optional `initialize` fields: `appendSystemPrompt`, `hooks`, `sdkMcpServers` (+ `sdkMcpServerConfigs`, `sdkMcpServerManifests`, 5.14), `agents`, `jsonSchema`, `supportedDialogKinds`, `title`, …
+
+**CLI → host control frames:**
+```json
+{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{
+   "account":{"email":"…","organization":"Acme Ltd","subscriptionType":"Claude Team","apiProvider":"firstParty"},
+   "models":[…],"commands":[…],"agents":[…],"output_style":"default","available_output_styles":[…],"current_permission_mode":"default",
+   "session_state":"idle","pid":71001,"fast_mode_state":"off","analytics_disabled":false, "remote_control_…":…},
+ "pending_permission_requests":[],"pending_user_dialog_requests":[]}}
+{"type":"control_response","response":{"subtype":"error","request_id":"bogus","error":"Unsupported control request subtype: no_such_subtype"}}
+{"type":"keep_alive"}
+```
+- `hooks_applied` appears only when hooks were sent.
+- An unknown subtype gets an error response, and the process keeps running. [R]
+
+**Requests the host must answer.** Each reply is `{"type":"control_response","response":{"subtype":"success","request_id":"<same>","response":{…}}}`, or `subtype:"error"`.
+
+| Request | When | Reply `response` |
+|---|---|---|
+| `can_use_tool {tool_name, input, tool_use_id, permission_suggestions?, …}` | `--permission-prompt-tool stdio` | `{"behavior":"allow","updatedInput"?:{…},"updatedPermissions"?:[…],"toolUseID":"…"}` or `{"behavior":"deny","message":"…","interrupt":false,"toolUseID":"…"}` |
+| `hook_callback {callback_id, input, tool_use_id?}` | `initialize.hooks` sent | HookJSONOutput, e.g. `{"continue":true}` |
+| `mcp_message {server_name, message}` | `sdkMcpServers` (5.14) | `{"mcp_response": <JSON-RPC>}`; a notification `{}` |
+| `elicitation {mcp_server_name, message, mode?, url?, requested_schema?}` | MCP elicitation | `{"action":"accept"\|"decline"\|"cancel","content"?}` |
+| `request_user_dialog {dialog_kind, payload, tool_use_id?}` | kinds in `initialize.supportedDialogKinds` | `{"behavior":"completed","result":…}` or `{"behavior":"cancelled"}` |
+
+The CLI may send `control_cancel_request {request_id}` to withdraw a pending ask. Dismiss the approval UI when that happens.
+
+**Host → CLI request subtypes** (`SDKControlRequestInner`) [S]:
+- Session and turn control: `interrupt {cancel_queued?}`, `initialize`, `set_permission_mode`, `set_model`, `set_max_thinking_tokens {max_thinking_tokens?, thinking_display?}`, `rename_session {title, source?, session_id?}`, `set_color`, `cancel_async_message`, `stop_task`, `background_tasks`
+- Queries: `get_context_usage {detail?}`, `get_session_cost`, `list_models`, `get_usage {skip_behaviors?}`, `get_binary_version`, `file_suggestions {query}`, `read_file`, `get_settings`, `get_hooks_listing`, `list_permission_rules`
+- MCP: `mcp_status`, `mcp_call`, `mcp_message`, `mcp_set_servers`, `mcp_reconnect`, `mcp_toggle`
+- Files and settings: `rewind_files {user_message_id, dry_run?}`, `seed_read_state`, `register_repo_root`, `apply_flag_settings`, `update_settings`
+- Reloads: `reload_plugins`, `reload_skills`, `reload_output_styles`
+
+**`list_models` and `get_context_usage` responses** [S]:
+- `list_models` (`{"subtype":"list_models"}`) replies `{"models":[…]}`, each entry the SAME shape as `initialize.models[]` (`value`,
+  `displayName`, `description`, `supportsEffort`, `supportedEffortLevels`, `supportsAdaptiveThinking`). It is the session's *selectable model
+  catalog*. For a LOCAL session it can equal `initialize.models`; a remote/managed session may advertise more (the org roster), so the account
+  probe sends both and merges them (dedupe by `value`, the `initialize` entry winning for display metadata; ARCHITECTURE §5.5). Mapped by
+  `modelsFromInitialize`.
+- `get_context_usage {detail?}` replies with the current context: the `totalTokens` used (what MuxCode reads for `contextTokens`), the
+  used / free / buffer rows, and the window those are measured against. [B] (2.1.273 `contextData`) `maxTokens` and `rawMaxTokens` are the
+  SAME number: the resolved **autocompact window** — `min(model window, configured window)` where the configured window comes, in order, from
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, settings, client data, an experiment or a per-model default (`autocompactSource` names which; `auto` =
+  the model's own window). It is the denominator the CLI's own `/context` prints (`Tokens: used / window (pct%)`), so MuxCode shows it as
+  `LiveSessionState.contextWindow`. `autoCompactThreshold` (tokens, present only while auto-compact is enabled) = window − min(model max
+  output, 20 000) − 13 000, e.g. 167 000 on a 200k window, and `autoCompactPct = round(threshold / window × 100)` (84 there, 97 at 1M).
+  `detail` defaults to `'full'`, which counts every category with the token-count API; `'summary'` answers from the last response's usage
+  and local estimates with no token-count calls (the CLI uses it for its own cheap reads), and the window fields are identical in both.
+  MuxCode reads the window with `'summary'` after every turn and on a model change (ARCHITECTURE §5.8); the switch preview keeps `'full'`
+  for an exact count (TF 3.5 step 2). The terminal `result` frame's `modelUsage[…].contextWindow` is the model's OWN window, which is
+  larger than the autocompact window whenever a smaller one is configured, so it is not a substitute.
+
+**Slash commands** [S][B] (2.1.273; the binary read statically, the local-command output not exercised live):
+- `initialize.commands` is `SlashCommand[]` = `{name, description, argumentHint, aliases?}`; `name` has no leading slash, an empty hint is
+  `""`, and prompt commands carry their source in the description ("(user)", "(project)", "(plugin)"). It is already filtered to what a
+  stream-json session can run (`prompt` commands unless `disableNonInteractive`, `local` ones with `supportsNonInteractive`): built-ins,
+  `.claude/commands`, skills and plugin commands, plus MCP prompts once the session runs. Aliases: `/cost` and `/stats` → `usage`,
+  `/review` → `code-review`. `system/init` repeats the names only (`slash_commands: string[]`); `system/commands_changed {commands}`
+  replaces the whole list (stream-json output only). No control request just lists commands: `reload_plugins` answers with the whole list
+  but also reloads plugins, `reload_skills` covers skills only. [S]
+- **Where custom commands come from** (verified with the real 2.1.273 binary in scratch folders and a scratch config dir, plus the binary
+  read statically for what was not run):
+  - `<configDir>/commands` and `<configDir>/skills` are "(user)" (the config dir, or `~/.claude` without `CLAUDE_CONFIG_DIR`). A project's
+    `.claude/commands` and `.claude/skills` are read from the cwd (its real path) and each parent up to the nearest folder holding `.git`,
+    inclusive (a nested repository stops at its own root). Outside a repository the walk goes up to the folder below `$HOME`; `$HOME` itself
+    never counts, and a cwd outside `$HOME` walks up to `/`. Each `--add-dir` folder's `.claude/commands` and `.claude/skills` are read too.
+    All of these are "(project)". [E] Managed folders (`/Library/Application Support/ClaudeCode/.claude/{commands,skills}`) are "(managed)";
+    plugin commands and skills are named `plugin:name`. [S]
+  - A command is named by its path under `commands/` with `:` for `/` (`fe/build.md` → `fe:build`; frontmatter `name` is ignored). A skill is
+    `<folder>/SKILL.md`, named by its frontmatter `name`, else the folder. The description is frontmatter `description`, else the first
+    non-empty body line without a leading `# `, cut to 100 characters, else "Custom command" / "Skill"; the source suffix follows.
+    `argument-hint` becomes `argumentHint`. `user-invocable` set to anything but true hides the entry. [E][S]
+  - Order: skills (managed, user, project nearest first, add-dir), then commands sorted by name, then plugin entries and built-ins. The first
+    entry of a name wins, so a custom entry hides a same-named built-in. [E][S]
+  - A linked git worktree with no `.claude/commands` in any walked folder reads the main checkout's `.claude/commands`, but never its skills.
+    An empty `.claude/commands` in the worktree prevents the fallback. `--add-dir` has no such fallback. [E]
+  - Startup waits for the whole list before stream-json starts, so `initialize.commands` is complete. The watcher behind `commands_changed`
+    only covers folders that existed at startup (`<cwd>/.claude/{commands,skills}`, `<configDir>/{commands,skills}`); a folder made later,
+    or one at the git root while the cwd is a subfolder, needs `reload_skills` or a new process. [S]
+  - A CLI started in the project runs the project's SessionStart hooks (stream-json treats the folder as trusted) and loads its plugins and,
+    without `--strict-mcp-config`, its `.mcp.json` servers. The same CLI started in a neutral folder with an `--add-dir` per project folder
+    lists the same project commands and skills (names, descriptions, hints, order) in about 0.2 s, and the project's hooks do not run.
+    `--settings '{"disableAllHooks":true}'` also stops the profile's own hooks and leaves the list unchanged. A symlinked `.claude/commands`
+    lists like the real folder. None of these runs wrote a transcript or a `projects` entry into `.claude.json`. [E] The add-dir form misses
+    commands of plugins that only the project's settings enable, and MCP prompts. [S]
+- Sent as plain string user text, a command runs. **Local** commands (compact, clear/reset/new, context, usage, model, effort, fast,
+  config, output-style, mcp, rename, reload-plugins, reload-skills, exit, …) make no model call: the CLI echoes the output as a replayed `user`
+  message (`isReplay: true`) whose content is `<local-command-stdout>…</local-command-stdout>`, then a `result` with `num_turns: 0` and the
+  same text in `result`; the transcript keeps the command and its output (`system/local_command` or user records). **Prompt** commands
+  (custom commands, skills, plugin and MCP prompts, `/init`, `/code-review`, `/security-review`) expand into an ordinary model turn.
+  An unknown name answers `Unknown command: /x` (sometimes ` Did you mean /y?`); a terminal-only one `/x isn't available in this
+  environment.`. Slash-command prompts are never folded into a running turn or merged with other queued prompts (TF 5.4).
+- MuxCode: the composer's "/" menu lists the running session process's `initialize.commands` (kept current by `commands_changed`). Without a
+  running process it runs a commands probe: the neutral probe folder, an `--add-dir` per project folder of the walk above (the worktree
+  fallback through a symlinked folder), hooks off, cached until those folders or the profile's commands change (ARCHITECTURE §5.5). It
+  falls back to the account probe's list. `/model`, `/effort` and `/rename` with an argument go through MuxCode's own
+  controls and `/clear` / `/exit` are refused, because the CLI would change state MuxCode tracks (ARCHITECTURE §5.8 · §6).
+
+**Zero-cost account probe** (verified with both real profiles; answers in ~0.22 s; no transcript created). [R]
+```text
+spawn <claude> --output-format stream-json --verbose --input-format stream-json   (cwd = probe dir, env = childEnv(account))
+-> {"type":"control_request","request_id":"i1","request":{"subtype":"initialize"}}
+<- control_response i1 -> response.account {email, organization, subscriptionType, apiProvider}
+-> {"type":"control_request","request_id":"u1","request":{"subtype":"get_usage","skip_behaviors":true}}
+<- control_response u1 -> rate_limits …
+close stdin -> exit 0
+```
+
+**Recommended Swift decoding:**
+- Decode `type`/`subtype` first.
+- Use typed `Codable` structs for the frames the app renders.
+- Keep everything else as raw `JSONValue`.
+- Record golden frames from the pinned binary into test fixtures.
+
+### 5.7 SDK session helpers
+
+`listSessions`, `getSessionInfo`, `getSessionMessages`, `getSubagentMessages`, `listSubagents`, `renameSession`, `tagSession`, `deleteSession`, `forkSession` and `importSessionToStore` take **no config-dir option**. [E] LB
+- They read the host's `process.env.CLAUDE_CONFIG_DIR` at call time. Switching the variable between calls switched profiles: the same call returned the other profile's session list.
+- Concurrent calls for different profiles in one process race on that global.
+- They `realpath` the `dir` argument.
+- Session info fields: `sessionId, summary, lastModified, fileSize, customTitle, firstPrompt, gitBranch, cwd, tag, createdAt`.
+- `forkSession(id, {upToMessageId?, title?})` assigns new UUIDs and copies no file-history.
+- The unstable V2 API (`unstable_v2_*`) does **not** exist in 0.3.273.
+- **Recommendation:** read the JSONL files directly.
+
+### 5.8 Background work: sub-agents, workflows and tasks
+
+Sub-agents (the `Agent`/`Task` tool), dynamic workflows (the `Workflow` tool), background `Bash`, Monitors, remote/cloud agents and MCP
+tasks all surface as **background tasks**. A live chat session learns of them from `system/task_*` and `system/background_tasks_changed`
+frames; a terminal or external session never sees those frames (they are **not** persisted to JSONL — 0 `system` `task_*` records in 400
+transcripts [DISK]) and must rebuild the set from transcript records plus the on-disk journals. `src/shared/transcript/background.ts` is
+the pure reducer and `src/main/sessions/backgroundDisk.ts` the disk reader. **Cite this subsection as TF 5.8.** Verified against CLI
+2.1.273 / SDK 0.3.273 (see `scratchpad/reports/research-agents.md`). Decode every frame, record and journal line **leniently** (ignore
+unknown types and fields). Cap `prompt`/`promptPreview`/`description` text; never keep a workflow script in memory or state.
+
+**Task types and IDs** [CLI: `var h={local_bash:"b",local_agent:"a",remote_agent:"r",in_process_teammate:"t",local_workflow:"w",monitor_mcp:"m",monitor_ws:"s",mcp_task:"k",dream:"d",auto_mode_scan:"e"}`].
+- Wire `task_type` → app `BgKind`: `local_agent`→agent, `local_workflow`→workflow, `local_bash`→shell (but **monitor** when the started
+  frame carries `kind:"monitor"` / a monitor description), `remote_agent`→remote, `monitor_mcp`/`monitor_ws`→monitor, else other.
+- IDs: prefix letter + 8 base36 chars (`w<8>` workflow, `b<8>` shell/monitor, `s<8>` a backgrounded main turn). A `local_agent` id **is the
+  agentId** (`^a(?:[\w-]{1,63}-)?[0-9a-f]{16}$`). On disk: `a<16hex>` ×109, `w<8>` ×560, `b<8>` ×336 [DISK].
+- Friendly labels [CLI `aPe`]: subagent, workflow, shell, monitor, "MCP task", teammate, dream, "auto-mode scan", "cloud session" (remote_agent).
+
+**Frames** (all `type:"system"`; `end_time` and every timestamp here are epoch **ms**):
+- `task_started` [SDK L5616]: `task_id, tool_use_id?, description, subagent_type?, is_backgrounded?, spawn_depth?, task_type?,
+  workflow_name?, prompt?, skip_transcript?, ambient?, uuid, session_id` (CLI also sends `owned_by_subagent`, undeclared by the SDK). Upsert
+  by `task_id`. `is_backgrounded` is set only for `local_agent`/`local_bash` (a later move to the background arrives as `task_updated`);
+  foreground agents and long foreground Bash also get a started frame with `is_backgrounded:false`. `spawn_depth` is 1 for a top-level agent.
+  `workflow_name` is `meta.name`, set only for `local_workflow`. **Warning:** for a workflow `prompt` is the whole script text and for an
+  agent the full prompt — cap it or drop it after deriving a title.
+- `task_updated` [SDK L5652]: `task_id, patch{status?: 'pending'|'running'|'completed'|'failed'|'killed'|'paused', description?, end_time?,
+  total_paused_ms?, error?, is_backgrounded?}`. Merge the patch incrementally. `paused` is workflow-only; pausing sets `notified:true`, so no
+  `task_notification` follows.
+- `task_progress` [SDK L5591]: `task_id, tool_use_id?, description, subagent_type?, usage{total_tokens, tool_uses, duration_ms},
+  last_tool_name?, summary?`. `description` is the last activity (a workflow reads `"<phaseTitle>: <label>"`). `summary` is a model line for
+  agents, sent only under the `agentProgressSummaries` initialize flag (a fork every ~30 s).
+  - Undeclared by the SDK: **`workflow_progress`** [CLI: `...summary:e.summary,workflow_progress:e.workflowProgress`]. It is the **full**
+    progress array minus `workflow_log` entries (`Do(e){return e.type!=="workflow_log"}`), and is **left out** on progress-only batches
+    throttled to 10 s (`Gr=1e4`). **Merge rule (the CLI's own `THn` and the desktop's): keep the previous array when the field is absent;
+    otherwise upsert each entry by `` `${type}:${index}` ``.**
+  - `workflow_progress` entries: `{type:'workflow_phase', index, title, kind?}`; `{type:'workflow_agent', index, label, state:
+    'start'|'progress'|'done'|'error', phaseIndex?, phaseTitle?, agentId?, agentType?, isolation?: 'worktree'|'remote', model?,
+    fallbackModel?, queuedAt?, startedAt?, lastProgressAt, durationMs?, attempt?, lastAttemptReason? (seen: `stalled`), lastToolName?,
+    lastToolSummary?, tokens?, toolCalls?, promptPreview, promptFramed?, resultPreview?, error?, blocked?, cached?, remoteSessionId?}`.
+    `state:'start'` with `queuedAt` and no `startedAt` means **queued**. `{type:'workflow_log', message}` never goes over the wire. The
+    desktop marks a leftover `progress` agent as `error` when the run ends ("Stopped before completion").
+- `task_notification` [SDK L5561]: `task_id, tool_use_id?, status: 'completed'|'failed'|'stopped', reason?: 'worker_restart', output_file,
+  summary, usage?{total_tokens, tool_uses, duration_ms}, resource_links?, skip_transcript?, ambient?`. Registry `killed` → `stopped` [CLI
+  `N_s`]. `output_file` is `/private/tmp/claude-<uid>/<slug>/<sid>/tasks/<taskId>.output`; for a `local_agent` it is a **symlink to the agent
+  JSONL**, so never load it into the renderer (the desktop only accepts a path ending in `/tasks/<id>.output`). A Monitor **event**
+  notification has `<task-id>`, `<summary>`, `<event>` and **no `<status>`** — it is not a completion; ignore it for status.
+- `background_tasks_changed` [SDK L3436]: `tasks[{task_id, task_type, description, ambient?}]` with **replace** semantics — a level signal,
+  IDs only. Membership is running or pending and not `isBackgrounded===false` [CLI `jc(h)`], so foreground tasks are excluded. Use it to drop
+  tasks from the *running* set (mark ended/settled), not to delete finished ones. Nothing is emitted at startup: reset to empty on every spawn.
+- `tool_progress` [SDK L5687]: `tool_use_id, tool_name, parent_tool_use_id, elapsed_time_seconds, task_id?, heartbeat?, subagent_type?,
+  subagent_retry?` — a heartbeat for a running Agent/Workflow tool call.
+- `system/init` marks a new process epoch: a task still running from the previous epoch materialises as **ended** ("Ended when the CLI
+  session restarted"). Reset the reducer's state on every spawn.
+- Subagent message frames: by default only subagent `tool_use`/`tool_result` blocks are forwarded (with `parent_tool_use_id`); text/thinking
+  only under `forwardSubagentText` [SDK L1743]. Workflow agents surface **only** through `workflow_progress`.
+- **Status map:** pending→queued, running→running, completed→completed, failed→failed, **killed→stopped**, paused→paused; `ended` = a
+  live/transcript task that was still running/queued when its parent process vanished (never a live wire status).
+
+**How Agent/Workflow tool calls surface** (transcript `toolUseResult` [sdk-tools.d.ts]) — agents run in the background by default (107
+`async_launched` vs 22 `completed` on disk [DISK]):
+- Agent output: `{status:'async_launched', agentId, description, prompt, outputFile, canReadOutputFile?, isAsync?, resolvedModel?}`,
+  `{status:'completed', agentId, agentType?, content[], totalToolUseCount, totalDurationMs, totalTokens, usage, prompt, worktreePath?,
+  worktreeBranch?}`, or `{status:'remote_launched', taskId, sessionUrl, description, prompt, outputFile}`.
+- Workflow output [L4111]: `{status:'async_launched'|'remote_launched', taskId, taskType?, workflowName?, runId?, summary?, transcriptDir?,
+  scriptPath?, sessionUrl?, warning?, error?}`.
+- A settle is a `user` record with `origin.kind:'task-notification'` (1,239 on disk; 14 older use `isMeta:true`) whose string content holds
+  `<task-notification>` then, each only when present, `<task-id>`, `<tool-use-id>`, `<task-type>`, `<output-file>`, `<status>`, `<summary>`,
+  and an optional `<result>`/`<note>`/`<recovery>`/`<diagnostics>`/`<failures>`/`<usage>` body [CLI `Zi()`]. `<status>` on disk: completed,
+  failed, stopped, killed. A record with a `<task-notification>` and a `<status>` settles that `<task-id>`.
+
+**Control requests** (on the live process only):
+- `stop_task` — request `{subtype:'stop_task', task_id}` [SDK L4745], response `{}`. Errors on a non-string id or an unknown non-agent id;
+  stopping an already-finished task returns success. For a valid agentId not in the registry the CLI writes `stoppedByUser:true` into
+  `agent-<id>.meta.json` [CLI `zue`]. A `task_notification` with status `stopped` follows.
+- `background_tasks` — request `{subtype:'background_tasks', tool_use_id?}` [SDK L3596]; response `{}` without `tool_use_id` (Ctrl+B
+  semantics) or `{backgrounded:boolean}` with it. Errors when background tasks are disabled (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`).
+- Initialize flags: `perTaskStopAffordance:true` makes an interrupt spare running background agents/workflows — **without it (MuxCode today,
+  §5.6 initialize) Stop kills all background tasks**; the first client to attach decides. Also `agentProgressSummaries`, `forwardSubagentText`.
+  MuxCode never sends `systemPrompt`.
+
+**On-disk layout** (per config dir, under `projects/<slug>/<sid>/`; corrections/additions to TF 3.1):
+- `subagents/agent-<agentId>.jsonl` + `.meta.json` — one Agent-tool sub-agent. The transcript uses the main chain-record shape
+  (`parentUuid, uuid, timestamp, sessionId, cwd, gitBranch, version, entrypoint`) with `isSidechain:true` always and `agentId` on every
+  record; there is **no** parent tool id in the records — it is in the meta.
+- `subagents/agent-<id>.meta.json` fields [CLI `Z_s`]: `agentType, isFork?, isBuiltIn?, name?, description?, toolUseId?, parentAgentId?,
+  spawnDepth?, workflowPhase?, worktreePath?, worktreeBranch?, inheritedWorktreePath?, spawnedWithWorktree?, worktreeCleanlyRemoved?,
+  requestShape: 'foreground'|'background', requestNonInteractive, model?, cwd?, spawnMode?, pluginSteered?, stoppedByUser?, isObserver?,
+  observerStopped?, observerTaskId?, armingPermissionMode?`. Top-level metas always carry `agentType, description, toolUseId, spawnDepth`.
+  A meta has **no status and no end time**.
+- `subagents/workflows/<runId>/` — the workflow `transcriptDir` [CLI `Ex`]; `runId` matches `^wf_[0-9a-f]{8}-[0-9a-f]{3}$`. It holds
+  `journal.jsonl` and one `agent-<agentId>.jsonl` + `.meta.json` pair per workflow agent (8,834 pairs on disk; `agentType` is
+  `workflow-subagent` in 8,805 of them) [DISK].
+- `journal.jsonl` events [DISK]: `launched` (newer runs), `started{key, agentId, label?, phase?}` (label/phase on newer runs),
+  `result{key, agentId, result}`, `failed{key, agentId}`; the CLI also brackets a resume with `restoring`/`restored` [CLI `writeRestored`].
+  A retry/respawn appends a new `started` with the **same** `key`. **An agent is running when the latest `started` for its key has no later
+  `result`/`failed`** — and only while the parent process is alive. Ignore unknown event types.
+- `workflows/<runId>.json` — the run snapshot, written **only when the run ends** [CLI `Zmr`]; its presence means the run finished. Fields:
+  `runId, timestamp (ISO), taskId, script, scriptPath, args?, result, agentCount, logs: string[], durationMs, error?, summary
+  (meta.description), workflowName, title?, status: completed|failed|killed (642/2/20), startTime, phases[{title, detail?, model?}],
+  defaultModel, workflowProgress[] (no logs), totalTokens, totalToolCalls`.
+- `workflows/scripts/<slug(meta.name)>-<runId>.js` — the persisted script [CLI `TLe`/`Om`]; resolve it from the tool result's `scriptPath`
+  (a resumed run keeps its old path). **While a run is live, phases come only from the script's `export const meta = {name, description,
+  phases}` literal** (the desktop just regex-matches `name`). Never keep the script body in memory or state.
+- Also present: `remote-agents/remote-agent-<id>.meta.json`, `mcp-tasks/mcp-task-<id>.meta.json`.
+- **Worktree isolation** [CLI `ME`/`$Se`]: path `<repoRoot>/.claude/worktrees/<name>`, branch `worktree-<name>`; `<name>` is
+  `agent-<agentId>` for Agent-tool agents and `<runId>-<index>`/`wf-<index>` for workflow agents. The path/branch are also in the meta and
+  in the Agent `completed` result.
+
+**Telling from disk whether work is still running** (terminal/external sessions) [CLI resume-time `_o`/`Co`]:
+- **Launches** come from `toolUseResult` (`async_launched` with `agentId` = an agent; `async_launched` with `taskType:'local_workflow'` and
+  no `error` = a workflow with `runId`/`workflowName`; `backgroundTaskId`+`stdout` = a shell; `taskId`+`timeoutMs` = a monitor).
+- **Settled ids** come from every `<task-id>` in a task-notification record that also has `<status>`; a TaskStop result `{task_id, task_type}`
+  means stopped.
+- A launch with no settled id is unfinished — and running **only if its parent process is alive**. The CLI keeps no task state across a
+  process exit; on `--resume` it injects "…didn't finish before the previous session ended" and emits `task_notification` stopped/failed.
+- **Parent liveness:** `sessions/<pid>.json` (`status: busy|idle|waiting`, `procStart`), probed with `kill(pid,0)`; the CLI also compares
+  `procStart` against PID reuse [CLI `d0e`], which `TranscriptIndex.findLiveHolders` does not (TF 3.5). For a MuxCode terminal the pty's
+  child pid is the parent. The stall watchdog default is 180 s (`jr=180000`); an orphaned agent transcript is treated as fresh for 48 h
+  (`ko=172800000`). Verified: 11 run dirs had no snapshot — 7 with a live busy parent and agent transcripts touched within 4 min were really
+  running; 4 with no pid file and days stale had ended [DISK].
+
+### 5.9 Permission modes
+
+Verified against CLI 2.1.273 / SDK 0.3.273 by read-only inspection of the SDK (`sdk.d.ts`/`sdk.mjs`) and the bundled binary
+(`scratchpad/reports/permission-research.md`). **Cite this subsection as TF 5.9.** MuxCode surfaces every mode per session (Ask / Accept
+edits / Plan / Auto / Don't ask / Bypass); the helper contract is `src/shared/permissionModes.ts` (ARCHITECTURE §2). Decode leniently.
+
+**Enum and runtime map** [S]. `PermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk' | 'auto'` (sdk.d.ts).
+The binary's canonical sorted list is `["acceptEdits","auto","bypassPermissions","default","dontAsk","plan"]`, and `"manual"` is an accepted
+**alias for `default`** (it is not a distinct `PermissionMode` value — MuxCode never stores it). Runtime behaviour: `auto` → classify,
+`bypassPermissions` → allow, `dontAsk` → deny, everything else → ask. **Valid `settings.defaultPermissionMode` = `acceptEdits | plan | default
+| auto` only** — `bypassPermissions` and `dontAsk` are not accepted as defaults (`permissionModes.isDefaultableMode`).
+
+**Bypass: two distinct flags** [S] LB. Do not confuse them:
+- `--allow-dangerously-skip-permissions` = the **availability gate** only. The SDK's `allowDangerouslySkipPermissions` option maps to THIS.
+  **This is the flag MuxCode emits** (via `args.ts` `allowBypass`), and only when the mode is `bypassPermissions` and `allowBypassPermissions`
+  is on.
+- `--dangerously-skip-permissions` = the interactive shorthand that *also sets* `mode=bypassPermissions`. **The host must never emit the bare
+  flag.**
+- `--permission-mode bypassPermissions` sets the mode only; it still needs the gate flag to be honoured.
+- SDK argv mapping (sdk.mjs): always `--permission-mode <mode>`; add `--allow-dangerously-skip-permissions` when the option is set.
+- Spawning with `--allow-dangerously-skip-permissions --permission-mode default` and then switching to bypass mid-session WORKS. **A session
+  spawned WITHOUT the gate flag cannot enter bypass mid-session** — it must be respawned/resumed with the flag (ARCHITECTURE §5.8).
+- **Unconfirmed** [I]: whether the gate flag alone satisfies bypass on a non-interactive stream-json spawn without the persisted
+  `bypassPermissionsModeAccepted` consent (the binary marks bypass "unconsented" until a one-time interactive accept). The SDK treats the flag
+  as the intentional opt-in, so it is likely sufficient; MuxCode handles a refusal gracefully via the revert-and-notice path below, whose
+  remediation is to run `claude --dangerously-skip-permissions` once in a terminal to accept the disclaimer.
+
+**Exact mid-session `set_permission_mode` rejection strings** [S] LB. They arrive as a `control_response` with `subtype:"error"`; match the
+text to revert the mode indicator to the last-confirmed value and surface the message:
+- policy-disabled: `Cannot set permission mode to bypassPermissions because it is disabled by settings or configuration`
+- not launched with flag: `Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions`
+- restricted mode: `bypassPermissions not supported in restricted mode`
+- unknown mode: `Cannot set permission mode: must be one of acceptEdits, auto, bypassPermissions, default, dontAsk, plan`
+- auto unavailable: `Cannot set permission mode to auto` (optionally `…: <reason>`)
+
+**Managed / org policy** [S]. Availability is not reported on the wire — derive it from your own settings plus catching the rejections above.
+- Bypass off: managed `permissions.disableBypassPermissionsMode === "disable"` → the policy-disabled error mid-session, or a startup fallback to
+  `default` with the notification "Bypass permissions mode was disabled by settings".
+- Auto off: managed `permissions.disableAutoMode === "disable"` → warn "auto mode disabled: disableAutoMode in settings".
+- **No `system/init` / initialize field lists the allowed or disabled modes.** Current mode only: `system/init.permissionMode` and the
+  initialize response `current_permission_mode`. A `set_permission_mode` success echoes `{mode?}` (headless) and the next per-turn `system/init`
+  re-emits `permissionMode` (newest wins); there is no dedicated `mode_changed` frame.
+
+**Shift+Tab cycle order (binary `qXe`)** [S]. `default → acceptEdits → plan → [bypassPermissions if available & not policy-disabled] → [auto
+if its gate is on] → default`.
+- Base with no extras: `default → acceptEdits → plan → default`.
+- `bypassPermissions` sits right after `plan`, skipped unless available; `auto` after bypass, skipped unless gated on.
+- **`dontAsk` is NOT in the cycle** — it is menu-only. (MuxCode's `permissionModes.CYCLE_ORDER` mirrors this;
+  `availableCycleModes`/`nextMode` filter bypass and auto by availability.)
+- TUI labels/colours: `default`="Manual", `plan`="Plan"/planMode, `acceptEdits`="Accept edits"/autoAccept, `auto`="Auto"/warning,
+  `bypassPermissions`="Bypass Permissions"/error, `dontAsk`="Don't Ask"/error. Privilege rank: `plan`:0, `default`/`dontAsk`:1, `acceptEdits`:2,
+  `auto`:3, `bypassPermissions`:4. (MuxCode's own `MODE_META` titles are "Ask"/"Accept edits"/"Plan"/"Auto"/"Bypass"/"Don't ask".)
+
+**Auto mode** [S]. Tier-gated (`pro|max|team`) plus model-supported plus a one-time opt-in. The classifier runs CLI-side; `can_use_tool` fires
+only for escalated actions (carries `classifier_approvable`). The host just answers prompts as they arrive — the ask frequency is CLI-side. In a
+cloud session: "No other permission modes are available in this cloud session".
+
+**`dontAsk` mode** [S]. Denies anything not pre-approved, with no prompt. Denials surface via `system/permission_denied` (best-effort) and,
+authoritatively, `result.permission_denials[]`. No host action — do not prompt. Launch marks `plan` and `dontAsk` `required:true` (applied via a
+launch-time `set_permission_mode` convergence).
+
+**Plan mode + ExitPlanMode** [S] LB.
+- **The `ExitPlanMode` tool input does NOT carry the plan** — the CLI reads it from a plan file. `ExitPlanModeInput` has only a deprecated
+  `allowedPrompts`. So the host renders the plan from the transcript (the most recent assistant text item written just before the tool call).
+  The plan text can also reach the host via the user-dialog kind `permission_exit_plan_mode_v2`, payload `{requestId, toolName,
+  permissionResult, plan}` (needs `supportedDialogKinds` + `onUserDialog`); the `can_use_tool` path carries `permission_suggestions
+  [{type:"setMode",mode:"acceptEdits",destination:"session"}]`.
+- **Host answers** (the `PermissionResult` sent to the pending `ExitPlanMode` `can_use_tool` request):
+  - approve & auto-accept edits → `{behavior:'allow', updatedPermissions:[{type:'setMode',mode:'acceptEdits',destination:'session'}]}`
+  - approve & ask before edits → `{behavior:'allow', updatedPermissions:[{type:'setMode',mode:'default',destination:'session'}]}`
+  - keep planning → `{behavior:'deny', message:'<feedback>'}` (mode stays `plan`).
+  The CLI emits `[Plan Approved] …` / `[Plan Rejected] …`. The resulting `setMode` flows through the normal permission path (it is stored on the
+  conversation like `setPermissionMode`, no second control request). `setMode` validation: `mode ∈ enum(+manual)`; `destination ∈
+  userSettings|projectSettings|localSettings|session|cliArg`. Optional `planModeInstructions` (sdk.d.ts) replaces the plan-mode body.
+
+### 5.10 Ultracode (session flag)
+
+Verified against SDK 0.3.273 (`node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts`) by read-only inspection. **Cite this subsection as TF
+5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it. [S]
+
+- **What it is** [S]. `Settings.ultracode?: boolean` (sdk.d.ts) — "Enable ultracode for the session: **xhigh effort plus standing
+  dynamic-workflow orchestration**." It is **session-scoped**: typically provided via `--settings` or the `apply_flag_settings` control
+  request, and interactive toggles never persist it. Enabling it **requires workflows to be enabled AND an xhigh-capable model**.
+- **A model is xhigh-capable** iff its effort levels include `'xhigh'` (initialize `models[].supportedEffortLevels`; `shared/effort.ts
+  supportsUltracode`). Ultracode implies xhigh effort, so a non-xhigh model can never run it. [S]
+- **Turning it on / off** [S]. Streaming input only (MuxCode is). Via the query method `applyFlagSettings` → the `apply_flag_settings` control
+  request, wire shape `{ settings: { ultracode: <value> } }`:
+  - `ultracode: true` turns it ON.
+  - `ultracode: null` turns ultracode **OFF while keeping the current effort** (sdk.d.ts: the four flag-layer keys that reset session state
+    without restoring a query option or settings-file value — "`ultracode` to off with the current effort kept"). `undefined` is dropped by
+    JSON serialization and has no effect, so send `null`, not `undefined`, to clear it.
+- **Unavailable rejection** [S]. When workflows are disabled or the model is not xhigh-capable, the CLI rejects the `apply_flag_settings {
+  ultracode: true }` with a `control_response` `subtype:"error"` whose text is **"ultracode is not available"** (code
+  `ultracode_unavailable`). Match either the text or the code, revert the requested state to its previous value, and surface the reason.
+- **Readback** [I]. There is no dedicated `ultracode` frame. Read it back through the same `get_settings` path as effort (TF 5.4
+  `applyFlagSettings` / undocumented `getSettings`); when `get_settings` does not report `ultracode`, treat `applied = requested`
+  optimistically after an accepted `apply_flag_settings`.
+- **Separate from the prompt keyword** [S]. `Options.ultracodeKeyword` (sdk.d.ts) — "the 'ultracode' keyword trigger: including the keyword in
+  a prompt opts that turn into the Workflow tool" — is a different, per-prompt mechanism and is NOT the session flag; MuxCode drives only the
+  `Settings.ultracode` session flag above.
+
+### 5.11 Scheduled prompts: routines, `/loop` and Desktop scheduled tasks
+
+Claude Code has three scheduling models. MuxCode's routines mirror the third, using the CLI's cron dialect.
+
+- **Cloud routines** [S][D] (`/schedule`, alias `/routines`; https://code.claude.com/docs/en/routines). A saved prompt with repositories and
+  connectors that runs in Anthropic's cloud, each run in a new isolated session. The schedule is a 5-field cron in **UTC** with a minimum
+  interval of one hour (`*/30 * * * *` is rejected), or a one-off `run_once_at`. API and GitHub-event triggers exist too. Start times are
+  staggered by a few minutes and daily runs are capped per plan (Pro 5, Max 15, Team/Enterprise 25 [D]). MuxCode can't use them: they run on
+  Anthropic's machines in a cloud environment, not on the local accounts.
+- **In-session scheduling** [S] (CLI 2.1.273). The CronCreate / CronList / CronDelete tools (`cron`, `prompt`, `recurring` default true,
+  `durable` default false) and ScheduleWakeup (60–3600 s), which `/loop` uses. Jobs belong to one running session:
+  - The scheduler checks every second but not during a turn. A due job is queued into the **same** conversation as a `priority: "later"`
+    prompt; a job that came due during a turn fires once when it ends.
+  - Durable jobs are kept in `<project>/.claude/scheduled_tasks.json`, with `.claude/scheduled_tasks.lock` so one session per project runs them.
+  - Recurring jobs expire 7 days after creation, and fire with a jitter of up to 30 minutes.
+
+  They don't fit MuxCode: every job needs a live process, and every run lands in one ever-growing conversation.
+- **Desktop local scheduled tasks** [D] (https://code.claude.com/docs/en/desktop-scheduled-tasks). The Desktop app checks every minute while
+  it is open; each run starts a fresh session and sends a notification.
+  - Presets: Manual, Hourly, Daily (default 9:00 AM), Weekdays, Weekly.
+  - Missed runs: a run due while the computer sleeps is skipped. On app start or wake exactly one catch-up runs for the most recent missed
+    time within 7 days; older ones are dropped.
+  - Run history includes skipped runs with a reason, e.g. "previous run was still in progress".
+  - Each task has its own permission mode, and a run stops at a permission prompt until someone answers it.
+  - Controls: Run now, Active/Paused, Edit, Delete.
+- **The CLI's cron dialect** [S] (2.1.273 parser, used by CronCreate):
+  - Exactly 5 fields. Each is a comma list of `*`, `*/N`, `N`, `A-B` or `A-B/N`; there is no `N/S` and no names, `L`, `W`, `?` or `#`.
+  - Ranges: minute 0–59, hour 0–23, day of month 1–31, month 1–12, day of week 0–6 with 7 also Sunday.
+  - When both day fields are restricted, a date matches either one (vixie cron). A field that expands to every value counts as unrestricted.
+  - Times are local. The next run is searched minute by minute up to 366 days ahead, and an expression with no match in that time is
+    rejected. Daylight-saving changes get no special handling.
+  - Schedules in words (the CLI's `humanSchedule`, local time): with hour, day of month, month and day of week all `*`, a minute of `*` or
+    `*/1` is "Every minute", `*/N` "Every N minutes", `0` "Every hour", `M` "Every hour at :MM". A number of minutes with an hour of `*/N`
+    (every day) is "Every N hours" (N = 1: "Every hour"), plus " at :MM" when the minute isn't 0. Numbers for both, every day: "Every day at
+    9:00 AM"; a single-digit day of week "Every Monday at 9:00 AM" (7 = Sunday); `1-5` "Weekdays at 9:00 AM". Anything else shows as the
+    raw cron. [S]
+- **MuxCode** (ARCHITECTURE §2c, §5.17) follows the Desktop model with the CLI's dialect. Its main process checks every 30 s and on wake
+  (`powerMonitor 'resume'`).
+  - Each run creates a new MuxCode session with `conversations.create` + `send`, on the routine's account, model, effort and permission mode.
+  - One catch-up runs for the latest missed slot within 7 days; older slots are recorded as skipped.
+  - A scheduled run is skipped while the previous run's session is still busy, or when the account is limited or disconnected (checked
+    before spawning).
+  - There is no jitter (the runs are one user's, not a fleet's) and no expiry.
+  - Routines live in `<userData>/routines.json`, never in a Claude profile or a project's `.claude` folder. The single-instance lock, which is
+    scoped to userData, stops a second app instance from running the same routines.
+
+### 5.12 Prompt history (↑ / ↓)
+
+CLI 2.1.273's prompt input, read statically from the binary [S], plus https://code.claude.com/docs/en/keybindings [D].
+
+- **Storage.** `<configDir>/history.jsonl`, appended under a lock with mode 0600, one line per prompt:
+  `{"display","pastedContents":{…},"timestamp","project","sessionId"}`.
+  - `display` is the text as typed, placeholders included. `project` is the launch directory, compared as an exact string. `timestamp` is
+    epoch ms, forced to increase.
+  - Pasted text of at most 1 KB is stored inline; longer pastes go to `<configDir>/paste-cache/<hash>.txt`. Images are never stored: a
+    recalled `[Image #N]` has no image. The file has no size cap.
+  - Dedupe on write: only an exact repeat of the previous entry, in the same project and session, with no pastes.
+- **What is recorded.** Only the interactive terminal UI records: typed prompts, slash commands and `!` commands; a queued message once it
+  is sent; the input cleared with Esc Esc. **SDK, `-p` and stream-json sessions record nothing**, so the CLI has no history of what MuxCode
+  sends. Not recorded: empty submits, keybinding-triggered submits, pastes or `!` commands that look like secrets, anything when
+  `CLAUDE_CODE_SKIP_PROMPT_HISTORY` is set.
+- **Order.** Newest to oldest, only entries whose `project` matches; stops after 100. This session's entries come first, then the other
+  sessions'. No dedupe on read.
+- **Keys.**
+  - ↑ recalls history only with the cursor on the input's first wrapped row (any column); ↓ only on the last. The input need not be empty.
+    ⌃P / ⌃N do the same. Otherwise the arrows move the cursor.
+  - Going ↑ saves the draft (if not blank) and puts the cursor at the end of the recalled entry. Going ↓ puts it at the start; past the
+    newest the saved draft (or an empty input) comes back. ↑ past the oldest does nothing.
+  - Editing a recalled entry does not end browsing: edits are remembered per entry until submit or a clear.
+  - While an unedited recalled entry is shown, the slash and file menus stay closed; while a menu shows, the arrows belong to it.
+  - Queued messages come first: ↑ (and Esc) pull every queued message back into the input before history is used.
+  - The input border shows "History k/N" (the newest is N/N), hidden once the entry is edited. After the second ↑ a hint reads "ctrl+r to
+    search history".
+- **Ctrl+R** opens a search: inline "search prompts:" (case-insensitive substring over all projects, newest first; Esc / Tab accept, Enter
+  submits, Ctrl+C cancels) or, in the fullscreen renderer, a "Search prompts" dialog.
+- **MuxCode** (ARCHITECTURE §5.18, §6) keeps its own history in `<userData>/prompt-history.json`, never in a profile: the composer records each
+  message it sends (text and attachment chips), per project, newest 100 kept, the same dedupe and order. ↑ / ↓ and ⌃P / ⌃N follow the key
+  rules above, including soft-wrapped rows, the queue first, remembered edits and the "History k/N" label. Attachments come back as chips.
+  There is no Ctrl+R search.
+
+### 5.13 Claude in Chrome (`--chrome`)
+
+CLI 2.1.273's browser integration, read statically from the binary's embedded modules [S] (the only command run was `--help`, with a fresh
+HOME and CLAUDE_CONFIG_DIR). Nothing here was run against a real extension; the open questions at the end need a live check.
+
+- **Turning it on.** `shouldEnableClaudeInChrome(flag)`: the organisation policy `allow_claude_browser_extension` (cached, allowed on a cache
+  miss) and a claude.ai OAuth login whose scopes include `user:profile`, `user:office` or `user:ccr_inference` come first; then `--chrome` /
+  `--no-chrome`; then `CLAUDE_CODE_ENABLE_CFC`. A **non-interactive** process (`-p`, `--sdk-url`, or stdout not a TTY: every MuxCode chat
+  process) ignores the profile's `claudeInChromeDefaultEnabled` and never shows the onboarding, auto-enable or install dialogs, so MuxCode
+  must pass `--chrome` itself on every spawn; off needs no `--no-chrome`. `/chrome` answers "/chrome isn't available in this environment."
+  in stream-json. An API-key, third-party-provider or `CLAUDE_CODE_OAUTH_TOKEN` login (only `user:inference`) is silently not wired.
+- **What wiring adds.** A dynamic server `claude-in-chrome` (`{type:"stdio", command: <binary>, args:["--claude-in-chrome-mcp"]}`) that the
+  CLI actually runs in-process, the "# Claude in Chrome browser automation" system prompt guidance (not with
+  `CLAUDE_CODE_DISABLE_CFC_PROMPT`) and a `claude-in-chrome` skill. `system/init` lists `{name:"claude-in-chrome", status}` in `mcp_servers` and
+  `mcp__claude-in-chrome__*` in `tools`; "connected" only means that in-process server is up, not that a browser is.
+- **Side effects of every wired spawn.** A wrapper script `(CLAUDE_CONFIG_DIR ?? ~/.claude)/chrome/chrome-native-host` (mode 755,
+  `exec <binary> --chrome-native-host`, rewritten only when it differs) and the native messaging manifest
+  `com.anthropic.claude_code_browser_extension.json` under HOME in the NativeMessagingHosts folders of Chrome, Brave, Arc, Edge, Chromium,
+  Vivaldi and Opera (created even when the browser is absent; the last writer wins). A first install with the extension present opens
+  `https://clau.de/chrome/reconnect` in the first installed browser. In SDK sessions the only global-config write is
+  `chromeExtension:{pairedDeviceId,pairedDeviceName}` when a browser is picked.
+- **Connection.** Lazily, on the first tool call: a WebSocket to `wss://bridge.claudeusercontent.com/chrome/<accountUuid>` authenticated with
+  the session's OAuth token. Pairing is **per claude.ai account**: a session only reaches extensions signed in to its own account, so two
+  accounts need two extension instances (separate Chrome profiles or browsers). The local native host sockets
+  (`/tmp/claude-mcp-browser-bridge-<user>/<pid>.sock`) are not used by Claude Code. With several connected browsers the saved
+  `pairedDeviceId` (or `CLAUDE_CHROME_PAIRED_DEVICE_ID`) picks one; otherwise the tool call tells the model to ask the user and call
+  `select_browser`. With none it waits 10 s, then tools answer (not as an error) "Browser extension is not connected. Please ensure the Claude
+  browser extension is installed and running (https://claude.ai/chrome), and that you are logged into claude.ai with the same account as
+  Claude Code…".
+- **Tools** (`mcp__claude-in-chrome__`): `navigate` (url or "back"/"forward"), `computer` (left/right/double/triple click, type, key, scroll,
+  scroll_to, left_click_drag, hover, wait, screenshot, zoom; coordinate or ref), `find`, `read_page`, `get_page_text`, `form_input`,
+  `javascript_tool`, `browser_batch`, `tabs_context_mcp`, `tabs_create_mcp`, `tabs_close_mcp`, `resize_window`, `read_console_messages`,
+  `read_network_requests`, `gif_creator`, `upload_image`, `file_upload`, `shortcuts_list`, `shortcuts_execute`, `switch_browser`,
+  `list_connected_browsers`, `select_browser`. Screenshots come back as normal API image blocks (resized, at most about 512 KB); the user
+  frame's `tool_use_result` repeats the blocks, base64 included.
+- **Permissions.** Chrome tools replace the generic MCP check. Tab listing, closing, resizing, back/forward, browser listing and switching
+  are allowed without asking; non-web URLs, unresolvable tabs and `ClaudeInChromeDomain(host)` deny rules are denied; hosts with an allow
+  rule run. Everything else is a `can_use_tool` with `tool_kind:"browser"`, the description "Allow Claude in Chrome to <click | navigate |
+  take a screenshot…> on <host>?" and `permission_suggestions: [{type:"addRules", rules:[{toolName:"ClaudeInChromeDomain",
+  ruleContent:<host>}], behavior:"allow", destination:"session"}]`. In `bypassPermissions` the asks are allowed and the extension skips its
+  own checks; `dontAsk` denies.
+- **Status without a model turn.** `control_request {subtype:"mcp_call", tool:"mcp__claude-in-chrome__list_connected_browsers",
+  arguments:{}}` answers `{content:[{type:"text", text:<JSON [{deviceId,name,osPlatform,connectedAt,isLocal}] or the not-connected text>}]}`
+  (no permission check); `select_browser {deviceId}` through `mcp_call` saves the pairing. A server that is not wired answers a control
+  error "MCP server not connected: claude-in-chrome".
+- **MuxCode** (ARCHITECTURE §5.8 Claude in Chrome): `Conversation.chrome` (set at creation from `settings.claudeInChrome`) adds `--chrome` to
+  every chat and Claude-terminal spawn; turning it on or off restarts a running process at the idle boundary; after `system/init` a started
+  process is checked once with `list_connected_browsers` (no `claude-in-chrome` in init means not wired), and the toolbar chip checks again
+  on demand and picks a browser with `select_browser`; the permission card names the site ("Allow on example.com for this session");
+  screenshots are stored as files and shown in the tool rows (§5.8 Tool images).
+- **Open questions (live only).** Whether the extension accepts bridge calls when the native host manifest points at another binary; whether
+  tab groups really are per session; what `gif_creator` export returns; whether one extension instance can serve two accounts.
+
+### 5.14 SDK MCP servers and the agent browser (Chrome profiles MuxCode launches)
+
+Two experiments: the pinned CLI with an in-process server over stdio (10 scenarios, temp HOME and `CLAUDE_CONFIG_DIR`, no user frames, no
+sign-in needed), and the installed Google Chrome 152 with throwaway profile folders. Tags: [E] seen, [B] read in the binary or SDK source,
+[I] inferred.
+
+**SDK MCP servers (a host-side MCP server with no process, port or flag).**
+- **Declaring.** Only in `initialize`: `sdkMcpServers: [name]`, `sdkMcpServerConfigs: {[name]: {timeout}}` (ms, at least 1000: the
+  `tools/call` limit; without it `MCP_TOOL_TIMEOUT`, else 1e8 ms ≈ 27.8 h, and sdk servers have no idle timeout) [B], and
+  `sdkMcpServerManifests: {[name]: {initializeResult, toolsListResult?}}`: with `initializeResult.protocolVersion: "2025-11-25"` the server is
+  connected with its tools and no handshake at all [E] (the SDK never sends manifests; the CLI accepts them [B]). `--strict-mcp-config` does
+  not block sdk servers [E]. The `initialize` answer does not wait for the connection, and nothing waits before the first turn (sdk tools join
+  when connected, re-read between model requests) [B], so without a manifest the first turn can miss the tools [I].
+- **CLI → host.** `control_request {subtype:"mcp_message", server_name, message: <JSON-RPC>}` answered by `control_response {mcp_response:
+  <JSON-RPC>}`; a notification can be answered `{}` [E]. Without a manifest the handshake is `initialize` (JSON-RPC ids start at 0 per
+  connection, client capabilities `{}`: no sampling, roots or elicitation), `notifications/initialized`, `tools/list` [E]. A second
+  `initialize` control request or `mcp_set_servers` re-handshakes every sdk server [E].
+- **Failures.** An unanswered MCP request: at 60 s `notifications/cancelled` (-32001) and the server is `failed`; an unanswered notification:
+  `control_cancel_request` at 70 s, then `failed`; a control error to `initialize`: `failed` at once, no retry; a JSON-RPC error to
+  `tools/list`: 3 retries, then `connected` with no tools [E]. `mcp_status` shows no `pending` and no failure reason (`{name, status:"failed",
+  scope}`) [E]. So MuxCode answers every MCP request itself and never lets one hang.
+- **Changing the set.** `mcp_set_servers {servers:{[name]:{type:"sdk", name}}}` replaces the whole set (a server left out is removed) [E].
+  `mcp_call` ("does not support SDK MCP servers"), `mcp_reconnect` and `mcp_toggle enabled:true` are refused for sdk servers [E].
+  `initialize` fields are not restored on resume, so every spawn declares the servers again [I].
+- **Tools and permissions.** Names are `mcp__<server>__<tool>` (characters outside `[A-Za-z0-9_-]` become `_`). MCP tools pass through to
+  permission rules and the mode: otherwise a `can_use_tool` with that `tool_name` and the suggestion `{type:"addRules",
+  rules:[{toolName}], behavior:"allow", destination:"localSettings"}` ("Always allow" writes a lasting allow rule, after which the tool never
+  asks again in that project) [B]. `_meta["anthropic/requiresUserInteraction"]` forces a prompt; server names that normalize to
+  `Claude_Browser` or `Claude_Preview`, or start `ccd_session`, are special-cased [B].
+- **Parallel calls.** An MCP tool is concurrency-safe exactly when its `annotations.readOnlyHint` is true
+  (`isConcurrencySafe(){return annotations?.readOnlyHint??false}`) [B]. The streaming executor starts a safe tool while everything running is
+  safe, so the `can_use_tool` requests of a run of safe calls all go out before any `tools/call`, and a card still waiting counts as running
+  (a later safe call is asked and runs first) [E]. A tool that changes what later calls act on must not carry the hint.
+- **`tools/call` meta.** Every MCP `tools/call` carries `params._meta: {"claudecode/toolUseId": <tool_use id>, progressToken}` [E], which
+  ties a call to the `can_use_tool` that allowed it.
+- **Results.** Text stays text; a png/jpeg/gif/webp `image` content becomes an API image block (resized, at most 512 KB), other image types
+  a saved file and "[Image from <server>]"; `isError`, a JSON-RPC error or a control error make an error tool result; the `user` frame repeats
+  the blocks in `tool_use_result` [B]. Output beyond `MAX_MCP_OUTPUT_TOKENS` (25 000; an image counts 1 600) is cut to 100k characters with
+  "[OUTPUT TRUNCATED - exceeded 25000 token limit]" [B].
+
+**Launching Chrome for agents (Chrome 152, playwright-core 1.63).**
+- **Finding it.** Bundle id `com.google.Chrome` in /Applications, ~/Applications, then Spotlight; the executable is
+  `<app>/Contents/MacOS/<CFBundleExecutable>`; Chrome updates in place, so the version is read again at every launch [E].
+- **Chrome 136+** refuses remote debugging on the default user data folder ("DevTools remote debugging requires a non-default data
+  directory") [B]. A custom `--user-data-dir` with `--remote-debugging-pipe` works, writes no `DevToolsActivePort` and opens no TCP port [E].
+  `--remote-debugging-port` also works but answers any local process without authentication (even `Extensions.loadUnpacked`) [E].
+- **Playwright's defaults** include `--disable-extensions` (installed extensions don't load), `--use-mock-keychain`, `--no-sandbox` (a warning
+  bar), `--disable-popup-blocking`, `--disable-sync`, `--disable-component-update` and more; 1.63 no longer passes `--enable-automation` [E].
+  `launchPersistentContext(dir, {executablePath, ignoreDefaultArgs: true, args: [--user-data-dir=<dir>, --remote-debugging-pipe, …],
+  viewport: null})` lets the host own every flag (passing `--user-data-dir` without `ignoreDefaultArgs: true` throws) [E]. Without
+  `viewport: null` pages get 1280×720; downloads go to a Playwright temp folder deleted on close until
+  `Browser.setDownloadBehavior {behavior:'default'}` [E].
+- **Sign-ins and the keychain.** A profile opened once with `--use-mock-keychain` and once without loses its cookies (Chrome deletes the rows
+  it can't decrypt), either way round; headless vs headful doesn't matter; closing the pipe flushes cookies [E]. Cookies set in a launch
+  without debugging are there over the pipe [E]. So a profile is always launched with the same keychain mode (the real one).
+- **Detection.** Every debugging mode (pipe, port, headless) sets `navigator.webdriver = true`; the pipe alone shows no infobar [E]. A site
+  that refuses automated browsers can be signed in to in a launch without the pipe.
+- **Frames and blank pages.** `ariaSnapshot({mode:'ai'})` includes cross-origin iframes (refs like `f1e4`) and `aria-ref` clicks act inside
+  them; on an `about:blank` tab a script can add an iframe of any framable site, which loads with that site's `SameSite=None` cookies, and
+  `fetch(…, {credentials:'include'})` sends them too [E]. A blank page therefore needs the same care as a site.
+- **Dialogs.** Without a `dialog` listener on the page or context, Playwright answers every dialog itself (beforeunload accepted, others
+  dismissed), also in tabs the user opens [B][E]. A load-time `alert` blocks `goto`'s `domcontentloaded` and every later action on the page
+  until answered; the page's title can't be read meanwhile; a DevTools session attached after the dialog opened can't answer it ("No dialog is
+  showing") [E]. Chrome closes a dialog itself when the tab navigates, with no Playwright event [E].
+- **New tabs.** Chrome's `Page.windowOpen` (on a DevTools session with `Page.enable`) arrives before the click, key press, submit or select
+  that opened a tab returns (target=_blank, noopener, window.open, forms); Playwright's `popup` event waits for the new tab's first response
+  [E].
+- **evaluate.** `page.evaluate(string)` evaluates the text and never calls a function it evaluates to (`() => document.title` gives
+  `undefined`) [B][E].
+- **One profile, one Chrome.** While Chrome runs, the folder holds `SingletonLock` → `<hostname>-<pid>` (plus `SingletonSocket`,
+  `SingletonCookie`); a clean exit removes them, a SIGKILL leaves them and a relaunch over the stale lock works [E]. A second headful launch
+  of the same folder forwards its URL to the running Chrome ("Opening in existing browser session."), exits 0 in about 0.4 s, and the first
+  instance's CDP sees the new tab; with `--remote-debugging-pipe` it gets no CDP; a second headless launch exits 21 [E].
+- **Lifetime.** Chrome exits about 90 ms after the pipe closes and 250 ms after the controlling process is killed: a pipe-launched browser
+  cannot outlive the host [E].
+- **Caches.** For a folder under `~/Library/Application Support`, Chrome keeps page caches under the same path in `~/Library/Caches` [E].
+- **Deleting a folder Chrome has open.** `rm -rf` of a running Chrome's `--user-data-dir` succeeds, and Chrome recreates the folder as it
+  writes (Local State, Preferences, caches, IndexedDB of pages it loads, more on exit) [E]. Stop Chrome first.
+- **Sign-in window lifetime.** On macOS Chrome keeps running after its last window closes (the app stays in the Dock) and keeps the profile's
+  `SingletonLock`; SIGTERM makes it save and quit [I, standard Chrome-on-Mac behaviour; not run headful].
+- **Extensions.** Web Store installs work over the pipe; `--load-extension` is ignored; a fresh profile installs Google Docs Offline by
+  itself [E].
+- **HOME.** With a temporary HOME (the E2E world) Chrome can't reach the login Keychain: each launch takes about 9 s, sign-ins are not kept
+  across launches, and macOS can ask where to store the "Chrome Safe Storage" key ("A keychain cannot be found to store “Chrome”"; answer
+  Cancel — "Reset To Defaults" rewrites the user's keychain list). `--use-mock-keychain` avoids it, so every run whose home is not the real
+  account's passes it (tests, E2E worlds) and real profiles never do (ARCHITECTURE §5.19). With the real HOME launches take about 0.3 s, Chrome reuses its existing keychain item without
+  prompting, and cookies persist [E].
+- **MuxCode** (ARCHITECTURE §5.19): profiles in `<userData>/browser-profiles/<id>` (0700); flags `--user-data-dir`, `--remote-debugging-pipe`,
+  `--no-first-run`, `--no-default-browser-check` (`--headless=new` without a window), never `--use-mock-keychain`, `--password-store`,
+  `--disable-extensions`, `--no-sandbox` or `--enable-automation`; the `SingletonLock` check before a launch; "Sign in…" opens the profile
+  without the pipe and "Done signing in" quits it. Each session declares `muxcode-browser` with a manifest and a 120 s tool timeout in every
+  `initialize`, answers its `mcp_message`s in main, answers every browser `can_use_tool` itself (never the CLI's "Always allow"), asks once
+  per top-level site, checks the site again when the call runs (by `claudecode/toolUseId`), refuses page tools on non-web pages, asks for
+  every upload (files inside the project only), and marks only non-mutating tools read-only.
+- **Open questions (live only).** Whether Google and other sign-ins accept a profile signed in without the pipe and then used over it; whether
+  links clicked in other apps go to MuxCode's Chrome when the user's Chrome isn't running; whether a hostname change fools the lock check.
+
+---
+
+## 6. Prior art and UX recommendations
+
+### 6.1 Conductor.app 0.85.0
+
+[S] Read-only inspection.
+- **Stack.**
+  - Tauri: Rust + WKWebView + sqlx/SQLite.
+  - Sidecar: a Bun-compiled `conductor-runtime` that embeds Agent SDK **0.3.263** and spawns a Conductor-downloaded claude **2.1.263**.
+  - The binary is sha256-verified via `agent-binaries/.meta/claude-2.1.263.json`, and can be overridden with `claudeExecutablePath` or per repo with `claude_code_executable_path`.
+- **No multi-account support.**
+  - The runner pins `CLAUDE_CONFIG_DIR` at boot (`bootClaudeConfigDir`) from the launch env, Settings > Environment, or repo `environment_variables`, and applies it to every spawn.
+  - Auth modes are `api-key | subscription | brokered-oauth`, set via `CONDUCTOR_INTERNAL_CLAUDE_AGENT_AUTH_MODE`, for cloud and managed workspaces.
+- **Plan usage.**
+  - `query.usage_EXPERIMENTAL…()` is called **without** `skipBehaviors`, raced against a 10 s timeout.
+  - The result is mapped to `{usedPercent, windowDurationMins: 300|10080, resetsAt: epoch s}`; null-utilization windows are dropped.
+  - It is returned alongside `getContextUsage()` in one `context_usage` message.
+  - With no live session, Conductor starts a throwaway query (`resume: externalSessionId`, `permissionMode: bypassPermissions`, a never-yielding prompt), calls both, and ends it. **No model call.** **Corrected (detail).**
+- **UX model** (`conductor.db` schema): repos (setup/run/archive scripts) → workspaces (git worktrees, one branch, city-style names, PR fields, pinned/unread) → multiple sessions (`agent_type` claude/codex, `claude_session_id`, model, permission_mode, effort, `context_used_percent`) + a terminal + diff comments. Checkpoints are private git refs `refs/conductor-checkpoints/<id>`; saving doesn't move HEAD.
+- **Community add-on conductor-hats:** a router script set as `claude_code_executable_path` sets `CLAUDE_CONFIG_DIR` per workspace or chat. It symlinks shared dirs back to `~/.claude`. A running chat cannot change account.
+
+### 6.2 Claude.app 1.52386.6 (Electron)
+
+[S][D]
+- **Accounts.** One claude.ai login. "Switch organization" covers orgs under that login. There is **no account switcher**.
+- **Code tab.** Gets the desktop login as `CLAUDE_CODE_OAUTH_TOKEN` (+ `CLAUDE_CODE_SUBSCRIPTION_TYPE`, `CLAUDE_CODE_RATE_LIMIT_TIER`). Rotated tokens are pushed with `update_environment_variables`; the push is **refused when `accountUuid` differs**.
+- **UX worth mirroring:**
+  - A usage ring next to the model picker.
+  - A session-limit card with "Auto-continue when limits reset" (on the session card only).
+  - Copy: "Approaching session usage limit", "Resets in {hours} hr {minutes} min", "You've reached your plan's usage limit. It resets at {resetTime} on {resetDay}. To keep working before then:".
+  - A CLI session importer: "Found N Claude Code sessions on this computer … including sessions from other organizations".
+  - A Desktop setting for `CLAUDE_CONFIG_DIR`.
+
+### 6.3 Open-source multi-account tools
+
+[D]
+
+| Tool | Approach | Limits and continuation | Pitfalls reported |
+|---|---|---|---|
+| CCSwitcher, claude-swap, ccswitch (rios0rios0), Symbioose claude-account-switcher, clauth, cc-account-switcher (archived) | **Swap** tokens in the default slot (keychain `Claude Code-credentials` + `oauthAccount` in `~/.claude.json`) | Menu meters; claude-swap auto-switches at 90% (5-min cooldown, hysteresis); Symbioose at 100%; ccswitch polls `/api/oauth/usage`, no hot switch ("exit and relaunch, optionally `claude --continue`") | Stale backups after refresh rotation; running session sees the swap after the 30 s cache; `ANTHROPIC_API_KEY` overrides; `security -i` truncates >~4 KB for tools that don't use argv fallback |
+| Maestro, conductor-hats, claude-multiprofile, official alias | **One `CLAUDE_CONFIG_DIR` per account** | Shared `projects/` via symlinks (Maestro, hats) | Symlinks replaced by real dirs after updates; concurrent writes to one project; settings, MCP and permissions not shared; orphaned keychain items; claude:// login deep link lands in the wrong Desktop instance |
+| claude-rotate | Proxy on `ANTHROPIC_BASE_URL` holding setup-tokens, reads `anthropic-ratelimit-unified-*` | Per-request rotation (cache lost) | Terms gray area |
+
+**Lesson:** approach B, one config dir per account with the unmodified binary owning credentials, is the only pattern consistent with the docs and the stated policy. It also avoids every swap-tool failure mode.
+
+### 6.4 UX recommendations
+
+**A. First-run setup sheet.** Section 2. One row per detected account:
+- colour dot, proposed alias, plan badge, email (with a privacy blur toggle);
+- status chip;
+- 5h and weekly bars with their age;
+- session count;
+- Import/Skip.
+
+Rows that need attention: "Sign in", "Credentials in plaintext", "Subscription overridden by API key", "Duplicate of Work". Also an "Add account…" button (1.8), with a browser choice for the sign-in page.
+
+**B. Account list / menu bar extra.**
+- **Row:** alias, plan badge, status chip, and two bars.
+  - Status chips: Available, Near limit (≥80% or `allowed_warning`), Limited until 3:45 PM, Needs sign-in, N running.
+  - Bars: 5h and weekly, each with "resets in 1h 12m · 3:45 PM"; "window not started" when the reset is null.
+- **Expandable details:** model-scoped weekly limits (`limits[]` weekly_scoped, `model_scoped[]`) and extra-usage status.
+- **Freshness:** "live", or "checked 4m ago"; grey out data older than 1 h.
+- **Sort:** the project's default account first, then by `headroomNow`.
+
+**C. Limit reached → continue on another account.**
+- **Pre-warning banner** at `allowed_warning`, ≥85% on 5h, or `rateLimitGraceActive`: "Work is at 87% of its 5-hour limit · resets 3:45 PM · Plan next account".
+- **Inline card** at the stop point: "Work hit its 5-hour limit · resets 3:45 PM (in 1h 12m)".
+  - Primary action: **Continue on Personal** (Max 20x · 5h 3% · week 70%), with the reason ("most weekly headroom").
+  - Secondary actions:
+    - **Choose account…**: popover with meters; limited and signed-out accounts disabled.
+    - **Wait and continue at 3:45 PM**: the app schedules the resume. The CLI's own wait works in interactive TUI only.
+    - **Switch model**: only for model-scoped limits. The docs note that session and weekly limits span all models.
+- **Before continuing, show what changes:**
+  - "A new Claude process on Personal continues this conversation. The first reply rebuilds context, which is slower and uses Personal's allowance (~N tokens)."
+  - For >100k tokens: "Compact first" or "Full history".
+  - What won't carry over: the other profile's MCP servers, hooks, permissions, CLAUDE.md, and launch flags.
+  - A clear notice when crossing personal ↔ organisation boundaries.
+- **Mechanics:** 3.5. Only at a turn boundary, in a new process, never a token hot-swap.
+- **Auto-failover:** off by default. Per-project opt-in with threshold, 5-min cooldown, hysteresis, a notification, and never mid-turn. The opt-in sheet quotes the policy sources neutrally (8.2).
+
+**D. Per-project session list.**
+- **Hierarchy:** repo → optional worktree workspaces (Conductor-style) → conversations.
+- **Row:** title (customTitle / ai-title / first prompt), last activity, branch, context %, status (running / idle / limited / waiting for reset / needs sign-in), and account chips per segment ("Work → Personal").
+- **Sources:** the app's lineage DB plus scans of every profile's `projects/<slug>` for the repo path and its worktrees. Terminal-started sessions get a "from terminal" badge.
+- **Per-project default account**, overridable per conversation. The composer has an account picker with meters.
+- **Actions:** Resume, Continue on…, Fork, Open in Terminal. Open in Terminal copies `CLAUDE_CONFIG_DIR=<dir> claude --resume <id>`; for the default profile there is no env var prefix.
+
+---
+
+## 7. Reusable code from an earlier macOS menu-bar app
+
+The research included a read of an earlier macOS menu-bar app, which shows Claude usage meters. That
+app is not a dependency of MuxCode; what follows is what survived the read, written as rules. [S][E]
+
+### 7.1 How to reuse it
+
+- **Copy the selected source, rename the identifiers, do not depend on the package.** Its identifiers are hard-coded
+  throughout (keychain service, `Application Support/<app>`, a shared token-provider singleton, its own HTML, a CLI
+  version fallback), so a copy has to be renamed anyway, and a package dependency drags in its release tooling.
+- **Never share that app's token store.** Sharing it would share and rotate its refresh tokens. It signs in through its
+  own OAuth client and keeps its own keychain items, keyed by accountUuid under its own bundle-scoped service name, so
+  its items never collide with Claude Code's — and must never be mistaken for them (2, step 1).
+- **Two of its stated assumptions are wrong and must not be carried over:**
+  - That the keychain suffix "cannot be computed". It can: it is the first 8 hex of `sha256(NFC(dir))` (1.3), which is
+    what lets the app confirm a config-dir spelling without reading a secret.
+  - That Claude Code deletes and re-adds its credential item on every refresh. 2.1.273 updates in place (`-U`), and real
+    items' `cdat` is months older than `mdat`. It does still delete the item on logout and on the plaintext-fallback
+    path. Whether the ACL survives an update in place, and whether another process could read the item without a
+    prompt, is **untested** — and the app never reads it (8.2).
+
+### 7.2 Rules worth carrying over
+
+Each of these was a file in that app; the rule is the part worth keeping.
+
+- **Profile discovery.** Adapt, don't copy: it has the bug list in 2, step 1b (default profile ignores the `home:`
+  parameter, fish aliases, `set -gx`, trailing `; & | )` in the token, single-quoted `~`, `#` mid-line, and a dedupe that
+  merges an alias pointing at `$HOME/.claude` into the default profile). Confirm every spelling through the keychain
+  hash (2).
+- **Account model.** `configDir` is an optional string, nil meaning the default profile, and never a URL value. Fall back to
+  the home root only when it is unset. Honour the legacy `.config.json` name. Never compare paths as URL values with
+  `==`: that fails across `isDirectory:false` and `file://` forms. Keep the plan-label mapping (`claude_max` → "Max").
+- **Finding the CLI.** Search `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, and parse `--version`.
+  Use the pinned version as the fallback, never a hard-coded older one.
+- **Usage decoding.** One window decoder serves `get_usage` and `cachedUsageUtilization` (same 0–100 / ISO fields). Add
+  `limits[]`, `model_scoped`, `seven_day_oauth_apps`, `seven_day_cowork`, `seven_day_overage_included` and `spend`;
+  `seven_day_haiku`/`seven_day_fable` do not exist in 2.1.273. Treat `utilization` as nullable. Parse a numeric
+  `Retry-After` only (an HTTP-date form → nil).
+- **ISO dates.** A tolerant parser that truncates the fraction, so microsecond timestamps parse (4.4).
+- **Projection.** Burn and pace, as in 7.3 and the 4.6 UI.
+- **Pricing.** USD per 1M tokens in/out/cacheWrite/cacheRead: opus 15/75/18.75/1.50; sonnet 3/15/3.75/0.30; haiku and
+  fable 1/5/1.25/0.10.
+- **JSONL, cost and tail readers.** Include `subagents/**` when scanning for limit records; dedupe on
+  `message.id|requestId` for cost records and on `uuid` for limit records; keep the `repoName` worktree collapsing.
+- **Snapshot store and usage history.** Key by `accountUuid`. If any of its stored files are ever read, note that Swift's
+  default `Date` encoding is seconds since 2001 (+978307200 for Unix).
+- **Fetch throttling and notifications.** At least 180 s between fetches per account; serve the last good value for up to
+  30 min on errors; persist snapshots so launch is instant; alert keys `id|label|resetEpoch|90/75/pace`; the first
+  evaluation is silent; an account "is back" when a ≥98% or throttled window clears.
+- **Best-account heuristic.** Headroom = 100 − max used; recommend only with ≥2 accounts and a lead of ≥3 points (merged
+  into 4.6).
+- **Theme, meters and detail views.** Tokens in 7.4.
+- **Its OAuth client, loopback listener, token store and token provider: skip.** App-held tokens conflict with the policy
+  text in 8.2 and add rotation risk. `get_usage` through each account's own CLI replaces them. Keep this only as a
+  documented fallback.
+
+Known quirks if that OAuth code is ever reused [S]:
+- **Constants that differ from CLI 2.1.273:**
+  - Authorize: `https://claude.ai/oauth/authorize` in the older client vs `https://claude.com/cai/oauth/authorize` in the CLI.
+  - Scopes: the older client requests 4 (`user:inference user:profile user:sessions:claude_code user:mcp_servers`); the CLI adds `user:file_upload`, `user:plugins`, and `org:create_api_key` in the observed URL.
+  - Token-endpoint UA: `axios/1.7.9` vs the CLI's bundled axios 1.15.2.
+- **Refresh request differences:** the older client's refresh omits `scope`; the CLI sends it. Timeout 60 s vs the CLI's 30 s.
+- **Shared constants:** `client_id 9d1c250a-e61b-44d9-88ed-5944d1962f5e`, token URL `https://platform.claude.com/v1/oauth/token`, manual redirect `https://platform.claude.com/oauth/code/callback`, beta `oauth-2025-04-20`.
+- **Error handling:**
+  - A 401 shows "reconnect" only after a refresh returned `invalid_grant`. A revoked but unexpired token is never flagged.
+  - Stale cached usage is shown with `lastUpdated=Date()`, so it looks fresh.
+  - An unconfirmed 401 surfaces as "Endpoint unavailable".
+
+### 7.3 Language-agnostic rules worth keeping (already verified)
+
+- The path rule and keychain rule (1.3) replace the "enumerate all `Claude Code-credentials*`" hack.
+- **Reset text:** windows ≤1440 min read "resets in 2d 4h / 3h 12m / 12m / now"; longer windows read "refills EEE HH:mm".
+- **Projection:**
+  ```text
+  total   = minutes * 60
+  left    = reset - now            // require 0 < left <= total + 60
+  elapsed = total - left
+  e       = min(1, elapsed / total)
+  secondsToLimit = elapsed * (100 - used) / used
+  willExceed     = e >= 0.10 && secondsToLimit < left     // require 0 < used < 100
+  ```
+  The pace tick sits at `e*100`.
+- **Downshift hint:** shown when the top-spend model is sonnet or opus with ≥50% of spend, its 7D window is ≥70%, and a cheaper model's window is <50%.
+
+### 7.4 Design tokens (carried over from that app)
+
+- **Threshold bands:** green <50, yellow <75, orange <90, red ≥90 (SwiftUI system colours).
+  - macOS 27 light: #34C759 / #FFCC00 / #FF8D28 / #FF383C.
+  - macOS 27 dark: #30D158 / #FFD600 / #FF9230 / #FF4245.
+- **Meter fill:** account colour below 75, orange at ≥75, red at ≥90. No data: account colour at 50% opacity.
+- **Account palette, in order:** orange #E67D21, blue #3378F5, purple #8C59D9, teal #1AA68C, pink #D94C8C.
+- **Model colours:** Opus #8C59D9, Sonnet #3378F5, Haiku #1AA68C, Fable #E67D21.
+
+---
+
+## 8. Risks, policy considerations, open questions
+
+### 8.1 Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Undocumented internals (keychain naming, `get_usage`, `unifiedWindows`, transcript layout, slug rule, lock names) change on CLI update. `~/.local/bin/claude` auto-updates (2.1.271–273 installed). A gated "storageV5" backend exists (default off). | Silent breakage: logged-out accounts, missed limits, resume failures | Pin the binary the app drives (9.3); version-gate on `system/init.claude_code_version`; lenient decoding; re-run the 8.4 suite on each new version |
+| Wrong config-dir spelling (trailing slash, `~`, symlink, `""`, explicit `~/.claude`) | Account appears logged out; stray dirs/items | Store exact strings; default = unset; validate with keychain attribute check |
+| Inherited env overrides (API key, OAuth token, SECURESTORAGE, RETRY_WATCHDOG, PROJECT_DIR_NAME) or missing `USER`/`HOME` | Wrong account/billing; hangs; wrong slug; "logged out" | Explicit env recipe (1.5) |
+| `auth status` is local only | Dead refresh token looks healthy | Treat 401/`authentication_failed` in sessions as truth; "Needs sign-in" state |
+| App reading or refreshing CLI tokens | `invalid_grant` blanks the profile; keychain prompts; policy exposure | Never touch token values; use `get_usage` via the CLI |
+| Concurrent writers to one session across profiles | Corrupted or forked chains | App-level lock (3.9); ensure old pid exited |
+| Retention sweep in source profile | Loss of `tool-results` referenced by forked or copied transcripts | Keep source; raise `cleanupPeriodDays` with consent; warn |
+| Cache re-creation on switch | Large share of new account's 5h window consumed immediately | Show cost; compact first for big sessions |
+| Config divergence between profiles (hooks, MCP, CLAUDE.md, `opus[1m]` default vs none, Team policy) | Different tools/behaviour; model unavailable | Show the diff before switching; explicit `--model`; check `initialize.models` |
+| SDK traps (empty prompt persisted into transcripts, env replace, permission-mode default, global helpers) | Sessions that behave unlike Claude Code, permanently | Speak the protocol directly or wrap carefully (5.2) |
+| `auth login` process without timeout; stray callback hits kill it | Orphaned listeners; failed logins | App timeout + SIGTERM; never touch the port |
+| Plaintext fallback (`.credentials.json`) | Secret on disk | Detect and warn |
+| Argv fallback for keychain writes >4032 chars | Hex secret visible in process list during write | Informational (CLI behaviour) |
+| Personal ↔ work data crossing orgs (an org profile can carry data-policy restrictions in `policy-limits.json`) | Company data-policy exposure | Explicit confirmation; optional per-project "never continue across these accounts" |
+| Enterprise accounts retry 429s | Apparent hang | Detect subscription type; turn-level timeout |
+| Future protocol capability changes (`msg_lifecycle_v1`, …) | Unhandled frames | Ignore unknown types; log |
+
+### 8.2 Policy considerations (stated neutrally, with sources)
+
+**Official legal & compliance page** ([code.claude.com/docs/en/legal-and-compliance](https://code.claude.com/docs/en/legal-and-compliance), fetched 2026-09). [D]
+- Subscription OAuth is for "ordinary use of Claude Code and other native Anthropic applications".
+- "Advertised usage limits for Pro and Max plans assume ordinary, individual usage of Claude Code and the Agent SDK."
+- Developers "may not collect, store, or intermediate Claude.ai credentials or session tokens — sign-in to a Claude account must complete through Anthropic's own flow".
+- "Developers building products or services that interact with Claude's capabilities, including those using the Agent SDK, should use API key authentication… Anthropic does not permit third-party developers to offer Claude.ai login into their own applications, or to route requests through Free, Pro, or Max plan credentials on behalf of their users."
+- It does not prevent "an end user from signing in to the unmodified Claude Code binary with their own Claude subscription".
+
+**Consumer Terms** ([anthropic.com/legal/consumer-terms](https://www.anthropic.com/legal/consumer-terms)). [D]
+- No sharing an account or making it available to others.
+- No automated or non-human access "except when you are accessing our Services via an Anthropic API Key or where we otherwise explicitly permit it".
+- No explicit clause about holding multiple accounts.
+
+**Press, February 2026.** [D]
+- [PiunikaWeb](https://piunikaweb.com/2026/02/19/anthropic-claude-max-ban-agent-sdk-clarification/) quotes Anthropic's Thariq Shihipar:
+  - "It's not against terms of service to have multiple MAX accounts".
+  - Local development and experimentation with the Agent SDK and `claude -p` are encouraged, while building a business on it needs an API key.
+- [The Register](https://www.theregister.com/2026/02/20/anthropic_clarifies_ban_third_party_claude_access/) quotes him:
+  - "Third-party harnesses using Claude subscriptions create problems for users and are prohibited by our Terms of Service."
+  - It also quotes an earlier legal-page wording: "Using OAuth tokens obtained through Claude Free, Pro, or Max accounts in any other product, tool, or service — including the Agent SDK — is not permitted."
+  - The multiple-Max-accounts quote appears only in PiunikaWeb.
+
+**Community reading.** The conductor-hats README (not official) says using several subscriptions to work around rate limits is against the usage policy, while choosing between separately paid personal and work accounts is fine. That wording was not found on the official pages.
+
+**Design implications** for staying closest to the stated allowances. This is not legal advice; the user decides.
+1. The unmodified `claude` binary performs every sign-in (`claude auth login`) and owns every token. The app never reads, stores or refreshes tokens, which rules out the own-OAuth approach that earlier app takes.
+2. A personal, local tool for the user's own accounts. Do not distribute it as a product that offers Claude.ai login.
+3. Account switching is user-initiated by default. Automatic failover whose purpose is to extend usage beyond one plan's limits is the most exposed feature, given the "ordinary, individual usage" wording and the community reading. Ship it off, behind explicit opt-in with neutral wording, or leave it out.
+4. A Team (organisation) account is also governed by the employer's org policies. Moving personal session content into that org, or work content into the personal org, is a data-governance decision separate from Anthropic's terms.
+
+### 8.3 Open questions (with how to settle them)
+
+| # | Question | Why it matters | How to settle |
+|---|---|---|---|
+| 1 | Do separate `auth login` grants for one account in two dirs refresh independently? Is there a reuse grace window? | Safety of duplicate dirs | Two lab dirs, same account; force refresh in A (expired `expiresAt` in a plaintext copy); verify B refreshes; copy A's blob to C and test `invalid_grant` |
+| 2 | Cross-account continuation when the last assistant turn has thinking + `tool_use` (mid tool loop) or was interrupted | Limit hits often happen mid-loop | Two haiku calls: start a tool loop on A, stop after `tool_use`, fork on B |
+| 3 | On path resume or fork, where do **new** subagent transcripts and tool-results go? | Retention and ownership | A haiku turn that spawns a subagent after a path resume |
+| 4 | Does copying `file-history/<sid>` restore `/rewind` after a switch? | Rewind UX | Edit a file on A, fork to B, `rewind_files {dry_run:true}` |
+| 5 | Behaviour of two processes appending to one JSONL | Validates the need and strictness of the app lock | Lab test with dummy key and mock API |
+| 6 | Is Opus with 1M context available/default on the Team plan? What happens when a >200K Max session continues there? | Switch pre-checks | `initialize.models` on Team; small experiment |
+| 7 | Tier capacity ratios (`default_claude_max_20x` vs Team `default_team` + seat `default_claude_max_5x`) | Absolute-headroom ranking | Not observable locally; keep `tierWeight` user-configurable |
+| 8 | How often can `get_usage` be polled per account before the usage endpoint throttles? Does the response reveal "seeded" (stale) data? | Meter freshness | Poll one account every 60 s for an hour; watch for repeats |
+| 9 | Keychain ACL after `add-generic-password -U`: can a differently signed process read without a prompt? | Only matters if the app ever reads secrets (it should not) | Throwaway item in a throwaway keychain |
+| 10 | Exit code of `claude -p` when a turn ends on a usage limit | Detection in `-p` mode | Mocked limit, or `/mock-limits` if usable externally |
+| 11 | Is `mock-limits` / `simulate-usage` (scenarios `session-limit-reached`, `weekly-limit-reached`, …) usable in external builds? | End-to-end limit testing without exhausting quota | Try the slash command in a lab profile |
+| 12 | `unifiedRateLimitFallbackAvailable` semantics (true on 89 seven_day rejections) | Possible model fallback path | Watch next occurrence |
+| 13 | Does the interactive `claude --resume` picker show `entrypoint:"sdk-ts"` sessions and forks? | "Open in Terminal" UX | Create an sdk-ts session in a lab profile; open picker |
+| 14 | Does `thinking {display:"summarized"}` restore visible thinking text? What is `msg_lifecycle_v1` for? | Chat UI | One haiku call each |
+| 15 | Does `/compact` sent as a user frame in stream-json compact the session? Does the "Resume from summary" dialog ever appear in stream-json? | Large-session switching | One call on a lab session |
+| 16 | Does a GUI-launched process always have `USER` set? | Keychain account attribute | Log env from a Finder-launched test app |
+| 17 | Does the Team profile carry managed or server-managed settings (e.g. `forceLoginOrgUUID`, `availableModels`) that block continuation? | Hard startup failures | Inspect `remote-settings.json` / `policy-limits.json` keys |
+| 18 | Do the `claude_authenticate` / `claude_oauth_callback` control requests offer a cleaner login than `auth login`? | Login UX | Lab dir only |
+| 19 | Does statusLine `rate_limits` appear for Team accounts? | TUI-mode meters | Inject a statusLine in a lab session on Team |
+
+Settled during verification (no longer open):
+- Resume by foreign path appends in place (only when the basename matches).
+- `get_usage` works right after `initialize`, before any user message.
+- Only `get_usage` and `/usage` write `cachedUsageUtilization`.
+- The stream `assistant` limit frame has no `quotaLimits`.
+- The limit `result` shape was confirmed from real data.
+- `--session-id` requires `--fork-session` when combined with `--resume`.
+- Thinking signatures are validated server-side but not org-bound.
+
+### 8.4 Re-verification suite for each CLI update
+
+All without real credentials, using the lab techniques from the research:
+1. **Keychain naming.** Put a fake `security` on PATH that logs argv and exits 44. Run `auth status` with `CLAUDE_CONFIG_DIR=<lab>/D`, with `<lab>/D/`, with SECURESTORAGE `""`, and with the variable unset under a fake HOME. Compare against sha8.
+2. **Login surface.** `auth login` with a capture `BROWSER`: stdout lines, OSC-8 behaviour, listener path, failure strings (wrong state, no code, bad paste).
+3. **Resume and fork.** Dummy `ANTHROPIC_API_KEY` plus a mock API on 127.0.0.1: resume by id and by path, fork plus `--session-id`, not-found output, slug for long, unicode and `/tmp` paths.
+4. **Protocol.** `initialize` response keys and `get_usage` shape against both real profiles (no model call); unknown-subtype error; `system/init` capabilities.
+5. **Schema diff.** Diff the new SDK `sdk.d.ts` against the previous one for `SDKMessage`, `SDKRateLimitInfo`, `SDKControlRequestInner` and the prefix constants.
+
+---
+
+## 9. Architecture recommendation
+
+### 9.1 Options compared (assumed developer: strongest in Swift)
+
+| Criterion | (a) Electron + React + TS, Agent SDK in main | (b) SwiftUI native, stream-json direct, prior-app reuse | (c) Tauri + Node/Bun sidecar |
+|---|---|---|---|
+| Fit with the real integration surface | Good types for free, but the SDK's defaults are traps (empty prompt persisted into transcripts, env replace, forced permission mode) and must be overridden | Direct: the protocol is small NDJSON; the app needs ~10 control subtypes plus `can_use_tool` | Same SDK traps plus an IPC hop |
+| Multi-account correctness | Per-spawn env fine; SDK session helpers race on process-global `CLAUDE_CONFIG_DIR`, so JSONL reading gets reimplemented anyway | Per-`Process` env is explicit; the app reads JSONL itself by design | Same as (a) inside the sidecar |
+| macOS-specific plumbing (keychain attribute checks, `security` PATH, FSEvents JSONL tailing, launchd env capture, `auth login` BROWSER helper, menu bar extra, notifications) | Possible via Node child_process/fs; menu bar and notifications via Electron | Native and natural; menu bar extra and notifications are first-class | Split across Rust and JS |
+| Reuse of the earlier app (discovery, snapshots, projection, pricing, JSONL readers, theme) | Port to TS | Copy Swift source (section 7) | Port to TS or Rust |
+| Chat UI richness (streaming markdown, code, diffs, terminal) | Best ecosystem (markdown-it, Monaco/diff, xterm.js) | SwiftUI alone is weak for rich markdown/diffs; fix with a WKWebView transcript renderer (bundled JS, no Node) + SwiftTerm for terminals | Web UI, same as (a) |
+| Runtimes shipped | Electron (Chromium + Node) + claude binary | Swift app + claude binary | Rust + WKWebView + Bun sidecar + claude binary |
+| Tracking CLI/protocol changes | Bump SDK version (but SDK and CLI move together anyway) | Hand-maintained Codable types; mitigated by pinning and schema-diffing `sdk.d.ts` | Bump SDK |
+| Developer fit | New stack unless you write React daily | Strongest stack here; the prior app's source and design language carry over | Three languages |
+| Memory and footprint (irrelevant on a current Mac, but noted) | Highest | Lowest | Low |
+
+### 9.2 Decision: **(b) SwiftUI native, speaking stream-json directly**
+
+Reasons, in order of weight:
+1. **The work is macOS process, env, keychain and filesystem plumbing, not Agent-SDK features.** The hard parts found in this research are native-shaped:
+   - exact env construction per account (`USER`, `HOME`, PATH resolution of `security`);
+   - attribute-only keychain checks;
+   - an `auth login` helper and process lifecycle;
+   - tailing JSONL across profiles, including `subagents/`;
+   - locks and pid checks;
+   - a menu bar meter.
+2. **The SDK adds little and costs correctness here.**
+   - Its session helpers are unusable for concurrent multi-account reads.
+   - Its defaults silently degrade sessions: the empty system prompt is even persisted into transcripts and carried across accounts.
+   - The protocol it wraps is small and verified (5.6). The SDK's `sdk.d.ts` remains the schema reference.
+3. **Reuse and velocity.** The earlier app's Swift code (discovery, projection, pricing, JSONL and cost readers, snapshot store, theme) drops in as copied source. There is no second language.
+4. **Rich rendering is solved without Electron.** Use a WKWebView per conversation for streamed markdown, code highlighting and diffs, fed by Swift over `WKScriptMessageHandler`. Use SwiftTerm for an embedded terminal ("Open in Terminal", or running interactive `claude` for TUI fans).
+
+**Rejected:**
+- **(c)** is Conductor's architecture. It makes sense for a cross-platform product with Codex support, but for a macOS-only personal tool it means three runtimes for no gain.
+- **(a)** is the right choice only if you prefer React/TS UI work over Swift, or wants the Harness to become cross-platform. If (a) is chosen anyway: construct `env` fully, always pass the `claude_code` preset, set `permissionMode` explicitly, pin `pathToClaudeCodeExecutable`, and never use the session helpers or `sessionStore`.
+
+**Stopgap before the app exists [D][S]:** a conductor-hats-style router (`claude_code_executable_path` script that sets `CLAUDE_CONFIG_DIR` per workspace) gives per-workspace accounts inside Conductor today. It has no mid-conversation continuation and no cross-account meters.
+
+### 9.3 Shape of the (b) build
+
+```text
+ClaudeHarness.app (SwiftUI, macOS 14+)
+├─ AccountStore            accounts (1.2), SQLite via GRDB; exact configDir strings
+├─ ProfileScanner          setup scan (2): rc parser, keychain attribute dump, .claude.json reader, auth status
+├─ ChildEnvironment        env recipe (1.5); login-shell env capture; PATH sanity for `security`
+├─ AuthLoginRunner         `claude auth login` driver (1.8): BROWSER helper, OSC-8 strip, paste, timeout, post-checks
+├─ ClaudeBinary            pinned binary manager: download @anthropic-ai/claude-agent-sdk-darwin-arm64@<ver> tarball,
+│                          verify sha256 from the SDK manifest.json (2.1.273: 953e9880…93fb), or use the identical
+│                          ~/.local/share/claude/versions/<ver>; version gate via system/init.claude_code_version
+├─ ClaudeProcess           Process + pipes, NDJSON reader/writer, request-id correlation, keep_alive, stderr drain
+├─ SessionController       initialize (no systemPrompt), user frames, interrupt/set_model/set_permission_mode,
+│                          can_use_tool → approval UI, get_context_usage, rename_session; frame → view-model
+├─ UsageMonitor            rate_limit_event ingest; get_usage probes per idle account (4.7); cachedUsageUtilization
+│                          fallback; JSONL tail (FSEvents) for sessions not owned by the app; classification (4.5)
+├─ ContinuationService     ranking (4.6), pre-checks, stop/lock/fork procedure (3.5), lineage (3.9)
+├─ TranscriptIndex         scans every profile's projects/ (compact JSONL reader; no writes), sessions/ registry
+├─ UI                      sidebar (repo → worktrees → conversations), WKWebView transcript renderer, composer with
+│                          account picker + meters, limit card, setup sheet, menu bar extra, SwiftTerm terminal pane
+└─ Tests                   golden NDJSON fixtures recorded from the pinned binary; lab-mode integration tests with a
+                           fake `security` and a mock API (8.4)
+```
+
+Operational rules:
+- **One CLI process per live conversation segment**, launched with that account's environment.
+- **Probes** are short-lived processes. Optionally keep one warm process per account, but it carries that profile's MCP servers.
+- **Never** set `CLAUDE_CONFIG_DIR` for the default account.
+- **Never** read token values.
+- **Never** write into imported profiles, except for what the CLI itself writes.
+- **Keep the pinned CLI within a few releases of the user's auto-updated terminal CLI.** Both write the same transcripts. Older binaries reading newer records is expected to be tolerant (append-only JSONL, unknown types ignored), but that is unverified [I]. Surface a warning when the installed CLI is newer than the pinned one.

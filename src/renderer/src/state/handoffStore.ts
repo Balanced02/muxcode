@@ -1,0 +1,337 @@
+// Handoff draft (DESIGN §6.3, ARCHITECTURE §6 renderer data rules): conversations.handoffPreview -> the user's choices (mode,
+// included context items, edited summary sections, cross-org acknowledgement) -> optional regenerateHandoffSummary on the
+// TARGET account -> conversations.continueOn({ mode, package, acknowledgeCrossOrg }). One draft at a time (the handoff route).
+
+import { create } from 'zustand';
+import type {
+  Account, AccountUsageState, AppSettings, ContextItemKey, HandoffMode, HandoffPackage, HandoffPreview, HandoffSections, Project,
+} from '@shared/models';
+import type { ContinueOnOptions } from '@shared/ipc';
+import { accountAvailability } from '@shared/accounts';
+import { api, errorMessage } from '../lib/api';
+import { useAccountsStore } from './accountsStore';
+import { useAppStore, type LoadStatus } from './appStore';
+import { useProjectsStore } from './projectsStore';
+import { useUsageStore } from './usageStore';
+
+export const SECTION_KEYS = ['project', 'objective', 'decisions', 'next'] as const satisfies readonly (keyof HandoffSections)[];
+export type SectionKey = (typeof SECTION_KEYS)[number];
+
+export interface SectionInclusion {
+  /** 'dropped': the whole section is left out; 'trimmed': some of its lines are; 'included': sent as edited. */
+  state: 'included' | 'trimmed' | 'dropped';
+  /** Short hint for the section label ("file list left out"). */
+  note?: string;
+}
+
+/**
+ * What the unchecked context items do to one summary section, mirroring renderHandoffSummary (main sessions/handoff.ts): OBJECTIVE and
+ * DECISIONS are dropped with their items; PROJECT and NEXT are always sent, minus their "Files:" / "Changed:" / task lines; OBJECTIVE
+ * loses its "Progress:" lines without the conversation summary. The label must not claim text is withheld when it is still sent.
+ */
+export function sectionInclusion(key: SectionKey, included: Readonly<Record<ContextItemKey, boolean>>): SectionInclusion {
+  const trimmed = (parts: string[]): SectionInclusion => (parts.length ? { state: 'trimmed', note: `${parts.join(' and ')} left out` } : { state: 'included' });
+  switch (key) {
+    case 'project':
+      return trimmed([...(included.files ? [] : ['file list']), ...(included.working_tree ? [] : ['working tree'])]);
+    case 'objective':
+      return included.objective ? trimmed(included.conversation ? [] : ['progress']) : { state: 'dropped', note: 'not included' };
+    case 'decisions':
+      return included.decisions ? { state: 'included' } : { state: 'dropped', note: 'not included' };
+    case 'next':
+      return trimmed(included.tasks ? [] : ['task list']);
+  }
+}
+
+export type SubmitPhase = 'idle' | 'submitting' | 'done' | 'error';
+
+export interface HandoffDraft {
+  conversationId: string;
+  toAccountId: string;
+  status: LoadStatus;
+  error?: string;
+  preview?: HandoffPreview;
+  mode: HandoffMode;
+  /** The user picked a mode; a reloaded preview no longer moves the selection to its recommendation. */
+  modeTouched: boolean;
+  included: Record<ContextItemKey, boolean>;
+  sections: HandoffSections;
+  sectionsEdited: boolean;
+  generatedBy: HandoffPackage['generatedBy'];
+  generatedAt: number;
+  regenerating: boolean;
+  regenerateError?: string;
+  /** Sections before the last regenerate (Undo), with where they came from. */
+  undoSections?: HandoffSections;
+  undoGeneratedBy?: HandoffPackage['generatedBy'];
+  undoGeneratedAt?: number;
+  acknowledgeCrossOrg: boolean;
+  contextOpen: boolean;
+  submit: SubmitPhase;
+  submitError?: string;
+}
+
+const EMPTY_SECTIONS: HandoffSections = { project: '', objective: '', decisions: '', next: '' };
+const ALL_INCLUDED: Record<ContextItemKey, boolean> = { objective: true, conversation: true, files: true, working_tree: true, decisions: true, tasks: true };
+
+export function countWords(sections: HandoffSections): number {
+  return SECTION_KEYS.map((k) => sections[k]).join(' ').split(/\s+/).filter(Boolean).length;
+}
+
+/** The (edited) package continueOn receives: the preview's items with the user's included flags, the edited sections. */
+export function draftPackage(d: Pick<HandoffDraft, 'preview' | 'included' | 'sections' | 'generatedBy' | 'generatedAt'>): HandoffPackage | undefined {
+  const pkg = d.preview?.package;
+  if (!pkg) return undefined;
+  return {
+    ...pkg,
+    items: pkg.items.map((i) => ({ ...i, included: d.included[i.key] ?? i.included })),
+    sections: { ...d.sections },
+    wordCount: countWords(d.sections),
+    generatedBy: d.generatedBy,
+    generatedAt: d.generatedAt,
+  };
+}
+
+/** Cross-organisation continuation needs the checkbox (ARCHITECTURE §0 rule 7) unless the user turned the confirmation off. */
+export function requiresCrossOrgAck(preview: HandoffPreview | undefined, settings: Pick<AppSettings, 'confirmCrossOrgSwitch'> | undefined): boolean {
+  return !!preview?.crossesOrgBoundary && settings?.confirmCrossOrgSwitch !== false;
+}
+
+export function continueOptions(d: Pick<HandoffDraft, 'mode' | 'acknowledgeCrossOrg' | 'preview' | 'included' | 'sections' | 'generatedBy' | 'generatedAt'>): ContinueOnOptions {
+  const opts: ContinueOnOptions = { mode: d.mode };
+  if (d.acknowledgeCrossOrg) opts.acknowledgeCrossOrg = true;
+  if (d.mode === 'summary') opts.package = draftPackage(d);
+  return opts;
+}
+
+export interface BlockerContext {
+  target?: Account;
+  targetUsage?: AccountUsageState;
+  settings?: Pick<AppSettings, 'confirmCrossOrgSwitch'>;
+  /** The session's project: its current `allowedAccountIds` are checked too (the preview can predate a policy change). */
+  project?: Pick<Project, 'allowedAccountIds'>;
+  now?: number;
+}
+
+/** Why Continue is disabled, or null. Order: loading, target gone, already continued, same account, policy, target state, acknowledgement. */
+export function continueBlocker(d: Pick<HandoffDraft, 'status' | 'preview' | 'acknowledgeCrossOrg' | 'submit'>, o: BlockerContext): string | null {
+  const p = d.preview;
+  if (d.status !== 'ready' || !p) return 'Loading the handoff preview…';
+  const alias = o.target?.alias ?? 'this account';
+  if (!o.target) return 'This account is no longer connected to MuxCode';
+  if (d.submit === 'done') return `This session already continues on ${alias}`;
+  if (p.fromAccountId === p.toAccountId) return `This session already runs on ${alias}`;
+  const allowed = o.project?.allowedAccountIds;
+  if (p.blockedByProjectPolicy || (allowed && !allowed.includes(p.toAccountId))) return `${alias} isn't allowed in this project`;
+  const availability = accountAvailability(o.target, o.targetUsage, undefined, o.now);
+  if (availability.kind === 'disconnected') return `${alias} needs to be connected again`;
+  if (availability.kind === 'limited') return `${alias} is ${availability.label.charAt(0).toLowerCase()}${availability.label.slice(1)}`;
+  if (requiresCrossOrgAck(p, o.settings) && !d.acknowledgeCrossOrg) return 'Confirm the organisation notice to continue';
+  return null;
+}
+
+export interface HandoffState {
+  draft: HandoffDraft | null;
+  /** Mode requested before the view opens (palette "Summarise this session for handoff"), by conversation id. */
+  modeRequests: Record<string, HandoffMode>;
+
+  requestMode(conversationId: string, mode: HandoffMode): void;
+  /** Start (or restart) a draft for this conversation and target and load the preview. */
+  open(conversationId: string, toAccountId: string): Promise<void>;
+  reload(): Promise<void>;
+  close(): void;
+  setMode(mode: HandoffMode): void;
+  toggleItem(key: ContextItemKey): void;
+  setSection(key: SectionKey, value: string): void;
+  setAcknowledge(value: boolean): void;
+  setContextOpen(open: boolean): void;
+  regenerate(): Promise<void>;
+  undoRegenerate(): void;
+  /** conversations.continueOn with the current choices. Resolves true on success. */
+  submit(): Promise<boolean>;
+}
+
+const sameDraft = (d: HandoffDraft | null, conversationId: string, toAccountId: string) =>
+  !!d && d.conversationId === conversationId && d.toAccountId === toAccountId;
+
+/** The current target account, its usage, settings and the session's project, from the other stores (client-side enforcement). */
+export function handoffContext(d: Pick<HandoffDraft, 'conversationId' | 'toAccountId'>): BlockerContext {
+  const projects = useProjectsStore.getState();
+  const projectId = projects.summaries.find((s) => s.conversation.id === d.conversationId)?.conversation.projectId;
+  return {
+    target: useAccountsStore.getState().accounts.find((a) => a.id === d.toAccountId),
+    targetUsage: useUsageStore.getState().states[d.toAccountId],
+    settings: useAppStore.getState().settings,
+    project: projectId ? projects.projects.find((p) => p.id === projectId) : undefined,
+  };
+}
+
+/**
+ * Why Regenerate can't run on the target now (it is one request on the TARGET account, ARCHITECTURE §5.16), or null. The request
+ * carries a conversation excerpt, so an organisation crossing needs the acknowledgement first (`crossOrg` = requiresCrossOrgAck).
+ */
+export function regenerateBlocker(
+  target: Account | undefined, usage: AccountUsageState | undefined, now?: number, o?: { crossOrg?: boolean; acknowledged?: boolean },
+): string | null {
+  if (!target) return 'This account is no longer connected to MuxCode';
+  const a = accountAvailability(target, usage, undefined, now);
+  if (a.kind === 'disconnected') return `${target.alias} needs to be connected again before it can regenerate the summary`;
+  if (a.kind === 'limited') return `${target.alias} is limited; regenerating needs a request on it`;
+  if (o?.crossOrg && !o.acknowledged) return `Confirm the organisation notice below first: regenerating sends this conversation to ${target.alias}`;
+  return null;
+}
+
+export const useHandoffStore = create<HandoffState>()((set, get) => {
+  /** Patch the draft only while it is still the one an async call started for. */
+  const patch = (conversationId: string, toAccountId: string, p: Partial<HandoffDraft>) => {
+    const d = get().draft;
+    if (sameDraft(d, conversationId, toAccountId)) set({ draft: { ...d!, ...p } });
+  };
+
+  const load = async (conversationId: string, toAccountId: string) => {
+    patch(conversationId, toAccountId, { status: 'loading', error: undefined });
+    try {
+      const preview = await api.conversations.handoffPreview(conversationId, toAccountId);
+      const d = get().draft;
+      if (!sameDraft(d, conversationId, toAccountId)) return;
+      const pkg = preview.package;
+      set({
+        draft: {
+          ...d!,
+          status: 'ready',
+          preview,
+          mode: d!.modeTouched ? d!.mode : preview.recommendedMode,
+          included: d!.sectionsEdited ? d!.included : Object.fromEntries(pkg.items.map((i) => [i.key, i.included])) as Record<ContextItemKey, boolean>,
+          sections: d!.sectionsEdited ? d!.sections : { ...pkg.sections },
+          generatedBy: d!.sectionsEdited ? d!.generatedBy : pkg.generatedBy,
+          generatedAt: d!.sectionsEdited ? d!.generatedAt : pkg.generatedAt,
+        },
+      });
+    } catch (err) {
+      patch(conversationId, toAccountId, { status: 'error', error: errorMessage(err) });
+    }
+  };
+
+  return {
+    draft: null,
+    modeRequests: {},
+
+    requestMode(conversationId, mode) {
+      set({ modeRequests: { ...get().modeRequests, [conversationId]: mode } });
+    },
+
+    async open(conversationId, toAccountId) {
+      // A remount while continueOn is in flight keeps that draft: resetting it would re-enable Continue (double submit).
+      const current = get().draft;
+      if (sameDraft(current, conversationId, toAccountId) && current!.submit === 'submitting') return;
+      const { [conversationId]: requested, ...rest } = get().modeRequests;
+      set({
+        modeRequests: rest,
+        draft: {
+          conversationId, toAccountId, status: 'loading', mode: requested ?? 'full_history', modeTouched: !!requested,
+          included: { ...ALL_INCLUDED }, sections: { ...EMPTY_SECTIONS }, sectionsEdited: false, generatedBy: 'local', generatedAt: 0,
+          regenerating: false, acknowledgeCrossOrg: false, contextOpen: true, submit: 'idle',
+        },
+      });
+      await load(conversationId, toAccountId);
+    },
+
+    async reload() {
+      const d = get().draft;
+      if (d) await load(d.conversationId, d.toAccountId);
+    },
+
+    close() {
+      set({ draft: null });
+    },
+
+    setMode(mode) {
+      const d = get().draft;
+      if (d && d.submit !== 'submitting') set({ draft: { ...d, mode, modeTouched: true, submitError: undefined, submit: d.submit === 'error' ? 'idle' : d.submit } });
+    },
+
+    toggleItem(key) {
+      const d = get().draft;
+      if (d) set({ draft: { ...d, included: { ...d.included, [key]: !d.included[key] }, sectionsEdited: true } });
+    },
+
+    setSection(key, value) {
+      const d = get().draft;
+      if (d) set({ draft: { ...d, sections: { ...d.sections, [key]: value }, sectionsEdited: true } });
+    },
+
+    setAcknowledge(acknowledgeCrossOrg) {
+      const d = get().draft;
+      if (d) set({ draft: { ...d, acknowledgeCrossOrg } });
+    },
+
+    setContextOpen(contextOpen) {
+      const d = get().draft;
+      if (d) set({ draft: { ...d, contextOpen } });
+    },
+
+    async regenerate() {
+      const d = get().draft;
+      if (!d || d.regenerating || d.status !== 'ready' || d.submit === 'submitting' || d.submit === 'done') return;
+      const { conversationId, toAccountId } = d;
+      const ctx = handoffContext(d);
+      const crossOrg = requiresCrossOrgAck(d.preview, ctx.settings);
+      const blocked = regenerateBlocker(ctx.target, ctx.targetUsage, undefined, { crossOrg, acknowledged: d.acknowledgeCrossOrg });
+      if (blocked) {
+        set({ draft: { ...d, regenerateError: blocked } });
+        return;
+      }
+      patch(conversationId, toAccountId, { regenerating: true, regenerateError: undefined });
+      try {
+        const pkg = await (d.acknowledgeCrossOrg
+          ? api.conversations.regenerateHandoffSummary(conversationId, toAccountId, { acknowledgeCrossOrg: true })
+          : api.conversations.regenerateHandoffSummary(conversationId, toAccountId));
+        const cur = get().draft;
+        if (!sameDraft(cur, conversationId, toAccountId)) return;
+        set({
+          draft: {
+            ...cur!,
+            regenerating: false,
+            undoSections: cur!.sections,
+            undoGeneratedBy: cur!.generatedBy,
+            undoGeneratedAt: cur!.generatedAt,
+            sections: { ...pkg.sections },
+            sectionsEdited: true,
+            generatedBy: pkg.generatedBy,
+            generatedAt: pkg.generatedAt,
+          },
+        });
+      } catch (err) {
+        patch(conversationId, toAccountId, { regenerating: false, regenerateError: errorMessage(err) });
+      }
+    },
+
+    undoRegenerate() {
+      const d = get().draft;
+      if (!d?.undoSections || d.regenerating || d.submit === 'submitting') return;
+      set({
+        draft: {
+          ...d, sections: d.undoSections, generatedBy: d.undoGeneratedBy ?? 'local', generatedAt: d.undoGeneratedAt ?? d.generatedAt,
+          undoSections: undefined, undoGeneratedBy: undefined, undoGeneratedAt: undefined,
+        },
+      });
+    },
+
+    async submit() {
+      const d = get().draft;
+      if (!d || d.status !== 'ready' || d.submit === 'submitting' || d.submit === 'done') return false;
+      // Policy, target state and the cross-org acknowledgement are enforced here too, not only by the disabled button.
+      if (continueBlocker(d, handoffContext(d))) return false;
+      const { conversationId, toAccountId } = d;
+      patch(conversationId, toAccountId, { submit: 'submitting', submitError: undefined });
+      try {
+        await api.conversations.continueOn(conversationId, toAccountId, continueOptions(d));
+        patch(conversationId, toAccountId, { submit: 'done' });
+        return true;
+      } catch (err) {
+        patch(conversationId, toAccountId, { submit: 'error', submitError: errorMessage(err) });
+        return false;
+      }
+    },
+  };
+});

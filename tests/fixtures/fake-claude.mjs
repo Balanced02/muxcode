@@ -1,0 +1,2134 @@
+#!/usr/bin/env node
+// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.273 that MuxCode uses.
+// Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6.
+//
+// Surface
+//   --version | -v                          -> "2.1.273 (Claude Code)"
+//   auth status [--text]                    TF 1.6 (exit 0 logged in, 1 not)
+//   auth login [--claudeai|--console] [--email e] [--sso]   TF 1.8 (127.0.0.1 /callback listener, BROWSER <autoUrl>, stdin code#state)
+//   auth logout                             removes oauthAccount (+ account caches) from the global config
+//   --input-format stream-json ...          control protocol session (TF 5.6); with --no-session-persistence no transcript is written
+//   -p/--print [prompt]                     one turn, text | json | stream-json output
+//   (no mode flags)                         minimal line-based "interactive" mode for node-pty terminal tests
+//
+// Profile resolution (TF 1.1)
+//   configDir    = CLAUDE_CONFIG_DIR (non-empty) else $HOME/.claude
+//   globalConfig = <configDir>/.config.json if present, else default: $HOME/.claude.json, custom: <configDir>/.claude.json
+//   logged in    = oauthAccount present AND <configDir>/.fake-logged-out absent
+//   subscription = <configDir>/.fake-subscription, else organizationType claude_max->max, claude_team->team,
+//                  claude_enterprise->enterprise, anything else->pro
+//
+// Control files in <configDir> (checked on every use, so tests can change them while a process runs)
+//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit   (beats FAKE_CLAUDE_SCENARIO)
+//                       todo: a TodoWrite call (1 completed, 1 in progress, 1 pending), its tool_result, then a short reply
+//                       edit: an Edit call (no permission prompt) that really appends " // edited" to the first line of
+//                             FAKE_CLAUDE_EDIT_FILE (cwd-relative, default src/app.ts; a missing file is a tool error), then a reply
+//   .fake-usage.json    get_usage response (beats FAKE_USAGE_JSON); a bare rate_limits object is wrapped automatically
+//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON)
+//   .fake-max-effort    organisation effort cap (low|medium|high|xhigh|max; beats FAKE_CLAUDE_MAX_EFFORT): get_settings applies at most it
+//
+// Effort (verified against the pinned 2.1.273): --effort <low|medium|high|xhigh|max> (an unknown value warns on stderr and is ignored);
+//   control request apply_flag_settings { settings: { effortLevel } } (null resets to the model's default, an unknown value is ignored);
+//   get_settings -> { effective, sources, applied: { model, effort, advisor: null, ultracode: false } }. applied.effort is the session
+//   level (default 'high') downgraded for the model (no effort -> null; a level the model lacks -> 'high'), then capped. system/init
+//   carries no effort field on stream-json (like the real CLI).
+//   .fake-subscription  subscription type string
+//   .fake-logged-out    marker: treat the profile as signed out
+//
+// Env
+//   FAKE_CLAUDE_SCENARIO, FAKE_CLAUDE_LIMIT_AFTER (default 1), FAKE_CLAUDE_LIMIT_TYPE (default five_hour),
+//   FAKE_CLAUDE_LIMIT_TEXT, FAKE_CLAUDE_DELAY_MS (default 5), FAKE_CLAUDE_SLOW_MS (default 5000),
+//   FAKE_CLAUDE_SLOW_TICK_MS (default 200), FAKE_CLAUDE_RESUME_CACHE_TOKENS (default 9485),
+//   FAKE_CLAUDE_HANG (comma list of control subtypes never answered, e.g. "get_usage"),
+//   FAKE_CLAUDE_EXIT_ON_START (exit code; stderr FAKE_CLAUDE_EXIT_MESSAGE), FAKE_CLAUDE_DEFAULT_MODEL,
+//   FAKE_CLAUDE_AI_TITLE (after the first ok reply of a process, append an `ai-title` record with this title),
+//   FAKE_CLAUDE_LOG (append one JSON line per invocation: argv, cwd, CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENTRYPOINT, hasUser,
+//     hasHome, leakedKeys = CLAUDE*/ANTHROPIC_* minus the recipe's own keys, plus AI_AGENT/NODE_OPTIONS/DEBUG; pid),
+//     plus effort = the --effort value or null,
+//   FAKE_USAGE_JSON, FAKE_MODELS_JSON, FAKE_CLAUDE_MAX_EFFORT,
+//   FAKE_LOGIN_AUTO_COMPLETE_MS (alias FAKE_LOGIN_DELAY_MS), FAKE_LOGIN_EMAIL, FAKE_LOGIN_ORG, FAKE_LOGIN_ORG_TYPE,
+//   FAKE_LOGIN_ACCOUNT_UUID, FAKE_LOGIN_ORG_UUID, FAKE_LOGIN_DISPLAY_NAME, FAKE_LOGIN_RESULT (success|fail)
+//
+// Safety: refuses (exit 3) to touch any <real home>/.claude* profile or <real home>/.claude.json, whatever HOME says.
+// It never opens a real browser: BROWSER unset means nothing is launched.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+
+const VERSION = '2.1.273';
+const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
+const MANUAL_REDIRECT = 'https://platform.claude.com/oauth/code/callback';
+const OAUTH_SCOPES =
+  'org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload user:plugins';
+const PERMISSION_MODES = ['acceptEdits', 'auto', 'bypassPermissions', 'default', 'dontAsk', 'plan'];
+const ACCOUNT_CACHE_KEYS = [
+  'oauthAccount', 'additionalModelOptionsCache', 'additionalModelOptionsAnsweredAt', 'additionalModelCostsCache',
+  'modelAccessCache', 'orgModelDefaultCache', 'cachedArtifactRoster', 'lastSeenOrgDefaultUpdatedAt', 'clientDataCache',
+  'clientDataCacheSlots', 'autoCompactWindowsCache', 'cachedUsageUtilization', 'githubWebConnectionStatusCache',
+  'startupPrefetchedAt',
+];
+
+const env = process.env;
+const ARGV = process.argv.slice(2);
+const HOME = env.HOME || os.homedir();
+const DELAY_MS = intEnv('FAKE_CLAUDE_DELAY_MS', 5);
+
+// ---------------------------------------------------------------------------------------------------------------
+// small utils
+
+function intEnv(name, def) {
+  const v = env[name];
+  if (v === undefined || v === '') return def;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : def;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const uuid = () => crypto.randomUUID();
+const rand = (n = 12) => crypto.randomBytes(n).toString('base64url').replace(/[-_]/g, 'x').slice(0, n * 2);
+const b64url = (buf) => Buffer.from(buf).toString('base64url');
+const isUuid = (s) => typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+
+function uuidFrom(seed) {
+  const h = crypto.createHash('sha256').update(seed).digest('hex');
+  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+// get_usage style ISO: microseconds + "+00:00" (TF 4.3)
+function isoPy(ms) {
+  const d = new Date(ms);
+  return `${d.toISOString().slice(0, 19)}.${String(d.getUTCMilliseconds()).padStart(3, '0')}000+00:00`;
+}
+function parseIsoMs(s) {
+  if (typeof s !== 'string' || !s) return null;
+  const m = s.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$/);
+  if (!m) {
+    const t = Date.parse(s);
+    return Number.isFinite(t) ? t : null;
+  }
+  const frac = m[2] ? `.${m[2].slice(0, 3).padEnd(3, '0')}` : '';
+  const t = Date.parse(`${m[1]}${frac}${m[3] ?? 'Z'}`);
+  return Number.isFinite(t) ? t : null;
+}
+
+function readText(p) {
+  try {
+    return fs.readFileSync(p, 'utf8');
+  } catch {
+    return null;
+  }
+}
+function readJson(p) {
+  const t = readText(p);
+  if (t == null) return null;
+  try {
+    return JSON.parse(t);
+  } catch {
+    return null;
+  }
+}
+function writeJsonAtomic(p, obj) {
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  const tmp = `${p}.fake-${process.pid}-${rand(4)}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, p);
+}
+function exists(p) {
+  try {
+    fs.accessSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let stdoutBroken = false;
+process.stdout.on('error', () => {
+  stdoutBroken = true;
+});
+function out(s) {
+  if (!stdoutBroken) process.stdout.write(s);
+}
+function err(s) {
+  process.stderr.write(s);
+}
+
+const exitHooks = [];
+let exiting = false;
+function finish(code) {
+  if (exiting) return;
+  exiting = true;
+  for (const h of exitHooks) {
+    try {
+      h();
+    } catch {
+      /* ignore */
+    }
+  }
+  // Pipes are async on macOS: let stdout drain before exiting.
+  const done = () => process.exit(code);
+  if (stdoutBroken) return done();
+  process.stdout.write('', () => process.stderr.write('', done));
+  setTimeout(done, 1000).unref();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// invocation log (FAKE_CLAUDE_LOG)
+
+/** The value of `--flag v` / `--flag=v` in raw argv (before parseArgs runs), else undefined. */
+function argValue(argv, flag) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === flag) return argv[i + 1];
+    if (argv[i].startsWith(`${flag}=`)) return argv[i].slice(flag.length + 1);
+  }
+  return undefined;
+}
+
+function logInvocation() {
+  const file = env.FAKE_CLAUDE_LOG;
+  if (!file) return;
+  // Keys the child env recipe may SET (TF 1.5); every other CLAUDE*/ANTHROPIC_* key, and the other keys
+  // ARCHITECTURE §0 rule 3 drops (AI_AGENT, NODE_OPTIONS, DEBUG), counts as leaked.
+  const allowed = new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP']);
+  const dropped = new Set(['AI_AGENT', 'NODE_OPTIONS', 'DEBUG']);
+  const leakedKeys = Object.keys(env)
+    .filter((k) => ((/^CLAUDE|^ANTHROPIC_/.test(k) && !allowed.has(k)) || dropped.has(k)))
+    .sort();
+  const line = {
+    argv: ARGV,
+    cwd: process.cwd(),
+    CLAUDE_CONFIG_DIR: Object.prototype.hasOwnProperty.call(env, 'CLAUDE_CONFIG_DIR') ? env.CLAUDE_CONFIG_DIR : null,
+    // Allowed but still worth asserting: an inherited `cli` value means the env was not rebuilt (TF 1.5 sets sdk-ts).
+    CLAUDE_CODE_ENTRYPOINT: env.CLAUDE_CODE_ENTRYPOINT ?? null,
+    hasUser: env.USER !== undefined,
+    hasHome: env.HOME !== undefined,
+    leakedKeys,
+    pid: process.pid,
+    effort: argValue(ARGV, '--effort') ?? null,
+  };
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify(line)}\n`);
+  } catch {
+    /* ignore */
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// argv parsing (commander-like: "--flag value" and "--flag=value")
+
+const VALUE_FLAGS = new Set([
+  '--model', '--permission-mode', '--resume', '-r', '--session-id', '--permission-prompt-tool', '--settings',
+  '--output-format', '--input-format', '--fallback-model', '--setting-sources', '--resume-session-at', '--max-turns',
+  '--effort', '--thinking', '--max-thinking-tokens', '--allowedTools', '--allowed-tools', '--disallowedTools',
+  '--disallowed-tools', '--tools', '--append-system-prompt', '--system-prompt', '--email', '--agents',
+  '--debug-file', '--managed-settings', '--thinking-display', '--max-budget-usd', '--task-budget',
+  '--resume-drops-turn', '--betas', '--json-schema', '--name', '--agent',
+]);
+const VARIADIC_FLAGS = new Set(['--add-dir', '--mcp-config', '--plugin-dir']);
+
+function parseArgs(args) {
+  const values = {};
+  const multi = {};
+  const bools = new Set();
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
+    if (a.startsWith('--') && a.includes('=')) {
+      const k = a.slice(0, a.indexOf('='));
+      const v = a.slice(a.indexOf('=') + 1);
+      if (VARIADIC_FLAGS.has(k)) (multi[k] ??= []).push(v);
+      else values[k] = v;
+      continue;
+    }
+    if (VALUE_FLAGS.has(a)) {
+      const v = args[i + 1];
+      if (v === undefined || (v.startsWith('-') && v.length > 1)) {
+        if (a === '--resume' || a === '-r') {
+          values[a] = '';
+          continue;
+        }
+        err(`error: option '${a} <value>' argument missing\n`);
+        finish(1);
+        return null;
+      }
+      values[a] = v;
+      i++;
+      continue;
+    }
+    if (VARIADIC_FLAGS.has(a)) {
+      const list = (multi[a] ??= []);
+      while (i + 1 < args.length && !args[i + 1].startsWith('-')) list.push(args[++i]);
+      continue;
+    }
+    if (a.startsWith('-') && a.length > 1) {
+      bools.add(a);
+      continue;
+    }
+    positionals.push(a);
+  }
+  const get = (...names) => {
+    for (const n of names) if (values[n] !== undefined) return values[n];
+    return undefined;
+  };
+  return { values, multi, bools, positionals, get, has: (...names) => names.some((n) => bools.has(n)) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// profile
+
+const cfgRaw = env.CLAUDE_CONFIG_DIR;
+const customDir = cfgRaw !== undefined && cfgRaw !== '';
+const CONFIG_DIR = (customDir ? cfgRaw : path.join(HOME, '.claude')).normalize('NFC');
+
+function globalConfigPath() {
+  const legacy = path.join(CONFIG_DIR, '.config.json');
+  if (exists(legacy)) return legacy;
+  return customDir ? path.join(CONFIG_DIR, '.claude.json') : path.join(HOME, '.claude.json');
+}
+
+function realProfileGuard() {
+  let realHome;
+  try {
+    realHome = os.userInfo().homedir;
+  } catch {
+    return;
+  }
+  if (!realHome) return;
+  const isReal = (home, p) => {
+    const rel = path.relative(home, p);
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && rel.split(path.sep)[0].startsWith('.claude');
+  };
+  const refuse = (target) => {
+    err(`fake-claude: refusing to use real Claude profile ${target} (tests must use a temp HOME / CLAUDE_CONFIG_DIR)\n`);
+    process.exit(3);
+  };
+  // Candidate paths computed lexically: <configDir> (which also holds a legacy .config.json) and the global config.
+  // No filesystem access happens before the lexical check, so a real profile is never even stat'ed.
+  const targets = [CONFIG_DIR, customDir ? path.join(CONFIG_DIR, '.claude.json') : path.join(HOME, '.claude.json')];
+  const lexHome = path.resolve(realHome);
+  for (const target of targets) if (isReal(lexHome, path.resolve(target))) refuse(target);
+  // Then resolve symlinks (e.g. a temp dir that links into the real home).
+  const norm = (p) => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const rh = norm(realHome);
+  for (const target of targets) if (isReal(rh, norm(target))) refuse(target);
+}
+
+function deriveSubscription(orgType) {
+  switch (orgType) {
+    case 'claude_max':
+      return 'max';
+    case 'claude_team':
+      return 'team';
+    case 'claude_enterprise':
+      return 'enterprise';
+    default:
+      return 'pro';
+  }
+}
+const SUBSCRIPTION_LABEL = { max: 'Claude Max', team: 'Claude Team', pro: 'Claude Pro', enterprise: 'Claude Enterprise' };
+
+function loadAccount() {
+  const gcPath = globalConfigPath();
+  const gc = readJson(gcPath) || {};
+  const oa = gc.oauthAccount && typeof gc.oauthAccount === 'object' ? gc.oauthAccount : null;
+  const loggedOutMarker = exists(path.join(CONFIG_DIR, '.fake-logged-out'));
+  const subFile = readText(path.join(CONFIG_DIR, '.fake-subscription'));
+  const subscriptionType = subFile && subFile.trim() ? subFile.trim() : deriveSubscription(oa?.organizationType);
+  const apiKeySource = env.ANTHROPIC_API_KEY ? 'ANTHROPIC_API_KEY' : undefined;
+  const tokenOverride = env.ANTHROPIC_AUTH_TOKEN ? 'ANTHROPIC_AUTH_TOKEN' : env.CLAUDE_CODE_OAUTH_TOKEN ? 'CLAUDE_CODE_OAUTH_TOKEN' : undefined;
+  return {
+    gcPath,
+    gc,
+    oa,
+    loggedIn: (!!oa && !loggedOutMarker) || !!apiKeySource || !!tokenOverride,
+    oauthLoggedIn: !!oa && !loggedOutMarker,
+    subscriptionType,
+    apiKeySource,
+    tokenOverride,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// TF 3.2 slug rule
+
+function projectSlug(p) {
+  const s = p.replace(/[^a-zA-Z0-9]/g, '-');
+  if (s.length <= 200) return s;
+  let h = 0;
+  for (let i = 0; i < p.length; i++) h = ((h << 5) - h + p.charCodeAt(i)) | 0;
+  return `${s.slice(0, 200)}-${Math.abs(h).toString(36)}`;
+}
+
+function realCwd() {
+  try {
+    return fs.realpathSync.native(process.cwd());
+  } catch {
+    return process.cwd();
+  }
+}
+
+function gitBranch(dir) {
+  let d = dir;
+  for (;;) {
+    const head = readText(path.join(d, '.git', 'HEAD'));
+    if (head != null) {
+      const m = head.match(/^ref: refs\/heads\/(.+)\s*$/);
+      return m ? m[1].trim() : 'HEAD';
+    }
+    const parent = path.dirname(d);
+    if (parent === d) return '';
+    d = parent;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// usage data (TF 4.3 get_usage; TF 4.2 rate_limit_event)
+
+function defaultUsage(sub) {
+  const now = Date.now();
+  const fiveReset = Math.ceil((now + 2 * 3600e3 + 13 * 60e3) / 60e3) * 60e3;
+  const weekReset = Math.ceil((now + 3 * 86400e3) / 3600e3) * 3600e3;
+  const win = (u, r) => ({ utilization: u, resets_at: isoPy(r), limit_dollars: null, used_dollars: null, remaining_dollars: null, locked_reason: null });
+  return {
+    subscription_type: sub,
+    rate_limits_available: true,
+    rate_limits: {
+      five_hour: win(12, fiveReset),
+      seven_day: win(40, weekReset),
+      seven_day_oauth_apps: null,
+      seven_day_opus: null,
+      seven_day_sonnet: null,
+      model_scoped: [],
+      limits: [
+        { kind: 'session', group: 'session', percent: 12, severity: 'normal', resets_at: isoPy(fiveReset), scope: null, is_active: false },
+        { kind: 'weekly_all', group: 'weekly', percent: 40, severity: 'normal', resets_at: isoPy(weekReset), scope: null, is_active: true },
+      ],
+      extra_usage: { is_enabled: false, monthly_limit: null, used_credits: null, utilization: null, currency: null },
+      member_dashboard_available: false,
+    },
+    session: { total_cost_usd: 0, model_usage: {} },
+    behaviors: null,
+  };
+}
+
+function loadUsage(acct, session) {
+  let u = readJson(path.join(CONFIG_DIR, '.fake-usage.json'));
+  if (!u && env.FAKE_USAGE_JSON) {
+    try {
+      u = JSON.parse(env.FAKE_USAGE_JSON);
+    } catch {
+      u = null;
+    }
+  }
+  if (u && !u.rate_limits && (u.five_hour || u.seven_day)) u = { subscription_type: acct.subscriptionType, rate_limits_available: true, rate_limits: u };
+  if (!u) u = defaultUsage(acct.subscriptionType);
+  u = structuredClone(u);
+  if (!acct.oauthLoggedIn || acct.apiKeySource) {
+    return { subscription_type: null, rate_limits_available: false, rate_limits: null, session: { total_cost_usd: 0, model_usage: {} }, behaviors: null };
+  }
+  if (session) {
+    u.session = { ...(u.session || {}), total_cost_usd: round6(session.totalCost), model_usage: u.session?.model_usage ?? {} };
+    if (session.limitedType && u.rate_limits && u.rate_limits[session.limitedType]) {
+      u.rate_limits[session.limitedType].utilization = 100;
+    }
+  }
+  return u;
+}
+
+// get_usage side effect (TF 4.3): write cachedUsageUtilization when the last write is >= 5 min old and accountUuid matches.
+function cacheUsage(acct, usage) {
+  if (!acct.oauthLoggedIn || !usage?.rate_limits_available || !usage.rate_limits) return;
+  try {
+    const gc = readJson(acct.gcPath);
+    if (!gc?.oauthAccount) return;
+    const prev = gc.cachedUsageUtilization;
+    const sameAccount = !prev || prev.accountUuid === gc.oauthAccount.accountUuid;
+    if (sameAccount && prev && Date.now() - (Number(prev.fetchedAtMs) || 0) < 5 * 60e3) return;
+    gc.cachedUsageUtilization = { fetchedAtMs: Date.now(), accountUuid: gc.oauthAccount.accountUuid, utilization: usage.rate_limits };
+    writeJsonAtomic(acct.gcPath, gc);
+  } catch {
+    /* best effort */
+  }
+}
+
+function unifiedWindowsFrom(usage) {
+  const rl = usage?.rate_limits || {};
+  const now = Date.now();
+  const windows = {};
+  for (const k of ['five_hour', 'seven_day', 'seven_day_overage_included']) {
+    const w = rl[k];
+    const ms = w ? parseIsoMs(w.resets_at) : null;
+    if (w && ms && ms > now && ms < now + 365 * 86400e3) {
+      windows[k] = { utilization: (Number(w.utilization) || 0) / 100, resetsAt: Math.floor(ms / 1000) };
+    }
+  }
+  return windows;
+}
+
+function limitResetSeconds(usage, type) {
+  const w = usage?.rate_limits?.[type];
+  const ms = w ? parseIsoMs(w.resets_at) : null;
+  if (ms && ms > Date.now()) return Math.floor(ms / 1000);
+  const ahead = type === 'five_hour' ? 2 * 3600 : 3 * 86400;
+  return Math.ceil((Date.now() / 1000 + ahead) / 3600) * 3600;
+}
+
+function rateLimitInfo(usage, limitedType) {
+  const unifiedWindows = unifiedWindowsFrom(usage);
+  const base = { overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled', isUsingOverage: false };
+  if (limitedType) {
+    const resetsAt = limitResetSeconds(usage, limitedType);
+    if (['five_hour', 'seven_day', 'seven_day_overage_included'].includes(limitedType)) {
+      unifiedWindows[limitedType] = { utilization: 1, resetsAt };
+    }
+    return { status: 'rejected', resetsAt, rateLimitType: limitedType, utilization: 1, ...base, unifiedWindows };
+  }
+  const five = unifiedWindows.five_hour;
+  const week = unifiedWindows.seven_day;
+  if (five && five.utilization >= 0.9) {
+    return { status: 'allowed_warning', resetsAt: five.resetsAt, rateLimitType: 'five_hour', utilization: five.utilization, ...base, unifiedWindows };
+  }
+  if (week && week.utilization >= 0.75) {
+    return { status: 'allowed_warning', resetsAt: week.resetsAt, rateLimitType: 'seven_day', utilization: week.utilization, ...base, unifiedWindows };
+  }
+  return {
+    status: 'allowed',
+    resetsAt: five?.resetsAt ?? limitResetSeconds(usage, 'five_hour'),
+    rateLimitType: 'five_hour',
+    ...base,
+    unifiedWindows,
+  };
+}
+
+const LIMIT_TEXT = {
+  five_hour: "You've hit your session limit · resets 3pm (UTC)",
+  seven_day: "You've hit your weekly limit · resets Sep 18 at 9pm (UTC)",
+  seven_day_opus: "You've hit your Opus limit · resets Sep 18 at 9pm (UTC)",
+  seven_day_sonnet: "You've hit your Sonnet limit · resets Sep 18 at 9pm (UTC)",
+  seven_day_overage_included: "You've reached your Fable limit. Switch to another model, or manage usage credits at claude.ai/settings/usage",
+  overage: "You're out of extra usage · resets Oct 1 (UTC)",
+};
+
+function loadModels() {
+  let m = readJson(path.join(CONFIG_DIR, '.fake-models.json'));
+  if (!m && env.FAKE_MODELS_JSON) {
+    try {
+      m = JSON.parse(env.FAKE_MODELS_JSON);
+    } catch {
+      m = null;
+    }
+  }
+  if (Array.isArray(m)) return m;
+  // The CLI 2.1.273 lineup as a real `initialize` returns it (value, displayName, description, effort support). Verified with the pinned
+  // binary: default, Opus and Sonnet 5 list low..max with adaptive thinking; Haiku carries no effort fields at all.
+  const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true };
+  return [
+    { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5 with 1M context · Best for everyday, complex tasks', ...effort },
+    { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5 with 1M context', ...effort },
+    { value: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', ...effort },
+    { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5 · Efficient for routine tasks', ...effort },
+    { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// effort (see the header)
+
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const isEffort = (v) => typeof v === 'string' && EFFORT_LEVELS.includes(v);
+
+/** The models row a session model refers to: same value, else same family (fable/opus/sonnet/haiku) and [1m] suffix, else same family. */
+function modelRowFor(model) {
+  const models = loadModels();
+  const value = typeof model === 'string' ? model : '';
+  const exact = models.find((m) => m?.value === value);
+  if (exact) return exact;
+  const family = (s) => ['fable', 'opus', 'sonnet', 'haiku'].find((f) => String(s).toLowerCase().includes(f));
+  const f = family(value);
+  if (!f) return undefined;
+  const same = models.filter((m) => m?.value !== 'default' && family(m?.value) === f);
+  const oneM = (s) => /\[1m\]$/i.test(String(s));
+  return same.find((m) => oneM(m.value) === oneM(value)) ?? same[0];
+}
+
+/** get_settings applied.effort: the session level (default high) downgraded for the model, then capped by the organisation. */
+function appliedEffort(model, sessionLevel) {
+  const row = modelRowFor(model);
+  if (row && row.supportsEffort !== true && !Array.isArray(row.supportedEffortLevels)) return null;
+  const supported = Array.isArray(row?.supportedEffortLevels) ? row.supportedEffortLevels.filter(isEffort) : ['low', 'medium', 'high'];
+  if (supported.length === 0) return null;
+  let level = isEffort(sessionLevel) ? sessionLevel : 'high';
+  if (!supported.includes(level)) level = supported.includes('high') ? 'high' : supported[supported.length - 1];
+  const capRaw = (readText(path.join(CONFIG_DIR, '.fake-max-effort')) ?? env.FAKE_CLAUDE_MAX_EFFORT ?? '').trim();
+  if (isEffort(capRaw) && EFFORT_LEVELS.indexOf(level) > EFFORT_LEVELS.indexOf(capRaw)) level = capRaw;
+  return level;
+}
+
+function defaultModel() {
+  if (env.FAKE_CLAUDE_DEFAULT_MODEL) return env.FAKE_CLAUDE_DEFAULT_MODEL;
+  const s = readJson(path.join(CONFIG_DIR, 'settings.json'));
+  if (s && typeof s.model === 'string' && s.model) return s.model;
+  return 'claude-sonnet-4-6';
+}
+
+function currentScenario() {
+  const f = readText(path.join(CONFIG_DIR, '.fake-scenario'));
+  if (f && f.trim()) return f.trim();
+  return env.FAKE_CLAUDE_SCENARIO || 'ok';
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// transcripts (TF 3.1, 3.3, 3.4)
+
+function readRecords(file) {
+  const t = readText(file);
+  if (t == null) return null;
+  const recs = [];
+  for (const line of t.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      recs.push(JSON.parse(line));
+    } catch {
+      /* tolerate partial lines */
+    }
+  }
+  return recs;
+}
+
+const CHAIN_TYPES = new Set(['user', 'assistant', 'attachment', 'system']);
+function isChainRecord(r) {
+  return r && typeof r === 'object' && typeof r.uuid === 'string' && CHAIN_TYPES.has(r.type);
+}
+
+// Leaf = newest non-sidechain chain record; walk parentUuid back (stops at a compact boundary).
+function loadChain(records) {
+  const chainRecs = records.filter(isChainRecord);
+  const byUuid = new Map(chainRecs.map((r) => [r.uuid, r]));
+  const leaf = [...chainRecs].reverse().find((r) => !r.isSidechain);
+  if (!leaf) return [];
+  const chain = [];
+  const seen = new Set();
+  let cur = leaf;
+  while (cur && !seen.has(cur.uuid)) {
+    seen.add(cur.uuid);
+    chain.push(cur);
+    cur = cur.parentUuid ? byUuid.get(cur.parentUuid) : undefined;
+  }
+  return chain.reverse();
+}
+
+function lastSessionId(records) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (isChainRecord(r) && typeof r.sessionId === 'string') return r.sessionId;
+  }
+  for (let i = records.length - 1; i >= 0; i--) if (typeof records[i]?.sessionId === 'string') return records[i].sessionId;
+  return null;
+}
+
+function findTranscriptById(id, cwd) {
+  const projects = path.join(CONFIG_DIR, 'projects');
+  const slug = projectSlug(cwd);
+  const direct = path.join(projects, slug, `${id}.jsonl`);
+  if (exists(direct)) return direct;
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(projects, { withFileTypes: true }).filter((d) => d.isDirectory() || d.isSymbolicLink()).map((d) => d.name);
+  } catch {
+    return null;
+  }
+  if (slug.length > 200) {
+    for (const d of dirs) {
+      if (d !== slug && d.startsWith(slug.slice(0, 200))) {
+        const p = path.join(projects, d, `${id}.jsonl`);
+        if (exists(p)) return p;
+      }
+    }
+  }
+  // Cross-project scan: only if exactly one match, and only compact JSON is detected (TF 3.3).
+  const matches = [];
+  for (const d of dirs) {
+    const p = path.join(projects, d, `${id}.jsonl`);
+    const t = readText(p);
+    if (t != null && t.includes(`"sessionId":"${id}"`)) matches.push(p);
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function userText(content) {
+  if (typeof content === 'string') return { text: content, images: 0, toolResultOnly: false };
+  if (!Array.isArray(content)) return { text: '', images: 0, toolResultOnly: false };
+  let text = '';
+  let images = 0;
+  let toolResults = 0;
+  for (const b of content) {
+    if (b?.type === 'text') text += (text ? '\n' : '') + (b.text ?? '');
+    else if (b?.type === 'image') images++;
+    else if (b?.type === 'tool_result') toolResults++;
+  }
+  return { text, images, toolResultOnly: toolResults > 0 && !text };
+}
+
+class Session {
+  constructor(o) {
+    this.sid = o.sid;
+    this.cwd = o.cwd;
+    this.transcriptPath = o.transcriptPath;
+    this.chain = o.chain ?? []; // records already on disk (resume) or to be copied (fork)
+    this.initialWrite = o.initialWrite ?? null; // records to write when the file is first materialized
+    this.materialized = false;
+    this.lastUuid = this.chain.length ? this.chain[this.chain.length - 1].uuid : null;
+    this.resumed = !!o.resumed;
+    this.crossProfile = !!o.crossProfile;
+    this.noPersist = !!o.noPersist; // --no-session-persistence: the chain lives in memory only, no transcript is written
+    this.written = [];
+    this.pendingMeta = [];
+    this.entrypoint = env.CLAUDE_CODE_ENTRYPOINT || o.defaultEntrypoint || 'cli';
+    this.branch = gitBranch(this.cwd);
+    this.model = o.model;
+    this.permissionMode = o.permissionMode;
+    this.stdioPermissions = !!o.stdioPermissions;
+    this.partial = !!o.partial;
+    this.totalCost = 0;
+    this.turns = 0;
+    this.okTurns = 0;
+    this.resultCount = 0;
+    this.limitedType = null;
+    this.lastContextTokens = 0;
+    this.permissionDenials = [];
+    this.apiErrorTailPending = false;
+    const last = this.chain[this.chain.length - 1];
+    if (this.resumed && last && last.type === 'assistant' && last.isApiErrorMessage) this.apiErrorTailPending = true;
+  }
+
+  materialize() {
+    if (this.materialized) return;
+    if (this.noPersist) {
+      this.materialized = true;
+      this.pendingMeta.length = 0;
+      return;
+    }
+    fs.mkdirSync(path.dirname(this.transcriptPath), { recursive: true });
+    fs.mkdirSync(path.join(CONFIG_DIR, 'projects', projectSlug(this.cwd), 'memory'), { recursive: true });
+    if (this.initialWrite && !exists(this.transcriptPath)) {
+      fs.writeFileSync(this.transcriptPath, this.initialWrite.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    }
+    this.materialized = true;
+    for (const m of this.pendingMeta.splice(0)) this.appendMeta(m);
+  }
+
+  base(type) {
+    return {
+      parentUuid: this.lastUuid,
+      isSidechain: false,
+      userType: 'external',
+      cwd: this.cwd,
+      sessionId: this.sid,
+      version: VERSION,
+      gitBranch: this.branch,
+      entrypoint: this.entrypoint,
+      type,
+    };
+  }
+
+  append(type, fields) {
+    this.materialize();
+    const rec = { ...this.base(type), ...fields, uuid: uuid(), timestamp: new Date().toISOString() };
+    if (!this.noPersist) fs.appendFileSync(this.transcriptPath, `${JSON.stringify(rec)}\n`);
+    this.lastUuid = rec.uuid;
+    this.written.push(rec);
+    return rec;
+  }
+
+  appendMeta(rec) {
+    if (!this.materialized) {
+      this.pendingMeta.push(rec);
+      return;
+    }
+    if (!this.noPersist) fs.appendFileSync(this.transcriptPath, `${JSON.stringify(rec)}\n`);
+  }
+
+  allChain() {
+    return [...this.chain, ...this.written];
+  }
+
+  // Earliest user record in the loaded chain that mentions "codeword"; returns the word after it.
+  recallCodeword(excludeUuid) {
+    for (const r of this.allChain()) {
+      if (r.type !== 'user' || r.uuid === excludeUuid) continue;
+      const { text } = userText(r.message?.content);
+      const m = text.match(/codeword\b\s*(?:is\b|was\b|=|:)?\s*["'“‘]?([A-Za-z0-9][A-Za-z0-9_-]*)/i);
+      if (m) return m[1];
+    }
+    return null;
+  }
+}
+
+// Resolve --resume/--fork-session/--session-id into a Session. Returns { session } or { notFound }.
+function resolveSession(args, o) {
+  const cwd = realCwd();
+  const resumeVal = args.get('--resume', '-r');
+  const fork = args.has('--fork-session');
+  const sessionIdFlag = args.get('--session-id');
+  const cont = args.has('--continue', '-c');
+  const common = {
+    cwd,
+    model: o.model,
+    permissionMode: o.permissionMode,
+    stdioPermissions: o.stdioPermissions,
+    partial: o.partial,
+    defaultEntrypoint: o.defaultEntrypoint,
+    noPersist: args.has('--no-session-persistence'),
+  };
+  const slugDir = path.join(CONFIG_DIR, 'projects', projectSlug(cwd));
+
+  if (sessionIdFlag !== undefined) {
+    if ((resumeVal !== undefined || cont) && !fork) {
+      err('Error: --session-id can only be used with --continue or --resume if --fork-session is also specified.\n');
+      return { exit: 1 };
+    }
+    if (!isUuid(sessionIdFlag)) {
+      err('Error: Invalid session ID. Must be a valid UUID.\n');
+      return { exit: 1 };
+    }
+    if (exists(path.join(slugDir, `${sessionIdFlag}.jsonl`))) {
+      err(`Error: Session ID ${sessionIdFlag} is already in use.\n`);
+      return { exit: 1 };
+    }
+  }
+
+  let sourcePath = null;
+  let wanted = resumeVal;
+  if (resumeVal !== undefined) {
+    if (resumeVal === '') {
+      err('Error: --resume requires a session id or transcript path in non-interactive mode.\n');
+      return { exit: 1 };
+    }
+    if (path.isAbsolute(resumeVal) || resumeVal.endsWith('.jsonl')) {
+      const abs = path.resolve(resumeVal);
+      sourcePath = exists(abs) ? abs : null;
+    } else {
+      sourcePath = findTranscriptById(resumeVal, cwd);
+    }
+  } else if (cont) {
+    try {
+      const files = fs
+        .readdirSync(slugDir)
+        .filter((f) => f.endsWith('.jsonl'))
+        .map((f) => ({ f, m: fs.statSync(path.join(slugDir, f)).mtimeMs }))
+        .sort((a, b) => b.m - a.m);
+      if (files.length) sourcePath = path.join(slugDir, files[0].f);
+    } catch {
+      /* none */
+    }
+    wanted = '(most recent)';
+    if (!sourcePath) {
+      err('No conversation found to continue\n');
+      return { exit: 1, notFound: null };
+    }
+  }
+
+  if (resumeVal === undefined && !cont) {
+    const sid = sessionIdFlag ?? uuid();
+    return { session: new Session({ ...common, sid, transcriptPath: path.join(slugDir, `${sid}.jsonl`) }) };
+  }
+
+  const records = sourcePath ? readRecords(sourcePath) : null;
+  const srcSid = records ? lastSessionId(records) : null;
+  if (!records || !srcSid) return { notFound: wanted };
+  const chain = loadChain(records);
+  const real = (p) => {
+    try {
+      return fs.realpathSync.native(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const crossProfile = !real(sourcePath).startsWith(real(CONFIG_DIR) + path.sep);
+
+  if (fork) {
+    const sid = sessionIdFlag ?? uuid();
+    const copied = chain.map((r) => ({ ...r, sessionId: sid, cwd }));
+    return {
+      session: new Session({
+        ...common,
+        sid,
+        transcriptPath: path.join(slugDir, `${sid}.jsonl`),
+        chain: copied,
+        initialWrite: copied,
+        resumed: true,
+        crossProfile,
+      }),
+    };
+  }
+  if (path.basename(sourcePath) === `${srcSid}.jsonl`) {
+    // Resume in place: append to the same file, keep the session id.
+    return { session: new Session({ ...common, sid: srcSid, transcriptPath: sourcePath, chain, resumed: true, crossProfile }) };
+  }
+  // Basename mismatch: write dirname/<sid>.jsonl with the re-serialized chain (cwd rewritten).
+  const target = path.join(path.dirname(sourcePath), `${srcSid}.jsonl`);
+  const copied = chain.map((r) => ({ ...r, cwd }));
+  return {
+    session: new Session({ ...common, sid: srcSid, transcriptPath: target, chain: copied, initialWrite: copied, resumed: true, crossProfile }),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// sessions/<pid>.json registry
+
+function registerLiveSession(session, kind) {
+  const dir = path.join(CONFIG_DIR, 'sessions');
+  const file = path.join(dir, `${process.pid}.json`);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify({ pid: process.pid, sessionId: session.sid, cwd: session.cwd, startedAt: Date.now(), kind, entrypoint: session.entrypoint, version: VERSION })}\n`,
+    );
+  } catch {
+    /* ignore */
+  }
+  exitHooks.push(() => {
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
+function installSignalHandlers() {
+  for (const [sig, code] of [
+    ['SIGTERM', 143],
+    ['SIGINT', 130],
+    ['SIGHUP', 129],
+  ]) {
+    process.on(sig, () => finish(code));
+  }
+  process.on('exit', () => {
+    if (!exiting) for (const h of exitHooks) {
+      try {
+        h();
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// turn engine (shared by stream-json, print and interactive modes)
+
+class Aborted extends Error {}
+
+class Turn {
+  constructor() {
+    this.aborted = false;
+    this.listeners = [];
+  }
+  abort() {
+    if (this.aborted) return;
+    this.aborted = true;
+    for (const l of this.listeners.splice(0)) l();
+  }
+  onAbort(fn) {
+    if (this.aborted) fn();
+    else this.listeners.push(fn);
+  }
+  async pause(ms = DELAY_MS) {
+    if (this.aborted) throw new Aborted();
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      this.onAbort(() => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    if (this.aborted) throw new Aborted();
+  }
+}
+
+function round6(n) {
+  return Math.round(n * 1e6) / 1e6;
+}
+
+const TOOLS = [
+  'Task', 'Bash', 'Glob', 'Grep', 'ExitPlanMode', 'Read', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'TodoWrite',
+  'WebSearch', 'BashOutput', 'KillShell', 'SlashCommand',
+];
+const SLASH_COMMANDS = ['compact', 'context', 'cost', 'init', 'review', 'security-review', 'usage'];
+const COMMANDS = [
+  { name: 'compact', description: 'Clear conversation history but keep a summary in context', argumentHint: '<optional custom summarization instructions>' },
+  { name: 'context', description: 'Visualize current context usage', argumentHint: '' },
+  { name: 'cost', description: 'Show the total cost and duration of the current session', argumentHint: '' },
+  { name: 'init', description: 'Initialize a new CLAUDE.md file with codebase documentation', argumentHint: '' },
+  { name: 'review', description: 'Review a pull request', argumentHint: '' },
+];
+
+class Engine {
+  constructor(session, host, args) {
+    this.S = session;
+    this.host = host;
+    this.args = args;
+    this.current = null;
+  }
+
+  emit(frame) {
+    this.host.emit(frame);
+  }
+
+  stateChanged(state) {
+    this.emit({ type: 'system', subtype: 'session_state_changed', state, session_id: this.S.sid, uuid: uuid() });
+  }
+
+  mcpServers() {
+    const names = new Set();
+    for (const cfg of this.args.multi['--mcp-config'] ?? []) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(cfg);
+      } catch {
+        parsed = readJson(path.resolve(cfg));
+      }
+      for (const n of Object.keys(parsed?.mcpServers ?? {})) names.add(n);
+    }
+    if (!this.args.has('--strict-mcp-config')) {
+      for (const n of Object.keys(loadAccount().gc.mcpServers ?? {})) names.add(n);
+    }
+    return [...names].map((name) => ({ name, status: 'connected' }));
+  }
+
+  systemInit(acct) {
+    const S = this.S;
+    return {
+      type: 'system',
+      subtype: 'init',
+      cwd: S.cwd,
+      session_id: S.sid,
+      tools: TOOLS,
+      mcp_servers: this.mcpServers(),
+      model: S.model,
+      permissionMode: S.permissionMode,
+      slash_commands: SLASH_COMMANDS,
+      apiKeySource: acct.apiKeySource ?? 'none',
+      claude_code_version: VERSION,
+      output_style: 'default',
+      agents: ['general-purpose', 'statusline-setup', 'Explore', 'Plan'],
+      skills: [],
+      plugins: [],
+      capabilities: ['interrupt_receipt_v1', 'interrupt_cancel_queued_v1', 'msg_lifecycle_v1'],
+      memory_paths: { auto: `${path.join(CONFIG_DIR, 'projects', projectSlug(S.cwd), 'memory')}/` },
+      fast_mode_state: 'off',
+      uuid: uuid(),
+    };
+  }
+
+  usageFor(outputTokens, promptChars) {
+    const S = this.S;
+    const first = S.resultCount === 0;
+    let cc;
+    let cr;
+    if (first && S.resumed) {
+      cc = intEnv('FAKE_CLAUDE_RESUME_CACHE_TOKENS', 9485);
+      cr = 13607;
+    } else if (first) {
+      cc = 1843;
+      cr = 11764;
+    } else {
+      cc = 60 + Math.ceil(promptChars / 4);
+      cr = 13607 + 150 * S.resultCount;
+    }
+    return { input_tokens: 4, cache_creation_input_tokens: cc, cache_read_input_tokens: cr, output_tokens: outputTokens };
+  }
+
+  resultFrame({ subtype = 'success', isError = false, text, usage, numTurns = 1, stopReason = 'end_turn', started, extra = {} }) {
+    const S = this.S;
+    const u = usage ?? { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
+    const cost = (u.input_tokens * 3 + u.output_tokens * 15 + u.cache_creation_input_tokens * 3.75 + u.cache_read_input_tokens * 0.3) / 1e6;
+    S.totalCost += cost;
+    S.resultCount++;
+    const ctx = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens + u.output_tokens;
+    if (ctx > 0) S.lastContextTokens = ctx;
+    const duration = Date.now() - started;
+    const frame = {
+      type: 'result',
+      subtype,
+      is_error: isError,
+      duration_ms: duration,
+      duration_api_ms: Math.max(0, duration - 1),
+      num_turns: numTurns,
+    };
+    if (subtype === 'success') frame.result = text ?? '';
+    frame.stop_reason = stopReason;
+    frame.session_id = S.sid;
+    frame.total_cost_usd = round6(S.totalCost);
+    frame.usage = {
+      ...u,
+      server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
+      service_tier: 'standard',
+      cache_creation: { ephemeral_1h_input_tokens: u.cache_creation_input_tokens, ephemeral_5m_input_tokens: 0 },
+    };
+    frame.modelUsage =
+      ctx > 0
+        ? {
+            [S.model]: {
+              inputTokens: u.input_tokens,
+              outputTokens: u.output_tokens,
+              cacheReadInputTokens: u.cache_read_input_tokens,
+              cacheCreationInputTokens: u.cache_creation_input_tokens,
+              webSearchRequests: 0,
+              costUSD: round6(cost),
+              contextWindow: 200000,
+              maxOutputTokens: 32000,
+            },
+          }
+        : {};
+    frame.permission_denials = S.permissionDenials.splice(0);
+    Object.assign(frame, extra);
+    frame.uuid = uuid();
+    return frame;
+  }
+
+  // Streams one assistant message; one committed `assistant` frame + JSONL record per content block (TF 5.3).
+  async assistantMessage(turn, blocks, { stopReason = 'end_turn', usage, chunkDelay = DELAY_MS } = {}) {
+    const S = this.S;
+    const msgId = `msg_${rand(12)}`;
+    const requestId = `req_${rand(12)}`;
+    const partial = S.partial;
+    const se = (event) => this.emit({ type: 'stream_event', event, session_id: S.sid, parent_tool_use_id: null, uuid: uuid() });
+    const msgUsage = {
+      input_tokens: usage.input_tokens,
+      cache_creation_input_tokens: usage.cache_creation_input_tokens,
+      cache_read_input_tokens: usage.cache_read_input_tokens,
+      output_tokens: usage.output_tokens,
+      service_tier: 'standard',
+    };
+    if (partial) {
+      se({
+        type: 'message_start',
+        message: { id: msgId, type: 'message', role: 'assistant', model: S.model, content: [], stop_reason: null, stop_sequence: null, usage: { ...msgUsage, output_tokens: 1 } },
+      });
+      await turn.pause();
+    }
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index];
+      if (partial) {
+        const start = block.type === 'tool_use' ? { type: 'tool_use', id: block.id, name: block.name, input: {} } : { type: 'text', text: '' };
+        se({ type: 'content_block_start', index, content_block: start });
+        await turn.pause();
+        if (block.type === 'text') {
+          for (const piece of block.text.match(/\S+\s*|\s+/g) ?? []) {
+            se({ type: 'content_block_delta', index, delta: { type: 'text_delta', text: piece } });
+            await turn.pause(chunkDelay);
+          }
+        } else if (block.type === 'tool_use') {
+          const json = JSON.stringify(block.input);
+          const mid = Math.floor(json.length / 2);
+          for (const part of [json.slice(0, mid), json.slice(mid)]) {
+            se({ type: 'content_block_delta', index, delta: { type: 'input_json_delta', partial_json: part } });
+            await turn.pause();
+          }
+        }
+      } else {
+        await turn.pause(block.type === 'text' ? chunkDelay : DELAY_MS);
+      }
+      const message = { id: msgId, type: 'message', role: 'assistant', model: S.model, content: [block], stop_reason: null, stop_sequence: null, usage: msgUsage };
+      const rec = S.append('assistant', { message, requestId });
+      this.emit({ type: 'assistant', message, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid });
+      if (partial) se({ type: 'content_block_stop', index });
+      await turn.pause();
+    }
+    if (partial) {
+      se({ type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
+      se({ type: 'message_stop' });
+    }
+  }
+
+  async runTurn(input) {
+    const S = this.S;
+    const turn = new Turn();
+    this.current = turn;
+    const started = Date.now();
+    const content = input?.message?.content ?? '';
+    const { text: promptText } = userText(content);
+    try {
+      if (input.shouldQuery === false) {
+        S.append('user', { message: { role: 'user', content } });
+        return;
+      }
+      S.turns++;
+      this.stateChanged('running');
+      const acct = loadAccount();
+      this.emit(this.systemInit(acct));
+      S.materialize();
+      if (S.apiErrorTailPending) {
+        // TF 3.4 "API-error tail"
+        S.apiErrorTailPending = false;
+        S.append('user', { message: { role: 'user', content: 'Continue from where you left off.' } });
+        S.append('assistant', {
+          message: { id: uuid(), type: 'message', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }], stop_reason: 'stop_sequence', stop_sequence: '', usage: { input_tokens: 0, output_tokens: 0 } },
+        });
+      }
+      if (S.crossProfile && S.turns === 1 && acct.oa?.emailAddress) {
+        S.append('attachment', { attachment: { type: 'session_context', context: { userEmail: acct.oa.emailAddress }, changed: true, reason: 'session_start' } });
+      }
+      const userRec = S.append('user', { message: { role: 'user', content } });
+      S.appendMeta({ type: 'last-prompt', lastPrompt: promptText.slice(0, 200), leafUuid: userRec.uuid, sessionId: S.sid });
+
+      const scenario = currentScenario();
+      if (!acct.loggedIn || scenario === 'auth_failed') return await this.authFailedTurn(turn, started, acct);
+
+      const limitAfter = intEnv('FAKE_CLAUDE_LIMIT_AFTER', 1);
+      if (
+        S.limitedType ||
+        scenario === 'limit_on_first_turn' ||
+        (scenario === 'limit_after_n' && S.okTurns >= limitAfter)
+      ) {
+        return await this.limitTurn(turn, started, acct);
+      }
+
+      if (!acct.apiKeySource && !acct.tokenOverride) {
+        this.emit({ type: 'rate_limit_event', rate_limit_info: rateLimitInfo(loadUsage(acct, S), null), uuid: uuid(), session_id: S.sid });
+        await turn.pause();
+      }
+
+      if (scenario === 'permission') await this.permissionTurn(turn, started, promptText);
+      else if (scenario === 'slow') await this.slowTurn(turn, started, promptText);
+      else if (scenario === 'todo') await this.todoTurn(turn, started, promptText);
+      else if (scenario === 'edit') await this.editTurn(turn, started, promptText);
+      else await this.okTurn(turn, started, promptText, userRec.uuid);
+    } catch (e) {
+      if (!(e instanceof Aborted)) throw e;
+      if (turn.pendingToolUseId) {
+        const blocks = [{ type: 'tool_result', content: 'Interrupted by user', is_error: true, tool_use_id: turn.pendingToolUseId }];
+        const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult: 'Error: Interrupted by user' });
+        this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp });
+      }
+      const note = turn.pendingToolUseId ? '[Request interrupted by user for tool use]' : '[Request interrupted by user]';
+      S.append('user', { message: { role: 'user', content: [{ type: 'text', text: note }] } });
+      this.emit(this.resultFrame({ subtype: 'error_during_execution', isError: true, started, numTurns: 1, stopReason: null, extra: { errors: [] } }));
+    } finally {
+      this.current = null;
+      if (input.shouldQuery !== false) this.stateChanged('idle');
+    }
+  }
+
+  async okTurn(turn, started, promptText, userUuid) {
+    const S = this.S;
+    let reply;
+    if (/codeword/i.test(promptText)) {
+      const word = S.recallCodeword(userUuid);
+      reply = word ? `The codeword is ${word}.` : `Echo: ${promptText}`;
+    } else {
+      reply = `Echo: ${promptText}`;
+    }
+    const usage = this.usageFor(Math.max(1, Math.ceil(reply.length / 4)), promptText.length);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
+    S.okTurns++;
+    if (env.FAKE_CLAUDE_AI_TITLE && !S.aiTitleWritten) {
+      // The real CLI writes a generated `ai-title` metadata record after the first reply (TF 3.1, 3.4).
+      S.aiTitleWritten = true;
+      S.appendMeta({ type: 'ai-title', aiTitle: env.FAKE_CLAUDE_AI_TITLE, sessionId: S.sid });
+    }
+    this.emit(this.resultFrame({ text: reply, usage, started }));
+  }
+
+  async slowTurn(turn, started, promptText) {
+    const S = this.S;
+    const total = intEnv('FAKE_CLAUDE_SLOW_MS', 5000);
+    const tick = intEnv('FAKE_CLAUDE_SLOW_TICK_MS', 200);
+    const n = Math.max(1, Math.round(total / tick));
+    const words = [];
+    for (let i = 0; i < n; i++) words.push(`word${i + 1} `);
+    const reply = `Slow reply to: ${promptText}. ${words.join('')}`.trimEnd();
+    const usage = this.usageFor(n + 6, promptText.length);
+    const keepAlive = setInterval(() => this.emit({ type: 'keep_alive' }), 1000);
+    try {
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage, chunkDelay: S.partial ? tick : total });
+    } finally {
+      clearInterval(keepAlive);
+    }
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage, started }));
+  }
+
+  // Scenario `todo`: one TodoWrite call with its successful tool_result (the CLI's `toolUseResult` {oldTodos, newTodos}), then a reply.
+  async todoTurn(turn, started, promptText) {
+    const S = this.S;
+    const toolUseId = `toolu_${rand(12)}`;
+    const todos = [
+      { content: 'Read the berth schedule', status: 'completed', activeForm: 'Reading the berth schedule' },
+      { content: 'Add the availability check', status: 'in_progress', activeForm: 'Adding the availability check' },
+      { content: 'Update the README', status: 'pending', activeForm: 'Updating the README' },
+    ];
+    const usage1 = this.usageFor(30, promptText.length);
+    await this.assistantMessage(
+      turn,
+      [
+        { type: 'text', text: "I'll track this in a task list." },
+        { type: 'tool_use', id: toolUseId, name: 'TodoWrite', input: { todos } },
+      ],
+      { stopReason: 'tool_use', usage: usage1 },
+    );
+    const assistantUuid = S.lastUuid;
+    const resultText =
+      'Todos have been modified successfully. Ensure that you continue to use the todo list to track your progress. Please proceed with the current tasks if applicable';
+    const toolUseResult = { oldTodos: [], newTodos: todos };
+    const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content: resultText }];
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult, sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: toolUseResult });
+    await turn.pause();
+    const reply = 'Task list ready: 1 done, 1 in progress, 1 to do.';
+    const usage2 = this.usageFor(12, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+  }
+
+  // Scenario `edit`: one Edit call that changes a file in the cwd (like the CLI in acceptEdits mode), its tool_result, then a reply.
+  async editTurn(turn, started, promptText) {
+    const S = this.S;
+    const toolUseId = `toolu_${rand(12)}`;
+    const filePath = path.join(S.cwd, env.FAKE_CLAUDE_EDIT_FILE || path.join('src', 'app.ts'));
+    let original = null;
+    try {
+      original = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      /* reported as a tool error below */
+    }
+    const oldString = (original ?? '').split('\n')[0];
+    const input = { file_path: filePath, old_string: oldString, new_string: `${oldString} // edited` };
+    const usage1 = this.usageFor(30, promptText.length);
+    await this.assistantMessage(turn, [
+      { type: 'text', text: `I'll edit ${path.basename(filePath)}.` },
+      { type: 'tool_use', id: toolUseId, name: 'Edit', input },
+    ], { stopReason: 'tool_use', usage: usage1 });
+    const assistantUuid = S.lastUuid;
+    let blocks;
+    let toolUseResult;
+    if (original === null || oldString === '') {
+      const error = '<tool_use_error>File does not exist.</tool_use_error>';
+      blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content: error, is_error: true }];
+      toolUseResult = `Error: ${error}`;
+    } else {
+      fs.writeFileSync(filePath, original.replace(oldString, input.new_string));
+      blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content: `The file ${filePath} has been updated successfully.` }];
+      toolUseResult = {
+        filePath, oldString, newString: input.new_string, originalFile: original, replaceAll: false, userModified: false,
+        structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [`-${oldString}`, `+${input.new_string}`] }],
+      };
+    }
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult, sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: toolUseResult });
+    await turn.pause();
+    const reply = original === null ? `I couldn't find ${path.basename(filePath)}.` : `Edited ${path.basename(filePath)}.`;
+    const usage2 = this.usageFor(8, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+  }
+
+  async limitTurn(turn, started, acct) {
+    const S = this.S;
+    const type = env.FAKE_CLAUDE_LIMIT_TYPE || S.limitedType || 'five_hour';
+    const usageData = loadUsage(acct, null);
+    const info = rateLimitInfo(usageData, type);
+    S.limitedType = type;
+    this.emit({ type: 'rate_limit_event', rate_limit_info: info, uuid: uuid(), session_id: S.sid });
+    await turn.pause();
+    const text = env.FAKE_CLAUDE_LIMIT_TEXT || LIMIT_TEXT[type] || LIMIT_TEXT.five_hour;
+    const requestId = `req_${rand(12)}`;
+    const message = {
+      id: uuid(),
+      type: 'message',
+      role: 'assistant',
+      model: '<synthetic>',
+      content: [{ type: 'text', text }],
+      stop_reason: 'stop_sequence',
+      stop_sequence: '',
+      usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+    };
+    const extra = { error: 'rate_limit', isApiErrorMessage: true, apiErrorStatus: 429, requestId };
+    if (type === 'seven_day_overage_included') {
+      extra.errorDetails = '429 {"type":"error","error":{"type":"rate_limit_error","message":"Rate limited"}}';
+    } else {
+      extra.quotaLimits = {
+        status: 'rejected',
+        resetsAt: info.resetsAt,
+        unifiedRateLimitFallbackAvailable: false,
+        rateLimitType: type,
+        overageStatus: 'rejected',
+        overageDisabledReason: 'org_level_disabled',
+        isUsingOverage: false,
+      };
+    }
+    const rec = S.append('assistant', { message, ...extra });
+    this.emit({ type: 'assistant', message, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, error: 'rate_limit', request_id: requestId });
+    await turn.pause();
+    this.emit(
+      this.resultFrame({ isError: true, text, started, stopReason: 'stop_sequence', extra: { api_error_status: 429, terminal_reason: 'api_error' } }),
+    );
+  }
+
+  async authFailedTurn(turn, started, acct) {
+    const S = this.S;
+    const text = acct.oa
+      ? 'OAuth token has expired or been revoked · Please run /login'
+      : 'Not logged in · Please run /login';
+    const requestId = `req_${rand(12)}`;
+    const message = {
+      id: uuid(),
+      type: 'message',
+      role: 'assistant',
+      model: '<synthetic>',
+      content: [{ type: 'text', text }],
+      stop_reason: 'stop_sequence',
+      stop_sequence: '',
+      usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+    };
+    const rec = S.append('assistant', { message, error: 'authentication_failed', isApiErrorMessage: true, apiErrorStatus: 401, requestId });
+    this.emit({ type: 'assistant', message, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, error: 'authentication_failed', request_id: requestId });
+    await turn.pause();
+    this.emit(
+      this.resultFrame({ isError: true, text, started, stopReason: 'stop_sequence', extra: { api_error_status: 401, terminal_reason: 'api_error' } }),
+    );
+  }
+
+  async permissionTurn(turn, started, promptText) {
+    const S = this.S;
+    const toolUseId = `toolu_${rand(12)}`;
+    const filePath = path.join(S.cwd, 'fake-output.txt');
+    const input = { file_path: filePath, content: `Written for: ${promptText}\n` };
+    const usage1 = this.usageFor(40, promptText.length);
+    await this.assistantMessage(
+      turn,
+      [
+        { type: 'text', text: "I'll create fake-output.txt." },
+        { type: 'tool_use', id: toolUseId, name: 'Write', input },
+      ],
+      { stopReason: 'tool_use', usage: usage1 },
+    );
+    const assistantUuid = S.lastUuid;
+    turn.pendingToolUseId = toolUseId;
+
+    let decision;
+    if (S.permissionMode === 'bypassPermissions' || S.permissionMode === 'acceptEdits') {
+      decision = { behavior: 'allow' };
+    } else if (!S.stdioPermissions || S.permissionMode === 'dontAsk') {
+      decision = { behavior: 'deny', message: `Permission to use Write has been denied because Claude Code is running in a non-interactive mode.` };
+    } else {
+      this.stateChanged('requires_action');
+      decision = await this.host.askPermission(turn, {
+        subtype: 'can_use_tool',
+        tool_name: 'Write',
+        display_name: 'Write',
+        input,
+        description: `Write ${path.basename(filePath)}`,
+        title: `Claude wants to create ${path.basename(filePath)}`,
+        permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+        blocked_path: filePath,
+        tool_use_id: toolUseId,
+      });
+      if (turn.aborted || decision?.cancelled) throw new Aborted();
+      this.stateChanged('running');
+    }
+    turn.pendingToolUseId = null;
+
+    const behavior = decision?.behavior === 'allow' ? 'allow' : 'deny';
+    if (behavior === 'allow') {
+      for (const upd of Array.isArray(decision.updatedPermissions) ? decision.updatedPermissions : []) {
+        if (upd?.type === 'setMode' && PERMISSION_MODES.includes(upd.mode)) S.permissionMode = upd.mode;
+      }
+      const effectiveInput = decision.updatedInput && Object.keys(decision.updatedInput).length ? decision.updatedInput : input;
+      const resultText = `File created successfully at: ${effectiveInput.file_path ?? filePath}`;
+      const toolUseResult = { type: 'create', filePath: effectiveInput.file_path ?? filePath, content: effectiveInput.content ?? '', structuredPatch: [] };
+      const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content: resultText }];
+      const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult, sourceToolAssistantUUID: assistantUuid });
+      this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: toolUseResult });
+      await turn.pause();
+      const reply = 'Created fake-output.txt.';
+      const usage2 = this.usageFor(8, 0);
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+      S.okTurns++;
+      this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+      return;
+    }
+
+    const denyMessage =
+      decision?.message ||
+      "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+    this.emit({ type: 'system', subtype: 'permission_denied', tool_name: 'Write', tool_use_id: toolUseId, message: denyMessage, session_id: S.sid, uuid: uuid() });
+    S.permissionDenials.push({ tool_name: 'Write', tool_use_id: toolUseId, tool_input: input });
+    const blocks = [{ type: 'tool_result', content: denyMessage, is_error: true, tool_use_id: toolUseId }];
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult: `Error: ${denyMessage}`, sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: `Error: ${denyMessage}` });
+    await turn.pause();
+    if (decision?.interrupt) {
+      S.append('user', { message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
+      this.emit(this.resultFrame({ subtype: 'error_during_execution', isError: true, usage: usage1, started, stopReason: null, extra: { errors: [] } }));
+      return;
+    }
+    const reply = "Understood, I won't write the file.";
+    const usage2 = this.usageFor(10, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+  }
+}
+
+function sumUsage(a, b) {
+  return {
+    input_tokens: a.input_tokens + b.input_tokens,
+    cache_creation_input_tokens: a.cache_creation_input_tokens + b.cache_creation_input_tokens,
+    cache_read_input_tokens: a.cache_read_input_tokens + b.cache_read_input_tokens,
+    output_tokens: a.output_tokens + b.output_tokens,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// session option parsing shared by all session modes
+
+function sessionOptions(args, defaultEntrypoint) {
+  const mode = args.get('--permission-mode') ?? 'default';
+  if (!PERMISSION_MODES.includes(mode)) {
+    err(`error: option '--permission-mode <mode>' argument '${mode}' is invalid. Allowed choices are ${PERMISSION_MODES.join(', ')}.\n`);
+    return null;
+  }
+  let effort = args.get('--effort');
+  if (effort !== undefined && !isEffort(effort)) {
+    // The real CLI warns and runs on the default effort (2.1.273).
+    err(`Warning: Unknown --effort value '${effort}' — ignoring it and using the default effort. Valid values: ${EFFORT_LEVELS.join(', ')}.\n`);
+    effort = undefined;
+  }
+  return {
+    model: args.get('--model') || defaultModel(),
+    permissionMode: mode,
+    stdioPermissions: args.get('--permission-prompt-tool') === 'stdio',
+    partial: args.has('--include-partial-messages'),
+    defaultEntrypoint,
+    effort: effort ?? null,
+  };
+}
+
+function notFoundExit(id, streamJson) {
+  const msg = `No conversation found with session ID: ${id}`;
+  if (streamJson) {
+    out(
+      `${JSON.stringify({
+        type: 'result',
+        subtype: 'error_during_execution',
+        duration_ms: 0,
+        duration_api_ms: 0,
+        is_error: true,
+        num_turns: 0,
+        stop_reason: null,
+        session_id: id,
+        total_cost_usd: 0,
+        usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 }, service_tier: 'standard' },
+        modelUsage: {},
+        permission_denials: [],
+        errors: [msg],
+        uuid: uuid(),
+      })}\n`,
+    );
+  }
+  err(`${msg}\n`);
+  finish(1);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// stream-json mode (TF 5.4, 5.6)
+
+function streamJsonMode(args) {
+  if (args.get('--output-format') !== 'stream-json') {
+    err('Error: --input-format=stream-json requires output-format=stream-json.\n');
+    return finish(1);
+  }
+  if (!args.has('--verbose')) {
+    err('Error: When using --print, --output-format=stream-json requires --verbose\n');
+    return finish(1);
+  }
+  const opts = sessionOptions(args, 'sdk-cli');
+  if (!opts) return finish(1);
+  const resolved = resolveSession(args, opts);
+  if (resolved.exit) return finish(resolved.exit);
+  if (!resolved.session) return notFoundExit(resolved.notFound, true);
+  const S = resolved.session;
+  registerLiveSession(S, 'sdk');
+  S.effortLevel = opts.effort;   // session effort (flag layer): --effort, then apply_flag_settings; null = the model's default
+
+  const hang = new Set((env.FAKE_CLAUDE_HANG || '').split(',').map((s) => s.trim()).filter(Boolean));
+  const pending = new Map(); // our outbound control requests (can_use_tool) -> resolver
+  const send = (frame) => out(`${JSON.stringify(frame)}\n`);
+
+  const host = {
+    emit: send,
+    askPermission(turn, request) {
+      const requestId = uuid();
+      send({ type: 'control_request', request_id: requestId, request });
+      return new Promise((resolve) => {
+        pending.set(requestId, resolve);
+        turn.onAbort(() => {
+          if (pending.delete(requestId)) {
+            send({ type: 'control_cancel_request', request_id: requestId });
+            resolve({ cancelled: true });
+          }
+        });
+      });
+    },
+  };
+  const engine = new Engine(S, host, args);
+  let initialized = false;
+  let stdinClosed = false;
+  let running = false;
+  const queue = [];
+
+  const success = (requestId, response, extra = {}) =>
+    send({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response, ...extra } });
+  const failure = (requestId, error) => send({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error } });
+
+  function maybeExit() {
+    if (stdinClosed && !running && queue.length === 0) finish(0);
+  }
+
+  async function pump() {
+    if (running) return;
+    running = true;
+    try {
+      while (queue.length) await engine.runTurn(queue.shift());
+    } catch (e) {
+      err(`fake-claude: turn failed: ${e?.stack || e}\n`);
+    } finally {
+      running = false;
+    }
+    maybeExit();
+  }
+
+  function handleControl(msg) {
+    const req = msg.request ?? {};
+    const id = msg.request_id;
+    const subtype = req.subtype;
+    if (hang.has(subtype)) return;
+    const acct = loadAccount();
+    switch (subtype) {
+      case 'initialize': {
+        if (initialized) return failure(id, 'Already initialized');
+        initialized = true;
+        if (Object.prototype.hasOwnProperty.call(req, 'systemPrompt')) {
+          err('fake-claude: warning: initialize contained systemPrompt (MuxCode must never send it)\n');
+        }
+        const account = { apiProvider: 'firstParty' };
+        if (acct.oauthLoggedIn) {
+          account.email = acct.oa.emailAddress;
+          account.organization = acct.oa.organizationName;
+          account.subscriptionType = SUBSCRIPTION_LABEL[acct.subscriptionType] ?? acct.subscriptionType;
+        }
+        if (acct.apiKeySource) account.apiKeySource = acct.apiKeySource;
+        return success(
+          id,
+          {
+            commands: COMMANDS,
+            agents: [{ name: 'general-purpose', description: 'General-purpose agent' }],
+            output_style: 'default',
+            available_output_styles: ['default', 'Explanatory', 'Learning'],
+            models: loadModels(),
+            account,
+            current_permission_mode: S.permissionMode,
+            session_state: running ? 'running' : 'idle',
+            pid: process.pid,
+            fast_mode_state: 'off',
+            analytics_disabled: false,
+          },
+          { pending_permission_requests: [], pending_user_dialog_requests: [] },
+        );
+      }
+      case 'interrupt': {
+        const cancelled = req.cancel_queued ? queue.splice(0).length : undefined;
+        if (engine.current) engine.current.abort();
+        return success(id, { still_queued: queue.map((q) => q.uuid).filter(Boolean), ...(cancelled !== undefined ? { cancelled } : {}) });
+      }
+      case 'set_permission_mode':
+        if (!PERMISSION_MODES.includes(req.mode)) return failure(id, `Invalid permission mode: ${req.mode}`);
+        S.permissionMode = req.mode;
+        return success(id, {});
+      case 'set_model':
+        S.model = !req.model || req.model === 'default' ? defaultModel() : req.model;
+        return success(id, {});
+      case 'get_usage': {
+        const usage = loadUsage(acct, S);
+        cacheUsage(acct, usage);
+        return success(id, usage);
+      }
+      case 'get_context_usage': {
+        const total = S.lastContextTokens || 13000 + Math.ceil(JSON.stringify(S.allChain()).length / 4);
+        return success(id, {
+          categories: [{ name: 'Messages', tokens: total, color: 'purple' }],
+          totalTokens: total,
+          maxTokens: 200000,
+          rawMaxTokens: 200000,
+          percentage: Math.round((total / 200000) * 1000) / 10,
+          model: S.model,
+          memoryFiles: [],
+          mcpTools: [],
+          agents: [],
+        });
+      }
+      case 'rename_session': {
+        const title = String(req.title ?? '');
+        S.appendMeta({ type: 'custom-title', customTitle: title, sessionId: S.sid });
+        return success(id, {});
+      }
+      case 'get_session_cost':
+        return success(id, { total_cost_usd: round6(S.totalCost) });
+      case 'list_models':
+        return success(id, { models: loadModels() });
+      case 'get_binary_version':
+        return success(id, { version: VERSION });
+      case 'mcp_status':
+        return success(id, { mcpServers: engine.mcpServers() });
+      case 'apply_flag_settings': {
+        const settings = req.settings && typeof req.settings === 'object' ? req.settings : {};
+        if ('effortLevel' in settings) {
+          if (settings.effortLevel === null) S.effortLevel = null;
+          else if (isEffort(settings.effortLevel)) S.effortLevel = settings.effortLevel;   // an unknown value is ignored (2.1.273)
+        }
+        return success(id, {});
+      }
+      case 'get_settings':
+        return success(id, {
+          effective: S.effortLevel && S.effortLevel !== 'max' ? { effortLevel: S.effortLevel } : {},
+          sources: [],
+          applied: { model: S.model, effort: appliedEffort(S.model, S.effortLevel), advisor: null, ultracode: false },
+        });
+      case 'set_max_thinking_tokens':
+      case 'reload_plugins':
+      case 'reload_skills':
+      case 'reload_output_styles':
+      case 'set_color':
+        return success(id, {});
+      default:
+        return failure(id, `Unsupported control request subtype: ${subtype}`);
+    }
+  }
+
+  function handleLine(line) {
+    if (!line.trim()) return;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      err(`Error parsing streaming input line: ${line.slice(0, 200)}\n`);
+      return;
+    }
+    switch (msg?.type) {
+      case 'control_request':
+        handleControl(msg);
+        break;
+      case 'control_response': {
+        const r = msg.response ?? {};
+        const resolve = pending.get(r.request_id);
+        if (!resolve) break;
+        pending.delete(r.request_id);
+        if (r.subtype === 'success') resolve(r.response ?? {});
+        else resolve({ behavior: 'deny', message: r.error || 'Permission request failed' });
+        break;
+      }
+      case 'user':
+        queue.push(msg);
+        void pump();
+        break;
+      case 'control_cancel_request':
+      case 'keep_alive':
+      default:
+        break;
+    }
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', handleLine);
+  rl.on('close', () => {
+    stdinClosed = true;
+    // Nobody can answer a pending permission request any more: abort that turn.
+    if (pending.size && engine.current) engine.current.abort();
+    maybeExit();
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// print mode (-p)
+
+function printMode(args) {
+  const format = args.get('--output-format') ?? 'text';
+  if (format === 'stream-json' && !args.has('--verbose')) {
+    err('Error: When using --print, --output-format=stream-json requires --verbose\n');
+    return finish(1);
+  }
+  const opts = sessionOptions(args, 'sdk-cli');
+  if (!opts) return finish(1);
+  const resolved = resolveSession(args, opts);
+  if (resolved.exit) return finish(resolved.exit);
+  if (!resolved.session) return notFoundExit(resolved.notFound, format === 'stream-json');
+  const S = resolved.session;
+  registerLiveSession(S, 'sdk');
+  let result = null;
+  const host = {
+    emit(frame) {
+      if (format === 'stream-json') out(`${JSON.stringify(frame)}\n`);
+      if (frame.type === 'result') result = frame;
+    },
+    askPermission: async () => ({ behavior: 'deny', message: 'Permission prompts are not available in print mode.' }),
+  };
+  const engine = new Engine(S, host, args);
+  const run = async (prompt) => {
+    await engine.runTurn({ type: 'user', message: { role: 'user', content: prompt } });
+    if (format === 'text') out(`${result?.result ?? ''}\n`);
+    else if (format === 'json') out(`${JSON.stringify(result)}\n`);
+    finish(result?.is_error ? 1 : 0);
+  };
+  const positional = args.positionals.join(' ');
+  if (positional) return void run(positional);
+  let buf = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => (buf += d));
+  process.stdin.on('end', () => void run(buf.trim()));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// interactive mode (for node-pty terminal tests; line based, no TUI)
+
+function interactiveMode(args) {
+  const opts = sessionOptions(args, 'cli');
+  if (!opts) return finish(1);
+  opts.stdioPermissions = true; // the TUI asks the human directly
+  const resolved = resolveSession(args, opts);
+  if (resolved.exit) return finish(resolved.exit);
+  if (!resolved.session) return notFoundExit(resolved.notFound, false);
+  const S = resolved.session;
+  registerLiveSession(S, 'interactive');
+  const acct = loadAccount();
+  out(`Claude Code v${VERSION} (fake)\n${acct.oauthLoggedIn ? acct.oa.emailAddress : 'Not logged in'} · ${S.model} · ${S.cwd}\nsession ${S.sid}\n\n> `);
+  // Every input line is consumed in order, by the prompt loop or by a pending permission question.
+  const lines = [];
+  let lineWaiter = null;
+  let eof = false;
+  const nextLine = () =>
+    new Promise((resolve) => {
+      if (lines.length) return resolve(lines.shift());
+      if (eof) return resolve(null);
+      lineWaiter = resolve;
+    });
+  const host = {
+    emit(frame) {
+      if (frame.type === 'assistant') {
+        for (const b of frame.message.content) {
+          if (b.type === 'text') out(frame.error ? `  ⎿  ${b.text}\n` : `⏺ ${b.text}\n`);
+          if (b.type === 'tool_use') out(`⏺ ${b.name}(${b.input?.file_path ?? ''})\n`);
+        }
+      } else if (frame.type === 'system' && frame.subtype === 'permission_denied') {
+        out(`  ⎿  Denied: ${frame.message}\n`);
+      } else if (frame.type === 'user' && Array.isArray(frame.message?.content)) {
+        for (const b of frame.message.content) if (b.type === 'tool_result' && !b.is_error) out(`  ⎿  ${b.content}\n`);
+      }
+    },
+    async askPermission(turn) {
+      out('\nDo you want to create fake-output.txt?\n❯ 1. Yes\n  2. No\n');
+      const line = await Promise.race([nextLine(), new Promise((resolve) => turn.onAbort(() => resolve(null)))]);
+      if (line == null) return { cancelled: true };
+      return /^(1|y|yes)$/i.test(line.trim()) ? { behavior: 'allow' } : { behavior: 'deny', message: 'User denied' };
+    },
+  };
+  const engine = new Engine(S, host, args);
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    if (lineWaiter) {
+      const w = lineWaiter;
+      lineWaiter = null;
+      w(line);
+    } else lines.push(line);
+  });
+  rl.on('close', () => {
+    eof = true;
+    if (lineWaiter) {
+      const w = lineWaiter;
+      lineWaiter = null;
+      w(null);
+    }
+  });
+  (async () => {
+    for (;;) {
+      const line = await nextLine();
+      if (line == null) return finish(0);
+      const t = line.trim();
+      if (!t) {
+        out('> ');
+        continue;
+      }
+      if (t === '/exit' || t === '/quit') return finish(0);
+      await engine.runTurn({ type: 'user', message: { role: 'user', content: t } });
+      out('\n> ');
+    }
+  })();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// auth (TF 1.6, 1.8, 1.9)
+
+function authStatus(args) {
+  const acct = loadAccount();
+  const projectsDirectory = path.join(CONFIG_DIR, 'projects');
+  let status;
+  if (acct.apiKeySource || acct.tokenOverride || acct.oauthLoggedIn) {
+    // authMethod (TF 1.6): oauth_token for token env vars; claude.ai when stored creds exist (still claude.ai with
+    // ANTHROPIC_API_KEY on top, TF 1.5); api_key when only ANTHROPIC_API_KEY is present [I].
+    const authMethod = acct.tokenOverride ? 'oauth_token' : acct.oauthLoggedIn ? 'claude.ai' : 'api_key';
+    status = { loggedIn: true, authMethod, apiProvider: 'firstParty' };
+    if (acct.apiKeySource) status.apiKeySource = acct.apiKeySource;
+    if (acct.oauthLoggedIn && !acct.tokenOverride) {
+      status.email = acct.oa.emailAddress;
+      status.orgId = acct.oa.organizationUuid;
+      status.orgName = acct.oa.organizationName;
+      status.subscriptionType = acct.apiKeySource ? null : acct.subscriptionType;
+    }
+    status.analyticsDisabled = false;
+    status.projectsDirectory = projectsDirectory;
+    status.configDirectory = CONFIG_DIR;
+  } else {
+    status = { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty', analyticsDisabled: false, projectsDirectory, configDirectory: CONFIG_DIR };
+  }
+  if (args.has('--text')) {
+    if (!status.loggedIn) out('Not logged in. Run claude auth login to authenticate.\n');
+    else if (acct.tokenOverride) out(`Auth token: ${acct.tokenOverride}\n`);
+    else {
+      const label = SUBSCRIPTION_LABEL[status.subscriptionType] ?? 'Claude';
+      out(`Login method: ${label} account\n`);
+      if (status.orgName) out(`Organization: ${status.orgName}\n`);
+      if (status.email) out(`Email: ${status.email}\n`);
+      if (acct.apiKeySource) out(`API key: ${acct.apiKeySource}\n`);
+    }
+  } else {
+    out(`${JSON.stringify(status, null, 2)}\n`);
+  }
+  finish(status.loggedIn ? 0 : 1);
+}
+
+function hyperlinkTriggers() {
+  const terms = ['iTerm.app', 'iTerm2', 'ghostty', 'kitty', 'alacritty', 'Hyper'];
+  const truthy = (v) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';
+  return (
+    terms.includes(env.TERM_PROGRAM ?? '') ||
+    terms.includes(env.LC_TERMINAL ?? '') ||
+    (env.TERM ?? '').includes('kitty') ||
+    env.WT_SESSION !== undefined ||
+    env.TERMINAL_EMULATOR === 'JetBrains-JediTerm' ||
+    truthy(env.FORCE_HYPERLINK)
+  );
+}
+
+async function authLogin(args) {
+  fs.mkdirSync(CONFIG_DIR, { recursive: true });
+  const emailHint = args.get('--email');
+  const consoleLogin = args.has('--console');
+  const sso = args.has('--sso');
+  const state = b64url(crypto.randomBytes(32));
+  const verifier = b64url(crypto.randomBytes(32));
+  const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
+  let done = false;
+  let server;
+
+  const buildUrl = (redirectUri) => {
+    const u = new URL(consoleLogin ? 'https://platform.claude.com/oauth/authorize' : 'https://claude.com/cai/oauth/authorize');
+    const p = u.searchParams;
+    p.append('code', 'true');
+    p.append('client_id', CLIENT_ID);
+    p.append('response_type', 'code');
+    p.append('redirect_uri', redirectUri);
+    p.append('scope', OAUTH_SCOPES);
+    p.append('code_challenge', challenge);
+    p.append('code_challenge_method', 'S256');
+    p.append('state', state);
+    if (emailHint) p.append('login_hint', emailHint);
+    if (sso) p.append('login_method', 'sso');
+    return u.toString();
+  };
+
+  const fail = (message) => {
+    if (done) return;
+    done = true;
+    err(`Login failed: ${message}\n`);
+    server?.close();
+    finish(1);
+  };
+
+  const complete = async (code) => {
+    if (done) return;
+    done = true;
+    await sleep(Math.max(DELAY_MS, 10));
+    if (code === 'badcode' || env.FAKE_LOGIN_RESULT === 'fail') {
+      done = false;
+      return fail('Request failed with status code 400');
+    }
+    const email = env.FAKE_LOGIN_EMAIL || emailHint || 'new.user@example.com';
+    const orgType = env.FAKE_LOGIN_ORG_TYPE || 'claude_max';
+    const orgName = env.FAKE_LOGIN_ORG || `${email}'s Organization`;
+    const personal = orgType === 'claude_max' || orgType === 'claude_pro';
+    const oauthAccount = {
+      accountUuid: env.FAKE_LOGIN_ACCOUNT_UUID || uuidFrom(`account:${email}`),
+      emailAddress: email,
+      organizationUuid: env.FAKE_LOGIN_ORG_UUID || uuidFrom(personal ? `org:${email}` : `org:${orgName}`),
+      hasExtraUsageEnabled: false,
+      billingType: 'stripe_subscription',
+      displayName: env.FAKE_LOGIN_DISPLAY_NAME || email.split('@')[0],
+      organizationRole: personal ? 'admin' : 'user',
+      workspaceRole: null,
+      organizationName: orgName,
+      organizationType: orgType,
+    };
+    if (orgType === 'claude_max') oauthAccount.organizationRateLimitTier = 'default_claude_max_20x';
+    if (orgType === 'claude_team') {
+      oauthAccount.organizationRateLimitTier = 'default_raven';
+      oauthAccount.userRateLimitTier = 'default_claude_max_5x';
+      oauthAccount.seatTier = 'team_tier_1';
+    }
+    const gcPath = globalConfigPath();
+    const gc = readJson(gcPath) || {};
+    gc.oauthAccount = oauthAccount;
+    writeJsonAtomic(gcPath, gc);
+    try {
+      fs.unlinkSync(path.join(CONFIG_DIR, '.fake-logged-out'));
+    } catch {
+      /* absent */
+    }
+    out('Login successful.\n');
+    server?.close();
+    finish(0);
+  };
+
+  server = http.createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://localhost');
+    if (u.pathname !== '/callback') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    const code = u.searchParams.get('code');
+    if (!code) {
+      res.writeHead(400, { 'content-type': 'text/plain', connection: 'close' });
+      res.end('Authorization code not found', () => fail('No authorization code received'));
+      return;
+    }
+    if (u.searchParams.get('state') !== state) {
+      res.writeHead(400, { 'content-type': 'text/plain', connection: 'close' });
+      res.end('Invalid state parameter', () => fail('Invalid state parameter'));
+      return;
+    }
+    // The real CLI redirects to a claude.com success page; the fake answers locally so tests never hit the network.
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' });
+    res.end('<!doctype html><title>Login successful</title><p>Login successful. You can close this window.</p>', () => void complete(code));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const autoUrl = buildUrl(`http://localhost:${port}/callback`);
+  const manualUrl = buildUrl(MANUAL_REDIRECT);
+
+  out('Opening browser to sign in…\n');
+  if (env.BROWSER) {
+    // Single executable, no shell, URL as argv[1]; a value with arguments fails silently (TF 1.8 step 2).
+    try {
+      const child = spawn(env.BROWSER, [autoUrl], { stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+    } catch {
+      /* silent */
+    }
+  }
+  const shown = hyperlinkTriggers() ? `\x1b]8;;${manualUrl}\x07${manualUrl}\x1b]8;;\x07` : manualUrl;
+  out(`If the browser didn't open, visit: ${shown}\n`);
+  out('Paste code here if prompted > ');
+
+  const autoMs = env.FAKE_LOGIN_AUTO_COMPLETE_MS ?? env.FAKE_LOGIN_DELAY_MS;
+  if (autoMs !== undefined && autoMs !== '') {
+    setTimeout(() => void complete(`fakecode_${rand(8)}`), Number(autoMs) || 0);
+  }
+
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    const t = line.trim();
+    if (!t || done) return;
+    if (!t.includes('#')) {
+      err('Invalid code. Please make sure the full code was copied.\n');
+      return;
+    }
+    void complete(t.slice(0, t.indexOf('#')));
+  });
+  // Stdin EOF does not end the process (TF 1.8 step 6).
+}
+
+function authLogout() {
+  const gcPath = globalConfigPath();
+  const gc = readJson(gcPath);
+  if (gc) {
+    for (const k of ACCOUNT_CACHE_KEYS) delete gc[k];
+    writeJsonAtomic(gcPath, gc);
+  }
+  try {
+    fs.unlinkSync(path.join(CONFIG_DIR, '.credentials.json'));
+  } catch {
+    /* absent */
+  }
+  out('Successfully logged out from your Anthropic account.\n');
+  finish(0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// main
+
+function main() {
+  logInvocation();
+  if (ARGV.includes('--version') || ARGV.includes('-v')) {
+    out(`${VERSION} (Claude Code)\n`);
+    return finish(0);
+  }
+  const args = parseArgs(ARGV);
+  if (!args) return;
+  realProfileGuard();
+  installSignalHandlers();
+  if (env.FAKE_CLAUDE_EXIT_ON_START) {
+    err(`${env.FAKE_CLAUDE_EXIT_MESSAGE || 'fake-claude: startup failure'}\n`);
+    return finish(Number(env.FAKE_CLAUDE_EXIT_ON_START) || 1);
+  }
+  const [cmd, sub] = args.positionals;
+  if (cmd === 'auth' && !args.has('-p', '--print')) {
+    if (sub === 'status') return authStatus(args);
+    if (sub === 'login') return void authLogin(args);
+    if (sub === 'logout') return authLogout();
+    err(`error: unknown command 'auth ${sub ?? ''}'\n`);
+    return finish(1);
+  }
+  if (['mcp', 'doctor', 'update', 'install', 'setup-token', 'plugin', 'migrate-installer'].includes(cmd) && !args.has('-p', '--print')) {
+    err(`fake-claude: '${cmd}' is not emulated\n`);
+    return finish(2);
+  }
+  if (args.get('--input-format') === 'stream-json') return streamJsonMode(args);
+  if (args.has('-p', '--print')) return printMode(args);
+  // TUI invocations (terminal tests): fake-claude-interactive.mjs, which reuses this file's engine; the built-in mode is the fallback.
+  const internals = { VERSION, sessionOptions, resolveSession, notFoundExit, registerLiveSession, loadAccount, Engine, out, finish };
+  return void import('./fake-claude-interactive.mjs').then((m) => m.runInteractive(args, internals), () => interactiveMode(args));
+}
+
+main();

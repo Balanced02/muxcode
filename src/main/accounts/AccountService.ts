@@ -1,0 +1,829 @@
+// Accounts CRUD, import from scan, login orchestration, removal (docs/ARCHITECTURE.md §5.6).
+// Owns <userData>/accounts.json. Serves MuxApi `setup.scan`, `setup.importCandidates` and every `accounts.*` method.
+//
+// beginLogin creates <settings.newAccountDirPrefix><slug> (0700) for new accounts, runs LoginRunner, and on success runs
+// auth status + probe, verifies email/uuid, detects duplicates, emits 'changed'. forget removes from the app only;
+// removeAppOwned (appOwned only) runs `claude auth logout` then deletes the dir (TF 1.9). Never modifies imported profiles.
+// v2 (§5.6): setDefault, shell aliases (accounts/shellAlias.ts), MCP servers (accounts/mcp.ts); every Account carries
+// `monogram` (recomputed on alias change) and `shellAlias` (from rc origins or an app install); update() of an alias also
+// renames an app-added shell alias line. Activity: account_connected (login success / import), account_disconnected (forget/remove).
+// A new account from beginLogin carries `needsNaming` until accounts.update(alias), confirmNaming or an import answers it (persisted).
+
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
+import type {
+  Account, AccountFlags, AccountId, AccountIdentity, AccountOrigin, AccountStatus, AppSettings, AuthStatus, BinaryInfo, GitInstallInfo,
+  McpServerInfo, RecentRepo, ScanCandidate, ScanResult, ShellAliasInfo,
+} from '@shared/models';
+import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
+import { ALIAS_RE, accountMonogram } from '@shared/accounts';
+import type { JsonStore } from '../store/jsonStore';
+import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
+import { probeAccount, type ProbeResult } from '../claude/probe';
+import { MAX_TIMER_MS } from '../claude/ClaudeProcess';
+import { assertValidConfigDir, buildChildEnv } from '../env/childEnv';
+import { runAuthStatus } from './authStatus';
+import { parseGlobalConfig, readGlobalConfig, readProfileFlags, readTextOrNull } from './globalConfig';
+import { deriveAccountStatus, mergeIdentity, scanSystem } from './scanner';
+import { isValidEmailHint, type LoginRunner } from './LoginRunner';
+import { listMcpServers } from './mcp';
+import { accountKind, colorForIndex, planLabel, proposeAlias, slugForDir } from './naming';
+import { APP_ALIAS_MARKER, findAliasLines, installShellAlias, previewShellAlias, rcFileFor, renameShellAlias, shellKind } from './shellAlias';
+import type { ActivityLog } from '../activity/ActivityLog';
+
+/** On-disk shape of accounts.json. */
+export interface AccountsFile {
+  version: 1;
+  accounts: Account[];
+}
+
+export interface AccountPatch { alias?: string; color?: string; tierWeight?: number }
+
+export interface BeginLoginOptions { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId }
+
+export interface AccountServiceOptions {
+  store: JsonStore<AccountsFile>;                       // <userData>/accounts.json
+  home: string;                                         // paths.homeDir()
+  user: string;                                         // paths.osUser() (keychain account attribute)
+  probeCwd: string;                                     // paths.probeDir()
+  binary: () => BinaryInfo;
+  baseEnv: () => Record<string, string | undefined>;    // captured login-shell env
+  settings: () => AppSettings;                          // newAccountDirPrefix
+  keychain: KeychainProbe;
+  login: LoginRunner;
+  openExternal: (url: string) => Promise<void>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;   // the settings store (accounts.setDefault)
+  activity?: ActivityLog;
+  gitInfo?: () => Promise<GitInstallInfo>;                                   // passed to scanSystem (ScanDeps.gitInfo)
+  discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>; // passed to scanSystem (ScanDeps.discoverRepos)
+  // injectable for tests
+  scan?: typeof scanSystem;
+  runAuthStatus?: typeof runAuthStatus;
+  probe?: typeof probeAccount;
+  listMcpServers?: typeof listMcpServers;
+  shellAliases?: { preview: typeof previewShellAlias; install: typeof installShellAlias; rename: typeof renameShellAlias };
+  now?: () => number;
+  newId?: () => string;
+}
+
+/** `claude auth logout` gets this long (it POSTs a token revoke, TF 1.9). */
+export const LOGOUT_TIMEOUT_MS = 30_000;
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const STATUSES: ReadonlySet<AccountStatus> = new Set<AccountStatus>(['ready', 'needs_signin', 'plaintext_credentials', 'subscription_overridden', 'duplicate', 'error']);
+const FINAL_LOGIN_STATES: ReadonlySet<LoginAttemptInfo['state']> = new Set(['success', 'error', 'cancelled']);
+
+interface LoginContext {
+  attemptId: string;
+  configDir: string | null;
+  alias?: string;
+  emailHint?: string;
+  reloginAccountId?: AccountId;
+  createdDir: boolean;
+  info: LoginAttemptInfo;
+  completing?: Promise<void>;
+  cleanup?: Promise<void>;
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function identityKey(identity: AccountIdentity): string | undefined {
+  return identity.accountUuid ? `${identity.accountUuid}|${identity.organizationUuid ?? ''}` : undefined;
+}
+
+/** `Claude Max` / `claude_max` / `max` -> `max` (auth status and initialize spell the subscription differently). */
+function normalizeSubscription(s: string | undefined): string | undefined {
+  return s?.toLowerCase().replace(/^claude[ _]/, '').trim() || undefined;
+}
+
+function sameOrigin(a: AccountOrigin, b: AccountOrigin): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'shellAlias' && b.kind === 'shellAlias') return a.aliasName === b.aliasName && a.file === b.file && a.line === b.line;
+  return true;
+}
+
+/** Repairs an accounts.json entry (older or hand-edited files); undefined when it cannot be an account. */
+function normalizeAccount(raw: unknown, index: number, now: number): Account | undefined {
+  if (!isObject(raw) || typeof raw.id !== 'string' || raw.id === '' || typeof raw.alias !== 'string') return undefined;
+  if (raw.configDir !== null && typeof raw.configDir !== 'string') return undefined;
+  const flags = isObject(raw.flags) ? raw.flags : {};
+  const identity: AccountIdentity = {};
+  if (isObject(raw.identity)) {
+    for (const [k, v] of Object.entries(raw.identity)) if (typeof v === 'string') (identity as Record<string, string>)[k] = v;
+  }
+  const a: Account = {
+    id: raw.id,
+    alias: raw.alias,
+    color: typeof raw.color === 'string' && HEX_COLOR_RE.test(raw.color) ? raw.color : colorForIndex(index),
+    configDir: raw.configDir as string | null,
+    origins: Array.isArray(raw.origins) ? (raw.origins.filter((o) => isObject(o) && typeof o.kind === 'string') as AccountOrigin[]) : [],
+    appOwned: raw.appOwned === true,
+    identity,
+    kind: raw.kind === 'personal' || raw.kind === 'organization' || raw.kind === 'unknown' ? raw.kind : accountKind(identity),
+    status: typeof raw.status === 'string' && STATUSES.has(raw.status as AccountStatus) ? (raw.status as AccountStatus) : 'error',
+    flags: {
+      plaintextCredentials: flags.plaintextCredentials === true, apiKeyOverride: flags.apiKeyOverride === true,
+      policyLimits: flags.policyLimits === true, keychainItem: flags.keychainItem === true,
+    },
+    tierWeight: typeof raw.tierWeight === 'number' && Number.isFinite(raw.tierWeight) && raw.tierWeight >= 0 ? raw.tierWeight : 1,
+    addedAt: typeof raw.addedAt === 'number' && Number.isFinite(raw.addedAt) ? raw.addedAt : now,
+    monogram: accountMonogram(raw.alias),
+  };
+  if (typeof raw.planLabel === 'string') a.planLabel = raw.planLabel;
+  if (typeof raw.statusDetail === 'string') a.statusDetail = raw.statusDetail;
+  if (Array.isArray(raw.models)) a.models = raw.models.filter((m) => isObject(m) && typeof m.value === 'string') as Account['models'];
+  if (typeof raw.lastCheckedAt === 'number' && Number.isFinite(raw.lastCheckedAt)) a.lastCheckedAt = raw.lastCheckedAt;
+  if (Array.isArray(raw.mcpServers)) {
+    a.mcpServers = raw.mcpServers.filter((m) => isObject(m) && typeof m.name === 'string').map((m) => ({ name: m.name, source: m.source })) as McpServerInfo[];
+  }
+  const sa = raw.shellAlias;
+  if (isObject(sa) && typeof sa.name === 'string' && typeof sa.file === 'string' && typeof sa.line === 'number') {
+    a.shellAlias = { name: sa.name, file: sa.file, line: sa.line, installedByApp: sa.installedByApp === true };
+  }
+  if (raw.needsNaming === true) a.needsNaming = true;
+  return a;
+}
+
+export class AccountService extends EventEmitter {
+  // emits 'changed' (Account[])            -> MuxEvent accounts.changed
+  // emits 'login'   (LoginAttemptInfo)     -> MuxEvent login.changed
+  private readonly o: AccountServiceOptions;
+  private readonly now: () => number;
+  private readonly newId: () => string;
+  private readonly logins = new Map<string, LoginContext>();
+  private lastScan?: ScanResult;
+
+  constructor(o: AccountServiceOptions) {
+    super();
+    this.o = o;
+    this.now = o.now ?? Date.now;
+    this.newId = o.newId ?? randomUUID;
+    o.login.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
+  }
+
+  private get accounts(): Account[] {
+    const file = this.o.store.get();
+    if (!isObject(file) || !Array.isArray(file.accounts)) this.o.store.set({ version: 1, accounts: [] });
+    return this.o.store.get().accounts;
+  }
+
+  private get home(): string {
+    return this.o.home.length > 1 ? this.o.home.replace(/\/+$/, '') : this.o.home;
+  }
+
+  private changed(): void {
+    this.o.store.scheduleSave();
+    this.emit('changed', this.list());
+  }
+
+  private find(id: AccountId): Account {
+    const a = this.accounts.find((x) => x.id === id);
+    if (!a) throw new Error(`Unknown account ${id}`);
+    return a;
+  }
+
+  /** Loads accounts.json. Call once before anything else. */
+  async load(): Promise<void> {
+    const raw = (await this.o.store.load()) as unknown;
+    const list = isObject(raw) && Array.isArray(raw.accounts) ? raw.accounts : [];
+    const now = this.now();
+    const seen = new Set<string>();
+    const accounts: Account[] = [];
+    for (const entry of list) {
+      const a = normalizeAccount(entry, accounts.length, now);
+      if (!a || seen.has(a.id)) continue;
+      seen.add(a.id);
+      accounts.push(a);
+    }
+    const next: AccountsFile = { version: 1, accounts };
+    if (JSON.stringify(next) !== JSON.stringify(raw)) this.o.store.set(next);
+  }
+
+  list(): Account[] {
+    return structuredClone(this.accounts);
+  }
+
+  get(id: AccountId): Account | undefined {
+    const a = this.accounts.find((x) => x.id === id);
+    return a ? structuredClone(a) : undefined;
+  }
+
+  /** Exact byte-for-byte configDir match; null = default profile. */
+  findByConfigDir(configDir: string | null): Account | undefined {
+    const a = this.accounts.find((x) => x.configDir === configDir);
+    return a ? structuredClone(a) : undefined;
+  }
+
+  // ---- setup ----
+
+  /** setup.scan: runs scanSystem with the current accounts; remembers the result for importCandidates. */
+  async scan(): Promise<ScanResult> {
+    const scan = this.o.scan ?? scanSystem;
+    const result = await scan({
+      home: this.home, binary: this.o.binary(), baseEnv: this.o.baseEnv(), keychain: this.o.keychain, user: this.o.user,
+      probeCwd: this.o.probeCwd, existingAccounts: this.list(), runAuthStatus: this.o.runAuthStatus, gitInfo: this.o.gitInfo,
+      discoverRepos: this.o.discoverRepos,
+    });
+    this.lastScan = result;
+    return result;
+  }
+
+  /**
+   * setup.importCandidates: creates accounts from the last scan's candidates (by key). Already-imported keys are updated, not duplicated.
+   * The whole selection is validated first (known keys, ALIAS_RE, unique aliases, runnable config dirs); resolves with every account.
+   */
+  async importCandidates(selection: { key: string; alias: string; color?: string }[]): Promise<Account[]> {
+    const scan = this.lastScan;
+    if (!scan) throw new Error('Run the setup scan before importing accounts');
+    if (!Array.isArray(selection)) throw new Error('Selection must be a list');
+    const seenKeys = new Set<string>();
+    const finalAliases = new Map<string, string>(this.accounts.map((a) => [a.id, a.alias]));
+    const newAliases: string[] = [];
+    const plan = selection.map((s) => {
+      const c = scan.candidates.find((k) => k.key === s?.key);
+      if (!c) throw new Error(`Unknown scan candidate ${JSON.stringify(s?.key)}`);
+      if (seenKeys.has(c.key)) throw new Error(`Candidate ${c.key} is selected twice`);
+      seenKeys.add(c.key);
+      if (typeof s.alias !== 'string' || !ALIAS_RE.test(s.alias)) throw new Error(`Alias ${JSON.stringify(s.alias)} must be 1–32 lowercase letters, digits or '-'`);
+      if (s.color !== undefined && !HEX_COLOR_RE.test(s.color)) throw new Error(`Colour ${JSON.stringify(s.color)} must be #RRGGBB`);
+      if (c.configDir !== null) assertValidConfigDir(c.configDir, this.home);
+      const existing = this.accounts.find((a) => a.configDir === c.configDir);
+      if (existing) finalAliases.set(existing.id, s.alias);
+      else newAliases.push(s.alias);
+      return { s, c, existing };
+    });
+    const all = [...finalAliases.values(), ...newAliases];
+    const dup = all.find((alias, i) => all.indexOf(alias) !== i);
+    if (dup !== undefined) throw new Error(`Alias ${dup} is already used by another account`);
+
+    const shell = this.o.baseEnv().SHELL;
+    for (const { s, c, existing } of plan) {
+      if (existing) {
+        await this.applyAlias(existing, s.alias);
+        delete existing.needsNaming;   // the import card showed and submitted this alias
+        if (s.color !== undefined) existing.color = s.color;
+        this.applyCandidate(existing, c, scan.scannedAt);
+        existing.shellAlias ??= await this.shellAliasFromOrigins(c.origins, shell);
+        if (existing.shellAlias === undefined) delete existing.shellAlias;
+        continue;
+      }
+      const account: Account = {
+        id: this.newId(), alias: s.alias, color: s.color ?? colorForIndex(this.accounts.length), configDir: c.configDir,
+        origins: c.origins.map((o) => ({ ...o })), appOwned: false, identity: {}, kind: 'unknown', status: 'error',
+        flags: { ...c.flags }, tierWeight: 1, addedAt: this.now(), monogram: accountMonogram(s.alias),
+      };
+      this.applyCandidate(account, c, scan.scannedAt);
+      const shellAlias = await this.shellAliasFromOrigins(c.origins, shell);
+      if (shellAlias) account.shellAlias = shellAlias;
+      this.accounts.push(account);
+      this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
+    }
+    this.recomputeDuplicates();
+    this.changed();
+    return this.list();
+  }
+
+  private applyCandidate(a: Account, c: ScanCandidate, checkedAt: number): void {
+    if (c.identity.accountUuid || c.identity.email || !a.identity.accountUuid) a.identity = { ...c.identity };
+    for (const o of c.origins) if (!a.origins.some((x) => sameOrigin(x, o))) a.origins.push({ ...o });
+    a.flags = { ...c.flags };
+    a.kind = c.kind;
+    const plan = c.planLabel ?? planLabel(a.identity);
+    if (plan !== undefined) a.planLabel = plan;
+    else delete a.planLabel;
+    a.status = c.status === 'duplicate' ? 'ready' : c.status;   // duplicates are recomputed against the imported accounts
+    const detail = c.status !== 'ready' && c.status !== 'duplicate' ? c.warnings[0] : undefined;
+    if (detail) a.statusDetail = detail;
+    else delete a.statusDetail;
+    a.lastCheckedAt = checkedAt;
+  }
+
+  /** ShellAliasInfo for the first alias origin (the $SHELL's rc file preferred); installedByApp when that line carries the marker. */
+  private async shellAliasFromOrigins(origins: AccountOrigin[], shell: string | undefined): Promise<ShellAliasInfo | undefined> {
+    const aliases = origins.filter((o): o is Extract<AccountOrigin, { kind: 'shellAlias' }> => o.kind === 'shellAlias');
+    if (aliases.length === 0) return undefined;
+    const preferred = rcFileFor(shellKind(shell), this.home);
+    const origin = aliases.find((o) => o.file === preferred) ?? aliases[0];
+    const content = await readTextOrNull(origin.file);
+    const line = content?.split('\n')[origin.line - 1] ?? '';
+    const installedByApp = findAliasLines(line, origin.aliasName).length > 0 && line.trimEnd().endsWith(APP_ALIAS_MARKER);
+    return { name: origin.aliasName, file: origin.file, line: origin.line, installedByApp };
+  }
+
+  // ---- accounts ----
+
+  private assertAliasFree(alias: string, exceptId?: AccountId): void {
+    if (typeof alias !== 'string' || !ALIAS_RE.test(alias)) throw new Error(`Alias ${JSON.stringify(alias)} must be 1–32 lowercase letters, digits or '-'`);
+    const other = this.accounts.find((a) => a.alias === alias && a.id !== exceptId);
+    if (other) throw new Error(`Alias ${alias} is already used by another account`);
+  }
+
+  /** Sets the alias + monogram and renames an app-added shell alias line (a failed rename keeps the old line and info). */
+  private async applyAlias(a: Account, alias: string): Promise<void> {
+    if (a.alias === alias) return;
+    a.alias = alias;
+    a.monogram = accountMonogram(alias);
+    if (a.shellAlias?.installedByApp && a.configDir !== null) {
+      const rename = this.o.shellAliases?.rename ?? renameShellAlias;
+      try {
+        const next = await rename({ from: a.shellAlias, aliasName: alias, configDir: a.configDir, home: this.home, shell: this.o.baseEnv().SHELL });
+        if (next) a.shellAlias = next;
+      } catch {
+        /* the rc file could not be rewritten: keep the old line */
+      }
+    }
+  }
+
+  /** accounts.update */
+  async update(id: AccountId, patch: AccountPatch): Promise<Account> {
+    const a = this.find(id);
+    const p = patch ?? {};
+    if (p.alias !== undefined) this.assertAliasFree(p.alias, id);
+    if (p.color !== undefined && (typeof p.color !== 'string' || !HEX_COLOR_RE.test(p.color))) throw new Error(`Colour ${JSON.stringify(p.color)} must be #RRGGBB`);
+    if (p.tierWeight !== undefined && (typeof p.tierWeight !== 'number' || !Number.isFinite(p.tierWeight) || p.tierWeight < 0)) {
+      throw new Error('tierWeight must be a finite number ≥ 0');
+    }
+    if (p.alias !== undefined) {
+      await this.applyAlias(a, p.alias);
+      delete a.needsNaming;   // Name this account answered (also when the alias stayed the same)
+    }
+    if (p.color !== undefined) a.color = p.color;
+    if (p.tierWeight !== undefined) a.tierWeight = p.tierWeight;
+    this.changed();
+    return structuredClone(a);
+  }
+
+  /**
+   * accounts.confirmNaming: the user kept the proposed alias (Name this account › Skip, or closed the step). Clears `needsNaming`;
+   * emits 'changed' only when it was set.
+   */
+  async confirmNaming(id: AccountId): Promise<Account> {
+    const a = this.find(id);
+    if (a.needsNaming) {
+      delete a.needsNaming;
+      this.changed();
+    }
+    return structuredClone(a);
+  }
+
+  /** Global config + flags + keychain item + auth status for one profile, with the derived status. */
+  private async inspect(configDir: string | null): Promise<{ identity: AccountIdentity; flags: AccountFlags; authStatus: AuthStatus;
+    hasOauthAccount: boolean; status: AccountStatus; detail?: string }> {
+    let invalidReason: string | undefined;
+    if (configDir !== null) {
+      try {
+        assertValidConfigDir(configDir, this.home);
+      } catch (e) {
+        invalidReason = errorMessage(e);
+      }
+    }
+    const dir = configDir ?? path.join(this.home, '.claude');
+    const exists = await fsp.stat(dir).then((s) => s.isDirectory(), () => false)
+      || (configDir === null && await fsp.stat(path.join(this.home, '.claude.json')).then((s) => s.isFile(), () => false));
+    const [gc, base, keychainItem] = await Promise.all([
+      readGlobalConfig(configDir, this.home),
+      readProfileFlags(configDir, this.home),
+      this.o.keychain.itemExists(credentialsServiceName(configDir), this.o.user).catch(() => false),
+    ]);
+    const flags: AccountFlags = { ...base, keychainItem };
+    const run = this.o.runAuthStatus ?? runAuthStatus;
+    const authStatus = invalidReason
+      ? { loggedIn: false, exitCode: -1, error: invalidReason }
+      : await run({ binary: this.o.binary().path, configDir, baseEnv: this.o.baseEnv(), cwd: this.o.probeCwd })
+        .catch((e: unknown): AuthStatus => ({ loggedIn: false, exitCode: -1, error: errorMessage(e) }));
+    const identity = mergeIdentity(gc.oauthAccount, authStatus);
+    const { status, detail } = deriveAccountStatus({ invalidReason, exists, hasOauthAccount: !!gc.oauthAccount, flags, authStatus });
+    return { identity, flags, authStatus, hasOauthAccount: !!gc.oauthAccount, status, detail };
+  }
+
+  private async runProbe(configDir: string | null): Promise<ProbeResult> {
+    const probe = this.o.probe ?? probeAccount;
+    return probe({ binary: this.o.binary().path, configDir, baseEnv: this.o.baseEnv(), cwd: this.o.probeCwd, usage: false })
+      .catch((e: unknown) => ({ ok: false, durationMs: 0, error: errorMessage(e) }));
+  }
+
+  private applyInspection(a: Account, i: Awaited<ReturnType<AccountService['inspect']>>, probe?: ProbeResult): void {
+    const before = a.identity.accountUuid;
+    if (i.hasOauthAccount || i.identity.email) a.identity = { ...i.identity };
+    if (probe?.account?.subscriptionType && !a.identity.subscriptionType) {
+      const sub = normalizeSubscription(probe.account.subscriptionType);
+      if (sub) a.identity.subscriptionType = sub;
+    }
+    if (probe?.ok && probe.models && probe.models.length > 0) a.models = probe.models.map((m) => ({ ...m }));
+    a.flags = i.flags;
+    a.kind = accountKind(a.identity);
+    const plan = planLabel(a.identity);
+    if (plan !== undefined) a.planLabel = plan;
+    else delete a.planLabel;
+    a.status = i.status;
+    if (i.detail) a.statusDetail = i.detail;
+    else delete a.statusDetail;
+    if (before && a.identity.accountUuid && before !== a.identity.accountUuid && a.status === 'ready') {
+      a.statusDetail = `The profile is now signed in to a different Claude account${a.identity.email ? ` (${a.identity.email})` : ''}`;
+    }
+    a.lastCheckedAt = this.now();
+  }
+
+  /** Marks later accounts sharing accountUuid + organizationUuid with an earlier one as `duplicate`; clears stale duplicates. */
+  private recomputeDuplicates(): void {
+    const first = new Map<string, Account>();
+    for (const a of this.accounts) {
+      const key = identityKey(a.identity);
+      const original = key ? first.get(key) : undefined;
+      if (key && !original) first.set(key, a);
+      if (original && (a.status === 'ready' || a.status === 'duplicate')) {
+        a.status = 'duplicate';
+        a.statusDetail = `Same Claude account as ${original.alias}`;
+      } else if (!original && a.status === 'duplicate') {
+        a.status = 'ready';
+        delete a.statusDetail;
+      }
+    }
+  }
+
+  /** accounts.refresh: auth status + initialize probe (identity, models, flags, status). */
+  async refresh(id: AccountId): Promise<Account> {
+    const a = this.find(id);
+    const inspection = await this.inspect(a.configDir);
+    const probe = inspection.status === 'needs_signin' || inspection.status === 'error' ? undefined : await this.runProbe(a.configDir);
+    const current = this.accounts.find((x) => x.id === id);
+    if (!current) throw new Error(`Account ${id} was removed during refresh`);
+    this.applyInspection(current, inspection, probe);
+    this.recomputeDuplicates();
+    this.changed();
+    return structuredClone(current);
+  }
+
+  /** Merges identity/models from a probe run elsewhere (e.g. by UsageMonitor) without spawning another process. */
+  applyProbeResult(id: AccountId, result: ProbeResult): void {
+    const a = this.accounts.find((x) => x.id === id);
+    if (!a || !result) return;
+    const before = JSON.stringify(a);
+    if (Array.isArray(result.models) && result.models.length > 0) a.models = result.models.map((m) => ({ ...m }));
+    const sub = normalizeSubscription(result.account?.subscriptionType);
+    if (sub) a.identity.subscriptionType = sub;
+    if (result.account?.email && !a.identity.email) a.identity.email = result.account.email;
+    if (!a.identity.organizationName && result.account?.organization) a.identity.organizationName = result.account.organization;
+    const plan = planLabel(a.identity);
+    if (plan !== undefined) a.planLabel = plan;
+    if (a.kind === 'unknown') a.kind = accountKind(a.identity);
+    if (result.ok) a.lastCheckedAt = this.now();
+    if (JSON.stringify(a) !== before) this.changed();
+  }
+
+  private removeAccount(a: Account, text: string): void {
+    const list = this.accounts;
+    const idx = list.findIndex((x) => x.id === a.id);
+    if (idx >= 0) list.splice(idx, 1);
+    this.o.activity?.add({ kind: 'account_disconnected', text, accountId: a.id });
+    this.recomputeDuplicates();
+    this.changed();
+  }
+
+  private async clearDefaultIf(id: AccountId): Promise<void> {
+    if (this.o.settings().defaultAccountId === id) await this.o.updateSettings({ defaultAccountId: undefined });
+  }
+
+  /** accounts.forget: removes the account from the app only. Never touches the profile dir or keychain. */
+  async forget(id: AccountId): Promise<void> {
+    const a = this.find(id);
+    this.removeAccount(a, `Disconnected ${a.alias}`);
+    await this.clearDefaultIf(id);
+  }
+
+  /** accounts.removeAppOwned: appOwned only. `claude auth logout` with childEnv, then rm -rf the dir and its `.lock` sibling. */
+  async removeAppOwned(id: AccountId): Promise<void> {
+    const a = this.find(id);
+    if (!a.appOwned || a.configDir === null) {
+      throw new Error(`${a.alias} was not created by MuxCode, so MuxCode will not log it out or delete it. Use Forget to remove it from the app.`);
+    }
+    const dir = a.configDir;
+    assertValidConfigDir(dir, this.home);
+    const home = this.home;
+    if (dir === '/' || dir === home || home.startsWith(`${dir}/`)) throw new Error(`Refusing to delete ${dir}: it contains the home directory`);
+    if ([...this.logins.values()].some((c) => c.configDir === dir && !FINAL_LOGIN_STATES.has(c.info.state))) {
+      throw new Error(`A sign-in is running for ${a.alias}; cancel it first`);
+    }
+    // The app created a real directory. A symlink in its place would make logout clear (and rm the lock of) whatever it points at.
+    if ((await fsp.lstat(dir).catch(() => undefined))?.isSymbolicLink()) {
+      throw new Error(`Refusing to remove ${dir}: it is now a symbolic link, not the directory MuxCode created`);
+    }
+    // TF 1.9: log out first (revokes the grant, deletes the keychain items), then delete the dir and the legacy lock sibling.
+    const logout = await this.runClaude(dir, ['auth', 'logout'], LOGOUT_TIMEOUT_MS);
+    if (logout.code !== 0) {
+      throw new Error(`claude auth logout failed for ${a.alias}${logout.error ? `: ${logout.error}` : ''}; the profile was kept`);
+    }
+    const real = await fsp.realpath(dir).catch(() => dir);
+    await fsp.rm(dir, { recursive: true, force: true });
+    await fsp.rm(`${real}.lock`, { recursive: true, force: true });
+    const current = this.accounts.find((x) => x.id === id);
+    if (current) this.removeAccount(current, `Disconnected ${current.alias}`);
+    await this.clearDefaultIf(id);
+  }
+
+  /** Runs `<bin> <args>` for a profile with buildChildEnv; resolves with the exit code (-1 when it could not run or timed out). */
+  private runClaude(configDir: string | null, args: string[], timeoutMs: number): Promise<{ code: number; error?: string }> {
+    return new Promise((resolve) => {
+      let env: Record<string, string>;
+      try {
+        env = buildChildEnv(this.o.baseEnv(), { configDir });
+      } catch (e) {
+        resolve({ code: -1, error: errorMessage(e) });
+        return;
+      }
+      const binary = this.o.binary().path;
+      if (!binary) {
+        resolve({ code: -1, error: 'claude binary not found' });
+        return;
+      }
+      let stderr = '';
+      let settled = false;
+      const done = (r: { code: number; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(r);
+      };
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(binary, args, { cwd: this.o.probeCwd, env, stdio: ['ignore', 'ignore', 'pipe'] });
+      } catch (e) {
+        resolve({ code: -1, error: errorMessage(e) });
+        return;
+      }
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (d: string) => { stderr = (stderr + d).slice(-8192); });
+      child.on('error', (e) => done({ code: -1, error: e.message }));
+      child.on('close', (code) => {
+        const last = stderr.split('\n').map((l) => l.trim()).filter(Boolean).pop();
+        done(code === 0 ? { code: 0 } : { code: code ?? -1, error: last });
+      });
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        done({ code: -1, error: `timed out after ${Math.round(timeoutMs / 1000)} s` });
+      }, Math.min(timeoutMs, MAX_TIMER_MS));
+    });
+  }
+
+  // ---- login (TF 1.8) ----
+
+  private emitLogin(ctx: LoginContext): void {
+    this.emit('login', { ...ctx.info });
+  }
+
+  /** Creates `<prefix><slug>` with mode 0700; never reuses an existing dir (or one with a leftover `.lock` sibling). */
+  private async createAccountDir(alias: string | undefined): Promise<string> {
+    const prefix = this.o.settings().newAccountDirPrefix;
+    if (!prefix.startsWith('/')) throw new Error('settings.newAccountDirPrefix must be an absolute path');
+    const parent = path.dirname(`${prefix}x`);
+    const namePrefix = path.basename(`${prefix}x`).slice(0, -1);
+    await fsp.mkdir(parent, { recursive: true });
+    const used: string[] = [];
+    for (const name of await fsp.readdir(parent).catch(() => [] as string[])) {
+      if (namePrefix && !name.startsWith(namePrefix)) continue;
+      used.push(name.slice(namePrefix.length).replace(/\.lock$/, ''));
+    }
+    for (const a of this.accounts) if (a.configDir?.startsWith(prefix)) used.push(a.configDir.slice(prefix.length));
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const slug = slugForDir(alias ?? 'account', used);
+      const dir = `${prefix}${slug}`;
+      assertValidConfigDir(dir, this.home);
+      try {
+        await fsp.mkdir(dir, { mode: 0o700 });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'EEXIST') {
+          used.push(slug);
+          continue;
+        }
+        throw e;
+      }
+      await fsp.chmod(dir, 0o700);   // mkdir's mode is masked by umask
+      return dir;
+    }
+    throw new Error('Could not find a free directory name for the new account');
+  }
+
+  /** accounts.beginLogin: new account (creates dir 0700) or re-login of `reloginAccountId` in its existing dir. */
+  async beginLogin(opts: BeginLoginOptions): Promise<LoginAttemptInfo> {
+    const o = opts ?? {};
+    if (o.emailHint !== undefined && o.emailHint !== '' && !isValidEmailHint(o.emailHint)) {
+      throw new Error(`${JSON.stringify(o.emailHint)} is not a usable email address`);
+    }
+    let ctx: Omit<LoginContext, 'attemptId' | 'info'>;
+    let info: LoginAttemptInfo;
+    if (o.reloginAccountId !== undefined) {
+      const a = this.find(o.reloginAccountId);
+      if ([...this.logins.values()].some((c) => c.configDir === a.configDir && !FINAL_LOGIN_STATES.has(c.info.state))) {
+        throw new Error(`A sign-in is already running for ${a.alias}`);
+      }
+      if (a.configDir !== null) assertValidConfigDir(a.configDir, this.home);
+      const emailHint = o.emailHint || (a.identity.email !== undefined && isValidEmailHint(a.identity.email) ? a.identity.email : undefined);
+      ctx = { configDir: a.configDir, reloginAccountId: a.id, emailHint, createdDir: false };
+      info = this.o.login.startWith({ configDir: a.configDir, emailHint, sso: o.sso });
+    } else {
+      if (o.alias !== undefined) this.assertAliasFree(o.alias);
+      const configDir = await this.createAccountDir(o.alias);
+      ctx = { configDir, alias: o.alias, emailHint: o.emailHint, createdDir: true };
+      info = this.o.login.start({ configDir, emailHint: o.emailHint, sso: o.sso });
+    }
+    const full: LoginContext = { ...ctx, attemptId: info.attemptId, info: { ...info } };
+    this.logins.set(info.attemptId, full);
+    // start() may already have finished (spawn failure): pick up the runner's latest state.
+    const latest = this.o.login.get(info.attemptId) ?? info;
+    if (latest.state !== info.state) this.onLoginChanged(latest);
+    else if (FINAL_LOGIN_STATES.has(info.state)) void this.cleanupLogin(full);
+    this.emitLogin(full);
+    return { ...full.info };
+  }
+
+  private onLoginChanged(info: LoginAttemptInfo): void {
+    const ctx = this.logins.get(info?.attemptId);
+    if (!ctx) return;
+    if (ctx.completing || FINAL_LOGIN_STATES.has(ctx.info.state)) return;
+    if (info.state === 'success') {
+      ctx.info = { ...info, state: 'verifying' };
+      delete ctx.info.error;
+      this.emitLogin(ctx);
+      ctx.completing = this.completeLogin(ctx).catch((e: unknown) => {
+        ctx.info = { ...ctx.info, state: 'error', error: errorMessage(e) };
+        this.emitLogin(ctx);
+        return this.cleanupLogin(ctx);
+      });
+      return;
+    }
+    ctx.info = { ...info };
+    this.emitLogin(ctx);
+    if (info.state === 'error' || info.state === 'cancelled') void this.cleanupLogin(ctx);
+  }
+
+  /** After `Login successful.`: auth status + probe, identity checks, then the account is created or updated (TF 1.8 step 9). */
+  private async completeLogin(ctx: LoginContext): Promise<void> {
+    const inspection = await this.inspect(ctx.configDir);
+    if (!inspection.authStatus.loggedIn) {
+      throw new Error(`Sign-in finished, but claude auth status reports no login${inspection.authStatus.error ? `: ${inspection.authStatus.error}` : ''}`);
+    }
+    const probe = await this.runProbe(ctx.configDir);
+    const { identity } = inspection;
+    let account: Account;
+    if (ctx.reloginAccountId !== undefined) {
+      const a = this.accounts.find((x) => x.id === ctx.reloginAccountId);
+      if (!a) throw new Error('The account was removed while signing in');
+      const expected = a.identity.accountUuid;
+      if (expected && identity.accountUuid && identity.accountUuid !== expected) {
+        // TF 1.9: a re-login must keep accountUuid. The CLI has already replaced the login in this dir, so say so plainly.
+        a.status = 'error';
+        a.statusDetail = `Signed in as ${identity.email ?? 'a different Claude account'} instead of ${a.identity.email ?? a.alias}. Sign in again with the original account.`;
+        a.lastCheckedAt = this.now();
+        this.changed();
+        throw new Error(a.statusDetail);
+      }
+      this.applyInspection(a, inspection, probe);
+      account = a;
+    } else {
+      const taken = this.accounts.map((a) => a.alias);
+      const alias = ctx.alias !== undefined && !taken.includes(ctx.alias)
+        ? ctx.alias
+        : proposeAlias({ aliasName: ctx.alias, configDir: ctx.configDir, identity }, taken);
+      account = {
+        id: this.newId(), alias, color: colorForIndex(this.accounts.length), configDir: ctx.configDir, origins: [{ kind: 'createdByApp' }],
+        appOwned: ctx.createdDir, identity: {}, kind: 'unknown', status: 'ready', flags: inspection.flags, tierWeight: 1, addedAt: this.now(),
+        monogram: accountMonogram(alias),
+        // Persisted until the renderer's Name this account step is answered, so a reload or restart can resume it (§6.1 setupStore).
+        needsNaming: true,
+      };
+      this.applyInspection(account, inspection, probe);
+      this.accounts.push(account);
+    }
+    this.recomputeDuplicates();
+    const hint = ctx.emailHint?.toLowerCase();
+    if (hint && account.identity.email && account.identity.email.toLowerCase() !== hint && account.status === 'ready') {
+      account.statusDetail = `Signed in as ${account.identity.email} (expected ${ctx.emailHint})`;
+    }
+    this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
+    this.changed();
+    ctx.info = { ...ctx.info, state: 'success', accountId: account.id };
+    delete ctx.info.error;
+    this.emitLogin(ctx);
+  }
+
+  /** Removes a dir created for a failed/cancelled attempt once the CLI has exited, if it still holds no credentials. */
+  private cleanupLogin(ctx: LoginContext): Promise<void> {
+    ctx.cleanup ??= (async () => {
+      await this.o.login.waitForExit(ctx.attemptId);
+      const dir = ctx.configDir;
+      if (!ctx.createdDir || dir === null) return;
+      if (this.accounts.some((a) => a.configDir === dir)) return;
+      if (await this.holdsCredentials(dir)) return;
+      const st = await fsp.lstat(dir).catch(() => undefined);
+      if (!st?.isDirectory()) return;
+      const real = await fsp.realpath(dir).catch(() => dir);
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(`${real}.lock`, { recursive: true, force: true });
+    })().catch(() => undefined);
+    return ctx.cleanup;
+  }
+
+  private async holdsCredentials(dir: string): Promise<boolean> {
+    const gc = parseGlobalConfig(await readTextOrNull(path.join(dir, '.claude.json')));
+    if (gc && isObject(gc.oauthAccount)) return true;
+    if (await fsp.access(path.join(dir, '.credentials.json')).then(() => true, () => false)) return true;
+    return this.o.keychain.itemExists(credentialsServiceName(dir), this.o.user).catch(() => true);
+  }
+
+  /** accounts.openLoginUrl: opens the captured sign-in URL with openExternal. */
+  async openLoginUrl(attemptId: string): Promise<void> {
+    const attempt = this.o.login.get(attemptId);
+    if (attempt && FINAL_LOGIN_STATES.has(attempt.state)) throw new Error('This sign-in attempt has already ended');
+    const url = this.o.login.urlToOpen(attemptId);
+    if (!url) throw new Error('The sign-in link is not ready yet');
+    if (!/^https:\/\//i.test(url)) throw new Error('Refusing to open a non-https sign-in link');
+    await this.o.openExternal(url);
+  }
+
+  /** accounts.submitLoginCode: manual paste fallback (`code#state`). */
+  async submitLoginCode(attemptId: string, code: string): Promise<void> {
+    this.o.login.submitCode(attemptId, code);
+  }
+
+  /** accounts.cancelLogin: kills the login process; removes the dir if it was created for this attempt and is still empty of credentials. */
+  async cancelLogin(attemptId: string): Promise<void> {
+    this.o.login.cancel(attemptId);
+    await this.o.login.waitForExit(attemptId);
+    const ctx = this.logins.get(attemptId);
+    if (ctx && (ctx.info.state === 'cancelled' || ctx.info.state === 'error')) await this.cleanupLogin(ctx);
+  }
+
+  // ---- v2 ----
+
+  /** accounts.setDefault: settings.defaultAccountId = accountId (null clears). Rejects for an unknown id. */
+  async setDefault(accountId: AccountId | null): Promise<AppSettings> {
+    if (accountId === null) return this.o.updateSettings({ defaultAccountId: undefined });
+    this.find(accountId);
+    return this.o.updateSettings({ defaultAccountId: accountId });
+  }
+
+  /** accounts.previewShellAlias: null for the default profile (configDir null). aliasName defaults to the account alias. */
+  async previewShellAlias(accountId: AccountId, aliasName?: string): Promise<ShellAliasPreview | null> {
+    const a = this.find(accountId);
+    if (a.configDir === null) return null;
+    const name = aliasName ?? a.alias;
+    if (!ALIAS_RE.test(name)) throw new Error(`Alias ${JSON.stringify(name)} must be 1–32 lowercase letters, digits or '-'`);
+    const preview = this.o.shellAliases?.preview ?? previewShellAlias;
+    return preview({ aliasName: name, configDir: a.configDir, home: this.home, shell: this.o.baseEnv().SHELL });
+  }
+
+  /** accounts.installShellAlias: installs `<alias>` for the account (rejects for the default profile), stores Account.shellAlias, emits 'changed'. */
+  async installShellAlias(accountId: AccountId): Promise<ShellAliasInfo> {
+    const a = this.find(accountId);
+    if (a.configDir === null) throw new Error('The default profile needs no shell alias: plain `claude` already uses it');
+    const install = this.o.shellAliases?.install ?? installShellAlias;
+    const info = await install({ aliasName: a.alias, configDir: a.configDir, home: this.home, shell: this.o.baseEnv().SHELL });
+    const current = this.accounts.find((x) => x.id === accountId);
+    if (current) {
+      current.shellAlias = { ...info };
+      this.changed();
+    }
+    return info;
+  }
+
+  /** accounts.mcpServers: listMcpServers for the account's profile (+ cwd); caches the cwd-less list in Account.mcpServers. */
+  async mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]> {
+    const a = this.find(accountId);
+    const list = this.o.listMcpServers ?? listMcpServers;
+    const servers = await list({ configDir: a.configDir, home: this.home, cwd });
+    if (cwd === undefined) {
+      const current = this.accounts.find((x) => x.id === accountId);
+      if (current && JSON.stringify(current.mcpServers ?? null) !== JSON.stringify(servers)) {
+        current.mcpServers = servers.map((s) => ({ ...s }));
+        this.changed();
+      }
+    }
+    return servers;
+  }
+
+  /** Writes pending changes. */
+  async flush(): Promise<void> {
+    await this.o.store.flush();
+  }
+
+  /** Cancels running logins and flushes. */
+  async dispose(): Promise<void> {
+    const running = [...this.logins.values()].filter((c) => !FINAL_LOGIN_STATES.has(c.info.state) || c.completing || c.cleanup);
+    for (const c of running) this.o.login.cancel(c.attemptId);
+    await Promise.all(running.map(async (c) => {
+      await this.o.login.waitForExit(c.attemptId);
+      await c.completing?.catch(() => undefined);
+      await c.cleanup;
+    }));
+    await this.flush();
+  }
+}

@@ -1,0 +1,716 @@
+// Mock: live sessions and the Files tab (conversations.* except the handoff methods, files.*).
+// Owner after renderer-foundation: renderer-session. Placeholder data only (see data.ts, mockChat.ts).
+//
+// On top of the static data it adds:
+// - the A SrMh4 transcript details on "Carer home layout pass" (file chips, tool results with line counts, the Edit's patch),
+// - a showcase transcript on "Routine editor work" (thinking, subagent, WebFetch/WebSearch/MCP, Write/MultiEdit diffs, Bash output,
+//   a denied and a failed call, notes, compact boundary, a summary handoff) for visual QA,
+// - the tool calls behind the pending permission requests of "Availability sync fix",
+// - scripted turns for `send`: streamed thinking and text, a Read, then an Edit, or a Bash call that waits for permission.
+
+import type { ChatItem } from '@shared/chat';
+import type { Conversation, FileEntry, FilePreview, LiveSessionState, PermissionMode, PermissionRequest } from '@shared/models';
+import type { MuxApi } from '@shared/ipc';
+import { matchingPermissionSuggestions } from '@shared/permissions';
+import { effortForModel, isEffortLevel } from '@shared/effort';
+import { historyWindow } from '@shared/transcript/window';
+import type { MockContext } from './context';
+import { HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID } from './data';
+
+type HandoffKeys = 'previewSwitch' | 'handoffPreview' | 'regenerateHandoffSummary' | 'continueOn';
+
+export interface SessionMock {
+  conversations: Omit<MuxApi['conversations'], HandoffKeys>;
+  files: MuxApi['files'];
+}
+
+type ToolItem = Extract<ChatItem, { kind: 'tool_use' }>;
+
+const CONTINUE_PROMPT = 'Continue from where you left off.';
+const DENIED_TEXT = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
+
+/** Time between streamed text chunks of a scripted turn. */
+export const MOCK_STREAM_MS = 45;
+
+const CARER_HOME_SOURCE = `import { StyleSheet, Text, View } from 'react-native';
+import { Avatar } from '../components/Avatar';
+import { ShiftCard } from '../components/ShiftCard';
+import { useBreakpoint } from '../hooks/useBreakpoint';
+import { spacing } from '../theme/spacing';
+import type { Carer, Shift } from '../types';
+
+interface Props {
+  carer: Carer;
+  shifts: Shift[];
+}
+
+function greetingFor(date: Date): string {
+  const hour = date.getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 18) return 'Good afternoon';
+  return 'Good evening';
+}
+
+export function CarerHome({ carer, shifts }: Props) {
+  const compact = useBreakpoint() === 'compact';
+  const greeting = greetingFor(new Date());
+  return (
+    <View style={styles.screen}>
+      <View style={[styles.header, compact && styles.compact]}>
+        <Avatar size={40} source={carer.photo} />
+        <Text style={styles.greeting} numberOfLines={1}>
+          {greeting}, {carer.firstName}
+        </Text>
+      </View>
+      {shifts.map((shift) => (
+        <ShiftCard key={shift.id} shift={shift} />
+      ))}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, padding: spacing.lg, gap: spacing.md },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  compact: { gap: spacing.sm },
+  greeting: { flex: 1, fontSize: 22, fontWeight: '600' },
+});
+`;
+
+const REPEAT_SOURCE = `export type Weekday = 'MO' | 'TU' | 'WE' | 'TH' | 'FR' | 'SA' | 'SU';
+
+export interface RepeatRule {
+  freq: 'daily' | 'weekly';
+  days: Weekday[];
+}
+
+const DAYS: Weekday[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+
+export function parseRepeat(rule: string): RepeatRule | null {
+  const parts = Object.fromEntries(rule.split(';').map((p) => p.split('=') as [string, string]));
+  if (parts.FREQ === 'DAILY') return { freq: 'daily', days: [] };
+  if (parts.FREQ !== 'WEEKLY') return null;
+  const days = (parts.BYDAY ?? '').split(',').filter((d): d is Weekday => DAYS.includes(d as Weekday));
+  return { freq: 'weekly', days };
+}
+
+export function formatRepeat(rule: RepeatRule): string {
+  if (rule.freq === 'daily') return 'FREQ=DAILY';
+  return \`FREQ=WEEKLY;BYDAY=\${rule.days.join(',')}\`;
+}
+`;
+
+export function createSessionMock(ctx: MockContext): SessionMock {
+  const { data } = ctx;
+  const harborPath = `${ctx.home}/Projects/harbor`;
+
+  const fileTree = (cwd: string): string[] =>
+    cwd === harborPath
+      ? ['README.md', 'package.json', '__tests__/CarerHome.test.tsx', 'assets/carer-avatar.png', 'src/components/Avatar.tsx',
+        'src/components/ShiftCard.tsx', 'src/data/shifts.fixture.json', 'src/hooks/useBreakpoint.ts', 'src/routines/RoutineEditor.tsx',
+        'src/routines/repeat.ts', 'src/screens/CarerHome.tsx', 'src/screens/ShiftDetail.tsx', 'src/theme/colors.ts', 'src/theme/spacing.ts']
+      : ['README.md', 'package.json', 'src/index.ts'];
+  const entry = (path: string, type: FileEntry['type']): FileEntry => ({ path, name: path.split('/').at(-1)!, type, ...(type === 'file' ? { size: 1_024 + path.length * 37 } : {}) });
+
+  /** Like SessionManager.syncEffort: the request clamped to the model; a "running" session applies it at once (no org cap in the mock). */
+  const withEffort = (s: LiveSessionState, c: Conversation): LiveSessionState => {
+    const requested = effortForModel(c.effort, ctx.accountById(s.accountId)?.models, s.model ?? c.model);
+    const running = s.pid !== undefined && s.phase !== 'closed';
+    return { ...s, effort: running ? { requested, applied: requested } : { requested } };
+  };
+
+  seedTranscripts(ctx, harborPath);
+
+  // ---- scripted turns ----------------------------------------------------------------------------------------------
+  const timers = new Map<string, Set<ReturnType<typeof setTimeout>>>();
+  /** Permission requests raised by a script, and what to do once they are answered. */
+  const waiting = new Map<string, { turn: string; segmentIndex: number }>();
+
+  const later = (id: string, ms: number, fn: () => void) => {
+    const set = timers.get(id) ?? new Set();
+    const t = setTimeout(() => {
+      set.delete(t);
+      try {
+        fn();
+      } catch (err) {
+        console.error('[mock] scripted turn failed', err);
+      }
+    }, ms);
+    set.add(t);
+    timers.set(id, set);
+  };
+  const cancelTimers = (id: string) => {
+    for (const t of timers.get(id) ?? []) clearTimeout(t);
+    timers.delete(id);
+  };
+  const itemsOf = (id: string) => data.items.get(id) ?? [];
+  const setPhase = (c: Conversation, patch: Partial<LiveSessionState>) => ctx.setLive({ ...ctx.liveState(c), ...patch });
+
+  /** A step sequence with cumulative delays. */
+  const sequence = (id: string) => {
+    let at = 0;
+    return {
+      step(ms: number, fn: () => void) {
+        at += ms;
+        later(id, at, fn);
+      },
+      /** Stream `text` into one assistant_text item, then commit it. */
+      stream(itemId: string, text: string, segmentIndex: number, parentToolUseId?: string) {
+        const words = text.split(/(?<=\s)/);
+        const chunk = Math.max(1, Math.ceil(words.length / 18));
+        for (let n = chunk; n < words.length; n += chunk) {
+          const partial = words.slice(0, n).join('');
+          this.step(MOCK_STREAM_MS, () => ctx.pushItems(id, [{ kind: 'assistant_text', id: itemId, messageId: itemId.split(':')[0], text: partial, streaming: true, ts: ctx.now(), segmentIndex, parentToolUseId }]));
+        }
+        this.step(MOCK_STREAM_MS, () => ctx.pushItems(id, [{ kind: 'assistant_text', id: itemId, messageId: itemId.split(':')[0], text, ts: ctx.now(), segmentIndex, parentToolUseId }]));
+      },
+    };
+  };
+
+  const finishTurn = (c: Conversation, turn: string, segmentIndex: number, text: string, delay = 200) => {
+    const seq = sequence(c.id);
+    seq.step(delay, () => undefined);
+    seq.stream(`msg_${turn}_end:0`, text, segmentIndex);
+    seq.step(120, () => {
+      const started = itemsOf(c.id).find((i) => i.id === `u-${turn}`)?.ts ?? ctx.now() - 4_000;
+      ctx.pushItems(c.id, [{ kind: 'turn_result', id: `result-${turn}`, durationMs: Math.max(800, ctx.now() - started), costUsd: 0.02, isError: false, ts: ctx.now(), segmentIndex }]);
+      const s = ctx.liveState(c);
+      setPhase(c, { phase: s.pendingPermissions.length ? 'requires_action' : 'idle', contextTokens: (s.contextTokens ?? 12_000) + 1_800 });
+      ctx.touch(c);
+    });
+  };
+
+  const runTurn = (c: Conversation, turn: string, prompt: string, segmentIndex: number) => {
+    const id = c.id;
+    const file = fileTree(c.cwd).find((f) => f.startsWith('src/') && /\.tsx?$/.test(f)) ?? 'src/index.ts';
+    const abs = `${c.cwd}/${file}`;
+    const wantsCommand = /\b(test|tests|run|npm|build|lint|install|check)\b/i.test(prompt);
+    const seq = sequence(id);
+    seq.step(220, () => ctx.pushItems(id, [{ kind: 'thinking', id: `msg_${turn}:0`, text: 'Reading the request', streaming: true, ts: ctx.now(), segmentIndex }]));
+    seq.step(480, () => ctx.pushItems(id, [{
+      kind: 'thinking', id: `msg_${turn}:0`, ts: ctx.now(), segmentIndex,
+      text: `The request: "${prompt.split('\n')[0]!.slice(0, 80)}". Look at ${file} first, then make the smallest change that does it.`,
+    }]));
+    seq.stream(`msg_${turn}:1`, `I'll start with \`${file.split('/').at(-1)}\` to see how it is put together.`, segmentIndex);
+    const read: ToolItem = { kind: 'tool_use', id: `msg_${turn}:2`, toolUseId: `toolu_read_${turn}`, name: 'Read', input: { file_path: abs }, status: 'running', ts: 0, segmentIndex };
+    seq.step(260, () => ctx.pushItems(id, [{ ...read, ts: ctx.now() }]));
+    seq.step(520, () => ctx.pushItems(id, [{
+      ...read, ts: ctx.now(), status: 'done',
+      result: { text: '     1\timport { StyleSheet } from \'react-native\';\n     2\t…', isError: false, structured: { type: 'text', file: { filePath: abs, numLines: 58, startLine: 1, totalLines: 58 } } },
+    }]));
+
+    if (wantsCommand) {
+      const command = /\btest/i.test(prompt) ? 'npm test -- CarerHome' : 'npm run lint';
+      const bash: ToolItem = {
+        kind: 'tool_use', id: `msg_${turn}:3`, toolUseId: `toolu_bash_${turn}`, name: 'Bash', status: 'running', ts: 0, segmentIndex,
+        input: { command, description: command.includes('test') ? 'Run the CarerHome tests' : 'Lint the project' },
+      };
+      seq.step(300, () => {
+        ctx.pushItems(id, [{ ...bash, ts: ctx.now() }]);
+        const request: PermissionRequest = {
+          requestId: `perm-${turn}`, toolName: 'Bash', displayName: 'Bash', toolUseId: bash.toolUseId, input: bash.input,
+          title: `Run ${command}?`, description: (bash.input as { description: string }).description,
+          suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: `${command.split(' -- ')[0]}:*` }], behavior: 'allow', destination: 'localSettings' }],
+        };
+        waiting.set(request.requestId, { turn, segmentIndex });
+        const s = ctx.liveState(c);
+        setPhase(c, { phase: 'requires_action', pendingPermissions: [...s.pendingPermissions, request] });
+      });
+      return;
+    }
+
+    const edit: ToolItem = {
+      kind: 'tool_use', id: `msg_${turn}:3`, toolUseId: `toolu_edit_${turn}`, name: 'Edit', status: 'running', ts: 0, segmentIndex,
+      input: { file_path: abs, old_string: '  header: { flexDirection: \'row\', alignItems: \'center\', gap: 12 },', new_string: '  header: { flexDirection: \'row\', alignItems: \'center\', gap: spacing.md },\n  headerCompact: { paddingHorizontal: spacing.sm },' },
+    };
+    seq.step(320, () => ctx.pushItems(id, [{ ...edit, ts: ctx.now() }]));
+    seq.step(600, () => {
+      ctx.pushItems(id, [{
+        ...edit, ts: ctx.now(), status: 'done',
+        result: {
+          text: 'The file has been updated.', isError: false,
+          structured: {
+            filePath: abs, oldString: '', newString: '', originalFile: null, userModified: false, replaceAll: false,
+            structuredPatch: [{
+              oldStart: 45, oldLines: 3, newStart: 45, newLines: 4,
+              lines: ['   screen: { flex: 1, padding: spacing.lg, gap: spacing.md },', "-  header: { flexDirection: 'row', alignItems: 'center', gap: 12 },", "+  header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },", '+  headerCompact: { paddingHorizontal: spacing.sm },', '   compact: { gap: spacing.sm },'],
+            }],
+          },
+        },
+      }]);
+      finishTurn(c, turn, segmentIndex, 'Done. The header gap now comes from `spacing.md`, and compact windows get their own horizontal padding.');
+    });
+  };
+
+  const conversations: SessionMock['conversations'] = {
+    create: (projectId, opts) => {
+      const p = ctx.findProject(projectId);
+      const worktree = opts.worktree
+        ? {
+          path: `${data.settings.worktreesRoot}/${p.path.split('/').at(-1)}/${opts.worktree.branch.replace(/\//g, '-')}`, branch: opts.worktree.branch,
+          baseBranch: opts.worktree.baseBranch ?? data.branchByCwd.get(p.path) ?? 'main', createdByApp: true,
+        }
+        : undefined;
+      const c: Conversation = {
+        id: `conv-${ctx.uuid().slice(0, 8)}`, projectId, title: opts.title ?? 'New session', cwd: worktree?.path ?? p.path,
+        createdAt: ctx.now(), updatedAt: ctx.now(), model: opts.model, permissionMode: opts.permissionMode ?? data.settings.defaultPermissionMode,
+        segments: [], origin: 'app', initialAccountId: opts.accountId, worktree,
+      };
+      // Like SessionManager.create: the pick (null = model default), else settings.defaultEffort, clamped to the account's model.
+      const effort = effortForModel(opts.effort === undefined ? data.settings.defaultEffort : opts.effort, ctx.accountById(opts.accountId)?.models, opts.model);
+      if (effort) c.effort = effort;
+      data.conversations.push(c);
+      if (worktree) data.branchByCwd.set(worktree.path, worktree.branch);
+      data.items.set(c.id, []);
+      ctx.logActivity({ kind: 'session_created', text: `Started ${c.title} in ${p.name}`, projectId, conversationId: c.id, accountId: opts.accountId });
+      ctx.emit({ type: 'conversation.updated', conversation: c });
+      ctx.emitSummaries();
+      return ctx.reply(c);
+    },
+    importDiscovered: (projectId, session) => {
+      const c: Conversation = {
+        id: `conv-${ctx.uuid().slice(0, 8)}`, projectId, title: session.title, cwd: session.cwd,
+        createdAt: session.lastModified, updatedAt: ctx.now(), permissionMode: data.settings.defaultPermissionMode, origin: 'imported',
+        initialAccountId: session.accountId,
+        segments: [{
+          id: `seg-${ctx.uuid().slice(0, 8)}`, index: 0, accountId: session.accountId ?? data.accounts[0]!.id, configDir: session.configDir,
+          claudeSessionId: session.sessionId, transcriptPath: session.transcriptPath, startedAt: session.lastModified,
+        }],
+      };
+      data.conversations.push(c);
+      const d = data.discovered.find((x) => x.sessionId === session.sessionId);
+      if (d) d.linkedConversationId = c.id;
+      data.items.set(c.id, [{ kind: 'user', id: `${c.id}-u0`, text: session.firstPrompt ?? session.title, ts: session.lastModified, segmentIndex: 0 }]);
+      ctx.emit({ type: 'conversation.updated', conversation: c });
+      ctx.emitSummaries();
+      return ctx.reply(c);
+    },
+    open: (id, opts) => {
+      const c = ctx.findConversation(id);
+      const items = data.items.get(id) ?? [];
+      // Like SessionManager.open: `limit` returns the newest page and what is left before it.
+      const limit = opts?.limit;
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1) return ctx.reply({ conversation: c, items, live: ctx.liveState(c) });
+      const page = historyWindow(items, items.length, limit);
+      return ctx.reply({ conversation: c, items: page.items, live: ctx.liveState(c), ...(page.earlier ? { earlier: page.earlier } : {}) });
+    },
+    loadEarlier: (id, beforeItemId, limit) => {
+      ctx.findConversation(id);
+      const items = data.items.get(id) ?? [];
+      const at = items.findIndex((i) => i.id === beforeItemId);
+      if (at < 0) return ctx.fail('This part of the conversation changed. Open the session again to load it.');
+      const page = historyWindow(items, at, limit);
+      return ctx.reply(page.earlier ? { items: page.items, earlier: page.earlier } : { items: page.items });
+    },
+    rename: (id, title) => {
+      const c = ctx.findConversation(id);
+      c.title = title;
+      Object.assign(c, { titleSource: 'user' });   // ARCHITECTURE §9.4: a user rename is never overwritten by auto-titles
+      ctx.touch(c);
+      ctx.emitSummaries();
+      return ctx.reply(c);
+    },
+    archive: (id) => {
+      const c = ctx.findConversation(id);
+      c.archived = true;
+      ctx.touch(c);
+      ctx.emitSummaries();
+      return ctx.reply(undefined);
+    },
+    remove: (id) => {
+      // App record only (SessionManager.remove): the live state and items go, transcripts would stay on disk.
+      const c = ctx.findConversation(id);
+      data.conversations.splice(data.conversations.indexOf(c), 1);
+      data.live.delete(id);
+      data.items.delete(id);
+      ctx.emitSummaries();
+      return ctx.reply(undefined);
+    },
+    send: (id, text) => {
+      const c = ctx.findConversation(id);
+      const state = ctx.liveState(c);
+      const account = ctx.accountById(state.accountId);
+      if (state.phase === 'limited') return ctx.fail(`${account?.alias ?? 'This account'} isn't available for new requests`);
+      if (account && (account.status === 'needs_signin' || account.status === 'error')) return ctx.fail(`${account.alias} needs to be connected again`);
+      const segmentIndex = Math.max(0, c.segments.length - 1);
+      const turn = ctx.uuid().slice(0, 8);
+      const busy = state.phase === 'running' || state.phase === 'starting' || state.phase === 'requires_action';
+      ctx.pushItems(id, [{ kind: 'user', id: `u-${turn}`, text, ts: ctx.now(), segmentIndex, ...(text.trim() === CONTINUE_PROMPT ? { synthetic: true } : {}) }]);
+      // §9.4 auto-title: the first prompt, one line of at most 80 characters, while the title was never set by the user.
+      if ((c as { titleSource?: string }).titleSource !== 'user' && (!c.title || c.title === 'New session') && text.trim() !== CONTINUE_PROMPT) {
+        c.title = text.trim().split('\n', 1)[0]!.replace(/\s+/g, ' ').slice(0, 80);
+        ctx.emitSummaries();
+      }
+      ctx.touch(c);
+      if (busy) return ctx.reply(undefined);   // queued behind the running turn (the CLI takes it after the current one)
+      setPhase(c, { phase: 'running', pid: state.pid ?? 48_900 });
+      runTurn(c, turn, text, segmentIndex);
+      return ctx.reply(undefined);
+    },
+    interrupt: (id) => {
+      const c = ctx.findConversation(id);
+      cancelTimers(id);
+      const s = ctx.liveState(c);
+      const touched: ChatItem[] = [];
+      for (const it of itemsOf(id)) {
+        if ((it.kind === 'assistant_text' || it.kind === 'thinking') && it.streaming) touched.push({ ...it, streaming: false });
+        else if (it.kind === 'tool_use' && it.status === 'running') touched.push({ ...it, status: 'error', result: { text: 'Interrupted by user', isError: true } });
+      }
+      for (const p of s.pendingPermissions) waiting.delete(p.requestId);
+      if (touched.length || s.phase === 'running' || s.phase === 'requires_action') {
+        touched.push({ kind: 'system_note', id: `note-${ctx.uuid().slice(0, 8)}`, level: 'info', text: 'Interrupted by user', ts: ctx.now(), segmentIndex: Math.max(0, c.segments.length - 1) });
+      }
+      if (touched.length) ctx.pushItems(id, touched);
+      ctx.setLive({ ...s, phase: 'idle', pendingPermissions: [] });
+      return ctx.reply(undefined);
+    },
+    stop: (id) => {
+      const c = ctx.findConversation(id);
+      cancelTimers(id);
+      ctx.setLive({ ...ctx.liveState(c), phase: 'closed', pid: undefined, pendingPermissions: [] });
+      return ctx.reply(undefined);
+    },
+    setModel: (id, model) => {
+      const c = ctx.findConversation(id);
+      c.model = model;
+      ctx.touch(c);
+      ctx.setLive(withEffort({ ...ctx.liveState(c), model }, c));
+      return ctx.reply(undefined);
+    },
+    setEffort: (id, effort) => {
+      const c = ctx.findConversation(id);
+      if (effort !== null && !isEffortLevel(effort)) return ctx.fail(`Unknown effort level: ${String(effort)}`);
+      if (effort) c.effort = effort;
+      else delete c.effort;
+      ctx.touch(c);
+      ctx.setLive(withEffort(ctx.liveState(c), c));
+      return ctx.reply(undefined);
+    },
+    setPermissionMode: (id, mode: PermissionMode) => {
+      const c = ctx.findConversation(id);
+      c.permissionMode = mode;
+      ctx.touch(c);
+      ctx.setLive({ ...ctx.liveState(c), permissionMode: mode });
+      return ctx.reply(undefined);
+    },
+    respondPermission: (id, requestId, decision) => {
+      const c = ctx.findConversation(id);
+      const s = ctx.liveState(c);
+      const request = s.pendingPermissions.find((p) => p.requestId === requestId);
+      if (!request) return ctx.fail(`No pending permission request ${requestId}`);
+      // Like main: "Always allow" only accepts the request's own CLI suggestions.
+      if (decision.behavior === 'allow' && Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length) {
+        try {
+          matchingPermissionSuggestions(decision.updatedPermissions, request.suggestions);
+        } catch (e) {
+          return ctx.fail(e instanceof Error ? e.message : String(e));
+        }
+      }
+      const rest = s.pendingPermissions.filter((p) => p.requestId !== requestId);
+      ctx.setLive({ ...s, pendingPermissions: rest, phase: rest.length ? 'requires_action' : 'running' });
+      const tool = itemsOf(id).find((i): i is ToolItem => i.kind === 'tool_use' && i.toolUseId === request.toolUseId);
+      const script = waiting.get(requestId);
+      waiting.delete(requestId);
+      const turn = script?.turn ?? ctx.uuid().slice(0, 8);
+      const segmentIndex = script?.segmentIndex ?? Math.max(0, c.segments.length - 1);
+      const allow = decision.behavior === 'allow';
+
+      if (tool) {
+        later(id, allow ? 700 : 120, () => {
+          const command = (tool.input as { command?: string }).command ?? '';
+          const output = tool.name === 'Bash'
+            ? command.includes('test')
+              ? '> harbor-app@1.4.0 test\n> jest CarerHome\n\nPASS __tests__/CarerHome.test.tsx\n  CarerHome\n    ✓ renders greeting and avatar (24 ms)\n    ✓ truncates long carer names (9 ms)\n    ✓ matches compact snapshot (31 ms)\n\nTests:       3 passed, 3 total\nTime:        1.84 s'
+              : 'Done in 2.1s.'
+            : 'The file has been updated.';
+          ctx.pushItems(id, [allow
+            ? { ...tool, status: 'done', result: { text: output, isError: false, ...(tool.name === 'Bash' ? { structured: { stdout: output, stderr: '', interrupted: false } } : {}) } }
+            : { ...tool, status: 'denied', result: { text: DENIED_TEXT, isError: true } }]);
+        });
+      }
+      if (rest.length === 0) {
+        const reply = allow
+          ? script ? 'All three CarerHome tests pass, including the compact snapshot.' : 'Done. Tell me if you want me to keep going.'
+          : "Okay, I won't run that. Let me know how you'd like to continue.";
+        finishTurn(c, turn, segmentIndex, reply, allow ? 1_000 : 300);
+      }
+      return ctx.reply(undefined);
+    },
+    scheduleResumeAtReset: (id) => {
+      const c = ctx.findConversation(id);
+      const s = ctx.liveState(c);
+      ctx.setLive({ ...s, scheduledResumeAt: s.limit?.resetsAt ?? ctx.now() + HOUR });
+      return ctx.reply(undefined);
+    },
+    cancelScheduledResume: (id) => {
+      const c = ctx.findConversation(id);
+      ctx.setLive({ ...ctx.liveState(c), scheduledResumeAt: undefined });
+      return ctx.reply(undefined);
+    },
+    terminalCommand: (id) => {
+      const c = ctx.findConversation(id);
+      const seg = c.segments.at(-1);
+      const account = ctx.findAccount(ctx.currentAccountId(c));
+      // Default account: CLAUDE_CONFIG_DIR stays unset; others pass the exact dir, shell-quoted.
+      const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+      const prefix = account.configDir ? `CLAUDE_CONFIG_DIR=${quote(account.configDir)} ` : '';
+      return ctx.reply(`cd ${quote(c.cwd)} && ${prefix}claude${seg ? ` --resume ${seg.claudeSessionId}` : ''}`);
+    },
+    tasks: (id) => {
+      ctx.findConversation(id);
+      return ctx.reply(ctx.tasksOf(data.items.get(id) ?? []));
+    },
+  };
+
+  const files: MuxApi['files'] = {
+    list: (cwd, dir = '') => {
+      const prefix = dir ? `${dir.replace(/\/+$/, '')}/` : '';
+      const children = new Map<string, FileEntry>();
+      for (const f of fileTree(cwd)) {
+        if (!f.startsWith(prefix)) continue;
+        const [head, ...rest] = f.slice(prefix.length).split('/');
+        const path = `${prefix}${head}`;
+        if (!children.has(path)) children.set(path, entry(path, rest.length ? 'dir' : 'file'));
+      }
+      const list = [...children.values()].sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
+      return ctx.reply(list);
+    },
+    read: (cwd, path) => {
+      if (path.startsWith('/') || path.split('/').includes('..')) return ctx.fail('Path is outside the project');
+      if (!fileTree(cwd).includes(path)) return ctx.fail(`ENOENT: ${path}`);
+      const ext = path.split('.').at(-1);
+      if (ext === 'png') return ctx.reply<FilePreview>({ path, content: '', truncated: false, binary: true, size: 48_213 });
+      const language = ext === 'tsx' ? 'tsx' : ext === 'ts' ? 'typescript' : ext === 'json' ? 'json' : ext === 'md' ? 'markdown' : undefined;
+      let content: string;
+      let truncated = false;
+      let size: number | undefined;
+      if (path === 'src/screens/CarerHome.tsx') content = CARER_HOME_SOURCE;
+      else if (path === 'src/routines/repeat.ts') content = REPEAT_SOURCE;
+      else if (path === 'src/data/shifts.fixture.json') {
+        content = `[\n${Array.from({ length: 60 }, (_, i) => `  { "id": "shift-${i + 1}", "carer": "carer-${(i % 4) + 1}", "start": "09:00", "end": "13:00" }`).join(',\n')}\n`;
+        truncated = true;
+        size = 2_400_000;
+      } else if (ext === 'json') content = '{\n  "name": "harbor-app",\n  "private": true,\n  "scripts": {\n    "test": "jest"\n  }\n}\n';
+      else if (ext === 'md') content = '# Harbor\n\nCarer scheduling app (placeholder project).\n';
+      else content = `// ${path}\nexport {};\n`;
+      const preview: FilePreview = { path, content, truncated, binary: false, language, size: size ?? content.length };
+      return ctx.reply(preview);
+    },
+    search: (cwd, query, limit = 50) => {
+      const q = query.toLowerCase();
+      if (!q) return ctx.reply([]);
+      const hits = fileTree(cwd).filter((f) => {
+        let i = 0;
+        for (const ch of f.toLowerCase()) if (ch === q[i]) i++;
+        return i === q.length;
+      });
+      return ctx.reply(hits.slice(0, limit).map((f) => entry(f, 'file')));
+    },
+  };
+
+  return { conversations, files };
+}
+
+// ---- static transcript detail ----------------------------------------------------------------------------------------
+
+function seedTranscripts(ctx: MockContext, harborPath: string): void {
+  const { data } = ctx;
+  const main = data.items.get(MOCK_MAIN_CONVERSATION_ID);
+  if (main) data.items.set(MOCK_MAIN_CONVERSATION_ID, carerHomeDetail(main, harborPath));
+  if (data.items.has('conv-routine-editor') && data.conversations.some((c) => c.id === 'conv-routine-editor')) {
+    const c = data.conversations.find((x) => x.id === 'conv-routine-editor')!;
+    data.items.set(c.id, routineEditorShowcase(c.updatedAt, harborPath));
+  }
+  const availability = data.live.get('conv-availability');
+  if (availability && data.items.has('conv-availability')) {
+    const c = data.conversations.find((x) => x.id === 'conv-availability')!;
+    const bash = availability.pendingPermissions[0];
+    const t = c.updatedAt;
+    const edit: PermissionRequest = {
+      requestId: 'perm-2', toolName: 'Edit', displayName: 'Edit', toolUseId: 'toolu_perm_2', title: 'Update the availability sync schedule?',
+      input: {
+        file_path: `${c.cwd}/src/sync/availability.ts`,
+        old_string: "export const SYNC_INTERVAL = '15m';\nexport const RETRIES = 1;",
+        new_string: "export const SYNC_INTERVAL = '5m';\nexport const RETRIES = 3;\nexport const BACKOFF_MS = 2_000;",
+      },
+    };
+    if (bash) {
+      bash.suggestions ??= [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm run db:generate:*' }], behavior: 'allow', destination: 'localSettings' }];
+      availability.pendingPermissions = [bash, edit];
+      data.items.get(c.id)!.push(
+        { kind: 'user', id: 'u-avail-2', text: 'The availability sync drops updates after a retry. Regenerate the migration and tighten the schedule.', ts: t - 40_000, segmentIndex: 0 },
+        { kind: 'assistant_text', id: 'msg_avail:0', messageId: 'msg_avail', text: 'The generated migration is stale, so I need to regenerate it before changing the schedule.', ts: t - 30_000, segmentIndex: 0 },
+        { kind: 'tool_use', id: 'msg_avail:1', toolUseId: bash.toolUseId, name: 'Bash', input: bash.input, status: 'running', ts: t - 20_000, segmentIndex: 0 },
+        { kind: 'tool_use', id: 'msg_avail:2', toolUseId: edit.toolUseId, name: 'Edit', input: edit.input, status: 'running', ts: t - 18_000, segmentIndex: 0 },
+      );
+    }
+  }
+}
+
+/** The A SrMh4 main column on top of mockChat's "Carer home layout pass" items (ids and order unchanged, detail added). */
+function carerHomeDetail(items: ChatItem[], harbor: string): ChatItem[] {
+  const out: ChatItem[] = [];
+  for (const it of items) {
+    if (it.id === 'u-1' && it.kind === 'user') {
+      const t = it.ts;
+      out.push(
+        { kind: 'user', id: 'u-0', text: "What's left on the carer home layout work?", ts: t - 6 * MIN, segmentIndex: 0 },
+        { kind: 'thinking', id: 'msg_00:0', text: 'Check the recent commits and the screens folder before answering.', ts: t - 6 * MIN + 4_000, segmentIndex: 0 },
+        {
+          kind: 'tool_use', id: 'msg_00:1', toolUseId: 'toolu_git_log', name: 'Bash', status: 'done', ts: t - 6 * MIN + 6_000, segmentIndex: 0,
+          input: { command: 'git log --oneline -4', description: 'Show recent commits' },
+          result: {
+            text: 'a1b2c3d fix(carer-home): responsive header row\n9f8e7d6 feat(theme): compact spacing scale\n5c4b3a2 refactor(shift-card): extract Avatar\n1a2b3c4 chore: bump expo sdk', isError: false,
+            structured: { stdout: 'a1b2c3d fix(carer-home): responsive header row\n9f8e7d6 feat(theme): compact spacing scale\n5c4b3a2 refactor(shift-card): extract Avatar\n1a2b3c4 chore: bump expo sdk\n', stderr: '', interrupted: false },
+          },
+        },
+        {
+          kind: 'tool_use', id: 'msg_00:2', toolUseId: 'toolu_glob_screens', name: 'Glob', status: 'done', ts: t - 6 * MIN + 7_000, segmentIndex: 0,
+          input: { pattern: 'src/screens/**/*.tsx' },
+          result: { text: `${harbor}/src/screens/CarerHome.tsx\n${harbor}/src/screens/ShiftDetail.tsx`, isError: false, structured: { numFiles: 2, filenames: ['src/screens/CarerHome.tsx', 'src/screens/ShiftDetail.tsx'], durationMs: 12, truncated: false } },
+        },
+        {
+          kind: 'assistant_text', id: 'msg_00:3', messageId: 'msg_00', ts: t - 6 * MIN + 12_000, segmentIndex: 0,
+          text: 'Yesterday\'s session finished the spacing work:\n\n- `Avatar` is its own component\n- `theme/spacing` has a **compact** scale\n\nThe header overlap on narrow windows is still open, and the snapshot tests need updating.',
+        },
+        { kind: 'turn_result', id: 'result-0', durationMs: 14_200, costUsd: 0.05, isError: false, ts: t - 6 * MIN + 12_000, segmentIndex: 0 },
+        { ...it, text: "Pick the carer home layout pass back up and track what's left as tasks." },
+      );
+      continue;
+    }
+    if (it.id === 'msg_01:0' && it.kind === 'tool_use') {
+      out.push(
+        { kind: 'assistant_text', id: 'msg_01:t', messageId: 'msg_01', text: 'Picked up the task list from the local session record — three items were still open when the previous session ended.', ts: it.ts, segmentIndex: it.segmentIndex },
+        it,
+        { kind: 'turn_result', id: 'result-1', durationMs: 8_400, costUsd: 0.03, isError: false, ts: it.ts, segmentIndex: it.segmentIndex },
+      );
+      continue;
+    }
+    if (it.id === 'u-2' && it.kind === 'user') {
+      out.push({ ...it, text: `${it.text}\n\n@src/screens/CarerHome.tsx @src/components/ShiftCard.tsx` });
+      continue;
+    }
+    if (it.id === 'msg_02:1' && it.kind === 'tool_use') {
+      out.push({
+        ...it,
+        result: { text: '     1\timport { StyleSheet, Text, View } from \'react-native\';\n     2\timport { Avatar } from \'../components/Avatar\';\n     …', isError: false, structured: { type: 'text', file: { filePath: `${harbor}/src/screens/CarerHome.tsx`, numLines: 142, startLine: 1, totalLines: 142 } } },
+      });
+      continue;
+    }
+    if (it.id === 'msg_02:2' && it.kind === 'tool_use') {
+      out.push({ ...it, result: { ...(it.result ?? { isError: false, text: '' }), structured: { mode: 'count', numFiles: 3, numMatches: 3, filenames: ['src/screens/CarerHome.tsx', 'src/screens/ShiftDetail.tsx', 'src/components/ShiftCard.tsx'] } } });
+      continue;
+    }
+    if (it.id === 'msg_02:3' && it.kind === 'tool_use') {
+      out.push({
+        ...it,
+        result: {
+          text: 'The file has been updated.', isError: false,
+          structured: {
+            filePath: `${harbor}/src/screens/CarerHome.tsx`, userModified: false, replaceAll: false, originalFile: null,
+            structuredPatch: [{
+              oldStart: 61, oldLines: 5, newStart: 61, newLines: 6,
+              lines: [
+                ' export function CarerHome({ carer }: Props) {',
+                '-  <View style={styles.header}>',
+                '-    <Text style={styles.greeting}>Good morning</Text>',
+                '+  <View style={[styles.header, compact && styles.compact]}>',
+                '+    <Avatar size={40} source={carer.photo} />',
+                '+    <Text style={styles.greeting} numberOfLines={1}>',
+                '       {greeting}, {carer.firstName}',
+                '     </Text>',
+              ],
+            }],
+          },
+        },
+      });
+      continue;
+    }
+    out.push(it);
+  }
+  return out;
+}
+
+/** Every transcript element in one session (visual QA of the renderer). Ends with a successful turn. */
+function routineEditorShowcase(end: number, harbor: string): ChatItem[] {
+  let t = end - 34 * MIN;
+  const at = (seconds: number) => (t += seconds * 1000);
+  const A = MOCK_ACCOUNT_IDS;
+  const tool = (id: string, name: string, input: unknown, status: ToolItem['status'], result?: ToolItem['result'], parentToolUseId?: string, seg = 0): ToolItem =>
+    ({ kind: 'tool_use', id, toolUseId: `toolu_${id.replace(/[^a-z0-9]/gi, '_')}`, name, input, status, result, parentToolUseId, ts: at(3), segmentIndex: seg });
+  const agentId = 'toolu_msg_re1_2';
+  const testOutput = [
+    '> harbor-app@1.4.0 test',
+    '> jest routines',
+    '',
+    'PASS src/routines/__tests__/repeat.test.ts',
+    '  parseRepeat',
+    '    ✓ reads a weekly rule with days (3 ms)',
+    '    ✓ reads a daily rule (1 ms)',
+    '    ✓ rejects monthly rules (1 ms)',
+    '  formatRepeat',
+    '    ✓ writes FREQ=WEEKLY with BYDAY (1 ms)',
+    '    ✓ writes FREQ=DAILY (1 ms)',
+    'PASS src/routines/__tests__/RoutineEditor.test.tsx',
+    '  RoutineEditor',
+    '    ✓ shows the day picker for weekly repeats (41 ms)',
+    '    ✓ saves the selected days (28 ms)',
+    '',
+    'Test Suites: 2 passed, 2 total',
+    'Tests:       7 passed, 7 total',
+    'Time:        2.31 s',
+  ].join('\n');
+
+  return [
+    { kind: 'user', id: 'u-re-1', text: 'Add weekly repeat rules to the routine editor, then run the routine tests.\n\n@src/routines/RoutineEditor.tsx @src/routines/repeat.ts', imageCount: 1, ts: at(0), segmentIndex: 0 },
+    { kind: 'thinking', id: 'msg_re1:0', text: 'The editor stores a free-form `repeat` string today. A small RRULE-style helper keeps the UI simple and makes the tests straightforward.', ts: at(4), segmentIndex: 0 },
+    { kind: 'assistant_text', id: 'msg_re1:1', messageId: 'msg_re1', text: "I'll check how routines are stored before changing the editor.", ts: at(2), segmentIndex: 0 },
+    tool('msg_re1:2', 'Task', { description: 'Explore routine storage', prompt: 'Find where routines and their repeat field are stored and read.', subagent_type: 'Explore' }, 'done',
+      { text: 'Routines are stored in src/routines/store.ts as plain objects; only RoutineEditor reads `repeat`.', isError: false }),
+    tool('msg_sub1:0', 'Glob', { pattern: 'src/routines/**/*.ts' }, 'done', { text: '', isError: false, structured: { numFiles: 6, filenames: [] } }, agentId),
+    tool('msg_sub1:1', 'Read', { file_path: `${harbor}/src/routines/store.ts` }, 'done', { text: '', isError: false, structured: { type: 'text', file: { numLines: 88 } } }, agentId),
+    tool('msg_sub1:2', 'Grep', { pattern: 'repeat', path: 'src/routines' }, 'done', { text: '', isError: false, structured: { mode: 'count', numFiles: 2, numMatches: 7 } }, agentId),
+    { kind: 'assistant_text', id: 'msg_sub1:3', text: 'Routines are stored in `src/routines/store.ts` as plain objects. `repeat` is a free-form string that only `RoutineEditor` reads, so a helper can own the format.', ts: at(2), segmentIndex: 0, parentToolUseId: agentId },
+    tool('msg_re1:3', 'WebFetch', { url: 'https://docs.example.com/rrule/weekly', prompt: 'How are weekly BYDAY rules written?' }, 'done',
+      { text: 'Weekly rules use FREQ=WEEKLY with BYDAY=MO,WE,FR (two-letter day codes, comma separated).', isError: false, structured: { code: 200, codeText: 'OK', bytes: 18_240, durationMs: 420 } }),
+    tool('msg_re1:4', 'WebSearch', { query: 'RRULE weekly BYDAY examples' }, 'done',
+      { text: 'Found 3 results: RRULE basics, BYDAY reference, recurring events guide.', isError: false, structured: { results: [{}, {}, {}] } }),
+    tool('msg_re1:5', 'mcp__linear__get_issue', { issueId: 'HAR-142' }, 'done', { text: 'HAR-142 · Weekly repeat rules · In progress · Assignee: you', isError: false }),
+    { kind: 'assistant_text', id: 'msg_re2:0', messageId: 'msg_re2', text: 'Adding a `repeat.ts` helper and wiring it into the editor.', ts: at(3), segmentIndex: 0 },
+    tool('msg_re2:1', 'Write', { file_path: `${harbor}/src/routines/repeat.ts`, content: REPEAT_SOURCE }, 'done', { text: 'File created successfully.', isError: false }),
+    tool('msg_re2:2', 'MultiEdit', {
+      file_path: `${harbor}/src/routines/RoutineEditor.tsx`,
+      edits: [
+        { old_string: "import { TextField } from '../components/TextField';", new_string: "import { TextField } from '../components/TextField';\nimport { DayPicker } from '../components/DayPicker';\nimport { formatRepeat, parseRepeat } from './repeat';" },
+        { old_string: '      <TextField label="Repeat" value={routine.repeat} onChange={setRepeat} />', new_string: '      {rule?.freq === \'weekly\' && (\n        <DayPicker days={rule.days} onChange={(days) => setRepeat(formatRepeat({ freq: \'weekly\', days }))} />\n      )}' },
+      ],
+    }, 'done', { text: 'Applied 2 edits.', isError: false }),
+    tool('msg_re2:3', 'Bash', { command: 'npm test -- routines', description: 'Run the routine tests' }, 'done', { text: testOutput, isError: false, structured: { stdout: testOutput, stderr: '', interrupted: false } }),
+    tool('msg_re2:4', 'Bash', { command: 'rm -rf node_modules/.cache', description: 'Clear the test cache' }, 'denied', { text: DENIED_TEXT, isError: true }),
+    tool('msg_re2:5', 'Read', { file_path: `${harbor}/src/routines/legacy.ts` }, 'error', { text: '<tool_use_error>File does not exist.</tool_use_error>', isError: true }),
+    { kind: 'system_note', id: 'note-re-1', level: 'warn', text: 'API retry: the service is overloaded (attempt 2 of 10)', ts: at(5), segmentIndex: 0 },
+    tool('msg_re2:6', 'TodoWrite', {
+      todos: [
+        { content: 'Add a repeat rule helper', activeForm: 'Adding a repeat rule helper', status: 'completed' },
+        { content: 'Show a day picker for weekly repeats', activeForm: 'Showing a day picker for weekly repeats', status: 'completed' },
+        { content: 'Run the routine tests', activeForm: 'Running the routine tests', status: 'completed' },
+        { content: 'Keyboard support for the day picker', activeForm: 'Adding keyboard support to the day picker', status: 'in_progress' },
+        { content: 'Update the routine editor docs', activeForm: 'Updating the routine editor docs', status: 'pending' },
+      ],
+    }, 'done', { text: 'Todos have been modified successfully.', isError: false }),
+    {
+      kind: 'assistant_text', id: 'msg_re2:7', messageId: 'msg_re2', ts: at(4), segmentIndex: 0,
+      text: 'Weekly repeats work end to end:\n\n1. `repeat.ts` parses and formats `FREQ=WEEKLY;BYDAY=MO,WE`\n2. The editor shows a day picker when **Weekly** is selected\n\n```ts\nformatRepeat({ freq: \'weekly\', days: [\'MO\', \'WE\'] });\n// => \'FREQ=WEEKLY;BYDAY=MO,WE\'\n```\n\nAll 7 routine tests pass.',
+    },
+    { kind: 'turn_result', id: 'result-re-2', durationMs: 96_000, costUsd: 0.42, isError: false, ts: at(1), segmentIndex: 0 },
+    { kind: 'compact_boundary', id: 'compact-re-1', preTokens: 142_000, ts: at(60), segmentIndex: 0 },
+    { kind: 'account_switch', id: 'switch-re-1', fromAccountId: A.claude, toAccountId: A.work, handoffMode: 'summary', ts: at(30), segmentIndex: 1 },
+    {
+      kind: 'user', id: 'u-re-3', handoffSummary: true, ts: at(1), segmentIndex: 1,
+      text: 'Continuing a session from another account. Handoff summary:\n\nPROJECT\nharbor — Branch feature/carer-home, 2 files modified, tests passing.\n\nOBJECTIVE\nKeyboard support for the day picker.\n\nDECISIONS\nRepeat rules use RRULE strings via src/routines/repeat.ts. The day picker only shows for weekly repeats.\n\nNEXT\nKeyboard support for the day picker. Update the routine editor docs.',
+    },
+    { kind: 'user', id: 'u-re-4', text: CONTINUE_PROMPT, synthetic: true, ts: at(1), segmentIndex: 1 },
+    { kind: 'assistant_text', id: 'msg_re3:0', messageId: 'msg_re3', text: 'Picking up from the summary: the day picker still needs arrow-key navigation, so that is next.', ts: at(6), segmentIndex: 1 },
+    { kind: 'turn_result', id: 'result-re-3', durationMs: 6_100, costUsd: 0.02, isError: false, ts: end, segmentIndex: 1 },
+  ];
+}

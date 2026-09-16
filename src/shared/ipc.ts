@@ -1,0 +1,324 @@
+// IPC contract between renderer and main (docs/ARCHITECTURE.md §4). Pure TS.
+// The preload script exposes `window.mux: MuxApi`. Every group method is `ipcRenderer.invoke('<group>:<method>', …args)`.
+// Events go main -> renderer on EVENT_CHANNEL with payload MuxEvent. `onEvent` and `pathForFile` are preload-local.
+
+import type {
+  Account, AccountId, AccountUsageState, ActivityEntry, AppInfo, AppSettings, Conversation, DiscoveredSession, EffortLevel, FileEntry,
+  FilePreview, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
+  LiveSessionState, McpServerInfo, PermissionMode, Project, RankedCandidate, RecentRepo, ScanResult, SessionSummary,
+  ShellAliasInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
+} from './models';
+import type { ChatItem } from './chat';
+
+export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
+
+/** accounts.previewShellAlias result. `line` is exactly what installShellAlias appends. */
+export interface ShellAliasPreview { aliasName: string; line: string; file: string; alreadyPresent: boolean }
+
+/** conversations.create options. `worktree` creates `git worktree add -b <branch> … <baseBranch ?? current branch>` first. */
+export interface CreateConversationOptions {
+  accountId: AccountId; model?: string; permissionMode?: PermissionMode; title?: string;
+  effort?: EffortLevel | null;     // undefined = settings.defaultEffort; null = the model's default. Clamped to the account's model
+  worktree?: { branch: string; baseBranch?: string };
+}
+
+/** conversations.continueOn options (DESIGN §6.3). `package` is the (edited) summary for mode 'summary'. */
+export interface ContinueOnOptions { mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }
+
+/**
+ * git.removeWorktree options. `force` deletes changed and ignored files, but only those the user reviewed: `expected` is the
+ * WorktreeRemovalPreview the confirmation listed (required with `force`). Main refuses when the worktree now holds a changed or
+ * ignored path that is not in it ("The worktree changed since you reviewed it").
+ */
+export interface RemoveWorktreeOptions {
+  force?: boolean;
+  expected?: { changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated?: boolean };
+}
+
+export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */ }
+
+export type ProjectPatch = Partial<Pick<Project, 'name' | 'defaultAccountId' | 'allowedAccountIds' | 'lastOpenedAt'>>;
+
+/**
+ * The part of a conversation's history before the items a window holds (conversations.open with `limit`, conversations.loadEarlier;
+ * src/shared/transcript/window.ts): `count` items not sent yet, how many of them are `messages` (countMessages), and their top-level
+ * task tool calls (`taskItems`: TodoWrite / TaskCreate / TaskUpdate tool_use items), so tasksFromItems([...taskItems, ...loaded]) is the
+ * task state of the whole conversation.
+ */
+export interface EarlierHistory { count: number; messages: number; taskItems: ChatItem[] }
+
+/** conversations.open result. `earlier` is set when `limit` cut older items off (load them with loadEarlier). */
+export interface OpenConversationResult { conversation: Conversation; items: ChatItem[]; live: LiveSessionState; earlier?: EarlierHistory }
+
+export interface MuxApi {
+  app: {
+    getInfo(): Promise<AppInfo>;
+    updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+    openExternal(url: string): Promise<void>;
+    pickDirectory(): Promise<string | null>;
+    revealPath(path: string): Promise<void>;
+    copyText(text: string): Promise<void>;
+  };
+  setup: {
+    scan(): Promise<ScanResult>;
+    importCandidates(selection: { key: string; alias: string; color?: string }[]): Promise<Account[]>;
+    completeOnboarding(): Promise<void>;
+  };
+  accounts: {
+    list(): Promise<Account[]>;
+    update(id: AccountId, patch: { alias?: string; color?: string; tierWeight?: number }): Promise<Account>;
+    refresh(id: AccountId): Promise<Account>;                          // auth status + probe identity/models
+    forget(id: AccountId): Promise<void>;                              // remove from app only
+    removeAppOwned(id: AccountId): Promise<void>;                      // logout + delete dir (appOwned only)
+    beginLogin(opts: { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId }): Promise<LoginAttemptInfo>;
+    openLoginUrl(attemptId: string): Promise<void>;
+    submitLoginCode(attemptId: string, code: string): Promise<void>;
+    cancelLogin(attemptId: string): Promise<void>;
+    setDefault(accountId: AccountId | null): Promise<AppSettings>;     // "All new sessions" (settings.defaultAccountId; null clears)
+    previewShellAlias(accountId: AccountId, aliasName?: string): Promise<ShellAliasPreview | null>;  // null for the default profile
+    installShellAlias(accountId: AccountId): Promise<ShellAliasInfo>;  // appends one marked line to the $SHELL rc file (UI confirms first)
+    mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]>;
+    confirmNaming(id: AccountId): Promise<Account>;                    // keeps the alias as it is: clears Account.needsNaming (Name this account › Skip)
+  };
+  usage: {
+    getAll(): Promise<AccountUsageState[]>;
+    refresh(accountId?: AccountId): Promise<AccountUsageState[]>;      // probe now (all when omitted)
+    rankFor(conversationId: string): Promise<RankedCandidate[]>;
+  };
+  projects: {
+    list(): Promise<Project[]>;
+    add(path: string): Promise<Project>;
+    update(id: string, patch: ProjectPatch): Promise<Project>;
+    remove(id: string): Promise<void>;
+    sessions(projectId: string): Promise<{ conversations: Conversation[]; discovered: DiscoveredSession[] }>;
+    recentRepos(): Promise<RecentRepo[]>;
+    clone(url: string, parentDir: string): Promise<Project>;           // git clone into parentDir, then add
+    summaries(): Promise<SessionSummary[]>;                            // every non-archived session (home, sidebar, mission control)
+  };
+  conversations: {
+    create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;
+    importDiscovered(projectId: string, session: DiscoveredSession): Promise<Conversation>;
+    open(id: string, opts?: { limit?: number }): Promise<OpenConversationResult>;   // limit: newest items only (a window, see EarlierHistory)
+    loadEarlier(id: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>;   // the window before an item
+    rename(id: string, title: string): Promise<Conversation>;
+    archive(id: string): Promise<void>;
+    remove(id: string): Promise<void>;                                   // app record only: stops the session; transcripts/worktrees stay
+    send(id: string, text: string): Promise<void>;
+    interrupt(id: string): Promise<void>;
+    stop(id: string): Promise<void>;
+    setModel(id: string, model: string): Promise<void>;
+    setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort; a live process gets apply_flag_settings (null = model default)
+    setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
+    respondPermission(id: string, requestId: string, decision:
+      { behavior: 'allow'; updatedPermissions?: unknown[] } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;
+    previewSwitch(id: string, toAccountId: AccountId): Promise<SwitchPreview>;
+    handoffPreview(id: string, toAccountId: AccountId): Promise<HandoffPreview>;
+    regenerateHandoffSummary(id: string, toAccountId: AccountId, opts?: { acknowledgeCrossOrg?: boolean }): Promise<HandoffPackage>;  // one short model call on the TARGET account; an org crossing needs acknowledgeCrossOrg (§0 rule 7)
+    continueOn(id: string, toAccountId: AccountId, opts: ContinueOnOptions): Promise<void>;
+    scheduleResumeAtReset(id: string): Promise<void>;
+    cancelScheduledResume(id: string): Promise<void>;
+    terminalCommand(id: string): Promise<string>;                      // copyable `CLAUDE_CONFIG_DIR=… claude --resume …`
+    tasks(id: string): Promise<TaskItem[]>;
+  };
+  git: {
+    status(cwd: string): Promise<GitStatus>;
+    diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;
+    commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;   // stages paths (or all changes), commits; never pushes
+    branches(cwd: string): Promise<GitBranches>;
+    removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;  // app-created only; changed or ignored files need force + the reviewed lists
+    previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;       // what removal deletes (the UI confirms with this list)
+    watch(cwd: string): Promise<void>;                                 // ref-counted; emits git.changed while watched
+    unwatch(cwd: string): Promise<void>;
+  };
+  files: {
+    list(cwd: string, dir?: string): Promise<FileEntry[]>;              // direct children of dir (cwd-relative, default '')
+    read(cwd: string, path: string): Promise<FilePreview>;             // path must resolve inside cwd
+    search(cwd: string, query: string, limit?: number): Promise<FileEntry[]>;   // fuzzy, files only (@-mentions, Files filter)
+  };
+  activity: {
+    list(limit?: number): Promise<ActivityEntry[]>;                    // newest first
+  };
+  terminal: {
+    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
+    write(terminalId: string, data: string): Promise<void>;
+    resize(terminalId: string, cols: number, rows: number): Promise<void>;
+    close(terminalId: string): Promise<void>;
+  };
+  onEvent(cb: (e: MuxEvent) => void): () => void;
+  /** Absolute path of a dropped File (Electron webUtils.getPathForFile, preload-local; '' when unknown). */
+  pathForFile(file: File): string;
+}
+
+export type MuxEvent =
+  | { type: 'session.items'; conversationId: string; items: ChatItem[]; reset?: boolean; removedIds?: string[]; earlier?: EarlierHistory }   // upsert by id (reset = replace all); removedIds (retracted output) go first; earlier: with reset, the history before `items` not sent (loadEarlier)
+  | { type: 'session.state'; state: LiveSessionState }
+  | { type: 'conversation.updated'; conversation: Conversation }
+  | { type: 'usage.changed'; states: AccountUsageState[] }
+  | { type: 'accounts.changed'; accounts: Account[] }
+  | { type: 'login.changed'; attempt: LoginAttemptInfo }
+  | { type: 'terminal.data'; terminalId: string; data: string }
+  | { type: 'terminal.exit'; terminalId: string; exitCode: number | null }
+  | { type: 'terminal.limit'; terminalId: string; conversationId: string; block: LimitBlock }
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string }
+  | { type: 'activity.added'; entry: ActivityEntry }
+  | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
+  | { type: 'summaries.changed'; summaries: SessionSummary[] }
+  | { type: 'projects.changed'; projects: Project[] }
+  | { type: 'menu'; action: MenuAction };                                // native application menu item (src/main/menu.ts)
+
+/**
+ * Actions of the native macOS application menu (§5.10). The menu owns these accelerators; the renderer maps each action to the
+ * same handler as its keyboard shortcut (lib/menuActions.ts) and its keydown registry skips the combos the menu owns, so nothing
+ * runs twice.
+ */
+export type MenuAction =
+  | 'settings' | 'newSession' | 'newProject' | 'addProject'
+  | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl' | 'commandPalette' | 'toggleTheme'
+  | 'switchAccount' | 'interruptSession' | 'renameSession';
+
+export const MENU_ACTIONS = [
+  'settings', 'newSession', 'newProject', 'addProject',
+  'toggleSidebar', 'toggleRightPanel', 'toggleTerminal', 'missionControl', 'commandPalette', 'toggleTheme',
+  'switchAccount', 'interruptSession', 'renameSession',
+] as const satisfies readonly MenuAction[];
+/**
+ * Accelerators the native menu owns (Electron accelerator syntax; DESIGN §7). The renderer's keydown registry skips the matching
+ * shortcuts (MENU_OWNED_SHORTCUTS in src/renderer/src/lib/shortcuts.ts, kept equal by a test).
+ */
+export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>> = {
+  settings: 'CmdOrCtrl+,',
+  newSession: 'CmdOrCtrl+Shift+N',
+  newProject: 'CmdOrCtrl+N',
+  toggleRightPanel: 'CmdOrCtrl+Shift+C',
+  toggleTerminal: 'CmdOrCtrl+J',
+  missionControl: 'CmdOrCtrl+O',
+  commandPalette: 'CmdOrCtrl+K',
+  switchAccount: 'CmdOrCtrl+Shift+A',
+};
+
+type MissingMenuActions = Exclude<MenuAction, (typeof MENU_ACTIONS)[number]>;
+const _allMenuActionsListed: [MissingMenuActions] extends [never] ? true : MissingMenuActions = true;
+void _allMenuActionsListed;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Channel names (derived from MuxApi; the compile-time checks below keep the list and the interface in sync).
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Main -> renderer event channel. Payload: MuxEvent. */
+export const EVENT_CHANNEL = 'mux:event';
+
+/** MuxApi members implemented inside the preload itself (not IPC). */
+export type MuxLocalKey = 'onEvent' | 'pathForFile';
+
+/** Every invokable group of MuxApi. */
+export type MuxApiGroup = Exclude<keyof MuxApi, MuxLocalKey>;
+
+/** Union of every valid `"<group>:<method>"` channel string. */
+export type IpcChannel = {
+  [G in MuxApiGroup]: `${G}:${Extract<keyof MuxApi[G], string>}`;
+}[MuxApiGroup];
+
+/** Handlers the main process registers: MuxApi minus the preload-local members. */
+export type MuxHandlers = Omit<MuxApi, MuxLocalKey>;
+
+export const IPC_CHANNELS = [
+  'app:getInfo',
+  'app:updateSettings',
+  'app:openExternal',
+  'app:pickDirectory',
+  'app:revealPath',
+  'app:copyText',
+
+  'setup:scan',
+  'setup:importCandidates',
+  'setup:completeOnboarding',
+
+  'accounts:list',
+  'accounts:update',
+  'accounts:refresh',
+  'accounts:forget',
+  'accounts:removeAppOwned',
+  'accounts:beginLogin',
+  'accounts:openLoginUrl',
+  'accounts:submitLoginCode',
+  'accounts:cancelLogin',
+  'accounts:setDefault',
+  'accounts:previewShellAlias',
+  'accounts:installShellAlias',
+  'accounts:mcpServers',
+  'accounts:confirmNaming',
+
+  'usage:getAll',
+  'usage:refresh',
+  'usage:rankFor',
+
+  'projects:list',
+  'projects:add',
+  'projects:update',
+  'projects:remove',
+  'projects:sessions',
+  'projects:recentRepos',
+  'projects:clone',
+  'projects:summaries',
+
+  'conversations:create',
+  'conversations:importDiscovered',
+  'conversations:open',
+  'conversations:loadEarlier',
+  'conversations:rename',
+  'conversations:archive',
+  'conversations:remove',
+  'conversations:send',
+  'conversations:interrupt',
+  'conversations:stop',
+  'conversations:setModel',
+  'conversations:setEffort',
+  'conversations:setPermissionMode',
+  'conversations:respondPermission',
+  'conversations:previewSwitch',
+  'conversations:handoffPreview',
+  'conversations:regenerateHandoffSummary',
+  'conversations:continueOn',
+  'conversations:scheduleResumeAtReset',
+  'conversations:cancelScheduledResume',
+  'conversations:terminalCommand',
+  'conversations:tasks',
+
+  'git:status',
+  'git:diff',
+  'git:commit',
+  'git:branches',
+  'git:removeWorktree',
+  'git:previewRemoveWorktree',
+  'git:watch',
+  'git:unwatch',
+
+  'files:list',
+  'files:read',
+  'files:search',
+
+  'activity:list',
+
+  'terminal:open',
+  'terminal:write',
+  'terminal:resize',
+  'terminal:close',
+] as const satisfies readonly IpcChannel[];
+
+// Compile-time exhaustiveness: fails to typecheck if a MuxApi method has no channel above.
+type MissingChannels = Exclude<IpcChannel, (typeof IPC_CHANNELS)[number]>;
+const _allChannelsListed: [MissingChannels] extends [never] ? true : MissingChannels = true;
+void _allChannelsListed;
+
+// Compile-time uniqueness: fails to typecheck (naming the channel) if a channel is listed twice.
+type DuplicateEntries<T extends readonly unknown[], Seen = never, Dup = never> =
+  T extends readonly [infer H, ...infer R] ? DuplicateEntries<R, Seen | H, [H] extends [Seen] ? Dup | H : Dup> : Dup;
+type DuplicateChannels = DuplicateEntries<typeof IPC_CHANNELS>;
+const _noDuplicateChannels: [DuplicateChannels] extends [never] ? true : DuplicateChannels = true;
+void _noDuplicateChannels;
+
+/** Splits `"group:method"` into its parts. */
+export function splitChannel(channel: IpcChannel): { group: MuxApiGroup; method: string } {
+  const i = channel.indexOf(':');
+  return { group: channel.slice(0, i) as MuxApiGroup, method: channel.slice(i + 1) };
+}

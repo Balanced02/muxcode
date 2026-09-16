@@ -1,0 +1,249 @@
+// @vitest-environment jsdom
+// Account switcher (DESIGN §6.2): scope behaviour, which rows can be picked, keyboard, and what picking does per scope.
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AccountSwitcher } from '../../../../src/renderer/src/components/switcher/AccountSwitcher';
+import { accountInfo, scopeHint } from '../../../../src/renderer/src/components/switcher/switcherInfo';
+import { api } from '../../../../src/renderer/src/lib/api';
+import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
+import { useAppStore } from '../../../../src/renderer/src/state/appStore';
+import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
+import { nextSelectable, switcherRows, useSwitcherStore } from '../../../../src/renderer/src/state/switcherStore';
+import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
+import { account, flush, installDomPolyfills, limitedUsage, loadMockStores } from './helpers';
+
+const NOW = 1_800_000_000_000;
+
+describe('switcherRows (pure)', () => {
+  const accounts = [
+    account('a-claude', 'claude'),
+    account('a-work', 'claude-work', { identity: { email: 'work@example.com', organizationName: 'Acme Ltd' }, mcpServers: [{ name: 'sentry', source: 'user' }] }),
+    account('a-client', 'claude-client'),
+    account('a-ops', 'claude-ops', { status: 'needs_signin' }),
+  ];
+  const usage = { 'a-claude': limitedUsage('a-claude', NOW) };
+
+  it('This session: current, limited and disconnected rows are not selectable; the rest are', () => {
+    const rows = switcherRows({ accounts, usage, scope: 'session', currentAccountId: 'a-work', now: NOW });
+    expect(rows.map((r) => [r.account.alias, r.selectable])).toEqual([
+      ['claude', false],
+      ['claude-work', false],
+      ['claude-client', true],
+      ['claude-ops', false],
+    ]);
+    expect(rows[0]!.availability.kind).toBe('limited');
+    expect(rows[1]!.isCurrent).toBe(true);
+    expect(rows[3]!.disabledReason).toBe('claude-ops needs to be connected again');
+    expect(rows[2]!.availability.label).toBe('Available');
+  });
+
+  it('defaults: limited and disconnected accounts stay selectable, only the account already set is not', () => {
+    for (const scope of ['project', 'global'] as const) {
+      const rows = switcherRows({ accounts, usage, scope, currentAccountId: 'a-client', now: NOW });
+      expect(rows.map((r) => r.selectable)).toEqual([true, true, false, true]);
+      expect(rows[2]!.disabledReason).toBe('claude-client is already the default');
+    }
+  });
+
+  it("This session respects the project's allowed accounts", () => {
+    const rows = switcherRows({ accounts, usage: {}, scope: 'session', currentAccountId: 'a-work', allowedAccountIds: ['a-work', 'a-claude'], now: NOW });
+    expect(rows.find((r) => r.account.id === 'a-client')).toMatchObject({ selectable: false, disabledReason: "claude-client isn't allowed in this project" });
+    expect(rows.find((r) => r.account.id === 'a-claude')?.selectable).toBe(true);
+  });
+
+  it('searches alias, email, organisation and MCP server names', () => {
+    const q = (query: string) => switcherRows({ accounts, usage: {}, scope: 'global', query, now: NOW }).map((r) => r.account.alias);
+    expect(q('acme')).toEqual(['claude-work']);
+    expect(q('cw')).toEqual(['claude-work']);
+    expect(q('sentry')).toEqual(['claude-work']);
+    expect(q('ops')[0]).toBe('claude-ops');
+    expect(q('zzz')).toEqual([]);
+  });
+
+  it('nextSelectable skips disabled rows and wraps', () => {
+    const sel = [false, false, true, false, true];
+    expect(nextSelectable(sel, 0, 1)).toBe(2);
+    expect(nextSelectable(sel, 3, 1)).toBe(4);
+    expect(nextSelectable(sel, 5, 1)).toBe(2);
+    expect(nextSelectable(sel, 1, -1)).toBe(4);
+    expect(nextSelectable([false, false], 0, 1)).toBe(-1);
+  });
+
+  it('info footer and scope hint copy', () => {
+    const rows = switcherRows({ accounts, usage, scope: 'session', currentAccountId: 'a-work', now: NOW });
+    expect(accountInfo(rows[2]!, { scope: 'session', projectName: 'Harbor' })).toMatchObject({
+      title: 'Use claude-client for this session only',
+      detail: expect.stringContaining('Other sessions in Harbor keep the account they already use.'),
+    });
+    expect(accountInfo(rows[0]!, { scope: 'session' }).tone).toBe('warning');
+    expect(accountInfo(rows[1]!, { scope: 'session' }).title).toBe('claude-work already runs this session');
+    expect(scopeHint('session', { sessionsInProject: 4, totalSessions: 10 })).toBe('3 other sessions keep their own');
+    expect(scopeHint('session', { sessionsInProject: 2, totalSessions: 10 })).toBe('1 other session keeps their own');
+    expect(scopeHint('project', { sessionsInProject: 4, totalSessions: 10 })).toBe('4 sessions keep their own');
+  });
+});
+
+describe('AccountSwitcher (mock backend)', () => {
+  let disconnect: () => void;
+  beforeAll(async () => {
+    installDomPolyfills();
+    disconnect = await loadMockStores();
+  });
+  afterAll(() => disconnect());
+  beforeEach(() => {
+    window.location.hash = '#/s/conv-carer-home';
+    useProjectsStore.getState().select({ conversationId: 'conv-carer-home' });
+    useSwitcherStore.setState({ scope: 'session', query: '', renamingAccountId: null, renameRequested: false });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const renderOpen = (conversationId?: string) => {
+    const onOpenChange = vi.fn();
+    render(<AccountSwitcher open onOpenChange={onOpenChange} conversationId={conversationId} />);
+    return { onOpenChange, input: screen.getByRole('combobox', { name: 'Search accounts' }) };
+  };
+  const option = (alias: string) => screen.getAllByRole('option').find((o) => o.getAttribute('data-account-id') && within(o).queryByText(alias, { selector: 'span' }))!;
+
+  it('This session: claude-work (current, limited) and claude-ops (disconnected) are disabled; ↵ opens the handoff route', async () => {
+    const { onOpenChange, input } = renderOpen('conv-carer-home');
+    await flush();
+    expect(option('claude-work').getAttribute('aria-disabled')).toBe('true');
+    expect(option('claude-ops').getAttribute('aria-disabled')).toBe('true');
+    // The recommended account (the palette's suggestion) starts highlighted, not the first row in list order.
+    expect(option('claude-client').getAttribute('aria-selected')).toBe('true');
+    expect(input.getAttribute('aria-activedescendant')).toBe(option('claude-client').id);
+    expect(screen.getAllByTestId('switcher-recommended')).toHaveLength(1);
+    expect(within(option('claude-client')).getByTestId('switcher-recommended').textContent).toBe('Recommended');
+    expect(screen.getByTestId('switcher-scope-hint').textContent).toBe('3 other sessions keep their own');
+    expect(screen.getByTestId('switcher-info').textContent).toContain('Use claude-client for this session only');
+
+    // ↑ from claude-client skips the disabled claude-work row to claude; ↓ goes back.
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(option('claude').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('switcher-info').textContent).toContain('Use claude for this session only');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(option('claude-client').getAttribute('aria-selected')).toBe('true');
+
+    // Clicking a disabled row does nothing (it only highlights it for the info footer); ↑ goes back to claude-client.
+    fireEvent.click(option('claude-ops'));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByTestId('switcher-info').textContent).toContain('claude-ops needs to be connected again');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(option('claude-client').getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    await flush();
+    expect(window.location.hash).toBe('#/s/conv-carer-home/handoff/acc-claude-client');
+  });
+
+  it('the initial highlight is the account the palette suggests (⌘K meta, ⌘⇧A and the banner agree)', async () => {
+    const { buildCommands } = await import('../../../../src/renderer/src/components/palette/commands');
+    const { useUsageStore } = await import('../../../../src/renderer/src/state/usageStore');
+    const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home');
+    const meta = buildCommands({
+      route: { name: 'session', conversationId: 'conv-carer-home', tab: 'chat' },
+      summary,
+      project: useProjectsStore.getState().projects.find((p) => p.id === summary?.conversation.projectId),
+      projects: useProjectsStore.getState().projects,
+      accounts: useAccountsStore.getState().accounts,
+      usage: useUsageStore.getState().states,
+      theme: 'dark',
+    }).find((c) => c.id === 'switch-account')?.meta;
+    expect(meta).toBe('claude-work → claude-client');
+    const { onOpenChange, input } = renderOpen('conv-carer-home');
+    await flush();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(window.location.hash).toBe('#/s/conv-carer-home/handoff/acc-claude-client');
+    // With a query the best match leads instead.
+    cleanup();
+    const again = renderOpen('conv-carer-home');
+    await flush();
+    fireEvent.change(again.input, { target: { value: 'claude' } });
+    await flush();
+    expect(screen.queryAllByTestId('switcher-recommended')).toHaveLength(1);
+  });
+
+  it('Project default: limited rows are selectable and ↵ saves projects.update(defaultAccountId)', async () => {
+    const update = vi.spyOn(api.projects, 'update');
+    const { onOpenChange } = renderOpen('conv-carer-home');
+    await flush();
+    fireEvent.click(screen.getByRole('radio', { name: 'Project default' }));
+    await flush();
+    expect(useSwitcherStore.getState().scope).toBe('project');
+    // Harbor's default is claude-work: it shows "Default" and is the only row that can't be picked.
+    expect(option('claude-work').getAttribute('aria-disabled')).toBe('true');
+    expect(within(option('claude-work')).getByTestId('switcher-current').textContent).toBe('Default');
+    expect(option('claude-ops').getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(option('claude-ops'));
+    await act(async () => {
+      await flush(5);
+    });
+    expect(update).toHaveBeenCalledWith('proj-harbor', { defaultAccountId: 'acc-claude-ops' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(useProjectsStore.getState().projects.find((p) => p.id === 'proj-harbor')?.defaultAccountId).toBe('acc-claude-ops');
+    await api.projects.update('proj-harbor', { defaultAccountId: 'acc-claude-work' });
+  });
+
+  it('All new sessions: ↵ calls accounts.setDefault and updates the settings', async () => {
+    const setDefault = vi.spyOn(api.accounts, 'setDefault');
+    const { input } = renderOpen('conv-carer-home');
+    await flush();
+    fireEvent.click(screen.getByRole('radio', { name: 'All new sessions' }));
+    await flush();
+    fireEvent.change(input, { target: { value: 'client' } });
+    await flush();
+    expect(screen.getAllByRole('option').filter((o) => o.getAttribute('data-account-id')).map((o) => o.getAttribute('data-account-id'))).toEqual(['acc-claude-client']);
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await flush(5);
+    });
+    expect(setDefault).toHaveBeenCalledWith('acc-claude-client');
+    expect(useAppStore.getState().settings?.defaultAccountId).toBe('acc-claude-client');
+  });
+
+  it('without a session, This session is disabled and the scope starts at Project default', async () => {
+    useProjectsStore.setState({ selectedProjectId: 'proj-tempo', selectedConversationId: undefined });
+    renderOpen(undefined);
+    await flush();
+    expect(screen.getByRole('radio', { name: 'This session' }).hasAttribute('disabled')).toBe(true);
+    expect(useSwitcherStore.getState().scope).toBe('project');
+    expect(screen.getByTestId('switcher-info').textContent).toContain('Tempo');
+  });
+
+  it('inline rename from the palette request: invalid aliases are rejected, esc cancels without closing', async () => {
+    const update = vi.spyOn(useAccountsStore.getState(), 'update');
+    useSwitcherStore.getState().requestRename();
+    const { onOpenChange } = renderOpen('conv-carer-home');
+    await flush();
+    const field = screen.getByLabelText('New alias for claude-work') as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'Bad Alias' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toContain('lowercase');
+    fireEvent.change(field, { target: { value: 'claude' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(screen.getByRole('alert').textContent).toContain('already used');
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: 'Escape' });
+    await flush();
+    expect(useSwitcherStore.getState().renamingAccountId).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('New alias for claude-work')).toBeNull();
+  });
+
+  it('Connect another account… opens the sign-in dialog', async () => {
+    const { input } = renderOpen('conv-carer-home');
+    await flush();
+    fireEvent.change(input, { target: { value: 'connect' } });
+    await flush();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(useUiStore.getState().signIn).not.toBeNull();
+    useUiStore.getState().closeSignIn();
+  });
+});
