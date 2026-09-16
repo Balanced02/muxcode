@@ -3,12 +3,13 @@
 
 import {
   ArrowLeftRight, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
-  MessageSquarePlus, Moon, PencilLine, Settings, SquareTerminal, Sun, UserRoundPlus, Users, type LucideProps,
+  MessageSquarePlus, Moon, PencilLine, Settings, Shield, SquareTerminal, Sun, UserRoundPlus, Users, type LucideProps,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
-import type { Account, AccountUsageState, EffortLevel, Project, SessionSummary } from '@shared/models';
+import type { Account, AccountUsageState, EffortLevel, PermissionMode, Project, SessionSummary } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
 import { EFFORT_LEVELS, effortDescription, effortLabel } from '@shared/effort';
+import { ALL_MODES, MODE_META, modeLabel, nextMode } from '@shared/permissionModes';
 import { api, errorMessage } from '../../lib/api';
 import { effortView } from '../../lib/effort';
 import { plural, tildify } from '../../lib/format';
@@ -147,6 +148,44 @@ function effortCommands(summary: SessionSummary, current: Account | undefined): 
     meta: summary.conversation.effort == null ? 'Current effort' : "The model's default",
     icon: Gauge,
     run: set(null),
+  });
+  return out;
+}
+
+/**
+ * Permission-mode commands for a session (DESIGN §6.6, PERMISSION_SPEC §D6): every mode as "Permission mode: <label>" (bypass
+ * disabled with a reason unless allowed), plus "Cycle permission mode ⇧⇥" (mirrors the composer ⇧Tab). Runs
+ * `api.conversations.setPermissionMode`; main enforces the availability gate and any respawn.
+ */
+function permissionModeCommands(summary: SessionSummary, allowBypass: boolean): PaletteCommand[] {
+  const conversationId = summary.conversation.id;
+  const current = summary.live?.permissionMode ?? summary.conversation.permissionMode;
+  const set = (mode: PermissionMode) => () =>
+    api.conversations.setPermissionMode(conversationId, mode).catch(notifyError("Couldn't change the permission mode"));
+  const out: PaletteCommand[] = ALL_MODES.map((mode) => {
+    const meta = MODE_META[mode];
+    const disabled = mode === 'bypassPermissions' && !allowBypass;
+    return {
+      id: `set-permission-mode:${mode}`,
+      section: 'session',
+      label: `Permission mode: ${meta.title}`,
+      keywords: ['permission', 'mode', 'safety', 'ask', meta.title.toLowerCase()],
+      meta: disabled ? 'Enable in Settings › Permissions' : current === mode ? 'Current mode' : meta.description,
+      icon: Shield,
+      disabled,
+      run: disabled ? () => {} : set(mode),
+    };
+  });
+  const upcoming = nextMode(current, { allowBypass });
+  out.push({
+    id: 'cycle-permission-mode',
+    section: 'session',
+    label: 'Cycle permission mode',
+    keywords: ['permission', 'mode', 'cycle', 'next', 'shift tab'],
+    meta: `${modeLabel(current)} → ${modeLabel(upcoming)}`,
+    icon: Shield,
+    shortcut: '⇧⇥',
+    run: set(upcoming),
   });
   return out;
 }
@@ -299,6 +338,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       });
     }
     out.push(...effortCommands(summary, current));
+    out.push(...permissionModeCommands(summary, !!useAppStore.getState().settings?.allowBypassPermissions));
   }
 
   // ---- PROJECTS ----

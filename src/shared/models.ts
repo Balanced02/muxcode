@@ -2,7 +2,13 @@
 // All timestamps are epoch milliseconds.
 
 export type AccountId = string;
-export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';
+/**
+ * Claude Code permission mode for a session (CLI 2.1.273 enum; see docs/technical-findings.md permission-mode facts and
+ * src/shared/permissionModes.ts for the cycle order, availability and metadata helpers). Runtime behavior: auto classifies,
+ * bypassPermissions allows everything, dontAsk denies anything not pre-approved, the rest ask. bypassPermissions/dontAsk are
+ * not valid as settings.defaultPermissionMode.
+ */
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions' | 'dontAsk';
 /** Reasoning effort (`--effort`, apply_flag_settings `effortLevel`; the SDK's EffortLevel). `max` exists on select models only. */
 export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -342,7 +348,9 @@ export interface AppSettings {
   confirmCrossOrgSwitch: boolean;  // default true
   theme: 'system' | 'light' | 'dark';
   newAccountDirPrefix: string;     // default "<home>/.claude-" (absolute, resolved at use)
-  defaultPermissionMode: PermissionMode;  // default 'default'
+  defaultPermissionMode: PermissionMode;  // default 'default' (only default|acceptEdits|plan|auto are valid; see permissionModes.isDefaultableMode)
+  allowBypassPermissions?: boolean;       // opt-in launch gate for bypassPermissions mode; undefined = false (off). See docs/ARCHITECTURE.md §5.3 / §5.8
+  bypassConfirmed?: boolean;              // the in-app "Don't ask again" for the bypass confirmation dialog (NOT the CLI's own one-time consent)
   defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault); undefined = first ready account
   worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
   reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src

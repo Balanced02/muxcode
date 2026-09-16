@@ -7,9 +7,10 @@
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, GitBranch, Info, SquarePlus } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { EffortLevel, McpServerInfo } from '@shared/models';
+import type { EffortLevel, McpServerInfo, PermissionMode } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
 import { effortLabel } from '@shared/effort';
+import { DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { effortView } from '../../lib/effort';
 import { EffortControl } from '../session/EffortControl';
 import { api, errorMessage } from '../../lib/api';
@@ -75,6 +76,8 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   /** The effort picked in this popover; undefined = settings.defaultEffort (null = the model's default). */
   const [effortPick, setEffortPick] = useState<EffortLevel | null | undefined>();
   const settings = useAppStore((s) => s.settings);
+  /** Permission mode for the new session; starts from settings.defaultPermissionMode. */
+  const [modePick, setModePick] = useState<PermissionMode>('default');
   const [mcp, setMcp] = useState<Record<string, McpServerInfo[]>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -110,7 +113,9 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
     setEffortPick(undefined);   // … and on the default effort for new sessions
     // Read the stores at open time without subscribing: the default is chosen once per open.
     const p = useProjectsStore.getState().projects.find((x) => x.id === projectId);
-    setAccountId(defaultAccountFor(useAccountsStore.getState().accounts, useUsageStore.getState().states, p, useAppStore.getState().settings));
+    const openSettings = useAppStore.getState().settings;
+    setAccountId(defaultAccountFor(useAccountsStore.getState().accounts, useUsageStore.getState().states, p, openSettings));
+    setModePick(openSettings?.defaultPermissionMode ?? 'default');
   }, [open, projectId]);
 
   // Branches (worktree base) and MCP servers per account for this project's cwd.
@@ -197,6 +202,7 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
       const conversation = await api.conversations.create(project.id, {
         accountId,
         ...(chosenModel ? { model: chosenModel } : {}),
+        permissionMode: modePick,
         // Untouched: main applies settings.defaultEffort with the same clamp; a pick (Default = null) is sent as picked.
         ...(effortPick !== undefined ? { effort: effort.effective } : {}),
         title: name.trim().replace(/\s+/g, ' ') || undefined,
@@ -373,6 +379,21 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
                   {effortLabel(effort.requested)} isn't available for {effortModelName}; {effortLabel(effort.effective)} is used.
                 </p>
               ) : null}
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <FieldLabel as="div">Permission mode</FieldLabel>
+              <Select
+                aria-label="Permission mode"
+                value={modePick}
+                onValueChange={(v) => v && setModePick(v as PermissionMode)}
+                options={[...DEFAULT_MODES, ...(settings?.allowBypassPermissions ? (['bypassPermissions'] as const) : [])].map((m) => ({
+                  value: m,
+                  label: MODE_META[m].title,
+                  textValue: MODE_META[m].title,
+                  description: MODE_META[m].description,
+                }))}
+              />
             </div>
 
             <p className="flex gap-2 pt-0.5 text-[10.5px] leading-[1.5] text-text-3">

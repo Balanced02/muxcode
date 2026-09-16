@@ -212,7 +212,15 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 - **Composer:**
   - `surface` card with `border`, radius 12.
   - Placeholder "Ask Claude to change something…" (13.5 text-3).
-  - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; `● claude-work` AccountLabel; a round 28 px `primary` send button with an up-arrow. While running it becomes a stop square.
+  - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a round 28 px `primary` send button with an up-arrow. While running it becomes a stop square.
+- **Permission mode chip** (MuxCode addition, composer footer left of the AccountLabel; ARCHITECTURE §6, TF 5.9):
+  - `surface-2` + `border` pill, radius 6, a 12 px lucide icon plus the mode's short label 11/500 (icon + label from `permissionModes.MODE_META`).
+  - Colour by mode: **Ask** (default) muted text-2; **Accept edits** / **Auto** / **Don't ask** in a `warning` tint; **Plan** in `purple`;
+    **Bypass** in `error` with a `shield-off` icon.
+  - Click opens a menu of all six modes, each a row with its title and one-line description; an unavailable mode is disabled with the reason
+    ("Enable in Settings › Permissions" for Bypass; "Not available on this plan/model" for Auto).
+  - **⇧Tab** while the composer has focus cycles the available modes (Ask → Accept edits → Plan → Bypass* → Auto*, skipping the two unless
+    available; Don't ask is menu-only) with a small toast naming the new mode, exactly like the Claude Code TUI.
 - **Toasts:** a 360 px stack at the top right, 136 px from the top (below the title bar, the session header with its Session account chip, and the session toolbar), newest last. Never at the bottom: there they covered the composer's AccountLabel and Send / Stop (right panel hidden) or the terminal dock.
 - **Narrow windows (the 1002 × 640 minimum):** a toolbar's primary action and a footer's alerts never scroll out of view. Mission Control's filter tabs scroll in their own group (faded edge) with shorter labels ("Awaiting", "Review"), and its footer drops the worktrees note, then shows one alert plus "+N more". Modals end 24 px above the window bottom (their middle scrolls). The handoff footer always shows why Continue is disabled.
 - **Changes panel** (right, 360 px):
@@ -268,6 +276,17 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 - **Permission request:** an inline card above the composer, styled like a tool card with a warning left bar.
   - Tool + target, then buttons **Allow** (primary), **Always allow** (secondary, only when suggestions exist) and **Deny** (ghost).
   - Hints: ↵ allow, esc deny.
+- **Plan card (MuxCode addition; ARCHITECTURE §6, TF 5.9):** when the pending permission is an `ExitPlanMode` request, the prompt becomes a
+  distinct plan card in `purple`/planMode rather than the generic tool prompt. It renders the plan markdown (from the assistant's last message,
+  since the tool input carries no plan) and three actions, each with a keyboard shortcut: **Approve & auto-accept edits** (primary — switches the
+  session to Accept edits), **Approve & ask before edits** (secondary — switches to Ask), and **Keep planning** (ghost — stays in Plan; a small
+  field can carry feedback). The composer mode chip updates to the chosen mode once Claude acknowledges.
+- **Bypass confirmation (MuxCode addition):** the first time a session switches to **Bypass** (once the setting allows it) a confirmation dialog
+  appears — an `error`-toned warning "Claude will run tools and edit files without asking", a **Turn on Bypass** primary, a Cancel, and a
+  "Don't ask again" checkbox. The mode only changes after confirming (a session restart may follow, shown as the normal starting state).
+- **Mode badges (MuxCode addition):** the session header shows a subtle badge when the session runs in **Bypass** (`error` tint, `shield-off`) or
+  **Plan** (`purple`); the same badge appears on the sidebar Session row and the Mission Control card (see §6.8). Other modes show only the
+  composer chip.
 - **Availability banner** (B `smqda` style):
   - Pinned under the toolbar when the session account is limited or disconnected, with an hourglass icon.
   - Title: "claude-work isn't available for new requests".
@@ -361,7 +380,7 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 - **Search input.** A context chip on the right shows the session title and account.
 - **Sections:**
   - **ACCOUNTS:** Switch account for this session ⌘⇧A (meta `claude-work → claude`); Continue session with another account (meta "carries local context"); Add Claude account ("OAuth"); Rename account alias.
-  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show git changes (`6 files`); Commit changes; Stop / Interrupt.
+  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt.
   - **WORKSPACES:** Open workspace — <name> (mono path); New workspace ⌘N; Mission Control ⌘O.
   - **APP:** Accounts, Settings ⌘,, Toggle theme.
 - **Footer:** "✱ 10 commands" on the left; on the right "↵ Run", "⌘↵ Run in new session" and "esc Close".
@@ -395,6 +414,16 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 - **No projects:** folder icon tile, "Add a project folder to start working with Claude.", secondary **Add project…** (the header's **New project** stays the one primary button; the subline reads "No projects yet.").
 - **No additional accounts:** "Connect another authorised Claude account when you need a separate work or personal identity." **Add account**.
 - **Account disconnected:** "claude-work needs to be connected again before it can run new sessions." An account row with a warning outline and **Reconnect**.
+
+### 6.10 Settings › Permissions (MuxCode addition; ARCHITECTURE §6, TF 5.9)
+A section in Settings, in the design language (no .pen artboard).
+- **Default permission mode for new sessions:** a select over Ask / Accept edits / Plan / Auto only (Bypass and Don't ask are never defaults),
+  each option showing its one-line description. Sets `settings.defaultPermissionMode`; the New session popover inherits it.
+- **Allow bypass permissions mode:** a switch, off by default, wrapped in an `error`-toned danger card: "Lets sessions run every tool and edit
+  files without asking. Only enable this for trusted, sandboxed work." When off, Bypass is hidden from the ⇧Tab cycle and disabled in the
+  composer chip menu (with the reason). Turning it off while a session runs in Bypass drops that session back to Ask at its next idle point.
+- **Mode reference:** a compact list explaining each of the six modes in one line (Ask, Accept edits, Plan, Auto, Bypass, Don't ask), matching
+  the composer chip menu wording, so the danger of Bypass/Auto/Don't ask is legible before anyone picks it.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

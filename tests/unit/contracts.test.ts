@@ -294,11 +294,11 @@ describe('ARCHITECTURE §5.2 env / §5.3 binary, keychain, args', () => {
       itemExists(service: string, account: string): Promise<boolean>; listServices(): Promise<{ service: string; account: string }[]> }>();
     expectTypeOf<typeof Keychain.systemKeychain>().toEqualTypeOf<Keychain.KeychainProbe>();
 
-    expectTypeOf<typeof Args.sessionArgs>().toEqualTypeOf<(o: { model?: string; permissionMode: PermissionMode; resume?: string; forkSession?: boolean;
+    expectTypeOf<typeof Args.sessionArgs>().toEqualTypeOf<(o: { model?: string; permissionMode: PermissionMode; allowBypass?: boolean; resume?: string; forkSession?: boolean;
       sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null }) => string[]>();
     expectTypeOf<typeof Args.probeArgs>().toEqualTypeOf<() => string[]>();
     expectTypeOf<typeof Args.terminalArgs>().toEqualTypeOf<
-      (o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; effort?: EffortLevel | null }) => string[]>();
+      (o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; allowBypass?: boolean; effort?: EffortLevel | null }) => string[]>();
     expectTypeOf<typeof Args.oneShotArgs>().toEqualTypeOf<(o: { model: string }) => string[]>();
   });
 });

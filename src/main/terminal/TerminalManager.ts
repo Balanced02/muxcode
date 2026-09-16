@@ -330,6 +330,8 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     const binary = this.binaryPath();
     const env = buildTerminalEnv(this.o.baseEnv(), target, t.conversationId);   // throws for an invalid config dir, before anything stops
     const permissionMode = this.permissionModeOf(conversation);
+    // Bypass gate flag (TF 5.9): a bypass terminal only carries --allow-dangerously-skip-permissions when the Settings opt-in is on.
+    const allowBypass = this.o.settings?.().allowBypassPermissions === true;
     // Like SessionManager.continueOn: the conversation's model, else the newest real model in the source transcript (TF 3.5 step 4).
     let sourceModel = conversation.model ?? await this.tailModel(sourceSegment.transcriptPath);
     this.assertNotLimited(target, sourceModel);
@@ -366,8 +368,8 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
       const sessionId = this.newId();
       const transcriptPath = transcriptPathFor(target.configDir, env.HOME, cwd, sessionId);
       const args = forkable
-        ? terminalArgs({ resume: sourceSegment.transcriptPath, forkSession: true, sessionId, model, effort, permissionMode })
-        : terminalArgs({ sessionId, model, effort, permissionMode });
+        ? terminalArgs({ resume: sourceSegment.transcriptPath, forkSession: true, sessionId, model, effort, permissionMode, allowBypass })
+        : terminalArgs({ sessionId, model, effort, permissionMode, allowBypass });
       this.acquireLock(sessionId, t.id);
       newLockedSessionId = sessionId;
       t.accountId = target.id;
@@ -469,6 +471,8 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
       const latest = this.o.store.latestSegment(conversationId);
       const model = conversation.model;
       const permissionMode = this.permissionModeOf(conversation);
+      // Bypass gate flag (TF 5.9): only with the Settings opt-in, same rule as chat spawns.
+      const allowBypass = this.o.settings?.().allowBypassPermissions === true;
       const effort = effortForModel(conversation.effort, account.models, model);   // the chat's rule: clamped to the model on this account
 
       let sessionId: string;
@@ -481,12 +485,12 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
         if (this.disposed) throw new Error('Terminals are shut down');   // dispose() ran during the await and cannot see this terminal
         // A segment whose process never wrote anything has no transcript: resuming it would fail, so claim the same id instead.
         args = fs.existsSync(transcriptPath)
-          ? terminalArgs({ resume: sessionId, model, effort, permissionMode })
-          : terminalArgs({ sessionId, model, effort, permissionMode });
+          ? terminalArgs({ resume: sessionId, model, effort, permissionMode, allowBypass })
+          : terminalArgs({ sessionId, model, effort, permissionMode, allowBypass });
       } else {
         sessionId = this.newId();
         transcriptPath = transcriptPathFor(account.configDir, env.HOME, cwd, sessionId);
-        args = terminalArgs({ sessionId, model, effort, permissionMode });
+        args = terminalArgs({ sessionId, model, effort, permissionMode, allowBypass });
       }
 
       t = this.newTerminal(conversationId, 'claude', cols, rows, account.id);

@@ -1,8 +1,9 @@
 // AppSettings defaults and tolerant load (docs/ARCHITECTURE.md §5.1c). Used as `defaults` / `migrate` of the settings JsonStore
 // (<userData>/settings.json).
 
-import type { AppSettings, PermissionMode } from '@shared/models';
+import type { AppSettings } from '@shared/models';
 import { isEffortLevel } from '@shared/effort';
+import { isDefaultableMode } from '@shared/permissionModes';
 import { defaultReposRoots } from './repos/RecentRepos';
 
 /** Defaults for a home dir. `exists` decides which default repo roots are kept (inject for tests). */
@@ -17,6 +18,8 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     theme: 'system',
     newAccountDirPrefix: `${h}/.claude-`,
     defaultPermissionMode: 'default',
+    allowBypassPermissions: false,   // opt-in launch gate for bypassPermissions mode (docs/ARCHITECTURE.md §5.3 / §5.8)
+    bypassConfirmed: false,          // the in-app "Don't ask again" for the bypass confirmation dialog (NOT the CLI's own consent)
     worktreesRoot: `${h}/.muxcode/worktrees`,
     reposRoots: defaultReposRoots(h, exists),
     rightPanelOpen: true,
@@ -24,8 +27,6 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     defaultEffort: null,
   };
 }
-
-const PERMISSION_MODES: readonly PermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 
 /**
  * Merges a raw settings.json object over `defaults`, keeping only known keys with the right type (unknown keys and bad values
@@ -36,7 +37,6 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   const out: AppSettings = { ...defaults, reposRoots: [...defaults.reposRoots] };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   const r = raw as Record<string, unknown>;
-  const str = (v: unknown): v is string => typeof v === 'string';
   const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v !== '';
   // Paths must be absolute: a relative or `~` path would resolve against the process cwd, and a config dir built from it
   // would not be the exact absolute string the CLI hashes (ARCHITECTURE §0 rule 2, TF 1.3).
@@ -52,9 +52,10 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (bool(r.confirmCrossOrgSwitch)) out.confirmCrossOrgSwitch = r.confirmCrossOrgSwitch;
   if (r.theme === 'system' || r.theme === 'light' || r.theme === 'dark') out.theme = r.theme;
   if (absPath(r.newAccountDirPrefix)) out.newAccountDirPrefix = r.newAccountDirPrefix;
-  if (str(r.defaultPermissionMode) && (PERMISSION_MODES as readonly string[]).includes(r.defaultPermissionMode)) {
-    out.defaultPermissionMode = r.defaultPermissionMode as PermissionMode;
-  }
+  // Only default|acceptEdits|plan|auto are valid defaults for new sessions (research §Enum: bypassPermissions & dontAsk are not).
+  if (isDefaultableMode(r.defaultPermissionMode)) out.defaultPermissionMode = r.defaultPermissionMode;
+  if (bool(r.allowBypassPermissions)) out.allowBypassPermissions = r.allowBypassPermissions;
+  if (bool(r.bypassConfirmed)) out.bypassConfirmed = r.bypassConfirmed;
   if (nonEmpty(r.defaultAccountId)) out.defaultAccountId = r.defaultAccountId;
   if (absPath(r.worktreesRoot)) out.worktreesRoot = r.worktreesRoot;
   if (Array.isArray(r.reposRoots) && r.reposRoots.every(absPath)) out.reposRoots = [...r.reposRoots];

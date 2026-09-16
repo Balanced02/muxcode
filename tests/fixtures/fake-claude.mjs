@@ -19,10 +19,13 @@
 //                  claude_enterprise->enterprise, anything else->pro
 //
 // Control files in <configDir> (checked on every use, so tests can change them while a process runs)
-//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents   (beats FAKE_CLAUDE_SCENARIO)
+//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents | plan   (beats FAKE_CLAUDE_SCENARIO)
 //                       todo: a TodoWrite call (1 completed, 1 in progress, 1 pending), its tool_result, then a short reply
 //                       edit: an Edit call (no permission prompt) that really appends " // edited" to the first line of
 //                             FAKE_CLAUDE_EDIT_FILE (cwd-relative, default src/app.ts; a missing file is a tool error), then a reply
+//                       plan: writes a short plan as an assistant text block, then raises a real ExitPlanMode can_use_tool request whose
+//                             permission_suggestions offer BOTH setMode acceptEdits AND setMode default (research §6). Approving applies
+//                             the chosen setMode to the session mode; "keep planning" (deny) leaves it in plan and emits permission_denied.
 //                       agents: launches SYNTHETIC background work — one sub-agent + one dynamic workflow (3 phases) — emitting real
 //                             task_started / task_progress (workflow_progress) / task_notification / background_tasks_changed frames and
 //                             writing journal.jsonl + agent .meta.json + a run snapshot under the session dir; the tasks stay running
@@ -49,7 +52,10 @@
 //   FAKE_CLAUDE_AI_TITLE (after the first ok reply of a process, append an `ai-title` record with this title),
 //   FAKE_CLAUDE_LOG (append one JSON line per invocation: argv, cwd, CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENTRYPOINT, hasUser,
 //     hasHome, leakedKeys = CLAUDE*/ANTHROPIC_* minus the recipe's own keys, plus AI_AGENT/NODE_OPTIONS/DEBUG; pid),
-//     plus effort = the --effort value or null,
+//     plus effort = the --effort value or null, permissionMode = the --permission-mode value or null, and
+//     allowBypass = true when --allow-dangerously-skip-permissions (the bypass availability GATE) is present,
+//   FAKE_CLAUDE_SET_MODE_ERROR (when non-empty, every control set_permission_mode returns a control_response error with this exact
+//     text — used to exercise the host's revert-on-rejection path; the real §2 strings match /cannot set permission mode/i etc.),
 //   FAKE_USAGE_JSON, FAKE_MODELS_JSON, FAKE_CLAUDE_MAX_EFFORT,
 //   FAKE_LOGIN_AUTO_COMPLETE_MS (alias FAKE_LOGIN_DELAY_MS), FAKE_LOGIN_EMAIL, FAKE_LOGIN_ORG, FAKE_LOGIN_ORG_TYPE,
 //   FAKE_LOGIN_ACCOUNT_UUID, FAKE_LOGIN_ORG_UUID, FAKE_LOGIN_DISPLAY_NAME, FAKE_LOGIN_RESULT (success|fail)
@@ -216,6 +222,9 @@ function logInvocation() {
     leakedKeys,
     pid: process.pid,
     effort: argValue(ARGV, '--effort') ?? null,
+    // Permission mode + the bypass availability GATE (research §Bypass): the flag is `--allow-dangerously-skip-permissions`, a boolean.
+    permissionMode: argValue(ARGV, '--permission-mode') ?? null,
+    allowBypass: ARGV.includes('--allow-dangerously-skip-permissions'),
   };
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1219,6 +1228,7 @@ class Engine {
       else if (scenario === 'todo') await this.todoTurn(turn, started, promptText);
       else if (scenario === 'edit') await this.editTurn(turn, started, promptText);
       else if (scenario === 'agents') await this.agentsTurn(turn, started, promptText);
+      else if (scenario === 'plan') await this.planTurn(turn, started, promptText);
       else await this.okTurn(turn, started, promptText, userRec.uuid);
     } catch (e) {
       if (!(e instanceof Aborted)) throw e;
@@ -1493,6 +1503,86 @@ class Engine {
     }
     const reply = "Understood, I won't write the file.";
     const usage2 = this.usageFor(10, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+  }
+
+  // Scenario `plan`: write a short plan, then raise a real ExitPlanMode can_use_tool request offering BOTH setMode answers (research §6).
+  async planTurn(turn, started, promptText) {
+    const S = this.S;
+    const toolUseId = `toolu_${rand(12)}`;
+    const plan = [
+      "Here's my plan:",
+      '',
+      '1. Read the berth schedule and the availability model.',
+      '2. Add the availability check to the scheduler.',
+      '3. Update the README and add a unit test.',
+    ].join('\n');
+    const usage1 = this.usageFor(40, promptText.length);
+    // The plan text is the most recent assistant text (the host reads it from the transcript; ExitPlanMode input carries no plan, research §6).
+    await this.assistantMessage(
+      turn,
+      [
+        { type: 'text', text: plan },
+        { type: 'tool_use', id: toolUseId, name: 'ExitPlanMode', input: {} },
+      ],
+      { stopReason: 'tool_use', usage: usage1 },
+    );
+    const assistantUuid = S.lastUuid;
+    turn.pendingToolUseId = toolUseId;
+
+    let decision;
+    if (!S.stdioPermissions) {
+      decision = { behavior: 'deny', message: 'Plan approval is not available in non-interactive mode.' };
+    } else {
+      this.stateChanged('requires_action');
+      decision = await this.host.askPermission(turn, {
+        subtype: 'can_use_tool',
+        tool_name: 'ExitPlanMode',
+        display_name: 'Exit plan mode',
+        input: {},
+        description: 'Exit plan mode and start on the plan',
+        title: 'Claude is ready to start',
+        // BOTH documented answers (research §6): "approve & auto-accept edits" and "approve & keep asking".
+        permission_suggestions: [
+          { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+          { type: 'setMode', mode: 'default', destination: 'session' },
+        ],
+        tool_use_id: toolUseId,
+      });
+      if (turn.aborted || decision?.cancelled) throw new Aborted();
+      this.stateChanged('running');
+    }
+    turn.pendingToolUseId = null;
+
+    const behavior = decision?.behavior === 'allow' ? 'allow' : 'deny';
+    if (behavior === 'allow') {
+      for (const upd of Array.isArray(decision.updatedPermissions) ? decision.updatedPermissions : []) {
+        if (upd?.type === 'setMode' && PERMISSION_MODES.includes(upd.mode)) S.permissionMode = upd.mode;
+      }
+      const resultText = '[Plan Approved] The user approved your plan. You can now start coding.';
+      const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content: resultText }];
+      const rec = S.append('user', { message: { role: 'user', content: blocks }, sourceToolAssistantUUID: assistantUuid });
+      this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp });
+      await turn.pause();
+      const reply = `Plan approved. Starting the work in ${S.permissionMode} mode.`;
+      const usage2 = this.usageFor(12, 0);
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+      S.okTurns++;
+      this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+      return;
+    }
+
+    // Keep planning: a denial leaves the session in plan mode. The CLI marks it "[Plan Rejected] …".
+    const denyMessage = decision?.message || '[Plan Rejected] The user wants to keep refining the plan first.';
+    this.emit({ type: 'system', subtype: 'permission_denied', tool_name: 'ExitPlanMode', tool_use_id: toolUseId, message: denyMessage, session_id: S.sid, uuid: uuid() });
+    const blocks = [{ type: 'tool_result', content: denyMessage, is_error: true, tool_use_id: toolUseId }];
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult: `Error: ${denyMessage}`, sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: `Error: ${denyMessage}` });
+    await turn.pause();
+    const reply = 'Understood — I will keep planning and refine the approach.';
+    const usage2 = this.usageFor(12, 0);
     await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
     S.okTurns++;
     this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
@@ -1819,10 +1909,22 @@ function streamJsonMode(args) {
         if (engine.current) engine.current.abort();
         return success(id, { still_queued: queue.map((q) => q.uuid).filter(Boolean), ...(cancelled !== undefined ? { cancelled } : {}) });
       }
-      case 'set_permission_mode':
-        if (!PERMISSION_MODES.includes(req.mode)) return failure(id, `Invalid permission mode: ${req.mode}`);
+      case 'set_permission_mode': {
+        if (!PERMISSION_MODES.includes(req.mode)) {
+          // The real unknown-mode string (research §2); matches the host's /cannot set permission mode/i revert check.
+          return failure(id, `Cannot set permission mode: must be one of ${PERMISSION_MODES.join(', ')}`);
+        }
+        // Tests can force a mid-session rejection (research §2) to exercise the host's revert + notice path.
+        const forced = (env.FAKE_CLAUDE_SET_MODE_ERROR || '').trim();
+        if (forced) return failure(id, forced);
+        // bypassPermissions cannot be entered mid-session unless the process was LAUNCHED with the availability gate flag
+        // (`--allow-dangerously-skip-permissions`); the real error text is verified in research §2.
+        if (req.mode === 'bypassPermissions' && !args.has('--allow-dangerously-skip-permissions')) {
+          return failure(id, 'Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions');
+        }
         S.permissionMode = req.mode;
         return success(id, {});
+      }
       case 'set_model':
         S.model = !req.model || req.model === 'default' ? defaultModel() : req.model;
         return success(id, {});

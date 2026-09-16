@@ -1,0 +1,122 @@
+// Permission-mode helpers (docs/ARCHITECTURE.md §2 PermissionMode, docs/DESIGN.md §4 composer chip). Pure TS: no node/electron.
+//
+// Verified against CLI 2.1.273 (scratchpad/reports/permission-research.md):
+//  - Enum: default | acceptEdits | plan | auto | bypassPermissions | dontAsk. Runtime map: auto -> classify, bypassPermissions ->
+//    allow, dontAsk -> deny, else ask.
+//  - Shift+Tab cycle order (binary qXe): default -> acceptEdits -> plan -> [bypassPermissions if available] -> [auto if gated on] ->
+//    default. bypassPermissions sits right after plan; dontAsk is menu-only (NOT in the cycle).
+//  - Valid settings.defaultPermissionMode = default | acceptEdits | plan | auto ONLY (bypassPermissions & dontAsk are not valid defaults).
+
+import type { PermissionMode } from './models';
+
+export type { PermissionMode } from './models';
+
+/** Every permission mode. */
+export const ALL_MODES: readonly PermissionMode[] = [
+  'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions', 'dontAsk',
+];
+
+/**
+ * Shift+Tab cycle base order (mirrors the TUI qXe): default -> acceptEdits -> plan -> bypassPermissions -> auto -> default.
+ * bypassPermissions and auto are filtered out at cycle time by availableCycleModes when unavailable. dontAsk is NOT here (menu-only).
+ */
+export const CYCLE_ORDER: readonly PermissionMode[] = [
+  'default', 'acceptEdits', 'plan', 'bypassPermissions', 'auto',
+];
+
+/** The modes valid as settings.defaultPermissionMode (per research): never bypassPermissions or dontAsk. */
+export const DEFAULT_MODES: readonly PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto'];
+
+export interface ModeMeta {
+  title: string;
+  short: string;
+  description: string;
+  risk: 'low' | 'medium' | 'high';
+  icon: string;   // lucide icon name
+}
+
+export const MODE_META: Readonly<Record<PermissionMode, ModeMeta>> = {
+  default: {
+    title: 'Ask',
+    short: 'Ask',
+    description: 'Ask before running tools or editing files.',
+    risk: 'low',
+    icon: 'shield',
+  },
+  acceptEdits: {
+    title: 'Accept edits',
+    short: 'Edits',
+    description: 'Auto-accept file edits; still ask before other tools.',
+    risk: 'medium',
+    icon: 'pencil',
+  },
+  plan: {
+    title: 'Plan',
+    short: 'Plan',
+    description: 'Research and plan only; nothing runs until you approve the plan.',
+    risk: 'low',
+    icon: 'clipboard-list',
+  },
+  auto: {
+    title: 'Auto',
+    short: 'Auto',
+    description: 'Claude decides; asks only for actions it judges risky.',
+    risk: 'high',
+    icon: 'zap',
+  },
+  bypassPermissions: {
+    title: 'Bypass',
+    short: 'Bypass',
+    description: 'Run every tool and edit without asking. Dangerous.',
+    risk: 'high',
+    icon: 'shield-off',
+  },
+  dontAsk: {
+    title: "Don't ask",
+    short: "Don't ask",
+    description: 'Deny anything not already allowed, without prompting.',
+    risk: 'high',
+    icon: 'shield-x',
+  },
+};
+
+/** Availability derived from settings (allowBypassPermissions) plus any live derivation of auto support. */
+export interface ModeAvailability {
+  allowBypass: boolean;
+  autoAvailable?: boolean;   // only false removes auto; undefined/true keep it
+}
+
+/** CYCLE_ORDER minus bypassPermissions (unless allowBypass) and minus auto (only when autoAvailable === false). */
+export function availableCycleModes(a: ModeAvailability): PermissionMode[] {
+  return CYCLE_ORDER.filter((m) => {
+    if (m === 'bypassPermissions') return !!a.allowBypass;
+    if (m === 'auto') return a.autoAvailable !== false;
+    return true;
+  });
+}
+
+/**
+ * Shift+Tab: the next mode in availableCycleModes, wrapping. A `current` that is not in the available cycle (a menu-only mode
+ * such as dontAsk, or a cycle mode filtered out because it is unavailable) resolves to the first available mode.
+ */
+export function nextMode(current: PermissionMode, a: ModeAvailability): PermissionMode {
+  const avail = availableCycleModes(a);
+  const i = avail.indexOf(current);
+  if (i === -1) return avail[0]!;              // avail always contains default/acceptEdits/plan
+  return avail[(i + 1) % avail.length]!;
+}
+
+/** The human label for a mode (MODE_META title). */
+export function modeLabel(m: PermissionMode): string {
+  return MODE_META[m].title;
+}
+
+/** True when `v` is one of the six PermissionMode values. */
+export function isPermissionMode(v: unknown): v is PermissionMode {
+  return typeof v === 'string' && (ALL_MODES as readonly string[]).includes(v);
+}
+
+/** True when `v` is a mode valid as settings.defaultPermissionMode (default|acceptEdits|plan|auto). */
+export function isDefaultableMode(v: unknown): v is PermissionMode {
+  return typeof v === 'string' && (DEFAULT_MODES as readonly string[]).includes(v);
+}

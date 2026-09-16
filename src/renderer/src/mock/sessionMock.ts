@@ -412,7 +412,17 @@ export function createSessionMock(ctx: MockContext): SessionMock {
         }
       }
       const rest = s.pendingPermissions.filter((p) => p.requestId !== requestId);
-      ctx.setLive({ ...s, pendingPermissions: rest, phase: rest.length ? 'requires_action' : 'running' });
+      // A setMode update (an ExitPlanMode approval) changes the session's permission mode, like a CLI set_permission_mode.
+      const setMode = decision.behavior === 'allow'
+        ? (decision.updatedPermissions ?? []).find(
+            (u): u is { type: 'setMode'; mode: PermissionMode } => !!u && typeof u === 'object' && (u as { type?: unknown }).type === 'setMode',
+          )
+        : undefined;
+      if (setMode) {
+        c.permissionMode = setMode.mode;
+        ctx.touch(c);
+      }
+      ctx.setLive({ ...s, pendingPermissions: rest, phase: rest.length ? 'requires_action' : 'running', ...(setMode ? { permissionMode: setMode.mode } : {}) });
       const tool = itemsOf(id).find((i): i is ToolItem => i.kind === 'tool_use' && i.toolUseId === request.toolUseId);
       const script = waiting.get(requestId);
       waiting.delete(requestId);

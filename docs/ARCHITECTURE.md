@@ -152,7 +152,10 @@ All timestamps in the app are **epoch milliseconds**. The block below is the fil
 
 ```ts
 export type AccountId = string;
-export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';
+// Claude Code permission mode for a session (CLI 2.1.273 enum; see TF 5.9 and src/shared/permissionModes.ts for the ⇧Tab cycle order,
+// availability and metadata). Runtime: auto classifies, bypassPermissions allows everything, dontAsk denies anything not pre-approved, the
+// rest ask. bypassPermissions/dontAsk are not valid as settings.defaultPermissionMode (permissionModes.isDefaultableMode).
+export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions' | 'dontAsk';
 
 export interface AccountIdentity {
   accountUuid?: string; organizationUuid?: string;
@@ -470,7 +473,9 @@ export interface AppSettings {
   confirmCrossOrgSwitch: boolean;  // default true
   theme: 'system' | 'light' | 'dark';
   newAccountDirPrefix: string;     // default "<home>/.claude-" (absolute, resolved at use)
-  defaultPermissionMode: PermissionMode;  // default 'default'
+  defaultPermissionMode: PermissionMode;  // default 'default' (only default|acceptEdits|plan|auto are valid; permissionModes.isDefaultableMode)
+  allowBypassPermissions?: boolean;       // opt-in launch gate for bypassPermissions mode; undefined = false (off). See §5.3 / §5.8, TF 5.9
+  bypassConfirmed?: boolean;              // the in-app "Don't ask again" for the bypass confirmation dialog (NOT the CLI's one-time consent)
   defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault); undefined = first ready account
   worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
   reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
@@ -957,13 +962,13 @@ export function credentialsServiceName(configDir: string | null): string;       
 export interface KeychainProbe { itemExists(service: string, account: string): Promise<boolean>; listServices(): Promise<{ service: string; account: string }[]>; }
 export const systemKeychain: KeychainProbe;                                        // /usr/bin/security, attribute-only
 
-export function sessionArgs(o: { model?: string; permissionMode: PermissionMode; resume?: string; forkSession?: boolean;
+export function sessionArgs(o: { model?: string; permissionMode: PermissionMode; allowBypass?: boolean; resume?: string; forkSession?: boolean;
   sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[] }): string[];
 // -> ['--output-format','stream-json','--verbose','--input-format','stream-json','--permission-prompt-tool','stdio',
-//     '--permission-mode',mode, ('--model',m)?, ('--resume',r)?, '--fork-session'?, ('--session-id',id)?, '--include-partial-messages'?,
-//     ('--settings', JSON)?]
+//     '--permission-mode',mode, '--allow-dangerously-skip-permissions'?, ('--model',m)?, ('--resume',r)?, '--fork-session'?,
+//     ('--session-id',id)?, '--include-partial-messages'?, ('--settings', JSON)?]
 export function probeArgs(): string[];              // stream-json in/out + --verbose + --strict-mcp-config --mcp-config '{"mcpServers":{}}'
-export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode }): string[];
+export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; allowBypass?: boolean }): string[];
 // always includes --settings '{"autoContinueAtUsageLimit":false}'
 export function oneShotArgs(o: { model: string }): string[];   // handoff summary regeneration (§5.16)
 // -> stream-json in/out + --verbose + --no-session-persistence + --max-turns 1 + --permission-mode plan + --tools '' +
@@ -988,7 +993,12 @@ Implemented behaviour:
   call (missing/corrupt file = no items); `index.ts` uses it only for `MUXCODE_KEYCHAIN_FILE` in unpackaged builds (E2E).
 - **args:** `sessionArgs` appends `('--add-dir', d)*` after `--settings`. `sessionArgs`/`terminalArgs` throw when `sessionId` and `resume`
   are both set without `forkSession` (TF 3.4). `terminalArgs` order: `--resume`, `--fork-session`, `--session-id`, `--model`,
-  `--permission-mode`, `--settings`. No builder ever emits a system-prompt flag.
+  `--permission-mode`, `--allow-dangerously-skip-permissions`?, `--settings`. No builder ever emits a system-prompt flag.
+- **Bypass gate flag (TF 5.9):** `--permission-mode <mode>` is always passed. A builder pushes `--allow-dangerously-skip-permissions` — the
+  *availability gate*, never the bare `--dangerously-skip-permissions` (which would also force the mode) — **only when `permissionMode ===
+  'bypassPermissions' && allowBypass`**. `allowBypass` is `settings.allowBypassPermissions`, threaded through every spawn (send / resume /
+  continueOn / terminal `claude`). Any other mode, or `allowBypass` false, omits the flag. A session that never got the flag cannot enter
+  bypass mid-session (§5.8).
 
 ### 5.4 `claude/ClaudeProcess.ts`
 ```ts
@@ -1458,7 +1468,7 @@ export type PermissionDecision = Parameters<MuxApi['conversations']['respondPerm
 export interface SessionManagerOptions {
   store: ConversationStore; accounts: () => Account[]; binary: () => BinaryInfo; baseEnv: () => Record<string, string | undefined>;
   usage: UsageMonitor; index: TranscriptIndex; home: string;
-  git: GitService; activity: ActivityLog; settings: () => AppSettings;       // worktreesRoot, defaultPermissionMode, confirmCrossOrgSwitch
+  git: GitService; activity: ActivityLog; settings: () => AppSettings;       // worktreesRoot, defaultPermissionMode, allowBypassPermissions, confirmCrossOrgSwitch
   now?: () => number; newId?: () => string;                                  // newId: uuid v4 for --session-id
   mcpServers?: (account: Account, cwd: string) => Promise<McpServerInfo[]>;   // default accounts/mcp listMcpServers
   regenerate?: typeof regenerateWithClaude;                                  // injectable for tests
@@ -1640,6 +1650,24 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   suggestions", nothing is answered and the request stays pending. Only a checked `setMode` entry changes `permissionMode`; it is stored on
   the conversation like `setPermissionMode` (without a second control request), so a resume, `continueOn` and a Claude terminal start in
   it. The mock rejects the same.
+- **Permission modes / bypass (TF 5.9):** `setPermissionMode(id, mode)` stores `Conversation.permissionMode` and, when a process is live,
+  sends `set_permission_mode {mode}`, EXCEPT for bypass:
+  - `mode === 'bypassPermissions'` while `!settings.allowBypassPermissions` → reject with "Enable 'Allow bypass permissions' in Settings ›
+    Permissions first" and touch nothing (no persist, no process).
+  - `mode === 'bypassPermissions'`, allowed, but the live process was spawned WITHOUT the gate flag (a `spawnedWithBypassFlag` bit is tracked
+    on the live entry) → do NOT send `set_permission_mode` mid-turn; persist the mode and **respawn/resume at the next idle boundary** with the
+    gate flag (reuse the resume path: phase `starting`, a `system_note` "Restarting session to enable bypass permissions", keeping the
+    single-writer lock, model and effort). Respawn now if already idle; never mid-turn. (Turning `allowBypassPermissions` OFF while a session
+    runs in bypass does the reverse at the next idle boundary: drop to `default` and respawn without the flag, with a `notice`.)
+  - Any other mode → `set_permission_mode {mode}` live + persist, as before. `auto` switches live only when its gate is on;
+    `acceptEdits`/`plan`/`default`/`dontAsk` always switch live.
+  - **Revert on error:** a live `set_permission_mode` whose `control_response` is `subtype:"error"` with one of the known rejection strings
+    (TF 5.9 — disabled by settings/configuration, not launched with the flag, restricted mode, auto unavailable) REVERTS `live.state.permissionMode`
+    and the stored mode to the previous value and emits a `notice` (level `warn`) with the CLI message; the bypass-consent case appends the
+    remediation "run `claude --dangerously-skip-permissions` once in a terminal to accept the disclaimer".
+  - **Carry across spawns:** `permissionMode` already rides `Conversation.permissionMode` through resume, every `continueOn` handoff mode and
+    the terminal `claude` kind; each such spawn passes `allowBypass = settings.allowBypassPermissions` so a bypass session re-launches with the
+    gate flag (§5.3). The existing CLI-driven `setMode` (ExitPlanMode approval, "Always allow") still flows unchanged.
 - **Limits:** `rate_limit_event` → `usage.ingestRateLimitEvent` and `classifyRateLimitEvent` (a rejected block is kept for the turn; a
   warning sets `live.warning` and boosts the two best other ready accounts, as does `needsCandidateBoost`). `result` →
   `classifyResultFrame(…, lastEventBlock)`: a block sets phase `limited` + `live.limit`, adds one `limit` item (deduped by kind + resetsAt
@@ -2346,6 +2374,31 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - Mission Control card + sidebar `SessionRow`: a small running-agents indicator (icon + count) from `SessionSummary.backgroundTasks`.
   - `mockMux.ts` implements the three methods (a couple of running agents + a workflow, a timer advancing progress, honouring
     `stopBackgroundTask`) so the tab develops against the browser mock.
+- **Permission modes (renderer-session / renderer-home, additive; §5.8 · TF 5.9, DESIGN §4 · §6.1 · §6.6).** All mode metadata comes from
+  `src/shared/permissionModes.ts` (`MODE_META`, `CYCLE_ORDER`, `availableCycleModes`, `nextMode`, `modeLabel`) — no hardcoded lists.
+  - **Composer mode chip** (`session/composer/...`): a chip left of the AccountLabel showing the current mode's icon + label from `MODE_META`,
+    colour-coded (bypass in `error` with the `shield-off` icon, plan in `purple`, acceptEdits/auto/dontAsk in a `warning` tint, default muted).
+    Clicking it opens a menu of ALL modes (each with its description); a disabled item explains why (bypass: "Enable in Settings › Permissions";
+    auto when unavailable: "Not available on this plan/model"). It calls `sessionStore.setPermissionMode(id, mode)`.
+  - **⇧Tab in the composer** cycles modes via `nextMode` over `availableCycleModes({ allowBypass: settings.allowBypassPermissions, autoAvailable })`
+    (a small toast names the new mode), exactly like the TUI. ⇧Tab must not fire elsewhere or break normal Tab focus.
+  - **First switch to Bypass** in a session (allowed & `!settings.bypassConfirmed`): a confirmation dialog ("Claude will run tools and edit files
+    without asking") with a "Don't ask again" checkbox (persists `AppSettings.bypassConfirmed`). Only after confirm does the mode change / respawn
+    proceed.
+  - **Badges:** `SessionHeader`, the sidebar `SessionRow` and the Mission Control card show a subtle badge when a session runs in **Bypass**
+    (`error` tint) or **Plan** (`purple`); additive alongside the Agents pill.
+  - **Plan card:** in `PermissionPrompt`, when the pending request's `toolName` is `ExitPlanMode`, render a PLAN CARD (not the generic tool
+    prompt) whose markdown body is the most recent assistant text item (the `ExitPlanMode` input does not carry the plan; TF 5.9), with three
+    keyboard-shortcut actions and the exact host answers: **Approve & auto-accept edits** → `respondPermission` allow with
+    `updatedPermissions:[{type:'setMode',mode:'acceptEdits',destination:'session'}]`; **Approve & ask before edits** → allow with
+    `{type:'setMode',mode:'default',destination:'session'}`; **Keep planning** → deny `{message:'<feedback>'}` (mode stays plan). The mode
+    indicator updates from the resulting CLI `setMode`.
+  - **New session popover** (`home/NewSessionPopover`): a mode select defaulting to `settings.defaultPermissionMode`.
+  - **Command palette** (`palette` commands): "Permission mode: <label>" commands for the current session (like the effort commands) plus
+    "Cycle permission mode ⇧⇥".
+  - **Settings › Permissions** (`settings/SettingsView`): the default mode for new sessions (default|acceptEdits|plan|auto only), an "Allow
+    bypass permissions mode" toggle with a danger warning, and a one-line explanation of each mode.
+  - **Mock:** `mockMux.ts` carries the modes and a plan-approval scenario so the chip menu, ⇧Tab cycle and plan card develop against the browser mock.
 - **List | preview** (renderer-session Files tab, renderer-panels/renderer-session Git tab), self-persisting, one key per tab:
   ```tsx
   <SplitPane direction="horizontal" side="start" storageKey="filesTab.list" defaultSize={PANE_SIZES.listPreview.default}
@@ -2600,6 +2653,25 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   the `async_launched` "Running in background" tool card, and the Mission Control / sidebar running-agents indicator. `technical-findings.md`:
   new **TF 5.8** (task-frame shapes, `workflow_progress`, `stop_task`/`background_tasks` control requests, the per-session on-disk layout);
   TF 3.1 inventory rows cross-reference it. §7: fake CLI scenario `agents` (synthetic frames + journal/meta/snapshot files).
+
+- **permission modes (all six modes per session; §5.8 · TF 5.9).** Every Claude Code permission mode is exposed per session with ⇧Tab cycling
+  like the TUI, opt-in Bypass (launch gate flag + respawn), a plan-approval card, and safety cues. §2: `PermissionMode` gains `'auto'` and
+  `'dontAsk'` (now `default|acceptEdits|plan|auto|bypassPermissions|dontAsk`); `AppSettings.allowBypassPermissions?` (opt-in gate, default off)
+  and `AppSettings.bypassConfirmed?` (the in-app "Don't ask again"). New pure helper `src/shared/permissionModes.ts` (`ALL_MODES`,
+  `CYCLE_ORDER`, `DEFAULT_MODES`, `MODE_META`, `availableCycleModes`, `nextMode`, `modeLabel`, `isPermissionMode`, `isDefaultableMode`);
+  `settings.ts`/`SessionManager.ts` import its validators (`defaultPermissionMode` stays `isDefaultableMode`: default|acceptEdits|plan|auto).
+  §5.3: `sessionArgs`/`terminalArgs` gain `allowBypass?`; the *availability gate* `--allow-dangerously-skip-permissions` (never the bare
+  `--dangerously-skip-permissions`) is pushed only when `bypassPermissions && allowBypass`. §5.8: `setPermissionMode` gates bypass on the
+  setting, respawns/resumes at an idle boundary with the gate flag when the live process lacks it (never mid-turn), reverts the indicator + a
+  `warn` notice on a known rejection string, and carries the mode + gate flag across resume/continueOn/terminal; the ExitPlanMode `setMode`
+  answers and "Always allow" still flow. §6: composer mode chip + ⇧Tab cycle + toast, first-bypass confirmation, SessionHeader/sidebar/Mission
+  Control Bypass/Plan badges, the ExitPlanMode plan card (three host answers), New session mode select, palette "Permission mode: <label>" +
+  "Cycle permission mode ⇧⇥", Settings › Permissions (default mode + allow-bypass toggle), and mock modes/plan scenario. `technical-findings.md`:
+  new **TF 5.9** (the two bypass flags + SDK argv mapping, exact mid-session rejection strings, managed `disableBypassPermissionsMode`/
+  `disableAutoMode` keys, the `qXe` ⇧Tab order + labels/ranks, ExitPlanMode host answers and that its input omits the plan, and that no init
+  field lists available modes). DESIGN §4/§6.1/§6.6: the composer mode chip, the plan card and Settings › Permissions. §7: fake CLI accepts
+  `--allow-dangerously-skip-permissions`, rejects a mid-session bypass switch when unlaunched with it (real error text), supports auto/dontAsk,
+  and a `plan` scenario emitting a real ExitPlanMode request.
 
 ### 9.4 UI revision 1 (owner feedback, see DESIGN.md §0)
 - **`Conversation.titleSource: 'auto' | 'user'`** (additive; default `'auto'`).

@@ -50,6 +50,24 @@ describe('sessionArgs', () => {
   it('rejects --session-id with --resume but without --fork-session (TF 3.4)', () => {
     expect(() => sessionArgs({ permissionMode: 'default', resume: 'a', sessionId: 'b' })).toThrow(/forkSession/);
   });
+
+  it('the bypass availability GATE is pushed ONLY when in bypass AND the opt-in is on, and never the bare flag', () => {
+    // bypass + allowBypass -> the gate flag (never the bare --dangerously-skip-permissions), right after --permission-mode.
+    const withGate = sessionArgs({ permissionMode: 'bypassPermissions', allowBypass: true, sessionId: 'aaaa' });
+    expect(withGate).toContain('--allow-dangerously-skip-permissions');
+    expect(withGate).not.toContain('--dangerously-skip-permissions');
+    expect(withGate[withGate.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
+    expect(withGate.indexOf('--allow-dangerously-skip-permissions')).toBe(withGate.indexOf('--permission-mode') + 2);
+
+    // bypass but the opt-in is off / missing -> no gate flag (the session still runs, just without the flag).
+    expect(sessionArgs({ permissionMode: 'bypassPermissions', allowBypass: false })).not.toContain('--allow-dangerously-skip-permissions');
+    expect(sessionArgs({ permissionMode: 'bypassPermissions' })).not.toContain('--allow-dangerously-skip-permissions');
+
+    // allowBypass with any non-bypass mode -> no gate flag (the flag rides only with bypassPermissions).
+    for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk'] as const) {
+      expect(sessionArgs({ permissionMode: mode, allowBypass: true })).not.toContain('--allow-dangerously-skip-permissions');
+    }
+  });
 });
 
 describe('probeArgs', () => {
@@ -76,6 +94,15 @@ describe('terminalArgs', () => {
     const a = terminalArgs({ resume: 'x', model: 'm', permissionMode: 'plan' }).join(' ');
     expect(a).not.toMatch(/stream-json|--print|-p\b|system-prompt/);
     expect(() => terminalArgs({ resume: 'a', sessionId: 'b' })).toThrow(/forkSession/);
+  });
+
+  it('carries the bypass gate flag only for a bypass Claude terminal with the opt-in on', () => {
+    const withGate = terminalArgs({ sessionId: 'cccc', permissionMode: 'bypassPermissions', allowBypass: true });
+    expect(withGate).toContain('--allow-dangerously-skip-permissions');
+    expect(withGate).not.toContain('--dangerously-skip-permissions');
+    expect(withGate[withGate.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
+    expect(terminalArgs({ permissionMode: 'bypassPermissions', allowBypass: false })).not.toContain('--allow-dangerously-skip-permissions');
+    expect(terminalArgs({ permissionMode: 'acceptEdits', allowBypass: true })).not.toContain('--allow-dangerously-skip-permissions');
   });
 });
 

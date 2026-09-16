@@ -11,6 +11,7 @@ describe('settings defaults (§5.1c)', () => {
     expect(d).toEqual({
       onboardingComplete: false, claudeBinary: 'bundled', idlePollMinutes: 10, warnThresholdPct: 85, confirmCrossOrgSwitch: true,
       theme: 'system', newAccountDirPrefix: `${HOME}/.claude-`, defaultPermissionMode: 'default',
+      allowBypassPermissions: false, bypassConfirmed: false,
       worktreesRoot: `${HOME}/.muxcode/worktrees`, reposRoots: [`${HOME}/Projects`, `${HOME}/code`], rightPanelOpen: true, offerShellAliases: true,
       defaultEffort: null,
     });
@@ -29,11 +30,12 @@ describe('settings defaults (§5.1c)', () => {
     expect(migrateSettings([1, 2], d)).toEqual(d);
     const m = migrateSettings({
       onboardingComplete: true, theme: 'dark', defaultAccountId: 'acc-1', reposRoots: [`${HOME}/work`], rightPanelOpen: false,
-      warnThresholdPct: 90, defaultPermissionMode: 'plan', unknownKey: 1,
+      warnThresholdPct: 90, defaultPermissionMode: 'plan', allowBypassPermissions: true, bypassConfirmed: true, unknownKey: 1,
     }, d);
-    expect(m).toEqual({ ...d, onboardingComplete: true, theme: 'dark', defaultAccountId: 'acc-1', reposRoots: [`${HOME}/work`], rightPanelOpen: false, warnThresholdPct: 90, defaultPermissionMode: 'plan' });
+    expect(m).toEqual({ ...d, onboardingComplete: true, theme: 'dark', defaultAccountId: 'acc-1', reposRoots: [`${HOME}/work`], rightPanelOpen: false, warnThresholdPct: 90, defaultPermissionMode: 'plan', allowBypassPermissions: true, bypassConfirmed: true });
+    // `auto` is a valid default (default|acceptEdits|plan|auto), so it survives; the rest of the object is junk and falls back.
     const bad = migrateSettings({ theme: 'blue', idlePollMinutes: -1, warnThresholdPct: 150, reposRoots: ['', 3], defaultPermissionMode: 'auto', worktreesRoot: '', claudeBinary: 'x' }, d);
-    expect(bad).toEqual(d);
+    expect(bad).toEqual({ ...d, defaultPermissionMode: 'auto' });
     // defaults are not aliased
     m.reposRoots.push('/tmp/x');
     expect(d.reposRoots).toEqual([]);
@@ -76,5 +78,27 @@ describe('settings defaults (§5.1c)', () => {
     expect(migrateSettings({ ...high, defaultEffort: null }, d).defaultEffort).toBeNull();
     expect(migrateSettings({ ...high, defaultEffort: undefined }, d).defaultEffort).toBeNull();
     for (const bad of ['ultra', 'High', 3, true, {}]) expect(migrateSettings({ defaultEffort: bad }, d).defaultEffort).toBeNull();
+  });
+
+  it('defaultPermissionMode accepts default|acceptEdits|plan|auto only (never bypassPermissions or dontAsk)', () => {
+    const d = defaultSettings(HOME, () => false);
+    for (const m of ['default', 'acceptEdits', 'plan', 'auto'] as const) {
+      expect(migrateSettings({ defaultPermissionMode: m }, d).defaultPermissionMode).toBe(m);
+    }
+    // bypassPermissions & dontAsk are not valid defaults (research §Enum): they fall back to the default's value.
+    for (const bad of ['bypassPermissions', 'dontAsk', 'manual', 'Default', 3, null, {}]) {
+      expect(migrateSettings({ defaultPermissionMode: bad }, d).defaultPermissionMode).toBe('default');
+    }
+  });
+
+  it('allowBypassPermissions and bypassConfirmed: booleans only, default false, clearable', () => {
+    const d = defaultSettings(HOME, () => false);
+    expect(d.allowBypassPermissions).toBe(false);
+    expect(d.bypassConfirmed).toBe(false);
+    const on = migrateSettings({ allowBypassPermissions: true, bypassConfirmed: true }, d);
+    expect(on).toMatchObject({ allowBypassPermissions: true, bypassConfirmed: true });
+    // a non-boolean is ignored (keeps the default); undefined clears back to the default false in an updateSettings patch
+    for (const bad of ['true', 1, null, {}]) expect(migrateSettings({ allowBypassPermissions: bad }, d).allowBypassPermissions).toBe(false);
+    expect(migrateSettings({ ...on, allowBypassPermissions: undefined, bypassConfirmed: undefined }, d)).toMatchObject({ allowBypassPermissions: false, bypassConfirmed: false });
   });
 });

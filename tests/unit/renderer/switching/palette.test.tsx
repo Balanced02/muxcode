@@ -8,6 +8,7 @@ import { CommandPalette } from '../../../../src/renderer/src/components/palette/
 import { buildCommands, suggestAccount } from '../../../../src/renderer/src/components/palette/commands';
 import { fuzzyScore } from '../../../../src/renderer/src/components/palette/fuzzy';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
+import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import {
   PALETTE_RECENT_KEY, flattenSections, rankCommands, usePaletteStore, type RankableCommand,
 } from '../../../../src/renderer/src/state/paletteStore';
@@ -224,6 +225,40 @@ describe('CommandPalette (mock backend)', () => {
     expect(meta(base)).toBeUndefined();   // transcript not loaded: no count at all
     expect(meta({ ...base, messageCount: 0 })).toBeUndefined();
     for (const c of buildCommands({ ...base, messageCount: 14 })) expect(c.meta ?? '').not.toMatch(/segment/);
+  });
+
+  it('permission-mode commands: one per mode, bypass gated by the Settings opt-in, plus Cycle ⇧⇥ (PERMISSION_SPEC §D6)', () => {
+    const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home')!;
+    const base = {
+      route: { name: 'session' as const, conversationId: 'conv-carer-home', tab: 'chat' as const },
+      summary,
+      projects: useProjectsStore.getState().projects,
+      accounts: useAccountsStore.getState().accounts,
+      usage: useUsageStore.getState().states,
+      theme: 'dark' as const,
+    };
+    const current = useAppStore.getState().settings!;
+    const build = (allowBypass: boolean) => {
+      useAppStore.setState({ settings: { ...current, allowBypassPermissions: allowBypass } });
+      return buildCommands(base);
+    };
+    try {
+      const off = build(false);
+      const modeCmds = off.filter((c) => c.id.startsWith('set-permission-mode:'));
+      expect(modeCmds.map((c) => c.id)).toEqual(
+        ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions', 'dontAsk'].map((m) => `set-permission-mode:${m}`));
+      expect(off.find((c) => c.id === 'set-permission-mode:default')!.label).toBe('Permission mode: Ask');
+      const bypassOff = off.find((c) => c.id === 'set-permission-mode:bypassPermissions')!;
+      expect(bypassOff.disabled).toBe(true);
+      expect(bypassOff.meta).toMatch(/Enable in Settings/);
+      const cycle = off.find((c) => c.id === 'cycle-permission-mode')!;
+      expect(cycle.label).toBe('Cycle permission mode');
+      expect(cycle.shortcut).toBe('⇧⇥');
+      // with the opt-in on, bypass becomes selectable
+      expect(build(true).find((c) => c.id === 'set-permission-mode:bypassPermissions')!.disabled).toBeFalsy();
+    } finally {
+      useAppStore.setState({ settings: current });
+    }
   });
 
   it('outside a session the session commands disappear and "Set default account" opens the switcher', () => {

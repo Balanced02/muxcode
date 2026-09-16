@@ -8,6 +8,7 @@ import type { Account, SessionSummary } from '@shared/models';
 import { cn } from '../../lib/cn';
 import { timeAgo } from '../../lib/format';
 import { AccountMonogram } from '../ui/Account';
+import { PermissionModeBadge, permissionModeBadge } from '../session/PermissionModeBadge';
 import { SessionStatusMark } from './SessionStatusMark';
 import { SESSION_MARK_LABEL, sessionMark } from './sidebarModel';
 import { pointBelow, type MenuPoint } from './PointerMenu';
@@ -47,9 +48,12 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
 
   const ago = timeAgo(conversation.updatedAt, now);
   const agents = summary.backgroundTasks?.running ?? 0;
+  const mode = summary.live?.permissionMode ?? conversation.permissionMode;
+  const modeBadge = permissionModeBadge(mode);
   const label = [
     title,
     SESSION_MARK_LABEL[mark],
+    modeBadge ? `${modeBadge.label} mode` : '',
     agents > 0 ? `${agents} background ${agents === 1 ? 'agent' : 'agents'} running` : '',
     account?.alias,
     timeAgo(conversation.updatedAt, now, 'long'),
@@ -82,6 +86,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
       <span className="min-w-0 flex-1 truncate py-1" title={title} data-session-title>
         {title}
       </span>
+      {modeBadge && <PermissionModeBadge mode={mode} iconOnly />}
       {agents > 0 && (
         <span
           aria-hidden

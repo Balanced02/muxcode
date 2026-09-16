@@ -17,6 +17,7 @@ import { useProjectsStore } from '../../state/projectsStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
 import { AccountTag } from '../ui/Account';
+import { PermissionModeBadge, permissionModeBadge } from '../session/PermissionModeBadge';
 import { Button } from '../ui/Button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/DropdownMenu';
 import { IconButton } from '../ui/IconButton';
@@ -347,13 +348,15 @@ export function SessionCard({ summary, account, now, projectName, onOpen }: Sess
   const idle = s.status === 'idle';
   const activity = activityLine(s);
   const agents = s.backgroundTasks?.running ?? 0;
+  const mode = s.live?.permissionMode ?? s.conversation.permissionMode;
+  const modeBadge = permissionModeBadge(mode);
   const changes = s.changes && s.changes.files > 0 ? `${s.changes.files} ${s.changes.files === 1 ? 'file' : 'files'} · +${s.changes.additions} ${MINUS}${s.changes.deletions}` : '';
   const stats = s.status === 'awaiting' && s.activity?.kind === 'question' ? 'paused on question' : changes;
   return (
     <button
       type="button"
       onClick={onOpen}
-      aria-label={`${s.conversation.title}, ${projectName}, ${MISSION_STATUS_LABELS[s.status]}${account ? `, ${account.alias}` : ''}`}
+      aria-label={`${s.conversation.title}, ${projectName}, ${MISSION_STATUS_LABELS[s.status]}${modeBadge ? `, ${modeBadge.label} mode` : ''}${account ? `, ${account.alias}` : ''}`}
       data-testid="mission-card"
       data-conversation-id={s.conversation.id}
       className={cn(
@@ -386,6 +389,7 @@ export function SessionCard({ summary, account, now, projectName, onOpen }: Sess
         )}
         <span className="flex min-w-0 items-center gap-2">
           {account ? <AccountTag account={account} /> : <span className="text-[10px] text-text-4">no account</span>}
+          {modeBadge && <PermissionModeBadge mode={mode} iconOnly />}
           {agents > 0 && (
             <span
               className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-surface-2 px-1.5 py-0.5 text-[9.5px] font-medium text-text-3"

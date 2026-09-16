@@ -10,8 +10,9 @@ const availability = async (mux: ReturnType<typeof createMockMux>) => {
 
 describe('mock scenarios', () => {
   it('lists the scenario names', () => {
-    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running']);
+    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan']);
     expect(isMockScenario('limited')).toBe(true);
+    expect(isMockScenario('plan')).toBe(true);
     expect(isMockScenario('nope')).toBe(false);
   });
 
@@ -53,6 +54,24 @@ describe('mock scenarios', () => {
     const summary = (await mux.projects.summaries()).find((s) => s.conversation.id === 'conv-carer-home');
     expect(summary).toMatchObject({ status: 'running', activity: { kind: 'tool', text: 'bash npm test -- CarerHome' } });
     expect((await availability(mux))['claude-work']).toBe('available');
+  });
+
+  it('plan: the main session is paused on an ExitPlanMode request offering both setMode answers, with bypass enabled', async () => {
+    const mux = createMockMux({ scenario: 'plan' });
+    const opened = await mux.conversations.open('conv-carer-home');
+    expect(opened.conversation.permissionMode).toBe('plan');
+    expect(opened.live.phase).toBe('requires_action');
+    expect(opened.live.permissionMode).toBe('plan');
+    const req = opened.live.pendingPermissions[0];
+    expect(req?.toolName).toBe('ExitPlanMode');
+    expect(req?.suggestions).toEqual([
+      { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+      { type: 'setMode', mode: 'default', destination: 'session' },
+    ]);
+    // the plan text Claude wrote is in the transcript (the plan card reads the latest assistant text)
+    expect(opened.items.some((i) => i.kind === 'assistant_text' && i.text.includes('the plan'))).toBe(true);
+    // bypass is enabled so the whole permission-mode UI is demoable at ?mock=plan
+    expect((await mux.app.getInfo()).settings.allowBypassPermissions).toBe(true);
   });
 
   it('empty: one account, no workspaces, sessions or activity; recent repos remain', async () => {

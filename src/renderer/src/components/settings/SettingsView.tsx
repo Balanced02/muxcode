@@ -3,9 +3,10 @@
 // defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · appearance ·
 // about (version, data folder) + re-run setup.
 
-import { FolderOpen, FolderPlus, RefreshCw, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { FolderOpen, FolderPlus, RefreshCw, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { AppSettings, PermissionMode } from '@shared/models';
+import { ALL_MODES, DEFAULT_MODES } from '@shared/permissionModes';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { tildify } from '../../lib/format';
@@ -32,7 +33,9 @@ export const PERMISSION_MODE_LABELS: Readonly<Record<PermissionMode, { label: st
   default: { label: 'Ask before edits', description: 'Claude asks before editing files or running commands' },
   acceptEdits: { label: 'Accept edits', description: 'File edits apply without asking; commands still ask' },
   plan: { label: 'Plan mode', description: 'Claude plans and reads, but does not change anything' },
-  bypassPermissions: { label: 'Bypass permissions', description: 'Nothing asks first. Use only in sandboxes' },
+  auto: { label: 'Auto', description: 'Claude decides, and only asks before actions it judges risky' },
+  bypassPermissions: { label: 'Bypass permissions', description: 'Nothing asks first — use only in a sandbox or throwaway worktree' },
+  dontAsk: { label: "Don't ask", description: 'Denies anything not already allowed, without asking' },
 };
 
 export function SettingsView() {
@@ -109,6 +112,8 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
         </Section>
 
         <DefaultsSection settings={settings} home={home} />
+
+        <PermissionsSection settings={settings} />
 
         <Section title="Appearance">
           <Row label="Theme" description="System follows the macOS appearance. Light and Dark keep MuxCode in one theme.">
@@ -348,15 +353,6 @@ function DefaultsSection({ settings, home }: { settings: AppSettings; home?: str
           ]}
         />
       </Row>
-      <Row label="Permission mode" description={PERMISSION_MODE_LABELS[settings.defaultPermissionMode].description}>
-        <Select
-          className="w-[240px]"
-          aria-label="Default permission mode"
-          value={settings.defaultPermissionMode}
-          onValueChange={(v) => void updateSettings({ defaultPermissionMode: v as PermissionMode })}
-          options={(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((m) => ({ value: m, label: PERMISSION_MODE_LABELS[m].label }))}
-        />
-      </Row>
       <Row label="Worktrees folder" description="Where “Create git worktree” puts new worktrees, one folder per repository.">
         <PathBox path={settings.worktreesRoot} home={home} placeholder="Not set" />
         <Button
@@ -403,6 +399,59 @@ function DefaultsSection({ settings, home }: { settings: AppSettings; home?: str
           onCheckedChange={(v) => void updateSettings({ offerShellAliases: v })}
         />
       </Row>
+    </Section>
+  );
+}
+
+function PermissionsSection({ settings }: { settings: AppSettings }) {
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const allowBypass = !!settings.allowBypassPermissions;
+  // Only default | acceptEdits | plan | auto are valid defaults (bypass & dontAsk are never defaults; permissionModes.isDefaultableMode).
+  const defaultMode = DEFAULT_MODES.includes(settings.defaultPermissionMode) ? settings.defaultPermissionMode : 'default';
+
+  const toggleBypass = async (on: boolean) => {
+    // Turning it off also clears the one-time confirmation, so the warning shows again next time it is enabled.
+    await updateSettings(on ? { allowBypassPermissions: true } : { allowBypassPermissions: false, bypassConfirmed: false });
+  };
+
+  return (
+    <Section title="Permissions">
+      <Row label="Default for new sessions" description={PERMISSION_MODE_LABELS[defaultMode].description}>
+        <Select
+          className="w-[240px]"
+          aria-label="Default permission mode"
+          value={defaultMode}
+          onValueChange={(v) => void updateSettings({ defaultPermissionMode: v as PermissionMode })}
+          options={DEFAULT_MODES.map((m) => ({ value: m, label: PERMISSION_MODE_LABELS[m].label }))}
+        />
+      </Row>
+      <Row>
+        <Switch
+          label="Allow bypass permissions mode"
+          description="Lets a session skip every permission prompt and run tools and edit files without asking. Off by default; each session still confirms the first time it switches to Bypass."
+          checked={allowBypass}
+          onCheckedChange={(v) => void toggleBypass(v)}
+        />
+      </Row>
+      {allowBypass && (
+        <div className="px-3 py-3">
+          <Banner tone="error" icon={ShieldAlert} title="Bypass runs without asking">
+            A session in Bypass permissions mode edits files and runs commands with no confirmation. Use it only in a sandbox or a
+            worktree you can throw away.
+          </Banner>
+        </div>
+      )}
+      <div className="flex flex-col gap-1.5 px-4 py-3.5">
+        <div className="text-[13px] font-medium text-text">What each mode does</div>
+        <dl className="mt-0.5 flex flex-col gap-1.5">
+          {ALL_MODES.map((m) => (
+            <div key={m} className="flex flex-wrap gap-x-2 text-[12px] leading-relaxed">
+              <dt className="min-w-[130px] font-medium text-text">{PERMISSION_MODE_LABELS[m].label}</dt>
+              <dd className="min-w-0 flex-1 text-text-2">{PERMISSION_MODE_LABELS[m].description}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
     </Section>
   );
 }

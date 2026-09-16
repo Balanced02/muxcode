@@ -14,6 +14,7 @@ import { IconButton } from '../ui/IconButton';
 import { Spinner } from '../ui/Spinner';
 import { runningPillSummary, runningPillText } from './agents/agentsModel';
 import { ModelEffortPicker } from './ModelEffortPicker';
+import { PermissionModeBadge } from './PermissionModeBadge';
 import { Skeleton } from '../ui/Surfaces';
 
 export interface SessionHeaderProps {
@@ -56,6 +57,8 @@ export function SessionHeader({ conversationId, conversation, items, earlier, li
           <span className="truncate">Saved locally</span>
         </div>
       </div>
+
+      <PermissionModeBadge mode={live?.permissionMode ?? conversation?.permissionMode} />
 
       <AgentsPill conversationId={conversationId} />
 

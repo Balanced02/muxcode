@@ -183,6 +183,7 @@ describe('NewSessionPopover', () => {
     expect(create).toHaveBeenCalledWith('proj-harbor', {
       accountId: 'acc-claude',
       title: 'Availability calendar sync',
+      permissionMode: 'default',
       worktree: { branch: 'session/availability-calendar-sync', baseBranch: 'feature/carer-home' },
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
@@ -235,7 +236,7 @@ describe('NewSessionPopover', () => {
     const { onOpenChange } = await open('proj-tempo');
     fireEvent.click(createButton());
     await act(tick);
-    expect(create).toHaveBeenCalledWith('proj-tempo', { accountId: 'acc-claude', title: undefined, worktree: undefined });
+    expect(create).toHaveBeenCalledWith('proj-tempo', { accountId: 'acc-claude', title: undefined, permissionMode: 'default', worktree: undefined });
     expect(screen.getByRole('alert').textContent).toBe('worktree path already exists');
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
@@ -254,7 +255,7 @@ describe('NewSessionPopover', () => {
     expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('Fable');
     fireEvent.click(createButton());
     await act(tick);
-    expect(create).toHaveBeenCalledWith('proj-tempo', { accountId: 'acc-claude', model: 'claude-fable-5-1[1m]', title: undefined, worktree: undefined });
+    expect(create).toHaveBeenCalledWith('proj-tempo', { accountId: 'acc-claude', model: 'claude-fable-5-1[1m]', title: undefined, permissionMode: 'default', worktree: undefined });
   });
 
   it('switching to an account without the picked model falls back to its default', async () => {

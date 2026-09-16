@@ -18,13 +18,17 @@ function assertResumeCombo(o: { resume?: string; forkSession?: boolean; sessionI
   }
 }
 
-export function sessionArgs(o: { model?: string; permissionMode: PermissionMode; resume?: string; forkSession?: boolean;
+export function sessionArgs(o: { model?: string; permissionMode: PermissionMode; allowBypass?: boolean; resume?: string; forkSession?: boolean;
   sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null }): string[] {
   // -> ['--output-format','stream-json','--verbose','--input-format','stream-json','--permission-prompt-tool','stdio',
-  //     '--permission-mode',mode, ('--model',m)?, ('--effort',level)?, ('--resume',r)?, '--fork-session'?, ('--session-id',id)?,
-  //     '--include-partial-messages'?, ('--settings', JSON)?, ('--add-dir', d)*]
+  //     '--permission-mode',mode, '--allow-dangerously-skip-permissions'?, ('--model',m)?, ('--effort',level)?, ('--resume',r)?,
+  //     '--fork-session'?, ('--session-id',id)?, '--include-partial-messages'?, ('--settings', JSON)?, ('--add-dir', d)*]
   assertResumeCombo(o);
   const args: string[] = [...STREAM_JSON, '--permission-prompt-tool', 'stdio', '--permission-mode', o.permissionMode];
+  // The availability GATE for bypassPermissions (TF permission-mode / research §Bypass): `--allow-dangerously-skip-permissions` only,
+  // never the bare `--dangerously-skip-permissions` (which also flips the mode). Emitted solely when the session is in bypass AND the
+  // Settings opt-in is on, so a session never carries the flag without the explicit gate (§0 rule 4).
+  if (o.permissionMode === 'bypassPermissions' && o.allowBypass) args.push('--allow-dangerously-skip-permissions');
   if (o.model !== undefined) args.push('--model', o.model);
   // Callers pass the level already clamped to the model (shared/effort.ts effortForModel); null/undefined = the model's default.
   if (isEffortLevel(o.effort)) args.push('--effort', o.effort);
@@ -42,9 +46,9 @@ export function probeArgs(): string[] {              // stream-json in/out + --v
 }
 
 export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode;
-  effort?: EffortLevel | null }): string[] {
+  allowBypass?: boolean; effort?: EffortLevel | null }): string[] {
   // interactive TUI: ('--resume',r)?, '--fork-session'?, ('--session-id',id)?, ('--model',m)?, ('--effort',level)?, ('--permission-mode',mode)?,
-  // always '--settings' '{"autoContinueAtUsageLimit":false}'
+  // '--allow-dangerously-skip-permissions'?, always '--settings' '{"autoContinueAtUsageLimit":false}'
   assertResumeCombo(o);
   const args: string[] = [];
   if (o.resume !== undefined) args.push('--resume', o.resume);
@@ -53,6 +57,8 @@ export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessio
   if (o.model !== undefined) args.push('--model', o.model);
   if (isEffortLevel(o.effort)) args.push('--effort', o.effort);
   if (o.permissionMode !== undefined) args.push('--permission-mode', o.permissionMode);
+  // The bypass availability GATE (see sessionArgs): the flag, never the bare `--dangerously-skip-permissions`, and only with the opt-in.
+  if (o.permissionMode === 'bypassPermissions' && o.allowBypass) args.push('--allow-dangerously-skip-permissions');
   args.push('--settings', JSON.stringify(TERMINAL_SETTINGS));
   return args;
 }

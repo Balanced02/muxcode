@@ -35,7 +35,7 @@ export const HOUR = 60 * MIN;
 export const DAY = 24 * HOUR;
 
 /** `?mock=` scenarios (lib/api.ts). `default` is the design state: claude-work limited on "Carer home layout pass". */
-export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running'] as const;
+export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan'] as const;
 export type MockScenario = (typeof MOCK_SCENARIOS)[number];
 export const isMockScenario = (s: string): s is MockScenario => (MOCK_SCENARIOS as readonly string[]).includes(s);
 
@@ -374,6 +374,43 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
         { kind: 'assistant_text', id: 'msg_run:1', messageId: 'msg_run', text: 'Running the CarerHome snapshot tests', streaming: true, ts: t0 - 8_000, segmentIndex: 1 },
       );
       live.set(MOCK_MAIN_CONVERSATION_ID, { ...live.get(MOCK_MAIN_CONVERSATION_ID)!, phase: 'running', limit: undefined, pid: 48_420 });
+      break;
+    }
+    case 'plan': {
+      // A session paused on an ExitPlanMode request: the plan card decides how it continues. Bypass is enabled so the whole
+      // permission-mode UI (chip menu, ⇧Tab cycle, bypass confirmation) is demoable here.
+      settings.allowBypassPermissions = true;
+      const seg = conversations[0]!.segments[1]!;
+      delete seg.endedAt;
+      delete seg.endReason;
+      dropCarerLimitItem();
+      conversations[0]!.permissionMode = 'plan';
+      const planText = [
+        "Here's the plan for the carer home layout pass:",
+        '',
+        '1. **Extract the header spacing** into `spacing.md` so compact and regular windows share one scale.',
+        '2. **Add `useBreakpoint`** and switch `CarerHome` to it, replacing the hard-coded width checks.',
+        '3. **Update the snapshot tests** for the new compact layout.',
+        '',
+        'No files change until you approve.',
+      ].join('\n');
+      const list = items.get(MOCK_MAIN_CONVERSATION_ID)!;
+      list.push(
+        { kind: 'user', id: 'u-plan-1', text: 'Plan the responsive header work before touching anything.', ts: t0 - 60_000, segmentIndex: 1 },
+        { kind: 'assistant_text', id: 'msg_plan:0', messageId: 'msg_plan', text: planText, ts: t0 - 20_000, segmentIndex: 1 },
+        { kind: 'tool_use', id: 'msg_plan:1', toolUseId: 'toolu_plan_1', name: 'ExitPlanMode', input: {}, status: 'running', ts: t0 - 10_000, segmentIndex: 1 },
+      );
+      live.set(MOCK_MAIN_CONVERSATION_ID, {
+        ...live.get(MOCK_MAIN_CONVERSATION_ID)!, phase: 'requires_action', limit: undefined, pid: 48_420, permissionMode: 'plan',
+        pendingPermissions: [{
+          requestId: 'perm-plan', toolName: 'ExitPlanMode', displayName: 'Exit plan mode', toolUseId: 'toolu_plan_1', input: {},
+          title: 'Ready to start?',
+          suggestions: [
+            { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+            { type: 'setMode', mode: 'default', destination: 'session' },
+          ],
+        }],
+      });
       break;
     }
     case 'empty': {

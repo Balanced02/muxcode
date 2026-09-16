@@ -130,7 +130,13 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
           binary: d.binary(), settings: d.settings(), git: await git.info(),
         };
       },
-      updateSettings: (patch) => d.updateSettings(patch),
+      async updateSettings(patch) {
+        const settings = await d.updateSettings(patch);
+        // Turning the bypass gate off must reach live sessions: one still running in bypass drops to Ask and respawns without the
+        // flag at the next idle boundary (docs/ARCHITECTURE.md §5.8; research §Bypass managed-policy fallback).
+        sessions.applySettingsChanged();
+        return settings;
+      },
       async openExternal(url) {
         await d.electron.openExternal(assertExternalUrl(url));
       },

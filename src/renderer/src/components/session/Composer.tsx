@@ -9,6 +9,7 @@ import { useUiStore } from '../../state/uiStore';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/Popover';
 import { Spinner } from '../ui/Spinner';
 import { Tooltip } from '../ui/Tooltip';
+import { ModeChip, type ModeChipHandle } from './ModeChip';
 import { basename, composePrompt } from './chat/mentions';
 
 export interface ComposerAttachment {
@@ -60,6 +61,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const modeChipRef = useRef<ModeChipHandle>(null);
   const disabled = !!disabledReason;
 
   // A new session's composer takes the focus once it renders (NewSessionPopover → focusComposer).
@@ -157,6 +159,14 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    // ⇧Tab cycles the permission mode while the composer has focus (like the Claude Code TUI). Plain Tab keeps its normal
+    // behaviour (focus / file-mention pick), so we only intercept the shifted combo, and only when the composer is usable.
+    if (e.key === 'Tab' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (disabled) return;
+      e.preventDefault();
+      modeChipRef.current?.cycle();
+      return;
+    }
     const popoverOpen = !!mention && (results.length > 0 || searching);
     if (popoverOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -306,6 +316,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-2.5">
+                <ModeChip conversationId={conversationId} ref={modeChipRef} />
                 {account && (
                   <span className="flex min-w-0 items-center gap-1.5" data-testid="composer-account">
                     <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
