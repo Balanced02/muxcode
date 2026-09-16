@@ -123,6 +123,9 @@ export interface UiState {
   composerFocusRequest: { conversationId: string; seq: number } | null;
   /** Session › Rename… (native menu): the session header of this conversation starts editing its title when `seq` changes. */
   renameRequest: { conversationId: string; seq: number } | null;
+  /** requestBypassConfirm(): the composer's ModeChip of `conversationId` runs its "Switch to Bypass?" confirm, so the palette's
+   *  bypass commands go through the same first-switch confirmation as ⇧Tab. */
+  bypassConfirmRequest: { conversationId: string; seq: number } | null;
 
   setLocation(loc: ParsedLocation): void;
   navigate(route: Route, o?: NavigateOptions): void;
@@ -163,6 +166,8 @@ export interface UiState {
   focusComposer(conversationId: string): void;
   /** Ask the session header of `conversationId` to start renaming (menu Session › Rename…). */
   requestRename(conversationId: string): void;
+  /** Ask the composer's ModeChip of `conversationId` to run its Bypass confirmation (palette bypass → the same confirm as ⇧Tab). */
+  requestBypassConfirm(conversationId: string): void;
 }
 
 const clampTo = (v: number, min: number, max: number) => Math.round(Math.min(max, Math.max(min, Number.isFinite(v) ? v : min)));
@@ -199,6 +204,7 @@ export const useUiStore = create<UiState>()((set, get) => {
     commitFocusRequest: 0,
     composerFocusRequest: null,
     renameRequest: null,
+    bypassConfirmRequest: null,
 
     setLocation({ route, query }) {
       const prev = get().route;
@@ -324,6 +330,9 @@ export const useUiStore = create<UiState>()((set, get) => {
     },
     requestRename(conversationId) {
       set({ renameRequest: { conversationId, seq: (get().renameRequest?.seq ?? 0) + 1 } });
+    },
+    requestBypassConfirm(conversationId) {
+      set({ bypassConfirmRequest: { conversationId, seq: (get().bypassConfirmRequest?.seq ?? 0) + 1 } });
     },
   };
 });

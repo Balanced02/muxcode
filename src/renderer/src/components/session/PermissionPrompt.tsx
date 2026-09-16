@@ -93,6 +93,7 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   const respond = useSessionStore((s) => s.respondPermission);
   const items = useSessionStore((s) => s.sessions[conversationId]?.items);
   const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
+  const setDraft = useSessionStore((s) => s.setDraft);
   const { cwd } = useSessionChat();
   const request = requests[0];
   const [busy, setBusy] = useState(false);
@@ -117,10 +118,18 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   // Latest feedback text for "Keep planning" without re-binding the listener on every keystroke.
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  // "Keep planning" sends the composer draft as the deny feedback, then clears it — otherwise the consumed text lingers in the composer
+  // and can be accidentally re-sent as a normal message. (The generic Deny path uses a fixed message and never touches the draft.)
+  const keepPlanning = async (): Promise<void> => {
+    const message = draftRef.current.trim() || 'Keep planning — refine the plan first.';
+    await decideRef.current({ behavior: 'deny', message });
+    setDraft(conversationId, '');
+  };
+  const keepPlanningRef = useRef(keepPlanning);
+  keepPlanningRef.current = keepPlanning;
 
   useEffect(() => {
     if (!request) return;
-    const keepPlanning = (): PermissionDecision => ({ behavior: 'deny', message: draftRef.current.trim() || 'Keep planning — refine the plan first.' });
     const onKey = (e: KeyboardEvent) => {
       if (isPlan) {
         if (planApproveAskKey(e)) {
@@ -130,7 +139,8 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
         }
         if ((e.key !== 'Enter' && e.key !== 'Escape') || !promptKeyTarget(e)) return;
         e.preventDefault();
-        void decideRef.current(e.key === 'Enter' ? APPROVE_AUTO_ACCEPT : keepPlanning());
+        if (e.key === 'Enter') void decideRef.current(APPROVE_AUTO_ACCEPT);
+        else void keepPlanningRef.current();
         return;
       }
       if ((e.key !== 'Enter' && e.key !== 'Escape') || !promptKeyTarget(e)) return;
@@ -181,7 +191,7 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
             <Button variant="secondary" size="sm" shortcut="⌘↵" disabled={busy} onClick={() => void decide(APPROVE_ASK)} data-testid="plan-approve-ask">
               Approve &amp; ask before edits
             </Button>
-            <Button variant="ghost" size="sm" shortcut="esc" disabled={busy} onClick={() => void decide({ behavior: 'deny', message: draft.trim() || 'Keep planning — refine the plan first.' })} data-testid="plan-keep-planning">
+            <Button variant="ghost" size="sm" shortcut="esc" disabled={busy} onClick={() => void keepPlanning()} data-testid="plan-keep-planning">
               Keep planning
             </Button>
           </div>

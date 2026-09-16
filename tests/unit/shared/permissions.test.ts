@@ -1,0 +1,51 @@
+// "Always allow" / setMode answer validation (TF 5.5, PERMISSION_SPEC §C). The renderer echoes a request's permission_suggestions
+// back; main (and the mock, which rejects what main rejects) accepts only exact suggestions — except an ExitPlanMode approval, which
+// also accepts the two documented session-scoped setMode answers even when the CLI omits one.
+import { describe, expect, it } from 'vitest';
+import {
+  EXIT_PLAN_MODE_ANSWERS,
+  matchingExitPlanModeSuggestions,
+  matchingPermissionSuggestions,
+  PERMISSION_UPDATE_MISMATCH,
+} from '@shared/permissions';
+
+const setMode = (mode: string, destination = 'session') => ({ type: 'setMode', mode, destination });
+const forgedRule = { type: 'addRules', rules: [{ toolName: 'Bash' }], destination: 'userSettings' };
+
+describe('matchingPermissionSuggestions', () => {
+  it('returns the updates when each equals one of the request suggestions (object-key order does not matter)', () => {
+    const suggestions = [setMode('acceptEdits')];
+    expect(matchingPermissionSuggestions([{ destination: 'session', mode: 'acceptEdits', type: 'setMode' }], suggestions))
+      .toEqual([{ destination: 'session', mode: 'acceptEdits', type: 'setMode' }]);
+  });
+  it('throws when the request has no suggestions', () => {
+    expect(() => matchingPermissionSuggestions([setMode('acceptEdits')], undefined)).toThrow(PERMISSION_UPDATE_MISMATCH);
+    expect(() => matchingPermissionSuggestions([setMode('acceptEdits')], [])).toThrow(PERMISSION_UPDATE_MISMATCH);
+  });
+  it('throws when an update is not one of the suggestions (a forged rule is never written to the profile)', () => {
+    expect(() => matchingPermissionSuggestions([forgedRule], [setMode('acceptEdits')])).toThrow(PERMISSION_UPDATE_MISMATCH);
+    expect(() => matchingPermissionSuggestions([setMode('bypassPermissions')], [setMode('acceptEdits')])).toThrow(PERMISSION_UPDATE_MISMATCH);
+  });
+});
+
+describe('matchingExitPlanModeSuggestions (the ExitPlanMode relaxation, PERMISSION_SPEC §C)', () => {
+  it('accepts BOTH setMode acceptEdits and setMode default even when the CLI suggested only acceptEdits', () => {
+    const suggestions = [setMode('acceptEdits')]; // the real CLI often offers only this (research §6)
+    // "Approve & auto-accept edits"
+    expect(matchingExitPlanModeSuggestions([setMode('acceptEdits')], suggestions)).toEqual([setMode('acceptEdits')]);
+    // "Approve & ask before edits" answers setMode default — accepted via the relaxation despite not being suggested
+    expect(matchingExitPlanModeSuggestions([setMode('default')], suggestions)).toEqual([setMode('default')]);
+    // it works with no suggestions at all too (both documented answers are self-standing)
+    expect(matchingExitPlanModeSuggestions([setMode('default')], undefined)).toEqual([setMode('default')]);
+  });
+  it('still rejects any OTHER setMode (bypass/auto), a non-session destination, or a non-setMode rule', () => {
+    const suggestions = [setMode('acceptEdits')];
+    expect(() => matchingExitPlanModeSuggestions([setMode('bypassPermissions')], suggestions)).toThrow(PERMISSION_UPDATE_MISMATCH);
+    expect(() => matchingExitPlanModeSuggestions([setMode('auto')], suggestions)).toThrow(PERMISSION_UPDATE_MISMATCH);
+    expect(() => matchingExitPlanModeSuggestions([setMode('acceptEdits', 'userSettings')], suggestions)).toThrow(PERMISSION_UPDATE_MISMATCH);
+    expect(() => matchingExitPlanModeSuggestions([forgedRule], suggestions)).toThrow(PERMISSION_UPDATE_MISMATCH);
+  });
+  it('the relaxation set holds exactly the two documented answers', () => {
+    expect(EXIT_PLAN_MODE_ANSWERS.size).toBe(2);
+  });
+});

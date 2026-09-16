@@ -40,7 +40,8 @@ describe('Settings › Permissions', () => {
     expect(screen.getByLabelText('Default permission mode')).toBeTruthy();
     // the "What each mode does" list explains all six modes (the default label also appears on the select trigger, hence getAllByText)
     const perms = screen.getByRole('region', { name: 'Permissions' });
-    for (const label of ['Ask before edits', 'Accept edits', 'Plan mode', 'Auto', 'Bypass permissions', "Don't ask"]) {
+    // Labels come from MODE_META so Settings names each mode the same as the composer chip / menu / badges / palette.
+    for (const label of ['Ask', 'Accept edits', 'Plan', 'Auto', 'Bypass', "Don't ask"]) {
       expect(within(perms).getAllByText(label).length).toBeGreaterThanOrEqual(1);
     }
   });

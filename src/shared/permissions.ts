@@ -22,3 +22,23 @@ export function matchingPermissionSuggestions(updates: readonly unknown[], sugge
   if (allowed.size === 0 || updates.some((u) => !allowed.has(canonicalJson(u)))) throw new Error(PERMISSION_UPDATE_MISMATCH);
   return [...updates];
 }
+
+/**
+ * The two documented ExitPlanMode approval answers (permission-research §6): setMode to acceptEdits or default, scoped to the
+ * session. The real CLI's `permission_suggestions` may offer only acceptEdits, so an ExitPlanMode approval accepts either of these
+ * session-scoped setMode answers even when the request omits one — a relaxation SCOPED TO ExitPlanMode only (never a profile write).
+ */
+export const EXIT_PLAN_MODE_ANSWERS: ReadonlySet<string> = new Set([
+  canonicalJson({ type: 'setMode', mode: 'acceptEdits', destination: 'session' }),
+  canonicalJson({ type: 'setMode', mode: 'default', destination: 'session' }),
+]);
+
+/** Like matchingPermissionSuggestions, but for an ExitPlanMode request also accepts the two EXIT_PLAN_MODE_ANSWERS. */
+export function matchingExitPlanModeSuggestions(updates: readonly unknown[], suggestions: readonly unknown[] | undefined): unknown[] {
+  const allowed = new Set((Array.isArray(suggestions) ? suggestions : []).map(canonicalJson));
+  if (updates.some((u) => {
+    const c = canonicalJson(u);
+    return !allowed.has(c) && !EXIT_PLAN_MODE_ANSWERS.has(c);
+  })) throw new Error(PERMISSION_UPDATE_MISMATCH);
+  return [...updates];
+}

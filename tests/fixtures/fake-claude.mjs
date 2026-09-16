@@ -1447,7 +1447,10 @@ class Engine {
     let decision;
     if (S.permissionMode === 'bypassPermissions' || S.permissionMode === 'acceptEdits') {
       decision = { behavior: 'allow' };
-    } else if (!S.stdioPermissions || S.permissionMode === 'dontAsk') {
+    } else if (S.permissionMode === 'dontAsk') {
+      // dontAsk is an interactive session that denies by permission-mode policy (not the non-interactive fallback below).
+      decision = { behavior: 'deny', message: `Permission to use Write has been denied by the "don't ask" permission mode.` };
+    } else if (!S.stdioPermissions) {
       decision = { behavior: 'deny', message: `Permission to use Write has been denied because Claude Code is running in a non-interactive mode.` };
     } else {
       this.stateChanged('requires_action');

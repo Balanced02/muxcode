@@ -6,7 +6,7 @@
 import { FolderOpen, FolderPlus, RefreshCw, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { AppSettings, PermissionMode } from '@shared/models';
-import { ALL_MODES, DEFAULT_MODES } from '@shared/permissionModes';
+import { ALL_MODES, DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { tildify } from '../../lib/format';
@@ -29,14 +29,20 @@ const FIRST_AVAILABLE = '__first_available__';
 export const POLL_OPTIONS = [5, 10, 15, 30, 60] as const;
 export const WARN_OPTIONS = [70, 75, 80, 85, 90, 95] as const;
 
-export const PERMISSION_MODE_LABELS: Readonly<Record<PermissionMode, { label: string; description: string }>> = {
-  default: { label: 'Ask before edits', description: 'Claude asks before editing files or running commands' },
-  acceptEdits: { label: 'Accept edits', description: 'File edits apply without asking; commands still ask' },
-  plan: { label: 'Plan mode', description: 'Claude plans and reads, but does not change anything' },
-  auto: { label: 'Auto', description: 'Claude decides, and only asks before actions it judges risky' },
-  bypassPermissions: { label: 'Bypass permissions', description: 'Nothing asks first — use only in a sandbox or throwaway worktree' },
-  dontAsk: { label: "Don't ask", description: 'Denies anything not already allowed, without asking' },
+// Labels come from MODE_META so Settings names each mode identically to the composer chip, menu, badges and palette (no
+// 'Ask before edits' vs 'Ask' split — and 'Ask'/default correctly asks before ALL tools, not only edits). Descriptions are the
+// fuller Settings copy.
+export const PERMISSION_MODE_DESCRIPTIONS: Readonly<Record<PermissionMode, string>> = {
+  default: 'Claude asks before editing files or running commands',
+  acceptEdits: 'File edits apply without asking; commands still ask',
+  plan: 'Claude plans and reads, but does not change anything',
+  auto: 'Claude decides, and only asks before actions it judges risky',
+  bypassPermissions: 'Nothing asks first — use only in a sandbox or throwaway worktree',
+  dontAsk: 'Denies anything not already allowed, without asking',
 };
+export const PERMISSION_MODE_LABELS: Readonly<Record<PermissionMode, { label: string; description: string }>> = Object.fromEntries(
+  ALL_MODES.map((m) => [m, { label: MODE_META[m].title, description: PERMISSION_MODE_DESCRIPTIONS[m] }]),
+) as Record<PermissionMode, { label: string; description: string }>;
 
 export function SettingsView() {
   const settings = useAppStore((s) => s.settings);

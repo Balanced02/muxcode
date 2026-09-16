@@ -544,9 +544,12 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     return { conversation, cwd, account, env, binary };
   }
 
-  /** §0 rule 5: --permission-mode is always explicit, even for a conversation record without one. */
+  /** §0 rule 5: --permission-mode is always explicit, even for a conversation record without one. Bypass drops to 'default' when the
+   *  Settings opt-in is off, mirroring SessionManager.spawnPermissionMode, so a terminal never requests a mode the opt-in forbids. */
   private permissionModeOf(conversation: { permissionMode?: PermissionMode }): PermissionMode {
-    return conversation.permissionMode ?? this.o.settings?.().defaultPermissionMode ?? 'default';
+    const mode = conversation.permissionMode ?? this.o.settings?.().defaultPermissionMode ?? 'default';
+    if (mode === 'bypassPermissions' && this.o.settings?.().allowBypassPermissions !== true) return 'default';
+    return mode;
   }
 
   // ---- pty runs ----

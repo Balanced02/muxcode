@@ -7,12 +7,13 @@
 
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, ClipboardList, Pencil, Shield, ShieldOff, ShieldX, Zap, type LucideProps } from 'lucide-react';
-import { forwardRef, useCallback, useImperativeHandle, useMemo, useState, type ComponentType } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentType } from 'react';
 import type { PermissionMode } from '@shared/models';
 import { ALL_MODES, MODE_META, availableCycleModes, modeLabel, nextMode, type ModeAvailability } from '@shared/permissionModes';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
 import { useSessionStore } from '../../state/sessionStore';
+import { useUiStore } from '../../state/uiStore';
 import { Checkbox } from '../ui/Controls';
 import { ConfirmDialog } from '../home/ConfirmDialog';
 
@@ -106,6 +107,16 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
     requestMode(nextMode(mode, availability), true);
   }, [mode, availability, requestMode]);
   useImperativeHandle(ref, () => ({ cycle }), [cycle]);
+
+  // The palette's bypass commands funnel through the SAME first-switch confirmation as ⇧Tab (uiStore.requestBypassConfirm), so bypass
+  // is never entered from the palette without the "Switch to Bypass?" dialog.
+  const bypassConfirmRequest = useUiStore((s) => s.bypassConfirmRequest);
+  const handledBypass = useRef(bypassConfirmRequest?.seq ?? 0);
+  useEffect(() => {
+    if (!bypassConfirmRequest || bypassConfirmRequest.seq === handledBypass.current) return;
+    handledBypass.current = bypassConfirmRequest.seq;
+    if (bypassConfirmRequest.conversationId === conversationId) requestMode('bypassPermissions', true);
+  }, [bypassConfirmRequest, conversationId, requestMode]);
 
   const confirmBypass = useCallback(async () => {
     const p = pendingConfirm;

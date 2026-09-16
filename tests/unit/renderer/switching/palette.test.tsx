@@ -253,7 +253,8 @@ describe('CommandPalette (mock backend)', () => {
       expect(bypassOff.meta).toMatch(/Enable in Settings/);
       const cycle = off.find((c) => c.id === 'cycle-permission-mode')!;
       expect(cycle.label).toBe('Cycle permission mode');
-      expect(cycle.shortcut).toBe('⇧⇥');
+      // ⇧Tab is composer-scoped (not a global shortcut), so the palette command carries no key glyph.
+      expect(cycle.shortcut).toBeUndefined();
       // with the opt-in on, bypass becomes selectable
       expect(build(true).find((c) => c.id === 'set-permission-mode:bypassPermissions')!.disabled).toBeFalsy();
     } finally {

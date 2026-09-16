@@ -11,7 +11,7 @@
 import type { ChatItem } from '@shared/chat';
 import type { Conversation, FileEntry, FilePreview, LiveSessionState, PermissionMode, PermissionRequest } from '@shared/models';
 import type { MuxApi } from '@shared/ipc';
-import { matchingPermissionSuggestions } from '@shared/permissions';
+import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
 import { effortForModel, isEffortLevel } from '@shared/effort';
 import { historyWindow } from '@shared/transcript/window';
 import type { MockContext } from './context';
@@ -403,10 +403,12 @@ export function createSessionMock(ctx: MockContext): SessionMock {
       const s = ctx.liveState(c);
       const request = s.pendingPermissions.find((p) => p.requestId === requestId);
       if (!request) return ctx.fail(`No pending permission request ${requestId}`);
-      // Like main: "Always allow" only accepts the request's own CLI suggestions.
+      // Like main: "Always allow" only accepts the request's own CLI suggestions — except an ExitPlanMode approval, which also accepts
+      // the two documented session-scoped setMode answers (matchingExitPlanModeSuggestions), so the mock rejects exactly what main rejects.
       if (decision.behavior === 'allow' && Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length) {
         try {
-          matchingPermissionSuggestions(decision.updatedPermissions, request.suggestions);
+          if (request.toolName === 'ExitPlanMode') matchingExitPlanModeSuggestions(decision.updatedPermissions, request.suggestions);
+          else matchingPermissionSuggestions(decision.updatedPermissions, request.suggestions);
         } catch (e) {
           return ctx.fail(e instanceof Error ? e.message : String(e));
         }

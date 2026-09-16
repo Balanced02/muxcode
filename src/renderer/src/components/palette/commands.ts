@@ -157,11 +157,18 @@ function effortCommands(summary: SessionSummary, current: Account | undefined): 
  * disabled with a reason unless allowed), plus "Cycle permission mode ⇧⇥" (mirrors the composer ⇧Tab). Runs
  * `api.conversations.setPermissionMode`; main enforces the availability gate and any respawn.
  */
-function permissionModeCommands(summary: SessionSummary, allowBypass: boolean): PaletteCommand[] {
+function permissionModeCommands(summary: SessionSummary, allowBypass: boolean, bypassConfirmed: boolean): PaletteCommand[] {
   const conversationId = summary.conversation.id;
   const current = summary.live?.permissionMode ?? summary.conversation.permissionMode;
-  const set = (mode: PermissionMode) => () =>
-    api.conversations.setPermissionMode(conversationId, mode).catch(notifyError("Couldn't change the permission mode"));
+  // Switching to Bypass goes through the same first-switch confirmation the composer chip uses (uiStore.requestBypassConfirm), so the
+  // palette can't enter Bypass without the "Switch to Bypass?" dialog; every other mode switches directly (main enforces the gate).
+  const switchTo = (mode: PermissionMode) => () => {
+    if (mode === 'bypassPermissions' && !bypassConfirmed) {
+      useUiStore.getState().requestBypassConfirm(conversationId);
+      return;
+    }
+    void api.conversations.setPermissionMode(conversationId, mode).catch(notifyError("Couldn't change the permission mode"));
+  };
   const out: PaletteCommand[] = ALL_MODES.map((mode) => {
     const meta = MODE_META[mode];
     const disabled = mode === 'bypassPermissions' && !allowBypass;
@@ -173,19 +180,19 @@ function permissionModeCommands(summary: SessionSummary, allowBypass: boolean): 
       meta: disabled ? 'Enable in Settings › Permissions' : current === mode ? 'Current mode' : meta.description,
       icon: Shield,
       disabled,
-      run: disabled ? () => {} : set(mode),
+      run: disabled ? () => {} : switchTo(mode),
     };
   });
   const upcoming = nextMode(current, { allowBypass });
   out.push({
     id: 'cycle-permission-mode',
     section: 'session',
+    // ⇧Tab is composer-scoped (never a global shortcut), so no key glyph here — the meta names where it lands.
     label: 'Cycle permission mode',
     keywords: ['permission', 'mode', 'cycle', 'next', 'shift tab'],
     meta: `${modeLabel(current)} → ${modeLabel(upcoming)}`,
     icon: Shield,
-    shortcut: '⇧⇥',
-    run: set(upcoming),
+    run: switchTo(upcoming),
   });
   return out;
 }
@@ -338,7 +345,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       });
     }
     out.push(...effortCommands(summary, current));
-    out.push(...permissionModeCommands(summary, !!useAppStore.getState().settings?.allowBypassPermissions));
+    out.push(...permissionModeCommands(summary, !!useAppStore.getState().settings?.allowBypassPermissions, !!useAppStore.getState().settings?.bypassConfirmed));
   }
 
   // ---- PROJECTS ----

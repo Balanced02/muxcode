@@ -25,8 +25,8 @@ import {
   applyBackgroundFrame, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState, type BackgroundState, type BackgroundTask,
 } from '@shared/transcript/background';
 import { orgLabel } from '@shared/accounts';
-import { canonicalJson, matchingPermissionSuggestions, PERMISSION_UPDATE_MISMATCH } from '@shared/permissions';
-import { isPermissionMode } from '@shared/permissionModes';
+import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
+import { isPermissionMode, modeLabel } from '@shared/permissionModes';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
 import { HISTORY_PAGE_ITEMS, historyWindow } from '@shared/transcript/window';
@@ -119,25 +119,6 @@ function isPermissionModeRejection(msg: string): boolean {
   return /cannot set permission mode/i.test(msg) || /not supported in restricted mode/i.test(msg);
 }
 
-/**
- * The two documented ExitPlanMode approvals (research §6): switch to acceptEdits, or back to Ask, session-scoped. Accepted for an
- * ExitPlanMode approval even when the CLI's `permission_suggestions` omit one of them (the real CLI may list only acceptEdits); every
- * other tool's "Always allow"/setMode still must match one of the request's own suggestions (§0 rule 4).
- */
-const EXIT_PLAN_MODE_ANSWERS: ReadonlySet<string> = new Set([
-  canonicalJson({ type: 'setMode', mode: 'acceptEdits', destination: 'session' }),
-  canonicalJson({ type: 'setMode', mode: 'default', destination: 'session' }),
-]);
-
-function matchingExitPlanModeSuggestions(updates: readonly unknown[], suggestions: readonly unknown[] | undefined): unknown[] {
-  const allowed = new Set((Array.isArray(suggestions) ? suggestions : []).map(canonicalJson));
-  if (updates.some((u) => {
-    const c = canonicalJson(u);
-    return !allowed.has(c) && !EXIT_PLAN_MODE_ANSWERS.has(c);
-  })) throw new Error(PERMISSION_UPDATE_MISMATCH);
-  return [...updates];
-}
-
 interface Live {
   id: string;
   state: LiveSessionState;
@@ -191,6 +172,9 @@ interface Live {
   /** The current process was spawned WITH `--allow-dangerously-skip-permissions` (research §Bypass): only such a process can enter
    *  bypassPermissions live; one without it must be respawned with the flag. */
   spawnedWithBypassFlag?: boolean;
+  /** The `--permission-mode` the current process was LAUNCHED with: onInit reconciles only a CLI decline of THIS (not a mode the user
+   *  has since queued for the next respawn). */
+  launchedPermissionMode?: PermissionMode;
   /** A respawn deferred to the next idle boundary (bypass gate on/off): run by maybeRunPendingRespawn, never mid-turn. */
   pendingRespawn?: { note: string };
   /** The in-flight respawn (stop + resume with new launch flags); guards against overlapping respawns. */
@@ -554,6 +538,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       throw new Error("Enable ‘Allow bypass permissions’ in Settings › Permissions first");
     }
 
+    // Coalesce behind an in-flight spawn (like stop/continueOn): a mode change during the first send's init window must not tear down
+    // the half-initialised process and drop the user's first message.
+    if (live) await this.waitStarting(live);
+
     // A switch owns the next process: only persist. continueOn's spawn (spawnPermissionMode) starts the target in this mode with the
     // gate flag when bypass, so nothing here may set-mode or respawn the process being torn down.
     if (live?.switching) {
@@ -672,6 +660,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       await this.ensureProcess(live, () => this.startForSend(live));
     })().catch((e) => {
       this.notice('error', `Couldn't restart the session: ${errorMessage(e)}`);
+      // A failed respawn must not leave the session pinned at 'starting' (a permanent spinner, and a contradictory idle). Land it in a
+      // real resting state (like continueOn's failure recovery) so the next send can retry.
+      if (!live.switching && live.state.phase === 'starting') {
+        live.state.phase = live.state.limit ? 'limited' : 'idle';
+        live.state.lastError = errorMessage(e);
+        this.emitState(live);
+      }
     }).finally(() => {
       if (live.respawning === p) live.respawning = undefined;
     });
@@ -703,9 +698,15 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         // userSettings, or setMode bypassPermissions) would be written into the account's profile for good (§0 rule 4). The one
         // exception is an ExitPlanMode approval, where the two documented session-scoped setMode answers (acceptEdits/default,
         // research §6) are accepted even if the CLI's permission_suggestions omit one — that relaxation is scoped to ExitPlanMode only.
-        const updates = request.toolName === 'ExitPlanMode'
+        let updates = request.toolName === 'ExitPlanMode'
           ? matchingExitPlanModeSuggestions(decision.updatedPermissions, request.suggestions)
           : matchingPermissionSuggestions(decision.updatedPermissions, request.suggestions);
+        // Bypass is entered ONLY through the Settings opt-in (setPermissionMode branch a) — never via an Always-allow/setMode
+        // suggestion, even one the CLI offered. Drop a setMode->bypass update unless the opt-in is on AND this process was launched
+        // with the gate flag, so every mode-change path enforces the opt-in (§0 rule 4).
+        if (this.o.settings().allowBypassPermissions !== true || !live.spawnedWithBypassFlag) {
+          updates = updates.filter((u) => !(isObject(u) && u.type === 'setMode' && u.mode === 'bypassPermissions'));
+        }
         response.updatedPermissions = updates;
         for (const u of updates) {
           if (isObject(u) && u.type === 'setMode' && isPermissionMode(u.mode)) mode = u.mode;
@@ -1934,6 +1935,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // Whether THIS process can enter bypassPermissions live (research §Bypass): true only when it was launched with the gate flag.
     // Derived from the built argv so it holds for every spawn path (send/resume/continueOn). A fresh spawn satisfies any pending respawn.
     live.spawnedWithBypassFlag = plan.args.includes('--allow-dangerously-skip-permissions');
+    const pmArg = plan.args[plan.args.indexOf('--permission-mode') + 1];
+    live.launchedPermissionMode = isPermissionMode(pmArg) ? pmArg : undefined;
     live.pendingRespawn = undefined;
     // §B: a fresh background epoch for each process (the CLI resets its background registry on every spawn; research-agents §1.2).
     this.cancel(live.bgTimer);
@@ -2334,7 +2337,23 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.notice('warn', `Claude Code started session ${sid} instead of ${seg.claudeSessionId}`);
     }
     if (typeof frame.model === 'string' && frame.model) live.state.model = frame.model;
-    if (isPermissionMode(frame.permissionMode)) live.state.permissionMode = frame.permissionMode;
+    if (isPermissionMode(frame.permissionMode)) {
+      live.state.permissionMode = frame.permissionMode;
+      // The CLI can decline the mode this process was LAUNCHED with and start in a fallback — a managed policy
+      // (permissions.disableBypassPermissionsMode / disableAutoMode) or the one-time bypass-consent gate (research §Managed / §Bypass).
+      // Reconcile so the stored mode matches reality (else every spawn re-attempts the declined mode) and surface the drop. Compare to
+      // the LAUNCHED mode (not the stored one — the user may have queued a different mode for the next respawn), and only when the
+      // stored mode still equals what we launched, so a re-init or a pending change is never clobbered.
+      const launched = live.launchedPermissionMode;
+      if (launched !== undefined && frame.permissionMode !== launched && this.o.store.getConversation(live.id)?.permissionMode === launched) {
+        this.o.store.updateConversation(live.id, { permissionMode: frame.permissionMode });
+        if (launched === 'bypassPermissions') {
+          this.notice('warn', `Bypass permissions was declined at launch; the session is running in ${modeLabel(frame.permissionMode)}. Run \`claude --dangerously-skip-permissions\` once in a terminal to accept the disclaimer, then switch to Bypass again.`);
+        } else if (launched === 'auto') {
+          this.notice('warn', `Auto mode isn't available here; the session is running in ${modeLabel(frame.permissionMode)}.`);
+        }
+      }
+    }
     // Hosts that publish it (not stream-json on 2.1.273) carry the level the next request sends; the newest init wins.
     if ('effort' in frame && (frame.effort === null || isEffortLevel(frame.effort))) live.state.effort = { ...live.state.effort, applied: frame.effort };
     if (Array.isArray(frame.mcp_servers)) {
