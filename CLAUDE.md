@@ -24,6 +24,7 @@ MuxCode is an open-source macOS Electron + React + TypeScript app that runs Clau
 
 ## Conventions
 - Timestamps are epoch milliseconds everywhere in app code.
-- `src/shared` is pure TS with no node or electron imports.
-- The renderer only talks to main through `window.mux` (`src/renderer/src/lib/api.ts`). When `window.mux` is absent it falls back to `src/renderer/src/mock/mockMux.ts`.
+- The repo is an npm-workspaces monorepo: `apps/desktop` (the Electron app), `packages/shared` (`@muxcode/shared`), and, as they land, `apps/mobile` and `apps/relay`. Run commands from the root; they delegate to the workspaces.
+- `packages/shared/src` is pure TS with no node or electron imports — the mobile app and the relay share it. Source files reach it through the `@shared` alias.
+- The renderer only talks to main through `window.mux` (`apps/desktop/src/renderer/src/lib/api.ts`). When `window.mux` is absent it falls back to `apps/desktop/src/renderer/src/mock/mockMux.ts`.
 - Decode protocol frames leniently: ignore unknown frame types and fields.

@@ -52,8 +52,11 @@ conversation hits a usage limit, the user picks another account and the conversa
 - Packaging: electron-builder, mac arm64 dmg, unsigned (personal use). `node-pty` and the claude binary are `asarUnpack`ed.
 
 ```text
-src/
-  shared/                     pure TS, no node/electron imports; used by main + renderer
+apps/desktop/                 the Electron app (this document); `npm run dev` from the root delegates here
+  src/
+packages/shared/              @muxcode/shared — reached through the `@shared` alias from every workspace
+  src/                        pure TS, no node/electron imports; used by main, the renderer, and (as they land)
+                              apps/mobile and apps/relay
     models.ts                 domain types (§2)
     chat.ts                   ChatItem types (§3)
     ipc.ts                    MuxApi interface, channel names, event payloads (§4)
@@ -69,7 +72,7 @@ src/
     usage/format.ts           "resets in 2h 13m · 3:00 PM" etc. (pure)
     chrome.ts                 Claude in Chrome: tool names, connected-browser parsing (pure) (§5.8 · TF 5.13)
     browser.ts                agent browser: BrowserProfile, statuses, site of a URL, profile names, the site suggestion (pure) (§5.19 · TF 5.14)
-  main/
+  main/                       (apps/desktop/src/main)
     index.ts                  app bootstrap: single instance, BrowserWindow (bounds persisted), menu, IPC registration, quit
     services.ts               createServices(): the service graph, event stream, per-window handlers (no electron import)
     menu.ts                   native application menu template (menu actions -> `menu` events)
@@ -127,7 +130,7 @@ src/
     src/mock/mockChat.ts      scripted conversation frames for the mock
     src/state/*.ts            zustand stores
     src/components/…          UI (§6)
-tests/
+tests/                        (apps/desktop/tests)
   fixtures/fake-claude.mjs    protocol-speaking fake CLI (§7)
   fixtures/fake-claude.smoke.mjs  plain-node self-test of the fake: `node tests/fixtures/fake-claude.smoke.mjs [filter]`
   fixtures/home.mjs (+ .d.mts) helpers to build temp HOME trees, profiles, transcripts, BROWSER capture, invocation log

@@ -53,9 +53,12 @@ Anthropic's policies do not allow third-party apps to offer Claude.ai login, or 
 ## Getting started (from source)
 
 ```bash
-npm install
-npm run dev
+npm install       # workspace root: installs apps/desktop and packages/shared
+npm run dev       # runs the desktop app
 ```
+
+The repo is an npm-workspaces monorepo: `apps/desktop` is the Electron app, `packages/shared` is the pure-TypeScript domain layer it shares
+with the mobile app and the relay. Root scripts (`dev`, `build`, `test`, `dist`, `check:privacy`) delegate to the right workspace.
 
 `npm run dev` launches the app with hot reload (good for UI work). For manual testing of real flows, prefer a production-style build, since hot reload resets renderer state.
 
