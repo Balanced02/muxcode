@@ -27,7 +27,7 @@ afterEach(() => {
 
 describe('menu-owned shortcuts', () => {
   it('the registry skips exactly the combos the native menu has accelerators for', () => {
-    const owned = new Set(Object.keys(MENU_ACCELERATORS).map((a) => MENU_SHORTCUT[a as MenuAction]));
+    const owned = new Set(Object.keys(MENU_ACCELERATORS).map((a) => MENU_SHORTCUT[a as MenuAction]).filter(Boolean));   // closeTab is the menu's own
     expect(owned).toEqual(MENU_OWNED_SHORTCUTS);
     expect(Object.keys(MENU_SHORTCUT).every((a) => (MENU_ACTIONS as readonly string[]).includes(a))).toBe(true);
   });

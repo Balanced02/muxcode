@@ -38,7 +38,7 @@ let pty: ChildPtyFactory;
 let s: Services;
 let api: MuxHandlers;
 let events: MuxEvent[];
-let calls: { openExternal: string[]; revealed: string[]; copied: string[] };
+let calls: { openExternal: string[]; revealed: string[]; copied: string[]; trashed: string[] };
 const savedMuxHome = process.env.MUXCODE_HOME;
 
 const keychain: KeychainProbe = { itemExists: async () => false, listServices: async () => [] };
@@ -50,6 +50,10 @@ function electron(): ElectronBindings {
     pickDirectory: async () => repo,
     revealPath: (p) => void calls.revealed.push(p),
     copyText: (t) => void calls.copied.push(t),
+    trashItem: async (p) => {
+      calls.trashed.push(p);
+      fs.rmSync(p, { recursive: true, force: true });
+    },
   };
 }
 
@@ -107,7 +111,7 @@ beforeEach(async () => {
   repo = gitFx.initRepo('harbor', { 'README.md': '# Harbor\n', 'src/app.ts': 'export const app = 1;\n' });
   pty = childPtyFactory();
   events = [];
-  calls = { openExternal: [], revealed: [], copied: [] };
+  calls = { openExternal: [], revealed: [], copied: [], trashed: [] };
 
   s = await createServices({
     home: h.home, userData, user: USER, electron: electron(), keychain,

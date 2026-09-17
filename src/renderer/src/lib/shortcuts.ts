@@ -156,6 +156,9 @@ export function runDefaultShortcut(id: ShortcutId): void {
  * Shortcuts whose accelerator the native application menu owns (MENU_ACCELERATORS in src/shared/ipc.ts; a test keeps them equal). With
  * the Electron bridge the menu fires them, so handleShortcutEvent lets these combos through (setNativeMenuShortcuts(true)).
  */
+/** Shortcuts the Files tab's code editor keeps for itself while it has focus (Monaco's find and outdent). */
+export const EDITOR_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['search', 'back']);
+
 export const MENU_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>([
   'palette', 'switcher', 'newSession', 'newWorkspace', 'terminal', 'rightPanel', 'mission', 'settings',
 ]);
@@ -214,6 +217,8 @@ export function handleShortcutEvent(e: KeyboardEvent, mac = isMacPlatform()): bo
     return true;
   }
   if (nativeMenuOwns(id)) return false;
+  // Inside the code editor its own find (⌘F) and outdent (⌘[) win over Search sessions and Back.
+  if (EDITOR_OWNED_SHORTCUTS.has(id) && e.target instanceof Element && e.target.closest('.monaco-editor')) return false;
   const ui = useUiStore.getState();
   // Tab shortcuts only mean something inside a session; elsewhere let the event through.
   if (id.startsWith('tab') && ui.route.name !== 'session' && ui.route.name !== 'handoff' && !overrides.has(id)) return false;

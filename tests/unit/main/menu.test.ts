@@ -53,8 +53,10 @@ describe('application menu', () => {
   it('File, View and Session menus', () => {
     const { top } = build();
     expect(submenu(top('File')).filter((i) => i.label).map((i) => [i.label, i.accelerator])).toEqual([
-      ['New Session', 'CmdOrCtrl+Shift+N'], ['New Project', 'CmdOrCtrl+N'], ['Add Project…', undefined],
+      ['New Session', 'CmdOrCtrl+Shift+N'], ['New Project', 'CmdOrCtrl+N'], ['Add Project…', undefined], ['Close Tab', 'CmdOrCtrl+W'],
+      ['Close Window', 'CmdOrCtrl+Shift+W'],
     ]);
+    expect(submenu(top('File')).find((i) => i.label === 'Close Window')?.role).toBe('close');
     expect(submenu(top('View')).filter((i) => i.label).map((i) => [i.label, i.accelerator])).toEqual([
       ['Toggle Sidebar', undefined], ['Toggle Right Panel', 'CmdOrCtrl+Shift+C'], ['Toggle Terminal', 'CmdOrCtrl+J'],
       ['Mission Control', 'CmdOrCtrl+O'], ['Command Palette…', 'CmdOrCtrl+K'], ['Toggle Theme', undefined],

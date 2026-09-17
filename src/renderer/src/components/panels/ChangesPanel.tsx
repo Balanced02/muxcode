@@ -1,5 +1,6 @@
 import { CircleAlert, FolderGit2, GitCommitHorizontal, ListFilter, RefreshCw, RotateCw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { repoPathInCwd } from '@shared/files';
 import type { GitFileChange } from '@shared/models';
 import { cn } from '../../lib/cn';
 import { formatLineStats, tildify } from '../../lib/format';
@@ -134,6 +135,16 @@ export function ChangesPanel({ conversationId, drawerAnchorRef, className, hideC
       navigate({ name: 'session', conversationId, tab: 'git' }, { query: { file: path } });
     },
     [navigate, conversationId],
+  );
+  // Repo-root paths become session-folder paths for the Files tab (undefined: outside the folder).
+  const openInEditor = useCallback(
+    (path: string) => {
+      const inCwd = cwd ? repoPathInCwd(git.status?.root, cwd, path) : undefined;
+      if (inCwd === undefined) return;
+      setSelected(undefined);
+      navigate({ name: 'session', conversationId, tab: 'files' }, { query: { file: inCwd } });
+    },
+    [navigate, conversationId, cwd, git.status?.root],
   );
   const select = useCallback(
     (path: string) => {
@@ -298,6 +309,7 @@ export function ChangesPanel({ conversationId, drawerAnchorRef, className, hideC
           onClose={close}
           onSelect={select}
           onOpenInGitTab={openInGitTab}
+          {...(repoPathInCwd(git.status?.root, cwd, selectedFile.path) !== undefined ? { onOpenInEditor: openInEditor } : {})}
         />
       )}
     </section>

@@ -96,7 +96,7 @@ test('committing shows the sha in a toast and clears the Changes list', async ()
   expect(git(w, w.repo, ['log', '-1', '--format=%an <%ae>']).trim()).toBe('Alex <alex@example.com>');
 });
 
-test('the Files tab shows the project tree and previews a file', async () => {
+test('the Files tab shows the project tree and opens a file in the editor', async () => {
   const { page } = s;
   await page.getByRole('tab', { name: /Files/ }).click();
   const list = page.getByTestId('files-list');
@@ -111,9 +111,9 @@ test('the Files tab shows the project tree and previews a file', async () => {
   const berths = tree.locator('button[data-row="src/berths.ts"]');
   await expect(berths).toBeVisible();
   await berths.click();
-  const preview = page.getByTestId('file-preview');
-  await expect(preview).toContainText('src/berths.ts');
-  await expect(preview).toContainText('export function freeBerths');
+  await expect(page.locator('[data-testid="editor-tab"][data-path="src/berths.ts"]')).toBeVisible();
+  await expect(page.locator('[data-testid="code-editor"] .view-lines')).toContainText('export function freeBerths', { timeout: 20_000 });
+  await expect(page.getByTestId('editor-status')).toContainText('src/berths.ts');
   await shoot(page, w, '05-files-tab');
 
   // Filtering by name finds files in folders.

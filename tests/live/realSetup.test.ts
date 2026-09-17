@@ -67,6 +67,7 @@ function electron(): ElectronBindings {
     pickDirectory: async () => null,
     revealPath: () => undefined,
     copyText: () => undefined,
+    trashItem: async () => { throw new Error('the live test never deletes files'); },
   };
 }
 

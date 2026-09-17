@@ -381,6 +381,26 @@ export interface FilePreview {
   truncated: boolean; binary: boolean; language?: string;
   size: number;                    // bytes on disk
 }
+/** A file's modification time and size: cheap to compare (files.versions). */
+export interface FileStamp { mtimeMs: number; size: number }
+/** A file's version on disk, which a save is checked against (files.open / files.write). */
+export interface FileVersion extends FileStamp {
+  hash: string;                    // sha1 hex of the bytes; '' when the file was too large to read
+}
+/** files.open: a file loaded into the editor (ARCHITECTURE §5.12 editing). */
+export interface EditableFile {
+  path: string;                    // cwd-relative
+  content: string;                 // without a BOM; '' when binary or too large
+  version: FileVersion;
+  binary: boolean;                 // NUL bytes, or not valid UTF-8: not editable here
+  tooLarge: boolean;               // over FILE_EDIT_MAX_BYTES: not editable here
+  bom: boolean;                    // starts with a UTF-8 byte order mark (kept on save)
+  eol: 'lf' | 'crlf';              // the file's line endings (the more common one)
+  readOnly: boolean;               // no write permission
+  language?: string;               // shiki id (languageForPath)
+}
+/** files.write options: `expected` refuses the save when the file changed on disk since (shared/files FILE_CHANGED_MESSAGE); `bom` writes one. */
+export interface FileWriteOptions { expected?: FileVersion; bom?: boolean }
 export interface TaskItem { id: string; content: string; activeForm?: string; status: 'pending' | 'in_progress' | 'completed' }
 
 export interface AppSettings {

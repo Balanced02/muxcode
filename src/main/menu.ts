@@ -50,7 +50,9 @@ export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOpti
         item('New Project', 'newProject'),
         item('Add Project…', 'addProject'),
         sep,
-        { role: 'close' },
+        // ⌘W closes the Files tab's open file (or the window when none is open, lib/menuActions); ⌘⇧W always closes the window.
+        item('Close Tab', 'closeTab'),
+        { role: 'close', label: 'Close Window', accelerator: 'CmdOrCtrl+Shift+W' },
       ],
     },
     {

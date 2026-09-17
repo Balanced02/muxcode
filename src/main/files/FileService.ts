@@ -1,17 +1,24 @@
-// Files tab, file preview and @-mention search (docs/ARCHITECTURE.md §5.12). Read-only.
-// Path safety: every resolved path's realpath must stay inside realpath(cwd); anything else rejects.
+// Files tab, file preview, @-mention search and the Files tab editor (docs/ARCHITECTURE.md §5.12).
+// Path safety: every resolved path's realpath must stay inside realpath(cwd); anything else rejects. A new entry's folder is resolved the
+// same way before anything is created, and renames and deletes act on the entry itself (a symlink, not its target).
 
+import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { constants as fsConstants, promises as fsp } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import type { FileEntry, FilePreview } from '@shared/models';
+import { FILE_CHANGED_MESSAGE, FILE_EDIT_MAX_BYTES, newPathError } from '@shared/files';
+import type { EditableFile, FileEntry, FilePreview, FileStamp, FileVersion, FileWriteOptions } from '@shared/models';
 import type { GitService } from '../git/GitService';
 
 export interface FileServiceOptions {
   git: GitService;
   maxReadBytes?: number;           // default 1_048_576 (FilePreview.truncated beyond)
   maxWalkEntries?: number;         // default 20_000 (non-repo walk cap)
+  maxEditBytes?: number;           // default FILE_EDIT_MAX_BYTES (files.open tooLarge, files.write refuses)
   realpath?: (p: string) => Promise<string>;   // injectable; default fs.promises.realpath
+  /** Moves a path to the Trash (services: Electron shell.trashItem). Without it files.remove refuses. */
+  trash?: (absPath: string) => Promise<void>;
 }
 
 /** Directory names skipped by the non-repo walk. */
@@ -25,6 +32,32 @@ const STAT_CONCURRENCY = 32;
 const WALK_SKIP_FILES = new Set(['.DS_Store', '.git']);
 
 const toPosix = (p: string): string => p.split(path.sep).join('/');
+const sha1 = (data: Uint8Array): string => createHash('sha1').update(data).digest('hex');
+const isNotFound = (e: unknown): boolean => (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+/** `p` is `root` or inside it (both real paths). */
+function insideRoot(root: string, p: string): boolean {
+  const rel = path.relative(root, p);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/** Reads a whole open file from the start (up to `size` bytes). */
+async function readAll(fh: FileHandle, size: number): Promise<Buffer> {
+  const buf = Buffer.alloc(size);
+  let got = 0;
+  while (got < size) {
+    const { bytesRead } = await fh.read(buf, got, size - got, got);
+    if (bytesRead === 0) break;
+    got += bytesRead;
+  }
+  return buf.subarray(0, got);
+}
+
+/** A version sent back by the renderer, if it has the right shape. */
+function versionFrom(v: unknown): FileVersion | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const { mtimeMs, size, hash } = v as Record<string, unknown>;
+  return typeof mtimeMs === 'number' && typeof size === 'number' && typeof hash === 'string' ? { mtimeMs, size, hash } : undefined;
+}
 
 /**
  * Bumped on every GitService 'changed' event (one listener per GitService, however many FileServices share it), so a cached
@@ -72,7 +105,9 @@ export class FileService {
   private readonly git: GitService;
   private readonly maxReadBytes: number;
   private readonly maxWalkEntries: number;
+  private readonly maxEditBytes: number;
   private readonly realpath: (p: string) => Promise<string>;
+  private readonly trash?: (absPath: string) => Promise<void>;
   private readonly listCache = new Map<string, { at: number; gen: number; files: Promise<string[] | null> }>();
   private readonly changes: { gen: number };
 
@@ -80,7 +115,9 @@ export class FileService {
     this.git = o.git;
     this.maxReadBytes = o.maxReadBytes ?? 1_048_576;
     this.maxWalkEntries = o.maxWalkEntries ?? 20_000;
+    this.maxEditBytes = o.maxEditBytes ?? FILE_EDIT_MAX_BYTES;
     this.realpath = o.realpath ?? ((p) => fsp.realpath(p));
+    if (o.trash) this.trash = o.trash;
     this.changes = changeGeneration(o.git);
   }
 
@@ -226,6 +263,203 @@ export class FileService {
       });
     }
     return out;
+  }
+
+  // ---- editing (Files tab editor) ----
+
+  /**
+   * files.open: the whole file for the editor, up to maxEditBytes (beyond: `tooLarge`, no content). NUL bytes in the first 8 KB or text that
+   * isn't valid UTF-8 -> `binary`, no content. A UTF-8 BOM is taken off (`bom`); `eol` is the more common line ending; `readOnly` when the
+   * file isn't writable. `version` (mtime, size, sha1) is what files.write checks a save against.
+   */
+  async open(cwd: string, p: string): Promise<EditableFile> {
+    const rel = relativeRequest(cwd, p);
+    if (!rel) throw new Error('Not a file: .');
+    const abs = await resolveInside(cwd, rel, this.realpath);
+    const fh = await fsp.open(abs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    try {
+      const st = await fh.stat();
+      if (!st.isFile()) throw new Error(`Not a file: ${p}`);
+      const language = languageForPath(rel);
+      const readOnly = await fsp.access(abs, fsConstants.W_OK).then(() => false, () => true);
+      const base = { path: rel, readOnly, ...(language ? { language } : {}) };
+      if (st.size > this.maxEditBytes) {
+        return { ...base, content: '', version: { mtimeMs: st.mtimeMs, size: st.size, hash: '' }, binary: false, tooLarge: true, bom: false, eol: 'lf' };
+      }
+      const data = await readAll(fh, st.size);
+      const version: FileVersion = { mtimeMs: st.mtimeMs, size: data.length, hash: sha1(data) };
+      const bom = data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf;
+      const body = bom ? data.subarray(3) : data;
+      let text: string | undefined;
+      if (!body.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
+        try {
+          text = new TextDecoder('utf-8', { fatal: true }).decode(body);
+        } catch { /* not UTF-8: binary */ }
+      }
+      if (text === undefined) return { ...base, content: '', version, binary: true, tooLarge: false, bom: false, eol: 'lf' };
+      const crlf = text.split('\r\n').length - 1;
+      const lf = text.split('\n').length - 1 - crlf;
+      return { ...base, content: text, version, binary: false, tooLarge: false, bom, eol: crlf > lf ? 'crlf' : 'lf' };
+    } finally {
+      await fh.close();
+    }
+  }
+
+  /**
+   * files.write: saves `content` (UTF-8, a BOM first when `bom`) into the file itself (same inode, mode and owner), or creates it in an existing
+   * folder when it doesn't exist. With `expected`, a file whose mtime or size changed is refused with FILE_CHANGED_MESSAGE unless its bytes
+   * still hash to `expected.hash`; a file deleted since is refused too. Returns the new version. Content over maxEditBytes is refused.
+   */
+  async write(cwd: string, p: string, content: string, opts: FileWriteOptions = {}): Promise<FileVersion> {
+    if (typeof content !== 'string') throw new Error('Invalid file content');
+    const rel = relativeRequest(cwd, p);
+    if (!rel) throw new Error('Not a file: .');
+    const data = Buffer.from(`${opts?.bom === true ? '\uFEFF' : ''}${content}`, 'utf8');
+    if (data.length > this.maxEditBytes) throw new Error(`Files over ${Math.round(this.maxEditBytes / (1024 * 1024))} MB can't be saved here`);
+    const expected = versionFrom(opts?.expected);
+    let abs: string | undefined;
+    try {
+      abs = await resolveInside(cwd, rel, this.realpath);
+    } catch (e) {
+      if (!isNotFound(e)) throw e;
+    }
+    let fh: FileHandle;
+    if (abs) {
+      fh = await fsp.open(abs, fsConstants.O_RDWR | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    } else {
+      if (opts?.expected) throw new Error(FILE_CHANGED_MESSAGE);   // deleted since it was opened
+      const target = await this.newEntry(cwd, rel, false);
+      fh = await fsp.open(target, 'wx');                           // never through a symlink, never over a file created meanwhile
+    }
+    try {
+      const st = await fh.stat();
+      if (!st.isFile()) throw new Error(`Not a file: ${p}`);
+      if (abs && expected && (st.mtimeMs !== expected.mtimeMs || st.size !== expected.size)) {
+        if (!expected.hash || sha1(await readAll(fh, st.size)) !== expected.hash) throw new Error(FILE_CHANGED_MESSAGE);
+      }
+      // Written over the old bytes, then cut to length: the file is never empty in between for a reader.
+      let written = 0;
+      while (written < data.length) written += (await fh.write(data, written, data.length - written, written)).bytesWritten;
+      await fh.truncate(data.length);
+      const after = await fh.stat();
+      this.listCache.delete(cwd);
+      return { mtimeMs: after.mtimeMs, size: after.size, hash: sha1(data) };
+    } finally {
+      await fh.close();
+    }
+  }
+
+  /** files.create: an empty file or a folder at `p` (missing parent folders are created); refuses a name that exists. */
+  async create(cwd: string, p: string, kind: 'file' | 'dir'): Promise<FileEntry> {
+    if (kind !== 'file' && kind !== 'dir') throw new Error('Invalid kind');
+    const problem = typeof p === 'string' ? newPathError(p) : 'Enter a name';
+    if (problem) throw new Error(problem);
+    const rel = relativeRequest(cwd, p.trim());
+    const target = await this.newEntry(cwd, rel, true);
+    if (kind === 'dir') await fsp.mkdir(target);
+    else await (await fsp.open(target, 'wx')).close();
+    this.listCache.delete(cwd);
+    const name = path.posix.basename(rel);
+    return kind === 'dir' ? { path: rel, name, type: 'dir' } : { path: rel, name, type: 'file', size: 0 };
+  }
+
+  /**
+   * files.rename: moves the file or folder `from` (itself, a symlink too) to `to` inside the folder, creating missing parent folders; refuses
+   * an existing `to` (except a change of letter case only) and a folder moved into itself.
+   */
+  async rename(cwd: string, from: string, to: string): Promise<FileEntry> {
+    const fromRel = relativeRequest(cwd, from);
+    if (!fromRel) throw new Error("The session's folder can't be renamed here");
+    const problem = typeof to === 'string' ? newPathError(to) : 'Enter a name';
+    if (problem) throw new Error(problem);
+    const toRel = relativeRequest(cwd, to.trim());
+    if (toRel === fromRel) return this.entryAt(cwd, toRel);
+    const source = await this.existingEntry(cwd, fromRel);
+    const sourceStat = await fsp.lstat(source);
+    if (sourceStat.isDirectory() && (toRel + '/').startsWith(`${fromRel}/`)) throw new Error("A folder can't be moved into itself");
+    const target = await this.newEntry(cwd, toRel, true, { allowSameAs: sourceStat });
+    await fsp.rename(source, target);
+    this.listCache.delete(cwd);
+    return this.entryAt(cwd, toRel);
+  }
+
+  /** files.remove: moves the file or folder (itself, a symlink too) to the Trash. */
+  async remove(cwd: string, p: string): Promise<void> {
+    const rel = relativeRequest(cwd, p);
+    if (!rel) throw new Error("The session's folder can't be deleted here");
+    const abs = await this.existingEntry(cwd, rel);
+    if (!this.trash) throw new Error("Moving files to the Trash isn't available");
+    await this.trash(abs);
+    this.listCache.delete(cwd);
+  }
+
+  /** files.versions: modification time and size of each file (null when missing, not a file, or outside the folder); at most 500 paths. */
+  async versions(cwd: string, paths: string[]): Promise<Record<string, FileStamp | null>> {
+    if (!Array.isArray(paths)) throw new Error('Invalid paths');
+    const list = paths.filter((x): x is string => typeof x === 'string').slice(0, 500);
+    const out: Record<string, FileStamp | null> = {};
+    await mapLimit(list, STAT_CONCURRENCY, async (p) => {
+      try {
+        const abs = await resolveInside(cwd, relativeRequest(cwd, p) || '.', this.realpath);
+        const st = await fsp.stat(abs);
+        out[p] = st.isFile() ? { mtimeMs: st.mtimeMs, size: st.size } : null;
+      } catch {
+        out[p] = null;
+      }
+    });
+    return out;
+  }
+
+  /** The absolute path of an existing entry itself: its folder resolved inside cwd, the last part not followed. */
+  private async existingEntry(cwd: string, rel: string): Promise<string> {
+    const folder = await resolveInside(cwd, path.posix.dirname(rel), this.realpath);
+    const abs = path.join(folder, path.posix.basename(rel));
+    await fsp.lstat(abs).catch((e: unknown) => {
+      throw isNotFound(e) ? new Error(`Not found: ${rel}`) : e;
+    });
+    return abs;
+  }
+
+  /**
+   * Where a new entry `rel` goes: its existing folders are resolved (a symlinked folder must stay inside cwd), missing ones are created when
+   * `createFolders` (else refused), and an existing entry at the name is refused — unless it is `allowSameAs` itself (a case-only rename).
+   */
+  private async newEntry(cwd: string, rel: string, createFolders: boolean, o: { allowSameAs?: { ino: number; dev: number } } = {}): Promise<string> {
+    if (!rel) throw new Error('Enter a name');
+    const root = await this.realpath(cwd);
+    const parts = rel.split('/');
+    const name = parts.pop()!;
+    let dir = root;
+    let i = 0;
+    for (; i < parts.length; i++) {
+      const next = path.join(dir, parts[i]!);
+      const st = await fsp.lstat(next).catch(() => null);
+      if (!st) break;
+      const real = st.isSymbolicLink() ? await this.realpath(next) : next;
+      if (!insideRoot(root, real)) throw new Error(`Path is outside the project: ${rel}`);
+      if (!(await fsp.stat(real)).isDirectory()) throw new Error(`Not a folder: ${parts.slice(0, i + 1).join('/')}`);
+      dir = real;
+    }
+    if (i < parts.length && !createFolders) throw new Error(`Folder not found: ${parts.slice(0, i + 1).join('/')}`);
+    for (; i < parts.length; i++) {
+      dir = path.join(dir, parts[i]!);
+      await fsp.mkdir(dir);
+    }
+    const target = path.join(dir, name);
+    const existing = await fsp.lstat(target).catch(() => null);
+    if (existing && !(o.allowSameAs && existing.ino === o.allowSameAs.ino && existing.dev === o.allowSameAs.dev)) {
+      throw new Error(`“${rel}” already exists`);
+    }
+    return target;
+  }
+
+  /** A FileEntry for an entry that exists. */
+  private async entryAt(cwd: string, rel: string): Promise<FileEntry> {
+    const abs = await this.existingEntry(cwd, rel);
+    const st = await fsp.lstat(abs);
+    const name = path.posix.basename(rel);
+    if (st.isSymbolicLink()) return symlinkEntry(rel, name, abs);
+    return st.isDirectory() ? { path: rel, name, type: 'dir' } : { path: rel, name, type: 'file', size: st.size };
   }
 
   /** Breadth-first walk of cwd outside a repo: files only, WALK_SKIP_DIRS skipped, symlinked dirs not followed, maxWalkEntries cap. */

@@ -193,8 +193,9 @@ export function disposeWorld(w: World | undefined): void {
 
 /**
  * Launches the built app for the world. `env` adds fake CLI switches (FAKE_CLAUDE_DELAY_MS, FAKE_LOGIN_AUTO_COMPLETE_MS, …).
- * The main process gets stubs for the folder picker (see setPickDirectory), openExternal, showItemInFolder, the clipboard and
- * desktop notifications, so a journey never opens a browser, Finder or a notification, and never changes the real clipboard.
+ * The main process gets stubs for the folder picker (see setPickDirectory), openExternal, showItemInFolder, the clipboard, the Trash
+ * (trashItem deletes inside the world) and desktop notifications, so a journey never opens a browser, Finder or a notification, and never
+ * changes the real clipboard or Trash.
  */
 export async function launch(w: World, env: Record<string, string> = {}): Promise<Launched> {
   const app = await electron.launch({
@@ -216,8 +217,8 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
     },
   });
   await app.evaluate(({ clipboard, dialog, Notification, shell }) => {
-    const g = globalThis as unknown as { __e2e: { pickDirectory: string | null; opened: string[]; revealed: string[]; clipboard: string[] } };
-    g.__e2e = { pickDirectory: null, opened: [], revealed: [], clipboard: [] };
+    const g = globalThis as unknown as { __e2e: { pickDirectory: string | null; opened: string[]; revealed: string[]; clipboard: string[]; trashed: string[] } };
+    g.__e2e = { pickDirectory: null, opened: [], revealed: [], clipboard: [], trashed: [] };
     dialog.showOpenDialog = (async () => ({ canceled: g.__e2e.pickDirectory === null, filePaths: g.__e2e.pickDirectory ? [g.__e2e.pickDirectory] : [] })) as typeof dialog.showOpenDialog;
     shell.openExternal = (async (url: string) => {
       g.__e2e.opened.push(url);
@@ -228,6 +229,11 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
     clipboard.writeText = ((text: string) => {
       g.__e2e.clipboard.push(text);
     }) as typeof clipboard.writeText;
+    shell.trashItem = (async (p: string) => {
+      g.__e2e.trashed.push(p);
+      const proc = process as unknown as { getBuiltinModule(id: 'node:fs'): typeof import('node:fs') };
+      proc.getBuiltinModule('node:fs').rmSync(p, { recursive: true, force: true });
+    }) as typeof shell.trashItem;
     Notification.prototype.show = function show() {};
   });
   const page = await app.firstWindow();

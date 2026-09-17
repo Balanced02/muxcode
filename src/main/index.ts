@@ -121,6 +121,7 @@ async function startServices(): Promise<Services> {
       },
       revealPath: (p) => shell.showItemInFolder(p),
       copyText: (text) => clipboard.writeText(text),
+      trashItem: (p) => shell.trashItem(p),
     },
     ...(isolated ? { baseEnv: { ...process.env } } : {}),
     ...(keychainFile ? { keychain: createJsonFileKeychain(keychainFile) } : {}),

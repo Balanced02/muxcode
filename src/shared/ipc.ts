@@ -3,8 +3,8 @@
 // Events go main -> renderer on EVENT_CHANNEL with payload MuxEvent. `onEvent` and `pathForFile` are preload-local.
 
 import type {
-  Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, Conversation, DiscoveredSession, EffortLevel, FileEntry,
-  FilePreview, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
+  Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, Conversation, DiscoveredSession, EditableFile, EffortLevel,
+  FileEntry, FilePreview, FileStamp, FileVersion, FileWriteOptions, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, Project, PromptHistoryEntry, PromptHistoryInput, RankedCandidate, RecentRepo, ScanResult, SessionSummary,
   ShellAliasInfo, SlashCommandInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
 } from './models';
@@ -149,6 +149,12 @@ export interface MuxApi {
     list(cwd: string, dir?: string): Promise<FileEntry[]>;              // direct children of dir (cwd-relative, default '')
     read(cwd: string, path: string): Promise<FilePreview>;             // path must resolve inside cwd
     search(cwd: string, query: string, limit?: number): Promise<FileEntry[]>;   // fuzzy, files only (@-mentions, Files filter)
+    open(cwd: string, path: string): Promise<EditableFile>;                // the whole text for the editor, with its version on disk
+    write(cwd: string, path: string, content: string, opts?: FileWriteOptions): Promise<FileVersion>;   // saves; rejects with FILE_CHANGED_MESSAGE (shared/files) when `expected` is stale
+    create(cwd: string, path: string, kind: 'file' | 'dir'): Promise<FileEntry>;   // an empty file or a folder (missing parent folders too); never overwrites
+    rename(cwd: string, from: string, to: string): Promise<FileEntry>;     // moves a file or folder inside the folder; never overwrites
+    remove(cwd: string, path: string): Promise<void>;                      // moves it to the Trash
+    versions(cwd: string, paths: string[]): Promise<Record<string, FileStamp | null>>;   // modification time and size per path (null: gone or not a file)
   };
   activity: {
     list(limit?: number): Promise<ActivityEntry[]>;                    // newest first
@@ -200,12 +206,12 @@ export type MuxEvent =
  * runs twice.
  */
 export type MenuAction =
-  | 'settings' | 'newSession' | 'newProject' | 'addProject'
+  | 'settings' | 'newSession' | 'newProject' | 'addProject' | 'closeTab'
   | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl' | 'commandPalette' | 'toggleTheme'
   | 'switchAccount' | 'interruptSession' | 'renameSession';
 
 export const MENU_ACTIONS = [
-  'settings', 'newSession', 'newProject', 'addProject',
+  'settings', 'newSession', 'newProject', 'addProject', 'closeTab',
   'toggleSidebar', 'toggleRightPanel', 'toggleTerminal', 'missionControl', 'commandPalette', 'toggleTheme',
   'switchAccount', 'interruptSession', 'renameSession',
 ] as const satisfies readonly MenuAction[];
@@ -217,6 +223,7 @@ export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>> = 
   settings: 'CmdOrCtrl+,',
   newSession: 'CmdOrCtrl+Shift+N',
   newProject: 'CmdOrCtrl+N',
+  closeTab: 'CmdOrCtrl+W',
   toggleRightPanel: 'CmdOrCtrl+Shift+C',
   toggleTerminal: 'CmdOrCtrl+J',
   missionControl: 'CmdOrCtrl+O',
@@ -331,6 +338,12 @@ export const IPC_CHANNELS = [
   'files:list',
   'files:read',
   'files:search',
+  'files:open',
+  'files:write',
+  'files:create',
+  'files:rename',
+  'files:remove',
+  'files:versions',
 
   'activity:list',
   'routines:list',

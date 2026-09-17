@@ -15,7 +15,8 @@ import type {
   WorktreeInfo, WorktreeRemovalPreview,
 } from '@shared/models';
 import type {
-  AccountModel, EffortLevel, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage, SlashCommandInfo, SwitchEffort, SwitchWarningKind,
+  AccountModel, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
+  SlashCommandInfo, SwitchEffort, SwitchWarningKind,
 } from '@shared/models';
 import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
@@ -193,7 +194,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 29, git: 8, files: 3, activity: 1, routines: 5, prompts: 2, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 29, git: 8, files: 9, activity: 1, routines: 5, prompts: 2, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -262,7 +263,20 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<MuxApi['files']>().toEqualTypeOf<{
       list(cwd: string, dir?: string): Promise<FileEntry[]>;
       read(cwd: string, path: string): Promise<FilePreview>;
-      search(cwd: string, query: string, limit?: number): Promise<FileEntry[]> }>();
+      search(cwd: string, query: string, limit?: number): Promise<FileEntry[]>;
+      open(cwd: string, path: string): Promise<EditableFile>;
+      write(cwd: string, path: string, content: string, opts?: FileWriteOptions): Promise<FileVersion>;
+      create(cwd: string, path: string, kind: 'file' | 'dir'): Promise<FileEntry>;
+      rename(cwd: string, from: string, to: string): Promise<FileEntry>;
+      remove(cwd: string, path: string): Promise<void>;
+      versions(cwd: string, paths: string[]): Promise<Record<string, FileStamp | null>> }>();
+    expectTypeOf<FileStamp>().toEqualTypeOf<{ mtimeMs: number; size: number }>();
+    expectTypeOf<FileVersion>().toExtend<FileStamp>();
+    expectTypeOf<keyof FileVersion>().toEqualTypeOf<'mtimeMs' | 'size' | 'hash'>();
+    expectTypeOf<FileVersion['hash']>().toEqualTypeOf<string>();
+    expectTypeOf<EditableFile>().toEqualTypeOf<{ path: string; content: string; version: FileVersion; binary: boolean; tooLarge: boolean; bom: boolean;
+      eol: 'lf' | 'crlf'; readOnly: boolean; language?: string }>();
+    expectTypeOf<FileWriteOptions>().toEqualTypeOf<{ expected?: FileVersion; bom?: boolean }>();
     expectTypeOf<MuxApi['activity']>().toEqualTypeOf<{ list(limit?: number): Promise<ActivityEntry[]> }>();
     // prompt history (§5.18)
     expectTypeOf<MuxApi['prompts']>().toEqualTypeOf<{
@@ -316,7 +330,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     // integration: native application menu (§5.10)
     expectTypeOf<Extract<MuxEvent, { type: 'menu' }>>().toEqualTypeOf<{ type: 'menu'; action: MenuAction }>();
     expectTypeOf<MenuAction>().toEqualTypeOf<
-      'settings' | 'newSession' | 'newProject' | 'addProject' | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl'
+      'settings' | 'newSession' | 'newProject' | 'addProject' | 'closeTab' | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl'
       | 'commandPalette' | 'toggleTheme' | 'switchAccount' | 'interruptSession' | 'renameSession'>();
   });
 });
@@ -723,12 +737,18 @@ describe('ARCHITECTURE §5.11 git / §5.12 files / §5.13 repos', () => {
     expectTypeOf<G['unwatch']>().toEqualTypeOf<(cwd: string) => void>();
     expectTypeOf<G['dispose']>().toEqualTypeOf<() => void>();
 
-    expectTypeOf<Files.FileServiceOptions>().toEqualTypeOf<{ git: Git.GitService; maxReadBytes?: number; maxWalkEntries?: number;
-      realpath?: (p: string) => Promise<string> }>();
+    expectTypeOf<Files.FileServiceOptions>().toEqualTypeOf<{ git: Git.GitService; maxReadBytes?: number; maxWalkEntries?: number; maxEditBytes?: number;
+      realpath?: (p: string) => Promise<string>; trash?: (absPath: string) => Promise<void> }>();
     expectTypeOf<ConstructorParameters<typeof Files.FileService>>().toEqualTypeOf<[o: Files.FileServiceOptions]>();
     expectTypeOf<Files.FileService['list']>().toEqualTypeOf<MuxApi['files']['list']>();
     expectTypeOf<Files.FileService['read']>().toEqualTypeOf<MuxApi['files']['read']>();
     expectTypeOf<Files.FileService['search']>().toEqualTypeOf<MuxApi['files']['search']>();
+    expectTypeOf<Files.FileService['open']>().toEqualTypeOf<MuxApi['files']['open']>();
+    expectTypeOf<Files.FileService['write']>().toEqualTypeOf<MuxApi['files']['write']>();
+    expectTypeOf<Files.FileService['create']>().toEqualTypeOf<MuxApi['files']['create']>();
+    expectTypeOf<Files.FileService['rename']>().toEqualTypeOf<MuxApi['files']['rename']>();
+    expectTypeOf<Files.FileService['remove']>().toEqualTypeOf<MuxApi['files']['remove']>();
+    expectTypeOf<Files.FileService['versions']>().toEqualTypeOf<MuxApi['files']['versions']>();
     expectTypeOf<typeof Files.WALK_SKIP_DIRS>().toEqualTypeOf<readonly string[]>();
     expectTypeOf<typeof Files.resolveInside>().toEqualTypeOf<(cwd: string, p: string, realpath?: (p: string) => Promise<string>) => Promise<string>>();
     expectTypeOf<typeof Files.fuzzyScore>().toEqualTypeOf<(query: string, path: string) => number | null>();

@@ -525,6 +525,31 @@ while it is open, each run in a new session.
   - Actions: **Cancel** and primary **Create routine** / **Save**, disabled until the name, instructions, project, account and schedule are
     valid. A failed save keeps the dialog open with an error notice.
 
+### 6.12 Files tab editor (MuxCode addition; ARCHITECTURE §6, §5.12)
+The Files tab is the session folder's tree beside a code editor (Monaco, VS Code's editor), so a file can be changed without another app.
+- **Layout:** the tree | editor split of the list | preview recipe (tree 220–520, default 300).
+- **Tree header (40):** the "Filter files" field, then 24 px icon buttons **New file**, **New folder**, **Collapse folders**.
+- **Tree rows (26):** as before, plus git colours: a modified file's name in `warning-text` with a mono "M" on the right, an added or untracked
+  one in `success-text` with "A" / "U" (renamed "R"), a conflicted one in `error-text` with "!"; a folder holding changes takes the colour and a
+  6 px dot. New File / New Folder / Rename show a 22 px field in place of the row (`primary` border; `error` border and an `error-soft` note under
+  it for a bad name); ↵ commits, esc cancels. Right-click: Open, New File…, New Folder…, Rename… F2, Move to Trash ⌘⌫ (error colour), Copy Path,
+  Copy Relative Path, Reveal in Finder (on empty space: New File…, New Folder…, Reveal in Finder, Refresh). Move to Trash confirms (danger
+  dialog "Move “x” to the Trash?").
+- **Tabs (36, `surface`):** one per open file: file glyph, name 12 (text-3; the active tab text on the editor background with a 2 px
+  `primary` underline), a folder hint when two tabs share a name, a warning icon when the file changed on disk, and a 20 px close button whose
+  unsaved dot turns into × on hover. Middle-click closes. The strip scrolls sideways.
+- **Banners (under the tabs):** `warning-soft` bar with the warning glyph — "Changed on disk while you were editing." with **Use the version
+  on disk** and **Save mine over it**, or "Deleted on disk." with **Save to restore it** and **Close** (the file name in the tooltip) — or a muted
+  "Read-only" note.
+- **Editor:** the editor background is `terminal` (like code previews); Geist Mono 12.5 / 19; line numbers in the diff-gutter tone, the current
+  line on `surface-2`, the cursor and selection in `primary`; GitHub Default token colours (as code blocks); minimap without characters; sticky
+  scroll. Both themes. Binary / non-UTF-8 files and files over 10 MB show an empty state with **Reveal in Finder**.
+- **Status bar (24, `surface`, 10.5 text-3, tabular):** path (mono, truncated) · Saving… / Unsaved (`warning-text`) · Ln 12, Col 4 · Spaces: 2 ·
+  LF · UTF-8 · TypeScript.
+- **No tabs:** "Open a file to edit it" — "Pick a file on the left. ⌘S saves, ⌘W closes the tab."
+- **Unsaved edits:** closing such a tab asks "Save changes to “x”?" (Don't Save · Cancel · **Save**); closing the window or quitting with
+  unsaved edits lists the files (Don't Save · Cancel · **Save All**).
+
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
 - Streaming text appears without layout jumps. Tool rows show a small spinner while running.
@@ -544,6 +569,8 @@ while it is open, each run in a new session.
   | ⌘1…5 | Chat / Files / Git / Tasks / Terminal |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
   | ⌘↵ | While a turn runs: interrupt it and send the message |
+  | ⌘S | Files tab editor: save the file |
+  | ⌘W | Close the Files tab's open file (the window when no file is open); ⌘⇧W closes the window |
   | ↑ | In an empty composer: take queued messages back for editing; otherwise, on the first row: the previous message sent (⌃P too) |
   | ↓ | While browsing sent messages, on the last row: the next one, then the draft again (⌃N too) |
   | esc | Interrupt when focused in a running session (queued messages return to the composer) |

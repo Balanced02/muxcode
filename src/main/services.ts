@@ -48,6 +48,8 @@ export interface ElectronBindings {
   pickDirectory(): Promise<string | null>;
   revealPath(path: string): void;
   copyText(text: string): void;
+  /** shell.trashItem: moves a file or folder to the Trash (files.remove). */
+  trashItem(path: string): Promise<void>;
 }
 
 export interface CreateServicesOptions {
@@ -216,7 +218,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     if (r.notice) notice('warn', r.notice, { persistent: true });
   }
   const git = new GitService({ baseEnv: baseEnvFn, gitBinary, watch: o.gitWatch });
-  const files = new FileService({ git });
+  const files = new FileService({ git, trash: (p) => o.electron.trashItem(p) });
   const repos = new RecentRepos({ roots: () => settings().reposRoots, git });
 
   // 6. activity

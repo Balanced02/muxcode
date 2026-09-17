@@ -44,7 +44,7 @@ conversation hits a usage limit, the user picks another account and the conversa
 ## 1. Stack & layout
 
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
-- Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, tooltip), clsx.
+- Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit`.
 - CLI: `@anthropic-ai/claude-agent-sdk@0.3.273` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.273) and the types.
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
@@ -107,7 +107,7 @@ src/
     sessions/notifier.ts      limit notification when no window is focused (electron passed in by index.ts)
     terminal/TerminalManager.ts node-pty terminals: login shell (default) or interactive claude; transcript tail for limits
     git/GitService.ts         git via execFile: status/diff/commit/branches, worktrees, clone, watch (§5.11)
-    files/FileService.ts      Files tab list/read/search inside a cwd (§5.12)
+    files/FileService.ts      Files tab list/read/search and editing (open/write/create/rename/remove) inside a cwd (§5.12)
     repos/RecentRepos.ts      recently used repos under settings.reposRoots (§5.13)
     activity/ActivityLog.ts   activity.json feed, capped at 500 (§5.15)
   preload/index.ts            contextBridge: window.mux = MuxApi
@@ -890,10 +890,16 @@ export interface MuxApi {
     watch(cwd: string): Promise<void>;                                 // ref-counted; emits git.changed while watched
     unwatch(cwd: string): Promise<void>;
   };
-  files: {
+  files: {                                                             // files 9
     list(cwd: string, dir?: string): Promise<FileEntry[]>;              // direct children of dir (cwd-relative, default '')
     read(cwd: string, path: string): Promise<FilePreview>;             // path must resolve inside cwd
     search(cwd: string, query: string, limit?: number): Promise<FileEntry[]>;   // fuzzy, files only (@-mentions, Files filter)
+    open(cwd: string, path: string): Promise<EditableFile>;             // the whole text for the Files tab editor, with its version on disk (§5.12 editing)
+    write(cwd: string, path: string, content: string, opts?: FileWriteOptions): Promise<FileVersion>;   // saves; FILE_CHANGED_MESSAGE when `expected` is stale
+    create(cwd: string, path: string, kind: 'file' | 'dir'): Promise<FileEntry>;   // an empty file or a folder (missing parents too); never overwrites
+    rename(cwd: string, from: string, to: string): Promise<FileEntry>;  // moves inside the folder; never overwrites
+    remove(cwd: string, path: string): Promise<void>;                   // moves it to the Trash
+    versions(cwd: string, paths: string[]): Promise<Record<string, FileStamp | null>>;   // mtime + size per path; null: gone / not a file
   };
   activity: {
     list(limit?: number): Promise<ActivityEntry[]>;                    // newest first
@@ -2102,7 +2108,8 @@ export function createEventSender(targets: () => EventTarget[]): (e: MuxEvent) =
 
 // services.ts (no electron import: index.ts passes the Electron pieces; tests build the whole graph in node)
 export interface ElectronBindings { appVersion: string; platform: string; openExternal(url: string): Promise<void>;
-  pickDirectory(): Promise<string | null>; revealPath(path: string): void; copyText(text: string): void }
+  pickDirectory(): Promise<string | null>; revealPath(path: string): void; copyText(text: string): void;
+  trashItem(path: string): Promise<void> /* shell.trashItem: files.remove */ }
 export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
@@ -2237,7 +2244,8 @@ walks `IPC_CHANNELS`):
   `MUXCODE_CLAUDE_BIN` as §5.3.
 
 **Application menu** (`menu.ts`, macOS): **MuxCode** (About, Settings… ⌘,, Services, Hide ⌘H, Hide Others, Show All, Quit ⌘Q) ·
-**File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Window) · **Edit** (roles: undo, redo, cut, copy, paste, pasteAndMatchStyle,
+**File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Tab ⌘W (`closeTab`: the Files tab's active file, else the window), Close
+Window ⌘⇧W (role)) · **Edit** (roles: undo, redo, cut, copy, paste, pasteAndMatchStyle,
 delete, selectAll; text inputs need them) · **View** (Toggle Sidebar, Toggle Right Panel ⌘⇧C, Toggle Terminal ⌘J, Mission Control ⌘O,
 Command Palette… ⌘K, Toggle Theme, dev only: Reload, Force Reload, Toggle Developer Tools; Enter Full Screen) · **Session** (Switch
 Account… ⌘⇧A, Interrupt, Rename…) · **Window** (role) · **Help** (Claude Code Documentation). Items that are app actions send one `menu`
@@ -2319,13 +2327,20 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
 ### 5.12 Files (`files/FileService.ts`)
 ```ts
 export interface FileServiceOptions { git: GitService; maxReadBytes?: number /* 1_048_576 */; maxWalkEntries?: number /* 20_000 */;
-  realpath?: (p: string) => Promise<string> }
+  maxEditBytes?: number /* FILE_EDIT_MAX_BYTES */; realpath?: (p: string) => Promise<string>;
+  trash?: (absPath: string) => Promise<void> /* services: electron.trashItem; without it remove refuses */ }
 export const WALK_SKIP_DIRS: readonly string[];   // node_modules .git dist build out .next .turbo .cache coverage target DerivedData .venv
 export class FileService {
   constructor(o: FileServiceOptions);
   list(cwd: string, dir?: string): Promise<FileEntry[]>;                     // files.list
   read(cwd: string, path: string): Promise<FilePreview>;                     // files.read
   search(cwd: string, query: string, limit?: number): Promise<FileEntry[]>;  // files.search (default limit 50)
+  open(cwd: string, path: string): Promise<EditableFile>;                                                 // files.open
+  write(cwd: string, path: string, content: string, opts?: FileWriteOptions): Promise<FileVersion>;       // files.write
+  create(cwd: string, path: string, kind: 'file' | 'dir'): Promise<FileEntry>;                            // files.create
+  rename(cwd: string, from: string, to: string): Promise<FileEntry>;                                      // files.rename
+  remove(cwd: string, path: string): Promise<void>;                                                       // files.remove
+  versions(cwd: string, paths: string[]): Promise<Record<string, FileStamp | null>>;                      // files.versions
 }
 export async function resolveInside(cwd: string, p: string, realpath?: (p: string) => Promise<string>): Promise<string>;  // rejects outside realpath(cwd)
 export function fuzzyScore(query: string, path: string): number | null;       // subsequence, case-insensitive; null = no match; higher is better
@@ -2341,6 +2356,35 @@ export function languageForPath(path: string): string | undefined;            //
   and basename matches; shorter paths win ties. Whitespace in the query is ignored; files deleted in the working tree are skipped.
 - **Path safety:** every path is resolved with `resolveInside`; its realpath must stay inside `realpath(cwd)` (symlinks out are rejected,
   "Path is outside the project: <path>").
+
+**Editing** (the Files tab editor; types in §2 files, limits and messages in `shared/files.ts`):
+```ts
+// shared/models.ts
+export interface FileStamp { mtimeMs: number; size: number }
+export interface FileVersion extends FileStamp { hash: string }        // sha1 hex of the bytes; '' when too large to read
+export interface EditableFile { path: string; content: string; version: FileVersion; binary: boolean; tooLarge: boolean; bom: boolean;
+  eol: 'lf' | 'crlf'; readOnly: boolean; language?: string }
+export interface FileWriteOptions { expected?: FileVersion; bom?: boolean }
+// shared/files.ts (pure)
+export const FILE_EDIT_MAX_BYTES = 10 * 1024 * 1024;
+export const FILE_CHANGED_MESSAGE = 'The file changed on disk since it was opened';
+export function isFileChangedError(err: unknown): boolean;             // the IPC rejection carries the message
+export function newPathError(name: string): string | undefined;        // a typed name: parts non-empty, not . / .., no \ or NUL, ≤ 255 chars, not absolute
+export function parentOf(path: string): string;
+export function joinPath(dir: string, name: string): string;
+```
+- **open:** the whole file up to `maxEditBytes` (beyond: `tooLarge`, no content); NUL in the first 8 KB or invalid UTF-8 → `binary`, no
+  content; a UTF-8 BOM is taken off (`bom`); `eol` = the more common ending; `readOnly` when not writable (`access W_OK`); `version` =
+  mtime, size, sha1. The file is opened `O_NOFOLLOW | O_NONBLOCK` after `resolveInside`, like read.
+- **write:** UTF-8 (a BOM first when `bom`), into the existing file itself — same inode, mode and owner: written over the old bytes, then
+  truncated to length, so a reader never sees it empty. With `expected`, a changed mtime or size is refused with `FILE_CHANGED_MESSAGE`
+  unless the bytes still hash to `expected.hash`; a file deleted since is refused too. A missing file is created (`wx`) in an existing folder
+  ("Folder not found: <dir>" otherwise). Over `maxEditBytes` → "Files over N MB can't be saved here". Returns the new version.
+- **create / rename:** the name is checked with `newPathError`; its existing folders are resolved one by one (a symlinked folder must stay
+  inside cwd), missing ones created; an existing entry is refused ("“<path>” already exists"), except a rename to itself with other letter
+  case (same inode). A folder can't move into itself. Renames and removals act on the entry itself: a symlink is moved or trashed, never its
+  target. `remove` hands the absolute path to `trash` (Electron `shell.trashItem`); the folder itself can't be renamed or removed.
+- **versions:** stat per path (≤ 500), `null` when missing, not a file or outside. Every change drops the cached `ls-files` list for cwd.
 
 ### 5.13 Recent repositories (`repos/RecentRepos.ts`)
 ```ts
@@ -2811,7 +2855,44 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   de-duped against existing attachments. A file with no path on disk is skipped, a drop with no file paths is ignored, and a non-file drag
   (text selection, etc.) is not hijacked (gated on `isFileDrag`). The send path is unchanged: `composePrompt` already turns attachments into
   trailing `@`-mentions. Both themes; the overlay uses DESIGN tokens.
-- **List | preview** (renderer-session Files tab, renderer-panels/renderer-session Git tab), self-persisting, one key per tab:
+- **Files tab editor (renderer-session; `session/files/FilesTab` + `FileTree` + `EditorArea`, `editor/CodeEditor` + `UnsavedChangesGuard`,
+  `state/editorStore`, `lib/editorBuffers`, `lib/monaco`; §5.12 editing · DESIGN §6.12).** The Files tab is the folder's tree beside an editor:
+  - **Tree** (`FileTree`): the lazy `files.list` tree and `files.search` filter as before, plus New File / New Folder (toolbar and menu; typed
+    in place in the focused folder, parents allowed, `newPathError` shown under the field), Rename (F2 or menu; the name selected without its
+    extension), Move to Trash (⌘⌫ / Delete or menu; `ConfirmDialog`), Copy Path, Copy Relative Path and Reveal in Finder in a Radix context menu
+    (`ui/ContextMenu`). Names are coloured by `git.status` (M modified, A / U / R added, ! conflict; folders with a dot), mapped from repo-root to
+    cwd paths. `refreshSeq` lists the loaded folders again quietly.
+  - **Store** (`useEditorStore`, by cwd): tabs `{ path, status, error?, file?: EditableFile, version?, dirty, saving, conflict?: 'changed' |
+    'deleted' }` and `active`; `open` (focus an open tab, retry a failed one), `activate`, `requestClose` (asks via `closeAsk` when dirty) /
+    `cancelClose` / `close` (disposes the buffer; the right neighbour, else the left, becomes active), `setDirty`, `save(cwd, path, { overwrite? })`
+    (writes the buffer's text with `expected` = the tab's version and `bom`; a stale save sets `conflict` — 'deleted' when `versions` says gone —
+    and a later save without `expected` creates or overwrites; other errors notify "Couldn't save <path>"; edits typed during the save stay
+    dirty), `saveAll`, `reload` (discards edits), `checkDisk(cwd)` (one at a time per cwd: `versions` of ready tabs; a changed stamp reopens the
+    file — same hash: only the version moves; untouched tab: reloaded into its buffer; edited tab: `conflict: 'changed'`; gone: 'deleted', cleared
+    when it is back), `moved(cwd, from, to)` / `deleted(cwd, path)` from the tree (tabs follow; deleted untouched tabs close, edited ones get
+    'deleted'), `dirtyTabs()`.
+  - **Buffers** (`lib/editorBuffers`): `EditorBuffer { getText, setText(text, eol?), markSaved, rename(path), dispose }` per cwd + path, outside
+    React. `CodeEditor` creates one per file the first time it is shown: a Monaco model (`Uri.file(cwd/path)`, language from the name, the file's
+    EOL) whose alternative version id against the saved one drives `setDirty` (undoing back to the saved text is clean); `setText` is one undoable
+    full edit.
+  - **Editor** (`CodeEditor`, a lazy chunk; `lib/monaco` sets `MonacoEnvironment.getWorker` (editor, json, css, html, ts workers), limits the
+    TS / JS services to syntax diagnostics, allows JSON comments, and defines `muxcode-dark` / `muxcode-light` from the app's colour tokens with
+    GitHub Default token colours): one editor per Files tab (Geist Mono 12.5 / 19, minimap, sticky scroll, bracket pairs), the active tab's model
+    with its view state restored, `readOnly` for unwritable files, ⌘S → `save`, and `CursorInfo` (line, column, selection, indentation, EOL,
+    language) for the status bar.
+  - **Area** (`EditorArea`): tabs (dirty dot that turns into × on hover, middle-click closes, a folder hint for duplicate names, a warning icon on a
+    conflict, `data-testid="editor-tab"` / `data-dirty`), a banner for `conflict` ("Changed on disk while you were editing.": Use the version on
+    disk / Save mine over it; "Deleted on disk.": Save to restore it / Close) or a read-only note, states for loading, errors, binary and too-large
+    files (Reveal in Finder), and a status bar (path, Saving… / Unsaved, Ln / Col, Spaces / Tab Size, LF / CRLF, UTF-8 [with BOM], language).
+    `CloseDialog` asks "Save changes to “x”?" (Don't Save / Cancel / Save).
+  - **FilesTab**: `?file=` opens a tab; `checkDisk` on mount and, debounced 150 ms, on `git.changed` for the cwd (which also bumps the tree's
+    `refreshSeq`; the tree's `useGitStatus` keeps the folder watched).
+  - **Keys:** ⌘S saves (Monaco); ⌘W is the menu's `closeTab` (`lib/menuActions`: the active tab of the Files tab on screen, else `window.close()`);
+    inside the editor ⌘F and ⌘[ stay Monaco's (`EDITOR_OWNED_SHORTCUTS` in `lib/shortcuts`: search and back skip events from `.monaco-editor`).
+  - **Unsaved edits on close** (`UnsavedChangesGuard` in App): while any tab is dirty `beforeunload` is refused and a dialog lists the files:
+    Save All (then closes the window), Don't Save (closes), Cancel.
+  - **Mock:** `files.*` edit an in-memory copy of the mock tree (`sessionMock`), with FILE_CHANGED_MESSAGE on a stale hash.
+- **List | preview** (renderer-panels/renderer-session Git tab; the Files tab uses the same split for tree | editor), self-persisting, one key per tab:
   ```tsx
   <SplitPane direction="horizontal" side="start" storageKey="filesTab.list" defaultSize={PANE_SIZES.listPreview.default}
     minSize={PANE_SIZES.listPreview.min} maxSize={PANE_SIZES.listPreview.max} minOtherSize={240} label="Resize file list" className="flex-1">
@@ -3169,3 +3250,10 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `projects.remove`; §5.18 `PromptHistory` and `shared/promptHistory.ts`; §6 the composer's ↑ / ↓, ⌃P / ⌃N, the "History k/N" label,
   recording on send, `lib/historyBrowse` and the mock. TF 5.12: how CLI 2.1.273 records and walks its prompt history (none for SDK
   sessions). DESIGN §4 and the shortcut table.
+
+### 9.9 Files tab editor
+- §1 monaco-editor and Radix context-menu; §2 / `shared/files.ts` `FileStamp`, `FileVersion`, `EditableFile`, `FileWriteOptions`,
+  `FILE_EDIT_MAX_BYTES`, `FILE_CHANGED_MESSAGE`, `newPathError`; §4 `files.open / write / create / rename / remove / versions` (files 3 → 9)
+  and the `closeTab` menu action; §5.10 `ElectronBindings.trashItem` and the File menu (Close Tab ⌘W, Close Window ⌘⇧W); §5.12 editing;
+  §6 the Files tab editor (tree actions, editor store, buffers, Monaco, conflicts with changes on disk, unsaved-changes guard, keys). DESIGN
+  §6.12 and the shortcut table.

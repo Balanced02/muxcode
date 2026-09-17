@@ -11,6 +11,7 @@ import { NewWorkspaceDialog } from './components/home/NewWorkspaceDialog';
 import { WorkspaceView } from './components/home/WorkspaceView';
 import { AppShell } from './components/layout/AppShell';
 import { MissionControlView } from './components/mission/MissionControlView';
+import { UnsavedChangesGuard } from './components/editor/UnsavedChangesGuard';
 import { RoutinesView } from './components/routines/RoutinesView';
 import { OnboardingView } from './components/onboarding/OnboardingView';
 import { SignInDialog } from './components/onboarding/SignInDialog';
@@ -38,6 +39,7 @@ export default function App() {
       <Routes />
       <Overlays />
       <Toaster />
+      <UnsavedChangesGuard />
     </TooltipProvider>
   );
 }

@@ -5,6 +5,7 @@
 import type { MenuAction, MuxEvent } from '@shared/ipc';
 import { pickAndAddProject } from '../components/home/projectActions';
 import { useAppStore } from '../state/appStore';
+import { useEditorStore } from '../state/editorStore';
 import { useSessionStore } from '../state/sessionStore';
 import { useUiStore } from '../state/uiStore';
 import { runShortcut, type ShortcutId } from './shortcuts';
@@ -49,6 +50,15 @@ export function runMenuAction(action: MenuAction): void {
     case 'interruptSession': {
       const id = routeConversation();
       if (id) void useSessionStore.getState().interrupt(id);
+      return;
+    }
+    case 'closeTab': {
+      // The Files tab's open file closes (asking first when it has unsaved edits); anywhere else ⌘W closes the window, as before.
+      const route = ui.route;
+      const cwd = route.name === 'session' && route.tab === 'files' ? useSessionStore.getState().sessions[route.conversationId]?.conversation?.cwd : undefined;
+      const active = cwd ? useEditorStore.getState().byCwd[cwd]?.active : undefined;
+      if (cwd && active) useEditorStore.getState().requestClose(cwd, active);
+      else window.close();
       return;
     }
     case 'renameSession': {

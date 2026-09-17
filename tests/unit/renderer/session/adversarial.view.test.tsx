@@ -15,6 +15,7 @@ import { TRANSCRIPT_WINDOW, Transcript } from '../../../../src/renderer/src/comp
 import { api } from '../../../../src/renderer/src/lib/api';
 import { emitLocalMuxEvent } from '../../../../src/renderer/src/lib/events';
 import { ensureSessionEvents, useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
+import { useEditorStore } from '../../../../src/renderer/src/state/editorStore';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { ACCOUNTS, HARBOR, installDomShims, resetSessionStore, seedAccounts, text, tool, user } from './fixtures';
 
@@ -252,13 +253,14 @@ describe('Composer mentions: keyboard and races', () => {
 // ---- files tab ------------------------------------------------------------------------------------------------------------
 
 describe('FilesTab errors', () => {
-  it('shows a preview error (path outside the project) with Try again, and a folder that fails to list', async () => {
+  it('shows an open error (path outside the project) with Try again, and a folder that fails to list', async () => {
+    useEditorStore.setState({ byCwd: {}, closeAsk: undefined });
     const entries: FileEntry[] = [
       { path: 'linked', name: 'linked', type: 'dir' },
       { path: 'secrets.txt', name: 'secrets.txt', type: 'file', size: 10 },
     ];
     vi.spyOn(api.files, 'list').mockImplementation((_cwd, dir) => (dir ? Promise.reject(new Error('Path resolves outside the project')) : Promise.resolve(entries)));
-    const read = vi.spyOn(api.files, 'read').mockRejectedValue(new Error('Path resolves outside the project'));
+    const read = vi.spyOn(api.files, 'open').mockRejectedValue(new Error('Path resolves outside the project'));
     render(<FilesTab cwd={HARBOR} />);
     fireEvent.click(await screen.findByRole('treeitem', { name: /secrets\.txt/ }));
     expect(await screen.findByText("Couldn't open the file")).toBeTruthy();

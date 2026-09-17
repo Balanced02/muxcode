@@ -355,6 +355,12 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       list: async (cwd, dir) => files.list(guardCwd(cwd), dir),
       read: async (cwd, p) => files.read(guardCwd(cwd), p),
       search: async (cwd, query, limit) => files.search(guardCwd(cwd), query, limit),
+      open: async (cwd, p) => files.open(guardCwd(cwd), p),
+      write: async (cwd, p, content, opts) => files.write(guardCwd(cwd), p, content, opts ?? {}),
+      create: async (cwd, p, kind) => files.create(guardCwd(cwd), p, kind),
+      rename: async (cwd, from, to) => files.rename(guardCwd(cwd), from, to),
+      remove: async (cwd, p) => files.remove(guardCwd(cwd), p),
+      versions: async (cwd, paths) => files.versions(guardCwd(cwd), paths),
     },
 
     activity: {

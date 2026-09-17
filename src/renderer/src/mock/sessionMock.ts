@@ -9,7 +9,10 @@
 // - scripted turns for `send`: streamed thinking and text, a Read, then an Edit, or a Bash call that waits for permission.
 
 import type { ChatItem } from '@shared/chat';
-import type { Conversation, FileEntry, FilePreview, LiveSessionState, PermissionMode, PermissionRequest, SlashCommandInfo } from '@shared/models';
+import type {
+  Conversation, EditableFile, FileEntry, FilePreview, FileStamp, FileVersion, LiveSessionState, PermissionMode, PermissionRequest, SlashCommandInfo,
+} from '@shared/models';
+import { FILE_CHANGED_MESSAGE, newPathError } from '@shared/files';
 import type { MuxApi } from '@shared/ipc';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
 import { effortForModel, findModelInfo, isEffortLevel, supportsUltracode } from '@shared/effort';
@@ -578,49 +581,145 @@ export function createSessionMock(ctx: MockContext): SessionMock {
     },
   };
 
+  // The mock's files, per cwd: fileTree's paths with generated texts, editable in memory (files.open / write / create / rename / remove).
+  interface MockFile { content: string; binary: boolean; truncated: boolean; size?: number; mtimeMs: number }
+  const disks = new Map<string, { files: Map<string, MockFile>; dirs: Set<string> }>();
+  const initialFile = (path: string): MockFile => {
+    const ext = path.split('.').at(-1);
+    const mtimeMs = ctx.t0 - HOUR;
+    if (ext === 'png') return { content: '', binary: true, truncated: false, size: 48_213, mtimeMs };
+    if (path === 'src/screens/CarerHome.tsx') return { content: CARER_HOME_SOURCE, binary: false, truncated: false, mtimeMs };
+    if (path === 'src/routines/repeat.ts') return { content: REPEAT_SOURCE, binary: false, truncated: false, mtimeMs };
+    if (path === 'src/data/shifts.fixture.json') {
+      const content = `[\n${Array.from({ length: 60 }, (_, i) => `  { "id": "shift-${i + 1}", "carer": "carer-${(i % 4) + 1}", "start": "09:00", "end": "13:00" }`).join(',\n')}\n`;
+      return { content, binary: false, truncated: true, size: 2_400_000, mtimeMs };
+    }
+    if (ext === 'json') return { content: '{\n  "name": "harbor-app",\n  "private": true,\n  "scripts": {\n    "test": "jest"\n  }\n}\n', binary: false, truncated: false, mtimeMs };
+    if (ext === 'md') return { content: '# Harbor\n\nCarer scheduling app (placeholder project).\n', binary: false, truncated: false, mtimeMs };
+    return { content: `// ${path}\nexport {};\n`, binary: false, truncated: false, mtimeMs };
+  };
+  const disk = (cwd: string) => {
+    let d = disks.get(cwd);
+    if (!d) {
+      d = { files: new Map(fileTree(cwd).map((f) => [f, initialFile(f)])), dirs: new Set() };
+      disks.set(cwd, d);
+    }
+    return d;
+  };
+  const allDirs = (cwd: string) => {
+    const d = disk(cwd);
+    const out = new Set(d.dirs);
+    for (const f of d.files.keys()) for (let i = f.indexOf('/'); i > 0; i = f.indexOf('/', i + 1)) out.add(f.slice(0, i));
+    return out;
+  };
+  const languageOf = (path: string) => {
+    const ext = path.split('.').at(-1);
+    return ext === 'tsx' ? 'tsx' : ext === 'ts' ? 'typescript' : ext === 'json' ? 'json' : ext === 'md' ? 'markdown' : undefined;
+  };
+  const stampOf = (f: MockFile): FileStamp => ({ mtimeMs: f.mtimeMs, size: f.size ?? f.content.length });
+  const hashOf = (text: string) => {
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+    return h.toString(16);
+  };
+  const versionOf = (f: MockFile): FileVersion => ({ ...stampOf(f), hash: hashOf(f.content) });
+  const outside = (path: string) => path.startsWith('/') || path.split('/').includes('..');
+  const nextMtime = (cwd: string) => Math.max(ctx.now(), ...[...disk(cwd).files.values()].map((f) => f.mtimeMs + 1));
+
   const files: MuxApi['files'] = {
     list: (cwd, dir = '') => {
       const prefix = dir ? `${dir.replace(/\/+$/, '')}/` : '';
       const children = new Map<string, FileEntry>();
-      for (const f of fileTree(cwd)) {
-        if (!f.startsWith(prefix)) continue;
-        const [head, ...rest] = f.slice(prefix.length).split('/');
+      for (const p of [...disk(cwd).files.keys(), ...allDirs(cwd)]) {
+        if (!p.startsWith(prefix) || p === prefix.slice(0, -1)) continue;
+        const [head, ...rest] = p.slice(prefix.length).split('/');
         const path = `${prefix}${head}`;
-        if (!children.has(path)) children.set(path, entry(path, rest.length ? 'dir' : 'file'));
+        if (!children.has(path)) children.set(path, entry(path, rest.length || allDirs(cwd).has(path) ? 'dir' : 'file'));
       }
       const list = [...children.values()].sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
       return ctx.reply(list);
     },
     read: (cwd, path) => {
-      if (path.startsWith('/') || path.split('/').includes('..')) return ctx.fail('Path is outside the project');
-      if (!fileTree(cwd).includes(path)) return ctx.fail(`ENOENT: ${path}`);
-      const ext = path.split('.').at(-1);
-      if (ext === 'png') return ctx.reply<FilePreview>({ path, content: '', truncated: false, binary: true, size: 48_213 });
-      const language = ext === 'tsx' ? 'tsx' : ext === 'ts' ? 'typescript' : ext === 'json' ? 'json' : ext === 'md' ? 'markdown' : undefined;
-      let content: string;
-      let truncated = false;
-      let size: number | undefined;
-      if (path === 'src/screens/CarerHome.tsx') content = CARER_HOME_SOURCE;
-      else if (path === 'src/routines/repeat.ts') content = REPEAT_SOURCE;
-      else if (path === 'src/data/shifts.fixture.json') {
-        content = `[\n${Array.from({ length: 60 }, (_, i) => `  { "id": "shift-${i + 1}", "carer": "carer-${(i % 4) + 1}", "start": "09:00", "end": "13:00" }`).join(',\n')}\n`;
-        truncated = true;
-        size = 2_400_000;
-      } else if (ext === 'json') content = '{\n  "name": "harbor-app",\n  "private": true,\n  "scripts": {\n    "test": "jest"\n  }\n}\n';
-      else if (ext === 'md') content = '# Harbor\n\nCarer scheduling app (placeholder project).\n';
-      else content = `// ${path}\nexport {};\n`;
-      const preview: FilePreview = { path, content, truncated, binary: false, language, size: size ?? content.length };
+      if (outside(path)) return ctx.fail('Path is outside the project');
+      const f = disk(cwd).files.get(path);
+      if (!f) return ctx.fail(`ENOENT: ${path}`);
+      const language = languageOf(path);
+      const preview: FilePreview = { path, content: f.content, truncated: f.truncated, binary: f.binary, size: f.size ?? f.content.length, ...(f.binary || !language ? {} : { language }) };
       return ctx.reply(preview);
     },
     search: (cwd, query, limit = 50) => {
       const q = query.toLowerCase();
       if (!q) return ctx.reply([]);
-      const hits = fileTree(cwd).filter((f) => {
+      const hits = [...disk(cwd).files.keys()].filter((f) => {
         let i = 0;
         for (const ch of f.toLowerCase()) if (ch === q[i]) i++;
         return i === q.length;
       });
       return ctx.reply(hits.slice(0, limit).map((f) => entry(f, 'file')));
+    },
+    open: (cwd, path) => {
+      if (outside(path)) return ctx.fail('Path is outside the project');
+      const f = disk(cwd).files.get(path);
+      if (!f) return ctx.fail(`ENOENT: ${path}`);
+      const language = languageOf(path);
+      return ctx.reply<EditableFile>({
+        path, content: f.binary ? '' : f.content, version: versionOf(f), binary: f.binary, tooLarge: false, bom: false,
+        eol: f.content.includes('\r\n') ? 'crlf' : 'lf', readOnly: false, ...(language ? { language } : {}),
+      });
+    },
+    write: (cwd, path, content, opts) => {
+      if (outside(path)) return ctx.fail('Path is outside the project');
+      const d = disk(cwd);
+      const f = d.files.get(path);
+      const expected = opts?.expected;
+      if (expected && (!f || (versionOf(f).hash !== expected.hash))) return ctx.fail(FILE_CHANGED_MESSAGE);
+      const next: MockFile = { content, binary: false, truncated: false, mtimeMs: nextMtime(cwd) };
+      d.files.set(path, next);
+      return ctx.reply(versionOf(next));
+    },
+    create: (cwd, path, kind) => {
+      const problem = newPathError(path);
+      if (problem) return ctx.fail(problem);
+      const rel = path.trim().replace(/\/+$/, '');
+      const d = disk(cwd);
+      if (d.files.has(rel) || allDirs(cwd).has(rel)) return ctx.fail(`“${rel}” already exists`);
+      if (kind === 'dir') d.dirs.add(rel);
+      else d.files.set(rel, { content: '', binary: false, truncated: false, mtimeMs: nextMtime(cwd) });
+      return ctx.reply(entry(rel, kind));
+    },
+    rename: (cwd, from, to) => {
+      const problem = newPathError(to);
+      if (problem) return ctx.fail(problem);
+      const target = to.trim().replace(/\/+$/, '');
+      const d = disk(cwd);
+      if (target !== from && (d.files.has(target) || allDirs(cwd).has(target))) return ctx.fail(`“${target}” already exists`);
+      if (d.files.has(from)) {
+        const f = d.files.get(from)!;
+        d.files.delete(from);
+        d.files.set(target, f);
+        return ctx.reply(entry(target, 'file'));
+      }
+      if (!allDirs(cwd).has(from)) return ctx.fail(`Not found: ${from}`);
+      if (`${target}/`.startsWith(`${from}/`)) return ctx.fail("A folder can't be moved into itself");
+      for (const [p, f] of [...d.files]) if (p.startsWith(`${from}/`)) { d.files.delete(p); d.files.set(target + p.slice(from.length), f); }
+      for (const p of [...d.dirs]) if (p === from || p.startsWith(`${from}/`)) { d.dirs.delete(p); d.dirs.add(target + p.slice(from.length)); }
+      return ctx.reply(entry(target, 'dir'));
+    },
+    remove: (cwd, path) => {
+      const d = disk(cwd);
+      if (!d.files.delete(path)) {
+        if (!allDirs(cwd).has(path)) return ctx.fail(`Not found: ${path}`);
+        for (const p of [...d.files.keys()]) if (p.startsWith(`${path}/`)) d.files.delete(p);
+        for (const p of [...d.dirs]) if (p === path || p.startsWith(`${path}/`)) d.dirs.delete(p);
+      }
+      return ctx.reply(undefined);
+    },
+    versions: (cwd, paths) => {
+      const d = disk(cwd);
+      return ctx.reply(Object.fromEntries(paths.map((p) => {
+        const f = d.files.get(p);
+        return [p, f ? stampOf(f) : null];
+      })));
     },
   };
 

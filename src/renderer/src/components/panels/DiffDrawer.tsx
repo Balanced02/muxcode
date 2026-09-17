@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, CircleAlert, GitCompareArrows, RotateCw, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, CircleAlert, FilePen, GitCompareArrows, RotateCw, X } from 'lucide-react';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { GitDiff, GitFileChange } from '@shared/models';
@@ -28,6 +28,8 @@ export interface DiffDrawerProps {
   onClose(): void;
   onSelect(path: string): void;
   onOpenInGitTab(path: string): void;
+  /** Opens the file in the Files tab editor; absent when the file can't be edited there (deleted, outside the session folder). */
+  onOpenInEditor?(path: string): void;
 }
 
 export const DIFF_DRAWER_MAX_WIDTH = 720;
@@ -66,7 +68,7 @@ function useAnchorRect(ref: RefObject<HTMLElement | null>): Rect | null {
  * the right panel (over the panel itself when the window is too narrow). Esc or a click outside closes it; ↑/↓ in the change
  * list move it along.
  */
-export function DiffDrawer({ cwd, file, files, version, anchorRef, insideRefs, onClose, onSelect, onOpenInGitTab }: DiffDrawerProps) {
+export function DiffDrawer({ cwd, file, files, version, anchorRef, insideRefs, onClose, onSelect, onOpenInGitTab, onOpenInEditor }: DiffDrawerProps) {
   const loadDiff = useGitStore((s) => s.loadDiff);
   const [scope, setScope] = useState<DiffScope>('all');
   const [state, setState] = useState<{ key: string; diff?: GitDiff; error?: string; loading: boolean }>({ key: '', loading: true });
@@ -146,6 +148,7 @@ export function DiffDrawer({ cwd, file, files, version, anchorRef, insideRefs, o
         <div className="ml-1 flex shrink-0 items-center gap-0.5">
           <PanelIconButton icon={ChevronUp} label="Previous file" disabled={!prev} onClick={() => prev && onSelect(prev.path)} />
           <PanelIconButton icon={ChevronDown} label="Next file" disabled={!next} onClick={() => next && onSelect(next.path)} />
+          {onOpenInEditor && file.status !== 'D' && <PanelIconButton icon={FilePen} label="Edit file" onClick={() => onOpenInEditor(file.path)} />}
           <PanelIconButton icon={GitCompareArrows} label="Open in Git tab" onClick={() => onOpenInGitTab(file.path)} />
           <PanelIconButton icon={X} label="Close diff" shortcut="esc" onClick={onClose} />
         </div>
