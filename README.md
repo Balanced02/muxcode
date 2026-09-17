@@ -96,4 +96,11 @@ Tests never touch real profiles — they use a fake CLI (`tests/fixtures/fake-cl
 
 ## License
 
-To be determined by the project owner — add a `LICENSE` file before publishing.
+MuxCode is [MIT licensed](LICENSE). Two things in a build are not covered by it:
+
+- **Claude Code itself.** `@anthropic-ai/claude-agent-sdk` brings the `claude` binary (© Anthropic PBC, all rights reserved), which
+  `npm install` fetches for you and which a packaged build embeds. Its use is governed by
+  [Anthropic's legal agreements](https://code.claude.com/docs/en/legal-and-compliance), not by this licence, so build MuxCode yourself
+  rather than passing a packaged app on.
+- **Geist Sans and Geist Mono**, which arrive through npm under the [SIL Open Font License 1.1](https://openfontlicense.org/) and keep it
+  wherever they are redistributed.
