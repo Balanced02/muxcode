@@ -7,7 +7,7 @@ import type { USAGE_LIMIT_ERROR_PREFIXES as SdkUsageLimitPrefixes } from '@anthr
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import type {
-  Account, AccountAvailabilityInfo, AccountFlags, AccountId, AccountIdentity, AccountUsageState, ActivityEntry, AppInfo, AppSettings,
+  Account, AccountAvailabilityInfo, AccountFlags, AccountId, AccountIdentity, AccountUsageState, ActivityEntry, AgentBrowserSessionState, AppInfo, AppSettings,
   AuthStatus, BinaryInfo, Conversation, DiscoveredSession, FileEntry, FilePreview, GitBranches, GitCommitResult, GitDiff,
   GitInstallInfo, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, HandoffSections, LimitBlock, LimitWarning,
   LiveSessionState, McpServerInfo, MissionStatus, PermissionMode, Project, RankedCandidate, RecentRepo, ScanResult, Segment,
@@ -22,6 +22,7 @@ import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-s
 import type * as Effort from '@shared/effort';
 import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
+import type { BrowserProfile, BrowserProfilePatch, BrowserProfileState, BrowserProfileStatus, BrowserSiteSuggestion, ChromeInstall } from '@shared/browser';
 import type {
   ContinueOnOptions, CreateConversationOptions, EarlierHistory, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
   OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, SendOptions, ShellAliasPreview, TerminalOpenOptions,
@@ -32,6 +33,7 @@ import type { GetUsageResponse, HostControlRequest, InitializeResponse, SystemIn
 import type * as SharedAccounts from '@shared/accounts';
 import type * as SharedRoutines from '@shared/routines';
 import type * as SharedPrompts from '@shared/promptHistory';
+import type * as SharedBrowser from '@shared/browser';
 import type { Routine, RoutineInput, RoutineRun, RoutineSchedule, RoutineView } from '@shared/routines';
 import type * as Tasks from '@shared/transcript/tasks';
 import type * as Mission from '@shared/transcript/mission';
@@ -78,6 +80,7 @@ import type * as ShellAlias from '../../src/main/accounts/shellAlias';
 import type * as Mcp from '../../src/main/accounts/mcp';
 import type * as Activity from '../../src/main/activity/ActivityLog';
 import type * as Handoff from '../../src/main/sessions/handoff';
+import type * as McpServer from '../../src/main/browser/mcpServer';
 
 type Env = Record<string, string | undefined>;
 type ModelEntry = {
@@ -139,6 +142,11 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<ChromeSessionState>().toEqualTypeOf<{ launched: boolean; pending?: boolean; status?: 'checking' | 'connected' | 'not_connected' | 'unavailable';
       browsers?: ChromeBrowser[]; pairedDeviceId?: string; message?: string; checkedAt?: number }>();
     expectTypeOf<ChromeBrowser>().toEqualTypeOf<{ deviceId: string; name: string; osPlatform?: string; connectedAt?: number; isLocal?: boolean }>();
+    // the agent browser (§5.19): the session's profile, the default for new sessions, the running process's connection and approved sites
+    expectTypeOf<Conversation['browserProfileId']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<AppSettings['defaultBrowserProfileId']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<LiveSessionState['browser']>().toEqualTypeOf<AgentBrowserSessionState | undefined>();
+    expectTypeOf<AgentBrowserSessionState>().toEqualTypeOf<{ profileId: string; connected: boolean; sites: string[] }>();
     // context window + auto-compact (EXTRAS_SPEC Feature 1; captured from get_context_usage): both undefined when unknown
     expectTypeOf<LiveSessionState['contextWindow']>().toEqualTypeOf<number | undefined>();
     expectTypeOf<LiveSessionState['autoCompactPct']>().toEqualTypeOf<number | undefined>();
@@ -206,7 +214,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 32, git: 8, files: 9, activity: 1, routines: 5, prompts: 2, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 33, git: 8, files: 9, activity: 1, routines: 5, browser: 8, prompts: 2, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -235,6 +243,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<C['setChrome']>().toEqualTypeOf<(id: string, on: boolean) => Promise<void>>();
     expectTypeOf<C['checkChrome']>().toEqualTypeOf<(id: string) => Promise<ChromeSessionState | undefined>>();
     expectTypeOf<C['selectChromeBrowser']>().toEqualTypeOf<(id: string, deviceId: string) => Promise<ChromeSessionState | undefined>>();
+    expectTypeOf<C['setBrowserProfile']>().toEqualTypeOf<(id: string, profileId: string | null) => Promise<void>>();
     // message queue (§5.8): a send while a turn runs is held until it ends; interrupt: true stops the turn and sends first
     expectTypeOf<SendOptions>().toEqualTypeOf<{ interrupt?: boolean }>();
     expectTypeOf<C['send']>().toEqualTypeOf<(id: string, text: string, opts?: SendOptions) => Promise<void>>();
@@ -313,6 +322,18 @@ describe('ARCHITECTURE §4 IPC', () => {
       remove(id: string): Promise<void>;
       runNow(id: string): Promise<RoutineRun> }>();
     expectTypeOf<Extract<MuxEvent, { type: 'routines.changed' }>>().toEqualTypeOf<{ type: 'routines.changed'; routines: RoutineView[] }>();
+    // agent browser (§5.19)
+    expectTypeOf<MuxApi['browser']>().toEqualTypeOf<{
+      chrome(): Promise<ChromeInstall>;
+      profiles(): Promise<BrowserProfile[]>;
+      statuses(): Promise<BrowserProfileStatus[]>;
+      createProfile(input: { name: string; color?: string; showWindow?: boolean }): Promise<BrowserProfile>;
+      updateProfile(id: string, patch: BrowserProfilePatch): Promise<BrowserProfile>;
+      removeProfile(id: string): Promise<void>;
+      openProfile(id: string, url?: string): Promise<void>;
+      stopProfile(id: string): Promise<void> }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'browser.profiles' }>>().toEqualTypeOf<{ type: 'browser.profiles'; profiles: BrowserProfile[] }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'browser.status' }>>().toEqualTypeOf<{ type: 'browser.status'; status: BrowserProfileStatus }>();
     expectTypeOf<RoutineSchedule>().toEqualTypeOf<
       | { kind: 'manual' } | { kind: 'hourly'; minute: number } | { kind: 'daily'; time: string } | { kind: 'weekdays'; time: string }
       | { kind: 'weekly'; time: string; weekday: number } | { kind: 'cron'; expression: string }>();
@@ -595,10 +616,10 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<Conversations.ConversationsFile>().toEqualTypeOf<{ version: 1; conversations: Conversation[] }>();
     expectTypeOf<Conversations.ProjectPatch>().toEqualTypeOf<ProjectPatch>();
     expectTypeOf<Conversations.ConversationPatch>().toEqualTypeOf<
-      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome'>>>();
+      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId'>>>();
     expectTypeOf<Conversations.NewConversationInput>().toEqualTypeOf<{ projectId: string; cwd?: string; title?: string;
       model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
-      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean }>();
+      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean; browserProfileId?: string }>();
     expectTypeOf<Conversations.NewSegmentInput>().toEqualTypeOf<Omit<Segment, 'id' | 'index'>>();
     expectTypeOf<Conversations.ConversationStoreOptions>().toEqualTypeOf<{ dir: string; debounceMs?: number; now?: () => number; newId?: () => string;
       realpath?: (p: string) => Promise<string> }>();
@@ -648,7 +669,16 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       regenerate?: typeof Handoff.regenerateWithClaude;
       onInitialize?: (accountId: string, init: InitializeResponse) => void;
       projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
-      toolImages?: Reducer.ToolImageSink }>();
+      toolImages?: Reducer.ToolImageSink;
+      browser?: Sessions.SessionBrowserHost }>();
+    expectTypeOf<Sessions.SessionBrowserHost>().toEqualTypeOf<{
+      hasProfile(profileId: string): boolean;
+      tools(): McpServer.McpTool[];
+      instructions: string;
+      version: string;
+      call(conversationId: string, profileId: string, tool: string, args: Record<string, unknown>, ctx: { uploadRoots: string[] }): Promise<McpServer.McpToolResult>;
+      siteFor(conversationId: string, profileId: string, tool: string, args: Record<string, unknown>): string | undefined;
+      release(conversationId: string): Promise<void> }>();
     expectTypeOf<ConstructorParameters<typeof Sessions.SessionManager>>().toEqualTypeOf<[o: Sessions.SessionManagerOptions]>();
     expectTypeOf<M['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
     expectTypeOf<M['open']>().toEqualTypeOf<(conversationId: string, opts?: { limit?: number }) => Promise<Open>>();
@@ -669,6 +699,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['setChrome']>().toEqualTypeOf<(conversationId: string, on: boolean) => Promise<void>>();
     expectTypeOf<M['checkChrome']>().toEqualTypeOf<(conversationId: string) => Promise<ChromeSessionState | undefined>>();
     expectTypeOf<M['selectChromeBrowser']>().toEqualTypeOf<(conversationId: string, deviceId: string) => Promise<ChromeSessionState | undefined>>();
+    expectTypeOf<M['setBrowserProfile']>().toEqualTypeOf<(conversationId: string, profileId: string | null) => Promise<void>>();
+    expectTypeOf<M['releaseBrowser']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['setPermissionMode']>().toEqualTypeOf<(conversationId: string, mode: PermissionMode) => Promise<void>>();
     expectTypeOf<M['respondPermission']>().toEqualTypeOf<(conversationId: string, requestId: string, decision: Sessions.PermissionDecision) => Promise<void>>();
     expectTypeOf<M['previewSwitch']>().toEqualTypeOf<(conversationId: string, toAccountId: string) => Promise<SwitchPreview>>();
@@ -870,6 +902,29 @@ describe('ARCHITECTURE §5.18 prompt history', () => {
   });
 });
 
+describe('ARCHITECTURE §5.19 agent browser', () => {
+  it('matches', () => {
+    expectTypeOf<BrowserProfile>().toEqualTypeOf<{ id: string; name: string; color: string; createdAt: number; lastUsedAt?: number; showWindow: boolean }>();
+    expectTypeOf<BrowserProfilePatch>().toEqualTypeOf<Partial<Pick<BrowserProfile, 'name' | 'color' | 'showWindow'>>>();
+    expectTypeOf<ChromeInstall>().toEqualTypeOf<{ found: boolean; appPath?: string; executablePath?: string; version?: string; tooOld?: boolean }>();
+    expectTypeOf<BrowserProfileState>().toEqualTypeOf<'stopped' | 'starting' | 'running' | 'signing_in' | 'error'>();
+    expectTypeOf<BrowserProfileStatus>().toEqualTypeOf<{ profileId: string; state: BrowserProfileState; tabs: number; error?: string }>();
+    expectTypeOf<BrowserSiteSuggestion>().toEqualTypeOf<{ type: 'muxcodeBrowserSite'; site: string; destination: 'session' }>();
+    expectTypeOf<typeof SharedBrowser.BROWSER_MCP_SERVER>().toEqualTypeOf<'muxcode-browser'>();
+    expectTypeOf<typeof SharedBrowser.BROWSER_SITE_SUGGESTION>().toEqualTypeOf<'muxcodeBrowserSite'>();
+    expectTypeOf<typeof SharedBrowser.MIN_CHROME_MAJOR>().toEqualTypeOf<136>();
+    expectTypeOf<typeof SharedBrowser.isAgentBrowserTool>().toEqualTypeOf<(name: string) => boolean>();
+    expectTypeOf<typeof SharedBrowser.browserActionLabel>().toEqualTypeOf<(tool: string) => string>();
+    expectTypeOf<typeof SharedBrowser.cleanProfileName>().toEqualTypeOf<(name: unknown) => string>();
+    expectTypeOf<typeof SharedBrowser.siteOf>().toEqualTypeOf<(url: unknown) => string | undefined>();
+    // the in-process MCP server a session's process talks to over mcp_message (TF 5.14)
+    expectTypeOf<McpServer.McpTool>().toEqualTypeOf<{ name: string; description: string; inputSchema: Record<string, unknown>;
+      annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean } }>();
+    expectTypeOf<McpServer.McpToolResult>().toEqualTypeOf<{
+      content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean }>();
+  });
+});
+
 describe('ARCHITECTURE §4b protocol (v2 additions)', () => {
   it('matches', () => {
     expectTypeOf<Extract<HostControlRequest, { subtype: 'rename_session' }>>().toEqualTypeOf<
@@ -898,6 +953,10 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('@shared/transcript/window'), ['historyWindow', 'earlierHistory', 'countMessages', 'taskSeed'])).toEqual([]);
     expect(fnNames(await import('@shared/transcript/mission'), ['lastTurnMadeEdits'])).toEqual([]);
     expect(fnNames(accounts, ['crossesOrgBoundary'])).toEqual([]);
+    const browser = await import('@shared/browser');
+    expect(fnNames(browser, ['isAgentBrowserTool', 'browserActionLabel', 'cleanProfileName', 'siteOf'])).toEqual([]);
+    expect([browser.BROWSER_MCP_SERVER, browser.BROWSER_TOOL_PREFIX, browser.BROWSER_SITE_SUGGESTION, browser.MIN_CHROME_MAJOR])
+      .toEqual(['muxcode-browser', 'mcp__muxcode-browser__', 'muxcodeBrowserSite', 136]);
   });
 
   it('main modules', async () => {
@@ -946,6 +1005,12 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
       'latestSlotAtOrBefore', 'dueDecision', 'formatTimeOfDay', 'describeSchedule'])).toEqual([]);
     expect([sharedRoutines.ROUTINE_RUNS_KEPT, sharedRoutines.CATCH_UP_WINDOW_MS, sharedRoutines.ON_TIME_GRACE_MS]).toEqual([20, 7 * 24 * 3600_000, 120_000]);
     expect(fnNames(await import('../../src/main/terminal/TerminalManager'), ['TerminalManager'])).toEqual([]);
+    // agent browser (§5.19)
+    expect(fnNames(await import('../../src/main/browser/BrowserProfiles'), ['BrowserProfiles'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/AgentBrowser'), ['AgentBrowser', 'BrowserSession'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/browserTools'), ['browserToolList', 'browserToolSite', 'runBrowserTool'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/chrome'), ['findChrome', 'agentChromeArgs', 'signInChromeArgs', 'profileInUse'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/mcpServer'), ['McpServerSession'])).toEqual([]);
     // integration (§5.10): the service graph, the handlers and the menu load without electron
     expect(fnNames(await import('../../src/main/services'), ['createServices'])).toEqual([]);
     const handlers = await import('../../src/main/ipc/handlers');

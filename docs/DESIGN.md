@@ -313,7 +313,7 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 - **Resizing:** follow R2. **Collapsing:** the sidebar collapses with the title-bar toggle. The right panel can be hidden (⌘⇧C) and hides automatically below 1180 px width.
 - **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count.
 - **MCP indicator** (right of the toolbar): a plug icon, "3 MCP servers", "from claude-work" in text-3, and a chevron that opens a popover listing servers with status.
-- **Chrome chip** (MuxCode addition, left of the MCP indicator; §6.13): an app-window icon, "Chrome" 11, a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style; dashed and muted while Claude in Chrome is off for the session.
+- **Browser chip** (MuxCode addition, left of the MCP indicator; §6.13, §6.14): an app-window icon, the label 11 (max 140, truncated), a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style. With an agent browser profile: the profile's 7 px colour dot and its name, the dot for its Chrome; otherwise "Chrome" while Claude in Chrome is on (the dot for its connection) or "Browser", dashed and muted, when both are off.
 - **Agents pill** (MuxCode addition, left of the MCP indicator): shown whenever any non-ambient background task is running — a small `primary` spinner and mono "3 agents · 1 workflow" (TUI wording), even while the session's main phase is idle. Clicking it opens the Agents tab. Hidden when nothing runs. See §6.1.
 - **Header right:** a model select pill showing the resolved display name from the session account's CLI model list ("Opus (1M context) ⌄"; the .pen file's "Opus 4.5" is a placeholder, never hardcoded), then the Session account chip.
 
@@ -557,9 +557,9 @@ The Files tab is the session folder's tree beside a code editor (Monaco, VS Code
 ### 6.13 Claude in Chrome (MuxCode addition; ARCHITECTURE §5.8 · §6, TF 5.13)
 Claude can use Chrome through Anthropic's Claude in Chrome extension: open pages, click, type, fill forms and take screenshots, asking before
 each site.
-- **Chrome chip (toolbar):** see §5. Dot: none while off (dashed border), `text-4` waiting for the session to start, a 10 px spinner while
+- **Browser chip (toolbar):** see §5 (the popover's second section; the agent browser's is first, §6.14). Claude in Chrome's dot: none while off (dashed border), `text-4` waiting for the session to start, a 10 px spinner while
   checking, `success` connected, `warning` no browser connected or a change waiting for the running task, `error` unavailable.
-- **Popover (320 wide):** a "Claude in Chrome" switch with the description "Claude can open pages, click, fill forms and take screenshots in
+- **Popover (340 wide, below the agent browser section):** a "Claude in Chrome" switch with the description "Claude can open pages, click, fill forms and take screenshots in
   Chrome. It asks before acting on a site." Under it the status, 12 text-2:
   - connected: a "Connected browsers" list (rows ≥ 32: green 7 px dot, name 12 text, "macOS · this Mac" 10.5 text-4, "In use" 11 text-3 or a
     ghost **Use** button); with several and none picked: "Claude asks which browser to use. Pick one to skip the question."; **Check again**;
@@ -578,6 +578,46 @@ each site.
   as detail; the suggestion button reads "Allow on example.com for this session" (any suggestion that only lasts for the session says "…for
   this session" instead of "Always allow").
 - **Settings › Browser:** a switch "Claude in Chrome for new sessions" with its description and a **Get the extension** text link.
+
+### 6.14 Agent browser (MuxCode addition; ARCHITECTURE §5.19 · §6, TF 5.14)
+Chrome profiles only agents use. The user signs in to their tools once in a profile ("Harbor tools", "Client portal"); a session given the
+profile opens pages already signed in, in its own tabs, and asks once per site. No cookies are imported.
+- **Browser chip (toolbar):** see §5. With a profile, the dot is the profile's Chrome: `text-4` waiting for the session to start or restart
+  (or not open), a 10 px spinner while opening, `success` open, `warning` open for signing in, `error` couldn't start.
+- **Popover, first section (340 wide, `border-b`):** "Agent browser" 13/500 and "A Chrome profile only agents use, signed in to your tools."
+  12 text-2. A Select (full width) "None" + each profile with its 7 px colour dot. For a profile, 12 text-2:
+  - the status row with the dot: "Connects when the session starts." / "Connects when the session restarts." / "Chrome is open · 2 tabs" /
+    "Opening Chrome…" / "Open for signing in. Click Done signing in when you've finished." / the error in `error-text` (selectable) /
+    "Chrome opens when Claude needs a page.";
+  - "Allowed this session: `calendar.example.com, staging.harbor.example.com`" 11.5 text-3 (sites mono) when any;
+  - **Sign in to sites…** (secondary sm, log-in icon; while signing in it brings the window back) and, while open, **Close Chrome** (ghost
+    sm), or while signing in **Done signing in** (primary sm: quits that Chrome, which keeps running on macOS after its window closes).
+  No profiles: "No profiles yet." with **Create one in Settings** (secondary sm).
+- **Transcript:** connecting or disconnecting restarts the session with a system note ("Restarting session to connect the agent browser";
+  during a task "The agent browser changes when the current task finishes."). Steps are tool rows with the app-window icon, verb "Browser"
+  and a mono target ("calendar.example.com/team/harbor", "read the page", "Save button", "type “Berths” into Search field", "press Enter",
+  "screenshot"); screenshots as in §6.13.
+- **Permission card:** "Allow Claude to use the browser?", the target row, "Allow Claude to <open pages | read pages | click | type | take
+  screenshots | run JavaScript | …> on calendar.example.com?" as detail, and **Allow on calendar.example.com for this session** (the site is
+  then allowed for every browser action in the session) beside **Allow** and **Deny**. Listing, switching and closing the session's tabs never
+  ask. An upload always asks and names the files: "Allow Claude to upload invoice-0412.pdf on billing.example.com?", "2 files" on the target
+  row and each full path on its own line under the detail (mono 11, `terminal` background, at most 96 tall then scrolls), with only **Allow**
+  and **Deny**.
+- **Settings › Browser › Agent browser** (rows of the Browser card, under Claude in Chrome):
+  - Header: "Agent browser" 13/500, "Chrome profiles only agents use. Sign in to your tools once in a profile, and sessions that use it open
+    pages already signed in. Claude asks before acting on each site." 12 text-2, "Google Chrome 152.0.7977.83" 11.5 text-3.
+  - Chrome missing: a `warning` Banner "Google Chrome isn't installed" / "The agent browser runs in Google Chrome. Install it, then check
+    again." with **Get Chrome** (external link) and **Check again**; too old: "Google Chrome <version> is too old for the agent browser" /
+    "Update Chrome to version 136 or later, then check again."
+  - Profiles list (`rounded-control` border, `border-soft` dividers, rows ≥ 46): 8 px colour dot; name 13/500 over the state 11.5 text-3
+    ("Not open" / "Opening…" / "Open · 1 tab" / "Open for signing in" / the error in `error`); right: "Show window" 11.5 text-3 with a
+    switch, **Sign in…** (secondary sm, log-in icon; while signing in it brings the window back), **Close** while open, **Done** (secondary
+    sm) while signing in, Rename (pencil) and Delete (trash) icon buttons. Rename edits the
+    name in place (22 tall, `primary` border). Delete confirms: "Delete “Harbor tools”?" / "Its Chrome folder and every sign-in in it are
+    deleted. Sessions that use it lose the agent browser." / **Delete profile** (danger).
+  - Add row: a 260 input "Profile name" and **Add profile** (secondary, plus icon; disabled while the name is empty).
+  - Row "Agent browser for new sessions" / "New sessions start with this profile. None starts them without the agent browser." with a 240
+    Select (None + profiles), disabled without profiles.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

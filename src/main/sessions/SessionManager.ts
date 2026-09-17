@@ -30,6 +30,11 @@ import { orgLabel } from '@shared/accounts';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
 import { ASK_USER_QUESTION, sanitizeAnswers } from '@shared/askUserQuestion';
 import { CHROME_LIST_BROWSERS_TOOL, CHROME_MCP_SERVER, CHROME_SELECT_BROWSER_TOOL, mcpResultText, parseConnectedBrowsers } from '@shared/chrome';
+import {
+  BROWSER_MCP_SERVER, BROWSER_SITE_SUGGESTION, BROWSER_TOOL_PREFIX, BROWSER_UPLOAD_PATHS_MESSAGE, browserActionLabel, isAgentBrowserTool,
+  uploadPaths,
+} from '@shared/browser';
+import { McpServerSession, type McpTool, type McpToolResult } from '../browser/mcpServer';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
@@ -89,6 +94,22 @@ export interface SessionManagerOptions {
   projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
   /** Keeps tool-result images (screenshots) and returns the URL items carry (sessions/toolImages.ts); without it images are not shown. */
   toolImages?: ToolImageSink;
+  /** The agent browser (§5.19): services.ts backs it with AgentBrowser + browserTools; without it no session gets browser tools. */
+  browser?: SessionBrowserHost;
+}
+
+/** What SessionManager needs of the agent browser (§5.19). */
+export interface SessionBrowserHost {
+  hasProfile(profileId: string): boolean;
+  tools(): McpTool[];
+  instructions: string;
+  version: string;
+  /** Runs a browser tool on the conversation's own tabs in the profile's Chrome; upload_file reads files only under `ctx.uploadRoots`. */
+  call(conversationId: string, profileId: string, tool: string, args: Record<string, unknown>, ctx: { uploadRoots: string[] }): Promise<McpToolResult>;
+  /** The site a call reads or acts on; undefined when it touches no page content. Throws for a URL that is not a web page. */
+  siteFor(conversationId: string, profileId: string, tool: string, args: Record<string, unknown>): string | undefined;
+  /** Closes the conversation's tabs (a profile change, archive, removal). */
+  release(conversationId: string): Promise<void>;
 }
 
 /** Frames are coalesced into one `session.items` event per ~30 fps while text streams; committed blocks flush at once. */
@@ -132,6 +153,14 @@ export const CHROME_OFF_NOTE = 'Restarting session to turn off Claude in Chrome'
 export const CHROME_PENDING_NOTE = 'Claude in Chrome changes when the current task finishes.';
 /** Why a process started with --chrome has no claude-in-chrome server (TF 5.13: a claude.ai sign-in with user:inference; org policy). */
 export const CHROME_NOT_WIRED_MESSAGE = "Claude Code didn't start Claude in Chrome for this account. It needs a claude.ai sign-in, and an organization can turn it off.";
+/** System notes when a session restarts to connect or disconnect the agent browser (its tools are declared at start, TF 5.14). */
+export const BROWSER_ON_NOTE = 'Restarting session to connect the agent browser';
+export const BROWSER_OFF_NOTE = 'Restarting session to disconnect the agent browser';
+export const BROWSER_PENDING_NOTE = 'The agent browser changes when the current task finishes.';
+/** The answer to a browser tool request from a process that still has the tools after the session's profile was cleared (§5.19). */
+export const BROWSER_DISCONNECTED_MESSAGE = 'The agent browser was disconnected for this session.';
+/** A browser tool call's limit (sdkMcpServerConfigs timeout; the CLI's own default is about 27 hours, TF 5.14). */
+const BROWSER_TOOL_TIMEOUT_MS = 120_000;
 /** list_connected_browsers opens the bridge and waits up to 10 s for an extension (TF 5.13). */
 const CHROME_CHECK_TIMEOUT_MS = 30_000;
 /** Warn notice when apply_flag_settings rejects ultracode: needs workflows enabled AND an xhigh-capable model (shared/effort.ts supportsUltracode). */
@@ -207,6 +236,13 @@ interface Live {
   spawnedWithBypassFlag?: boolean;
   /** The process whose Claude in Chrome connection was checked after its init (the automatic check runs once per process). */
   chromeCheckedProc?: ClaudeProcess;
+  /** The agent browser's MCP server for the running process (declared in its initialize), and the sites approved in this session. */
+  browserMcp?: McpServerSession;
+  browserSites?: Set<string>;
+  /** The site each agent browser call MuxCode allowed was checked against, by tool_use id, until the call runs (checked again then). */
+  browserCallSites?: Map<string, string | undefined>;
+  /** The site of each agent browser card still waiting, by request id (recorded for its call when allowed). */
+  browserAsks?: Map<string, string | undefined>;
   /** The `--permission-mode` the current process was LAUNCHED with: onInit reconciles only a CLI decline of THIS (not a mode the user
    *  has since queued for the next respawn). */
   launchedPermissionMode?: PermissionMode;
@@ -368,6 +404,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     let conversation = this.o.store.createConversation({
       projectId, title: opts.title, model, permissionMode, origin: 'app', initialAccountId: account.id, worktree, effort,
       chrome: settings.claudeInChrome === true,   // Claude in Chrome for new sessions (TF 5.13)
+      // The default agent browser profile, while it exists (§5.19).
+      browserProfileId: settings.defaultBrowserProfileId && this.o.browser?.hasProfile(settings.defaultBrowserProfileId) ? settings.defaultBrowserProfileId : undefined,
     });
     if (typeof opts.title === 'string' && opts.title.trim()) conversation = this.o.store.renameConversation(conversation.id, opts.title);
     this.o.activity.add({
@@ -668,6 +706,162 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
   }
 
+  /**
+   * The agent browser for the process about to start (§5.19, TF 5.14): with a profile, `initialize` declares the in-process `muxcode-browser`
+   * server with its manifest (tools listed up front, so the first turn has them) and a tool timeout, and a fresh McpServerSession answers the
+   * CLI's `mcp_message` requests. Undefined params without one. Sets live.browserMcp and live.state.browser.
+   */
+  private browserInit(live: Live): Record<string, unknown> | undefined {
+    const host = this.o.browser;
+    const profileId = this.o.store.getConversation(live.id)?.browserProfileId;
+    live.browserSites ??= new Set();
+    live.browserCallSites = new Map();
+    live.browserAsks = new Map();
+    const connect = !!host && !!profileId && host.hasProfile(profileId);
+    live.state.browser = profileId ? { profileId, connected: connect, sites: [...live.browserSites] } : undefined;
+    if (!connect || !host) {
+      live.browserMcp = undefined;
+      return undefined;
+    }
+    live.browserMcp = new McpServerSession({
+      name: BROWSER_MCP_SERVER, version: host.version, instructions: host.instructions, tools: () => host.tools(),
+      call: async (tool, args, meta) => {
+        const toolUseId = meta.toolUseId;
+        const calls = live.browserCallSites;
+        try {
+          const current = this.o.store.getConversation(live.id)?.browserProfileId;
+          if (!current || !host.hasProfile(current)) {
+            return { content: [{ type: 'text', text: 'No agent browser profile is selected for this session.' }], isError: true };
+          }
+          if (toolUseId !== undefined && calls?.has(toolUseId)) {
+            // The site is checked again as the call runs (§5.19): the CLI answers can_use_tool for parallel read-only calls before any of
+            // them runs, and a select_tab, popup or redirect can move the current tab meanwhile. A site the session hasn't allowed that the
+            // check didn't name is refused, so calling again asks for it. A call the CLI allowed by its own rule or mode has no record.
+            let site: string | undefined;
+            try {
+              site = host.siteFor(live.id, current, tool, args);
+            } catch {
+              site = undefined;   // not a web page: the tool refuses it itself
+            }
+            if (site && !live.browserSites?.has(site) && site !== calls.get(toolUseId)) {
+              return { content: [{ type: 'text', text: `The current tab is on ${site}, which this session hasn't allowed yet. Call the tool again to ask.` }], isError: true };
+            }
+          }
+          return await host.call(live.id, current, tool, args, { uploadRoots: this.uploadRoots(live) });
+        } finally {
+          if (toolUseId !== undefined) calls?.delete(toolUseId);
+        }
+      },
+    });
+    return {
+      sdkMcpServers: [BROWSER_MCP_SERVER],
+      sdkMcpServerConfigs: { [BROWSER_MCP_SERVER]: { timeout: BROWSER_TOOL_TIMEOUT_MS } },
+      sdkMcpServerManifests: {
+        [BROWSER_MCP_SERVER]: {
+          initializeResult: {
+            protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: BROWSER_MCP_SERVER, version: host.version }, instructions: host.instructions,
+          },
+          toolsListResult: { tools: host.tools() },
+        },
+      },
+    };
+  }
+
+  /**
+   * conversations.setBrowserProfile (§5.19). The profile (or none) is stored; the conversation's tabs close when it changes and the sites it
+   * approved are forgotten. Connecting or disconnecting the browser restarts a running process (its tools are declared at start), at once
+   * when idle or when the running task finishes; moving between two profiles needs no restart (calls go to the current profile). The same
+   * choice again changes nothing, unless the running process still differs from it: then it restarts too.
+   */
+  async setBrowserProfile(conversationId: string, profileId: string | null): Promise<void> {
+    const conv = this.conv(conversationId);
+    const host = this.o.browser;
+    if (profileId !== null && (!host || !host.hasProfile(profileId))) throw new Error('Unknown browser profile');
+    const next = profileId ?? undefined;
+    const same = conv.browserProfileId === next;
+    if (same) {
+      const running = this.lives.get(conversationId);
+      if (!running || !this.procAlive(running) || running.switching || !!running.browserMcp === !!next) return;
+    } else {
+      this.o.store.updateConversation(conversationId, { browserProfileId: next });
+      await host?.release(conversationId).catch(() => undefined);
+    }
+    const live = this.lives.get(conversationId);
+    if (!live) return;
+    if (!same) {
+      live.browserSites = new Set();
+      live.browserCallSites?.clear();
+      live.browserAsks?.clear();
+    }
+    await this.waitStarting(live);
+    const connected = !!live.browserMcp;
+    const sites = [...(live.browserSites ?? [])];
+    if (!this.procAlive(live) || live.switching) {
+      live.state.browser = next ? { profileId: next, connected: false, sites } : undefined;
+      this.emitState(live, { summaries: false });
+      return;
+    }
+    live.state.browser = next ? { profileId: next, connected, sites } : undefined;
+    const browserNote = (note: string | undefined) => note === BROWSER_ON_NOTE || note === BROWSER_OFF_NOTE;
+    if (connected === !!next) {
+      // Changed back before the restart ran: a restart another change still needs stays queued.
+      if (browserNote(live.pendingRespawn?.note)) this.requeueRespawn(live);
+      this.emitState(live, { summaries: false });
+      return;
+    }
+    const note = next ? BROWSER_ON_NOTE : BROWSER_OFF_NOTE;
+    if (this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error') {
+      if (!live.pendingRespawn || browserNote(live.pendingRespawn.note)) live.pendingRespawn = { note };
+      this.emitState(live, { summaries: false });
+      if (this.isTurnActive(live)) this.pushSystemNote(live, 'info', BROWSER_PENDING_NOTE);
+      return;
+    }
+    this.emitState(live, { summaries: false });
+    await this.runRespawn(live, note);
+  }
+
+  /** The folders an agent browser upload may read files from (§5.19): the conversation's cwd and its project's folder. */
+  private uploadRoots(live: Live): string[] {
+    const conv = this.o.store.getConversation(live.id);
+    const project = conv ? this.o.store.getProject(conv.projectId) : undefined;
+    return [...new Set([conv?.cwd, project?.path].filter((p): p is string => typeof p === 'string' && path.isAbsolute(p)).map((p) => path.resolve(p)))];
+  }
+
+  /**
+   * The note of the restart the running process needs to match the stored choices, undefined when it matches (or no process runs): Claude
+   * in Chrome (a launch flag, TF 5.13), the agent browser (declared in initialize, TF 5.14), then the bypass gate flag. `mode` is a
+   * permission mode about to be stored.
+   */
+  private respawnNeeded(live: Live, mode?: PermissionMode): string | undefined {
+    const conv = this.o.store.getConversation(live.id);
+    if (!conv || !this.procAlive(live)) return undefined;
+    const chrome = conv.chrome === true;
+    if ((live.state.chrome?.launched === true) !== chrome) return chrome ? CHROME_ON_NOTE : CHROME_OFF_NOTE;
+    const host = this.o.browser;
+    const browser = !!host && !!conv.browserProfileId && host.hasProfile(conv.browserProfileId);
+    if (!!live.browserMcp !== browser) return browser ? BROWSER_ON_NOTE : BROWSER_OFF_NOTE;
+    const bypass = (mode ?? conv.permissionMode) === 'bypassPermissions' && this.o.settings().allowBypassPermissions === true;
+    return bypass && !live.spawnedWithBypassFlag ? BYPASS_RESTART_NOTE : undefined;
+  }
+
+  /** A change was undone before its queued restart ran: the restart stays queued (with the note of what still differs) or is dropped. */
+  private requeueRespawn(live: Live, mode?: PermissionMode): void {
+    const note = this.respawnNeeded(live, mode);
+    live.pendingRespawn = note ? { note } : undefined;
+  }
+
+  /** Closes the conversation's agent browser tabs (archive, removal). */
+  async releaseBrowser(conversationId: string): Promise<void> {
+    await this.o.browser?.release(conversationId).catch(() => undefined);
+    const live = this.lives.get(conversationId);
+    if (live?.browserSites?.size) {
+      live.browserSites.clear();
+      if (live.state.browser) live.state.browser = { ...live.state.browser, sites: [] };
+      this.emitState(live, { summaries: false });
+    }
+  }
+
   /** Whether spawns of this session pass --chrome (the stored choice, re-read so a toggle during a start counts). */
   private chromeFor(live: Live): boolean {
     return this.o.store.getConversation(live.id)?.chrome === true;
@@ -693,7 +887,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const launched = live.state.chrome?.launched === true;
     const chromeNote = (note: string | undefined) => note === CHROME_ON_NOTE || note === CHROME_OFF_NOTE;
     if (launched === next) {
-      if (chromeNote(live.pendingRespawn?.note)) live.pendingRespawn = undefined;
+      if (chromeNote(live.pendingRespawn?.note)) this.requeueRespawn(live);   // a restart another change still needs stays queued
       if (live.state.chrome?.pending) live.state.chrome = { ...live.state.chrome, pending: undefined };
       this.emitState(live, { summaries: false });
       return;
@@ -814,9 +1008,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
     // The user abandoned a queued bypass switch by picking another mode: cancel the deferred bypass-ENABLE respawn so it does not fire
     // spuriously at the next idle boundary (a needless restart with a false "enable bypass" note) and clear the stale pending chip. A
-    // genuine bypass-OFF drop respawn (BYPASS_OFF_NOTE) is left alone.
+    // genuine bypass-OFF drop respawn (BYPASS_OFF_NOTE) is left alone, and so is a restart a Chrome or browser change still needs.
     if (live && mode !== 'bypassPermissions' && live.pendingRespawn?.note === BYPASS_RESTART_NOTE) {
-      live.pendingRespawn = undefined;
+      this.requeueRespawn(live, mode);
       this.clearPermissionModePending(live);
     }
 
@@ -938,6 +1132,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
     }).finally(() => {
       if (live.respawning === p) live.respawning = undefined;
+      // A change made while this restart started asked for a restart this one already covered (runRespawn returned it), and spawnProcess
+      // queued what the new process still lacks: that runs now rather than after a turn that may never come.
+      this.maybeRunPendingRespawn(live);
       this.flushQueue(live);   // §5.8: what was queued behind the turn that triggered the respawn goes to the new process
     });
     live.respawning = p;
@@ -985,7 +1182,17 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         if (this.o.settings().allowBypassPermissions !== true || !live.spawnedWithBypassFlag) {
           updates = updates.filter((u) => !(isObject(u) && u.type === 'setMode' && u.mode === 'bypassPermissions'));
         }
-        response.updatedPermissions = updates;
+        // An agent browser request takes nothing but MuxCode's site approval (§5.19): a lasting rule for its tools would skip every site check.
+        if (isAgentBrowserTool(request.toolName)) updates = updates.filter((u) => isObject(u) && u.type === BROWSER_SITE_SUGGESTION);
+        // An agent browser site approval is MuxCode's own (§5.19): remembered for the session, never passed to the CLI.
+        const sites = updates.filter((u): u is { type: string; site: string } => isObject(u) && u.type === BROWSER_SITE_SUGGESTION && typeof u.site === 'string');
+        if (sites.length) {
+          live.browserSites ??= new Set();
+          for (const s of sites) live.browserSites.add(s.site);
+          if (live.state.browser) live.state.browser = { ...live.state.browser, sites: [...live.browserSites] };
+          updates = updates.filter((u) => !(isObject(u) && u.type === BROWSER_SITE_SUGGESTION));
+        }
+        if (updates.length) response.updatedPermissions = updates;
         for (const u of updates) {
           if (isObject(u) && u.type === 'setMode' && isPermissionMode(u.mode)) mode = u.mode;
         }
@@ -997,6 +1204,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.denied.add(request.toolUseId);
     } else {
       throw new Error('A permission decision needs behavior allow or deny');
+    }
+    if (live.browserAsks?.has(requestId)) {
+      // The site the card named is checked again when the allowed call runs (§5.19).
+      if (response.behavior === 'allow' && request.toolUseId) (live.browserCallSites ??= new Map()).set(request.toolUseId, live.browserAsks.get(requestId));
+      live.browserAsks.delete(requestId);
     }
     live.proc!.respond(requestId, response);
     if (mode) {
@@ -2241,6 +2453,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // Claude in Chrome runs with this process or not at all (a launch flag, TF 5.13); a fresh spawn also satisfies a pending on/off change.
     live.state.chrome = plan.args.includes('--chrome') ? { launched: true } : undefined;
     live.chromeCheckedProc = undefined;
+    // The agent browser rides on this process when the session has a profile (its tools are declared in initialize, TF 5.14).
+    const browserInit = this.browserInit(live);
     // §B: a fresh background epoch for each process (the CLI resets its background registry on every spawn; research-agents §1.2).
     this.cancel(live.bgTimer);
     live.bgTimer = undefined;
@@ -2262,7 +2476,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       try {
         if (proc.spawnError) throw proc.spawnError;
         // initialize never carries systemPrompt, so Claude Code's default prompt applies (§0 rule 5, TF 5.6).
-        const init = await proc.request<InitializeResponse>('initialize', undefined, INIT_TIMEOUT_MS);
+        const init = await proc.request<InitializeResponse>('initialize', browserInit, INIT_TIMEOUT_MS);
         const commands = commandsFromList(init?.commands);   // this cwd's list: project commands and skills included (TF 5.6)
         if (commands) live.commands = commands;
         try {
@@ -2302,6 +2516,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     live.segment = segment;
     live.state.accountId = plan.account.id;
+    // A choice changed while this process started, after its flags and servers were set (a switch starts its target without making changes
+    // wait): the restart that applies it runs at the next idle boundary, unless one is queued already. The state shows the stored profile.
+    const needed = this.respawnNeeded(live);
+    if (needed && !live.pendingRespawn) {
+      live.pendingRespawn = { note: needed };
+      if (needed === CHROME_ON_NOTE || needed === CHROME_OFF_NOTE) live.state.chrome = { ...(live.state.chrome ?? { launched: false }), pending: true };
+      if (needed === BYPASS_RESTART_NOTE) live.state.permissionModePending = true;
+    }
+    const storedProfile = this.o.store.getConversation(live.id)?.browserProfileId;
+    live.state.browser = storedProfile ? { profileId: storedProfile, connected: !!live.browserMcp, sites: [...(live.browserSites ?? [])] } : undefined;
     if (!live.switching) live.state.phase = 'idle';
     // What this process was started with; the CLI's applied level (org caps, model downgrades) follows from get_settings.
     live.state.effort = { requested: plan.effort ?? null };
@@ -2579,6 +2803,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.pendingRespawn = undefined;
     live.state.permissionModePending = undefined;
     live.state.chrome = undefined;   // Claude in Chrome lives with the process; the next spawn reads the stored choice (TF 5.13)
+    live.browserMcp = undefined;     // so does the agent browser's server (the approved sites stay for the session)
+    live.browserCallSites = undefined;
+    live.browserAsks = undefined;
+    if (live.state.browser) live.state.browser = { ...live.state.browser, connected: false };
     // Everything this process wrote is in the items already (live frames): the transcripts as they are now are the loaded history, so an
     // idle session re-reads them only once something else (a Claude terminal, another app) writes the session (checkFresh).
     const conv = this.o.store.getConversation(live.id);
@@ -2690,14 +2918,46 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const requestId = frame.request_id;
     const req = isObject(frame.request) ? frame.request : {};
     if (typeof requestId !== 'string') return;
+    if (req.subtype === 'mcp_message' && req.server_name === BROWSER_MCP_SERVER && live.browserMcp && live.proc === proc) {
+      // The agent browser's MCP traffic (TF 5.14): answered by the process's McpServerSession, a notification with `{}`.
+      const server = live.browserMcp;
+      server.handle(req.message).then(
+        (mcpResponse) => { if (!proc.exited) proc.respond(requestId, { mcp_response: mcpResponse }); },
+        (e) => { if (!proc.exited) proc.respondError(requestId, errorMessage(e)); },
+      );
+      return;
+    }
     if (req.subtype !== 'can_use_tool') {
       proc.respondError(requestId, `MuxCode does not handle ${String(req.subtype)} requests`);
       return;
     }
-    const p: PermissionRequest = {
-      requestId, toolName: typeof req.tool_name === 'string' ? req.tool_name : 'tool', input: req.input,
-      toolUseId: typeof req.tool_use_id === 'string' ? req.tool_use_id : '',
-    };
+    const toolName = typeof req.tool_name === 'string' ? req.tool_name : '';
+    const toolUseId = typeof req.tool_use_id === 'string' ? req.tool_use_id : '';
+    const browserTool = isAgentBrowserTool(toolName) ? toolName.slice(BROWSER_TOOL_PREFIX.length) : undefined;
+    let browserSite: string | undefined;
+    if (browserTool !== undefined && this.o.browser) {
+      // MuxCode answers every agent browser request itself (§5.19): the CLI's own card would offer "Always allow", a lasting rule for the
+      // tool that skips every later site check. A process that still has the tools after the profile was cleared is refused at once.
+      if (!live.state.browser) {
+        proc.respond(requestId, { behavior: 'deny', message: BROWSER_DISCONNECTED_MESSAGE, toolUseID: toolUseId });
+        return;
+      }
+      // Per-site approval, like Claude in Chrome: no page content involved, or a site this session allowed, runs without asking.
+      try {
+        browserSite = this.o.browser.siteFor(live.id, live.state.browser.profileId, browserTool, isObject(req.input) ? req.input : {});
+      } catch {
+        browserSite = undefined;   // not a web page: the tool refuses it itself
+      }
+      // An upload always asks, naming the files: approving a site never covers sending local files to it.
+      if (browserTool !== 'upload_file' && (!browserSite || live.browserSites?.has(browserSite))) {
+        // The site checked now is checked again when the call runs (the current tab can move in between).
+        if (toolUseId) (live.browserCallSites ??= new Map()).set(toolUseId, browserSite);
+        proc.respond(requestId, { behavior: 'allow', toolUseID: toolUseId, updatedInput: isObject(req.input) ? req.input : {} });
+        return;
+      }
+      (live.browserAsks ??= new Map()).set(requestId, browserSite);
+    }
+    const p: PermissionRequest = { requestId, toolName: typeof req.tool_name === 'string' ? req.tool_name : 'tool', input: req.input, toolUseId };
     if (typeof req.display_name === 'string') p.displayName = req.display_name;
     if (typeof req.title === 'string') p.title = req.title;
     if (typeof req.description === 'string') p.description = req.description;
@@ -2705,6 +2965,31 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (typeof req.blocked_path === 'string') p.blockedPath = req.blocked_path;
     if (Array.isArray(req.permission_suggestions)) p.suggestions = req.permission_suggestions;
     if (req.requires_user_interaction === true) p.requiresUserInteraction = true;
+    if (browserTool !== undefined) {
+      // MuxCode's own wording. The CLI's suggestions are dropped (an addRules for mcp__muxcode-browser__* would skip the site checks for
+      // good); the only one is approving the site for the rest of the session, never sent to the CLI, and an upload offers none.
+      p.title = 'Allow Claude to use the browser?';
+      p.displayName = 'Browser';
+      delete p.suggestions;
+      delete p.blockedPath;
+      const where = browserSite ? `on ${browserSite}` : 'in the browser';
+      if (browserTool === 'upload_file') {
+        // The card names the files and lists their full paths (the tool row shows only the names). The paths are read exactly as the tool
+        // reads them, so a card can never leave one out; anything else is refused before the user is asked.
+        const paths = uploadPaths(isObject(req.input) ? req.input.paths : undefined);
+        if (!paths) {
+          proc.respond(requestId, { behavior: 'deny', message: BROWSER_UPLOAD_PATHS_MESSAGE, toolUseID: toolUseId });
+          live.browserAsks?.delete(requestId);
+          return;
+        }
+        p.description = `Allow Claude to upload ${paths.map((f) => path.basename(f)).filter(Boolean).join(', ')} ${where}?`;
+        p.paths = paths;
+        p.blockedPath = paths.join(', ');
+      } else {
+        p.description = `Allow Claude to ${browserActionLabel(browserTool)} ${where}?`;
+        if (browserSite) p.suggestions = [{ type: BROWSER_SITE_SUGGESTION, site: browserSite, destination: 'session' }];
+      }
+    }
     live.state.pendingPermissions = [...live.state.pendingPermissions.filter((x) => x.requestId !== requestId), p];
     if (!live.switching && live.state.phase !== 'limited' && live.state.phase !== 'error') live.state.phase = 'requires_action';
     this.flushItems(live);
@@ -2712,6 +2997,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   private onControlCancel(live: Live, frame: Record<string, any>): void {
+    live.browserAsks?.delete(frame.request_id);
     const before = live.state.pendingPermissions.length;
     live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== frame.request_id);
     if (live.state.pendingPermissions.length === before) return;

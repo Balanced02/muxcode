@@ -2,6 +2,9 @@
 // (a renderer webContents), so the git watch refs and terminals a window opens can be released when it reloads, crashes or closes.
 // `satisfies MuxHandlers` below makes the typecheck prove that every MuxApi method (IPC_CHANNELS) has a handler.
 
+import type { AgentBrowser } from '../browser/AgentBrowser';
+import type { BrowserProfiles } from '../browser/BrowserProfiles';
+import { findChrome, profileInUse } from '../browser/chrome';
 import path from 'node:path';
 import type { MuxHandlers } from '@shared/ipc';
 import type { AppSettings, BinaryInfo, DiscoveredSession } from '@shared/models';
@@ -39,6 +42,8 @@ export interface HandlerDeps {
   terminals: TerminalManager;
   routines: RoutineService;
   prompts: PromptHistory;
+  browserProfiles: BrowserProfiles;
+  agentBrowser: AgentBrowser;
 }
 
 /** What one owner (window) holds. `released` is set when the owner went away; late results of its calls are undone. */
@@ -79,8 +84,10 @@ export function assertAbsolutePath(p: unknown, what = 'Path'): string {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+const isPlainPatch = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
 export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwners: TerminalOwners): MuxHandlers {
-  const { accounts, activity, git, files, prompts, routines, sessions, store, terminals, usage } = d;
+  const { accounts, activity, agentBrowser, browserProfiles, git, files, prompts, routines, sessions, store, terminals, usage } = d;
 
   /**
    * cwd guard (§4, §5.10): git.*, files.* and accounts.mcpServers(…, cwd) only run in a known Project.path or Conversation.cwd
@@ -208,6 +215,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         await Promise.allSettled(conversations.map(async (c) => {
           await closeTerminalsOf(c.id);
           await sessions.stop(c.id);
+          await sessions.releaseBrowser(c.id);   // after the stop: a tool call of the running process can't open a tab again (§5.19)
         }));
         store.removeProject(id);
         prompts.forgetProject(id);
@@ -253,12 +261,14 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         conversationOrThrow(id);
         await closeTerminalsOf(id);
         await sessions.stop(id);
+        await sessions.releaseBrowser(id);   // its agent browser tabs close (§5.19)
         store.archiveConversation(id);
       },
       async remove(id) {
         conversationOrThrow(id);
         await closeTerminalsOf(id);
         await sessions.remove(id);
+        await sessions.releaseBrowser(id);   // once the process has stopped, like archive
       },
       send: (id, text, opts) => sessions.send(id, text, { interrupt: opts?.interrupt === true }),
       dequeue: (id, messageId) => sessions.dequeue(id, typeof messageId === 'string' ? messageId : undefined),
@@ -272,6 +282,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       setChrome: (id, on) => sessions.setChrome(id, on),
       checkChrome: (id) => sessions.checkChrome(id),
       selectChromeBrowser: (id, deviceId) => sessions.selectChromeBrowser(id, deviceId),
+      setBrowserProfile: (id, profileId) => sessions.setBrowserProfile(id, typeof profileId === 'string' ? profileId : null),
       setPermissionMode: (id, mode) => sessions.setPermissionMode(id, mode),
       respondPermission: (id, requestId, decision) => sessions.respondPermission(id, requestId, decision),
       previewSwitch: (id, toAccountId) => sessions.previewSwitch(id, toAccountId),
@@ -374,6 +385,45 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
 
     activity: {
       list: async (limit) => activity.list(limit),
+    },
+    browser: {   // §5.19: BrowserProfiles validates names; a removed profile leaves no session or setting pointing at it
+      chrome: () => findChrome({ home: d.home }),
+      profiles: async () => browserProfiles.list(),
+      statuses: async () => agentBrowser.statuses(),
+      createProfile: (input) => browserProfiles.create({ name: input?.name, color: input?.color, showWindow: input?.showWindow }),
+      updateProfile: async (id, patch) => {
+        const before = browserProfiles.get(id);
+        const updated = browserProfiles.update(id, isPlainPatch(patch) ? patch : {});
+        // Showing or hiding the window is a launch flag: the profile's running Chrome restarts on its next use. A sign-in window stays open
+        // (no agent Chrome runs meanwhile, and stop would quit it).
+        if (before && before.showWindow !== updated.showWindow && !agentBrowser.isSigningIn(id)) await agentBrowser.stop(id);
+        return updated;
+      },
+      async removeProfile(id) {
+        const profile = browserProfiles.get(id);
+        if (!profile) throw new Error('Unknown browser profile');
+        // From here no Chrome starts on the profile: agent calls and Sign in… are refused until the folder is gone.
+        agentBrowser.beginRemove(id);
+        const detaching: Promise<void>[] = [];
+        try {
+          await agentBrowser.stop(id);   // its agent Chrome and a sign-in Chrome MuxCode opened
+          // A Chrome still on the folder (a sign-in window left from before MuxCode restarted) would write it back after the delete (TF 5.14).
+          if (await profileInUse(browserProfiles.dirFor(id))) {
+            throw new Error(`Quit the Chrome that has “${profile.name}” open, then delete the profile.`);
+          }
+          // Archived sessions too. Each call stores the change before its first await; live sessions restart without holding up the delete.
+          for (const c of store.listAllConversations({ includeArchived: true })) {
+            if (c.browserProfileId === id) detaching.push(sessions.setBrowserProfile(c.id, null).catch(() => undefined));
+          }
+          if (d.settings().defaultBrowserProfileId === id) await d.updateSettings({ defaultBrowserProfileId: undefined });
+          await browserProfiles.remove(id);
+        } finally {
+          agentBrowser.endRemove(id);
+        }
+        await Promise.allSettled(detaching);
+      },
+      openProfile: (id, url) => agentBrowser.openForSignIn(id, typeof url === 'string' ? url : undefined),
+      stopProfile: (id) => agentBrowser.stop(id),
     },
     prompts: {   // §5.18: the session's project decides the history; PromptHistory validates the entry
       history: async (conversationId) => {

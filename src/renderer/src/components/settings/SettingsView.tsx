@@ -24,6 +24,7 @@ import { SectionLabel } from '../ui/SectionLabel';
 import { Select } from '../ui/Select';
 import { Banner, EmptyState, Skeleton } from '../ui/Surfaces';
 import { BackButton } from '../layout/BackButton';
+import { BrowserProfilesSection } from './BrowserProfilesSection';
 
 const FIRST_AVAILABLE = '__first_available__';
 
@@ -144,6 +145,7 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
               onCheckedChange={(v) => void updateSettings({ claudeInChrome: v })}
             />
           </Row>
+          <BrowserProfilesSection settings={settings} />
         </Section>
 
         <Section title="Appearance">

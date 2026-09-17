@@ -18,7 +18,7 @@ export type { ProjectPatch };
 export interface ProjectsFile { version: 1; projects: Project[] }
 export interface ConversationsFile { version: 1; conversations: Conversation[] }
 
-export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome'>>;
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId'>>;
 
 export interface NewConversationInput {
   projectId: string;
@@ -32,6 +32,7 @@ export interface NewConversationInput {
   effort?: EffortLevel | null;       // null/undefined: not stored (the model's default)
   ultracode?: boolean;               // true: session ultracode (xhigh effort + workflow orchestration); false/undefined: not stored (off)
   chrome?: boolean;                  // true: Claude in Chrome (--chrome on every spawn, TF 5.13); false/undefined: not stored (off)
+  browserProfileId?: string;         // the agent browser profile (§5.19); undefined: none
 }
 
 export type NewSegmentInput = Omit<Segment, 'id' | 'index'>;
@@ -85,6 +86,9 @@ function sanitizeProjectPatch(patch: unknown): Record<string, unknown> {
   return out;
 }
 
+/** An agent browser profile id (BrowserProfiles ids: uuids). */
+const isProfileId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(v);
+
 /** The valid part of a ConversationPatch (same rules; `title` and `permissionMode` cannot be cleared; `cwd`/`segments`/ids never pass). */
 function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
   const src = isObject(patch) ? patch : {};
@@ -110,6 +114,7 @@ function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
     out.ultracode = src.ultracode === true ? true : undefined;
   }
   if ('chrome' in src) out.chrome = src.chrome === true ? true : undefined;   // like ultracode: only `true` is stored
+  if ('browserProfileId' in src) out.browserProfileId = isProfileId(src.browserProfileId) ? src.browserProfileId : undefined;
   if ('worktree' in src) {
     if (src.worktree == null) out.worktree = undefined;
     else if (isWorktreeInfo(src.worktree)) {
@@ -172,6 +177,7 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
   for (const c of conversations) if ('effort' in c && !isEffortLevel(c.effort)) delete c.effort;   // only a known level is stored
   for (const c of conversations) if ('ultracode' in c && c.ultracode !== true) delete c.ultracode;   // only `true` is stored (off = absent)
   for (const c of conversations) if ('chrome' in c && c.chrome !== true) delete c.chrome;   // likewise for Claude in Chrome
+  for (const c of conversations) if ('browserProfileId' in c && !isProfileId(c.browserProfileId)) delete c.browserProfileId;
   return { version: 1, conversations };
 }
 
@@ -359,6 +365,7 @@ export class ConversationStore extends EventEmitter {
     if (isEffortLevel(input.effort)) c.effort = input.effort;
     if (input.ultracode === true) c.ultracode = true;
     if (input.chrome === true) c.chrome = true;
+    if (isProfileId(input.browserProfileId)) c.browserProfileId = input.browserProfileId;
     this.conversations.push(c);
     return this.touch(c);
   }

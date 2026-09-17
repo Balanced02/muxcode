@@ -222,6 +222,7 @@ export interface Conversation {
   effort?: EffortLevel | null;     // requested reasoning effort; undefined/null = the model's default. Clamped per model at use (shared/effort.ts)
   ultracode?: boolean;             // requested session ultracode (xhigh effort + workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode)
   chrome?: boolean;                // Claude in Chrome: every spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome
+  browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId
 }
 
 export interface DiscoveredSession {
@@ -238,6 +239,7 @@ export type SessionPhase =
 export interface PermissionRequest {
   requestId: string; toolName: string; displayName?: string; input: unknown; toolUseId: string;
   title?: string; description?: string; decisionReason?: string; blockedPath?: string;
+  paths?: string[];                    // files the call names, each shown in full (an agent browser upload, §5.19); blockedPath joins them
   suggestions?: unknown[];
   requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card IS the answer (AskUserQuestion, TF 5.5), never auto-allowed
 }
@@ -265,6 +267,14 @@ export interface LiveSessionState {
   queuedMessages?: QueuedMessage[];
   /** Claude in Chrome for the running process (TF 5.13); absent when the session doesn't use Chrome and no change is pending. */
   chrome?: ChromeSessionState;
+  /** The agent browser for the running process (§5.19): its profile and the sites approved for this session; absent without one. */
+  browser?: AgentBrowserSessionState;
+}
+
+export interface AgentBrowserSessionState {
+  profileId: string;
+  connected: boolean;              // the running process was started with the muxcode-browser server (false: a change waits for a restart)
+  sites: string[];                 // sites the user allowed for this session ("Allow on <site> for this session")
 }
 
 /** A browser whose Claude in Chrome extension is signed in to the session's claude.ai account (list_connected_browsers, TF 5.13). */
@@ -452,6 +462,7 @@ export interface AppSettings {
   offerShellAliases: boolean;      // default true
   defaultEffort?: EffortLevel | null;   // default null = the model's default; new sessions clamp it to their model
   claudeInChrome?: boolean;        // default false: new sessions start with Claude in Chrome on (Conversation.chrome, TF 5.13)
+  defaultBrowserProfileId?: string;   // new sessions drive this agent browser profile (Conversation.browserProfileId, §5.19); undefined: none
 }
 
 export interface AppInfo {

@@ -24,7 +24,7 @@ import { Transcript } from './chat/Transcript';
 import { Composer } from './Composer';
 import { FilesTab } from './files/FilesTab';
 import { GitTab } from './git/GitTab';
-import { ChromeIndicator } from './ChromeIndicator';
+import { BrowserIndicator } from './BrowserIndicator';
 import { McpIndicator } from './McpIndicator';
 import { PermissionPrompt } from './PermissionPrompt';
 import { SessionHeader } from './SessionHeader';
@@ -131,10 +131,12 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           agentCount={agentCount}
           right={(
             <>
-              <ChromeIndicator
+              <BrowserIndicator
                 conversationId={conversationId}
-                enabled={conversation?.chrome === true}
+                chromeEnabled={conversation?.chrome === true}
                 chrome={live?.chrome}
+                browserProfileId={conversation?.browserProfileId}
+                browser={live?.browser}
                 running={!!live && live.phase !== 'closed' && live.pid !== undefined}
                 account={account}
               />

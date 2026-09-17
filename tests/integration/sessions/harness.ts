@@ -54,6 +54,8 @@ export interface Harness {
   projectCommands?: SessionManagerOptions['projectCommands'];
   /** The manager's tool-result image sink (screenshots); default: none, so items keep no images. */
   toolImages?: SessionManagerOptions['toolImages'];
+  /** The manager's agent browser host (§5.19); default: none, so no session gets browser tools. */
+  browser?: SessionManagerOptions['browser'];
   store: ConversationStore;
   activity: ActivityLog;
   usage: UsageMonitor;
@@ -143,6 +145,15 @@ export async function makeHarness(): Promise<Harness> {
       regenerate: (opts) => (harness.regenerate ?? regenerateWithClaude)(opts),
       projectCommands: async (a, cwd) => harness.projectCommands?.(a, cwd),
       toolImages: (image) => harness.toolImages?.(image),
+      browser: {
+        hasProfile: (id) => harness.browser?.hasProfile(id) ?? false,
+        tools: () => harness.browser?.tools() ?? [],
+        get instructions() { return harness.browser?.instructions ?? ''; },
+        get version() { return harness.browser?.version ?? '0.0.0'; },
+        call: (c, p, tool, args, ctx) => harness.browser!.call(c, p, tool, args, ctx),
+        siteFor: (c, p, tool, args) => harness.browser?.siteFor(c, p, tool, args),
+        release: async (c) => harness.browser?.release(c),
+      },
     });
     sm.on('event', (e: MuxEvent) => events.push(e));
     sm.notifier = (n) => notifications.push(n);

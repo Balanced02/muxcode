@@ -24,6 +24,7 @@ import type {
   WorktreeInfo,
 } from '@shared/models';
 import type { ChatItem } from '@shared/chat';
+import type { BrowserProfile, BrowserProfileStatus } from '@shared/browser';
 import { ACCOUNT_COLORS } from '@shared/accounts';
 import { EFFORT_LEVELS } from '@shared/effort';
 import { MOCK_ACCOUNT_IDS, mockCarerHomeItems, mockShortItems } from './mockChat';
@@ -48,6 +49,9 @@ export const MOCK_CHROME_BROWSERS: ChromeBrowser[] = [
   { deviceId: 'chrome-client-review', name: 'Chrome · Review', osPlatform: 'macOS', isLocal: true },
 ];
 export const MOCK_CHROME_CONVERSATION_ID = 'conv-onboarding-copy';
+/** Agent browser profiles (§5.19): conv-calendar-import drives "Harbor tools". */
+export const MOCK_BROWSER_PROFILE_IDS = { harborTools: 'bprof-harbor-tools', clientPortal: 'bprof-client-portal' } as const;
+export const MOCK_BROWSER_CONVERSATION_ID = 'conv-calendar-import';
 
 export interface MockData {
   scenario: MockScenario;
@@ -71,6 +75,9 @@ export interface MockData {
   recentRepos: RecentRepo[];
   /** Running/total background sub-agents & workflows per conversation (backgroundMock); surfaced on SessionSummary. */
   backgroundCounts: Map<string, { running: number; total: number }>;
+  /** Agent browser profiles and their Chrome state (browserMock, §5.19). */
+  browserProfiles: BrowserProfile[];
+  browserStatuses: Map<string, BrowserProfileStatus>;
 }
 
 export const mcp = (source: McpServerInfo['source'], ...names: string[]): McpServerInfo[] => names.map((name) => ({ name, source }));
@@ -243,7 +250,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     conv('conv-availability', P.harbor, 'Availability sync fix', A.claude, 6, { worktree: availabilityWorktree, model: 'claude-fable-5-1[1m]', effort: 'max' }),
     conv('conv-onboarding-copy', P.harbor, 'Onboarding copy pass', A.client, 2 * 24 * 60, { chrome: true }),
     conv('conv-repeat-rules', P.tempo, 'Weekly repeat rules', A.claude, 1, { effort: 'high' }),
-    conv('conv-calendar-import', P.tempo, 'Import from calendar', A.claude, 24 * 60),
+    conv('conv-calendar-import', P.tempo, 'Import from calendar', A.claude, 24 * 60, { browserProfileId: MOCK_BROWSER_PROFILE_IDS.harborTools }),
     conv('conv-token-sweep', P.tempo, 'Design tokens sweep', A.work, 60),
     conv('conv-pr-review', P.lumen, 'PR review and merge', A.client, 20),
     conv('conv-expo-sdk', P.lumen, 'Expo SDK bump', A.client, 4 * 24 * 60),
@@ -455,8 +462,21 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     }
   }
 
+  const browserProfiles: BrowserProfile[] = [
+    { id: MOCK_BROWSER_PROFILE_IDS.harborTools, name: 'Harbor tools', color: '#6A9BCC', createdAt: t0 - 9 * DAY, lastUsedAt: t0 - 3 * MIN, showWindow: true },
+    { id: MOCK_BROWSER_PROFILE_IDS.clientPortal, name: 'Client portal', color: '#7FB069', createdAt: t0 - 4 * DAY, showWindow: false },
+  ];
+  const browserStatuses = new Map<string, BrowserProfileStatus>([
+    [MOCK_BROWSER_PROFILE_IDS.harborTools, { profileId: MOCK_BROWSER_PROFILE_IDS.harborTools, state: 'running', tabs: 1 }],
+  ]);
+  if (conversations.some((c) => c.id === MOCK_BROWSER_CONVERSATION_ID)) {
+    live.set(MOCK_BROWSER_CONVERSATION_ID, baseLive(MOCK_BROWSER_CONVERSATION_ID, {
+      phase: 'idle', pid: 48_402, browser: { profileId: MOCK_BROWSER_PROFILE_IDS.harborTools, connected: true, sites: ['calendar.example.com'] },
+    }));
+  }
+
   return {
     scenario, settings, binary, git, models, accounts, machineProfiles, usage, projects, conversations, items, discovered, live,
-    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts: new Map(),
+    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts: new Map(), browserProfiles, browserStatuses,
   };
 }

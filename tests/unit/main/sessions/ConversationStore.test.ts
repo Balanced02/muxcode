@@ -330,3 +330,64 @@ describe('Claude in Chrome per session (TF 5.13)', () => {
     expect(again.getConversation(off.id)?.chrome).toBe(true);
   });
 });
+
+describe('agent browser profile per session (§5.19)', () => {
+  const HARBOR_TOOLS = '11111111-2222-4333-8444-555555555555';
+  const CLIENT_PORTAL = 'bprof-client-portal';
+
+  it('stores a valid profile id at creation and by patch; null, undefined and invalid ids clear it', async () => {
+    const s = makeStore();
+    await s.load();
+    const project = await s.addProject(mkProjectDir('harbor'));
+    const withProfile = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', browserProfileId: HARBOR_TOOLS });
+    expect(withProfile.browserProfileId).toBe(HARBOR_TOOLS);
+    const none = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', browserProfileId: undefined });
+    expect('browserProfileId' in none).toBe(false);
+    for (const bad of ['', 'short', 'a'.repeat(65), '../../Default', 'bprof harbor', 42, null]) {
+      const c = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', browserProfileId: bad as unknown as string });
+      expect('browserProfileId' in c).toBe(false);
+    }
+
+    expect(s.updateConversation(none.id, { browserProfileId: CLIENT_PORTAL }).browserProfileId).toBe(CLIENT_PORTAL);
+    expect(s.updateConversation(none.id, { browserProfileId: HARBOR_TOOLS }).browserProfileId).toBe(HARBOR_TOOLS);
+    expect(s.updateConversation(none.id, { browserProfileId: null as unknown as string })).not.toHaveProperty('browserProfileId');
+    s.updateConversation(none.id, { browserProfileId: CLIENT_PORTAL });
+    expect(s.updateConversation(none.id, { browserProfileId: undefined })).not.toHaveProperty('browserProfileId');
+    s.updateConversation(none.id, { browserProfileId: CLIENT_PORTAL });
+    expect(s.updateConversation(none.id, { browserProfileId: 'bprof/client' })).not.toHaveProperty('browserProfileId');
+    s.updateConversation(none.id, { browserProfileId: CLIENT_PORTAL });
+    expect(s.updateConversation(none.id, { browserProfileId: 7 as unknown as string })).not.toHaveProperty('browserProfileId');
+    // a patch without the key leaves it alone
+    expect(s.updateConversation(withProfile.id, { title: 'Calendar import' }).browserProfileId).toBe(HARBOR_TOOLS);
+    // returned objects are copies
+    s.getConversation(withProfile.id)!.browserProfileId = CLIENT_PORTAL;
+    expect(s.getConversation(withProfile.id)!.browserProfileId).toBe(HARBOR_TOOLS);
+  });
+
+  it('keeps a valid id through a reload and drops an invalid one from a loaded record', async () => {
+    const s = makeStore();
+    await s.load();
+    const project = await s.addProject(mkProjectDir('harbor'));
+    const kept = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', browserProfileId: HARBOR_TOOLS });
+    const badString = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', browserProfileId: CLIENT_PORTAL });
+    const badNumber = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', browserProfileId: CLIENT_PORTAL });
+    const badNull = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', browserProfileId: CLIENT_PORTAL });
+    await s.flush();
+
+    const file = path.join(userData, 'conversations.json');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { conversations: Record<string, unknown>[] };
+    const rec = (id: string) => raw.conversations.find((c) => c.id === id)!;
+    rec(badString.id).browserProfileId = '../Default';
+    rec(badNumber.id).browserProfileId = 12345678;
+    rec(badNull.id).browserProfileId = null;
+    fs.writeFileSync(file, JSON.stringify(raw));
+
+    const again = makeStore();
+    await again.load();
+    expect(again.getConversation(kept.id)?.browserProfileId).toBe(HARBOR_TOOLS);
+    for (const c of [badString, badNumber, badNull]) {
+      expect(again.getConversation(c.id)).toBeDefined();
+      expect(again.getConversation(c.id)).not.toHaveProperty('browserProfileId');
+    }
+  });
+});

@@ -7,6 +7,7 @@ import type { LiveSessionState, PermissionRequest } from '@shared/models';
 import { PermissionPrompt } from '../../../../src/renderer/src/components/session/PermissionPrompt';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
+import { SessionChatProvider } from '../../../../src/renderer/src/components/session/chat/SessionContext';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { HARBOR, installDomShims, resetSessionStore } from './fixtures';
 
@@ -27,7 +28,7 @@ const edit: PermissionRequest = {
   suggestions: [{ type: 'addRules', rules: [{ toolName: 'Edit' }], behavior: 'allow', destination: 'session' }],
 };
 
-function setup(requests: PermissionRequest[]) {
+function setup(requests: PermissionRequest[], cwd?: string) {
   resetSessionStore();
   const live: LiveSessionState = { conversationId: 'conv-1', phase: 'requires_action', mode: 'chat', accountId: 'acc-claude', permissionMode: 'default', pendingPermissions: requests };
   useSessionStore.setState({ sessions: { 'conv-1': { status: 'ready', items: [], index: {}, live } } });
@@ -36,7 +37,8 @@ function setup(requests: PermissionRequest[]) {
     const pending = useSessionStore((s) => s.sessions['conv-1']?.live?.pendingPermissions ?? []);
     return <PermissionPrompt conversationId="conv-1" requests={pending} />;
   }
-  render(<Harness />);
+  const chat = { conversationId: 'conv-1', cwd, userInitial: 'A', focusBanner: () => false };
+  render(cwd ? <SessionChatProvider value={chat}><Harness /></SessionChatProvider> : <Harness />);
   return { respond };
 }
 
@@ -161,6 +163,22 @@ describe('PermissionPrompt keyboard shortcuts', () => {
     expect(screen.getByText('Allow Claude in Chrome to click on example.com?')).toBeTruthy();
     expect(screen.getByRole('alertdialog', { name: 'Allow Claude to use Chrome?' })).toBeTruthy();
     expect(screen.getByTestId('permission-prompt').textContent).toContain('click (412, 318)');
+  });
+
+  it('lists every file of an agent browser upload in full, each relative to the session folder', () => {
+    // The target row would truncate all but the first path, hiding where the other files come from (§5.19).
+    setup([{
+      requestId: 'perm-4', toolName: 'mcp__muxcode-browser__upload_file', displayName: 'Browser', toolUseId: 'toolu_4',
+      title: 'Allow Claude to use the browser?', description: 'Allow Claude to upload berths-overview.png, master.key on example.com?',
+      input: { ref: 'e3', paths: [`${HARBOR}/public/images/marketing/berths-overview.png`, `${HARBOR}/config/credentials/master.key`] },
+      paths: [`${HARBOR}/public/images/marketing/berths-overview.png`, `${HARBOR}/config/credentials/master.key`],
+      blockedPath: `${HARBOR}/public/images/marketing/berths-overview.png, ${HARBOR}/config/credentials/master.key`,
+    }], HARBOR);
+    const files = screen.getByRole('list', { name: 'Files' });
+    expect([...files.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      'public/images/marketing/berths-overview.png', 'config/credentials/master.key',
+    ]);
+    expect(screen.getByTestId('permission-prompt').textContent).toContain('2 files');
   });
 
   it('previews an edit as a diff', () => {

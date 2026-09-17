@@ -1,6 +1,7 @@
 import { ClipboardList, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ASK_USER_QUESTION, askQuestions } from '@shared/askUserQuestion';
+import { isAgentBrowserTool } from '@shared/browser';
 import type { ChatItem } from '@shared/chat';
 import type { PermissionRequest } from '@shared/models';
 import { isChromeTool } from '@shared/chrome';
@@ -14,6 +15,7 @@ import { Markdown } from '../ui/Markdown';
 import { useSessionChat } from './chat/SessionContext';
 import { QuestionCard } from './QuestionCard';
 import { TOOL_TARGET_TONE, TOOL_VERB_TONE, toolIcon } from './chat/ToolCard';
+import { plural } from '../../lib/format';
 import { EDIT_TOOLS, editHunks, hunksToPatch, inputOf, relativePath, toolTarget, toolVerb, type ToolItem } from './chat/toolInfo';
 
 export interface PermissionPromptProps {
@@ -238,7 +240,8 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   const isEdit = EDIT_TOOLS.has(request.toolName);
   const command = request.toolName === 'Bash' && typeof input.command === 'string' ? input.command : '';
   // Claude in Chrome sends bare tool names ("navigate", TF 5.13): the card names Chrome, and the description says what on which site.
-  const verb = isChromeTool(request.toolName) ? 'Chrome' : (request.displayName ?? toolVerb(tool));
+  // The agent browser's tools (TF 5.14) read "Browser", as their rows do.
+  const verb = isChromeTool(request.toolName) ? 'Chrome' : isAgentBrowserTool(request.toolName) ? 'Browser' : (request.displayName ?? toolVerb(tool));
   const title = request.title?.trim() || `Allow Claude to use ${verb}?`;
   const detail = request.description?.trim() || request.decisionReason?.trim() || (typeof input.description === 'string' ? input.description.trim() : '');
 
@@ -267,10 +270,20 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
           <span className={cn('shrink-0 text-[11.5px] font-semibold', TOOL_VERB_TONE)}>{verb}</span>
           {/* A blocked path inside the project reads relative, like the tool rows (an absolute temp or home path truncates away the file name). */}
           <span className={cn('min-w-0 flex-1 truncate font-mono text-[11px]', TOOL_TARGET_TONE)} title={request.blockedPath ?? toolTarget(tool, cwd)}>
-            {request.blockedPath ? relativePath(request.blockedPath, cwd) : toolTarget(tool, cwd)}
+            {request.paths?.length ? plural(request.paths.length, 'file') : request.blockedPath ? relativePath(request.blockedPath, cwd) : toolTarget(tool, cwd)}
           </span>
         </div>
         {detail && <p className="-mt-1 text-[12px] leading-snug text-text-2">{detail}</p>}
+
+        {/* Files a call names (an agent browser upload): every path in full, one per line — the target row would truncate all but the first. */}
+        {request.paths && request.paths.length > 0 && (
+          <ul
+            aria-label="Files"
+            className="selectable flex max-h-[96px] flex-col gap-0.5 overflow-auto rounded-[7px] border border-border-soft bg-terminal px-2.5 py-1.5 font-mono text-[11px] leading-[16px] break-all text-text-2"
+          >
+            {request.paths.map((p, i) => <li key={`${p}-${i}`}>{relativePath(p, cwd)}</li>)}
+          </ul>
+        )}
 
         {isEdit && <DiffView path={toolTarget(tool, cwd)} patch={hunksToPatch(editHunks(tool))} collapseAfter={8} maxHeight={260} />}
         {command.includes('\n') || command.length > 80 ? (

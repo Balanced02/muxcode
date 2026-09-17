@@ -1,0 +1,224 @@
+// McpServerSession (ARCHITECTURE §5.19, TF 5.14): the JSON-RPC side of an in-process MCP server. The handshake (a known protocol version
+// echoed, anything else answered with the fallback; every initialize starts over), ping, tools/list, tools/call (a thrown error is an isError
+// result the model reads, an unknown tool is -32602; the CLI's tool_use id from _meta reaches the call), unknown methods (-32601), and messages
+// that need no answer (notifications, responses, anything that is not a request object) answered with {}.
+import { describe, expect, it } from 'vitest';
+import { MCP_PROTOCOL_VERSIONS, McpServerSession, type McpCallMeta, type McpTool, type McpToolResult } from '../../../../src/main/browser/mcpServer';
+
+const TOOLS: McpTool[] = [
+  { name: 'navigate', description: 'Open a URL in the current tab.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
+  { name: 'snapshot', description: 'Read the page.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+];
+
+function server(o: { instructions?: string; tools?: () => McpTool[]; call?: (name: string, args: Record<string, unknown>) => Promise<McpToolResult> } = {}) {
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const metas: McpCallMeta[] = [];
+  const session = new McpServerSession({
+    name: 'muxcode-browser',
+    version: '1.4.0',
+    ...('instructions' in o ? { instructions: o.instructions } : { instructions: 'Use these tools to drive the Harbor tools Chrome profile.' }),
+    tools: o.tools ?? (() => TOOLS),
+    call: async (name, args, meta) => {
+      calls.push({ name, args });
+      metas.push(meta);
+      return o.call ? o.call(name, args) : { content: [{ type: 'text', text: `ran ${name}` }] };
+    },
+  });
+  return { session, calls, metas };
+}
+
+const request = (id: unknown, method: string, params?: unknown) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
+
+describe('McpServerSession: initialize', () => {
+  it('echoes a protocol version it speaks, with capabilities, serverInfo and instructions', async () => {
+    const { session } = server();
+    expect(await session.handle(request(0, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.273' } })))
+      .toStrictEqual({
+        jsonrpc: '2.0', id: 0,
+        result: {
+          protocolVersion: '2025-11-25',
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'muxcode-browser', version: '1.4.0' },
+          instructions: 'Use these tools to drive the Harbor tools Chrome profile.',
+        },
+      });
+    for (const v of MCP_PROTOCOL_VERSIONS) {
+      const res = await session.handle(request(1, 'initialize', { protocolVersion: v }));
+      expect((res.result as { protocolVersion: string }).protocolVersion).toBe(v);
+    }
+    expect(MCP_PROTOCOL_VERSIONS).toEqual(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
+  });
+
+  it('answers an unknown, missing or malformed protocol version with 2025-06-18', async () => {
+    const { session } = server();
+    const asked = async (params: unknown) =>
+      ((await session.handle(request(1, 'initialize', params))).result as { protocolVersion: string }).protocolVersion;
+    expect(await asked({ protocolVersion: '2099-01-01' })).toBe('2025-06-18');
+    expect(await asked({ protocolVersion: '2025-11-25 ' })).toBe('2025-06-18');
+    expect(await asked({ protocolVersion: 20251125 })).toBe('2025-06-18');
+    expect(await asked({ protocolVersion: ['2025-11-25'] })).toBe('2025-06-18');
+    expect(await asked({})).toBe('2025-06-18');
+    expect(await asked(undefined)).toBe('2025-06-18');
+    expect(await asked(null)).toBe('2025-06-18');
+    expect(await asked(['2025-11-25'])).toBe('2025-06-18');
+    expect(await asked('2025-11-25')).toBe('2025-06-18');
+  });
+
+  it('leaves instructions out when the server has none', async () => {
+    for (const instructions of [undefined, '']) {
+      const { session } = server({ instructions });
+      const res = await session.handle(request(1, 'initialize', { protocolVersion: '2025-11-25' }));
+      expect(res.result).not.toHaveProperty('instructions');
+    }
+  });
+
+  it('is initialized only after notifications/initialized, and every initialize starts over', async () => {
+    const { session } = server();
+    expect(session.isInitialized).toBe(false);
+    await session.handle(request(1, 'initialize', { protocolVersion: '2025-11-25' }));
+    expect(session.isInitialized).toBe(false);
+
+    expect(await session.handle({ jsonrpc: '2.0', method: 'notifications/initialized' })).toStrictEqual({});
+    expect(session.isInitialized).toBe(true);
+
+    await session.handle(request(2, 'initialize', { protocolVersion: '2025-11-25' }));
+    expect(session.isInitialized).toBe(false);
+    // A null id is a notification too.
+    expect(await session.handle({ jsonrpc: '2.0', id: null, method: 'notifications/initialized' })).toStrictEqual({});
+    expect(session.isInitialized).toBe(true);
+  });
+
+  it('does not treat notifications/initialized sent as a request (with an id) as the handshake', async () => {
+    const { session } = server();
+    expect(await session.handle(request(7, 'notifications/initialized'))).toStrictEqual({
+      jsonrpc: '2.0', id: 7, error: { code: -32601, message: 'Method not found: notifications/initialized' },
+    });
+    expect(session.isInitialized).toBe(false);
+  });
+});
+
+describe('McpServerSession: messages that need no answer', () => {
+  it('answers other notifications with {} and changes nothing', async () => {
+    const { session, calls } = server();
+    expect(await session.handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 3 } })).toStrictEqual({});
+    expect(await session.handle({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'navigate', arguments: { url: 'https://example.com' } } })).toStrictEqual({});
+    expect(await session.handle({ jsonrpc: '2.0', method: 'initialize' })).toStrictEqual({});
+    expect(calls).toEqual([]);
+    expect(session.isInitialized).toBe(false);
+  });
+
+  it('answers a JSON-RPC response (result or error, no method) with {}', async () => {
+    const { session } = server();
+    expect(await session.handle({ jsonrpc: '2.0', id: 1, result: {} })).toStrictEqual({});
+    expect(await session.handle({ jsonrpc: '2.0', id: 'abc', error: { code: -32000, message: 'no' } })).toStrictEqual({});
+  });
+
+  it('answers anything that is not a request object with {}', async () => {
+    const { session, calls } = server();
+    for (const message of [undefined, null, 0, 42, '', 'ping', true, [], [request(1, 'ping')], () => undefined, { id: 1 }, { id: 1, method: 42 }, { id: 1, method: null }, { id: 1, method: { name: 'ping' } }]) {
+      expect(await session.handle(message)).toStrictEqual({});
+    }
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('McpServerSession: requests', () => {
+  it('ping answers an empty result', async () => {
+    const { session } = server();
+    expect(await session.handle(request(5, 'ping'))).toStrictEqual({ jsonrpc: '2.0', id: 5, result: {} });
+  });
+
+  it('tools/list returns the current tools each time it is asked', async () => {
+    let tools = TOOLS;
+    const { session } = server({ tools: () => tools });
+    expect(await session.handle(request(1, 'tools/list'))).toStrictEqual({ jsonrpc: '2.0', id: 1, result: { tools: TOOLS } });
+    tools = [TOOLS[1]!];
+    expect(await session.handle(request(2, 'tools/list', { cursor: 'x' }))).toStrictEqual({ jsonrpc: '2.0', id: 2, result: { tools: [TOOLS[1]] } });
+  });
+
+  it('tools/call runs the tool with its arguments and returns its result (text and image content)', async () => {
+    const result: McpToolResult = {
+      content: [{ type: 'text', text: 'Took a screenshot of calendar.example.com' }, { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }],
+    };
+    const { session, calls } = server({ call: async () => result });
+    expect(await session.handle(request(9, 'tools/call', { name: 'navigate', arguments: { url: 'https://calendar.example.com', extra: [1, 2] } })))
+      .toStrictEqual({ jsonrpc: '2.0', id: 9, result });
+    expect(calls).toEqual([{ name: 'navigate', args: { url: 'https://calendar.example.com', extra: [1, 2] } }]);
+  });
+
+  it("tools/call passes the CLI's tool_use id from _meta (claudecode/toolUseId), and none when it is missing or not a string", async () => {
+    const { session, calls, metas } = server();
+    await session.handle(request(3, 'tools/call', { name: 'snapshot', arguments: {}, _meta: { 'claudecode/toolUseId': 'toolu_harbor_01', progressToken: 3 } }));
+    expect(calls).toEqual([{ name: 'snapshot', args: {} }]);
+    for (const _meta of [undefined, null, 'toolu_harbor_01', ['toolu_harbor_01'], {}, { toolUseId: 'toolu_harbor_01' }, { 'claudecode/toolUseId': 42 }, { 'claudecode/toolUseId': '' }]) {
+      await session.handle(request(4, 'tools/call', { name: 'snapshot', ...(_meta === undefined ? {} : { _meta }) }));
+    }
+    expect(metas).toStrictEqual([{ toolUseId: 'toolu_harbor_01' }, {}, {}, {}, {}, {}, {}, {}, {}]);
+  });
+
+  it('tools/call passes {} when arguments are missing or not an object', async () => {
+    const { session, calls } = server();
+    for (const args of [undefined, null, 'https://example.com', 42, true, ['https://example.com']]) {
+      const res = await session.handle(request(1, 'tools/call', { name: 'snapshot', ...(args === undefined ? {} : { arguments: args }) }));
+      expect(res).toStrictEqual({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'ran snapshot' }] } });
+    }
+    expect(calls.map((c) => c.args)).toEqual([{}, {}, {}, {}, {}, {}]);
+  });
+
+  it('tools/call turns a thrown error into an isError result, never a JSON-RPC error', async () => {
+    const thrown: unknown[] = [new Error('Navigation timed out after 30000ms'), 'plain string', 42, undefined];
+    let i = 0;
+    const { session } = server({ call: async () => { throw thrown[i++]; } });
+    const texts: string[] = [];
+    for (const _ of thrown) {
+      const res = await session.handle(request('call-1', 'tools/call', { name: 'navigate', arguments: { url: 'https://example.com' } }));
+      expect(res).not.toHaveProperty('error');
+      expect(res).toMatchObject({ jsonrpc: '2.0', id: 'call-1', result: { isError: true } });
+      const content = (res.result as McpToolResult).content;
+      expect(content).toHaveLength(1);
+      expect(content[0]!.type).toBe('text');
+      texts.push((content[0] as { text: string }).text);
+    }
+    expect(texts).toEqual(['Navigation timed out after 30000ms', 'plain string', '42', 'undefined']);
+  });
+
+  it('tools/call for an unknown or missing tool name is -32602 and runs nothing', async () => {
+    const { session, calls } = server();
+    expect(await session.handle(request(3, 'tools/call', { name: 'delete_everything', arguments: {} }))).toStrictEqual({
+      jsonrpc: '2.0', id: 3, error: { code: -32602, message: 'Unknown tool: delete_everything' },
+    });
+    for (const params of [{}, { name: 42 }, { name: ['navigate'] }, { name: 'Navigate' }, { name: ' navigate' }, { name: '__proto__' }, { name: 'toString' }, undefined, 'navigate']) {
+      const res = await session.handle(request(4, 'tools/call', params));
+      expect(res).toMatchObject({ jsonrpc: '2.0', id: 4, error: { code: -32602 } });
+      expect(res).not.toHaveProperty('result');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('an unknown method is -32601', async () => {
+    const { session } = server();
+    for (const method of ['resources/list', 'prompts/get', '', 'tools/List', '__proto__', 'constructor']) {
+      expect(await session.handle(request(11, method))).toStrictEqual({
+        jsonrpc: '2.0', id: 11, error: { code: -32601, message: `Method not found: ${method}` },
+      });
+    }
+  });
+
+  it('echoes the request id exactly: numbers (including 0 and negatives) and strings (including empty)', async () => {
+    const { session } = server();
+    for (const id of [0, 1, -1, 2 ** 53 - 1, 1.5, 'abc', '', '42', 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d']) {
+      expect((await session.handle(request(id, 'ping'))).id).toBe(id);
+      expect((await session.handle(request(id, 'tools/list'))).id).toBe(id);
+      expect((await session.handle(request(id, 'tools/call', { name: 'nope' }))).id).toBe(id);
+      expect((await session.handle(request(id, 'nope'))).id).toBe(id);
+      expect((await session.handle(request(id, 'initialize', {}))).id).toBe(id);
+    }
+  });
+
+  it('answers tools requests before the handshake finishes (the CLI decides when to call)', async () => {
+    const { session, calls } = server();
+    expect(await session.handle(request(1, 'tools/call', { name: 'snapshot' }))).toMatchObject({ result: { content: [{ type: 'text', text: 'ran snapshot' }] } });
+    expect(calls).toHaveLength(1);
+    expect(session.isInitialized).toBe(false);
+  });
+});

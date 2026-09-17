@@ -2,6 +2,8 @@
 // `updatedPermissions`. The CLI writes those rules into the account's settings (userSettings, projectSettings, …), so main (and the
 // mock, which rejects what main rejects) only accepts entries that are exactly one of the request's own suggestions.
 
+import { BROWSER_SITE_SUGGESTION } from './browser';
+
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /** JSON with object keys sorted: structural equality of a value that went through IPC (structured clone) and back. */
@@ -16,7 +18,7 @@ export const PERMISSION_UPDATE_MISMATCH = 'Permission update does not match the 
 /**
  * The label of the button that sends a request's suggestions back: "Always allow", or — when every suggestion only lasts for the session
  * (`destination: 'session'`, like Claude in Chrome's site rules, TF 5.13) — "Allow for this session", naming the site of a single
- * `ClaudeInChromeDomain` rule.
+ * `ClaudeInChromeDomain` rule, or of an agent browser site approval (`muxcodeBrowserSite`, TF 5.14) that is the only suggestion.
  */
 export function suggestionsLabel(suggestions: readonly unknown[] | undefined): string {
   const list = Array.isArray(suggestions) ? suggestions : [];
@@ -25,7 +27,10 @@ export function suggestionsLabel(suggestions: readonly unknown[] | undefined): s
     .flatMap((s) => (isPlainObject(s) && Array.isArray(s.rules) ? s.rules : []))
     .filter((r): r is Record<string, unknown> => isPlainObject(r) && r.toolName === 'ClaudeInChromeDomain' && typeof r.ruleContent === 'string' && r.ruleContent !== '')
     .map((r) => r.ruleContent as string);
-  const site = hosts.length === 1 ? hosts[0] : undefined;
+  const browserSites = list
+    .filter((s): s is Record<string, unknown> => isPlainObject(s) && s.type === BROWSER_SITE_SUGGESTION && typeof s.site === 'string' && s.site !== '')
+    .map((s) => s.site as string);
+  const site = browserSites.length > 0 ? (list.length === 1 ? browserSites[0] : undefined) : hosts.length === 1 ? hosts[0] : undefined;
   if (sessionOnly) return site ? `Allow on ${site} for this session` : 'Allow for this session';
   return site ? `Always allow on ${site}` : 'Always allow';
 }

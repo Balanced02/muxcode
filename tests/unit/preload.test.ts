@@ -56,7 +56,8 @@ describe('preload window.mux', () => {
     for (const c of ['accounts:setDefault', 'accounts:previewShellAlias', 'accounts:installShellAlias', 'accounts:mcpServers', 'projects:recentRepos',
       'projects:clone', 'projects:summaries', 'conversations:handoffPreview', 'conversations:regenerateHandoffSummary', 'conversations:tasks',
       'git:status', 'git:diff', 'git:commit', 'git:branches', 'git:removeWorktree', 'git:watch', 'git:unwatch', 'files:list', 'files:read',
-      'files:search', 'activity:list'] as const) {
+      'files:search', 'activity:list', 'conversations:setBrowserProfile', 'browser:chrome', 'browser:profiles', 'browser:statuses',
+      'browser:createProfile', 'browser:updateProfile', 'browser:removeProfile', 'browser:openProfile', 'browser:stopProfile'] as const) {
       expect(IPC_CHANNELS).toContain(c);
     }
   });
@@ -71,6 +72,12 @@ describe('preload window.mux', () => {
     expect(electron.invoke).toHaveBeenCalledTimes(IPC_CHANNELS.length);
     await mux.conversations.continueOn('conv-1', 'acc-claude', { mode: 'summary', acknowledgeCrossOrg: true });
     expect(electron.invoke).toHaveBeenLastCalledWith('conversations:continueOn', 'conv-1', 'acc-claude', { mode: 'summary', acknowledgeCrossOrg: true });
+    // the agent browser group (§5.19) is a group like the others
+    expect(Object.keys(mux.browser).sort()).toEqual(['chrome', 'createProfile', 'openProfile', 'profiles', 'removeProfile', 'statuses', 'stopProfile', 'updateProfile']);
+    await mux.browser.createProfile({ name: 'Harbor tools', showWindow: false });
+    expect(electron.invoke).toHaveBeenLastCalledWith('browser:createProfile', { name: 'Harbor tools', showWindow: false });
+    await mux.conversations.setBrowserProfile('conv-1', null);
+    expect(electron.invoke).toHaveBeenLastCalledWith('conversations:setBrowserProfile', 'conv-1', null);
   });
 
   it('subscribes to EVENT_CHANNEL and unsubscribes exactly its own listener', () => {

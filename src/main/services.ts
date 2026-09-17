@@ -32,6 +32,11 @@ import type { SessionNotifier } from './sessions/notifier';
 import { SessionManager } from './sessions/SessionManager';
 import { TranscriptIndex } from './sessions/TranscriptIndex';
 import { ToolImageStore } from './sessions/toolImages';
+import { buildChildEnv } from './env/childEnv';
+import { AgentBrowser } from './browser/AgentBrowser';
+import { BrowserProfiles, type BrowserProfilesFile } from './browser/BrowserProfiles';
+import { BROWSER_INSTRUCTIONS, browserToolList, browserToolSite, runBrowserTool } from './browser/browserTools';
+import { findChrome } from './browser/chrome';
 import { defaultSettings, migrateSettings } from './settings';
 import { JsonStore } from './store/jsonStore';
 import { TerminalManager, type PtySpawn } from './terminal/TerminalManager';
@@ -99,6 +104,9 @@ export interface Services {
   readonly sessions: SessionManager;
   /** Tool-result images (screenshots) served as muxcode-image:// URLs (index.ts registers the protocol). */
   readonly toolImages: ToolImageStore;
+  /** The agent browser (§5.19): its Chrome profiles and their running Chrome instances. */
+  readonly browserProfiles: BrowserProfiles;
+  readonly agentBrowser: AgentBrowser;
   readonly terminals: TerminalManager;
   readonly routines: RoutineService;
   readonly prompts: PromptHistory;
@@ -274,9 +282,32 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   });
   const toolImages = new ToolImageStore({ dir: path.join(userData, 'cache', 'tool-images') });
   void toolImages.prune();
+
+  // agent browser (§5.19): Chrome profiles MuxCode creates, driven through its in-process muxcode-browser MCP server
+  const browserProfiles = new BrowserProfiles({
+    store: new JsonStore<BrowserProfilesFile>({ path: path.join(userData, 'browser-profiles.json'), defaults: () => ({ version: 1, profiles: [] }), debounceMs: o.storeDebounceMs }),
+    root: path.join(userData, 'browser-profiles'), home,
+  });
+  await browserProfiles.load();
+  const agentBrowser = new AgentBrowser({
+    profiles: browserProfiles,
+    chrome: () => findChrome({ home }),
+    env: () => buildChildEnv(baseEnvFn(), { configDir: null }, { home }),
+    // Tests: a HOME that isn't the real account's has no login keychain, so Chrome would ask macOS where to store its key (chrome.ts).
+    mockKeychain: process.env.MUXCODE_BROWSER_MOCK_KEYCHAIN === '1' || home !== os.userInfo().homedir,
+  });
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
     toolImages: (image) => toolImages.put(image),
+    browser: {
+      hasProfile: (id) => !!browserProfiles.get(id),
+      tools: () => browserToolList(),
+      instructions: BROWSER_INSTRUCTIONS,
+      version: o.electron.appVersion,
+      call: (conversationId, profileId, tool, args, ctx) => runBrowserTool(agentBrowser.session(conversationId, profileId), tool, args, ctx),
+      siteFor: (conversationId, profileId, tool, args) => browserToolSite(tool, args, agentBrowser.session(conversationId, profileId)),
+      release: (conversationId) => agentBrowser.releaseConversation(conversationId),
+    },
     mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
     projectCommands: (a, cwd) => projectCommands.list(a, cwd),
     // A running session's initialize carries the account's model list: an account active before its first probe gets it too (TF 4.7).
@@ -333,6 +364,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   });
   await routines.load();
   routines.on('changed', (list) => send({ type: 'routines.changed', routines: list }));
+  browserProfiles.on('changed', (profiles) => send({ type: 'browser.profiles', profiles }));
+  agentBrowser.on('status', (status) => send({ type: 'browser.status', status }));
 
   // prompt history (§5.18): what the composer's ↑ recalls
   const prompts = new PromptHistory({
@@ -344,7 +377,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const scopes = new Map<string, HandlerScope>();
   const handlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index,
-    sessions, terminals, routines, prompts,
+    sessions, terminals, routines, prompts, browserProfiles, agentBrowser,
   };
   const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
   terminals.on('event', (e: MuxEvent) => {
@@ -381,7 +414,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   let disposing: Promise<void> | undefined;
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
-    accounts, usage: monitor, store, index, sessions, toolImages, terminals, routines, prompts, electron: o.electron,
+    accounts, usage: monitor, store, index, sessions, toolImages, browserProfiles, agentBrowser, terminals, routines, prompts, electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
         try {
@@ -408,11 +441,11 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         monitor.stop();
         routines.stop();
         await Promise.allSettled([...scopes.keys()].map((owner) => releaseOwner(owner)));
-        const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose()]);
+        const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose()]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
         git.dispose();
-        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush()]);
+        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush()]);
         for (const r of flushed) if (r.status === 'rejected') console.error('[muxcode] saving app data failed', r.reason);
       })();
       return disposing;

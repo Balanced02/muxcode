@@ -58,6 +58,15 @@ describe('suggestionsLabel (the button that sends the suggestions back)', () => 
     expect(suggestionsLabel([setMode('acceptEdits')])).toBe('Allow for this session');
     expect(suggestionsLabel([domain('example.com'), domain('docs.example.com')])).toBe('Allow for this session');
   });
+  it('names the site of a single agent browser site approval (TF 5.14); several sites or mixed answers only say how long they last', () => {
+    const site = (host: string) => ({ type: 'muxcodeBrowserSite', site: host, destination: 'session' });
+    expect(suggestionsLabel([site('calendar.example.com')])).toBe('Allow on calendar.example.com for this session');
+    expect(suggestionsLabel([site('calendar.example.com'), site('tempo.example.com')])).toBe('Allow for this session');
+    expect(suggestionsLabel([site('calendar.example.com'), setMode('acceptEdits')])).toBe('Allow for this session');
+    expect(suggestionsLabel([site('calendar.example.com'), domain('example.com')])).toBe('Allow for this session');
+    expect(suggestionsLabel([{ type: 'muxcodeBrowserSite', site: '', destination: 'session' }])).toBe('Allow for this session');
+    expect(suggestionsLabel([site('calendar.example.com'), forgedRule])).toBe('Always allow');
+  });
   it('keeps "Always allow" for rules written to settings, and for no or mixed suggestions', () => {
     expect(suggestionsLabel([forgedRule])).toBe('Always allow');
     expect(suggestionsLabel([domain('example.com', 'localSettings')])).toBe('Always allow on example.com');

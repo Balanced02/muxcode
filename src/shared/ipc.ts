@@ -10,6 +10,7 @@ import type {
 } from './models';
 import type { ChatItem } from './chat';
 import type { RoutineInput, RoutineRun, RoutineView } from './routines';
+import type { BrowserProfile, BrowserProfilePatch, BrowserProfileStatus, ChromeInstall } from './browser';
 import type { BackgroundTask } from './transcript/background';
 
 export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
@@ -123,6 +124,7 @@ export interface MuxApi {
     setChrome(id: string, on: boolean): Promise<void>;                  // stores Conversation.chrome; a running process restarts with/without --chrome once idle (TF 5.13)
     checkChrome(id: string): Promise<ChromeSessionState | undefined>;   // asks the running process which browsers are connected (mcp_call list_connected_browsers); undefined without Chrome
     selectChromeBrowser(id: string, deviceId: string): Promise<ChromeSessionState | undefined>;   // mcp_call select_browser (saved for the account), then checks again
+    setBrowserProfile(id: string, profileId: string | null): Promise<void>;   // stores Conversation.browserProfileId (§5.19); connecting or disconnecting restarts a running process once idle
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:   // allow.answers: AskUserQuestion answers keyed by question text (TF 5.5)
       { behavior: 'allow'; updatedPermissions?: unknown[]; answers?: Record<string, string> } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;
@@ -169,6 +171,16 @@ export interface MuxApi {
     remove(id: string): Promise<void>;                                 // past runs' sessions stay
     runNow(id: string): Promise<RoutineRun>;                           // paused or not; resolves the run as recorded (started / skipped / failed)
   };
+  browser: {                                                           // §5.19: the agent browser's Chrome profiles
+    chrome(): Promise<ChromeInstall>;                                  // the installed Google Chrome (checked again each call)
+    profiles(): Promise<BrowserProfile[]>;
+    statuses(): Promise<BrowserProfileStatus[]>;
+    createProfile(input: { name: string; color?: string; showWindow?: boolean }): Promise<BrowserProfile>;
+    updateProfile(id: string, patch: BrowserProfilePatch): Promise<BrowserProfile>;
+    removeProfile(id: string): Promise<void>;                          // stops its Chrome, deletes its folder, clears it from sessions and settings
+    openProfile(id: string, url?: string): Promise<void>;              // a normal Chrome window of the profile, to sign in to sites (its agent Chrome closes)
+    stopProfile(id: string): Promise<void>;                            // closes the profile's agent Chrome
+  };
   prompts: {                                                           // §5.18: the composer's ↑ / ↓ history
     history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, at most 100
     record(conversationId: string, entry: PromptHistoryInput): Promise<void>;   // a message sent from the composer
@@ -198,6 +210,8 @@ export type MuxEvent =
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'activity.added'; entry: ActivityEntry }
   | { type: 'routines.changed'; routines: RoutineView[] }
+  | { type: 'browser.profiles'; profiles: BrowserProfile[] }             // §5.19: the profile list changed
+  | { type: 'browser.status'; status: BrowserProfileStatus }             // a profile's Chrome started, stopped, or its tabs changed
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
@@ -318,6 +332,7 @@ export const IPC_CHANNELS = [
   'conversations:setChrome',
   'conversations:checkChrome',
   'conversations:selectChromeBrowser',
+  'conversations:setBrowserProfile',
   'conversations:setPermissionMode',
   'conversations:respondPermission',
   'conversations:previewSwitch',
@@ -357,6 +372,14 @@ export const IPC_CHANNELS = [
   'routines:update',
   'routines:remove',
   'routines:runNow',
+  'browser:chrome',
+  'browser:profiles',
+  'browser:statuses',
+  'browser:createProfile',
+  'browser:updateProfile',
+  'browser:removeProfile',
+  'browser:openProfile',
+  'browser:stopProfile',
   'prompts:history',
   'prompts:record',
 

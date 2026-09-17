@@ -24,7 +24,8 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.273",
-    "node-pty": "^1.1.0"
+    "node-pty": "^1.1.0",
+    "playwright-core": "1.63.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.0",

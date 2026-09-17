@@ -3,6 +3,7 @@
 // Electron bindings as recorders. One or more calls per MuxApi group, plus the guards and the per-window release.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, splitChannel, type MuxEvent, type MuxHandlers } from '@shared/ipc';
@@ -460,6 +461,129 @@ describe('handlers', () => {
     await api.projects.remove(project.id);
     await s.prompts.flush();
     expect(JSON.parse(fs.readFileSync(path.join(userData, 'prompt-history.json'), 'utf8')).entries).toEqual([]);
+  });
+
+  it('browser.removeProfile: blocks new Chromes, stops its Chrome, detaches every session (archived too) and deletes without waiting for restarts', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const harbor = await api.browser.createProfile({ name: 'Harbor tools' });
+    const tempo = await api.browser.createProfile({ name: 'Tempo admin' });
+    const active = await api.conversations.create(project.id, { accountId: personal.id });
+    const archived = await api.conversations.create(project.id, { accountId: personal.id });
+    const other = await api.conversations.create(project.id, { accountId: personal.id });
+    await api.conversations.setBrowserProfile(active.id, harbor.id);
+    await api.conversations.setBrowserProfile(archived.id, harbor.id);
+    await api.conversations.setBrowserProfile(other.id, tempo.id);
+    await api.conversations.archive(archived.id);
+    await api.app.updateSettings({ defaultBrowserProfileId: harbor.id });
+    const dir = s.browserProfiles.dirFor(harbor.id);
+    expect(fs.existsSync(dir)).toBe(true);
+
+    const beginRemove = vi.spyOn(s.agentBrowser, 'beginRemove');
+    const stop = vi.spyOn(s.agentBrowser, 'stop');
+    const endRemove = vi.spyOn(s.agentBrowser, 'endRemove');
+    const remove = vi.spyOn(s.browserProfiles, 'remove');
+    // A live session's restart takes seconds: here each one waits until the test lets it finish.
+    let finishRestarts!: () => void;
+    const restarts = new Promise<void>((r) => (finishRestarts = r));
+    const realSet = s.sessions.setBrowserProfile.bind(s.sessions);
+    const setBrowserProfile = vi.spyOn(s.sessions, 'setBrowserProfile').mockImplementation(async (id, profileId) => {
+      await realSet(id, profileId);
+      await restarts;
+    });
+
+    let settled = false;
+    const removing = api.browser.removeProfile(harbor.id).finally(() => (settled = true));
+    await waitFor(() => !fs.existsSync(dir) && !s.browserProfiles.get(harbor.id), 'the folder deleted while the restarts still run', 5_000);
+    expect(settled).toBe(false);
+    expect(setBrowserProfile.mock.calls.map((c) => c[0]).sort()).toEqual([active.id, archived.id].sort());
+    expect(s.store.getConversation(active.id)?.browserProfileId).toBeUndefined();
+    expect(s.store.getConversation(archived.id)?.browserProfileId).toBeUndefined();
+    expect(s.store.getConversation(other.id)?.browserProfileId).toBe(tempo.id);
+    expect(s.settings().defaultBrowserProfileId).toBeUndefined();
+    finishRestarts();
+    await removing;
+
+    // Nothing can start a Chrome on the profile from before its Chrome stops until after its folder is gone.
+    expect(beginRemove).toHaveBeenCalledWith(harbor.id);
+    expect(stop).toHaveBeenCalledWith(harbor.id);
+    expect(endRemove).toHaveBeenCalledWith(harbor.id);
+    const [begun] = beginRemove.mock.invocationCallOrder;
+    expect(begun).toBeLessThan(stop.mock.invocationCallOrder[0]!);
+    expect(stop.mock.invocationCallOrder[0]).toBeLessThan(Math.min(...setBrowserProfile.mock.invocationCallOrder));
+    expect(Math.max(...setBrowserProfile.mock.invocationCallOrder)).toBeLessThan(remove.mock.invocationCallOrder[0]!);
+    expect(remove.mock.invocationCallOrder[0]).toBeLessThan(endRemove.mock.invocationCallOrder[0]!);
+    expect((await api.browser.profiles()).map((p) => p.name)).toEqual(['Tempo admin']);
+    await expect(api.browser.removeProfile(harbor.id)).rejects.toThrow('Unknown browser profile');
+  });
+
+  it('browser.updateProfile: changing Show window closes the agent Chrome, but never a sign-in window', async () => {
+    await onboard();
+    const harbor = await api.browser.createProfile({ name: 'Harbor tools' });
+    const stop = vi.spyOn(s.agentBrowser, 'stop').mockResolvedValue(undefined);
+    await api.browser.updateProfile(harbor.id, { name: 'Harbor desk' });
+    expect(stop).not.toHaveBeenCalled();
+    await api.browser.updateProfile(harbor.id, { showWindow: false });
+    expect(stop).toHaveBeenCalledWith(harbor.id);
+    stop.mockClear();
+    vi.spyOn(s.agentBrowser, 'isSigningIn').mockReturnValue(true);
+    expect(await api.browser.updateProfile(harbor.id, { showWindow: true })).toMatchObject({ showWindow: true });
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('browser.removeProfile: a Chrome still on the folder refuses the delete and leaves sessions, settings and the folder alone', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const harbor = await api.browser.createProfile({ name: 'Harbor tools' });
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    await api.conversations.setBrowserProfile(conv.id, harbor.id);
+    await api.app.updateSettings({ defaultBrowserProfileId: harbor.id });
+    const dir = s.browserProfiles.dirFor(harbor.id);
+    // A Chrome running on this Mac holds the folder (TF 5.14): this test process stands in for it.
+    fs.symlinkSync(`${os.hostname()}-${process.pid}`, path.join(dir, 'SingletonLock'));
+
+    const beginRemove = vi.spyOn(s.agentBrowser, 'beginRemove');
+    const endRemove = vi.spyOn(s.agentBrowser, 'endRemove');
+    const setBrowserProfile = vi.spyOn(s.sessions, 'setBrowserProfile');
+    const remove = vi.spyOn(s.browserProfiles, 'remove');
+    await expect(api.browser.removeProfile(harbor.id)).rejects.toThrow('Quit the Chrome that has “Harbor tools” open, then delete the profile.');
+    expect(beginRemove).toHaveBeenCalledWith(harbor.id);
+    expect(endRemove).toHaveBeenCalledWith(harbor.id);   // the profile works again
+    expect(setBrowserProfile).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(s.store.getConversation(conv.id)?.browserProfileId).toBe(harbor.id);
+    expect(s.settings().defaultBrowserProfileId).toBe(harbor.id);
+    expect((await api.browser.profiles()).map((p) => p.id)).toEqual([harbor.id]);
+    expect(fs.existsSync(dir)).toBe(true);
+
+    fs.rmSync(path.join(dir, 'SingletonLock'));
+    await api.browser.removeProfile(harbor.id);
+    expect(s.store.getConversation(conv.id)?.browserProfileId).toBeUndefined();
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it("projects.remove and conversations.remove close a session's agent browser tabs once its process has stopped", async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const kept = await api.conversations.create(project.id, { accountId: personal.id });
+    const removed = await api.conversations.create(project.id, { accountId: personal.id });
+    const archived = await api.conversations.create(project.id, { accountId: personal.id });
+    await api.conversations.archive(archived.id);
+    const stop = vi.spyOn(s.sessions, 'stop');
+    const sessionRemove = vi.spyOn(s.sessions, 'remove');
+    const release = vi.spyOn(s.agentBrowser, 'releaseConversation');
+    const orderOf = (spy: { mock: { calls: unknown[][]; invocationCallOrder: number[] } }, id: string) => {
+      const i = spy.mock.calls.findIndex((c) => c[0] === id);
+      expect(i, id).toBeGreaterThanOrEqual(0);
+      return spy.mock.invocationCallOrder[i]!;
+    };
+
+    await api.conversations.remove(removed.id);
+    expect(orderOf(sessionRemove, removed.id)).toBeLessThan(orderOf(release, removed.id));
+
+    await api.projects.remove(project.id);
+    for (const id of [kept.id, archived.id]) expect(orderOf(stop, id)).toBeLessThan(orderOf(release, id));
+    expect(release.mock.calls.map((c) => c[0]).sort()).toEqual([removed.id, kept.id, archived.id].sort());
   });
 
   it('git + files: cwd-guarded; commit logs activity; watch refs are per window and released with it', async () => {

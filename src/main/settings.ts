@@ -64,5 +64,6 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (bool(r.offerShellAliases)) out.offerShellAliases = r.offerShellAliases;
   if (r.defaultEffort === null || isEffortLevel(r.defaultEffort)) out.defaultEffort = r.defaultEffort;
   if (bool(r.claudeInChrome)) out.claudeInChrome = r.claudeInChrome;
+  if (typeof r.defaultBrowserProfileId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(r.defaultBrowserProfileId)) out.defaultBrowserProfileId = r.defaultBrowserProfileId;
   return out;
 }

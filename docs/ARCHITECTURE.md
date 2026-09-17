@@ -47,6 +47,7 @@ conversation hits a usage limit, the user picks another account and the conversa
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit`.
 - CLI: `@anthropic-ai/claude-agent-sdk@0.3.273` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.273) and the types.
+- Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
 - Packaging: electron-builder, mac arm64 dmg, unsigned (personal use). `node-pty` and the claude binary are `asarUnpack`ed.
 
@@ -66,6 +67,8 @@ src/
     usage/classify.ts         limit classification + normalization (pure) (TF 4.4, 4.5)
     usage/rank.ts             headroom ranking (pure) (TF 4.6)
     usage/format.ts           "resets in 2h 13m · 3:00 PM" etc. (pure)
+    chrome.ts                 Claude in Chrome: tool names, connected-browser parsing (pure) (§5.8 · TF 5.13)
+    browser.ts                agent browser: BrowserProfile, statuses, site of a URL, profile names, the site suggestion (pure) (§5.19 · TF 5.14)
   main/
     index.ts                  app bootstrap: single instance, BrowserWindow (bounds persisted), menu, IPC registration, quit
     services.ts               createServices(): the service graph, event stream, per-window handlers (no electron import)
@@ -110,6 +113,11 @@ src/
     files/FileService.ts      Files tab list/read/search and editing (open/write/create/rename/remove) inside a cwd (§5.12)
     repos/RecentRepos.ts      recently used repos under settings.reposRoots (§5.13)
     activity/ActivityLog.ts   activity.json feed, capped at 500 (§5.15)
+    browser/chrome.ts         find Google Chrome, the agent / sign-in launch flags, profile-in-use check (§5.19)
+    browser/BrowserProfiles.ts agent browser profiles: browser-profiles.json + <userData>/browser-profiles/<id> (§5.19)
+    browser/AgentBrowser.ts   one Chrome per profile (playwright-core), per-session tabs, sign-in windows (§5.19)
+    browser/mcpServer.ts      McpServerSession: the JSON-RPC side of an in-process (sdk) MCP server (§5.19 · TF 5.14)
+    browser/browserTools.ts   the muxcode-browser tools and the site each call acts on (§5.19)
   preload/index.ts            contextBridge: window.mux = MuxApi
   renderer/
     index.html
@@ -138,7 +146,7 @@ vite.renderer.config.ts       standalone renderer (plain browser + mock): `npm r
 See `docs/BUILD-NOTES.md` for pinned versions, native-module and binary-resolution notes.
 
 App data dir: `~/Library/Application Support/MuxCode/` (`app.setName('MuxCode')`), holding `accounts.json`, `projects.json`,
-`conversations.json`, `settings.json`, `activity.json`, `login/` (per-attempt BROWSER helper scripts + url files), `probe/` (fixed probe cwd), and `logs/`.
+`conversations.json`, `settings.json`, `activity.json`, `browser-profiles.json`, `browser-profiles/<id>/` (agent browser Chrome folders, §5.19), `cache/tool-images/`, `login/` (per-attempt BROWSER helper scripts + url files), `probe/` (fixed probe cwd), and `logs/`.
 Worktrees the app creates live under `settings.worktreesRoot` (default `~/.muxcode/worktrees/<repo>/<branch-slug>`), outside the data dir.
 
 **Naming.** "Project" in the UI (DESIGN §0 R1; earlier designs said "Workspace") is `Project` in code (the route is still `#/w/<projectId>`,
@@ -344,6 +352,7 @@ export interface Conversation {
   effort?: EffortLevel | null;     // reasoning effort ('low'|'medium'|'high'|'xhigh'|'max'); null/undefined = the model's default. Clamped per model at use (shared/effort.ts); §5.8 setEffort
   ultracode?: boolean;             // session ultracode (xhigh effort + standing workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode); §5.8 setUltracode
   chrome?: boolean;                // Claude in Chrome: every chat and Claude-terminal spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome; §5.8 setChrome
+  browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId while that profile exists; §5.8 setBrowserProfile
   segments: Segment[];
   origin: 'app' | 'imported';
   archived?: boolean;
@@ -386,6 +395,12 @@ export interface LiveSessionState {
   backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
   queuedMessages?: QueuedMessage[];  // messages sent while a turn ran, held by MuxCode until it ends (oldest first; "interrupt and send" ones lead); absent when none. §5.8
   chrome?: ChromeSessionState;     // Claude in Chrome for the running process (TF 5.13); absent without one or when it runs without Chrome. §5.8
+  browser?: AgentBrowserSessionState;   // the agent browser (§5.19): absent when the session has no profile
+}
+export interface AgentBrowserSessionState {
+  profileId: string;
+  connected: boolean;              // the running process was started with the muxcode-browser server (false: no process, or a change waits for a restart)
+  sites: string[];                 // sites the user allowed for this session ("Allow on <site> for this session"); kept across restarts of the session's process
 }
 /** A browser whose Claude in Chrome extension is signed in to the session's claude.ai account (list_connected_browsers, TF 5.13). */
 export interface ChromeBrowser { deviceId: string; name: string; osPlatform?: string; connectedAt?: number /* epoch ms */; isLocal?: boolean }
@@ -528,6 +543,7 @@ export interface AppSettings {
   bypassConfirmed?: boolean;              // the in-app "Don't ask again" for the bypass confirmation dialog (NOT the CLI's one-time consent)
   defaultEffort?: EffortLevel | null;     // reasoning effort for new sessions; undefined/null = the model's default. Clamped to the chosen model at create (§5.8)
   claudeInChrome?: boolean;               // default false: new sessions start with Conversation.chrome (Claude in Chrome, TF 5.13)
+  defaultBrowserProfileId?: string;       // default undefined: new sessions drive this agent browser profile (Conversation.browserProfileId, §5.19)
   defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault); undefined = first ready account
   worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
   reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
@@ -898,6 +914,7 @@ export interface MuxApi {
     setChrome(id: string, on: boolean): Promise<void>;                  // stores Conversation.chrome; a running process restarts with/without --chrome once idle (§5.8, TF 5.13)
     checkChrome(id: string): Promise<ChromeSessionState | undefined>;   // mcp_call list_connected_browsers on the running process; undefined without Chrome
     selectChromeBrowser(id: string, deviceId: string): Promise<ChromeSessionState | undefined>;   // mcp_call select_browser (saved for the account), then checks again
+    setBrowserProfile(id: string, profileId: string | null): Promise<void>;   // stores Conversation.browserProfileId (null: none; an unknown profile rejects); connecting or disconnecting restarts a running process once idle (§5.8, §5.19)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:
       { behavior: 'allow'; updatedPermissions?: unknown[]; answers?: Record<string, string> } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;   // updatedPermissions: only the request's own suggestions; answers: AskUserQuestion answers keyed by question text (TF 5.5)
@@ -948,6 +965,16 @@ export interface MuxApi {
     history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, ≤ 100
     record(conversationId: string, entry: PromptHistoryInput): Promise<void>;   // a message sent from the composer; unknown session -> "Unknown session: <id>"
   };
+  browser: {                                                           // §5.19 (browser 8): the agent browser's Chrome profiles
+    chrome(): Promise<ChromeInstall>;                                  // the installed Google Chrome, looked up again each call
+    profiles(): Promise<BrowserProfile[]>;
+    statuses(): Promise<BrowserProfileStatus[]>;                       // one per profile
+    createProfile(input: { name: string; color?: string; showWindow?: boolean }): Promise<BrowserProfile>;   // a cleaned, unique name (case-insensitive); its folder is made
+    updateProfile(id: string, patch: BrowserProfilePatch): Promise<BrowserProfile>;   // name / color / showWindow; changing showWindow closes its agent Chrome (not a sign-in window)
+    removeProfile(id: string): Promise<void>;                          // quits its Chromes, clears it from sessions (archived too) and settings, deletes its folder and caches; a Chrome MuxCode didn't start on the folder refuses
+    openProfile(id: string, url?: string): Promise<void>;              // the profile in a normal Chrome window (no DevTools pipe) to sign in to sites; its agent Chrome closes first; again while signing in: reopens a window
+    stopProfile(id: string): Promise<void>;                            // closes the profile's agent Chrome and quits a sign-in Chrome ("Done signing in")
+  };
   terminal: {
     open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
     write(terminalId: string, data: string): Promise<void>;
@@ -976,6 +1003,8 @@ export type MuxEvent =
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
   | { type: 'routines.changed'; routines: RoutineView[] }             // after every change, run and skip (§5.17)
+  | { type: 'browser.profiles'; profiles: BrowserProfile[] }           // §5.19: the profile list changed (not for lastUsedAt)
+  | { type: 'browser.status'; status: BrowserProfileStatus }           // a profile's Chrome started, stopped, failed, or its tabs changed
   | { type: 'menu'; action: MenuAction };                                // native application menu item (§5.10)
 
 // native application menu (§5.10)
@@ -1911,6 +1940,75 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
     process is dropped. Returns a copy of the state (undefined without Chrome).
   - `selectChromeBrowser(id, deviceId)`: `mcp_call select_browser { deviceId }` (an `isError` result rejects with its text), then `checkChrome`.
     Without a running Chrome process it rejects.
+- **Agent browser (§5.19, TF 5.14; DESIGN §6.14).** `SessionManagerOptions.browser?: SessionBrowserHost` (services.ts backs it with
+  `AgentBrowser` and `browserTools`; without it no session gets browser tools):
+  ```ts
+  export interface SessionBrowserHost {
+    hasProfile(profileId: string): boolean;
+    tools(): McpTool[];
+    instructions: string;
+    version: string;                     // the app version (serverInfo)
+    call(conversationId: string, profileId: string, tool: string, args: Record<string, unknown>, ctx: { uploadRoots: string[] }): Promise<McpToolResult>;
+    siteFor(conversationId: string, profileId: string, tool: string, args: Record<string, unknown>): string | undefined;   // throws for a non-web URL
+    release(conversationId: string): Promise<void>;   // closes the conversation's tabs
+  }
+  export const BROWSER_ON_NOTE, BROWSER_OFF_NOTE, BROWSER_PENDING_NOTE;
+  export const BROWSER_DISCONNECTED_MESSAGE = 'The agent browser was disconnected for this session.';
+  ```
+  - `create` stores `browserProfileId` from `settings.defaultBrowserProfileId` while `hasProfile` says it exists.
+  - **Declared at every spawn.** `spawnProcess` calls `browserInit(live)`: with a stored profile that exists, `initialize` gains
+    `sdkMcpServers: ['muxcode-browser']`, `sdkMcpServerConfigs: { 'muxcode-browser': { timeout: 120000 } }` and a manifest
+    (`initializeResult` with protocolVersion `2025-11-25`, `toolsListResult` with every tool) so the first turn has the tools; a fresh
+    `McpServerSession` (`browser/mcpServer.ts`) becomes `live.browserMcp`, the call records (below) start empty and
+    `live.state.browser = { profileId, connected: true, sites }`. Without a profile `state.browser` is undefined; with a removed one
+    `connected: false`. The server's `call` re-reads the stored profile (an error result without one), so moving between profiles needs no
+    restart, and passes `uploadRoots`: the conversation's cwd and its project's path (absolute, deduped).
+  - **`mcp_message`.** A `control_request {subtype: 'mcp_message', server_name: 'muxcode-browser'}` from the current process is answered with
+    `{ mcp_response }` from `live.browserMcp.handle(message)` (a notification: `{}`); a failure is a control error. Answers to an exited
+    process are dropped. Other servers' `mcp_message`s keep the generic "MuxCode does not handle" error.
+  - **Per-site permission.** With a host, MuxCode answers every `can_use_tool` for `mcp__muxcode-browser__<tool>` itself; the CLI's own card
+    would offer "Always allow", a lasting `addRules` for the tool that skips every later site check (TF 5.14), so the CLI's
+    `permission_suggestions` and `blocked_path` are never shown for these tools.
+    - Without `state.browser` (the profile was cleared or deleted while the process still has the tools): deny at once with
+      `BROWSER_DISCONNECTED_MESSAGE`, no card.
+    - `siteFor` names the site the call reads or acts on (a thrown error counts as none: the tool refuses a non-web URL itself). No site
+      (listing, selecting or closing tabs, `open_tab` without a url, or a page tool with no web page open, which then refuses to run) or a site
+      in `live.browserSites` is allowed at once (`{behavior:'allow', toolUseID, updatedInput: input}`, no card).
+    - `upload_file` always asks: title "Allow Claude to use the browser?", description "Allow Claude to upload <file names> on <site>?" (or
+      "…in the browser?"), `paths` the files it names (the card lists each in full) with `blockedPath` the same joined with ", ", and no
+      suggestions (Allow once or Deny). `paths` are read with `uploadPaths` (`shared/browser.ts`), exactly as the tool reads them, so a card
+      can never leave a file out; anything else is denied before the user is asked (`BROWSER_UPLOAD_PATHS_MESSAGE`).
+    - Otherwise the card is MuxCode's: title "Allow Claude to use the browser?", `displayName` "Browser", description "Allow Claude to
+      <browserActionLabel(tool)> on <site>?" and the only suggestion `{ type: 'muxcodeBrowserSite', site, destination: 'session' }`.
+      `respondPermission` keeps only such entries for a browser request, records the site in `live.browserSites` and `state.browser.sites`,
+      and strips it before answering the CLI (no `updatedPermissions` when nothing else is left).
+    - **Checked again when the call runs.** The CLI answers `can_use_tool` for parallel read-only calls before any of them runs, and a
+      `select_tab`, popup or redirect can move the current tab meanwhile. The site each allowed call was checked against is recorded by
+      tool_use id (`live.browserCallSites`; a card's site waits in `live.browserAsks` by request id until it is answered). The server's `call`
+      gets the id from `tools/call` `_meta["claudecode/toolUseId"]`; when the call has a record, `siteFor` runs again, and a site that is set,
+      not in `browserSites` and not the recorded one returns the error result "The current tab is on <site>, which this session hasn't
+      allowed yet. Call the tool again to ask." A call with no record (the CLI allowed it by its own mode or rules, e.g. bypassPermissions)
+      runs. Records go after the call, on deny or cancel, and on exit, spawn and profile change.
+    - The approved sites last for the conversation's live record (restarts included) and clear on a profile change or `releaseBrowser`.
+  - `setBrowserProfile(id, profileId | null)` (conversations.setBrowserProfile): an unknown profile rejects "Unknown browser profile". The same
+    value changes nothing when no process runs, a switch owns the next one, or the process's `muxcode-browser` presence already matches;
+    otherwise it goes on to restart (without closing tabs or forgetting sites). A new value is stored, the conversation's tabs are released
+    and its approved sites and call records are forgotten. Without a process (or while a switch owns the next one) `state.browser` becomes
+    `{ profileId, connected: false, sites }` or undefined. A process whose presence already matches (profile to profile, or none while
+    disconnected) only updates the state; a queued browser restart it made unnecessary is re-queued for what still differs (below). Otherwise
+    it restarts through `runRespawn` with `BROWSER_ON_NOTE` / `BROWSER_OFF_NOTE` when idle; during a turn (or limited / error) the restart is
+    queued (`pendingRespawn`, `BROWSER_PENDING_NOTE` for a turn) unless another restart is already queued.
+  - **One queued restart for three launch-time choices.** `respawnNeeded(live, mode?)` compares the running process with the stored choices
+    in order: Claude in Chrome launched vs `conv.chrome` (`CHROME_ON_NOTE` / `CHROME_OFF_NOTE`), `!!live.browserMcp` vs a stored profile the
+    host has (`BROWSER_ON_NOTE` / `BROWSER_OFF_NOTE`), then the bypass gate flag vs the (about to be) stored mode (`BYPASS_RESTART_NOTE`).
+    When `setChrome`, `setBrowserProfile` or `setPermissionMode` undo their own queued change, `requeueRespawn` keeps the restart with the note
+    of what still differs, or drops it. After a spawn's `initialize` succeeds, a choice changed while it started (a switch's target does not
+    make changes wait) queues the restart for the next idle boundary (setting `chrome.pending` / `permissionModePending` to match) unless one is
+    queued, and `state.browser` is rebuilt from the stored profile. `runRespawn` runs a restart queued meanwhile as soon as it finishes, before
+    flushing queued messages.
+  - `releaseBrowser(id)`: closes the conversation's tabs and clears its approved sites (handlers call it on archive, removal and project
+    removal, after the process stopped).
+  - `onExit` drops `live.browserMcp` and the call records and sets `state.browser.connected = false` (the sites stay).
 - **Tool images (`sessions/toolImages.ts`; §3 ToolImageSink).** Screenshots and other images in tool results never travel as base64 in items:
   `ToolImageStore.put({ mediaType, data })` (png, jpeg, gif, webp; at most 8 MB decoded) names the image by the sha256 of its base64, writes it
   once (0600, in a 0700 `<userData>/cache/tool-images`, via a temp file and rename, in the background) and returns
@@ -2186,7 +2284,8 @@ export interface CreateServicesOptions {
 export interface Services {
   home; userData; settingsStore: JsonStore<AppSettings>; settings(): AppSettings; updateSettings(patch): Promise<AppSettings>;
   baseEnv(): Env; binary(): BinaryInfo; gitBinary: string;
-  git; files; repos; activity; login; accounts; usage; store; index; sessions; terminals; electron;
+  git; files; repos; activity; login; accounts; usage; store; index; sessions; toolImages; browserProfiles; agentBrowser; terminals; routines;
+  prompts; electron;
   onEvent(cb: (e: MuxEvent) => void): () => void;            // every MuxEvent for the renderer
   notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to each window load
   handlersFor(owner: string): MuxHandlers;                     // one handlers object per renderer webContents (owner = webContents id)
@@ -2221,9 +2320,16 @@ accounts = AccountService{ accounts.json, home, user, probeCwd, binary, baseEnv,
 usage    = UsageMonitor{ accounts.list, settings, probe: probeAccount(usage) → accounts.applyProbeResult, readCached: cachedUsageUtilization (TF 4.3 uuid rule) }
 store    = ConversationStore{ userData }; index = TranscriptIndex{ home, accounts.list }
 projectCommands = ProjectCommands{ binary, baseEnv, home, probeCwd, linksDir: <userData>/command-links }
+toolImages = ToolImageStore{ <userData>/cache/tool-images } → prune()
+browserProfiles = BrowserProfiles{ JsonStore browser-profiles.json, root: <userData>/browser-profiles, home } → load(); flush() in dispose()
+agentBrowser = AgentBrowser{ browserProfiles, chrome: findChrome({home}), env: buildChildEnv(baseEnv, {configDir: null}, {home}) } → dispose()
 sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home, git, activity, settings, mcpServers: accounts.mcpServers,
                            onInitialize: accounts.applyProbeResult(initialize account + mergeModels(initialize models, known models)),
-                           projectCommands: projectCommands.list } + notifier
+                           projectCommands: projectCommands.list, toolImages: toolImages.put,
+                           browser: { hasProfile: browserProfiles.get, tools: browserToolList, instructions: BROWSER_INSTRUCTIONS,
+                                      version: appVersion, call: runBrowserTool(agentBrowser.session(conv, profile), …),
+                                      siteFor: browserToolSite(…, agentBrowser.session(conv, profile)),
+                                      release: agentBrowser.releaseConversation } } + notifier
 terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: sessions.lock (the SAME lock), index, settings, usage,
                             onBlock: usage.ingestBlock + activity limit_hit }
 routines = RoutineService{ JsonStore routines.json, sessions (create / send / liveState), accounts.list, store.listProjects, usage.getAll,
@@ -2237,7 +2343,7 @@ ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → 
 is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.refresh(accountId)`; GitService
 `'changed'` → `git.changed`; ActivityLog `'added'` → `activity.added`; startup conditions → `notice` (a missing claude binary: `error`; git
 missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent on every window load). RoutineService `'changed'` →
-`routines.changed`. `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a slot missed while asleep runs once). Native menu → `menu` (§4).
+`routines.changed`. BrowserProfiles `'changed'` → `browser.profiles`; AgentBrowser `'status'` → `browser.status`. `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a slot missed while asleep runs once). Native menu → `menu` (§4).
 
 **Guards** (`ipc/handlers.ts`): cwd guard for `git.status/diff/commit/branches/watch`, `files.*` and `accounts.mcpServers(…, cwd)`: the cwd
 must equal a `Project.path` or a `Conversation.cwd` (archived included), else "Not a MuxCode project or session folder: <cwd>";
@@ -2268,12 +2374,13 @@ walks `IPC_CHANNELS`):
 | `usage.rankFor(id)` | `rankAccounts({ accounts, states: usage.getAll(), currentAccountId: store.currentAccountId(id) ?? '', sessionModel: sessions.liveState(id)?.model ?? conversation.model, now, allowedAccountIds: project.allowedAccountIds })` |
 | `projects.list/update` | ConversationStore |
 | `projects.add` | `store.addProject`; when the project count grew, activity `workspace_created` "Added project <name>" |
-| `projects.remove` | close the terminals and `sessions.stop` of each of its conversations (archived included), then `store.removeProject` |
+| `projects.remove` | close the terminals, `sessions.stop` and `sessions.releaseBrowser` of each of its conversations (archived included), then `store.removeProject` |
 | `projects.sessions` | `{ conversations: store.listConversations(id), discovered }`: `index.scanProject` of the project path and of every app worktree path of its conversations, deduped by `transcriptPath`, newest first, `linkedConversationId` from `store.findBySessionId` |
 | `projects.recentRepos` / `projects.summaries` | `repos.list()` / `sessions.summaries()` |
 | `projects.clone` | `store.addProject(await git.clone(url, parent))` + activity `workspace_created` "Cloned project <name>" |
-| `conversations.archive` | close its terminals, `await sessions.stop(id)`, `store.archiveConversation(id)` |
-| `conversations.remove` | close its terminals, `await sessions.remove(id)` |
+| `conversations.archive` | close its terminals, `await sessions.stop(id)`, `sessions.releaseBrowser(id)`, `store.archiveConversation(id)` |
+| `conversations.remove` | close its terminals, `await sessions.remove(id)`, `sessions.releaseBrowser(id)` |
+| `conversations.setBrowserProfile` | `sessions.setBrowserProfile(id, a string profile id or null)` |
 | `conversations.continueOn` | `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` + activity `account_switched`; other modes → `sessions.assertCanContinueOn` first (a refused handoff closes nothing), then close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
 | every other `conversations.*` | SessionManager method of the same name (sync `scheduleResumeAtReset`, `cancelScheduledResume`, `terminalCommand` wrapped) |
 | `git.status/diff/branches/watch/unwatch` | GitService (cwd guard; per-window watch refs); `git.status` also passes its answer to `sessions.noteGitStatus(cwd, status)` |
@@ -2282,6 +2389,11 @@ walks `IPC_CHANNELS`):
 | `git.previewRemoveWorktree` | `sessions.previewRemoveWorktree` |
 | `files.*` | FileService (cwd guard) |
 | `activity.list` | ActivityLog |
+| `browser.chrome` | `findChrome({ home })` (looked up again each call) |
+| `browser.profiles/statuses/createProfile` | BrowserProfiles `list` / AgentBrowser `statuses` / BrowserProfiles `create` (name, color, showWindow) |
+| `browser.updateProfile` | `browserProfiles.update(id, a plain-object patch)`; when `showWindow` changed and the profile isn't signing in, `agentBrowser.stop(id)` (the next use launches it the new way) |
+| `browser.removeProfile` | unknown → "Unknown browser profile"; `agentBrowser.beginRemove(id)`; then `await agentBrowser.stop(id)` (agent and sign-in Chrome); a folder still in use (`profileInUse`) → "Quit the Chrome that has “<name>” open, then delete the profile." with nothing changed; `sessions.setBrowserProfile(c, null)` for every conversation using it, archived included, started together (each stores the change at once; their restarts are not awaited before the delete); clear `settings.defaultBrowserProfileId` when it is this one; `await browserProfiles.remove(id)`; finally `endRemove(id)`; then wait for the detaches |
+| `browser.openProfile/stopProfile` | AgentBrowser `openForSignIn(id, a string url)` / `stop(id)` |
 | `terminal.open/write/resize/close` | TerminalManager (per-window terminal ids) |
 
 **Bootstrap and lifecycle** (`index.ts`):
@@ -2303,13 +2415,14 @@ walks `IPC_CHANNELS`):
   permission handlers) except `clipboard-sanitized-write`; notifications and the clipboard go through main.
 - `window-all-closed` keeps the app running on macOS; `activate` (Dock click) shows the main window or re-creates it after it was closed.
 - `before-quit` (first time): `preventDefault`, save the window state, `services.dispose()` (`usage.stop()`, release every window,
-  `Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose()])`, `login.dispose()`, `git.dispose()`, flush the
-  settings, conversation and activity stores) and the window-state flush, bounded by 10 s; then `app.quit()` again.
+  `Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose()])` (every agent Chrome closes),
+  `login.dispose()`, `git.dispose()`, flush the settings, conversation, activity, routine, prompt history and browser profile stores) and the window-state flush, bounded by 10 s; then `app.quit()` again.
 - `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only) loads the UI on the mock and builds no services and no IPC handlers; the menu still
   sends `menu` events (the renderer reads them from `window.mux.onEvent`).
 - Isolation / tests: `MUXCODE_HOME` set → no login-shell capture (the real user's rc files are not run for a temp HOME; `baseEnv` =
   `process.env`); `MUXCODE_KEYCHAIN_FILE=<json>` (unpackaged only) → `createJsonFileKeychain` instead of the login keychain;
-  `MUXCODE_CLAUDE_BIN` as §5.3.
+  the agent browser's Chrome runs with a mock keychain whenever the home is not the real account's (any `MUXCODE_HOME` world) or
+  `MUXCODE_BROWSER_MOCK_KEYCHAIN=1` (§5.19); `MUXCODE_CLAUDE_BIN` as §5.3.
 
 **Application menu** (`menu.ts`, macOS): **MuxCode** (About, Settings… ⌘,, Services, Hide ⌘H, Hide Others, Show All, Quit ⌘Q) ·
 **File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Tab ⌘W (`closeTab`: the Files tab's active file, else the window), Close
@@ -2682,6 +2795,152 @@ export class PromptHistory {
 - **IPC** (`handlers.ts`): `prompts.history(id)` / `prompts.record(id, entry)` resolve the conversation (`conversationOrThrow`) for its
   project; `projects.remove` calls `forgetProject`. Messages sent by routines (§5.17) are not recorded: only the composer records.
 
+### 5.19 Agent browser (`browser/*`, `shared/browser.ts`)
+Chrome profiles MuxCode creates for agents. The user signs in to their tools once in a profile; a session given the profile drives it through
+MuxCode's in-process MCP server `muxcode-browser` (declared per process, §5.8 Agent browser) and asks once per site. The installed Google
+Chrome is used with MuxCode's own flags over the DevTools pipe (TF 5.14). No cookies are imported and no other Chrome profile is touched.
+```ts
+// shared/browser.ts (pure)
+export const BROWSER_MCP_SERVER = 'muxcode-browser', BROWSER_TOOL_PREFIX = 'mcp__muxcode-browser__';
+export function isAgentBrowserTool(name: string): boolean;
+export const BROWSER_SITE_SUGGESTION = 'muxcodeBrowserSite';
+export interface BrowserSiteSuggestion { type: 'muxcodeBrowserSite'; site: string; destination: 'session' }
+export function browserActionLabel(tool: string): string;            // "open pages" | "read pages" | "click" | … | "use the browser"
+export const MIN_CHROME_MAJOR = 136, BROWSER_PROFILE_NAME_MAX = 60, BROWSER_PROFILE_COLORS: readonly string[];
+export interface BrowserProfile { id: string; name: string; color: string; createdAt: number; lastUsedAt?: number; showWindow: boolean }
+export type BrowserProfilePatch = Partial<Pick<BrowserProfile, 'name' | 'color' | 'showWindow'>>;
+export interface ChromeInstall { found: boolean; appPath?: string; executablePath?: string; version?: string; tooOld?: boolean }
+export type BrowserProfileState = 'stopped' | 'starting' | 'running' | 'signing_in' | 'error';
+export interface BrowserProfileStatus { profileId: string; state: BrowserProfileState; tabs: number; error?: string }
+export function cleanProfileName(name: unknown): string;             // controls → space, invisible/bidi characters dropped, whitespace collapsed, ≤ 60 code points
+export const BROWSER_UPLOAD_PATHS_MESSAGE: string;                    // what an upload with unusable `paths` is refused with
+export function uploadPaths(input: unknown): string[] | undefined;    // an upload's files: a non-empty list of non-empty strings, else undefined
+export function siteOf(url: unknown): string | undefined;             // http(s) host, lowercase, without "www."; else undefined
+
+// browser/chrome.ts
+export async function findChrome(o: { home: string; readPlist?; findByBundleId?; isExecutable? }): Promise<ChromeInstall>;
+export function agentChromeArgs(profileDir: string, o: { headless: boolean }): string[];
+export function signInChromeArgs(profileDir: string, url?: string): string[];
+export async function profileInUse(profileDir: string, o?: { hostname?: string; alive?(pid: number): boolean }): Promise<boolean>;
+
+// browser/BrowserProfiles.ts — emits 'changed' (BrowserProfile[])
+export class BrowserProfiles extends EventEmitter {
+  constructor(o: { store: JsonStore<{ version: 1; profiles: BrowserProfile[] }>; root: string; home: string; now?; newId? });
+  load(): Promise<void>; flush(): Promise<void>; list(): BrowserProfile[]; get(id: string): BrowserProfile | undefined;
+  dirFor(id: string): string;                                          // <root>/<id>; throws for an id outside [A-Za-z0-9-]{8,64}
+  create(input: { name: unknown; color?: unknown; showWindow?: unknown }): Promise<BrowserProfile>;
+  update(id: string, patch: BrowserProfilePatch): BrowserProfile;
+  touch(id: string): void;                                             // lastUsedAt, not emitted
+  remove(id: string): Promise<void>;                                   // the caller stops its Chrome first
+  cacheDirFor(id: string): string | undefined;
+}
+
+// browser/AgentBrowser.ts — emits 'status' (BrowserProfileStatus)
+export class AgentBrowser extends EventEmitter {
+  constructor(o: { profiles: BrowserProfiles; chrome(): Promise<ChromeInstall>; env(): Record<string, string>; launch?; spawnSignIn?; inUse? });
+  status(profileId: string): BrowserProfileStatus; statuses(): BrowserProfileStatus[];
+  session(conversationId: string, profileId: string): BrowserSession;  // the conversation's view; another profile starts it over
+  contextFor(profileId: string): Promise<BrowserContext>;              // the profile's Chrome, launched when needed
+  openForSignIn(profileId: string, url?: string): Promise<void>;       // while signing in: opens that Chrome's window again
+  stop(profileId: string): Promise<void>;                              // closes the agent Chrome and quits a sign-in Chrome; resolves when both are gone
+  isSigningIn(profileId: string): boolean;
+  beginRemove(profileId: string): void; endRemove(profileId: string): void;   // between them no Chrome starts on the profile
+  releaseConversation(conversationId: string): Promise<void>;
+  dispose(): Promise<void>;
+}
+export class BrowserSession {
+  // page() (the current tab, or a new one), currentPage() (never opens one), currentSite(), openTab(), tabs(), selectTab(i), closeTab(i?),
+  // owns(page), consoleOf, dialogOf, clearDialog, forgetAll, close() (releases: a call still running opens no tab)
+}
+
+// browser/mcpServer.ts
+export interface McpTool { name; description; inputSchema; annotations? }
+export type McpContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+export interface McpToolResult { content: McpContent[]; isError?: boolean }
+export interface McpCallMeta { toolUseId?: string }                   // tools/call params._meta["claudecode/toolUseId"]
+export class McpServerSession { constructor(o: { name; version; instructions?; tools(): McpTool[]; call(name, args, meta: McpCallMeta): Promise<McpToolResult> }); handle(message: unknown): Promise<Record<string, unknown>> }
+
+// browser/browserTools.ts
+export const BROWSER_INSTRUCTIONS: string, BROWSER_TOOLS: ToolDef[], SNAPSHOT_MAX_CHARS = 60_000, EVALUATE_MAX_CHARS = 20_000, TYPE_SLOWLY_MAX_CHARS = 1_500;
+export interface BrowserToolContext { uploadRoots?: string[] }         // folders upload_file may read from; none: every upload is refused
+export function browserToolList(): McpTool[];
+export function browserToolSite(tool: string, args: Record<string, unknown>, session: BrowserSession): string | undefined;   // throws for a non-web URL
+export function runBrowserTool(session: BrowserSession, tool: string, args?: Record<string, unknown>, ctx?: BrowserToolContext): Promise<McpToolResult>;   // errors become isError results
+```
+- **Finding Chrome.** `/Applications/Google Chrome.app`, `~/Applications/Google Chrome.app`, then Spotlight (`mdfind` by bundle id): the first
+  app whose Info.plist (`plutil -convert json`) has `CFBundleIdentifier` `com.google.Chrome` and an executable
+  `Contents/MacOS/<CFBundleExecutable>` (a plain file name only). `tooOld` below `MIN_CHROME_MAJOR`. Looked up again at every launch
+  (Chrome updates in place) and for every `browser.chrome` call. A failing lookup step counts as not found.
+- **Flags** (`agentChromeArgs`): `--user-data-dir=<dir>`, `--remote-debugging-pipe`, `--no-first-run`, `--no-default-browser-check`,
+  `--headless=new` when the profile has no window, `about:blank`. Never `--use-mock-keychain` / `--password-store` (a profile opened with
+  another keychain mode loses its sign-ins), `--disable-extensions`, `--no-sandbox`, `--enable-automation` or a debugging port.
+  `signInChromeArgs` is the same folder without the pipe (and the URL when it is http(s)). Tests only
+  (`AgentBrowserOptions.mockKeychain`: services sets it when the app's home is not the real account's home, or
+  `MUXCODE_BROWSER_MOCK_KEYCHAIN=1`): both add `--use-mock-keychain`, so a temp HOME with no login keychain raises no macOS "A keychain cannot
+  be found to store “Chrome”" dialog (whose "Reset To Defaults" would rewrite the user's keychain list). Real profiles never get it.
+- **Profiles.** `browser-profiles.json` `{ version: 1, profiles }`; `load` keeps valid entries (id, a cleaned non-empty name, numeric
+  `createdAt`; a bad colour becomes the first colour; `showWindow` defaults true; duplicate ids dropped). `create` cleans the name, refuses an
+  empty or case-insensitively taken one ("A profile named “<name>” already exists"), picks the next colour unless a `#rrggbb` one is given,
+  stores the profile before `mkdir <root>/<uuid>` (0700, so a concurrent create sees the name) and drops it again when the folder can't be
+  made. `update` applies a string name (same rules), a valid colour, a boolean `showWindow`. `remove` deletes its folder first (`rm`
+  recursive, 3 retries; a failure throws and keeps the profile), then forgets it and emits, then deletes, for a root under
+  `~/Library/Application Support`, the matching `~/Library/Caches/…` folder (errors ignored; TF 5.14). Only folders under `root` named by a
+  valid id are ever deleted.
+- **Launch** (`contextFor`): an unknown profile, a missing or too old Chrome, a sign-in window of the profile (`signing_in`), or a folder
+  another Chrome holds (`profileInUse`: `SingletonLock` → `<this hostname>-<live pid>`), or a profile being deleted ("This browser profile is
+  being deleted.") reject with a sentence for the model. One launch per
+  profile at a time (`starting` is shared). `launchPersistentContext(dir, { executablePath, headless, ignoreDefaultArgs: true, args,
+  viewport: null, env: buildChildEnv(baseEnv, {configDir: null}, {home}), handleSIG*: false, timeout: 60 s })`, then
+  `Browser.setDownloadBehavior {behavior: 'default'}`. A failure is `state: 'error'` with its message until the next attempt. `touch` marks
+  the profile used. The context's `close` (the user quit that Chrome) forgets every session's tabs. Chrome exits with MuxCode (the pipe).
+  One context-level `dialog` listener keeps Playwright from answering dialogs itself: a session's tab waits for `handle_dialog`; any other
+  tab's dialog stays up for the user in a visible window, and headless gets Playwright's usual answer (beforeunload accepted, others dismissed).
+- **Sign-in** (`openForSignIn`): stops the profile's agent Chrome, refuses a folder in use, spawns Chrome detached with `signInChromeArgs`
+  and the same env; `signing_in` until that process exits. Closing its last window doesn't quit Chrome on macOS, so `stop` (the UI's "Done
+  signing in") sends it SIGTERM (it saves cookies and quits), SIGKILL after 10 s. Signing in again while signing in spawns Chrome once more,
+  untracked: it hands over to the running one, which opens a window. While signing in, agent calls on the profile fail with "“<name>” is open
+  for signing in. Try again after the user clicks Done signing in in MuxCode (or quits that Chrome)."
+- **Per-session tabs** (`BrowserSession`): a session sees only the pages it opened and the popups they opened (a popup becomes current); a
+  closed current tab falls back to the newest. Console messages and page errors are kept per page (newest 200) and start over when the main
+  frame loads another document (a #hash change keeps them). An alert / confirm / prompt waits for `handle_dialog` and is forgotten when the tab
+  navigates; `beforeunload` is accepted at once. Status `tabs` counts every session's open tabs. `releaseConversation` closes the session's
+  tabs and releases it: a call still running for it closes the tab it opens and fails, and a late popup closes. `stop` closes the profile's
+  Chrome (sessions forget their tabs).
+- **MCP server** (`McpServerSession.handle`): a request answers `initialize` (echoing a known protocol version, else 2025-06-18; tools
+  capability, serverInfo, instructions), `ping`, `tools/list`, `tools/call` (unknown tool → -32602; the call's own failure is an `isError`
+  result; `params._meta["claudecode/toolUseId"]` is passed as `meta.toolUseId`); an unknown method → -32601; a notification or a non-message
+  → `{}`.
+- **Tools** (`mcp__muxcode-browser__*`; every result ends with "Page: <title> — <url>" and an open dialog, the title left out while one
+  shows): `tabs`, `navigate {url | action: back|forward|reload}`, `open_tab {url?}`, `select_tab {index}`, `close_tab {index?}`, `snapshot`
+  (Playwright's AI aria snapshot with `[ref=eN]`, iframes included, cut at 60 000 characters), `click {ref, element?, double?, button?,
+  modifiers?}`, `type {ref, text, submit?, slowly?}`, `press_key {key}`, `select_option {ref, values}`, `hover {ref}`, `scroll {direction?,
+  amount?, ref?}`, `screenshot {fullPage?, ref?}` (JPEG q80 image content), `wait_for {text? | textGone? | seconds? ≤ 30}`, `evaluate
+  {expression}` (an expression or statements through an indirect eval; a function such as `() => …` is called; a promise is awaited; JSON,
+  cut at 20 000), `console {onlyErrors?}`, `upload_file {ref, paths}`, `handle_dialog {accept, promptText?}`.
+  - Only `tabs`, `snapshot`, `screenshot` and `console` carry `readOnlyHint` (the CLI runs those in parallel, TF 5.14).
+  - **Page tools** (every tool but `tabs`, `select_tab`, `close_tab`, `open_tab`, and `navigate` with a url) run only on the current tab and
+    only when it is an http(s) page; otherwise "Open a web page first with navigate or open_tab (with a url)." (a blank page has no site to
+    approve, and a script there could still reach signed-in sites). While the tab shows a dialog they answer "Not done: answer the page's
+    dialog first." with the page line (not an error); an error while one shows says so too.
+  - URLs: a scheme-less URL or host:port gets `http://` for loopback hosts (localhost, *.localhost, 127.0.0.0/8, [::1]) and `https://`
+    otherwise; only http(s) pages open; the URL is checked before a tab or Chrome is opened. Navigation (and `open_tab`'s) returns as soon as
+    a page's load-time dialog opens.
+  - Refs are `aria-ref=<ref>` locators; actions time out after 15 s, navigation after 30 s; an action that opens a dialog returns at once.
+    `click`, `press_key`, `type` with submit and `select_option` notice a tab they opened (Chrome's `Page.windowOpen` on a DevTools session of
+    the tab), wait for it (up to 10 s, then its DOM up to 5 s) and report it: "Opened a new tab (now the current tab)."
+  - `type` with `slowly`: 15 s + 50 ms per character (at most 100 s); over 1 500 characters is refused before the field is emptied.
+  - `upload_file`: `paths` must be a non-empty list of non-empty strings (`uploadPaths`, the permission card's reading too), and each path
+    must be absolute, inside one of `ctx.uploadRoots` as written and after `realpath` (roots realpath'd too, compared at a path boundary), not
+    itself a link to another file (only its folders may be symlinks, so the name on the card is the file the page receives), and a regular
+    file; else "<path> is outside the session's project folder. Files to upload must be inside it: ask the user to copy the file there." (or
+    the paths message, "Not an absolute path" / "No such file" / "<path> is a link to another file (<name>). Give that file's own path." /
+    "Not a file"). The resolved paths are set.
+  - `handle_dialog`: a dialog Chrome already closed answers "The dialog was already closed."
+- **Sites** (`browserToolSite`): `navigate` / `open_tab` with a URL → that URL's site (a non-web URL throws; for `navigate` a back / forward /
+  reload action wins); `tabs`, `select_tab`, `close_tab`, `open_tab` without a URL → none; every page tool → the current tab's top-level site
+  (none without a tab or on a non-web page, where the tool refuses to run). Approval is per top-level site, like Claude in Chrome: an approved
+  page's cross-site iframes and the requests its scripts make are covered by that approval.
+
 ---
 
 ## 6. UI (renderer)
@@ -2874,12 +3133,14 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   multi-select's labels). The answers are `formatAnswer(labels, other)` per answered question (labels joined with ", "). **Submit answers**
   (↵, disabled until something is answered; ↵ in an Other field submits too) → `respondPermission` allow with `answers`; **Skip** (esc) →
   allow with `answers: {}`. Answering removes the request at once like any permission answer (the next one shows).
-- **Claude in Chrome (renderer-session / renderer-home; `session/ChromeIndicator`; §5.8 · TF 5.13 · DESIGN §6.13).**
-  - `SessionView` puts `ChromeIndicator {conversationId, enabled: conversation.chrome === true, chrome: live.chrome, running: phase not closed
-    and a pid, account}` left of the MCP indicator. Its `aria-label` names the state ("Claude in Chrome: off" | "on, connects when the
-    session starts" | "turning on" / "turning off" | "checking" | "connected" | "no browser connected" | "isn't available"); a dashed chip is
-    off, a dot shows the tone (grey waiting, green connected, amber not connected or pending, red unavailable).
-  - The popover (`chrome-popover`): a "Claude in Chrome" switch (optimistic; `conversations.setChrome`, a failure is an error notice and
+- **Claude in Chrome (renderer-session / renderer-home; `session/BrowserIndicator`; §5.8 · TF 5.13 · DESIGN §6.13).**
+  - `SessionView` puts `BrowserIndicator {conversationId, chromeEnabled: conversation.chrome === true, chrome: live.chrome, browserProfileId:
+    conversation.browserProfileId, browser: live.browser, running: phase not closed and a pid, account}` left of the MCP indicator (the
+    agent browser part is below). Its `aria-label` is "<agent browser part>. <Claude in Chrome part>"; the Claude in Chrome part names the
+    state ("Claude in Chrome: off" | "on, connects when the session starts" | "turning on" / "turning off" | "checking" | "connected" | "no
+    browser connected" | "isn't available"). Without an agent browser profile a dashed chip is off and a dot shows Claude in Chrome's tone
+    (grey waiting, green connected, amber not connected or pending, red unavailable); the chip reads "Chrome" when it is on, else "Browser".
+  - The popover (`browser-popover`), section `chrome-section` below the agent browser's: a "Claude in Chrome" switch (optimistic; `conversations.setChrome`, a failure is an error notice and
     reverts), the status (`chrome-status`): the connected browsers ("Connected browsers" list: name, platform, "this Mac", "In use" for the only
     one or `pairedDeviceId`, else a "Use" button → `selectChromeBrowser`), not connected (sign in with the account's email + "Get the
     extension" → `app.openExternal('https://claude.ai/chrome')` + "Check again"), unavailable (its message + "Check again"), and footer
@@ -2895,6 +3156,45 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     `destination: 'session'`, else "Always allow (on <host>)".
   - Mock: `conv-onboarding-copy` (Harbor, client account) has `chrome: true`, an idle process with two connected browsers and a Chrome turn
     with SVG screenshots; `setChrome` / `checkChrome` / `selectChromeBrowser` answer as main does (the mock restarts instantly).
+- **Agent browser (renderer-session / renderer-home; `state/browserStore`, `session/BrowserIndicator`, `settings/BrowserProfilesSection`;
+  §5.19 · TF 5.14 · DESIGN §6.14).**
+  - `state/browserStore.ts`: `profiles`, `statuses` (by profile id; `statusOf` gives `stopped` for none), `chrome` (ChromeInstall), `status`,
+    `load()` (profiles, statuses and Chrome at once; bootstrap), `checkChrome()`, `applyProfiles` (`browser.profiles`; drops removed
+    profiles' statuses), `applyStatus` (`browser.status`), `create` / `update` / `remove` / `openToSignIn` / `stop` (each failure is an error
+    notice; they resolve `undefined` / `false`). The events are the source of truth: `update`'s reply is applied only while the store still
+    holds the same profile object as when the call started, and `create`'s only while the list is unchanged (an older reply never overwrites
+    a newer event).
+  - The chip with a profile: the profile's colour dot and name, and a dot for its state; the `aria-label` part "Agent browser: <name>,
+    connects when the session starts" (no process) | "connects when the session restarts" (`live.browser.connected` false) | "open with N
+    tab(s)" | "opening" (spinner) | "open for signing in" (amber) | "error" (red) | "not open" (grey); without one "Agent browser: off".
+  - Popover section `agent-browser-section`: "Agent browser" with "A Chrome profile only agents use, signed in to your tools."; with no
+    profiles "No profiles yet." and **Create one in Settings** (navigates to Settings); else a Select "Agent browser profile" (None + the
+    profiles with colour dots; optimistic, `conversations.setBrowserProfile`, a failure is an error notice and reverts), then for a profile
+    the status (`agent-browser-status`: "Connects when the session starts." | "Connects when the session restarts." | "Chrome is open · N tabs"
+    | "Opening Chrome…" | "Open for signing in. Click Done signing in when you've finished." | the error | "Chrome opens when Claude needs a
+    page."), "Allowed this session: <sites>" when any, **Sign in to sites…** (`openToSignIn`; while signing in it opens the window again)
+    and, while open or opening, **Close Chrome**, or while signing in **Done signing in** (`stop`).
+  - Settings › Browser (`BrowserProfilesSection`, rows of the Browser card): "Agent browser" with its description and "Google Chrome <version>";
+    a warning banner when Chrome is missing (**Get Chrome** → `openExternal('https://www.google.com/chrome/')`, **Check again**) or too old
+    ("Update Chrome to version 136 or later"); the profiles list (`browser-profiles`, "Browser profiles"): colour dot, name (click **Rename** for
+    an inline input: Enter saves, Escape or blur without a change cancels, a failed save keeps editing), the state ("Not open" | "Opening…" |
+    "Open · N tab(s)" | "Open for signing in" | the error), a "Show window" switch (`Show <name>'s window`), **Sign in…** (disabled without a
+    usable Chrome; while signing in it opens the window again), **Close** while open, **Done** while signing in (`stop`), **Rename**, **Delete** (ConfirmDialog "Delete “<name>”?", danger: "Its Chrome
+    folder and every sign-in in it are deleted. Sessions that use it lose the agent browser."); loading skeleton, a load error with **Try
+    again**, "No profiles yet."; an add row ("New profile name" input, Enter or **Add profile**; cleared on success); and the row "Agent
+    browser for new sessions" (Select None + profiles → `updateSettings({ defaultBrowserProfileId })`, disabled without profiles).
+  - `PermissionPrompt` lists a request's `paths` (an upload's files) in full, one per line, each relative to the session folder, with the
+    target row reading "N files" — the single target line would truncate all but the first.
+  - Tool rows: `mcp__muxcode-browser__*` read "Browser" with the app-window icon and `agentBrowserTarget` (`chat/toolInfo.ts`): the URL
+    without scheme, "go back" / "reload", "new tab", "tab 2", "close tab", "read the page", the element's description (or ref), "double-click
+    …", "type “…” into <element>", "press Enter", "choose …", "hover …", "scroll down 600 px" / "scroll to e12", "screenshot" / "full-page
+    screenshot", "wait for “…”", the expression's first line, "console errors", the file names, "accept dialog" / "dismiss dialog".
+    Screenshots show as for Claude in Chrome. `PermissionPrompt` reads "Browser" for these tools; the site suggestion's button is "Allow on
+    <site> for this session" (`suggestionsLabel` for a single `muxcodeBrowserSite` suggestion).
+  - Mock (`mock/browserMock.ts`): Chrome 152 found; "Harbor tools" (running with a tab) and "Client portal" (stopped); name rules as main;
+    `openProfile` keeps `signing_in` until `stopProfile`; `conv-calendar-import` uses Harbor tools with an idle connected process, an approved
+    site and a browser turn with a screenshot (`sessionMock` `agentBrowserShowcase`); `conversations.setBrowserProfile` answers as main does
+    (an unknown profile rejects; the mock connects at once).
 - **Model & effort popover / Ultracode toggle (renderer-session; `session/ModelEffortPicker` + `session/EffortControl`, `lib/effort.ts`,
   `state/sessionStore.ts`; §5.8 · DESIGN §5 · §6.1).** The session-header model pill ("Opus (1M context) · High") opens a popover listing the
   account's CLI models (with descriptions) and an Effort control (the levels the model accepts, others disabled with a tooltip, plus Default).
@@ -3074,7 +3374,7 @@ Its header comment is the full reference (every env var and control file). Summa
 - **Safety guard:** exits 3 before touching anything if the profile dir or global config resolves to the real `~/.claude*` or `~/.claude.json`
   (checked against `os.userInfo().homedir`, whatever `HOME` says). With `BROWSER` unset it launches nothing.
 - **Behaviour switches:** `FAKE_CLAUDE_SCENARIO` = `ok` (default) | `limit_on_first_turn` | `limit_after_n` (with `FAKE_CLAUDE_LIMIT_AFTER`) |
-  `permission` | `auth_failed` | `slow` | `todo` (a TodoWrite call with 1 completed / 1 in progress / 1 pending todo, its successful
+  `permission` | `auth_failed` | `slow` | `browser` (below) | `todo` (a TodoWrite call with 1 completed / 1 in progress / 1 pending todo, its successful
   tool_result, then a reply) | `edit` (an Edit call, no permission prompt, that really appends ` // edited` to the first line of
   `FAKE_CLAUDE_EDIT_FILE`, cwd-relative, default `src/app.ts`, with the CLI's structured result; a missing file is a tool error) | `question`
   (an AskUserQuestion call with a single-choice and a multi-select question, raised as `can_use_tool` with `requires_user_interaction` in every
@@ -3084,7 +3384,15 @@ Its header comment is the full reference (every env var and control file). Summa
   Claude in Chrome: `--chrome` adds `claude-in-chrome` to init `mcp_servers` and its tools to `tools`; `mcp_call` answers
   `list_connected_browsers` (JSON from `FAKE_CLAUDE_CHROME_BROWSERS`, default one "Chrome"; `[]` = the CLI's not-connected text) and
   `select_browser` (saves `chromeExtension.pairedDeviceId` in the fake profile's global config); `FAKE_CLAUDE_CHROME_UNWIRED` accepts the flag
-  without wiring (mcp_call then errors "MCP server not connected"). Also `FAKE_CLAUDE_LIMIT_TYPE`,
+  without wiring (mcp_call then errors "MCP server not connected").
+  SDK MCP servers (TF 5.14): `initialize.sdkMcpServers` connect after the answer, with the manifest's tools or through the `mcp_message`
+  handshake (`initialize`, `notifications/initialized`, `tools/list`; a failed one is `failed` in init `mcp_servers`); their tools join
+  init `tools` as `mcp__<server>__<tool>`. Scenario `browser`: `mcp__muxcode-browser__navigate {url: FAKE_CLAUDE_BROWSER_URL or
+  https://example.com/berths}` then `screenshot {}`, each asking `can_use_tool` (unless bypass) and calling the host with `tools/call`
+  (image content becomes an API image block; `tools/call` carries `_meta {"claudecode/toolUseId", progressToken}` like the CLI; a host deny
+  message becomes the tool result text); without the server it replies "The agent browser isn't connected in this session."
+  `FAKE_CLAUDE_BROWSER_CALLS` (JSON `[{tool, args?}]`) scripts the scenario's calls instead. `FAKE_CLAUDE_INIT_DELAY_MS` delays the
+  `initialize` answer. `FAKE_CLAUDE_PERMISSIONS_LOG=<file>`: one JSON line per permission answer the host sent. Also `FAKE_CLAUDE_LIMIT_TYPE`,
   `FAKE_CLAUDE_LIMIT_TEXT`, `FAKE_CLAUDE_HANG=<subtypes>` (never answer those control requests), `FAKE_CLAUDE_EXIT_ON_START`, `FAKE_CLAUDE_DELAY_MS`,
   `FAKE_CLAUDE_AI_TITLE` (an `ai-title` record after a process's first ok reply),
   `FAKE_USAGE_JSON` / `.fake-usage.json`, `FAKE_MODELS_JSON` / `.fake-models.json`, `.fake-subscription`.
@@ -3387,3 +3695,13 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   §5.10 the `muxcode-image` protocol, `Services.toolImages` and the CSP; §6 the Chrome chip and popover, Settings › Browser, Chrome tool rows,
   screenshots, the permission card's suggestions label, the mock; §7 the fake CLI's `chrome` scenario and switches. TF 5.13: what CLI 2.1.273
   does with `--chrome`. DESIGN §5 and §6.13.
+
+### 9.12 Agent browser (Chrome profiles for agents)
+- §1 `playwright-core` (runtime dependency), `shared/browser.ts`, `main/browser/*`, the `browser-profiles` data; §2
+  `Conversation.browserProfileId`, `AppSettings.defaultBrowserProfileId`, `LiveSessionState.browser`, `AgentBrowserSessionState`; §4
+  `conversations.setBrowserProfile` (conversations 32 → 33), the `browser` group (8 channels), `browser.profiles` / `browser.status` events;
+  §5.8 Agent browser (`SessionBrowserHost`, `muxcode-browser` in `initialize`, `mcp_message`, per-site permission, `setBrowserProfile`,
+  `releaseBrowser`); §5.10 the service graph, events, handlers and shutdown; §5.19 profiles, Chrome, launch, sign-in, per-session tabs, the
+  MCP server and the tools; §6 the Browser chip (replacing the Chrome chip: `BrowserIndicator`), Settings › Browser profiles, agent browser
+  tool rows, the mock; §7 the fake CLI's SDK MCP servers, `browser` scenario and permission log. TF 5.14: SDK MCP servers on CLI 2.1.273 and
+  launching Chrome for agents. DESIGN §5 and §6.14.

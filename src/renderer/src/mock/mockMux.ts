@@ -20,6 +20,7 @@ import { createSetupMock } from './setupMock';
 import { createTerminalMock } from './terminalMock';
 import { createPromptsMock } from './promptsMock';
 import { createRoutinesMock } from './routinesMock';
+import { createBrowserMock } from './browserMock';
 
 export type { MockMuxOptions } from './context';
 export { MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID, MOCK_PROJECT_IDS, MOCK_SCENARIOS, isMockScenario, type MockScenario } from './data';
@@ -166,6 +167,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
     },
     routines: createRoutinesMock(ctx, sessionMock.conversations),
     prompts: createPromptsMock(ctx),
+    browser: createBrowserMock(ctx),
     terminal: createTerminalMock(ctx),
 
     onEvent: (cb) => ctx.addListener(cb),

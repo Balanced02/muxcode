@@ -3,6 +3,7 @@ import {
   MessageCircleQuestionMark, NotebookPen, Plug, Search, SquareTerminal, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { isAgentBrowserTool } from '@shared/browser';
 import type { ChatItem, ToolResultImage } from '@shared/chat';
 import { isChromeTool } from '@shared/chrome';
 import type { BackgroundTask } from '@shared/transcript/background';
@@ -33,7 +34,7 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 export function toolIcon(name: string): LucideIcon {
-  if (isChromeTool(name)) return AppWindowMac;
+  if (isChromeTool(name) || isAgentBrowserTool(name)) return AppWindowMac;
   return ICONS[name] ?? (parseMcpName(name) ? Plug : Wrench);
 }
 

@@ -57,6 +57,7 @@
 // Env
 //   FAKE_CLAUDE_SCENARIO, FAKE_CLAUDE_LIMIT_AFTER (default 1), FAKE_CLAUDE_LIMIT_TYPE (default five_hour),
 //   FAKE_CLAUDE_LIMIT_TEXT, FAKE_CLAUDE_DELAY_MS (default 5), FAKE_CLAUDE_SLOW_MS (default 5000),
+//   FAKE_CLAUDE_INIT_DELAY_MS (the initialize answer waits this long; default 0),
 //   FAKE_CLAUDE_SLOW_TICK_MS (default 200), FAKE_CLAUDE_RESUME_CACHE_TOKENS (default 9485),
 //   FAKE_CLAUDE_HANG (comma list of control subtypes never answered, e.g. "get_usage"),
 //   FAKE_CLAUDE_FAIL (comma list of control subtypes answered with a control_response error, as a CLI that lacks them, e.g. "list_models"),
@@ -257,6 +258,18 @@ function recordFlagSettings(settings) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.appendFileSync(file, `${JSON.stringify({ settings, pid: process.pid })}\n`);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** FAKE_CLAUDE_PERMISSIONS_LOG: one JSON line per permission answer the host sent (to prove what reached the CLI). */
+function recordPermissionAnswer(toolName, decision) {
+  const file = env.FAKE_CLAUDE_PERMISSIONS_LOG;
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify({ toolName, decision, pid: process.pid })}\n`);
   } catch {
     /* ignore */
   }
@@ -1172,7 +1185,9 @@ class Engine {
       for (const n of Object.keys(loadAccount().gc.mcpServers ?? {})) names.add(n);
     }
     if (chromeWired(this.args)) names.add(CHROME_SERVER);
-    return [...names].map((name) => ({ name, status: 'connected' }));
+    const servers = [...names].map((name) => ({ name, status: 'connected' }));
+    for (const [name, s] of this.sdkServers ?? []) servers.push({ name, status: s.failed ? 'failed' : 'connected' });
+    return servers;
   }
 
   systemInit(acct) {
@@ -1182,7 +1197,10 @@ class Engine {
       subtype: 'init',
       cwd: S.cwd,
       session_id: S.sid,
-      tools: chromeWired(this.args) ? [...TOOLS, ...CHROME_TOOLS] : TOOLS,
+      tools: [
+        ...TOOLS, ...(chromeWired(this.args) ? CHROME_TOOLS : []),
+        ...[...(this.sdkServers ?? [])].flatMap(([server, s]) => s.tools.map((t) => `mcp__${server}__${t.name}`)),
+      ],
       mcp_servers: this.mcpServers(),
       model: S.model,
       permissionMode: S.permissionMode,
@@ -1387,6 +1405,7 @@ class Engine {
       else if (scenario === 'plan') await this.planTurn(turn, started, promptText);
       else if (scenario === 'question') await this.questionTurn(turn, started, promptText);
       else if (scenario === 'chrome') await this.chromeTurn(turn, started, promptText);
+      else if (scenario === 'browser') await this.browserTurn(turn, started, promptText);
       else await this.okTurn(turn, started, promptText, userRec.uuid);
     } catch (e) {
       if (!(e instanceof Aborted)) throw e;
@@ -1668,6 +1687,116 @@ class Engine {
     this.emit(
       this.resultFrame({ isError: true, text, started, stopReason: 'stop_sequence', extra: { api_error_status: 401, terminal_reason: 'api_error' } }),
     );
+  }
+
+  /**
+   * SDK MCP servers (TF 5.14): the host declares them in initialize.sdkMcpServers. With a manifest the server is connected with its tools at
+   * once; without one the fake runs the handshake over mcp_message (initialize, notifications/initialized, tools/list).
+   */
+  async connectSdkServer(name, manifest) {
+    this.sdkServers ??= new Map();
+    const listed = manifest?.toolsListResult?.tools;
+    if (Array.isArray(listed)) {
+      this.sdkServers.set(name, { tools: listed });
+      return;
+    }
+    const mcp = (message) => this.host.request({ subtype: 'mcp_message', server_name: name, message });
+    const init = await mcp({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: VERSION } } });
+    if (init.error || !init.mcp_response?.result) {
+      this.sdkServers.set(name, { tools: [], failed: true });
+      return;
+    }
+    await mcp({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    const list = await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    this.sdkServers.set(name, { tools: Array.isArray(list.mcp_response?.result?.tools) ? list.mcp_response.result.tools : [] });
+  }
+
+  /**
+   * A tools/call on an SDK server; MCP image blocks become API image blocks, like the CLI (TF 5.14). The call carries its tool_use id in
+   * `_meta["claudecode/toolUseId"]`, as 2.1.273 does on every MCP tools/call.
+   */
+  async callSdkTool(server, tool, args, toolUseId) {
+    this.mcpSeq = (this.mcpSeq ?? 1) + 1;
+    const params = { name: tool, arguments: args, _meta: { 'claudecode/toolUseId': toolUseId, progressToken: this.mcpSeq } };
+    const r = await this.host.request({ subtype: 'mcp_message', server_name: server, message: { jsonrpc: '2.0', id: this.mcpSeq, method: 'tools/call', params } });
+    if (r.error) return { isError: true, content: [{ type: 'text', text: String(r.error) }] };
+    const res = r.mcp_response;
+    if (res?.error) return { isError: true, content: [{ type: 'text', text: String(res.error.message) }] };
+    const result = res?.result ?? { isError: true, content: [{ type: 'text', text: 'No result' }] };
+    return {
+      isError: result.isError === true,
+      content: (Array.isArray(result.content) ? result.content : []).map((b) => (b?.type === 'image'
+        ? { type: 'image', source: { type: 'base64', media_type: b.mimeType, data: b.data } }
+        : b)),
+    };
+  }
+
+  /** One call of an SDK server's tool, asking the host like any MCP tool (allow rules aside). Returns whether it ran without an error. */
+  async sdkToolCall(turn, server, tool, input) {
+    const S = this.S;
+    const toolUseId = `toolu_${rand(12)}`;
+    const toolName = `mcp__${server}__${tool}`;
+    await this.assistantMessage(turn, [{ type: 'tool_use', id: toolUseId, name: toolName, input }], { stopReason: 'tool_use', usage: this.usageFor(20, 0) });
+    const assistantUuid = S.lastUuid;
+    let allowed = S.permissionMode === 'bypassPermissions';
+    let effective = input;
+    let decision;
+    if (!allowed && S.stdioPermissions && S.permissionMode !== 'dontAsk') {
+      turn.pendingToolUseId = toolUseId;
+      this.stateChanged('requires_action');
+      decision = await this.host.askPermission(turn, {
+        subtype: 'can_use_tool', tool_name: toolName, input, tool_use_id: toolUseId,
+        permission_suggestions: [{ type: 'addRules', rules: [{ toolName }], behavior: 'allow', destination: 'localSettings' }],
+      });
+      if (turn.aborted || decision?.cancelled) throw new Aborted();
+      recordPermissionAnswer(toolName, decision);
+      this.stateChanged('running');
+      turn.pendingToolUseId = null;
+      allowed = decision?.behavior === 'allow';
+      if (allowed && decision.updatedInput && typeof decision.updatedInput === 'object') effective = decision.updatedInput;
+    }
+    const denied = typeof decision?.message === 'string' && decision.message ? decision.message : 'Permission to use this tool was denied';
+    const res = allowed ? await this.callSdkTool(server, tool, effective, toolUseId) : { isError: true, content: [{ type: 'text', text: denied }] };
+    const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content: res.content, ...(res.isError ? { is_error: true } : {}) }];
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult: res.content, sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: res.content });
+    await turn.pause();
+    return allowed && !res.isError;
+  }
+
+  /**
+   * `browser` scenario: the agent browser (muxcode-browser) opens https://example.com/berths and takes a screenshot. FAKE_CLAUDE_BROWSER_CALLS
+   * (a JSON array of {tool, args?}) replaces them with those calls, one after another whatever each one answers.
+   */
+  async browserTurn(turn, started, promptText) {
+    const S = this.S;
+    const usage = this.usageFor(30, promptText.length);
+    const server = 'muxcode-browser';
+    const known = this.sdkServers?.get(server);
+    if (!known || known.failed) {
+      const reply = "The agent browser isn't connected in this session.";
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
+      S.okTurns++;
+      this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 1 }));
+      return;
+    }
+    await this.assistantMessage(turn, [{ type: 'text', text: "I'll open the berths page in the browser." }], { stopReason: 'tool_use', usage });
+    const scripted = (env.FAKE_CLAUDE_BROWSER_CALLS || '').trim();
+    if (scripted) {
+      for (const c of JSON.parse(scripted)) await this.sdkToolCall(turn, server, String(c.tool), c.args && typeof c.args === 'object' ? c.args : {});
+      const reply = 'Done in the browser.';
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: this.usageFor(8, 0) });
+      S.okTurns++;
+      this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 3 }));
+      return;
+    }
+    // FAKE_CLAUDE_BROWSER_URL: the page to open (E2E points it at a local server); default https://example.com/berths.
+    const opened = await this.sdkToolCall(turn, server, 'navigate', { url: (env.FAKE_CLAUDE_BROWSER_URL || '').trim() || 'https://example.com/berths' });
+    if (opened) await this.sdkToolCall(turn, server, 'screenshot', {});
+    const reply = opened ? 'The berths page is open.' : "I couldn't open the page.";
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: this.usageFor(8, 0) });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 3 }));
   }
 
   /** One Claude in Chrome call: asks per site (can_use_tool, tool_kind browser) unless the mode or a session rule allows it (TF 5.13). */
@@ -2135,6 +2264,12 @@ function streamJsonMode(args) {
 
   const host = {
     emit: send,
+    /** A control request to the host (mcp_message): the success response, or `{ error }`. */
+    request(request) {
+      const requestId = uuid();
+      send({ type: 'control_request', request_id: requestId, request });
+      return new Promise((resolve) => pending.set(requestId, resolve));
+    },
     askPermission(turn, request) {
       const requestId = uuid();
       send({ type: 'control_request', request_id: requestId, request });
@@ -2197,7 +2332,15 @@ function streamJsonMode(args) {
           account.subscriptionType = SUBSCRIPTION_LABEL[acct.subscriptionType] ?? acct.subscriptionType;
         }
         if (acct.apiKeySource) account.apiKeySource = acct.apiKeySource;
-        return success(
+        // SDK MCP servers (TF 5.14) connect after the answer, in the background, like the CLI.
+        const sdkServers = Array.isArray(req.sdkMcpServers) ? req.sdkMcpServers.filter((n) => typeof n === 'string' && n) : [];
+        queueMicrotask(() => {
+          for (const name of sdkServers) void engine.connectSdkServer(name, req.sdkMcpServerManifests?.[name]).catch(() => undefined);
+        });
+        // FAKE_CLAUDE_INIT_DELAY_MS: the answer waits this long (a CLI that is slow to start).
+        const initDelay = intEnv('FAKE_CLAUDE_INIT_DELAY_MS', 0);
+        const answer = (...a) => (initDelay > 0 ? void setTimeout(() => success(...a), initDelay) : success(...a));
+        return answer(
           id,
           {
             commands: commandList(args),
@@ -2372,7 +2515,7 @@ function streamJsonMode(args) {
         if (!resolve) break;
         pending.delete(r.request_id);
         if (r.subtype === 'success') resolve(r.response ?? {});
-        else resolve({ behavior: 'deny', message: r.error || 'Permission request failed' });
+        else resolve({ behavior: 'deny', message: r.error || 'Permission request failed', error: r.error || 'failed' });
         break;
       }
       case 'user':
