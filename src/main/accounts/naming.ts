@@ -153,7 +153,7 @@ export function accountKind(identity: AccountIdentity): Account['kind'] {
   return 'unknown';
 }
 
-/** Account colours in assignment order: DESIGN §2 ACCOUNT_COLORS (supersedes the TF 7.4 EarlierMenuBarApp palette). */
+/** Account colours in assignment order: DESIGN §2 ACCOUNT_COLORS (supersedes the TF 7.4 palette). */
 export const ACCOUNT_PALETTE: string[] = [...ACCOUNT_COLORS];
 
 /** Colour for the n-th account (0-based): ACCOUNT_COLORS[n % 6] (§2b). */

@@ -1,6 +1,6 @@
 # MuxCode — Design Guide
 
-The source of truth is `designs/designs.pen`, opened in pencil.dev. **Variant A is the chosen direction.** Variants B and C are references,
+This document is the source of truth. It was drawn from a pencil.dev file (`designs/designs.pen`, kept outside the repo). **Variant A is the chosen direction.** Variants B and C are references,
 and C's Mission Control board is also in scope. Every screen in the design file uses placeholder data: workspaces Harbor, Tempo, Lumen Studio
 and Nimbus API; accounts `claude`, `claude-work`, `claude-client` and `claude-ops`; email addresses `@example.com`. Keep to that placeholder style
 in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
@@ -60,9 +60,9 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 
 ## 1. Where to look
 
-PNG exports sit in `designs/exports/<variant>/<nodeId>.png` (gitignored). Regenerate them from the .pen file if they are missing.
+PNG exports sit in `designs/exports/<variant>/<nodeId>.png` (gitignored, like the .pen file itself). Regenerate them from a local .pen if you have one.
 To read exact spacing, colour or text from the file, use the pencil MCP tools **read-only**:
-`mcp__pencil__execute` with `filePath: designs/designs.pen` and snippets like `Print(Get("<nodeId>", {depth: 3}))`. Never modify the .pen file.
+`mcp__pencil__execute` with `filePath: designs/designs.pen` and snippets like `Print(Get("<nodeId>", {depth: 3}))`, when a local copy of the file is present. Never modify the .pen file.
 
 | Screen | Variant / node | Notes |
 |---|---|---|

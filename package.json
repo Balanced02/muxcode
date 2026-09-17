@@ -16,11 +16,12 @@
     "dev:web": "vite --config vite.renderer.config.ts",
     "build:web": "vite build --config vite.renderer.config.ts",
     "pretest:e2e": "electron-vite build",
-    "predist": "electron-vite build",
+    "predist": "npm run check:privacy && electron-vite build",
     "check:native": "ELECTRON_RUN_AS_NODE=1 electron scripts/check-native.cjs",
     "check:terminal": "ELECTRON_RUN_AS_NODE=1 electron scripts/check-terminal.cjs",
     "postinstall": "electron-builder install-app-deps",
-    "check:privacy": "node scripts/check-privacy.mjs"
+    "check:privacy": "node scripts/check-privacy.mjs",
+    "check:privacy:worktree": "node scripts/check-privacy.mjs --worktree-only"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.273",

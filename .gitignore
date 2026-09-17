@@ -1,13 +1,40 @@
+# Dependencies and build output
 node_modules
 out
-dist
-test-results
-playwright-report
-*.log
-.DS_Store
-.vitest
-designs/exports/
-.personal-denylist
-test-results/
 out-dev
 out-play
+dist
+*.tsbuildinfo
+
+# Test output and caches
+test-results/
+playwright-report/
+coverage/
+.vitest/
+.eslintcache
+*.log
+
+# Local secrets and credentials — never push these.
+# .personal-denylist holds this machine's personal strings for `npm run check:privacy`; it is local by design.
+.personal-denylist
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.p12
+*.key
+
+# Local Claude Code state: settings.local.json records absolute paths and per-machine permissions.
+# Nothing under .claude/ is tracked; if a shared config is ever wanted, unignore that one file explicitly.
+.claude/
+
+# Design exports are large binaries regenerated from designs/designs.pen
+designs/exports/
+designs/*.pen
+
+# Editor and OS noise
+.DS_Store
+._*
+*.swp
+.idea/

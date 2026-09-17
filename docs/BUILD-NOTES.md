@@ -375,7 +375,7 @@ checks green and audited the hard rules. Test counts are the module's own files 
 
 Gate results (same day): `npm run typecheck` ✔ (node + web), `npm test` 125 files / 1931 tests ✔, `node tests/fixtures/fake-claude.smoke.mjs`
 17/17 ✔, `npm run check:native` ✔, `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/check-terminal.cjs` ✔ (also
-`npm run check:terminal`), `npm run build` ✔, `npm run test:e2e` 3 ✔, `npm run check:privacy` clean (including `designs/designs.pen`).
+`npm run check:terminal`), `npm run build` ✔, `npm run test:e2e` 3 ✔, `npm run check:privacy` clean.
 
 Integration results (same day): `npm run typecheck` ✔ (node + web), `npm test` 132 files / 1972 tests ✔, `node tests/fixtures/fake-claude.smoke.mjs`
 17/17 ✔, `npm run build` ✔, `npm run test:e2e` 6 ✔ (real backend, no mock), `npm run check:native` ✔, `npm run check:terminal` ✔,

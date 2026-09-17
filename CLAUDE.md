@@ -3,7 +3,7 @@
 MuxCode is an open-source macOS Electron + React + TypeScript app that runs Claude Code sessions across several Claude accounts, one config dir per account. When one account hits a usage limit, you can continue the same conversation on another account.
 
 - `docs/ARCHITECTURE.md` holds the contracts: the module APIs, the IPC API, the domain types and the UI spec. Follow them exactly. If a contract has to change, update the doc in the same change.
-- `docs/DESIGN.md` is the UI spec. It implements Variant A of `designs/designs.pen`, uses Geist Sans and Geist Mono, and is dark-first. The .pen file may only be read through the pencil MCP tools, never edited.
+- `docs/DESIGN.md` is the UI spec: it is the source of truth for the UI, uses Geist Sans and Geist Mono, and is dark-first. It was drawn from a pencil.dev design file (`designs/designs.pen`, Variant A) that is not in the repo; where a local copy exists it may only be read through the pencil MCP tools, never edited.
 - `docs/technical-findings.md` holds the verified facts about CLI 2.1.273 behind every rule: keychain naming, the env recipe, resume/fork, rate-limit frames, the control protocol. Cite its section numbers (TF x.y) in code comments where a rule is non-obvious.
 
 ## Hard rules

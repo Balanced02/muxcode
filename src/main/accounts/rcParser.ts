@@ -1,4 +1,4 @@
-// Shell rc CLAUDE_CONFIG_DIR discovery (docs/ARCHITECTURE.md §5.6, TF 2 step 1b; fixes the earlier-menu-bar-app bugs listed in TF 2 / 7.2).
+// Shell rc CLAUDE_CONFIG_DIR discovery (docs/ARCHITECTURE.md §5.6, TF 2 step 1b; fixes the discovery bugs listed in TF 2).
 //
 // A small quote-aware tokenizer (zsh/bash or fish rules, picked from the file name) finds every place that sets CLAUDE_CONFIG_DIR:
 //   alias n='CLAUDE_CONFIG_DIR=X …' / alias n="…"      the alias body is re-parsed, as the shell does when the alias runs

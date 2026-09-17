@@ -1,0 +1,245 @@
+// scripts/check-privacy.mjs is the last gate before this repo is published, so it gets its own tests.
+// Each case builds a throwaway "repo": a temp directory with a copy of the script under scripts/, so the script's
+// own root (derived from import.meta.url) is the fixture and never this checkout. Git cases init a scratch
+// repository in the temp directory; this repo's own history is never touched.
+import { afterAll, describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = fileURLToPath(new URL('../../../scripts/check-privacy.mjs', import.meta.url));
+
+// Every fixture that has to trip a rule is assembled at run time. check-privacy scans this file too, and a literal
+// key, UUID, address or home path in here would make the repo's own check fail.
+const TERM = 'quaggamire'; // stands in for a real denylist entry
+const REAL_KEY = ['sk', 'ant', 'api03', 'W'.repeat(28)].join('-');
+const FAKE_KEY = ['sk', 'ant', 'api03', 'FakeKeyValue', 'W'.repeat(12)].join('-');
+const REAL_UUID = ['7f3c9a12', 'b4d5', '4e6f', '9a2b', 'c1d2e3f40506'].join('-');
+const FIXTURE_UUID = ['00000000', '0000', '4000', '8000', '000000000001'].join('-');
+const CLIENT_ID = ['9d1c250a', 'e61b', '44d9', '88ed', '5944d1962f5e'].join('-'); // public OAuth client id
+const NOREPLY_EMAIL = ['maintainer', 'users.noreply.github.com'].join('@');
+const LOWER_HOME = ['/users', 'bob', 'notes.txt'].join('/');
+
+const dirs: string[] = [];
+
+afterAll(async () => {
+  await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
+});
+
+/** A temp directory holding a copy of the script plus the given files. `.personal-denylist` is written unless null. */
+async function fixture(
+  files: Record<string, string>,
+  denylist: string | null = `${TERM}\n`,
+  prefix = 'muxcode-privacy-',
+): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  dirs.push(dir);
+  await mkdir(path.join(dir, 'scripts'), { recursive: true });
+  await copyFile(SCRIPT, path.join(dir, 'scripts', 'check-privacy.mjs'));
+  if (denylist !== null) await writeFile(path.join(dir, '.personal-denylist'), denylist);
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(dir, rel);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await writeFile(abs, content);
+  }
+  return dir;
+}
+
+function env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  // /dev/null for both config files: no scratch repo may pick up the developer's global git identity.
+  return { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', ...extra };
+}
+
+function run(dir: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}): { status: number; out: string } {
+  const res = spawnSync(process.execPath, [path.join(dir, 'scripts', 'check-privacy.mjs'), ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: env(extra),
+  });
+  return { status: res.status ?? -1, out: `${res.stdout}${res.stderr}` };
+}
+
+function git(dir: string, args: string[]): void {
+  const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: env() });
+  if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+}
+
+function scratchRepo(dir: string, { name = 'Fixture Author', email = 'author@example.com' } = {}): void {
+  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['config', 'user.name', name]);
+  git(dir, ['config', 'user.email', email]);
+  git(dir, ['config', 'commit.gpgsign', 'false']);
+}
+
+function commitAll(dir: string, message: string): void {
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '-q', '-m', message]);
+}
+
+describe('the denylist file', () => {
+  it('fails loudly when it is missing rather than reporting a clean run', async () => {
+    const dir = await fixture({ 'README.md': 'nothing to see\n' }, null);
+    const { status, out } = run(dir);
+    expect(status).toBe(2);
+    expect(out).toMatch(/denylist/i);
+    expect(out).not.toMatch(/clean/);
+  });
+
+  it('runs the generic rules only when the missing denylist is acknowledged', async () => {
+    const dir = await fixture({ 'README.md': 'nothing to see\n' }, null);
+    const clean = run(dir, ['--allow-missing-denylist']);
+    expect(clean.status).toBe(0);
+    expect(clean.out).toMatch(/generic rules only/);
+
+    const leaky = await fixture({ 'README.md': `contact ${NOREPLY_EMAIL}\n` }, null);
+    expect(run(leaky, ['--allow-missing-denylist']).status).toBe(1);
+  });
+
+  it('reads MUXCODE_DENYLIST_FILE instead of the default path', async () => {
+    const dir = await fixture({ 'notes.md': `the ${TERM} project\n` }, null);
+    const list = path.join(dir, 'elsewhere.txt');
+    await writeFile(list, `# comment\n\n${TERM}\n`);
+    expect(run(dir).status).toBe(2); // no denylist at the default path
+    const { status, out } = run(dir, [], { MUXCODE_DENYLIST_FILE: list });
+    expect(status).toBe(1);
+    expect(out).toContain('[denylist]');
+  });
+});
+
+describe('the rules', () => {
+  it('catches a denylist term in a file or directory name, and never echoes the term', async () => {
+    const dir = await fixture({ [`docs/${TERM}-notes/readme.md`]: 'clean prose\n' });
+    const { status, out } = run(dir);
+    expect(status).toBe(1);
+    expect(out).toContain('(name)');
+    expect(out).toContain('[denylist]');
+    expect(out).not.toContain(TERM);
+  });
+
+  it('passes a self-labelled fake credential and fails a real-shaped one', async () => {
+    const ok = await fixture({ 'tests/fake.ts': `const key = '${FAKE_KEY}';\n` });
+    expect(run(ok).status).toBe(0);
+
+    const bad = await fixture({ 'src/config.ts': `const key = '${REAL_KEY}';\n` });
+    const { status, out } = run(bad);
+    expect(status).toBe(1);
+    expect(out).toContain('[secret] anthropic key');
+    expect(out).not.toContain(REAL_KEY);
+  });
+
+  it('catches a real-looking UUID but allows the fixtures and the public client id', async () => {
+    const ok = await fixture({ 'src/ids.ts': `export const a = '${FIXTURE_UUID}';\nexport const b = '${CLIENT_ID}';\n` });
+    expect(run(ok).status).toBe(0);
+
+    const bad = await fixture({ 'src/ids.ts': `export const session = '${REAL_UUID}';\n` });
+    const { status, out } = run(bad);
+    expect(status).toBe(1);
+    expect(out).toContain('[uuid]');
+    expect(out).not.toContain(REAL_UUID);
+  });
+
+  it('rejects a users.noreply.github.com address and accepts the placeholder domains', async () => {
+    const ok = await fixture({ 'docs/x.md': 'write to alex@example.com or support@anthropic.com\n' });
+    expect(run(ok).status).toBe(0);
+
+    const bad = await fixture({ 'docs/x.md': `author ${NOREPLY_EMAIL}\n` });
+    const { status, out } = run(bad);
+    expect(status).toBe(1);
+    expect(out).toContain('[email]');
+    expect(out).not.toContain(NOREPLY_EMAIL);
+  });
+
+  it('matches home paths whatever their case, and leaves import paths alone', async () => {
+    const ok = await fixture({
+      'src/App.tsx': "import { HomeView } from './components/home/HomeView';\nconst h = '/Users/alex/code';\n",
+    });
+    expect(run(ok).status).toBe(0);
+
+    const bad = await fixture({ 'docs/x.md': `see ${LOWER_HOME}\n` });
+    const { status, out } = run(bad);
+    expect(status).toBe(1);
+    expect(out).toContain('[home path]');
+    expect(out).not.toContain('bob');
+  });
+});
+
+describe('where it runs', () => {
+  it('scans a checkout whose path contains a space', async () => {
+    const dir = await fixture({ 'docs/x.md': `the ${TERM} project\n` }, `${TERM}\n`, 'muxcode privacy ');
+    expect(path.basename(dir)).toContain(' ');
+    const { status, out } = run(dir);
+    expect(status).toBe(1); // and not a crash on the percent-encoded form of the path
+    expect(out).toContain('[denylist]');
+  });
+});
+
+describe('what the scan leaves out', () => {
+  it('reports every skipped path with its reason', async () => {
+    const dir = await fixture({
+      'assets/logo.icns': 'icon binary\n',
+      'designs/exports/frame.txt': `${TERM} would be ignored here\n`,
+    });
+    const { status, out } = run(dir);
+    expect(status).toBe(0);
+    expect(out).toMatch(/skipped 3 path\(s\)/); // the icon, designs/exports, and the denylist itself
+    expect(out).toContain('binary (NUL byte)');
+    expect(out).toContain('excluded path');
+  });
+});
+
+describe('the git passes', () => {
+  it('catches an identity that matches the denylist without printing it', async () => {
+    const dir = await fixture({ 'README.md': 'clean prose\n' });
+    scratchRepo(dir, { name: `${TERM} Maintainer`, email: NOREPLY_EMAIL });
+    commitAll(dir, 'first commit');
+
+    const { status, out } = run(dir);
+    expect(status).toBe(1);
+    expect(out).toContain('[git identity]');
+    expect(out).toContain('git config user.name');
+    expect(out).toContain('git log (author/committer identity)');
+    expect(out).not.toContain(TERM);
+    expect(out).not.toContain(NOREPLY_EMAIL);
+    expect(out).toMatch(/fresh\n?\s*history|git checkout --orphan/);
+  });
+
+  it('catches a term that was committed and then deleted, and --worktree-only skips that pass', async () => {
+    const dir = await fixture({ 'README.md': 'clean prose\n', 'docs/old.md': `the ${TERM} rename\n` });
+    scratchRepo(dir);
+    commitAll(dir, 'first commit');
+    git(dir, ['rm', '-q', 'docs/old.md']);
+    commitAll(dir, 'drop the old notes');
+
+    const full = run(dir);
+    expect(full.status).toBe(1);
+    expect(full.out).toContain('history docs/old.md');
+    expect(full.out).toContain('[denylist]');
+    expect(full.out).not.toContain(TERM);
+
+    const fast = run(dir, ['--worktree-only']);
+    expect(fast.status).toBe(0);
+    expect(fast.out).toContain('--worktree-only');
+  });
+
+  it('catches a deleted file name and a commit message, and skips gitignored files', async () => {
+    const dir = await fixture({
+      'README.md': 'clean prose\n',
+      '.gitignore': '.personal-denylist\nlocal.txt\n',
+      'local.txt': `${TERM} stays out of the repo\n`,
+    });
+    scratchRepo(dir);
+    commitAll(dir, 'first commit');
+    await writeFile(path.join(dir, `${TERM}.md`), 'a file named after the project\n');
+    commitAll(dir, `rename away from ${TERM}`);
+    git(dir, ['rm', '-q', `${TERM}.md`]);
+    commitAll(dir, 'drop it again');
+
+    const { status, out } = run(dir);
+    expect(status).toBe(1);
+    expect(out).toContain('(gitignored)'); // local.txt is skipped, and reported as skipped
+    expect(out).toContain('commit message');
+    expect(out).not.toContain(TERM);
+  });
+});

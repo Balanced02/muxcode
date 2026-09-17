@@ -1313,7 +1313,7 @@ export class ProjectCommands {
 
 ### 5.6 Accounts
 ```ts
-// rcParser.ts (TF 2 step 1b; fixes earlier-menu-bar-app bugs listed in TF 2)
+// rcParser.ts (TF 2 step 1b; fixes the discovery bugs listed in TF 2)
 export interface RcHit { file: string; line: number; aliasName?: string; rawValue: string; configDir: string /* expanded absolute */; literal: string }
 export function parseRcContent(content: string, file: string, home: string): RcHit[];
 export const RC_FILES: string[]; // relative to home, in order: .zshrc .zprofile .zshenv .bashrc .bash_profile .profile .config/fish/config.fish

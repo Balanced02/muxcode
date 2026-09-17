@@ -1,4 +1,4 @@
-// rcParser table (ARCHITECTURE §5.6, TF 2 step 1b and the earlier-menu-bar-app bug list in TF 2 / 7.2). Placeholder home: /Users/alex
+// rcParser table (ARCHITECTURE §5.6, TF 2 step 1b and the discovery bug list in TF 2). Placeholder home: /Users/alex
 import { describe, expect, it } from 'vitest';
 import { intendedDir, parseRcContent, RC_FILES, rcDialect } from '../../../../src/main/accounts/rcParser';
 
