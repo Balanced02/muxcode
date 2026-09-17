@@ -250,6 +250,16 @@ export interface LiveSessionState {
   /** a permission-mode change (a bypass respawn, or a bypass-off drop) is queued for the next idle boundary and has NOT taken effect yet. */
   permissionModePending?: boolean;
   backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
+  /** messages sent while a turn was running, held by MuxCode until it ends (oldest first; "interrupt and send" ones lead); absent when none. */
+  queuedMessages?: QueuedMessage[];
+}
+
+/** A message waiting for the running turn to end (ARCHITECTURE §5.8 message queue). */
+export interface QueuedMessage {
+  id: string;            // the user frame's uuid once sent (so also the transcript item id)
+  text: string;
+  ts: number;            // when it was queued (epoch ms)
+  interrupt?: boolean;   // "interrupt and send": the running turn was interrupted for it, and it goes out alone, first
 }
 
 export type TerminalKind = 'shell' | 'claude';

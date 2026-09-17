@@ -21,6 +21,7 @@ import { useAppStore } from '../../state/appStore';
 import { useHandoffStore } from '../../state/handoffStore';
 import type { RankableCommand } from '../../state/paletteStore';
 import { useProjectsStore } from '../../state/projectsStore';
+import { useSessionStore } from '../../state/sessionStore';
 import { bestSwitchTarget, useSwitcherStore } from '../../state/switcherStore';
 import { selectRightPanelVisible, useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
@@ -361,9 +362,8 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
         meta: interrupt ? 'interrupts the turn' : 'stops the process',
         icon: CircleStop,
         run: () =>
-          (interrupt ? api.conversations.interrupt(conversationId) : api.conversations.stop(conversationId)).catch(
-            notifyError(interrupt ? "Couldn't interrupt the session" : "Couldn't stop the session"),
-          ),
+          // The store's interrupt brings queued messages back into the draft first (§5.8) and reports its own errors.
+          interrupt ? useSessionStore.getState().interrupt(conversationId) : api.conversations.stop(conversationId).catch(notifyError("Couldn't stop the session")),
       });
     }
     out.push(...effortCommands(summary, current));

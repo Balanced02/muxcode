@@ -7,7 +7,7 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
 import type { ChatItem } from '@shared/chat';
-import type { EarlierHistory, MuxApi, MuxEvent } from '@shared/ipc';
+import type { EarlierHistory, MuxApi, MuxEvent, SendOptions } from '@shared/ipc';
 import type { Conversation, EffortLevel, LiveSessionState, PermissionMode, TaskItem } from '@shared/models';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { HISTORY_PAGE_ITEMS, countMessages as countItemsMessages } from '@shared/transcript/window';
@@ -55,8 +55,14 @@ export interface SessionStoreState {
   applyConversation(conversation: Conversation): void;
 
   setDraft(conversationId: string, text: string): void;
-  /** Resolves true when the CLI accepted the message. The user item arrives through `session.items`, never optimistically. */
-  send(conversationId: string, text: string): Promise<boolean>;
+  /**
+   * Resolves true when main took the message: sent to the CLI, or queued while a turn runs (LiveSessionState.queuedMessages; `interrupt`
+   * stops that turn and sends it first). The user item arrives through `session.items` once it is sent, never optimistically.
+   */
+  send(conversationId: string, text: string, opts?: SendOptions): Promise<boolean>;
+  /** conversations.dequeue: takes one queued message (all when omitted) back out; resolves the texts, oldest first ([] on failure). */
+  dequeue(conversationId: string, messageId?: string): Promise<string[]>;
+  /** Interrupts the running turn. Messages queued behind it come back into the draft first, so a stop never starts them (§5.8). */
   interrupt(conversationId: string): Promise<void>;
   stop(conversationId: string): Promise<void>;
   /** Removes the request optimistically (the next queued one shows at once); restored when the call fails. */
@@ -264,12 +270,12 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       set({ drafts: { ...get().drafts, [conversationId]: text } });
     },
 
-    async send(conversationId, text) {
+    async send(conversationId, text, opts) {
       const body = text.trim();
       if (!body || get().sending[conversationId]) return false;
       set({ sending: { ...get().sending, [conversationId]: true } });
       try {
-        await api.conversations.send(conversationId, body);
+        await (opts ? api.conversations.send(conversationId, body, opts) : api.conversations.send(conversationId, body));
         return true;
       } catch (err) {
         notifyError("Couldn't send the message", err);
@@ -279,8 +285,22 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       }
     },
 
+    async dequeue(conversationId, messageId) {
+      try {
+        return await api.conversations.dequeue(conversationId, messageId);
+      } catch (err) {
+        notifyError("Couldn't change the queued messages", err);
+        return [];
+      }
+    },
+
     async interrupt(conversationId) {
       try {
+        if (get().sessions[conversationId]?.live?.queuedMessages?.length) {
+          const texts = await api.conversations.dequeue(conversationId);
+          const draft = get().drafts[conversationId] ?? '';
+          if (texts.length) get().setDraft(conversationId, [...texts, draft].filter((t) => t.trim()).join('\n\n'));
+        }
         await api.conversations.interrupt(conversationId);
       } catch (err) {
         notifyError("Couldn't interrupt the session", err);

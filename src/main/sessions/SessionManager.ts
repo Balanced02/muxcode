@@ -12,14 +12,14 @@ import { existsSync, promises as fsp, statSync } from 'node:fs';
 import path from 'node:path';
 import type {
   Account, AccountModel, AccountUsageState, AppSettings, BinaryInfo, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
-  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, Segment, SessionActivity, SessionSummary, SwitchPreview, SwitchWarningKind,
-  TaskItem, WorktreeRemovalPreview,
+  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, Segment, SessionActivity, SessionSummary, SwitchPreview,
+  SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
 import type { ChatItem } from '@shared/chat';
 import type { EffortLevel } from '@shared/models';
 import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
 import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
-import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions } from '@shared/ipc';
+import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions, SendOptions } from '@shared/ipc';
 import { applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type TranscriptState } from '@shared/transcript/reducer';
 import {
   applyBackgroundFrame, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState, type BackgroundState, type BackgroundTask,
@@ -191,6 +191,8 @@ interface Live {
   pendingRespawn?: { note: string };
   /** The in-flight respawn (stop + resume with new launch flags); guards against overlapping respawns. */
   respawning?: Promise<void>;
+  /** Messages sent while a turn ran, held until it ends (§5.8 message queue); mirrored to state.queuedMessages. */
+  queue: QueuedMessage[];
 }
 
 interface SpawnPlan {
@@ -465,7 +467,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   // ---------------------------------------------------------------------------------------------------------------
   // send / interrupt / stop / model / permissions
 
-  async send(conversationId: string, text: string): Promise<void> {          // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
+  async send(conversationId: string, text: string, opts: SendOptions = {}): Promise<void> {   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
     if (typeof text !== 'string' || !text.trim()) throw new Error('A message is required');
     this.assertNotDisposed();
     this.conv(conversationId);
@@ -473,9 +475,46 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     await this.ensureLoaded(live);
     await this.waitStarting(live);
     if (live.switching) throw new Error('This session is switching accounts');
+    // §5.8 message queue: while a turn runs the message waits for it to end. Written now it would take the CLI's default priority
+    // "next", which folds it into the running turn at the next tool result (TF 5.4). "Interrupt and send" stops the turn instead;
+    // the interrupted turn's end sends the message.
+    if (this.procAlive(live) && this.isTurnActive(live)) {
+      this.enqueue(live, text, opts.interrupt === true);
+      if (opts.interrupt) {
+        await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS).catch((e) => {
+          this.notice('warn', `Couldn't interrupt the running turn (${errorMessage(e)}); the message is sent when it ends`);
+        });
+      }
+      return;
+    }
     this.checkLimit(live);
     await this.ensureProcess(live, () => this.startForSend(live));
+    if (live.queue.length) {
+      // Messages still held (their turn ended while nothing could be sent, e.g. the process exited) go out first, in order.
+      this.enqueue(live, text, false);
+      this.flushQueue(live, { force: true });
+      return;
+    }
     this.writeUser(live, text);
+  }
+
+  /** conversations.dequeue (§5.8): takes one queued message (all when `messageId` is omitted) back out and returns the texts, oldest first. */
+  async dequeue(conversationId: string, messageId?: string): Promise<string[]> {
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (!live?.queue.length) return [];
+    let taken: QueuedMessage[];
+    if (messageId === undefined) {
+      taken = live.queue.splice(0);
+    } else {
+      const at = live.queue.findIndex((m) => m.id === messageId);
+      taken = at < 0 ? [] : live.queue.splice(at, 1);
+    }
+    if (taken.length) {
+      this.syncQueueState(live);
+      this.emitState(live, { summaries: false });
+    }
+    return taken.map((m) => m.text);
   }
 
   async interrupt(conversationId: string): Promise<void> {
@@ -760,6 +799,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
     }).finally(() => {
       if (live.respawning === p) live.respawning = undefined;
+      this.flushQueue(live);   // §5.8: what was queued behind the turn that triggered the respawn goes to the new process
     });
     live.respawning = p;
     return p;
@@ -1447,7 +1487,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     live = {
       id, state, tx: createTranscriptState(), loaded: false, newSegment: false, stopping: false, switching: false, turnRunning: false, authFailed: false,
-      denied: new Set(), pendingItems: new Map(), pendingRemoved: new Set(), turnWaiters: [], bg: createBackgroundState(),
+      denied: new Set(), pendingItems: new Map(), pendingRemoved: new Set(), turnWaiters: [], bg: createBackgroundState(), queue: [],
     };
     this.lives.set(id, live);
     return live;
@@ -2228,11 +2268,58 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }, () => undefined);
   }
 
-  private writeUser(live: Live, text: string, o: { handoffSummary?: boolean; autoTitle?: boolean } = {}): void {
+  /** §5.8: holds a message for the end of the running turn ("interrupt and send" ones lead, in the order they came). Emits. */
+  private enqueue(live: Live, text: string, interrupt: boolean): void {
+    const message: QueuedMessage = { id: randomUUID(), text, ts: this.now() };
+    if (interrupt) {
+      message.interrupt = true;
+      const at = live.queue.findIndex((m) => !m.interrupt);
+      live.queue.splice(at < 0 ? live.queue.length : at, 0, message);
+    } else {
+      live.queue.push(message);
+    }
+    this.syncQueueState(live);
+    this.emitState(live, { summaries: false });
+  }
+
+  private syncQueueState(live: Live): void {
+    if (live.queue.length) live.state.queuedMessages = live.queue.map((m) => ({ ...m }));
+    else delete live.state.queuedMessages;
+  }
+
+  /**
+   * §5.8: sends what the queue holds once no turn runs — an "interrupt and send" message alone (it answers the interruption), otherwise
+   * everything queued at once (the CLI merges queued prompts into one turn, TF 5.4). Nothing goes out without a process, during a turn, a
+   * start, a stop, a switch or a respawn, nor — unless `force` (the user's own send) — while limited, in error or signed out: the next turn
+   * end, respawn or send retries. Each message keeps its queue id as the frame uuid (the transcript item id).
+   */
+  private flushQueue(live: Live, o: { force?: boolean } = {}): void {
+    if (!live.queue.length || this.disposed || live.stopping || live.switching || live.respawning || live.pendingRespawn) return;
+    if (!this.procAlive(live) || this.isTurnActive(live) || live.state.phase === 'starting') return;
+    if (!o.force && (live.state.phase === 'limited' || live.state.phase === 'error' || live.authFailed)) return;
+    const batch = live.queue[0]!.interrupt ? live.queue.slice(0, 1) : live.queue.slice();
+    for (const m of batch) {
+      live.queue.splice(live.queue.indexOf(m), 1);
+      this.syncQueueState(live);
+      try {
+        this.writeUser(live, m.text, { uuid: m.id });   // emits the state (queue included)
+      } catch (e) {
+        live.queue.unshift(m);
+        this.syncQueueState(live);
+        this.emitState(live, { summaries: false });
+        this.notice('error', `Couldn't send a queued message: ${errorMessage(e)}`);
+        return;
+      }
+    }
+  }
+
+  private writeUser(live: Live, text: string, o: { handoffSummary?: boolean; autoTitle?: boolean; uuid?: string } = {}): void {
     const proc = live.proc;
-    const uuid = randomUUID();
-    // A uuid makes the frame idempotent in the reducer (§3).
-    const frame = { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', uuid };
+    const uuid = o.uuid ?? randomUUID();
+    // A uuid makes the frame idempotent in the reducer (§3). Priority "later" (TF 5.4): the CLI never folds it into a turn already running
+    // (the default "next" does, at the next tool result); with no turn running it starts one at once. So a race with MuxCode's own turn
+    // tracking can't turn a message into a mid-turn interruption either (§5.8 message queue).
+    const frame = { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', uuid, priority: 'later' };
     if (!proc || !proc.trySend(frame)) throw new Error('Claude Code is not accepting input (the process has exited)');
     let changed = applyFrame(live.tx, frame, { segmentIndex: live.segment?.index ?? 0, now: this.now() });
     if (o.handoffSummary) {
@@ -2558,7 +2645,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return;
     }
     if (live.state.phase !== phase || state === 'idle') this.emitState(live);
-    if (state === 'idle') this.maybeRunPendingRespawn(live);   // a deferred bypass respawn runs at the idle boundary
+    if (state === 'idle') {
+      this.maybeRunPendingRespawn(live);   // a deferred bypass respawn runs at the idle boundary
+      this.flushQueue(live);
+    }
   }
 
   private onResult(live: Live, frame: Record<string, any>): void {
@@ -2601,6 +2691,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.emitState(live);
     this.maybeRunPendingRespawn(live);   // a bypass switch deferred mid-turn respawns now that the turn ended (never mid-turn)
     this.refreshContextWindow(live);
+    this.flushQueue(live);               // §5.8: messages queued during the turn go out now (after a respawn instead, when one started)
     void this.afterTurn(live);
   }
 

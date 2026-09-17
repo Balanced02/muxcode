@@ -179,6 +179,56 @@ export function createSessionMock(ctx: MockContext): SessionMock {
     };
   };
 
+  /** A user message starts a scripted turn (SessionManager.writeUser): the item, the §9.4 auto-title, the running phase. */
+  const startTurn = (c: Conversation, messages: { id?: string; text: string }[]) => {
+    const id = c.id;
+    const state = ctx.liveState(c);
+    const segmentIndex = Math.max(0, c.segments.length - 1);
+    const turn = ctx.uuid().slice(0, 8);
+    ctx.pushItems(id, messages.map((m, i) => ({
+      kind: 'user' as const, id: i === messages.length - 1 ? `u-${turn}` : (m.id ?? `u-${ctx.uuid().slice(0, 8)}`), text: m.text, ts: ctx.now(), segmentIndex,
+      ...(m.text.trim() === CONTINUE_PROMPT ? { synthetic: true } : {}),
+    })));
+    const first = messages[0]!.text;
+    // §9.4 auto-title: the first prompt, one line of at most 80 characters, while the title was never set by the user.
+    if ((c as { titleSource?: string }).titleSource !== 'user' && (!c.title || c.title === 'New session') && first.trim() !== CONTINUE_PROMPT) {
+      c.title = first.trim().split('\n', 1)[0]!.replace(/\s+/g, ' ').slice(0, 80);
+      ctx.emitSummaries();
+    }
+    ctx.touch(c);
+    setPhase(c, { phase: 'running', pid: state.pid ?? 48_900 });
+    runTurn(c, turn, messages.map((m) => m.text).join('\n\n'), segmentIndex);
+  };
+
+  /** §5.8 message queue: once the turn ends, an "interrupt and send" message goes alone, otherwise everything queued in one turn. */
+  const flushQueue = (c: Conversation) => {
+    const s = ctx.liveState(c);
+    const queued = s.queuedMessages ?? [];
+    if (!queued.length || s.phase !== 'idle') return;
+    const batch = queued[0]!.interrupt ? queued.slice(0, 1) : queued.slice();
+    const rest = queued.slice(batch.length);
+    ctx.setLive({ ...s, queuedMessages: rest.length ? rest : undefined });
+    startTurn(c, batch);
+  };
+
+  /** Interrupts the running scripted turn (SessionManager.interrupt): open items finish, a note marks it, the session idles. */
+  const interruptTurn = (c: Conversation) => {
+    const id = c.id;
+    cancelTimers(id);
+    const s = ctx.liveState(c);
+    const touched: ChatItem[] = [];
+    for (const it of itemsOf(id)) {
+      if ((it.kind === 'assistant_text' || it.kind === 'thinking') && it.streaming) touched.push({ ...it, streaming: false });
+      else if (it.kind === 'tool_use' && it.status === 'running') touched.push({ ...it, status: 'error', result: { text: 'Interrupted by user', isError: true } });
+    }
+    for (const p of s.pendingPermissions) waiting.delete(p.requestId);
+    if (touched.length || s.phase === 'running' || s.phase === 'requires_action') {
+      touched.push({ kind: 'system_note', id: `note-${ctx.uuid().slice(0, 8)}`, level: 'info', text: 'Interrupted by user', ts: ctx.now(), segmentIndex: Math.max(0, c.segments.length - 1) });
+    }
+    if (touched.length) ctx.pushItems(id, touched);
+    ctx.setLive({ ...s, phase: 'idle', pendingPermissions: [] });
+  };
+
   const finishTurn = (c: Conversation, turn: string, segmentIndex: number, text: string, delay = 200) => {
     const seq = sequence(c.id);
     seq.step(delay, () => undefined);
@@ -189,6 +239,7 @@ export function createSessionMock(ctx: MockContext): SessionMock {
       const s = ctx.liveState(c);
       setPhase(c, { phase: s.pendingPermissions.length ? 'requires_action' : 'idle', contextTokens: (s.contextTokens ?? 12_000) + 1_800 });
       ctx.touch(c);
+      flushQueue(c);
     });
   };
 
@@ -342,42 +393,43 @@ export function createSessionMock(ctx: MockContext): SessionMock {
       ctx.emitSummaries();
       return ctx.reply(undefined);
     },
-    send: (id, text) => {
+    send: (id, text, opts) => {
       const c = ctx.findConversation(id);
       const state = ctx.liveState(c);
       const account = ctx.accountById(state.accountId);
+      const busy = state.phase === 'running' || state.phase === 'starting' || state.phase === 'requires_action';
+      if (busy) {
+        // §5.8 message queue: held until the running turn ends; "interrupt and send" leads and stops the turn.
+        const message = { id: ctx.uuid(), text, ts: ctx.now(), ...(opts?.interrupt ? { interrupt: true } : {}) };
+        const queued = [...(state.queuedMessages ?? [])];
+        const at = opts?.interrupt ? queued.findIndex((m) => !m.interrupt) : -1;
+        queued.splice(at < 0 ? queued.length : at, 0, message);
+        ctx.setLive({ ...state, queuedMessages: queued });
+        if (opts?.interrupt) {
+          interruptTurn(c);
+          flushQueue(c);
+        }
+        return ctx.reply(undefined);
+      }
       if (state.phase === 'limited') return ctx.fail(`${account?.alias ?? 'This account'} isn't available for new requests`);
       if (account && (account.status === 'needs_signin' || account.status === 'error')) return ctx.fail(`${account.alias} needs to be connected again`);
-      const segmentIndex = Math.max(0, c.segments.length - 1);
-      const turn = ctx.uuid().slice(0, 8);
-      const busy = state.phase === 'running' || state.phase === 'starting' || state.phase === 'requires_action';
-      ctx.pushItems(id, [{ kind: 'user', id: `u-${turn}`, text, ts: ctx.now(), segmentIndex, ...(text.trim() === CONTINUE_PROMPT ? { synthetic: true } : {}) }]);
-      // §9.4 auto-title: the first prompt, one line of at most 80 characters, while the title was never set by the user.
-      if ((c as { titleSource?: string }).titleSource !== 'user' && (!c.title || c.title === 'New session') && text.trim() !== CONTINUE_PROMPT) {
-        c.title = text.trim().split('\n', 1)[0]!.replace(/\s+/g, ' ').slice(0, 80);
-        ctx.emitSummaries();
-      }
-      ctx.touch(c);
-      if (busy) return ctx.reply(undefined);   // queued behind the running turn (the CLI takes it after the current one)
-      setPhase(c, { phase: 'running', pid: state.pid ?? 48_900 });
-      runTurn(c, turn, text, segmentIndex);
+      startTurn(c, [...(state.queuedMessages ?? []), { text }]);
+      if (state.queuedMessages?.length) ctx.setLive({ ...ctx.liveState(c), queuedMessages: undefined });
       return ctx.reply(undefined);
     },
-    interrupt: (id) => {
+    dequeue: (id, messageId) => {
       const c = ctx.findConversation(id);
-      cancelTimers(id);
       const s = ctx.liveState(c);
-      const touched: ChatItem[] = [];
-      for (const it of itemsOf(id)) {
-        if ((it.kind === 'assistant_text' || it.kind === 'thinking') && it.streaming) touched.push({ ...it, streaming: false });
-        else if (it.kind === 'tool_use' && it.status === 'running') touched.push({ ...it, status: 'error', result: { text: 'Interrupted by user', isError: true } });
+      const queued = s.queuedMessages ?? [];
+      const taken = messageId === undefined ? queued : queued.filter((m) => m.id === messageId);
+      if (taken.length) {
+        const rest = queued.filter((m) => !taken.includes(m));
+        ctx.setLive({ ...s, queuedMessages: rest.length ? rest : undefined });
       }
-      for (const p of s.pendingPermissions) waiting.delete(p.requestId);
-      if (touched.length || s.phase === 'running' || s.phase === 'requires_action') {
-        touched.push({ kind: 'system_note', id: `note-${ctx.uuid().slice(0, 8)}`, level: 'info', text: 'Interrupted by user', ts: ctx.now(), segmentIndex: Math.max(0, c.segments.length - 1) });
-      }
-      if (touched.length) ctx.pushItems(id, touched);
-      ctx.setLive({ ...s, phase: 'idle', pendingPermissions: [] });
+      return ctx.reply(taken.map((m) => m.text));
+    },
+    interrupt: (id) => {
+      interruptTurn(ctx.findConversation(id));
       return ctx.reply(undefined);
     },
     stop: (id) => {

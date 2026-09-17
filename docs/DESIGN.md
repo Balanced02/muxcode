@@ -212,7 +212,13 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 - **Composer:**
   - `surface` card with `border`, radius 12.
   - Placeholder "Ask Claude to change something…" (13.5 text-3).
-  - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a round 28 px `primary` send button with an up-arrow. While running it becomes a stop square.
+  - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a round 28 px `primary` send button with an up-arrow. While running it becomes a stop square; once something is typed, the up-arrow button (**Queue**) sits beside it again.
+  - **Message queue (MuxCode addition; ARCHITECTURE §5.8 · §6):** while Claude works the placeholder reads "Claude is working — ↵ queues a
+    message, ⌘↵ interrupts and sends". Queued messages sit above the attachments as compact rows (26 px, radius 7, dashed `border-strong`,
+    `surface` fill — `surface-2` in light): a 11 px clock glyph (text-3) and "Queued" 10.5/500 text-3 — or a `primary` return glyph and
+    "Next" for one that interrupted the turn — then the message in 12 text-2 truncated to one line, and 20 px ghost icon buttons: **Send now**
+    (return glyph; only while a turn runs; interrupts it), **Edit** (pencil; back into the input) and **Remove** (x). ↑ in an empty input
+    takes them all back for editing, and Stop puts them back into the input instead of sending them.
   - **Drag-to-upload (MuxCode addition; ARCHITECTURE §6):** dragging files over the card reveals a dashed `primary` drop zone filling it, with
     "Drop files to attach" (13 text-2) centred over a `surface-2` wash (~92% opacity; both themes). Dropped files become **attachment chips** under
     the textarea — the same chips `@`-mentions use (mono filename, an `x` to remove; an image gets the image glyph, as when picked) — de-duped
@@ -478,6 +484,8 @@ A section in Settings, in the design language (no .pen artboard).
   | ⌘O | Mission Control |
   | ⌘, | Settings |
   | ⌘1…5 | Chat / Files / Git / Tasks / Terminal |
-  | ↵ | Send (⇧↵ adds a newline) |
-  | esc | Interrupt when focused in a running session |
+  | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
+  | ⌘↵ | While a turn runs: interrupt it and send the message |
+  | ↑ | In an empty composer: take queued messages back for editing |
+  | esc | Interrupt when focused in a running session (queued messages return to the composer) |
 - **Focus ring:** 2 px `primary` at 60% with a 1 px offset.

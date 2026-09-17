@@ -280,6 +280,88 @@ describe('listModels + context window (EXTRAS_SPEC Features 1-2)', () => {
   });
 });
 
+describe('message queue (§5.8)', () => {
+  const userFrames = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls.map((c) => c[0] as Record<string, any>).filter((f) => f?.type === 'user');
+
+  async function slowTurn(ms: string): Promise<{ id: string; sent: { mock: { calls: unknown[][] } } }> {
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = ms;
+    setScenario(H.defaultProfile.dir, 'slow');
+    const sent = vi.spyOn(ClaudeProcess.prototype, 'trySend');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'Take your time');
+    await H.waitFor(() => H.state(conv.id)?.phase === 'running', 'the slow turn');
+    setScenario(H.defaultProfile.dir, null);   // what the queue sends later runs as a normal turn
+    return { id: conv.id, sent };
+  }
+
+  it('holds a message sent while a turn runs and sends it when the turn ends (priority later, its queue id as the uuid)', async () => {
+    const { id, sent } = await slowTurn('3000');
+    await H.sm.send(id, 'Also update the README');
+    const queued = H.state(id)?.queuedMessages;
+    expect(queued?.map((m) => m.text)).toEqual(['Also update the README']);
+    // Not written: with the CLI's default priority it would be folded into the running turn at the next tool result (TF 5.4).
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time']);
+    expect(texts(H.items(id), 'user')).toEqual(['Take your time']);
+
+    await H.waitFor(() => ofKind(H.items(id), 'turn_result').length === 2 && H.state(id)?.phase === 'idle', 'the queued turn');
+    const frames = userFrames(sent);
+    expect(frames.map((f) => f.message.content)).toEqual(['Take your time', 'Also update the README']);
+    expect(frames.every((f) => f.priority === 'later')).toBe(true);
+    expect(frames[1]!.uuid).toBe(queued![0]!.id);
+    expect(H.state(id)?.queuedMessages).toBeUndefined();
+    const items = H.items(id);
+    expect(texts(items, 'user')).toEqual(['Take your time', 'Also update the README']);
+    expect(items.findIndex((i) => i.kind === 'user' && i.text === 'Also update the README')).toBeGreaterThan(items.findIndex((i) => i.kind === 'turn_result'));
+  });
+
+  it('"interrupt and send" stops the running turn and sends that message first, alone; what was queued before follows', async () => {
+    const { id, sent } = await slowTurn('20000');
+    await H.sm.send(id, 'Also update the README');
+    await H.sm.send(id, 'Stop, fix the build first', { interrupt: true });
+    // As it was queued (the state enqueue emitted, before the interrupt was even sent) it led the queue. Reading the current state here
+    // would race the interrupted turn's end, which may already have sent it.
+    const queuedStates = H.events.flatMap((e) => (e.type === 'session.state' && e.state.conversationId === id && e.state.queuedMessages ? [e.state.queuedMessages] : []));
+    expect(queuedStates.find((q) => q.some((m) => m.interrupt))?.map((m) => [m.text, m.interrupt === true]))
+      .toEqual([['Stop, fix the build first', true], ['Also update the README', false]]);
+    await H.waitFor(() => ofKind(H.items(id), 'turn_result').length === 3 && H.state(id)?.phase === 'idle', 'the interrupted turn and both queued turns');
+    expect(ofKind(H.items(id), 'turn_result')[0]!.isError).toBe(true);   // the slow turn was interrupted
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time', 'Stop, fix the build first', 'Also update the README']);
+    expect(H.state(id)?.queuedMessages).toBeUndefined();
+  });
+
+  it('dequeue takes queued messages back so they are never sent: one by id, or all of them', async () => {
+    const { id, sent } = await slowTurn('20000');
+    for (const t of ['First follow-up', 'Second follow-up', 'Third follow-up']) await H.sm.send(id, t);
+    const second = H.state(id)!.queuedMessages![1]!;
+    expect(await H.sm.dequeue(id, second.id)).toEqual(['Second follow-up']);
+    expect(await H.sm.dequeue(id, 'no-such-message')).toEqual([]);
+    expect(H.state(id)?.queuedMessages?.map((m) => m.text)).toEqual(['First follow-up', 'Third follow-up']);
+    expect(await H.sm.dequeue(id)).toEqual(['First follow-up', 'Third follow-up']);
+    expect(H.state(id)?.queuedMessages).toBeUndefined();
+
+    await H.sm.interrupt(id);
+    await H.waitFor(() => H.state(id)?.phase === 'idle' && ofKind(H.items(id), 'turn_result').length === 1, 'the interrupted turn');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time']);
+  });
+
+  it('a stop keeps the queue without sending it; the next send goes out after what was queued, in order', async () => {
+    const { id, sent } = await slowTurn('20000');
+    await H.sm.send(id, 'First follow-up');
+    await H.sm.send(id, 'Second follow-up');
+    await H.sm.stop(id);
+    expect(H.state(id)?.phase).toBe('closed');
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time']);
+    expect(H.state(id)?.queuedMessages?.map((m) => m.text)).toEqual(['First follow-up', 'Second follow-up']);
+
+    await H.sm.send(id, 'Now carry on');
+    await H.waitFor(() => H.state(id)?.phase === 'idle' && ofKind(H.items(id), 'turn_result').length === 4, 'the three sent turns');
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time', 'First follow-up', 'Second follow-up', 'Now carry on']);
+    expect(H.state(id)?.queuedMessages).toBeUndefined();
+  });
+});
+
 describe('limits', () => {
   it('limit_on_first_turn on the Team profile: phase limited, one limit item, segment ended, usage block, activity, notification', async () => {
     setScenario(H.workProfile.dir, 'limit_on_first_turn');

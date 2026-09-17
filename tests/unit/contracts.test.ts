@@ -14,14 +14,14 @@ import type {
   SegmentEndReason, SessionActivity, SessionSummary, ShellAliasInfo, SwitchPreview, TaskItem, UsageSnapshot, UsageWindow,
   WorktreeInfo, WorktreeRemovalPreview,
 } from '@shared/models';
-import type { AccountModel, EffortLevel, SwitchEffort, SwitchWarningKind } from '@shared/models';
+import type { AccountModel, EffortLevel, QueuedMessage, SwitchEffort, SwitchWarningKind } from '@shared/models';
 import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
 import type { ChatItem } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
 import type {
   ContinueOnOptions, CreateConversationOptions, EarlierHistory, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
-  OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, ShellAliasPreview, TerminalOpenOptions,
+  OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, SendOptions, ShellAliasPreview, TerminalOpenOptions,
 } from '@shared/ipc';
 import { IPC_CHANNELS, splitChannel } from '@shared/ipc';
 import type { GetUsageResponse, HostControlRequest, InitializeResponse, SystemInitFrame } from '@shared/protocol';
@@ -184,7 +184,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 27, git: 8, files: 3, activity: 1, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 28, git: 8, files: 3, activity: 1, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -210,6 +210,12 @@ describe('ARCHITECTURE §4 IPC', () => {
     // full model catalog (EXTRAS_SPEC Feature 2; list_models on the live process, else the account's cached models)
     expectTypeOf<C['listModels']>().toEqualTypeOf<(id: string) => Promise<AccountModel[]>>();
     expectTypeOf<C['setUltracode']>().toEqualTypeOf<(id: string, on: boolean) => Promise<void>>();
+    // message queue (§5.8): a send while a turn runs is held until it ends; interrupt: true stops the turn and sends first
+    expectTypeOf<SendOptions>().toEqualTypeOf<{ interrupt?: boolean }>();
+    expectTypeOf<C['send']>().toEqualTypeOf<(id: string, text: string, opts?: SendOptions) => Promise<void>>();
+    expectTypeOf<C['dequeue']>().toEqualTypeOf<(id: string, messageId?: string) => Promise<string[]>>();
+    expectTypeOf<LiveSessionState['queuedMessages']>().toEqualTypeOf<QueuedMessage[] | undefined>();
+    expectTypeOf<QueuedMessage>().toEqualTypeOf<{ id: string; text: string; ts: number; interrupt?: boolean }>();
     expectTypeOf<ContinueOnOptions>().toEqualTypeOf<{ mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }>();
     expectTypeOf<C['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
     expectTypeOf<C['handoffPreview']>().toEqualTypeOf<(id: string, toAccountId: AccountId) => Promise<HandoffPreview>>();
@@ -549,7 +555,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['assertWorktreeRemovable']>().toEqualTypeOf<(conversationId: string, opts?: RemoveWorktreeOptions) => Promise<void>>();
     expectTypeOf<M['assertCanContinueOn']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o: ContinueOnOptions) =>
       { mode: HandoffMode; to: Account; fromId: string | undefined }>();
-    expectTypeOf<M['send']>().toEqualTypeOf<(conversationId: string, text: string) => Promise<void>>();
+    expectTypeOf<M['send']>().toEqualTypeOf<(conversationId: string, text: string, opts?: SendOptions) => Promise<void>>();
+    expectTypeOf<M['dequeue']>().toEqualTypeOf<(conversationId: string, messageId?: string) => Promise<string[]>>();
     expectTypeOf<M['interrupt']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['stop']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['setModel']>().toEqualTypeOf<(conversationId: string, model: string) => Promise<void>>();

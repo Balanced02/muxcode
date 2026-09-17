@@ -3,6 +3,7 @@
 // @-mentions, stop while running (esc interrupts), disabled when the account can't take requests.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LiveSessionState, QueuedMessage } from '@shared/models';
 import { Composer, activeMention } from '../../../../src/renderer/src/components/session/Composer';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
@@ -189,5 +190,92 @@ describe('Composer', () => {
     });
     expect(textarea().value).toBe('Keep me');
     expect(useSessionStore.getState().sending[CONV]).toBe(false);
+  });
+});
+
+describe('message queue (§5.8)', () => {
+  const liveWith = (queuedMessages?: QueuedMessage[]): LiveSessionState => ({
+    conversationId: CONV, phase: 'running', mode: 'chat', accountId: ACCOUNTS.work.id, permissionMode: 'default', pendingPermissions: [],
+    ...(queuedMessages ? { queuedMessages } : {}),
+  });
+  const seed = (live: LiveSessionState) => useSessionStore.setState({ sessions: { [CONV]: { status: 'ready', items: [], index: {}, live } } });
+  const QUEUED: QueuedMessage[] = [{ id: 'q1', text: 'Also update the README', ts: 1 }, { id: 'q2', text: 'Run the tests', ts: 2 }];
+
+  it('while a turn runs: only Stop until something is typed, then Stop + Queue; ↵ queues, ⌘↵ interrupts and sends', async () => {
+    const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    expect(screen.queryByRole('button', { name: 'Queue message' })).toBeNull();
+    expect(textarea().placeholder).toContain('↵ queues a message, ⌘↵ interrupts and sends');
+    type('Also update the README');
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Queue message' })).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter' });
+    });
+    expect(send).toHaveBeenLastCalledWith(CONV, 'Also update the README');   // main queues it behind the running turn
+    expect(textarea().value).toBe('');
+
+    type('Stop, fix the build first');
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter', metaKey: true });
+    });
+    expect(send).toHaveBeenLastCalledWith(CONV, 'Stop, fix the build first', { interrupt: true });
+  });
+
+  it('lists queued messages; Edit puts one back into the draft, Send now sends it with interrupt, Remove drops it', async () => {
+    const dequeue = vi.spyOn(api.conversations, 'dequeue').mockImplementation(async (_id, messageId) => QUEUED.filter((m) => m.id === messageId).map((m) => m.text));
+    const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
+    seed(liveWith(QUEUED));
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    const rows = screen.getAllByTestId('queued-message');
+    expect(rows.map((r) => r.textContent)).toEqual(['QueuedAlso update the README', 'QueuedRun the tests']);
+
+    await act(async () => {
+      fireEvent.click(within(rows[0]!).getByRole('button', { name: 'Edit queued message' }));
+    });
+    expect(dequeue).toHaveBeenLastCalledWith(CONV, 'q1');
+    expect(textarea().value).toBe('Also update the README');
+
+    await act(async () => {
+      fireEvent.click(within(rows[1]!).getByRole('button', { name: 'Send now (interrupts the turn)' }));
+    });
+    expect(dequeue).toHaveBeenLastCalledWith(CONV, 'q2');
+    expect(send).toHaveBeenCalledWith(CONV, 'Run the tests', { interrupt: true });
+
+    await act(async () => {
+      fireEvent.click(within(rows[0]!).getByRole('button', { name: 'Remove from queue' }));
+    });
+    expect(dequeue).toHaveBeenLastCalledWith(CONV, 'q1');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('Stop brings the queued messages back into the draft (before what is typed) and only then interrupts', async () => {
+    const dequeue = vi.spyOn(api.conversations, 'dequeue').mockResolvedValue(QUEUED.map((m) => m.text));
+    const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);
+    seed(liveWith(QUEUED));
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    type('half typed');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    });
+    expect(dequeue).toHaveBeenCalledWith(CONV);
+    expect(interrupt).toHaveBeenCalledWith(CONV);
+    expect(dequeue.mock.invocationCallOrder[0]!).toBeLessThan(interrupt.mock.invocationCallOrder[0]!);
+    expect(textarea().value).toBe('Also update the README\n\nRun the tests\n\nhalf typed');
+  });
+
+  it('↑ on an empty composer takes every queued message back for editing; no queue, no Send now when nothing runs', async () => {
+    const dequeue = vi.spyOn(api.conversations, 'dequeue').mockResolvedValue(QUEUED.map((m) => m.text));
+    seed(liveWith(QUEUED));
+    const { rerender } = render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'ArrowUp' });
+    });
+    expect(dequeue).toHaveBeenCalledWith(CONV, undefined);
+    expect(textarea().value).toBe('Also update the README\n\nRun the tests');
+
+    rerender(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
+    expect(screen.queryByRole('button', { name: 'Send now (interrupts the turn)' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Remove from queue' })).toHaveLength(2);
   });
 });

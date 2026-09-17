@@ -255,7 +255,8 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         await closeTerminalsOf(id);
         await sessions.remove(id);
       },
-      send: (id, text) => sessions.send(id, text),
+      send: (id, text, opts) => sessions.send(id, text, { interrupt: opts?.interrupt === true }),
+      dequeue: (id, messageId) => sessions.dequeue(id, typeof messageId === 'string' ? messageId : undefined),
       interrupt: (id) => sessions.interrupt(id),
       stop: (id) => sessions.stop(id),
       setModel: (id, model) => sessions.setModel(id, model),

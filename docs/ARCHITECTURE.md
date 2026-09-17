@@ -378,6 +378,13 @@ export interface LiveSessionState {
   lastError?: string;
   mcpServers?: McpServerInfo[];    // from the running process's system/init.mcp_servers (live status)
   backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
+  queuedMessages?: QueuedMessage[];  // messages sent while a turn ran, held by MuxCode until it ends (oldest first; "interrupt and send" ones lead); absent when none. §5.8
+}
+export interface QueuedMessage {
+  id: string;            // becomes the user frame's uuid (and so the transcript item id) once sent
+  text: string;
+  ts: number;            // when it was queued (epoch ms)
+  interrupt?: boolean;   // "interrupt and send": the running turn was interrupted for it; it goes out alone, before the rest
 }
 
 export type TerminalKind = 'shell' | 'claude';
@@ -766,7 +773,8 @@ export interface MuxApi {
     rename(id: string, title: string): Promise<Conversation>;
     archive(id: string): Promise<void>;
     remove(id: string): Promise<void>;                                  // app record only: stops the session; transcripts/worktrees stay
-    send(id: string, text: string): Promise<void>;
+    send(id: string, text: string, opts?: SendOptions): Promise<void>;  // SendOptions { interrupt?: boolean }. While a turn runs the message is QUEUED (LiveSessionState.queuedMessages) and sent when the turn ends; interrupt: true interrupts the turn and sends it first (§5.8)
+    dequeue(id: string, messageId?: string): Promise<string[]>;        // takes one queued message (every one when omitted) back out of the queue; returns the texts, oldest first ([] when none)
     interrupt(id: string): Promise<void>;
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
@@ -1501,7 +1509,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   constructor(o: SessionManagerOptions);
   create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;   // conversations.create
   open(conversationId: string, opts?: { limit?: number }): Promise<OpenConversationResult>;   // limit: historyWindow page + earlier
-  send(conversationId: string, text: string): Promise<void>;          // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
+  send(conversationId: string, text: string, opts?: SendOptions): Promise<void>;   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile); queues while a turn runs (message queue below)
+  dequeue(conversationId: string, messageId?: string): Promise<string[]>;         // message queue: takes one queued message (all when omitted) back out, texts oldest first
   interrupt(conversationId: string): Promise<void>;
   stop(conversationId: string): Promise<void>;                         // interrupt if running, closeInput, wait, release lock
   setModel(conversationId: string, model: string): Promise<void>;
@@ -1702,6 +1711,24 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
     token-count API calls; skipped while starting or switching, a reply from a replaced process is dropped) — and (c) in the switch preview's
     `contextTokens(live, conv)` path, which keeps the full count. `setModel` with no live process, and `continueOn`, clear both (a new model or
     account can resolve another window) until the next turn reads them again. The account-chip usage popover (§6, DESIGN §4) reads them.
+- **Message queue (TF 5.4; DESIGN §4 Composer).** A message written to the CLI while a turn runs would take its default priority `next`
+  and be folded into that turn at the next tool result — redirecting work already under way. So MuxCode holds it instead:
+  - `send(id, text)` while a turn is active (`isTurnActive`: `turnRunning` or phase running / requires_action) on a live process appends a
+    `QueuedMessage` to `live.queue` (mirrored to `live.state.queuedMessages`, emitted) and writes nothing. `send(id, text, { interrupt: true })`
+    inserts it ahead of every plain queued message (behind earlier "interrupt and send" ones), then sends the `interrupt` control request;
+    a failed interrupt leaves it queued with a `warn` notice.
+  - `flushQueue` sends once no turn runs — at the end of `onResult`, on `session_state_changed: idle`, and when a respawn settles: a leading
+    "interrupt and send" message alone (it answers the interruption), otherwise everything queued at once (the CLI merges them into one
+    turn). Each goes through `writeUser` with its queue id as the frame uuid (so the transcript item appears only when it is really sent, after
+    the previous turn's output). Nothing goes out without a process, during a turn, a start, a stop, a switch or a respawn, nor while
+    limited, in error or signed out; the next turn end, respawn or send retries. A write that fails puts the message back with an `error` notice.
+  - A `send` with no turn running on a session whose queue still holds messages (their turn ended while nothing could go out, e.g. the
+    process exited or was stopped) appends the new message and sends the whole queue first, in order.
+  - `dequeue(id, messageId?)` takes one message (or all) back out and returns the texts, oldest first — the composer's Edit / Remove, ↑, and
+    Stop (the renderer store's `interrupt` dequeues everything into the draft BEFORE interrupting, so a stop never starts the queued turn;
+    `stop`, `continueOn` and respawns keep the queue).
+  - Every host `user` frame carries `priority: "later"` (TF 5.4): with no turn running it starts one at once, and a race with MuxCode's own
+    turn tracking can never fold a message into a turn that has just started.
 - **Permission modes / bypass (TF 5.9):** `setPermissionMode(id, mode)` stores `Conversation.permissionMode` and, when a process is live,
   sends `set_permission_mode {mode}`, EXCEPT for bypass:
   - `mode === 'bypassPermissions'` while `!settings.allowBypassPermissions` → reject with "Enable 'Allow bypass permissions' in Settings ›
@@ -2486,6 +2513,14 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   Usage comes from the `usageStore` for the session's current account (`sessionAccountId`); context from the live session state. A footer
   "See detailed breakdown" opens the Accounts page for that account. The mock live state carries `contextWindow`/`autoCompactPct` so the popover
   renders under `npm run dev`.
+- **Composer message queue (renderer-session; `session/Composer`; §5.8 · DESIGN §4).** While a turn runs the textarea stays usable: ↵ (or the
+  Queue button, which joins Stop once something is typed) sends with no options, which main queues; ⌘↵ sends with `{ interrupt: true }`.
+  The placeholder says so ("Claude is working — ↵ queues a message, ⌘↵ interrupts and sends"). `LiveSessionState.queuedMessages` renders as a
+  list above the attachments (`data-testid="queued-messages"`, one `queued-message` row each: a clock glyph and "Queued", or "Next" for an
+  "interrupt and send" one, the text truncated with the full text as title) with **Send now** (only while a turn runs: `dequeue` then `send`
+  with interrupt), **Edit** (`dequeue` into the draft, after what is typed) and **Remove** (`dequeue`). ↑ on an empty composer takes every
+  queued message back into the draft. Stop / esc (and the palette's Stop / Interrupt) go through `sessionStore.interrupt`, which puts the
+  queued texts back into the draft before what is typed and only then interrupts. The mock queues and flushes the same way.
 - **Composer drag-to-upload (renderer-session; `session/Composer`; DESIGN §4 · §6.1).** The composer surface (the card around the textarea)
   accepts a file drag: on `dragover` with files (`isFileDrag`, reused from `home/projectActions`) it shows a dashed "Drop files to attach"
   overlay; on `drop` it resolves each file's path with the preload `pathForFile` (as `droppedPaths` does) and adds it as a `ComposerAttachment`

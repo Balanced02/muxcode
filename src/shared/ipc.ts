@@ -27,6 +27,12 @@ export interface CreateConversationOptions {
 export interface ContinueOnOptions { mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }
 
 /**
+ * conversations.send options (ARCHITECTURE §5.8 message queue). While a turn runs a message is queued until the turn ends; `interrupt`
+ * interrupts that turn instead and sends the message as soon as it has stopped (before anything else queued).
+ */
+export interface SendOptions { interrupt?: boolean }
+
+/**
  * git.removeWorktree options. `force` deletes changed and ignored files, but only those the user reviewed: `expected` is the
  * WorktreeRemovalPreview the confirmation listed (required with `force`). Main refuses when the worktree now holds a changed or
  * ignored path that is not in it ("The worktree changed since you reviewed it").
@@ -104,7 +110,8 @@ export interface MuxApi {
     rename(id: string, title: string): Promise<Conversation>;
     archive(id: string): Promise<void>;
     remove(id: string): Promise<void>;                                   // app record only: stops the session; transcripts/worktrees stay
-    send(id: string, text: string): Promise<void>;
+    send(id: string, text: string, opts?: SendOptions): Promise<void>;  // queued while a turn runs (LiveSessionState.queuedMessages); opts.interrupt interrupts it and sends first
+    dequeue(id: string, messageId?: string): Promise<string[]>;        // takes one queued message (all when omitted) back out; returns the texts, oldest first
     interrupt(id: string): Promise<void>;
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
@@ -276,6 +283,7 @@ export const IPC_CHANNELS = [
   'conversations:archive',
   'conversations:remove',
   'conversations:send',
+  'conversations:dequeue',
   'conversations:interrupt',
   'conversations:stop',
   'conversations:setModel',

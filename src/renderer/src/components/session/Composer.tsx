@@ -1,6 +1,7 @@
-import { ArrowUp, AtSign, FileCode, GitBranch, ImageIcon, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, AtSign, Clock3, CornerDownLeft, FileCode, GitBranch, ImageIcon, Paperclip, Pencil, Square, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
-import type { Account, FileEntry } from '@shared/models';
+import type { SendOptions } from '@shared/ipc';
+import type { Account, FileEntry, QueuedMessage } from '@shared/models';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { useSessionStore } from '../../state/sessionStore';
@@ -58,6 +59,9 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const send = useSessionStore((s) => s.send);
   const interrupt = useSessionStore((s) => s.interrupt);
   const sending = useSessionStore((s) => !!s.sending[conversationId]);
+  const dequeue = useSessionStore((s) => s.dequeue);
+  // §5.8 message queue: what was sent while the turn runs, waiting for it to end.
+  const queued = useSessionStore((s) => s.sessions[conversationId]?.live?.queuedMessages);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [dropActive, setDropActive] = useState(false);
   const dragDepth = useRef(0);
@@ -149,10 +153,10 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
 
   const canSend = !disabled && !sending && (draft.trim() !== '' || attachments.length > 0);
 
-  const submit = async () => {
+  const submit = async (opts?: SendOptions) => {
     if (!canSend) return;
     const text = composePrompt(draft, attachments.map((a) => a.path));
-    const ok = await send(conversationId, text);
+    const ok = await send(conversationId, text, opts);
     if (ok) {
       setDraft(conversationId, '');
       setAttachments([]);
@@ -201,14 +205,34 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       }
       return;
     }
+    // ↑ on an empty composer takes the queued messages back for editing (like the Claude Code TUI).
+    if (e.key === 'ArrowUp' && !e.shiftKey && !e.metaKey && !e.altKey && draft === '' && attachments.length === 0 && queued?.length) {
+      e.preventDefault();
+      void editQueued();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       if (draft.trim() === '' && attachments.length === 0) {
         if (!awaitingPermission) e.preventDefault();   // ↵ on an empty composer allows a waiting permission request
         return;
       }
       e.preventDefault();
-      void submit();
+      // While a turn runs ↵ queues the message (§5.8); ⌘↵ interrupts the turn and sends it first.
+      void submit(e.metaKey || e.ctrlKey ? { interrupt: true } : undefined);
     }
+  };
+
+  /** Puts queued text back into the draft (after what is typed) and takes it out of the queue: one message, or all of them. */
+  const editQueued = async (m?: QueuedMessage) => {
+    const texts = await dequeue(conversationId, m?.id);
+    if (!texts.length) return;
+    const current = useSessionStore.getState().drafts[conversationId] ?? '';
+    setDraft(conversationId, [current, ...texts].filter((t) => t.trim()).join('\n\n'));
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+  const sendQueuedNow = async (m: QueuedMessage) => {
+    const [text] = await dequeue(conversationId, m.id);
+    if (text !== undefined) await send(conversationId, text, { interrupt: true });
   };
 
   const onChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
@@ -312,6 +336,15 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                 </span>
               </div>
             )}
+            {queued && queued.length > 0 && (
+              <QueuedList
+                messages={queued}
+                canSendNow={!!running && !busy && !disabled}
+                onSendNow={(m) => void sendQueuedNow(m)}
+                onEdit={(m) => void editQueued(m)}
+                onRemove={(m) => void dequeue(conversationId, m.id)}
+              />
+            )}
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-1.5" aria-label="Attached files">
                 {attachments.map((a) => (
@@ -343,7 +376,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               disabled={disabled}
               aria-label="Message Claude"
               data-permission-keys="composer"
-              placeholder={disabledReason ?? 'Ask Claude to change something…'}
+              placeholder={disabledReason ?? (running ? 'Claude is working — ↵ queues a message, ⌘↵ interrupts and sends' : 'Ask Claude to change something…')}
               onChange={onChange}
               onKeyDown={onKeyDown}
               onSelect={(e) => updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
@@ -373,7 +406,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               <div className="flex shrink-0 items-center gap-2.5">
                 <ModeChip conversationId={conversationId} ref={modeChipRef} />
                 {account && <UsagePopover conversationId={conversationId} account={account} />}
-                {running && !busy ? (
+                {running && !busy && (
                   <Tooltip content="Stop" shortcut="esc">
                     <button
                       type="button"
@@ -384,11 +417,12 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                       <Square size={10} fill="currentColor" aria-hidden />
                     </button>
                   </Tooltip>
-                ) : (
-                  <Tooltip content="Send" shortcut="↵">
+                )}
+                {(!running || busy || canSend) && (
+                  <Tooltip content={running && !busy ? 'Queue — sends when this turn ends (⌘↵ interrupts and sends)' : 'Send'} shortcut="↵">
                     <button
                       type="button"
-                      aria-label="Send"
+                      aria-label={running && !busy ? 'Queue message' : 'Send'}
                       // Empty draft: announced as unavailable but drawn at full strength (A SrMh4); a blocked session dims it.
                       disabled={disabled}
                       aria-disabled={!canSend || undefined}
@@ -449,6 +483,48 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       <input ref={fileInputRef} type="file" multiple hidden tabIndex={-1} onChange={(e) => onFiles(e, 'file')} />
       <input ref={imageInputRef} type="file" accept="image/*" multiple hidden tabIndex={-1} onChange={(e) => onFiles(e, 'image')} />
     </div>
+  );
+}
+
+/**
+ * §5.8 message queue (DESIGN §4 Composer): one row per message waiting for the running turn, oldest first — "Next" for an "interrupt and
+ * send" one already going out — with Send now (interrupts the turn; only while one runs), Edit (back into the draft) and Remove.
+ */
+function QueuedList({ messages, canSendNow, onSendNow, onEdit, onRemove }: {
+  messages: QueuedMessage[]; canSendNow: boolean; onSendNow(m: QueuedMessage): void; onEdit(m: QueuedMessage): void; onRemove(m: QueuedMessage): void;
+}) {
+  return (
+    <ul aria-label="Queued messages" className="flex flex-col gap-1" data-testid="queued-messages">
+      {messages.map((m) => (
+        <li
+          key={m.id}
+          className="flex h-[26px] min-w-0 items-center gap-2 rounded-[7px] border border-dashed border-border-strong bg-surface pr-1 pl-2 light:bg-surface-2"
+          data-testid="queued-message"
+        >
+          {m.interrupt ? <CornerDownLeft size={11} aria-hidden className="shrink-0 text-primary" /> : <Clock3 size={11} aria-hidden className="shrink-0 text-text-3" />}
+          <span className="shrink-0 text-[10.5px] font-medium text-text-3">{m.interrupt ? 'Next' : 'Queued'}</span>
+          <span className="min-w-0 flex-1 truncate text-[12px] text-text-2" title={m.text}>{m.text}</span>
+          {canSendNow && !m.interrupt && <QueuedAction icon={CornerDownLeft} label="Send now (interrupts the turn)" onClick={() => onSendNow(m)} />}
+          <QueuedAction icon={Pencil} label="Edit queued message" onClick={() => onEdit(m)} />
+          <QueuedAction icon={X} label="Remove from queue" onClick={() => onRemove(m)} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function QueuedAction({ icon: Icon, label, onClick }: { icon: typeof Paperclip; label: string; onClick(): void }) {
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={onClick}
+        className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-text-3 transition-colors duration-150 hover:bg-surface-3 hover:text-text"
+      >
+        <Icon size={11} strokeWidth={2.2} aria-hidden />
+      </button>
+    </Tooltip>
   );
 }
 
