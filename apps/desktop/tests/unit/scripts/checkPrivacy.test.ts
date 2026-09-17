@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SCRIPT = fileURLToPath(new URL('../../../scripts/check-privacy.mjs', import.meta.url));
+const SCRIPT = fileURLToPath(new URL('../../../../../scripts/check-privacy.mjs', import.meta.url));
 
 // Every fixture that has to trip a rule is assembled at run time. check-privacy scans this file too, and a literal
 // key, UUID, address or home path in here would make the repo's own check fail.

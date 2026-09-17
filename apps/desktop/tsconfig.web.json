@@ -20,9 +20,9 @@
     "forceConsistentCasingInFileNames": true,
     "noEmit": true,
     "paths": {
-      "@shared/*": ["./src/shared/*"],
+      "@shared/*": ["../../packages/shared/src/*"],
       "@renderer/*": ["./src/renderer/src/*"]
     }
   },
-  "include": ["src/renderer/src/**/*", "src/shared/**/*", "tests/unit/renderer/**/*"]
+  "include": ["src/renderer/src/**/*", "../../packages/shared/src/**/*", "tests/unit/renderer/**/*"]
 }

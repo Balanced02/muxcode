@@ -6,7 +6,7 @@ import { _electron as electron, expect, test } from '@playwright/test';
 import type { ElectronApplication, Page } from '@playwright/test';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { IPC_CHANNELS } from '../../src/shared/ipc';
+import { IPC_CHANNELS } from '@shared/ipc';
 
 // tests/fixtures/home.mjs is ESM: Playwright's CommonJS test loader can only reach it through a dynamic import.
 type HomeFixtures = typeof import('../fixtures/home.mjs');

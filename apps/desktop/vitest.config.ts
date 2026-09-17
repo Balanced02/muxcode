@@ -6,7 +6,7 @@ const live = process.env.MUXCODE_LIVE === '1';
 export default defineConfig({
   resolve: {
     alias: {
-      '@shared': resolve(__dirname, 'src/shared'),
+      '@shared': resolve(__dirname, '../../packages/shared/src'),
       '@renderer': resolve(__dirname, 'src/renderer/src'),
     },
   },

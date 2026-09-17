@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { defineConfig } from 'electron-vite';
 import { rendererAlias, rendererPlugins, rendererRoot } from './vite.renderer.config';
 
-const sharedAlias = { '@shared': resolve(__dirname, 'src/shared') };
+const sharedAlias = { '@shared': resolve(__dirname, '../../packages/shared/src') };
 
 export default defineConfig({
   main: {

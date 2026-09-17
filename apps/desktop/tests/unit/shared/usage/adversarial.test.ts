@@ -243,7 +243,7 @@ describe('determinism', () => {
 });
 
 describe('source hygiene', () => {
-  const files = ['classify.ts', 'rank.ts', 'format.ts'].map((f) => [f, readFileSync(resolve(__dirname, '../../../../src/shared/usage', f), 'utf8')] as const);
+  const files = ['classify.ts', 'rank.ts', 'format.ts'].map((f) => [f, readFileSync(resolve(__dirname, '../../../../../../packages/shared/src/usage', f), 'utf8')] as const);
   it.each(files)('%s: only relative shared imports, no hidden clock', (_f, src) => {
     const imports = [...src.matchAll(/^import\s[^;]*?from\s+'([^']+)'/gm)].map((m) => m[1]);
     for (const spec of imports) expect(['../models', '../protocol', './classify', './format']).toContain(spec);

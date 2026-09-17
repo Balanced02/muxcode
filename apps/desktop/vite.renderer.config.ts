@@ -9,7 +9,7 @@ import tailwindcss from '@tailwindcss/vite';
 export const rendererRoot = resolve(__dirname, 'src/renderer');
 
 export const rendererAlias: Record<string, string> = {
-  '@shared': resolve(__dirname, 'src/shared'),
+  '@shared': resolve(__dirname, '../../packages/shared/src'),
   '@renderer': resolve(__dirname, 'src/renderer/src'),
 };
 

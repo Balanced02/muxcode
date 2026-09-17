@@ -307,7 +307,7 @@ describe('records: what is and is not a user item', () => {
 
 describe('purity', () => {
   it('transcript modules import nothing from node, electron or the main process', () => {
-    const dir = path.resolve(__dirname, '../../../../src/shared/transcript');
+    const dir = path.resolve(__dirname, '../../../../../../packages/shared/src/transcript');
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.ts'))) {
       const src = fs.readFileSync(path.join(dir, file), 'utf8');
       const imports = [...src.matchAll(/(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g)].map((m) => m[1]!);
