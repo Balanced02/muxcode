@@ -353,9 +353,19 @@ walk(root);
 let gitPassRan = false;
 let gitIdentityFindings = 0;
 
+/**
+ * The identity this repo publishes under (`git config user.email`, e.g. a GitHub noreply address): it is on every commit
+ * by choice, so the email rule would only repeat itself. The denylist still applies to it, and so does every rule when
+ * the same address appears in a FILE, where it does not belong.
+ */
+const publishedEmail = (insideRepo ? git(['config', '--get', 'user.email'])?.trim() : '')?.toLowerCase();
+
 function scanIdentity(value, where) {
   if (!value) return;
-  for (const f of scanText(value, where, { withLines: false })) {
+  // The repo's own commit address is on every commit by choice, so the email rule would only repeat the obvious. Every
+  // other rule still applies to it, and so does the email rule wherever the address turns up in a FILE.
+  const skipRules = publishedEmail && value.toLowerCase() === publishedEmail ? new Set(['email']) : undefined;
+  for (const f of scanText(value, where, { withLines: false, ...(skipRules ? { skipRules } : {}) })) {
     gitIdentityFindings += 1;
     addFinding(f.where, 'git identity', f.detail);
   }
