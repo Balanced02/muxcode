@@ -483,6 +483,42 @@ A section in Settings, in the design language (no .pen artboard).
 - **Mode reference:** a compact list explaining each of the six modes in one line (Ask, Accept edits, Plan, Auto, Bypass, Don't ask), matching
   the composer chip menu wording, so the danger of Bypass/Auto/Don't ask is legible before anyone picks it.
 
+### 6.11 Routines (MuxCode addition; ARCHITECTURE §6, §5.17, TF 5.11)
+A page in the design language (no .pen artboard), modelled on Claude Code Desktop's scheduled tasks: prompts MuxCode runs on a schedule
+while it is open, each run in a new session.
+- **Sidebar:** a **Routines** row (calendar-clock icon) after Accounts, with the number of active routines as its trailing count (none when 0).
+  The command palette has a "Routines" command. The page has the Back button and Esc / ⌘[ like Accounts.
+- **Header:** "Routines" (page title) with "2 active of 3 · MuxCode runs them while it's open, each run in a new session" and a primary
+  **+ New routine**.
+- **Empty state:** calendar-clock tile, "No routines yet", "Save a prompt and when to run it — every weekday at 9:00 AM, every hour, or on a
+  cron schedule. A slot missed while MuxCode was closed runs once when it opens again.", primary **New routine**.
+- **Routine card** (surface card, one per routine, `aria-label` = its name):
+  - Left: a 32 px tile with the calendar-clock icon, `primary` when active, `text-4` when paused. Then the name 13.5/600 (a neutral
+    **Paused** badge when paused) and the first line of the instructions in 12 `text-3`, truncated, the full text as its tooltip.
+  - Right: the **Active** switch ("Pause <name>" / "Resume <name>"), a secondary small **▶ Run now** (disabled while it starts) and a ⋯ menu
+    with **Edit** and **Delete** (error colour).
+  - Meta row (11.5, indented under the name): the schedule in words in `text-2` ("Weekdays at 9:00 AM"), "Harbor · claude-work" ("Removed
+    project" / "Removed account" when gone), and the next run: "Next run 9:00 AM", "Paused", "Runs when you press Run now" or "No upcoming run".
+  - Latest run line: a status icon (success ✓ started, `text-4` ⃠ skipped, error ⚠ didn't start), "Started" / "Skipped" / "Didn't start",
+    the time · "Scheduled" / "Caught up" / "Run now", the reason truncated with a tooltip ("claude-work is limited · resets 2:00 PM"), and a
+    `primary` **Open session** link. **History (N) ⌄** on the right expands the older runs in the same format.
+- **Delete:** a danger confirmation "Delete “Morning PR summary”?", "It won't run again. Sessions from earlier runs stay.", **Delete routine**.
+- **Run now** that is skipped or fails shows a warn notice with the reason ("The routine was skipped" · "claude-work needs to be connected
+  again").
+- **New / Edit routine dialog** (560 px, centred; "MuxCode runs it on schedule while the app is open. Each run starts a new session."):
+  - **Name** (placeholder "Morning PR summary") and **Instructions** (5 rows; hint "Sent as the first message of each run. Runs can start late
+    (a catch-up), so say what period to look at.").
+  - A 2 × 2 grid: **Project**, **Account** (defaults: the project's default account, else the app default), **Model** ("Account default" plus
+    the account's models; changing the account resets it) and **Permission mode** (Bypass only when allowed in Settings or already set). Under
+    it in 11.5 `text-3`: "A run stops at a permission prompt until you answer it, so pick a mode that lets the routine do its work unattended."
+  - **Schedule:** a segmented control Manual / Hourly / Daily / Weekdays / Weekly / Cron (default Weekdays at 09:00). Daily, Weekdays and
+    Weekly show a time input (Weekly also a day select, default Monday); Hourly an "At minute" number (0–59); Cron a mono input with the hint
+    "5 fields in local time: minute hour day-of-month month day-of-week (e.g. */30 * * * * for every 30 minutes)".
+  - A live preview line in 12 `text-2`: "Weekdays at 9:00 AM · next run 9:00 AM", "Runs only when you press Run now." for Manual, or the
+    validation error in `error-text` (`role="alert"`, e.g. "“MON” isn't valid in the day of week field").
+  - Actions: **Cancel** and primary **Create routine** / **Save**, disabled until the name, instructions, project, account and schedule are
+    valid. A failed save keeps the dialog open with an error notice.
+
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
 - Streaming text appears without layout jumps. Tool rows show a small spinner while running.

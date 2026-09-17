@@ -11,6 +11,7 @@ import type { ActivityLog } from '../activity/ActivityLog';
 import type { FileService } from '../files/FileService';
 import type { GitService } from '../git/GitService';
 import type { RecentRepos } from '../repos/RecentRepos';
+import type { RoutineService } from '../routines/RoutineService';
 import type { ElectronBindings } from '../services';
 import type { ConversationStore } from '../sessions/ConversationStore';
 import type { SessionManager } from '../sessions/SessionManager';
@@ -35,6 +36,7 @@ export interface HandlerDeps {
   index: TranscriptIndex;
   sessions: SessionManager;
   terminals: TerminalManager;
+  routines: RoutineService;
 }
 
 /** What one owner (window) holds. `released` is set when the owner went away; late results of its calls are undone. */
@@ -76,7 +78,7 @@ export function assertAbsolutePath(p: unknown, what = 'Path'): string {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwners: TerminalOwners): MuxHandlers {
-  const { accounts, activity, git, files, sessions, store, terminals, usage } = d;
+  const { accounts, activity, git, files, routines, sessions, store, terminals, usage } = d;
 
   /**
    * cwd guard (§4, §5.10): git.*, files.* and accounts.mcpServers(…, cwd) only run in a known Project.path or Conversation.cwd
@@ -354,6 +356,13 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
 
     activity: {
       list: async (limit) => activity.list(limit),
+    },
+    routines: {   // §5.17: the service validates every input
+      list: async () => routines.list(),
+      create: (input) => routines.create(input),
+      update: (id, patch) => routines.update(id, patch),
+      remove: (id) => routines.remove(id),
+      runNow: (id) => routines.runNow(id),
     },
 
     terminal: {

@@ -1,6 +1,6 @@
 // argv builders (ARCHITECTURE §5.3, TF 5.2, 5.6).
 import { describe, expect, it } from 'vitest';
-import { oneShotArgs, probeArgs, sessionArgs, terminalArgs } from '../../../../src/main/claude/args';
+import { commandsProbeArgs, oneShotArgs, probeArgs, sessionArgs, terminalArgs } from '../../../../src/main/claude/args';
 
 const SYSTEM_PROMPT_FLAGS = /system-prompt/;
 
@@ -77,6 +77,16 @@ describe('probeArgs', () => {
       '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     ]);
     expect(JSON.parse(probeArgs()[7])).toEqual({ mcpServers: {} });
+  });
+});
+
+describe('commandsProbeArgs', () => {
+  it('the probe args, all hooks off, then an --add-dir per project folder in order (TF 5.6)', () => {
+    expect(commandsProbeArgs({ addDirs: [] })).toEqual([...probeArgs(), '--settings', '{"disableAllHooks":true}']);
+    expect(commandsProbeArgs({ addDirs: ['/Users/alex/Projects/harbor/packages/app', '/Users/alex/Projects/harbor'] }).slice(probeArgs().length)).toEqual([
+      '--settings', '{"disableAllHooks":true}', '--add-dir', '/Users/alex/Projects/harbor/packages/app', '--add-dir', '/Users/alex/Projects/harbor',
+    ]);
+    expect(commandsProbeArgs({ addDirs: [] })).not.toContain('--permission-mode');   // initialize only: no session, no model call
   });
 });
 

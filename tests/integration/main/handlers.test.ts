@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, splitChannel, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { AccountUsageState, LiveSessionState } from '@shared/models';
+import { commandsProbeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
@@ -232,6 +233,20 @@ describe('handlers', () => {
     const project = await api.projects.add(repo);
     const conv = await api.conversations.create(project.id, { accountId: personal.id, model: 'claude-fable-5-1[1m]' });
     expect((await api.conversations.slashCommands(conv.id)).map((c) => c.name)).toEqual(probedCommands);
+    // Before the session's process runs, the "/" menu lists what a session in the project would, its own commands included: a commands
+    // probe from the neutral probe folder with --add-dir and hooks off (§5.5 probeCommands, TF 5.6), again once a command file changes.
+    fs.mkdirSync(path.join(repo, '.claude', 'commands'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.claude', 'commands', 'berth-report.md'), '---\ndescription: Summarise berth availability\n---\nSummarise\n');
+    const listed = await api.conversations.slashCommands(conv.id);
+    expect(listed.map((c) => c.name)).toEqual(['berth-report', ...probedCommands!]);
+    expect(listed[0]).toEqual({ name: 'berth-report', description: 'Summarise berth availability (project)' });
+    const commandProbes = () => readInvocationLog(logFile).filter((l) => l.argv.includes('{"disableAllHooks":true}'));
+    expect(commandProbes().at(-1)).toMatchObject({
+      argv: commandsProbeArgs({ addDirs: [fs.realpathSync(repo)] }), cwd: path.join(userData, 'probe'), CLAUDE_CONFIG_DIR: null, leakedKeys: [],
+    });
+    const probes = commandProbes().length;
+    expect((await api.conversations.slashCommands(conv.id)).map((c) => c.name)).toEqual(['berth-report', ...probedCommands!]);
+    expect(commandProbes()).toHaveLength(probes);                                             // unchanged files: the same list, no probe
     const ranked = await api.usage.rankFor(conv.id);
     expect(ranked.map((r) => r.accountId).sort()).toEqual([personal.id, team.id].sort());
     expect(ranked.at(-1)).toMatchObject({ accountId: personal.id, eligible: false });
@@ -384,6 +399,40 @@ describe('handlers', () => {
     expect((await api.projects.sessions(project.id)).conversations).toEqual([]);
     await api.projects.remove(project.id);
     expect(await api.projects.list()).toEqual([]);
+  });
+
+  it('routines: Run now starts a new session with the prompt, records the run and activity; edits validate; persisted until deleted', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const input = {
+      name: 'Morning PR summary', prompt: 'Summarise the pull requests opened since yesterday', projectId: project.id, accountId: personal.id,
+      permissionMode: 'acceptEdits' as const, schedule: { kind: 'weekdays' as const, time: '09:00' }, enabled: true,
+    };
+    await expect(api.routines.create({ ...input, schedule: { kind: 'cron', expression: '0 9 * * MON' } })).rejects.toThrow(/day of week/);
+    const routine = await api.routines.create(input);
+    expect(routine).toMatchObject({ name: 'Morning PR summary', runs: [], nextRunAt: expect.any(Number) });
+    expect(routine.nextRunAt!).toBeGreaterThan(Date.now());
+    expect(events.some((e) => e.type === 'routines.changed' && e.routines.some((r) => r.id === routine.id))).toBe(true);
+
+    const run = await api.routines.runNow(routine.id);
+    expect(run).toMatchObject({ trigger: 'manual', status: 'started', conversationId: expect.any(String) });
+    const conversationId = run.conversationId!;
+    await waitFor(() => lastState(conversationId)?.phase === 'idle' && events.some((e) => e.type === 'session.items' && e.conversationId === conversationId
+      && e.items.some((i) => i.kind === 'assistant_text' && i.text === 'Echo: Summarise the pull requests opened since yesterday')), 'the routine turn');
+    const { conversation } = await api.conversations.open(conversationId);
+    expect(conversation).toMatchObject({ projectId: project.id, permissionMode: 'acceptEdits' });
+    expect(conversation.title).toMatch(/^Morning PR summary · [A-Z][a-z]{2} \d{1,2}$/);
+    expect((await api.routines.list())[0]!.runs).toEqual([run]);
+    expect((await api.activity.list()).find((e) => e.kind === 'routine_ran')).toMatchObject({ text: 'Ran routine “Morning PR summary” in harbor', conversationId });
+
+    const paused = await api.routines.update(routine.id, { enabled: false });
+    expect(paused).toMatchObject({ enabled: false });
+    expect(paused.nextRunAt).toBeUndefined();
+    await s.routines.flush();
+    expect(JSON.parse(fs.readFileSync(path.join(userData, 'routines.json'), 'utf8')).routines[0]).toMatchObject({ id: routine.id, enabled: false, runs: [run] });
+    await api.routines.remove(routine.id);
+    expect(await api.routines.list()).toEqual([]);
+    await expect(api.routines.runNow(routine.id)).rejects.toThrow('That routine no longer exists');
   });
 
   it('git + files: cwd-guarded; commit logs activity; watch refs are per window and released with it', async () => {

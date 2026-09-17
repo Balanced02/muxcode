@@ -2,7 +2,7 @@
 // the stores (the session in the route, its project and account) and run against uiStore / the stores / api. Pure builder + a hook.
 
 import {
-  ArrowLeftRight, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
+  ArrowLeftRight, CalendarClock, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
   MessageSquarePlus, Moon, PencilLine, Settings, Shield, SquareTerminal, Sun, UserRoundPlus, Users, type LucideProps,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
@@ -425,6 +425,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
 
   // ---- APP ----
   out.push({ id: 'accounts', section: 'app', label: 'Accounts', keywords: ['manage accounts', 'usage'], icon: Users, run: () => ui().navigate({ name: 'accounts' }) });
+  out.push({ id: 'routines', section: 'app', label: 'Routines', keywords: ['schedule', 'scheduled tasks', 'cron', 'recurring'], icon: CalendarClock, run: () => ui().navigate({ name: 'routines' }) });
   out.push({ id: 'settings', section: 'app', label: 'Settings', keywords: ['preferences'], icon: Settings, shortcut: shortcutGlyph('settings'), run: () => ui().navigate({ name: 'settings' }) });
   out.push({
     id: 'toggle-theme',

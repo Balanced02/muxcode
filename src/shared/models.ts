@@ -328,7 +328,7 @@ export interface SessionSummary {
 
 export type ActivityKind =
   | 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created'
-  | 'session_created' | 'limit_hit' | 'account_disconnected';
+  | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran';
 export interface ActivityEntry {
   id: string; ts: number;
   kind: ActivityKind;

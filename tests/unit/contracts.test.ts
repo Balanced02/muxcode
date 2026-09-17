@@ -27,6 +27,8 @@ import { IPC_CHANNELS, splitChannel } from '@shared/ipc';
 import type { GetUsageResponse, HostControlRequest, InitializeResponse, SystemInitFrame } from '@shared/protocol';
 
 import type * as SharedAccounts from '@shared/accounts';
+import type * as SharedRoutines from '@shared/routines';
+import type { Routine, RoutineInput, RoutineRun, RoutineSchedule, RoutineView } from '@shared/routines';
 import type * as Tasks from '@shared/transcript/tasks';
 import type * as Mission from '@shared/transcript/mission';
 import type * as Reducer from '@shared/transcript/reducer';
@@ -45,6 +47,9 @@ import type * as Keychain from '../../src/main/claude/keychain';
 import type * as Args from '../../src/main/claude/args';
 import type * as Proc from '../../src/main/claude/ClaudeProcess';
 import type * as Probe from '../../src/main/claude/probe';
+import type * as Routines from '../../src/main/routines/RoutineService';
+import type * as Notifier from '../../src/main/sessions/notifier';
+import type * as ProjectCmds from '../../src/main/claude/projectCommands';
 import type * as Rc from '../../src/main/accounts/rcParser';
 import type * as GlobalConfig from '../../src/main/accounts/globalConfig';
 import type * as AuthStatusMod from '../../src/main/accounts/authStatus';
@@ -146,7 +151,7 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
       changes?: { files: number; additions: number; deletions: number } }>();
     expectTypeOf<ActivityEntry>().toEqualTypeOf<{
       id: string; ts: number;
-      kind: 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created' | 'session_created' | 'limit_hit' | 'account_disconnected';
+      kind: 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created' | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran';
       text: string; projectId?: string; conversationId?: string; accountId?: string }>();
     expectTypeOf<GitStatus>().toEqualTypeOf<{ isRepo: boolean; root?: string; branch?: string; head?: string; upstream?: string; ahead: number; behind: number;
       files: { path: string; oldPath?: string; status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?'; staged: boolean; additions: number; deletions: number; binary?: boolean }[];
@@ -184,7 +189,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 29, git: 8, files: 3, activity: 1, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 29, git: 8, files: 3, activity: 1, routines: 5, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -255,6 +260,37 @@ describe('ARCHITECTURE §4 IPC', () => {
       read(cwd: string, path: string): Promise<FilePreview>;
       search(cwd: string, query: string, limit?: number): Promise<FileEntry[]> }>();
     expectTypeOf<MuxApi['activity']>().toEqualTypeOf<{ list(limit?: number): Promise<ActivityEntry[]> }>();
+    // routines (§5.17)
+    expectTypeOf<MuxApi['routines']>().toEqualTypeOf<{
+      list(): Promise<RoutineView[]>;
+      create(input: RoutineInput): Promise<RoutineView>;
+      update(id: string, patch: Partial<RoutineInput>): Promise<RoutineView>;
+      remove(id: string): Promise<void>;
+      runNow(id: string): Promise<RoutineRun> }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'routines.changed' }>>().toEqualTypeOf<{ type: 'routines.changed'; routines: RoutineView[] }>();
+    expectTypeOf<RoutineSchedule>().toEqualTypeOf<
+      | { kind: 'manual' } | { kind: 'hourly'; minute: number } | { kind: 'daily'; time: string } | { kind: 'weekdays'; time: string }
+      | { kind: 'weekly'; time: string; weekday: number } | { kind: 'cron'; expression: string }>();
+    expectTypeOf<RoutineRun>().toEqualTypeOf<{
+      id: string; at: number; trigger: 'schedule' | 'catchup' | 'manual'; scheduledFor?: number; status: 'started' | 'skipped' | 'failed';
+      reason?: string; conversationId?: string }>();
+    expectTypeOf<Routine>().toEqualTypeOf<{
+      id: string; name: string; prompt: string; projectId: string; accountId: AccountId; model?: string; effort?: EffortLevel | null;
+      permissionMode: PermissionMode; schedule: RoutineSchedule; enabled: boolean; createdAt: number; updatedAt: number; lastSlotAt?: number;
+      runs: RoutineRun[] }>();
+    expectTypeOf<RoutineView>().toExtend<Routine>();
+    expectTypeOf<keyof RoutineView>().toEqualTypeOf<keyof Routine | 'nextRunAt'>();
+    expectTypeOf<RoutineView['nextRunAt']>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<RoutineInput>().toEqualTypeOf<Pick<Routine, 'name' | 'prompt' | 'projectId' | 'accountId' | 'model' | 'effort' | 'permissionMode' | 'schedule' | 'enabled'>>();
+    expectTypeOf<typeof SharedRoutines.parseCron>().toEqualTypeOf<(expression: string) => SharedRoutines.CronSpec | { error: string }>();
+    expectTypeOf<typeof SharedRoutines.nextRunAfter>().toEqualTypeOf<(schedule: RoutineSchedule, after: number) => number | undefined>();
+    expectTypeOf<typeof SharedRoutines.latestSlotAtOrBefore>().toEqualTypeOf<(schedule: RoutineSchedule, at: number) => number | undefined>();
+    expectTypeOf<typeof SharedRoutines.scheduleError>().toEqualTypeOf<(schedule: RoutineSchedule) => string | undefined>();
+    expectTypeOf<typeof SharedRoutines.describeSchedule>().toEqualTypeOf<(schedule: RoutineSchedule) => string>();
+    expectTypeOf<typeof SharedRoutines.dueDecision>().toEqualTypeOf<
+      (routine: Pick<Routine, 'schedule' | 'enabled' | 'createdAt' | 'lastSlotAt'>, now: number) => SharedRoutines.DueDecision>();
+    expectTypeOf<SharedRoutines.DueDecision>().toEqualTypeOf<
+      { kind: 'wait' } | { kind: 'run'; slot: number; trigger: 'schedule' | 'catchup' } | { kind: 'drop'; slot: number }>();
     expectTypeOf<TerminalOpenOptions>().toEqualTypeOf<{ cols: number; rows: number; kind?: 'shell' | 'claude' }>();
     expectTypeOf<MuxApi['terminal']['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string }>>();
     expectTypeOf<Extract<MuxEvent, { type: 'activity.added' }>>().toEqualTypeOf<{ type: 'activity.added'; entry: ActivityEntry }>();
@@ -318,6 +354,7 @@ describe('ARCHITECTURE §5.2 env / §5.3 binary, keychain, args', () => {
     expectTypeOf<typeof Args.sessionArgs>().toEqualTypeOf<(o: { model?: string; permissionMode: PermissionMode; allowBypass?: boolean; resume?: string; forkSession?: boolean;
       sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null }) => string[]>();
     expectTypeOf<typeof Args.probeArgs>().toEqualTypeOf<() => string[]>();
+    expectTypeOf<typeof Args.commandsProbeArgs>().toEqualTypeOf<(o: { addDirs: string[] }) => string[]>();
     expectTypeOf<typeof Args.terminalArgs>().toEqualTypeOf<
       (o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; allowBypass?: boolean; effort?: EffortLevel | null }) => string[]>();
     expectTypeOf<typeof Args.oneShotArgs>().toEqualTypeOf<(o: { model: string }) => string[]>();
@@ -353,6 +390,18 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
     expectTypeOf<typeof Probe.commandsFromList>().toEqualTypeOf<(commands: unknown) => SlashCommandInfo[] | undefined>();
     expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; configDir: string | null; baseEnv: Env;
       cwd: string; usage: boolean; timeoutMs?: number }) => Promise<Probe.ProbeResult>>();
+    expectTypeOf<Probe.CommandsProbeResult>().toEqualTypeOf<{ ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }>();
+    expectTypeOf<typeof Probe.probeCommands>().toEqualTypeOf<(o: { binary: string; configDir: string | null; baseEnv: Env;
+      cwd: string; addDirs: string[]; timeoutMs?: number }) => Promise<Probe.CommandsProbeResult>>();
+
+    expectTypeOf<ProjectCmds.CommandFolders>().toEqualTypeOf<{ dirs: string[]; mainCommands?: string }>();
+    expectTypeOf<typeof ProjectCmds.commandFolders>().toEqualTypeOf<(cwd: string, home: string) => Promise<ProjectCmds.CommandFolders>>();
+    expectTypeOf<typeof ProjectCmds.contentSignature>().toEqualTypeOf<(paths: string[]) => Promise<string>>();
+    expectTypeOf<ProjectCmds.ProjectCommandsOptions>().toEqualTypeOf<{
+      binary: () => string; baseEnv: () => Env; home: string; probeCwd: string; linksDir: string;
+      probe?: typeof Probe.probeCommands; now?: () => number }>();
+    expectTypeOf<ProjectCmds.ProjectCommands['list']>().toEqualTypeOf<
+      (account: Pick<Account, 'configDir'>, cwd: string) => Promise<SlashCommandInfo[] | undefined>>();
   });
 });
 
@@ -551,7 +600,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       now?: () => number; newId?: () => string;
       mcpServers?: (account: Account, cwd: string) => Promise<McpServerInfo[]>;
       regenerate?: typeof Handoff.regenerateWithClaude;
-      onInitialize?: (accountId: string, init: InitializeResponse) => void }>();
+      onInitialize?: (accountId: string, init: InitializeResponse) => void;
+      projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined> }>();
     expectTypeOf<ConstructorParameters<typeof Sessions.SessionManager>>().toEqualTypeOf<[o: Sessions.SessionManagerOptions]>();
     expectTypeOf<M['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
     expectTypeOf<M['open']>().toEqualTypeOf<(conversationId: string, opts?: { limit?: number }) => Promise<Open>>();
@@ -722,6 +772,34 @@ describe('ARCHITECTURE §5.14 shell alias + MCP / §5.15 activity / §5.16 hando
   });
 });
 
+describe('ARCHITECTURE §5.17 routines', () => {
+  it('matches', () => {
+    expectTypeOf<Routines.RoutinesFile>().toEqualTypeOf<{ version: 1; routines: Routine[] }>();
+    expectTypeOf<Routines.RoutineSessions>().toEqualTypeOf<{
+      create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;
+      send(conversationId: string, text: string): Promise<void>;
+      liveState(conversationId: string): LiveSessionState | undefined }>();
+    expectTypeOf<Routines.RoutineServiceOptions>().toEqualTypeOf<{
+      store: Store.JsonStore<Routines.RoutinesFile>; sessions: Routines.RoutineSessions; accounts: () => Account[]; projects: () => Project[];
+      usage: () => AccountUsageState[]; activity?: { add(entry: Activity.NewActivityEntry): unknown }; notifier?: Notifier.SessionNotifier;
+      now?: () => number; newId?: () => string; checkEveryMs?: number }>();
+    type R = Routines.RoutineService;
+    expectTypeOf<R>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof Routines.RoutineService>>().toEqualTypeOf<[o: Routines.RoutineServiceOptions]>();
+    expectTypeOf<R['load']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<R['start']>().toEqualTypeOf<() => void>();
+    expectTypeOf<R['stop']>().toEqualTypeOf<() => void>();
+    expectTypeOf<R['flush']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<R['list']>().toEqualTypeOf<() => RoutineView[]>();
+    expectTypeOf<R['create']>().toEqualTypeOf<(input: RoutineInput) => Promise<RoutineView>>();
+    expectTypeOf<R['update']>().toEqualTypeOf<(id: string, patch: Partial<RoutineInput>) => Promise<RoutineView>>();
+    expectTypeOf<R['remove']>().toEqualTypeOf<(id: string) => Promise<void>>();
+    expectTypeOf<R['runNow']>().toEqualTypeOf<(id: string) => Promise<RoutineRun>>();
+    expectTypeOf<R['check']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<typeof Routines.ROUTINE_CHECK_MS>().toEqualTypeOf<30_000>();
+  });
+});
+
 describe('ARCHITECTURE §4b protocol (v2 additions)', () => {
   it('matches', () => {
     expectTypeOf<Extract<HostControlRequest, { subtype: 'rename_session' }>>().toEqualTypeOf<
@@ -770,7 +848,12 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     const handoff = await import('../../src/main/sessions/handoff');
     expect(handoff.SUMMARY_MODE_MIN_TOKENS).toBe(100_000);
     expect(fnNames(handoff, ['recommendMode', 'buildHandoffPackage', 'renderHandoffSummary', 'transcriptExcerpt', 'parseSectionsJson', 'regenerateWithClaude'])).toEqual([]);
-    expect(fnNames(await import('../../src/main/claude/args'), ['sessionArgs', 'probeArgs', 'terminalArgs', 'oneShotArgs'])).toEqual([]);
+    const args = await import('../../src/main/claude/args');
+    expect(fnNames(args, ['sessionArgs', 'probeArgs', 'commandsProbeArgs', 'terminalArgs', 'oneShotArgs'])).toEqual([]);
+    expect(args.COMMANDS_PROBE_SETTINGS).toEqual({ disableAllHooks: true });
+    const projectCommands = await import('../../src/main/claude/projectCommands');
+    expect(fnNames(projectCommands, ['commandFolders', 'contentSignature', 'ProjectCommands'])).toEqual([]);
+    expect(projectCommands.COMMANDS_RETRY_MS).toBe(30_000);
     expect(fnNames(await import('../../src/main/settings'), ['defaultSettings', 'migrateSettings'])).toEqual([]);
     expect(fnNames(await import('../../src/main/accounts/scanner'), ['scanSystem'])).toEqual([]);
     expect(fnNames(await import('../../src/main/accounts/AccountService'), ['AccountService'])).toEqual([]);
@@ -781,6 +864,13 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/pageLifecycle'), ['trackPageLifecycle'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/history'), ['loadConversationItems', 'crossesOrgBoundary'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/notifier'), ['createElectronNotifier'])).toEqual([]);
+    const routines = await import('../../src/main/routines/RoutineService');
+    expect(fnNames(routines, ['RoutineService'])).toEqual([]);
+    expect(routines.ROUTINE_CHECK_MS).toBe(30_000);
+    const sharedRoutines = await import('@shared/routines');
+    expect(fnNames(sharedRoutines, ['parseCron', 'nextCronRun', 'previousCronRun', 'parseTime', 'scheduleCron', 'scheduleError', 'nextRunAfter',
+      'latestSlotAtOrBefore', 'dueDecision', 'formatTimeOfDay', 'describeSchedule'])).toEqual([]);
+    expect([sharedRoutines.ROUTINE_RUNS_KEPT, sharedRoutines.CATCH_UP_WINDOW_MS, sharedRoutines.ON_TIME_GRACE_MS]).toEqual([20, 7 * 24 * 3600_000, 120_000]);
     expect(fnNames(await import('../../src/main/terminal/TerminalManager'), ['TerminalManager'])).toEqual([]);
     // integration (§5.10): the service graph, the handlers and the menu load without electron
     expect(fnNames(await import('../../src/main/services'), ['createServices'])).toEqual([]);

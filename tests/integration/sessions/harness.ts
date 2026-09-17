@@ -10,7 +10,7 @@ import type { Account, AppSettings, LiveSessionState, Project } from '@shared/mo
 import { ActivityLog, type ActivityFile } from '../../../src/main/activity/ActivityLog';
 import { GitService } from '../../../src/main/git/GitService';
 import { ConversationStore } from '../../../src/main/sessions/ConversationStore';
-import { SessionManager } from '../../../src/main/sessions/SessionManager';
+import { SessionManager, type SessionManagerOptions } from '../../../src/main/sessions/SessionManager';
 import { regenerateWithClaude } from '../../../src/main/sessions/handoff';
 import type { SessionNotification } from '../../../src/main/sessions/notifier';
 import { TranscriptIndex } from '../../../src/main/sessions/TranscriptIndex';
@@ -50,6 +50,8 @@ export interface Harness {
   clock: { offsetMs: number };
   /** Replaces regenerateWithClaude for the next regenerateHandoffSummary calls (default: the real one-shot turn on the fake CLI). */
   regenerate?: typeof regenerateWithClaude;
+  /** The manager's projectCommands (the "/" list without a running process); default: none known (undefined). */
+  projectCommands?: SessionManagerOptions['projectCommands'];
   store: ConversationStore;
   activity: ActivityLog;
   usage: UsageMonitor;
@@ -137,6 +139,7 @@ export async function makeHarness(): Promise<Harness> {
       store, accounts: () => accounts, binary: () => ({ path: harness.binary.path, version: '2.1.273', source: 'env' }), baseEnv, usage, index, home,
       git, activity, settings: () => settings, now, mcpServers: async (a) => (a.configDir === null ? [{ name: 'linear', source: 'user' }] : [{ name: 'github', source: 'user' }]),
       regenerate: (opts) => (harness.regenerate ?? regenerateWithClaude)(opts),
+      projectCommands: async (a, cwd) => harness.projectCommands?.(a, cwd),
     });
     sm.on('event', (e: MuxEvent) => events.push(e));
     sm.notifier = (n) => notifications.push(n);

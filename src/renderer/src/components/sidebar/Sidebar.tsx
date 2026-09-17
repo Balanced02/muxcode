@@ -4,7 +4,7 @@
 
 import {
   Archive, Copy, FolderOpen, FolderPlus, FolderX, LayoutGrid, Pencil, Plus, RefreshCw, Search, Settings, SquareTerminal, Trash2, Users, X,
-  ArrowLeftRight, SlidersHorizontal,
+  ArrowLeftRight, SlidersHorizontal, CalendarClock,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Conversation, Project, SessionSummary } from '@shared/models';
@@ -13,6 +13,7 @@ import { cn } from '../../lib/cn';
 import { routeConversationId } from '../../lib/router';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
+import { useRoutinesStore } from '../../state/routinesStore';
 import { useAppStore } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useTerminalStore } from '../../state/terminalStore';
@@ -60,6 +61,7 @@ export function Sidebar() {
   const projectsError = useProjectsStore((s) => s.errors.projects);
   const selectedProjectId = useProjectsStore((s) => s.selectedProjectId);
   const accounts = useAccountsStore((s) => s.accounts);
+  const routinesActive = useRoutinesStore((s) => s.routines.filter((r) => r.enabled).length);
   const route = useUiStore((s) => s.route);
   const navigate = useUiStore((s) => s.navigate);
   const searchFocusRequest = useUiStore((s) => s.searchFocusRequest);
@@ -389,6 +391,13 @@ export function Sidebar() {
           selected={route.name === 'accounts'}
           trailing={<span className="text-[11px] text-text-4 tabular">{accounts.length}</span>}
           onClick={() => navigate({ name: 'accounts' })}
+        />
+        <NavRow
+          icon={CalendarClock}
+          label="Routines"
+          selected={route.name === 'routines'}
+          trailing={routinesActive > 0 ? <span className="text-[11px] text-text-4 tabular">{routinesActive}</span> : undefined}
+          onClick={() => navigate({ name: 'routines' })}
         />
         <NavRow
           icon={LayoutGrid}

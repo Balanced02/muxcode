@@ -11,6 +11,9 @@
 //   -p/--print [prompt]                     one turn, text | json | stream-json output
 //   (no mode flags)                         minimal line-based "interactive" mode for node-pty terminal tests
 //
+// Custom commands (TF 5.6): initialize.commands lists <configDir>/{skills,commands} "(user)" and the .claude/{skills,commands} of the
+//   folders from the cwd to the git root (never $HOME) and of each --add-dir "(project)", ahead of the built-ins (commandList)
+//
 // Profile resolution (TF 1.1)
 //   configDir    = CLAUDE_CONFIG_DIR (non-empty) else $HOME/.claude
 //   globalConfig = <configDir>/.config.json if present, else default: $HOME/.claude.json, custom: <configDir>/.claude.json
@@ -1024,6 +1027,88 @@ const COMMANDS = [
   { name: 'security-review', description: 'Complete a security review of the pending changes on the current branch', argumentHint: '' },
   { name: 'usage', description: 'Show plan usage limits', argumentHint: '', aliases: ['cost', 'stats'] },
 ];
+
+/**
+ * initialize.commands with the custom commands and skills first (TF 5.6, as CLI 2.1.273 lists them): skills from <configDir>/skills
+ * "(user)", then .claude/skills from the cwd up to the git root (never $HOME) and from each --add-dir "(project)"; then .claude/commands
+ * from the same places sorted by name. A command is named by its path under commands/ with ":" for "/", a skill by its frontmatter `name`
+ * else its folder; the description is the frontmatter `description`, else the first body line without "# " (100 chars), else "Custom
+ * command" / "Skill"; `argument-hint` becomes argumentHint; `user-invocable` other than true hides it. The first of a name wins, custom
+ * entries ahead of the built-ins. Not emulated: plugins, managed folders, the worktree fallback to the main checkout.
+ */
+function commandList(args) {
+  const read = (file) => {
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch {
+      return undefined;
+    }
+    const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
+    const fields = {};
+    for (const line of m ? m[1].split(/\r?\n/) : []) {
+      const i = line.indexOf(':');
+      if (i > 0) fields[line.slice(0, i).trim()] = line.slice(i + 1).trim().replace(/^(["'])(.*)\1$/, '$2');
+    }
+    const body = m ? text.slice(m[0].length) : text;
+    const first = body.split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.replace(/^#+\s*/, '').slice(0, 100);
+    return { fields, first };
+  };
+  const isDir = (p) => {
+    try {
+      return fs.statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const entry = (name, info, fallback, source) => {
+    if (!info || (info.fields['user-invocable'] !== undefined && info.fields['user-invocable'] !== 'true')) return undefined;
+    return { name, description: `${info.fields.description || info.first || fallback} (${source})`, argumentHint: info.fields['argument-hint'] ?? '' };
+  };
+  const skillsIn = (dir, source) => (isDir(dir) ? fs.readdirSync(dir).sort() : [])
+    .map((folder) => {
+      const info = read(path.join(dir, folder, 'SKILL.md'));
+      return entry(info?.fields.name || folder, info, 'Skill', source);
+    })
+    .filter(Boolean);
+  const commandsIn = (dir, source, prefix = '') => (isDir(dir) ? fs.readdirSync(dir).sort() : []).flatMap((name) => {
+    const abs = path.join(dir, name);
+    if (isDir(abs)) return commandsIn(abs, source, `${prefix}${name}:`);
+    return name.endsWith('.md') ? [entry(`${prefix}${name.slice(0, -3)}`, read(abs), 'Custom command', source)].filter(Boolean) : [];
+  });
+
+  const projectDirs = [];
+  let cwd = process.cwd();
+  try {
+    cwd = fs.realpathSync(cwd);
+  } catch {
+    /* keep it */
+  }
+  let home = HOME;
+  try {
+    home = fs.realpathSync(HOME);
+  } catch {
+    /* keep it */
+  }
+  const underHome = cwd === home || cwd.startsWith(`${home}${path.sep}`);
+  for (let dir = cwd; !(underHome && dir === home);) {
+    projectDirs.push(dir);
+    if (fs.existsSync(path.join(dir, '.git'))) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  projectDirs.push(...(args?.multi['--add-dir'] ?? []));
+  const custom = [
+    ...skillsIn(path.join(CONFIG_DIR, 'skills'), 'user'),
+    ...projectDirs.flatMap((d) => skillsIn(path.join(d, '.claude', 'skills'), 'project')),
+    ...[...commandsIn(path.join(CONFIG_DIR, 'commands'), 'user'), ...projectDirs.flatMap((d) => commandsIn(path.join(d, '.claude', 'commands'), 'project'))]
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+  ];
+  const seen = new Set();
+  return [...custom, ...COMMANDS].filter((c) => !seen.has(c.name) && seen.add(c.name));
+}
+
 /** Local commands run without a model call (TF 5.6): their output is what the CLI echoes back (synthetic text). */
 const LOCAL_COMMAND_OUTPUT = {
   context: (S) => `## Context Usage\n\n**Model:** ${S.model}\n**Tokens:** ${Math.round((S.lastContextTokens || 13000) / 100) / 10}k / 200k`,
@@ -1074,7 +1159,7 @@ class Engine {
       mcp_servers: this.mcpServers(),
       model: S.model,
       permissionMode: S.permissionMode,
-      slash_commands: SLASH_COMMANDS,
+      slash_commands: [...new Set([...commandList(this.args).map((c) => c.name), ...SLASH_COMMANDS])],
       apiKeySource: acct.apiKeySource ?? 'none',
       claude_code_version: VERSION,
       output_style: 'default',
@@ -2025,7 +2110,7 @@ function streamJsonMode(args) {
         return success(
           id,
           {
-            commands: COMMANDS,
+            commands: commandList(args),
             agents: [{ name: 'general-purpose', description: 'General-purpose agent' }],
             output_style: 'default',
             available_output_styles: ['default', 'Explanatory', 'Learning'],

@@ -32,6 +32,7 @@ export function backLabel(target: Route | undefined, sessionTitle: (conversation
     }
     case 'mission': return 'Back to Mission Control';
     case 'accounts': return 'Back to Accounts';
+    case 'routines': return 'Back to Routines';
     case 'settings': return 'Back to Settings';
     default: return home;
   }

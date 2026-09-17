@@ -18,6 +18,7 @@ import { createHandoffMock } from './handoffMock';
 import { createSessionMock } from './sessionMock';
 import { createSetupMock } from './setupMock';
 import { createTerminalMock } from './terminalMock';
+import { createRoutinesMock } from './routinesMock';
 
 export type { MockMuxOptions } from './context';
 export { MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID, MOCK_PROJECT_IDS, MOCK_SCENARIOS, isMockScenario, type MockScenario } from './data';
@@ -162,6 +163,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
     activity: {
       list: (limit = 50) => ctx.reply([...data.activity].sort((a, b) => b.ts - a.ts).slice(0, limit)),
     },
+    routines: createRoutinesMock(ctx, sessionMock.conversations),
     terminal: createTerminalMock(ctx),
 
     onEvent: (cb) => ctx.addListener(cb),

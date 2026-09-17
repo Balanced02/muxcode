@@ -79,6 +79,11 @@ export interface SessionManagerOptions {
    * result, so an account whose first probe was skipped because a session was already active (TF 4.7) still gets its models.
    */
   onInitialize?: (accountId: string, init: InitializeResponse) => void;
+  /**
+   * The commands a session of `account` in `cwd` would list, for the "/" menu while the session has no running process (services.ts:
+   * claude/projectCommands ProjectCommands.list, which includes the project's .claude/commands and skills); undefined when unknown.
+   */
+  projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
 }
 
 /** Frames are coalesced into one `session.items` event per ~30 fps while text streams; committed blocks flush at once. */
@@ -590,16 +595,19 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
-   * conversations.slashCommands: what the composer's "/" menu offers — the session process's own list (its initialize.commands, kept
-   * current by system/commands_changed, and remembered after the process exits), else the account's list from its last probe (which ran
-   * in a neutral folder: no project commands or MCP prompts until the session starts). `[]` when neither is known.
+   * conversations.slashCommands: what the composer's "/" menu offers — while the session's process runs, its own list (initialize.commands,
+   * kept current by system/commands_changed: project commands, skills, plugins and MCP prompts); otherwise what a session of its account in
+   * its folder would list (`projectCommands`: the project's commands and skills, no MCP prompts), else the last process's list, else the
+   * account's list from its last probe (a neutral folder: no project commands). `[]` when none is known.
    */
   async slashCommands(conversationId: string): Promise<SlashCommandInfo[]> {
     const conv = this.conv(conversationId);
     const live = this.lives.get(conversationId);
-    if (live?.commands) return live.commands.map((c) => ({ ...c }));
+    const copy = (list: SlashCommandInfo[]) => list.map((c) => ({ ...c, ...(c.aliases ? { aliases: [...c.aliases] } : {}) }));
+    if (live?.commands && this.procAlive(live)) return copy(live.commands);
     const account = this.o.accounts().find((a) => a.id === (live?.segment?.accountId ?? this.accountIdFor(conv)));
-    return (account?.slashCommands ?? []).map((c) => ({ ...c }));
+    const listed = account && this.o.projectCommands ? await this.o.projectCommands(account, conv.cwd).catch(() => undefined) : undefined;
+    return copy(listed ?? live?.commands ?? account?.slashCommands ?? []);
   }
 
   /**

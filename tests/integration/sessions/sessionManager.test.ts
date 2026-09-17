@@ -380,6 +380,33 @@ describe('slash commands', () => {
     expect((await H.sm.slashCommands(conv.id)).map((c) => c.name)).toEqual(FAKE_COMMANDS);
   });
 
+  it("without a running process: what a session in its folder would list (project commands), else the last process's list", async () => {
+    const PROJECT = [{ name: 'berth-report', description: 'Berth report for a week (project)' }, { name: 'compact' }];
+    const asked: [string | null, string][] = [];
+    H.projectCommands = async (a, cwd) => {
+      asked.push([a.configDir, cwd]);
+      return PROJECT;
+    };
+    H.personal.slashCommands = [{ name: 'compact', description: 'Clear conversation history but keep a summary in context' }];
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    expect(await H.sm.slashCommands(conv.id)).toEqual(PROJECT);
+    expect(asked).toEqual([[H.personal.configDir, H.repo]]);
+
+    await H.sendAndWait(conv.id, 'Hello');
+    expect((await H.sm.slashCommands(conv.id)).map((c) => c.name)).toEqual(FAKE_COMMANDS);   // the running process's own list
+    expect(asked).toHaveLength(1);
+    await H.sm.stop(conv.id);
+    expect(await H.sm.slashCommands(conv.id)).toEqual(PROJECT);                              // what the next process will list
+    H.projectCommands = async () => undefined;
+    expect((await H.sm.slashCommands(conv.id)).map((c) => c.name)).toEqual(FAKE_COMMANDS);   // not known: the last process's list
+    H.projectCommands = async () => {
+      throw new Error('probe failed');
+    };
+    expect((await H.sm.slashCommands(conv.id)).map((c) => c.name)).toEqual(FAKE_COMMANDS);
+    const other = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    expect(await H.sm.slashCommands(other.id)).toEqual(H.personal.slashCommands);             // nothing else: the account's probed list
+  });
+
   it('a local command shows its output as a note without a model reply (an alias too); an unknown one says so; a reload shows both', async () => {
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
     await H.sendAndWait(conv.id, 'Hello');

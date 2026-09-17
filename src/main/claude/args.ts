@@ -45,6 +45,17 @@ export function probeArgs(): string[] {              // stream-json in/out + --v
   return [...STREAM_JSON, ...NO_MCP];
 }
 
+/** A commands probe runs no hooks at all: the profile's SessionStart hooks must not fire each time a "/" menu lists commands (TF 5.6). */
+export const COMMANDS_PROBE_SETTINGS = { disableAllHooks: true } as const;
+
+export function commandsProbeArgs(o: { addDirs: string[] }): string[] {
+  // probeArgs + '--settings' '{"disableAllHooks":true}' + ('--add-dir', d)*: the project folders' .claude/commands and .claude/skills load
+  // (labelled "(project)") while the process itself starts in the neutral probe folder (§5.5 probeCommands, TF 5.6)
+  const args = [...probeArgs(), '--settings', JSON.stringify(COMMANDS_PROBE_SETTINGS)];
+  for (const dir of o.addDirs) args.push('--add-dir', dir);
+  return args;
+}
+
 export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode;
   allowBypass?: boolean; effort?: EffortLevel | null }): string[] {
   // interactive TUI: ('--resume',r)?, '--fork-session'?, ('--session-id',id)?, ('--model',m)?, ('--effort',level)?, ('--permission-mode',mode)?,

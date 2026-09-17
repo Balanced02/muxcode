@@ -300,7 +300,10 @@ if (!app.requestSingleInstanceLock()) {
 
     mainWindow = createMainWindow();
 
-    powerMonitor.on('resume', () => services?.usage.syncAccounts());
+    powerMonitor.on('resume', () => {
+      services?.usage.syncAccounts();
+      void services?.routines.check();   // §5.17: a slot missed while asleep runs once now
+    });
     // Clicking the Dock icon with no window open (macOS keeps the app running after the last window closes) opens a new one.
     app.on('activate', () => {
       showMainWindow();

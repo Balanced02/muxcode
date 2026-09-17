@@ -197,7 +197,7 @@ export interface Account {
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
   models?: { value: string; displayName?: string; description?: string }[];  // from initialize probe
-  slashCommands?: SlashCommandInfo[];   // the probe's initialize.commands (neutral folder: built-ins, user/plugin commands, skills); only a probe sets it, never a live session's initialize (§5.5). The composer's "/" menu falls back to it
+  slashCommands?: SlashCommandInfo[];   // the probe's initialize.commands (neutral folder: built-ins, user/plugin commands, skills); only a probe sets it, never a live session's initialize (§5.5). The composer's "/" menu falls back to it when no project list is known (§5.8)
   addedAt: number;
   lastCheckedAt?: number;
   monogram: string;                // accountMonogram(alias) (src/shared/accounts.ts); recomputed on every alias change
@@ -444,7 +444,7 @@ export interface SessionSummary {
 
 export type ActivityKind =
   | 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created'
-  | 'session_created' | 'limit_hit' | 'account_disconnected';
+  | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran';   // routine_ran: a routine started a session (§5.17)
 export interface ActivityEntry {
   id: string; ts: number;
   kind: ActivityKind;
@@ -550,6 +550,68 @@ export type { AccountAvailability, AccountAvailabilityInfo };   // re-exported f
   (`switchAccount`, re-exported there and from `sessions/history.ts`) and the renderer mock all use this one function.
 
 ---
+
+### 2c. Routines (`src/shared/routines.ts`, pure)
+
+Saved prompts MuxCode runs on a schedule while it is open, each run in a new session (§5.17, TF 5.11).
+```ts
+export type RoutineSchedule =
+  | { kind: 'manual' }                                   // only Run now
+  | { kind: 'hourly'; minute: number }                   // every hour at :MM
+  | { kind: 'daily'; time: string }                      // "HH:MM", local time
+  | { kind: 'weekdays'; time: string }                   // Monday to Friday
+  | { kind: 'weekly'; time: string; weekday: number }    // 0 = Sunday … 6 = Saturday
+  | { kind: 'cron'; expression: string };                // 5 fields, local time (the CLI's dialect)
+export interface RoutineRun {
+  id: string; at: number;
+  trigger: 'schedule' | 'catchup' | 'manual';
+  scheduledFor?: number;             // the slot a scheduled or catch-up run is for
+  status: 'started' | 'skipped' | 'failed';
+  reason?: string;                   // why it was skipped or failed
+  conversationId?: string;           // the session a run created
+}
+export interface Routine {
+  id: string; name: string; prompt: string; projectId: string; accountId: AccountId;
+  model?: string;                    // undefined: the account's default
+  effort?: EffortLevel | null;       // undefined / null: the model's default
+  permissionMode: PermissionMode;
+  schedule: RoutineSchedule;
+  enabled: boolean;                  // false: paused (Run now still works)
+  createdAt: number; updatedAt: number;
+  lastSlotAt?: number;               // the latest slot handled (run, caught up or dropped)
+  runs: RoutineRun[];                // newest first, at most ROUTINE_RUNS_KEPT
+}
+export interface RoutineView extends Routine { nextRunAt?: number }   // none when manual, paused or never matching
+export type RoutineInput = Pick<Routine, 'name' | 'prompt' | 'projectId' | 'accountId' | 'model' | 'effort' | 'permissionMode' | 'schedule' | 'enabled'>;
+export const ROUTINE_RUNS_KEPT = 20;
+export const CATCH_UP_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const ON_TIME_GRACE_MS = 2 * 60 * 1000;
+export interface CronSpec { minute: boolean[]; hour: boolean[]; dom: boolean[]; month: boolean[]; dow: boolean[]; domAll: boolean; dowAll: boolean }
+export function parseCron(expression: string): CronSpec | { error: string };
+export function nextCronRun(spec: CronSpec, after: number): number | undefined;      // first matching minute strictly after, within 366 days
+export function previousCronRun(spec: CronSpec, at: number): number | undefined;     // latest matching minute at or before, within 366 days
+export function parseTime(time: string): { hours: number; minutes: number } | undefined;
+export function scheduleCron(schedule: RoutineSchedule): string | undefined;         // presets as cron; undefined for manual or malformed
+export function scheduleError(schedule: RoutineSchedule): string | undefined;
+export function nextRunAfter(schedule: RoutineSchedule, after: number): number | undefined;
+export function latestSlotAtOrBefore(schedule: RoutineSchedule, at: number): number | undefined;
+export type DueDecision = { kind: 'wait' } | { kind: 'run'; slot: number; trigger: 'schedule' | 'catchup' } | { kind: 'drop'; slot: number };
+export function dueDecision(routine: Pick<Routine, 'schedule' | 'enabled' | 'createdAt' | 'lastSlotAt'>, now: number): DueDecision;
+export function formatTimeOfDay(time: string): string;                               // "09:00" -> "9:00 AM"
+export function describeSchedule(schedule: RoutineSchedule): string;
+```
+- **Cron dialect (TF 5.11):** exactly 5 fields (minute hour day-of-month month day-of-week), each a comma list of `*`, `*/N`, `N`, `A-B`,
+  `A-B/N`; day of week 0–6 with 7 also Sunday; no names, `N/S`, `L`, `W`, `?` or `#`. With both day fields restricted a day matches either
+  (a field is unrestricted when it covers every value). Local time; an expression matching nothing within a year is an error. Errors read
+  "A cron expression has 5 fields: …", "“MON” isn't valid in the day of week field", "The hour field takes 0–23", …
+- **Presets:** hourly `M * * * *`, daily `M H * * *`, weekdays `M H * * 1-5`, weekly `M H * * D`; a bad minute is "Pick a minute from 0 to
+  59", a bad time "Pick a time (HH:MM)".
+- **dueDecision:** paused → wait; wait until the first slot after `lastSlotAt ?? createdAt` has come; then the LATEST slot that has passed:
+  `run/schedule` when at most `ON_TIME_GRACE_MS` old, `run/catchup` when at most `CATCH_UP_WINDOW_MS` old, else `drop` — one decision per
+  routine however many slots were missed.
+- **describeSchedule:** "Manual", "Every hour", "Every hour at :15", "Every day at 9:00 AM", "Weekdays at 9:00 AM", "Every Friday at 4:30 PM";
+  a cron as CLI 2.1.273 words it ("Every minute", "Every 30 minutes", "Every hour at :07", "Every 2 hours at :30", "Every day at …",
+  "Every Monday at …", "Weekdays at …"; TF 5.11), else "Cron <expression>".
 
 ## 3. Chat items (`src/shared/chat.ts`)
 
@@ -789,7 +851,7 @@ export interface MuxApi {
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     listModels(id: string): Promise<AccountModel[]>;                    // list_models control request on the live process; falls back to the account's cached Account.models (§5.8 · §5.5, TF 5.6)
-    slashCommands(id: string): Promise<SlashCommandInfo[]>;             // the composer's "/" menu: the session process's commands (initialize.commands, commands_changed), else Account.slashCommands (§5.8, TF 5.6)
+    slashCommands(id: string): Promise<SlashCommandInfo[]>;             // the composer's "/" menu: the running process's commands (initialize.commands, commands_changed), else what a session in its folder would list (project commands and skills, §5.5 ProjectCommands), else the last process's list, else Account.slashCommands (§5.8, TF 5.6)
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort (null = model default); a live process gets apply_flag_settings { effortLevel } (§5.8)
     setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (null = off, keeps effort). Needs an xhigh-capable model (§5.8)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
@@ -825,6 +887,13 @@ export interface MuxApi {
   activity: {
     list(limit?: number): Promise<ActivityEntry[]>;                    // newest first
   };
+  routines: {                                                          // §5.17 (routines 5)
+    list(): Promise<RoutineView[]>;
+    create(input: RoutineInput): Promise<RoutineView>;                 // validated: name, instructions, project, account, schedule
+    update(id: string, patch: Partial<RoutineInput>): Promise<RoutineView>;   // a new schedule or resuming starts from now (no catch-up); model '' = the account default
+    remove(id: string): Promise<void>;                                 // earlier runs' sessions stay
+    runNow(id: string): Promise<RoutineRun>;                           // paused or not; resolves the run as recorded (started / skipped / failed)
+  };
   terminal: {
     open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
     write(terminalId: string, data: string): Promise<void>;
@@ -852,6 +921,7 @@ export type MuxEvent =
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
+  | { type: 'routines.changed'; routines: RoutineView[] }             // after every change, run and skip (§5.17)
   | { type: 'menu'; action: MenuAction };                                // native application menu item (§5.10)
 
 // native application menu (§5.10)
@@ -998,6 +1068,9 @@ export function sessionArgs(o: { model?: string; permissionMode: PermissionMode;
 //     '--permission-mode',mode, '--allow-dangerously-skip-permissions'?, ('--model',m)?, ('--resume',r)?, '--fork-session'?,
 //     ('--session-id',id)?, '--include-partial-messages'?, ('--settings', JSON)?]
 export function probeArgs(): string[];              // stream-json in/out + --verbose + --strict-mcp-config --mcp-config '{"mcpServers":{}}'
+export const COMMANDS_PROBE_SETTINGS = { disableAllHooks: true } as const;
+export function commandsProbeArgs(o: { addDirs: string[] }): string[];   // §5.5 probeCommands, TF 5.6
+// -> probeArgs + '--settings' '{"disableAllHooks":true}' + ('--add-dir', d)*   (no hooks run, not even the profile's own)
 export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; allowBypass?: boolean }): string[];
 // always includes --settings '{"autoContinueAtUsageLimit":false}'
 export function oneShotArgs(o: { model: string }): string[];   // handoff summary regeneration (§5.16)
@@ -1110,6 +1183,49 @@ starting a session never drops a `list_models`-only model; the next probe replac
 **Slash commands (TF 5.6).** The probe also maps `initialize.commands` with `commandsFromList` (lenient: names without "/", empty hints and bad
 aliases dropped) into `ProbeResult.commands`, which `AccountService.applyProbeResult` stores as `Account.slashCommands`. Only a probe carries it:
 a live session's `initialize` (`onInitialize`) lists that project's commands too, which must not become every session's fallback.
+
+**Commands probe (TF 5.6).** A project's own commands and skills only appear in `initialize.commands` of a CLI that reads that project, and a CLI
+started IN the project also runs its hooks, plugins and MCP servers. So the "/" menu of a session without a running process uses:
+```ts
+export interface CommandsProbeResult { ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }
+export async function probeCommands(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
+  cwd: string; addDirs: string[]; timeoutMs?: number }): Promise<CommandsProbeResult>;
+// spawn(commandsProbeArgs({ addDirs })) in the neutral probe folder -> initialize -> closeInput -> wait exit (kill after 3 s)
+```
+The same process handling as `probeAccount` (shared runner: env, 20 s overall timeout, 3 s exit grace, never throws, redacted errors). The
+add-dir folders' `.claude/commands` and `.claude/skills` load labelled "(project)" exactly as for a session started there, while settings,
+hooks, plugins and MCP servers come from the neutral folder, and `disableAllHooks` keeps the profile's own SessionStart hooks from running.
+Not listed (a running session lists them): commands from plugins that only the project's settings enable, and MCP prompts.
+
+`claude/projectCommands.ts` decides the folders and caches the lists:
+```ts
+export interface CommandFolders { dirs: string[]; mainCommands?: string }
+export async function commandFolders(cwd: string, home: string): Promise<CommandFolders>;
+export async function contentSignature(paths: string[]): Promise<string>;
+export const COMMANDS_RETRY_MS = 30_000;
+export interface ProjectCommandsOptions {
+  binary: () => string; baseEnv: () => Record<string, string | undefined>; home: string;
+  probeCwd: string;            // paths.probeDir()
+  linksDir: string;            // <userData>/command-links (app-owned)
+  probe?: typeof probeCommands; now?: () => number;   // injectable for tests
+}
+export class ProjectCommands {
+  constructor(o: ProjectCommandsOptions);
+  list(account: Pick<Account, 'configDir'>, cwd: string): Promise<SlashCommandInfo[] | undefined>;
+}
+```
+- `commandFolders` mirrors CLI 2.1.273 (TF 5.6): from the cwd's real path up to the nearest folder holding `.git` (inclusive); outside a
+  repository up to the folder below `home` (home itself never counts), or to "/" for a cwd outside home. `dirs` = those folders with a
+  `.claude/commands` or `.claude/skills` directory, nearest first. When none has `.claude/commands` and the git root is a linked worktree
+  (`.git` file → `gitdir` → `commondir` → `<main>/.git`), `mainCommands` = the main checkout's `.claude/commands` if it exists (its skills are
+  not read; a submodule or a bare repository gives none).
+- `list(account, cwd)` probes with `addDirs = dirs` (+ for `mainCommands` a link folder `<linksDir>/<sha1 16>/.claude/commands` → it, checked
+  before every probe), `configDir` = the account's, `baseEnv` with `HOME: home`, `cwd: probeCwd`. Lists are cached per
+  `[configDir, dirs, mainCommands]` together with a `contentSignature` (existence, and name/size/mtime below, 4 levels, ≤ 500 entries each)
+  of every `dirs` folder's `.claude/commands` and `.claude/skills`, `mainCommands`, and the profile's `commands`, `skills`, `settings.json` and
+  `plugins/installed_plugins.json` (profile = `configDir ?? <home>/.claude`). A call with an unchanged signature returns the cached list, joins
+  the running probe, or — within `COMMANDS_RETRY_MS` of a failure — returns undefined; otherwise it probes again. Folders without project
+  commands share one profile-only list. A failed probe or any error resolves undefined (never throws); callers get copies.
 
 ### 5.6 Accounts
 ```ts
@@ -1530,7 +1646,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   stop(conversationId: string): Promise<void>;                         // interrupt if running, closeInput, wait, release lock
   setModel(conversationId: string, model: string): Promise<void>;
   listModels(conversationId: string): Promise<AccountModel[]>;         // list_models on the live process (mapped like the probe); no live process -> the account's cached Account.models
-  slashCommands(conversationId: string): Promise<SlashCommandInfo[]>;  // live.commands (initialize.commands at spawn, replaced by system/commands_changed, kept after exit), else the account's probed Account.slashCommands, else []
+  slashCommands(conversationId: string): Promise<SlashCommandInfo[]>;  // live.commands while the process runs; else projectCommands(account, cwd); else live.commands kept from the last process; else Account.slashCommands; else []
   setPermissionMode(conversationId: string, mode: PermissionMode): Promise<void>;
   respondPermission(conversationId: string, requestId: string, decision: PermissionDecision): Promise<void>;
   previewSwitch(conversationId: string, toAccountId: string): Promise<SwitchPreview>;
@@ -1749,8 +1865,11 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   - Every host `user` frame carries `priority: "later"` (TF 5.4): with no turn running it starts one at once, and a race with MuxCode's own
     turn tracking can never fold a message into a turn that has just started.
 - **Slash commands (TF 5.6).** `spawnProcess` maps the `initialize` response's `commands` (`commandsFromList`) into `live.commands`, and a
-  `system/commands_changed` frame replaces it; the list stays after the process exits. `slashCommands(id)` returns a copy of `live.commands`,
-  else the session account's `Account.slashCommands` (probed in a neutral folder), else `[]`. Commands themselves are ordinary user text.
+  `system/commands_changed` frame replaces it; the list stays after the process exits. `slashCommands(id)` returns a copy of the first known of:
+  `live.commands` while the process runs; `o.projectCommands(account, conv.cwd)` (services: `ProjectCommands.list`, §5.5 — the project's
+  commands and skills as the next process will list them; a rejection counts as unknown); `live.commands` kept from the last process; the
+  session account's `Account.slashCommands` (probed in a neutral folder); `[]`. Option `projectCommands?: (account: Account, cwd: string) =>
+  Promise<SlashCommandInfo[] | undefined>`. Commands themselves are ordinary user text.
 - **Permission modes / bypass (TF 5.9):** `setPermissionMode(id, mode)` stores `Conversation.permissionMode` and, when a process is live,
   sends `set_permission_mode {mode}`, EXCEPT for bypass:
   - `mode === 'bypassPermissions'` while `!settings.allowBypassPermissions` → reject with "Enable 'Allow bypass permissions' in Settings ›
@@ -2015,10 +2134,14 @@ accounts = AccountService{ accounts.json, home, user, probeCwd, binary, baseEnv,
                            activity, gitInfo: git.info, discoverRepos: repos.discover }
 usage    = UsageMonitor{ accounts.list, settings, probe: probeAccount(usage) → accounts.applyProbeResult, readCached: cachedUsageUtilization (TF 4.3 uuid rule) }
 store    = ConversationStore{ userData }; index = TranscriptIndex{ home, accounts.list }
+projectCommands = ProjectCommands{ binary, baseEnv, home, probeCwd, linksDir: <userData>/command-links }
 sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home, git, activity, settings, mcpServers: accounts.mcpServers,
-                           onInitialize: accounts.applyProbeResult(initialize account + mergeModels(initialize models, known models)) } + notifier
+                           onInitialize: accounts.applyProbeResult(initialize account + mergeModels(initialize models, known models)),
+                           projectCommands: projectCommands.list } + notifier
 terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: sessions.lock (the SAME lock), index, settings, usage,
                             onBlock: usage.ingestBlock + activity limit_hit }
+routines = RoutineService{ JsonStore routines.json, sessions (create / send / liveState), accounts.list, store.listProjects, usage.getAll,
+                           activity, notifier }   → load(); start() in Services.start(); stop() + flush() in dispose()
 ```
 
 **Events** (all into one stream; `index.ts` forwards it with `createEventSender(() => every window's webContents)`): AccountService
@@ -2026,8 +2149,8 @@ terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: se
 ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → `projects.changed`; SessionManager and TerminalManager `'event'` as
 is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.refresh(accountId)`; GitService
 `'changed'` → `git.changed`; ActivityLog `'added'` → `activity.added`; startup conditions → `notice` (a missing claude binary: `error`; git
-missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent on every window load). `powerMonitor 'resume'` →
-`usage.syncAccounts()`. Native menu → `menu` (§4).
+missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent on every window load). RoutineService `'changed'` →
+`routines.changed`. `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a slot missed while asleep runs once). Native menu → `menu` (§4).
 
 **Guards** (`ipc/handlers.ts`): cwd guard for `git.status/diff/commit/branches/watch`, `files.*` and `accounts.mcpServers(…, cwd)`: the cwd
 must equal a `Project.path` or a `Conversation.cwd` (archived included), else "Not a MuxCode project or session folder: <cwd>";
@@ -2339,6 +2462,56 @@ Implemented behaviour (additive exports: `HANDOFF_PREAMBLE`, `regeneratePrompt(p
   a limit ("The target account is limited: …"); an early exit names the last stderr line; the timeout sends SIGTERM. Only top-level
   assistant text counts; the `result` text is preferred.
 
+### 5.17 Routines (`routines/RoutineService.ts`)
+```ts
+export interface RoutinesFile { version: 1; routines: Routine[] }                  // <userData>/routines.json
+export interface RoutineSessions {                                                  // SessionManager
+  create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;
+  send(conversationId: string, text: string): Promise<void>;
+  liveState(conversationId: string): LiveSessionState | undefined;
+}
+export interface RoutineServiceOptions {
+  store: JsonStore<RoutinesFile>; sessions: RoutineSessions;
+  accounts: () => Account[]; projects: () => Project[]; usage: () => AccountUsageState[];
+  activity?: { add(entry: NewActivityEntry): unknown }; notifier?: SessionNotifier;
+  now?: () => number; newId?: () => string; checkEveryMs?: number;                 // injectable for tests
+}
+export const ROUTINE_CHECK_MS = 30_000;
+export class RoutineService extends EventEmitter {   // emits 'changed' (RoutineView[]) -> routines.changed
+  constructor(o: RoutineServiceOptions);
+  load(): Promise<void>;                             // drops entries it can't read (lenient: bad mode -> default, bad runs dropped)
+  start(): void;                                     // check() now and every checkEveryMs (unref'd timer)
+  stop(): void;                                      // no more checks or runs
+  flush(): Promise<void>;
+  list(): RoutineView[];
+  create(input: RoutineInput): Promise<RoutineView>;
+  update(id: string, patch: Partial<RoutineInput>): Promise<RoutineView>;
+  remove(id: string): Promise<void>;
+  runNow(id: string): Promise<RoutineRun>;
+  check(): Promise<void>;
+}
+```
+MuxCode watches the clock itself, like Claude Code Desktop's local scheduled tasks (TF 5.11): routines run only while the app runs.
+- **Validation** (`create`, `update` on the merged routine): trimmed name ("A routine needs a name") and instructions ("A routine needs
+  instructions"), an existing project ("Pick a project for the routine") and account ("Pick an account for the routine"), a well-formed
+  schedule (`scheduleError`); an unknown permission mode becomes `default`; a blank model is left out (`update` with `model: ''` clears it).
+- **Edits:** a changed schedule, or resuming a paused routine, sets `lastSlotAt = now`, so slots that passed meanwhile are never caught up.
+  Every change emits `'changed'` and runs `check()`.
+- **`check()`** (not re-entrant; nothing after `stop()`): for each routine `dueDecision(routine, now)`. The slot is stored as `lastSlotAt`
+  BEFORE anything awaits, so a slow start never fires it twice. `drop` records a skipped `catchup` run "Missed while MuxCode was closed or
+  asleep (more than 7 days ago)"; `run` starts it. Starts are serialised with Run now (one at a time).
+- **A start:** skipped with a reason when its project was removed ("Its project was removed from MuxCode"), its account was removed ("Its
+  account was removed from MuxCode"), the project doesn't allow the account ("<alias> is not allowed in <project>"), the account is
+  disconnected ("<alias> needs to be connected again") or limited ("<alias> is limited · resets …", `accountAvailability`), or — for a
+  scheduled or catch-up run, not Run now — the previous started run's session is still `starting` / `running` / `requires_action` ("The
+  previous run is still in progress"). Otherwise `sessions.create(projectId, { accountId, permissionMode, title: "<name> · Sep 17", model?,
+  effort? })` then `sessions.send(id, prompt)`: recorded `started` with the session, activity `routine_ran` "Ran routine “<name>” in
+  <project>", notification "Routine “<name>” started" (body "<project> · <alias>[ · catching up a missed run]"). A throw records `failed`
+  with its message (and the session when one was created) and notifies "Routine “<name>” didn't start"; a skip notifies "Routine “<name>”
+  skipped". Runs are kept newest first, at most 20.
+- **Unattended:** a run that meets a permission prompt waits for an answer like any session (the per-routine permission mode decides how
+  often); the session's own notifications apply.
+
 ---
 
 ## 6. UI (renderer)
@@ -2358,6 +2531,7 @@ Views and routes (hash router):
 | `#/s/<conversationId>/handoff/<toAccountId>` | Continue with another account (full history · summary · clean) | A `LRtDc` |
 | `#/mission` | Mission Control board | C `HnVxs` |
 | `#/accounts` | Accounts management | C `GGacX`, B `SPkXQ` |
+| `#/routines` | Routines: scheduled prompts, each run a new session (§5.17) | (design language, DESIGN §6.11) |
 | `#/settings` | Settings | (design language) |
 | `#/gallery` | Primitive gallery for visual QA | — |
 
@@ -2369,6 +2543,9 @@ Renderer data rules (v2):
   `git.status(cwd)` and refetches on `git.changed` while `git.watch(cwd)` is active.
 - The drop zone gets a folder path with `window.mux.pathForFile(file)` and then calls `projects.add`; "paste a Git URL" calls `projects.clone`.
 - The handoff screen is `conversations.handoffPreview` → (optional `regenerateHandoffSummary`) → `continueOn({ mode, package, … })`.
+- Routines page (DESIGN §6.11): the sidebar's "Routines" row (after Accounts; trailing count of active routines) and the palette's
+  "Routines" command open `#/routines`; `routines.list` fills it and `routines.changed` keeps it current. The mock (`mock/routinesMock.ts`)
+  has one weekday routine with a started and a skipped run; its Run now creates a mock session; it does not watch the clock.
 - Accounts page: an `Account.needsNaming` account shows a "Name <alias>" banner (`openSignIn({ namingAccountId })`); the row menu's
   "Add shell alias…" (`accounts/ShellAliasDialog`, `canAddShellAlias`: no `shellAlias` and not the default profile) confirms the exact
   `previewShellAlias` line before `installShellAlias` (offered regardless of `offerShellAliases`, which only governs the sign-in suggestion).
@@ -2398,10 +2575,11 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | `state/accountsStore.ts` | `accounts`, `loginAttempts` (login.changed), `refresh(id?)`, `setDefault(id \| null)`, `update`; `useAccount(id)` |
 | `state/usageStore.ts` | `states` by account id (usage.changed), `refresh(id?)`, `rankFor(conversationId, { force? })` (30 s cache, cleared on usage.changed); `useUsage(id)` |
 | `state/setupStore.ts` (renderer-onboarding) | `useSetupStore` (step `discover → import → connect`, `startScan({ force? })`, per-candidate `drafts {alias, import}` (a rescan keeps only the fields the user `edited`), `importSelected`, `importOne` (both no-ops while `importing`), `finish` → `setup.completeOnboarding` + settings), `useSignInStore` (SignInDialog flow `intro → waiting → naming → success`, `error`; subscribes to `login.changed` itself and applies only the current attempt's events, never moving it backwards or dropping a known URL; one `beginLogin` at a time; the dialog cancels a running attempt when closed, re-targeted or unmounted; an alias line is installed only when the checkbox is on, `offerShellAliases` is set and a preview of the alias being saved says it is not defined yet), **resume** (additive; nothing in either store advances or closes a step by itself: only user actions and the dialog's `open`/`reloginAccountId`/`namingAccountId` props change it): `useSetupStore` mirrors `step`, `scan`, `scanRevealed` (DiscoveryStep's checkmarks were shown once; `markScanRevealed`), `drafts`, `edited` and `advancedOpen` into sessionStorage `ONBOARDING_STORAGE_KEY` (`muxcode.onboarding`, try/catch; removed at the start of the flow and after `finish`) and starts from it, so a renderer reload resumes at the same step without a rescan or a second reveal (`parseOnboardingSnapshot` / `readOnboardingSnapshot` / `writeOnboardingSnapshot`: lenient, `import` without a scan falls back to `discover`, drafts only for that scan's candidates); `useSignInStore.reset({ namingAccountId })` opens straight at Name this account for a connected account, `saveName` calls `accounts.confirmNaming` when the alias stayed the same, `skipNaming()` (Skip, or closing on that step) keeps the proposal through `accounts.confirmNaming` (optimistic, never throws); `pendingNamingAccount(accounts)` is the first `needsNaming` account the step was not shown for in this page load (`resetNamingPrompts()` for tests), which OnboardingView opens with `openSignIn({ namingAccountId })` whenever no sign-in dialog is open, pure `validateAlias(alias, taken)`, `emailHintError(hint)` (mirrors main's `isValidEmailHint`), `defaultImport` / `importDefaults`, `draftErrors`, `originLabel`, `candidateStatus`, `stepForLogin`, `tildify` |
+| `state/routinesStore.ts` | `routines` (`routines.changed` → `applyRoutines`), `status`, `load()`, `create` / `update` / `remove` / `runNow` (each failure is an error notice and resolves `undefined` / `false`; a skipped or failed Run now adds a warn notice with the reason) |
 | `state/projectsStore.ts` | `projects`, `summaries`, `recentRepos`, `activity` (projects/summaries/activity/conversation events), `status` + `errors` per resource, `selectedProjectId` / `selectedConversationId` (from the route); `groupSummariesByProject`, `useProject`, `useSummary` |
-| `state/uiStore.ts` | `route`, R3 back stack (`backStack` (previous routes, oldest first, `BACK_STACK_MAX` 20; `setLocation` records the previous route except onboarding/notFound, a route equal to it and tab changes inside one session), `canGoBack`, `previousSessionId`, `back(usable?)` (pops to the newest usable route that differs from the current one, else home; the resulting location change does not push), `BACK_ROUTES` mission/accounts/settings), `commitFocusRequest` / `focusCommitMessage()` (palette "Commit changes"), `renameRequest` / `requestRename(conversationId)` (menu Session › Rename…: the session header's title starts editing), overlays (`paletteOpen`, `switcher {conversationId?}`, `signIn {reloginAccountId?, namingAccountId?}`, `newSession {projectId?}`, `newWorkspaceOpen`; palette / switcher / New session / New workspace replace each other, sign-in closes the first three and stacks over New workspace), `sidebarOpen`, `rightPanelOpen` (+ `selectRightPanelVisible`: auto-hidden < 1180 px), `terminalOpen` / `terminalHeight`, `searchFocusRequest` (⌘F), `setSessionTab`; R2 pane sizes: `sidebarWidth` / `setSidebarWidth(w, persist?)`, `rightPanelWidth` / `setRightPanelWidth(w, persist?)`, `setTerminalHeight(h, persist?)` (preferences clamped to `PANE_SIZES`, persisted as `muxcode.pane.<key>`), `PANE_SIZES` (`sidebar` 200–420/248 collapse < 160, `rightPanel` 280–640/360 hide < 220, `terminalDock` 120–75 %/336, `listPreview` 220–520/300), `MAIN_MIN_WIDTH` 520, `paneStorageKey` / `readPaneSize` / `writePaneSize` (try/catch) |
+| `state/uiStore.ts` | `route`, R3 back stack (`backStack` (previous routes, oldest first, `BACK_STACK_MAX` 20; `setLocation` records the previous route except onboarding/notFound, a route equal to it and tab changes inside one session), `canGoBack`, `previousSessionId`, `back(usable?)` (pops to the newest usable route that differs from the current one, else home; the resulting location change does not push), `BACK_ROUTES` mission/accounts/routines/settings), `commitFocusRequest` / `focusCommitMessage()` (palette "Commit changes"), `renameRequest` / `requestRename(conversationId)` (menu Session › Rename…: the session header's title starts editing), overlays (`paletteOpen`, `switcher {conversationId?}`, `signIn {reloginAccountId?, namingAccountId?}`, `newSession {projectId?}`, `newWorkspaceOpen`; palette / switcher / New session / New workspace replace each other, sign-in closes the first three and stacks over New workspace), `sidebarOpen`, `rightPanelOpen` (+ `selectRightPanelVisible`: auto-hidden < 1180 px), `terminalOpen` / `terminalHeight`, `searchFocusRequest` (⌘F), `setSessionTab`; R2 pane sizes: `sidebarWidth` / `setSidebarWidth(w, persist?)`, `rightPanelWidth` / `setRightPanelWidth(w, persist?)`, `setTerminalHeight(h, persist?)` (preferences clamped to `PANE_SIZES`, persisted as `muxcode.pane.<key>`), `PANE_SIZES` (`sidebar` 200–420/248 collapse < 160, `rightPanel` 280–640/360 hide < 220, `terminalDock` 120–75 %/336, `listPreview` 220–520/300), `MAIN_MIN_WIDTH` 520, `paneStorageKey` / `readPaneSize` / `writePaneSize` (try/catch) |
 | `components/ui/*` | DESIGN §4 primitives (barrel `components/ui/index.ts`); `#/gallery` shows every one and its states. `Dialog` passes `onEscapeKeyDown` / `onPointerDownOutside` / `onInteractOutside` through to Radix (the switcher's inline rename keeps the modal open on Esc; the sign-in dialog ignores background clicks while waiting and on Name this account) |
-| `components/layout/*` | `BackButton {className?}` (R3 "← Back to <session title>" / "Back to Mission Control|Accounts|Settings" / "Back to sessions", tooltip with esc and ⌘[; on Mission Control's toolbar, Accounts and Settings), `AppShell {sidebar?, rightPanel?, titleCenter?, titleBar?}` (resizable side panes, see below), `TitleBar {center?, variant?, right?, sidebarToggle?, rightPanelToggle?}` (R1: no project selector, no connection status), `TitleBarSessionTitle` (default centre: "<session title> · <project>" in text-3 for session/handoff routes), `TitleBarCenter` (a view replaces the title-bar centre while mounted), `ResizablePanes` (`SplitPane`, `ResizeHandle`, `paneRange`, `HANDLE_PX`), `shellLayout` (`computeShellLayout`), `Placeholder` |
+| `components/layout/*` | `BackButton {className?}` (R3 "← Back to <session title>" / "Back to Mission Control|Accounts|Routines|Settings" / "Back to sessions", tooltip with esc and ⌘[; on Mission Control's toolbar, Accounts and Settings), `AppShell {sidebar?, rightPanel?, titleCenter?, titleBar?}` (resizable side panes, see below), `TitleBar {center?, variant?, right?, sidebarToggle?, rightPanelToggle?}` (R1: no project selector, no connection status), `TitleBarSessionTitle` (default centre: "<session title> · <project>" in text-3 for session/handoff routes), `TitleBarCenter` (a view replaces the title-bar centre while mounted), `ResizablePanes` (`SplitPane`, `ResizeHandle`, `paneRange`, `HANDLE_PX`), `shellLayout` (`computeShellLayout`), `Placeholder` |
 | `components/ui/ResizeHandle.tsx` | R2 handle: 1 px `border` line, 6 px hit area, col-/row-resize cursor, `primary` 40 % on hover/drag, double-click reset, `role="separator"` with `aria-valuenow/min/max`, arrows ±10 px, Home/End; pointer capture, one update per animation frame, no text selection while dragging |
 
 **Resizable panes (DESIGN §0 R2).** Every split uses `SplitPane` from `components/layout/ResizablePanes`:
@@ -2591,6 +2769,8 @@ Component ownership and final props. `App.tsx` routes to them and mounts the ove
 | `home/NewSessionPopover` | `{ projectId: string; open; onOpenChange(o) }` | renderer-home |
 | `home/NewWorkspaceDialog` | `{ open; onOpenChange(o) }` | renderer-home |
 | `accounts/AccountsView` | none | renderer-home |
+| `routines/RoutinesView` | none | renderer-home |
+| `routines/RoutineDialog` | `{ open: boolean; routine?: RoutineView; onClose(): void }` | renderer-home |
 | `settings/SettingsView` | none | renderer-home |
 | `session/SessionView` | `{ conversationId: string; tab: 'chat' \| 'files' \| 'git' \| 'tasks' \| 'agents' \| 'terminal' }` | renderer-session |
 | `panels/RightPanel` | `{ conversationId: string }` | renderer-panels |
@@ -2660,6 +2840,11 @@ Its header comment is the full reference (every env var and control file). Summa
   without `#` prints "Invalid code" and keeps waiting; EOF is ignored). `FAKE_LOGIN_AUTO_COMPLETE_MS` (alias `FAKE_LOGIN_DELAY_MS`) completes
   it on a timer. On success it writes `oauthAccount` (email from `FAKE_LOGIN_EMAIL` or `--email`; uuids derived from email/org so a re-login
   keeps `accountUuid`), prints `Login successful.` and exits 0. `auth logout` clears `oauthAccount` + account caches and `.credentials.json`.
+- **Custom commands** (TF 5.6): `initialize.commands` (and `system/init.slash_commands`) list, ahead of the built-ins, `<configDir>/skills` and
+  `<configDir>/commands` "(user)" and the `.claude/skills` / `.claude/commands` of the folders from the cwd to the git root (never `$HOME`) and of
+  each `--add-dir` "(project)": skills first, then commands sorted by name (`fe/build.md` → `fe:build`); frontmatter `name` (skills),
+  `description` (else the first body line without "# ", 100 chars), `argument-hint`; `user-invocable` other than `true` hides one; the first of
+  a name wins. Not emulated: plugins, managed folders, the worktree fallback.
 - **Stream-json mode** (TF 5.6): `initialize` → `account {email, organization, subscriptionType: "Claude Max"…, apiProvider}` + models (default:
   the CLI 2.1.273 lineup `default` "Default (recommended)", `opus[1m]` "Opus (1M context)", `claude-fable-5-1[1m]` "Fable", `sonnet`, `haiku`
   with the real descriptions; `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. a Team profile without Fable);
@@ -2904,3 +3089,13 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
 - **AskUserQuestion.** §2 `PermissionRequest.requiresUserInteraction`; §4 `respondPermission` allow `answers`; §5.8 the answers merged into
   `updatedInput` (`shared/askUserQuestion`); §6 the question card; §7 the fake CLI `question` scenario. TF 5.5: how a stdio host answers it and
   what Claude receives. DESIGN §6.1: the question card.
+
+### 9.7 Project commands in the "/" menu, routines
+- **Project commands.** §5.3 `commandsProbeArgs` / `COMMANDS_PROBE_SETTINGS`; §5.5 `probeCommands` (shared probe runner) and
+  `claude/projectCommands.ts` (`commandFolders`, `contentSignature`, `ProjectCommands`); §5.8 `slashCommands` order and the `projectCommands`
+  option; §5.10 the service graph; §7 the fake CLI's custom commands. TF 5.6: where CLI 2.1.273 reads commands and skills from, how they are
+  named and described, the worktree fallback, and the add-dir probe (verified against the real binary with scratch folders).
+- **Routines.** §2 `ActivityKind` `routine_ran`; §2c `shared/routines.ts` (schedules, the cron dialect, `dueDecision`, wording); §4 the
+  `routines` group (5 channels) and `routines.changed`; §5.10 the service graph, events and wake; §5.17 `RoutineService`; §6 the `#/routines`
+  route, `RoutinesView` / `RoutineDialog`, `routinesStore`, sidebar row, palette command and mock. TF 5.11: Claude Code's scheduling models
+  and why MuxCode mirrors Desktop's local tasks. DESIGN §6.11: the page and the dialog.

@@ -13,6 +13,7 @@ export type Route =
   | { name: 'handoff'; conversationId: string; toAccountId: string }
   | { name: 'mission' }
   | { name: 'accounts' }
+  | { name: 'routines' }
   | { name: 'settings' }
   | { name: 'gallery' }
   | { name: 'notFound'; path: string };
@@ -100,6 +101,7 @@ function matchParts(parts: string[], raw: string): Route {
     }
     case 'mission':
     case 'accounts':
+    case 'routines':
     case 'settings':
     case 'gallery':
       return parts.length === 1 ? { name: head } : notFound(raw);
@@ -120,7 +122,7 @@ export function formatRoute(route: Route, query?: RouteQuery): string {
     case 'workspace': path = `/w/${e(route.projectId)}`; break;
     case 'session': path = route.tab === 'chat' ? `/s/${e(route.conversationId)}` : `/s/${e(route.conversationId)}/${route.tab}`; break;
     case 'handoff': path = `/s/${e(route.conversationId)}/handoff/${e(route.toAccountId)}`; break;
-    case 'mission': case 'accounts': case 'settings': case 'gallery': path = `/${route.name}`; break;
+    case 'mission': case 'accounts': case 'routines': case 'settings': case 'gallery': path = `/${route.name}`; break;
     case 'notFound': path = route.path.startsWith('/') ? route.path : `/${route.path}`; break;
   }
   return `#${path}${formatQuery(query)}`;

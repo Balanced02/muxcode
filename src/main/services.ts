@@ -13,9 +13,11 @@ import { AccountService, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
 import { ActivityLog, type ActivityFile } from './activity/ActivityLog';
+import { RoutineService, type RoutinesFile } from './routines/RoutineService';
 import { resolveClaudeBinary } from './claude/binary';
 import { systemKeychain, type KeychainProbe } from './claude/keychain';
 import { accountFromInitialize, mergeModels, modelsFromInitialize, probeAccount } from './claude/probe';
+import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
 import { FileService } from './files/FileService';
 import { resolveGitBinary, type GitBinaryDeps } from './git/gitBinary';
@@ -92,6 +94,7 @@ export interface Services {
   readonly index: TranscriptIndex;
   readonly sessions: SessionManager;
   readonly terminals: TerminalManager;
+  readonly routines: RoutineService;
   readonly electron: ElectronBindings;
   /** Every MuxEvent for the renderer (index.ts forwards them with createEventSender). Returns an unsubscribe function. */
   onEvent(cb: (e: MuxEvent) => void): () => void;
@@ -258,10 +261,14 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   await store.load();
   const index = new TranscriptIndex({ home, accounts: () => accounts.list() });
 
-  // 11. sessions
+  // 11. sessions (the "/" menu lists a project's commands before its session process runs: a commands probe per profile and project, §5.5)
+  const projectCommands = new ProjectCommands({
+    binary: () => binaryInfo.path, baseEnv: baseEnvFn, home, probeCwd, linksDir: path.join(userData, 'command-links'),
+  });
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
     mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
+    projectCommands: (a, cwd) => projectCommands.list(a, cwd),
     // A running session's initialize carries the account's model list: an account active before its first probe gets it too (TF 4.7).
     // It lacks what only list_models offers, so the known catalog is merged in (initialize wins) rather than replaced; the next probe
     // replaces the whole catalog again.
@@ -308,11 +315,20 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   git.on('changed', (cwd: string) => send({ type: 'git.changed', cwd }));
   activity.on('added', (entry) => send({ type: 'activity.added', entry }));
 
+  // routines (§5.17): watched from start(), after the window and IPC exist
+  const routines = new RoutineService({
+    store: new JsonStore<RoutinesFile>({ path: path.join(userData, 'routines.json'), defaults: () => ({ version: 1, routines: [] }), debounceMs: o.storeDebounceMs }),
+    sessions, accounts: () => accounts.list(), projects: () => store.listProjects(), usage: () => monitor.getAll(), activity,
+    ...(o.notifier ? { notifier: o.notifier } : {}),
+  });
+  await routines.load();
+  routines.on('changed', (list) => send({ type: 'routines.changed', routines: list }));
+
   // handlers (per owner = per webContents)
   const scopes = new Map<string, HandlerScope>();
   const handlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index,
-    sessions, terminals,
+    sessions, terminals, routines,
   };
   const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
   terminals.on('event', (e: MuxEvent) => {
@@ -349,7 +365,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   let disposing: Promise<void> | undefined;
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
-    accounts, usage: monitor, store, index, sessions, terminals, electron: o.electron,
+    accounts, usage: monitor, store, index, sessions, terminals, routines, electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
         try {
@@ -366,18 +382,21 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     handlersFor: (owner) => scopeFor(owner).handlers!,
     releaseOwner,
     start() {
-      if (!disposed) monitor.start();
+      if (disposed) return;
+      monitor.start();
+      routines.start();
     },
     dispose() {
       disposing ??= (async () => {
         disposed = true;
         monitor.stop();
+        routines.stop();
         await Promise.allSettled([...scopes.keys()].map((owner) => releaseOwner(owner)));
         const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose()]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
         git.dispose();
-        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush()]);
+        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush()]);
         for (const r of flushed) if (r.status === 'rejected') console.error('[muxcode] saving app data failed', r.reason);
       })();
       return disposing;

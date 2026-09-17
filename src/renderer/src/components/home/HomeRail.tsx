@@ -2,7 +2,7 @@
 // "+ Connect another account"; B NR8vN "No additional accounts" when there is only one) and Recent activity (icon, text, time).
 
 import {
-  ArrowLeftRight, CircleAlert, FileText, FolderPlus, GitCommitHorizontal, Hourglass, Plus, SquarePlus, UserCheck, UserMinus, UserPlus,
+  ArrowLeftRight, CalendarClock, CircleAlert, FileText, FolderPlus, GitCommitHorizontal, Hourglass, Plus, SquarePlus, UserCheck, UserMinus, UserPlus,
   type LucideProps,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
@@ -28,6 +28,7 @@ export const ACTIVITY_ICONS: Readonly<Record<ActivityKind, { icon: ComponentType
   workspace_created: { icon: FolderPlus, className: 'text-text-3' },
   session_created: { icon: SquarePlus, className: 'text-text-3' },
   limit_hit: { icon: Hourglass, className: 'text-warning' },
+  routine_ran: { icon: CalendarClock, className: 'text-primary' },
   account_disconnected: { icon: UserMinus, className: 'text-text-3' },
 };
 

@@ -11,6 +11,7 @@ import { NewWorkspaceDialog } from './components/home/NewWorkspaceDialog';
 import { WorkspaceView } from './components/home/WorkspaceView';
 import { AppShell } from './components/layout/AppShell';
 import { MissionControlView } from './components/mission/MissionControlView';
+import { RoutinesView } from './components/routines/RoutinesView';
 import { OnboardingView } from './components/onboarding/OnboardingView';
 import { SignInDialog } from './components/onboarding/SignInDialog';
 import { CommandPalette } from './components/palette/CommandPalette';
@@ -125,6 +126,12 @@ function RouteView({ route }: { route: Route }) {
       return (
         <AppShell sidebar={<Sidebar />}>
           <AccountsView />
+        </AppShell>
+      );
+    case 'routines':
+      return (
+        <AppShell sidebar={<Sidebar />}>
+          <RoutinesView />
         </AppShell>
       );
     case 'settings':

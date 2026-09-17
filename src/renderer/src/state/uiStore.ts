@@ -60,7 +60,7 @@ export function writePaneSize(key: string, size: number): void {
 /** DESIGN §0 R3: the back stack keeps the last 20 routes. */
 export const BACK_STACK_MAX = 20;
 /** Full-page views with a Back button, where Esc goes back (R3). */
-export const BACK_ROUTES: ReadonlySet<Route['name']> = new Set(['mission', 'accounts', 'settings']);
+export const BACK_ROUTES: ReadonlySet<Route['name']> = new Set(['mission', 'accounts', 'routines', 'settings']);
 
 /** Routes the back stack never records or returns to (R3: never back into onboarding). */
 const notRecorded = (r: Route) => r.name === 'onboarding' || r.name === 'notFound';

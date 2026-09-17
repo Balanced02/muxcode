@@ -1,12 +1,13 @@
-// Zero-cost account probe: initialize + get_usage, no model call (docs/ARCHITECTURE.md §5.5, TF 5.6, TF 4.3, TF 4.7).
-// initialize is sent WITHOUT systemPrompt; no MCP servers are started (probeArgs); stdin is closed afterwards and the process is
-// given 3 s to exit before it is killed. Never throws: every failure, including a bad configDir, is `ok: false`.
+// Zero-cost probes, no model call (docs/ARCHITECTURE.md §5.5, TF 5.6, TF 4.3, TF 4.7): the account probe (initialize + get_usage) and the
+// commands probe (initialize with the project folders added, hooks off). initialize is sent WITHOUT systemPrompt; no MCP servers are started
+// (probeArgs); stdin is closed afterwards and the process is given 3 s to exit before it is killed. Never throws: every failure, including a
+// bad configDir, is `ok: false`.
 
 import type { AccountModel, SlashCommandInfo } from '@shared/models';
 import { EFFORT_LEVELS } from '@shared/effort';
 import type { GetUsageResponse, InitializeResponse } from '@shared/protocol';
 import { buildChildEnv } from '../env/childEnv';
-import { probeArgs } from './args';
+import { commandsProbeArgs, probeArgs } from './args';
 import { ClaudeProcess, MAX_TIMER_MS } from './ClaudeProcess';
 import { redactForUi, stderrForUi } from './stderrForUi';
 
@@ -22,6 +23,12 @@ export interface ProbeResult {
   models?: AccountModel[];
   commands?: SlashCommandInfo[];   // initialize.commands (the probe's neutral cwd: no project commands, no MCP prompts)
   usage?: GetUsageResponse;
+}
+
+/** probeCommands: the CLI's command list for a project (initialize.commands), or why it couldn't be read. */
+export interface CommandsProbeResult {
+  ok: boolean; durationMs: number; error?: string;
+  commands?: SlashCommandInfo[];
 }
 
 type ProbeAccount = NonNullable<ProbeResult['account']>;
@@ -128,50 +135,77 @@ function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+type ProbeTarget = { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>; cwd: string; timeoutMs?: number };
+
 export async function probeAccount(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
   cwd: string; usage: boolean; timeoutMs?: number }): Promise<ProbeResult> {
-  // spawn(probeArgs) -> initialize -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
-  const started = Date.now();
-  // NaN -> the default; Infinity (or anything setTimeout cannot hold) -> no overall timeout rather than a 1 ms one.
-  const timeoutMs = o.timeoutMs === undefined || Number.isNaN(o.timeoutMs) ? DEFAULT_PROBE_TIMEOUT_MS : o.timeoutMs;
+  // spawn(probeArgs) -> initialize -> list_models (best effort) -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
   const result: ProbeResult = { ok: false, durationMs: 0 };
+  return runProbe(o, probeArgs(), result, async (p) => {
+    const init = await p.request<InitializeResponse>('initialize', {}, Infinity);   // the overall timer governs
+    result.account = accountFromInitialize(init);
+    result.models = modelsFromInitialize(init);
+    const commands = commandsFromList(init?.commands);
+    if (commands) result.commands = commands;
+    // Best-effort: list_models is the session's full selectable catalog (SPEC FEATURE 2). Merge any models it advertises that
+    // initialize omitted (dedupe by value; initialize wins for display metadata). A CLI that lacks or refuses list_models keeps the
+    // initialize list — never throw (the overall timer still governs).
+    try {
+      const listed = await p.request<{ models?: unknown }>('list_models', {}, LIST_MODELS_TIMEOUT_MS);
+      result.models = mergeModels(result.models, modelsFromList(listed?.models));
+    } catch { /* keep the initialize list */ }
+    if (o.usage) {
+      try {
+        result.usage = await p.request<GetUsageResponse>('get_usage', { skip_behaviors: true }, Infinity);
+      } catch (e) {
+        throw new Error(`get_usage failed: ${describe(e)}`);
+      }
+    }
+  });
+}
+
+/**
+ * The command list a session in a project would get, without starting in the project (TF 5.6): the process starts in the neutral probe
+ * folder (`cwd`) with an `--add-dir` per project folder — their .claude/commands and .claude/skills load, labelled "(project)" — and all
+ * hooks off (commandsProbeArgs), so neither the project's settings, hooks, plugins and MCP servers nor the profile's hooks run.
+ * initialize only. `commands` is set when initialize lists them; ok: false as for probeAccount.
+ */
+export async function probeCommands(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
+  cwd: string; addDirs: string[]; timeoutMs?: number }): Promise<CommandsProbeResult> {
+  // spawn(commandsProbeArgs) -> initialize -> closeInput -> wait exit (kill after 3 s)
+  const result: CommandsProbeResult = { ok: false, durationMs: 0 };
+  return runProbe(o, commandsProbeArgs({ addDirs: o.addDirs }), result, async (p) => {
+    const commands = commandsFromList((await p.request<InitializeResponse>('initialize', {}, Infinity))?.commands);
+    if (commands) result.commands = commands;
+  });
+}
+
+/**
+ * One probe process: spawn `args` in `o.cwd` with buildChildEnv(baseEnv, { configDir }), run `work`, then close stdin and give the process
+ * 3 s to exit — or SIGKILL it when the overall timeout (default 20 s; NaN = default, Infinity or > 2^31-1 ms = none) passes first. Never
+ * throws: a spawn failure, an early exit or a failed request leaves `ok: false` with the error (plus the last stderr line, redacted), and
+ * whatever `work` already put in `result`.
+ */
+async function runProbe<R extends { ok: boolean; durationMs: number; error?: string }>(o: ProbeTarget, args: string[], result: R,
+  work: (p: ClaudeProcess) => Promise<void>): Promise<R> {
+  const started = Date.now();
+  const timeoutMs = o.timeoutMs === undefined || Number.isNaN(o.timeoutMs) ? DEFAULT_PROBE_TIMEOUT_MS : o.timeoutMs;
   let proc: ClaudeProcess | undefined;
   let timer: NodeJS.Timeout | undefined;
   let env: Record<string, string> = {};
 
   try {
     env = buildChildEnv(o.baseEnv, { configDir: o.configDir });
-    proc = ClaudeProcess.spawn({ binary: o.binary, cwd: o.cwd, env, args: probeArgs(), onFrame: () => { /* nothing to render */ } });
+    proc = ClaudeProcess.spawn({ binary: o.binary, cwd: o.cwd, env, args, onFrame: () => { /* nothing to render */ } });
     const p = proc;
 
     const timedOut = new Promise<'timeout'>((resolve) => {
       if (timeoutMs <= MAX_TIMER_MS) timer = setTimeout(() => resolve('timeout'), timeoutMs);
     });
-    const work = (async () => {
-      const init = await p.request<InitializeResponse>('initialize', {}, Infinity);   // the overall timer below governs
-      result.account = accountFromInitialize(init);
-      result.models = modelsFromInitialize(init);
-      const commands = commandsFromList(init?.commands);
-      if (commands) result.commands = commands;
-      // Best-effort: list_models is the session's full selectable catalog (SPEC FEATURE 2). Merge any models it advertises that
-      // initialize omitted (dedupe by value; initialize wins for display metadata). A CLI that lacks or refuses list_models keeps the
-      // initialize list — never throw (the overall timer above still governs).
-      try {
-        const listed = await p.request<{ models?: unknown }>('list_models', {}, LIST_MODELS_TIMEOUT_MS);
-        result.models = mergeModels(result.models, modelsFromList(listed?.models));
-      } catch { /* keep the initialize list */ }
-      if (o.usage) {
-        try {
-          result.usage = await p.request<GetUsageResponse>('get_usage', { skip_behaviors: true }, Infinity);
-        } catch (e) {
-          throw new Error(`get_usage failed: ${describe(e)}`);
-        }
-      }
-      return 'done' as const;
-    })();
-    work.catch(() => { /* observed below; avoids an unhandled rejection after a timeout */ });
+    const running = work(p).then(() => 'done' as const);
+    running.catch(() => { /* observed below; avoids an unhandled rejection after a timeout */ });
 
-    const outcome = await Promise.race([work, timedOut]);
+    const outcome = await Promise.race([running, timedOut]);
     if (outcome === 'timeout') {
       result.error = `probe timed out after ${timeoutMs} ms`;
       p.kill('SIGKILL');

@@ -1,11 +1,11 @@
 // CLI core against the fake CLI in a temp HOME (ARCHITECTURE §5.2–§5.5, §7; TF 1.5, 4.7, 5.6).
 // Real profiles are never touched: HOME/MUXCODE_HOME point at a temp dir and the fake CLI refuses real ~/.claude* paths.
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { probeArgs, sessionArgs } from '../../../src/main/claude/args';
+import { commandsProbeArgs, probeArgs, sessionArgs } from '../../../src/main/claude/args';
 import { ClaudeProcess, ControlRequestError } from '../../../src/main/claude/ClaudeProcess';
-import { probeAccount } from '../../../src/main/claude/probe';
+import { probeAccount, probeCommands } from '../../../src/main/claude/probe';
 import { buildChildEnv } from '../../../src/main/env/childEnv';
 import {
   addProfile, FAKE_CLAUDE_BIN, fakeClaudeEnv, listTranscripts, makeTempHome, makeUsage, readInvocationLog, setScenario, setUsage,
@@ -156,6 +156,45 @@ describe('probeAccount', () => {
       expect(r.error).toMatch(/CLAUDE_CONFIG_DIR/);
     }
     expect(readInvocationLog(logFile)).toHaveLength(before);   // nothing was spawned
+  });
+});
+
+describe('probeCommands', () => {
+  it("lists a project's commands and skills from the neutral folder (--add-dir, hooks off), the profile's own too; no transcript", async () => {
+    mkdirSync(`${projectCwd}/.claude/commands/fe`, { recursive: true });
+    mkdirSync(`${projectCwd}/.claude/skills/deploy`, { recursive: true });
+    mkdirSync(`${workDir}/commands`, { recursive: true });
+    writeFileSync(`${projectCwd}/.claude/commands/fe/build.md`, '---\ndescription: Build the front end\nargument-hint: <target>\n---\nBuild $ARGUMENTS\n');
+    writeFileSync(`${projectCwd}/.claude/commands/berth-report.md`, '# Berth report for a week\n');
+    writeFileSync(`${projectCwd}/.claude/skills/deploy/SKILL.md`, '---\nname: ship-it\ndescription: Deploy the app\n---\nDeploy\n');
+    writeFileSync(`${workDir}/commands/standup.md`, 'Write my standup notes\n');
+
+    const before = readInvocationLog(logFile).length;
+    const r = await probeCommands({ binary: FAKE_CLAUDE_BIN, configDir: workDir, baseEnv: baseEnv(), cwd: probeCwd, addDirs: [projectCwd] });
+    expect(r.error).toBeUndefined();
+    expect(r.ok).toBe(true);
+    expect(r.commands?.slice(0, 4)).toEqual([
+      { name: 'ship-it', description: 'Deploy the app (project)' },
+      { name: 'berth-report', description: 'Berth report for a week (project)' },
+      { name: 'fe:build', description: 'Build the front end (project)', argumentHint: '<target>' },
+      { name: 'standup', description: 'Write my standup notes (user)' },
+    ]);
+    expect(r.commands?.map((c) => c.name)).toContain('compact');
+
+    const [line, ...more] = readInvocationLog(logFile).slice(before);
+    expect(more).toEqual([]);
+    expect(line.argv).toEqual(commandsProbeArgs({ addDirs: [projectCwd] }));
+    expect(line.cwd).toBe(probeCwd);
+    expect(line.CLAUDE_CONFIG_DIR).toBe(workDir);
+    expect(line.leakedKeys).toEqual([]);
+    expect(listTranscripts(workDir)).toEqual([]);
+    expect(alive(line.pid)).toBe(false);
+  });
+
+  it('an initialize that never answers times out: ok:false, never throws', async () => {
+    const r = await probeCommands({ binary: FAKE_CLAUDE_BIN, configDir: null, baseEnv: baseEnv({ FAKE_CLAUDE_HANG: 'initialize' }), cwd: probeCwd, addDirs: [], timeoutMs: 600 });
+    expect(r).toMatchObject({ ok: false, error: 'probe timed out after 600 ms' });
+    expect(r.commands).toBeUndefined();
   });
 });
 

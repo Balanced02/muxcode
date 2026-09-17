@@ -5,6 +5,7 @@ import type { MuxEvent } from '@shared/ipc';
 import { useAccountsStore } from '../state/accountsStore';
 import { useAppStore } from '../state/appStore';
 import { useProjectsStore } from '../state/projectsStore';
+import { useRoutinesStore } from '../state/routinesStore';
 import { useUiStore } from '../state/uiStore';
 import { useUsageStore } from '../state/usageStore';
 import { onMuxEvent } from './events';
@@ -29,6 +30,8 @@ export function applyEventToStores(e: MuxEvent): void {
       return useProjectsStore.getState().applySummaries(e.summaries);
     case 'activity.added':
       return useProjectsStore.getState().addActivity(e.entry);
+    case 'routines.changed':
+      return useRoutinesStore.getState().applyRoutines(e.routines);
     case 'conversation.updated':
       return useProjectsStore.getState().applyConversation(e.conversation);
     case 'notice':
@@ -51,6 +54,7 @@ export async function loadInitialData(): Promise<void> {
     useAccountsStore.getState().load(),
     useUsageStore.getState().load(),
     useProjectsStore.getState().load(),
+    useRoutinesStore.getState().load(),
   ]);
   const settings = useAppStore.getState().settings;
   if (settings) useUiStore.setState({ rightPanelOpen: settings.rightPanelOpen });

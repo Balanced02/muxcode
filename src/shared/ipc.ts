@@ -9,6 +9,7 @@ import type {
   ShellAliasInfo, SlashCommandInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
 } from './models';
 import type { ChatItem } from './chat';
+import type { RoutineInput, RoutineRun, RoutineView } from './routines';
 import type { BackgroundTask } from './transcript/background';
 
 export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
@@ -152,6 +153,13 @@ export interface MuxApi {
   activity: {
     list(limit?: number): Promise<ActivityEntry[]>;                    // newest first
   };
+  routines: {                                                          // §5.17: saved prompts MuxCode runs on a schedule, a new session each run
+    list(): Promise<RoutineView[]>;
+    create(input: RoutineInput): Promise<RoutineView>;
+    update(id: string, patch: Partial<RoutineInput>): Promise<RoutineView>;   // a new schedule or resuming starts from now (no catch-up)
+    remove(id: string): Promise<void>;                                 // past runs' sessions stay
+    runNow(id: string): Promise<RoutineRun>;                           // paused or not; resolves the run as recorded (started / skipped / failed)
+  };
   terminal: {
     open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
     write(terminalId: string, data: string): Promise<void>;
@@ -176,6 +184,7 @@ export type MuxEvent =
   | { type: 'terminal.limit'; terminalId: string; conversationId: string; block: LimitBlock }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'activity.added'; entry: ActivityEntry }
+  | { type: 'routines.changed'; routines: RoutineView[] }
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
@@ -320,6 +329,11 @@ export const IPC_CHANNELS = [
   'files:search',
 
   'activity:list',
+  'routines:list',
+  'routines:create',
+  'routines:update',
+  'routines:remove',
+  'routines:runNow',
 
   'terminal:open',
   'terminal:write',
