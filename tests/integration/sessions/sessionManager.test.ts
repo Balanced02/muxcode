@@ -400,6 +400,55 @@ describe('slash commands', () => {
   });
 });
 
+describe('AskUserQuestion (TF 5.5)', () => {
+  const SIGN_IN = 'Which sign-in should the berth planner use?';
+  const SCREENS = 'Which screens need the new header?';
+
+  async function asked() {
+    setScenario(H.defaultProfile.dir, 'question');
+    const respond = vi.spyOn(ClaudeProcess.prototype, 'respond');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'Plan the berth planner sign-in');
+    const waiting = await H.waitFor(() => {
+      const s = H.state(conv.id);
+      return s?.phase === 'requires_action' && s.pendingPermissions.length === 1 ? s : undefined;
+    }, 'the question');
+    return { id: conv.id, request: waiting.pendingPermissions[0]!, respond };
+  }
+  const toolResult = (id: string) => ofKind(H.items(id), 'tool_use').find((t) => t.name === 'AskUserQuestion')?.result;
+
+  it("answers go back as the allow's updatedInput.answers (only the asked questions' keys) and reach Claude as the tool result", async () => {
+    const { id, request, respond } = await asked();
+    expect(request).toMatchObject({ toolName: 'AskUserQuestion', requiresUserInteraction: true });
+    expect((request.input as { questions: { question: string }[] }).questions.map((q) => q.question)).toEqual([SIGN_IN, SCREENS]);
+
+    await H.sm.respondPermission(id, request.requestId, {
+      behavior: 'allow', answers: { [SIGN_IN]: 'Harbour account', [SCREENS]: 'Home, Berths', 'Not asked': 'x' },
+    });
+    const sent = respond.mock.calls.at(-1)![1] as { behavior: string; updatedInput: { questions: unknown[]; answers: Record<string, string> } };
+    expect(sent.behavior).toBe('allow');
+    expect(sent.updatedInput.answers).toEqual({ [SIGN_IN]: 'Harbour account', [SCREENS]: 'Home, Berths' });
+    expect(sent.updatedInput.questions).toHaveLength(2);
+    await H.waitFor(() => H.state(id)?.phase === 'idle' && ofKind(H.items(id), 'turn_result').length === 1, 'the answered turn');
+    expect(toolResult(id)?.text).toBe(`Your questions have been answered: "${SIGN_IN}"="Harbour account", "${SCREENS}"="Home, Berths". You can now continue with these answers in mind.`);
+    expect(toolResult(id)?.isError).toBe(false);
+  });
+
+  it('a skip (allow with no answers) tells Claude the user did not answer; a typed answer is passed through as written', async () => {
+    const first = await asked();
+    await H.sm.respondPermission(first.id, first.request.requestId, { behavior: 'allow', answers: {} });
+    await H.waitFor(() => H.state(first.id)?.phase === 'idle' && ofKind(H.items(first.id), 'turn_result').length === 1, 'the skipped turn');
+    expect(toolResult(first.id)?.text).toBe('The user did not answer the questions.');
+
+    await H.sm.send(first.id, 'Ask again');
+    const again = await H.waitFor(() => H.state(first.id)?.pendingPermissions[0], 'the second question');
+    await H.sm.respondPermission(first.id, again.requestId, { behavior: 'allow', answers: { [SIGN_IN]: 'Ask me after the demo' } });
+    await H.waitFor(() => H.state(first.id)?.phase === 'idle' && ofKind(H.items(first.id), 'turn_result').length === 2, 'the typed answer turn');
+    const results = ofKind(H.items(first.id), 'tool_use').filter((t) => t.name === 'AskUserQuestion').map((t) => t.result?.text);
+    expect(results[1]).toMatch(/^The user answered: "Which sign-in should the berth planner use\?"="Ask me after the demo"\. Read the answers carefully/);
+  });
+});
+
 describe('limits', () => {
   it('limit_on_first_turn on the Team profile: phase limited, one limit item, segment ended, usage block, activity, notification', async () => {
     setScenario(H.workProfile.dir, 'limit_on_first_turn');

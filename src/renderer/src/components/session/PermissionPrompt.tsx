@@ -1,5 +1,6 @@
 import { ClipboardList, ShieldAlert } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ASK_USER_QUESTION, askQuestions } from '@shared/askUserQuestion';
 import type { ChatItem } from '@shared/chat';
 import type { PermissionRequest } from '@shared/models';
 import { cn } from '../../lib/cn';
@@ -9,6 +10,7 @@ import { Button } from '../ui/Button';
 import { DiffView } from '../ui/DiffView';
 import { Markdown } from '../ui/Markdown';
 import { useSessionChat } from './chat/SessionContext';
+import { QuestionCard } from './QuestionCard';
 import { TOOL_TARGET_TONE, TOOL_VERB_TONE, toolIcon } from './chat/ToolCard';
 import { EDIT_TOOLS, editHunks, hunksToPatch, inputOf, relativePath, toolTarget, toolVerb, type ToolItem } from './chat/toolInfo';
 
@@ -101,6 +103,12 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   const tool = useMemo(() => (request ? asToolItem(request) : undefined), [request]);
   const isPlan = request?.toolName === EXIT_PLAN_MODE;
   const planText = useMemo(() => (isPlan ? latestPlanText(items) : ''), [isPlan, items]);
+  // AskUserQuestion is answered with a question CARD (TF 5.5): the allow carries the answers. Unparseable input keeps the generic prompt.
+  const questions = useMemo(() => (request?.toolName === ASK_USER_QUESTION ? askQuestions(request.input) : undefined), [request]);
+  const answersRef = useRef<Record<string, string>>({});
+  const onAnswersChange = useCallback((answers: Record<string, string>) => {
+    answersRef.current = answers;
+  }, []);
 
   const decide = async (decision: PermissionDecision) => {
     if (!request || busyRef.current) return;
@@ -131,6 +139,14 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   useEffect(() => {
     if (!request) return;
     const onKey = (e: KeyboardEvent) => {
+      if (questions) {
+        // ↵ submits what is answered so far (nothing yet: nothing happens); esc skips, which tells Claude the user did not answer.
+        if ((e.key !== 'Enter' && e.key !== 'Escape') || !promptKeyTarget(e)) return;
+        if (e.key === 'Enter' && Object.keys(answersRef.current).length === 0) return;
+        e.preventDefault();
+        void decideRef.current({ behavior: 'allow', answers: e.key === 'Enter' ? answersRef.current : {} });
+        return;
+      }
       if (isPlan) {
         if (planApproveAskKey(e)) {
           e.preventDefault();
@@ -149,9 +165,23 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [request, isPlan]);
+  }, [request, isPlan, questions]);
 
   if (!request || !tool) return null;
+
+  if (questions) {
+    return (
+      <QuestionCard
+        key={request.requestId}
+        questions={questions}
+        waiting={requests.length}
+        busy={busy}
+        onAnswersChange={onAnswersChange}
+        onSubmit={(answers) => void decide({ behavior: 'allow', answers })}
+        onSkip={() => void decide({ behavior: 'allow', answers: {} })}
+      />
+    );
+  }
 
   if (isPlan) {
     return (

@@ -238,6 +238,7 @@ export interface PermissionRequest {
   requestId: string; toolName: string; displayName?: string; input: unknown; toolUseId: string;
   title?: string; description?: string; decisionReason?: string; blockedPath?: string;
   suggestions?: unknown[];
+  requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card IS the answer (AskUserQuestion, TF 5.5), never auto-allowed
 }
 export interface LiveSessionState {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';

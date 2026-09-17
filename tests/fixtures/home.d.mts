@@ -36,7 +36,7 @@ export declare function makeOauthAccount(spec?: OauthAccountSpec): Record<string
   displayName: string;
 };
 
-export type FakeScenario = 'ok' | 'limit_on_first_turn' | 'limit_after_n' | 'permission' | 'auth_failed' | 'slow' | 'todo' | 'edit' | 'agents';
+export type FakeScenario = 'ok' | 'limit_on_first_turn' | 'limit_after_n' | 'permission' | 'auth_failed' | 'slow' | 'todo' | 'edit' | 'agents' | 'plan' | 'question';
 export interface ProfileSpec {
   account?: OauthAccountSpec | false;
   loggedOut?: boolean;

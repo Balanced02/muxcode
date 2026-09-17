@@ -330,6 +330,14 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   since the tool input carries no plan) and three actions, each with a keyboard shortcut: **Approve & auto-accept edits** (primary — switches the
   session to Accept edits), **Approve & ask before edits** (secondary — switches to Ask), and **Keep planning** (ghost — stays in Plan; a small
   field can carry feedback). The composer mode chip updates to the chosen mode once Claude acknowledges.
+- **Question card (MuxCode addition; ARCHITECTURE §6, TF 5.5):** when Claude asks with AskUserQuestion, the prompt becomes a question card
+  instead of Allow / Deny: the same card frame with a `primary` left stripe and a message-question glyph, the title "Claude has a question" (or
+  "Claude has N questions"), then each question — its header as a small mono chip (10 text-3, `border`), the question in 12.5/500 text, "Choose
+  any" (11 text-4) when several answers are allowed — followed by its options as full-width rows (radius 8, `border`; hover `surface-hover`):
+  a 14 px round radio or rounded-square checkbox, the label 12.5/500 and its description 11.5 text-3. A chosen row gets a `primary` border, a
+  faint `primary` wash and a filled `primary` control with a check. Under the options, a 32 px "Other…" field (radius 8) takes a free-text
+  answer. The body scrolls past 380 px. Actions: **Submit answers** (primary, ↵; disabled until something is answered) and **Skip** (ghost,
+  esc — Claude is told no answer was given).
 - **Bypass confirmation (MuxCode addition):** the first time a session switches to **Bypass** (once the setting allows it) a confirmation dialog
   appears — an `error`-toned warning "Claude will run tools and edit files without asking", a **Turn on Bypass** primary, a Cancel, and a
   "Don't ask again" checkbox. The mode only changes after confirming (a session restart may follow, shown as the normal starting state).

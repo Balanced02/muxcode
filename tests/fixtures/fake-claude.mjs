@@ -19,7 +19,10 @@
 //                  claude_enterprise->enterprise, anything else->pro
 //
 // Control files in <configDir> (checked on every use, so tests can change them while a process runs)
-//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents | plan   (beats FAKE_CLAUDE_SCENARIO)
+//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents | plan | question   (beats FAKE_CLAUDE_SCENARIO)
+//                       question: an AskUserQuestion call (a single-choice and a multi-select question) raised as can_use_tool with
+//                             requires_user_interaction (asked in every mode but dontAsk); the allow's updatedInput.answers become the
+//                             CLI's tool result text, none at all "The user did not answer the questions." (TF 5.5)
 //                       todo: a TodoWrite call (1 completed, 1 in progress, 1 pending), its tool_result, then a short reply
 //                       edit: an Edit call (no permission prompt) that really appends " // edited" to the first line of
 //                             FAKE_CLAUDE_EDIT_FILE (cwd-relative, default src/app.ts; a missing file is a tool error), then a reply
@@ -1270,6 +1273,7 @@ class Engine {
       else if (scenario === 'edit') await this.editTurn(turn, started, promptText);
       else if (scenario === 'agents') await this.agentsTurn(turn, started, promptText);
       else if (scenario === 'plan') await this.planTurn(turn, started, promptText);
+      else if (scenario === 'question') await this.questionTurn(turn, started, promptText);
       else await this.okTurn(turn, started, promptText, userRec.uuid);
     } catch (e) {
       if (!(e instanceof Aborted)) throw e;
@@ -1298,6 +1302,78 @@ class Engine {
     const rec = S.append('system', { subtype: 'local_command', level: 'info', content: stdout });
     this.emit({ type: 'user', message: { role: 'user', content: stdout }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, isReplay: true });
     this.emit(this.resultFrame({ text: output, started, numTurns: 0 }));
+  }
+
+  /**
+   * `question` scenario (TF 5.5): an AskUserQuestion tool call (one single-choice and one multi-select question). It needs user
+   * interaction, so it is asked in every mode — bypassPermissions and acceptEdits too — except dontAsk, which denies it. The allow's
+   * updatedInput.answers become the CLI's tool result text; none at all is "The user did not answer the questions.".
+   */
+  async questionTurn(turn, started, promptText) {
+    const S = this.S;
+    const toolUseId = `toolu_${rand(12)}`;
+    const questions = [
+      { question: 'Which sign-in should the berth planner use?', header: 'Sign-in', multiSelect: false,
+        options: [{ label: 'Harbour account', description: 'One sign-in for every berth' }, { label: 'Email link', description: 'A link per visitor' }] },
+      { question: 'Which screens need the new header?', header: 'Screens', multiSelect: true,
+        options: [{ label: 'Home' }, { label: 'Berths' }, { label: 'Settings' }] },
+    ];
+    const input = { questions };
+    const usage1 = this.usageFor(30, promptText.length);
+    await this.assistantMessage(
+      turn,
+      [{ type: 'text', text: 'Two quick questions first.' }, { type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input }],
+      { stopReason: 'tool_use', usage: usage1 },
+    );
+    const assistantUuid = S.lastUuid;
+    turn.pendingToolUseId = toolUseId;
+    let decision;
+    if (S.permissionMode === 'dontAsk') {
+      decision = { behavior: 'deny', message: "Permission to use AskUserQuestion has been denied because Claude Code is running in don't ask mode." };
+    } else {
+      this.stateChanged('requires_action');
+      decision = await this.host.askPermission(turn, {
+        subtype: 'can_use_tool', tool_name: 'AskUserQuestion', display_name: 'AskUserQuestion', input, tool_use_id: toolUseId,
+        requires_user_interaction: true,
+      });
+      if (turn.aborted || decision?.cancelled) throw new Aborted();
+      this.stateChanged('running');
+    }
+    turn.pendingToolUseId = null;
+
+    let resultText;
+    let isError = false;
+    let toolUseResult;
+    if (decision?.behavior === 'allow') {
+      const effective = decision.updatedInput && Object.keys(decision.updatedInput).length ? decision.updatedInput : input;
+      const answers = effective.answers && typeof effective.answers === 'object' ? effective.answers : {};
+      const answered = questions.filter((q) => typeof answers[q.question] === 'string' && answers[q.question] !== '');
+      const pairs = answered.map((q) => `"${q.question}"="${answers[q.question]}"`).join(', ');
+      const labelsOnly = answered.every((q) => answers[q.question].split(', ').every((a) => q.options.some((o) => o.label === a)));
+      resultText = answered.length === 0 ? 'The user did not answer the questions.'
+        : labelsOnly ? `Your questions have been answered: ${pairs}. You can now continue with these answers in mind.`
+        : `The user answered: ${pairs}. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.`;
+      toolUseResult = { questions, answers };
+    } else {
+      resultText = decision?.message || "The user doesn't want to proceed with this tool use.";
+      isError = true;
+      toolUseResult = `Error: ${resultText}`;
+      this.emit({ type: 'system', subtype: 'permission_denied', tool_name: 'AskUserQuestion', tool_use_id: toolUseId, message: resultText, session_id: S.sid, uuid: uuid() });
+    }
+    const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content: resultText, ...(isError ? { is_error: true } : {}) }];
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult, sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: toolUseResult });
+    await turn.pause();
+    if (isError && decision?.interrupt) {
+      S.append('user', { message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
+      this.emit(this.resultFrame({ subtype: 'error_during_execution', isError: true, usage: usage1, started, stopReason: null, extra: { errors: [] } }));
+      return;
+    }
+    const reply = isError ? 'Understood, I will not ask.' : `Noted: ${resultText}`;
+    const usage2 = this.usageFor(10, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
   }
 
   async okTurn(turn, started, promptText, userUuid) {

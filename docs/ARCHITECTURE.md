@@ -366,6 +366,7 @@ export interface PermissionRequest {
   requestId: string; toolName: string; displayName?: string; input: unknown; toolUseId: string;
   title?: string; description?: string; decisionReason?: string; blockedPath?: string;
   suggestions?: unknown[];
+  requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card is the answer (AskUserQuestion, TF 5.5)
 }
 export interface LiveSessionState {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
@@ -791,7 +792,7 @@ export interface MuxApi {
     setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (null = off, keeps effort). Needs an xhigh-capable model (§5.8)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:
-      { behavior: 'allow'; updatedPermissions?: unknown[] } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;   // updatedPermissions: only the request's own suggestions
+      { behavior: 'allow'; updatedPermissions?: unknown[]; answers?: Record<string, string> } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;   // updatedPermissions: only the request's own suggestions; answers: AskUserQuestion answers keyed by question text (TF 5.5)
     previewSwitch(id: string, toAccountId: AccountId): Promise<SwitchPreview>;
     handoffPreview(id: string, toAccountId: AccountId): Promise<HandoffPreview>;
     regenerateHandoffSummary(id: string, toAccountId: AccountId, opts?: { acknowledgeCrossOrg?: boolean }): Promise<HandoffPackage>;  // one short model call on the TARGET account; an org crossing needs acknowledgeCrossOrg (§0 rule 7)
@@ -1687,7 +1688,10 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
 - **Phases:** `starting` during spawn; `session_state_changed` running/requires_action/idle map directly, but `limited` and `error` are kept
   until the next send, and `switching` while continueOn runs. A `result` also ends the turn (older CLIs without state frames).
   `can_use_tool` → `pendingPermissions` (+ `requires_action`); other CLI requests get an error response; `control_cancel_request` removes
-  the request. `respondPermission` (TF 5.5): allow `{behavior, updatedInput: original input, updatedPermissions?, toolUseID}`, deny
+  the request; a request's `requires_user_interaction` is kept as `requiresUserInteraction`. `respondPermission` (TF 5.5): allow
+  `{behavior, updatedInput: original input, updatedPermissions?, toolUseID}` — for `AskUserQuestion` the updated input is
+  `{...input, answers: sanitizeAnswers(input, decision.answers)}` (`shared/askUserQuestion`: only keys naming an asked question, non-empty
+  strings, capped at 8192 characters; `{}` = the user did not answer) — deny
   `{behavior, message (default: the CLI's rejection text), interrupt?, toolUseID}`. The CLI writes `updatedPermissions` into the account's
   settings (e.g. `userSettings`), so each entry must structurally equal (sorted keys) one of the request's `permission_suggestions`
   (`matchingPermissionSuggestions`); otherwise, or when the request has none, it rejects with "Permission update does not match the CLI
@@ -2504,6 +2508,14 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - **Settings › Permissions** (`settings/SettingsView`): the default mode for new sessions (default|acceptEdits|plan|auto only), an "Allow
     bypass permissions mode" toggle with a danger warning, and a one-line explanation of each mode.
   - **Mock:** `mockMux.ts` carries the modes and a plan-approval scenario so the chip menu, ⇧Tab cycle and plan card develop against the browser mock.
+- **Question card (renderer-session; `session/QuestionCard` via `PermissionPrompt`; TF 5.5 · DESIGN §6.1).** When the pending request is
+  `AskUserQuestion` and `askQuestions(input)` parses (else the generic prompt stays), `PermissionPrompt` renders `QuestionCard`
+  (`data-testid="question-card"`) instead of Allow / Deny: "Claude has a question" / "Claude has N questions", then per question a
+  `role="group"` with its header chip, the question, its options as `role="radio"` rows in a `radiogroup` (single choice) or `role="checkbox"`
+  rows (multiSelect, "Choose any"), each with its description, and an "Other…" text field (typed text replaces a single choice; it is added to a
+  multi-select's labels). The answers are `formatAnswer(labels, other)` per answered question (labels joined with ", "). **Submit answers**
+  (↵, disabled until something is answered; ↵ in an Other field submits too) → `respondPermission` allow with `answers`; **Skip** (esc) →
+  allow with `answers: {}`. Answering removes the request at once like any permission answer (the next one shows).
 - **Model & effort popover / Ultracode toggle (renderer-session; `session/ModelEffortPicker` + `session/EffortControl`, `lib/effort.ts`,
   `state/sessionStore.ts`; §5.8 · DESIGN §5 · §6.1).** The session-header model pill ("Opus (1M context) · High") opens a popover listing the
   account's CLI models (with descriptions) and an Effort control (the levels the model accepts, others disabled with a tooltip, plus Default).
@@ -2629,7 +2641,9 @@ Its header comment is the full reference (every env var and control file). Summa
 - **Behaviour switches:** `FAKE_CLAUDE_SCENARIO` = `ok` (default) | `limit_on_first_turn` | `limit_after_n` (with `FAKE_CLAUDE_LIMIT_AFTER`) |
   `permission` | `auth_failed` | `slow` | `todo` (a TodoWrite call with 1 completed / 1 in progress / 1 pending todo, its successful
   tool_result, then a reply) | `edit` (an Edit call, no permission prompt, that really appends ` // edited` to the first line of
-  `FAKE_CLAUDE_EDIT_FILE`, cwd-relative, default `src/app.ts`, with the CLI's structured result; a missing file is a tool error); a `<dir>/.fake-scenario` file beats the env var and is re-read every turn. Also `FAKE_CLAUDE_LIMIT_TYPE`,
+  `FAKE_CLAUDE_EDIT_FILE`, cwd-relative, default `src/app.ts`, with the CLI's structured result; a missing file is a tool error) | `question`
+  (an AskUserQuestion call with a single-choice and a multi-select question, raised as `can_use_tool` with `requires_user_interaction` in every
+  mode but dontAsk; the allow's `updatedInput.answers` become the CLI's tool result text, TF 5.5); a `<dir>/.fake-scenario` file beats the env var and is re-read every turn. Also `FAKE_CLAUDE_LIMIT_TYPE`,
   `FAKE_CLAUDE_LIMIT_TEXT`, `FAKE_CLAUDE_HANG=<subtypes>` (never answer those control requests), `FAKE_CLAUDE_EXIT_ON_START`, `FAKE_CLAUDE_DELAY_MS`,
   `FAKE_CLAUDE_AI_TITLE` (an `ai-title` record after a process's first ok reply),
   `FAKE_USAGE_JSON` / `.fake-usage.json`, `FAKE_MODELS_JSON` / `.fake-models.json`, `.fake-subscription`.
@@ -2870,3 +2884,21 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   chips via `pathForFile` / `droppedPaths`, de-duped, gated on `isFileDrag`). `technical-findings.md`: TF 5.6 gains the `list_models`
   request/response shape (`{ models:[…] }`, same as `initialize.models`; the local-vs-remote catalog nuance) and `get_context_usage`'s
   context-window total + autocompact window. DESIGN §4: the usage popover, the specific-model input and the composer drop zone.
+
+### 9.6 Verification fixes, message queue, slash commands, AskUserQuestion answers
+- **Extras verification fixes.** §5.8: the context window is read after every turn and on a model change (`get_context_usage {detail:'summary'}`),
+  cleared by `continueOn` and a process-less `setModel`; `listModels` falls back to the cached models when `list_models` fails; a live session's
+  `initialize` merges into `Account.models` (`mergeModels`) instead of replacing it. §6: a chosen model is labelled by its exact catalog entry,
+  else the typed id (never a same-family entry); dropped images get the image chip. TF 5.6: the resolved autocompact window, `summary` vs
+  `full`, and `modelUsage.contextWindow` being the model's own window.
+- **Message queue.** §2 `LiveSessionState.queuedMessages` / `QueuedMessage`; §4 `conversations.send(id, text, opts?: SendOptions)` and
+  `conversations.dequeue(id, messageId?)` (conversations 27 → 28); §5.8 the queue (held while a turn runs, flushed at the turn end, every host
+  user frame `priority: "later"`); §6 the composer's queued list, ↵ / ⌘↵ / ↑, Stop returning queued text to the draft. TF 5.4: what the CLI
+  does with mid-turn messages per priority.
+- **Slash commands.** §2 `SlashCommandInfo`, `Account.slashCommands` (probe only); §3 local command output notes; §4
+  `conversations.slashCommands(id)` (conversations 28 → 29); §5.5 `ProbeResult.commands` / `commandsFromList`; §5.8 `live.commands`
+  (initialize, `commands_changed`); §6 the composer "/" menu and the commands MuxCode runs itself (`lib/slashCommands`). TF 5.6: the command
+  list, local vs prompt commands and how their output arrives. DESIGN §4: the menu.
+- **AskUserQuestion.** §2 `PermissionRequest.requiresUserInteraction`; §4 `respondPermission` allow `answers`; §5.8 the answers merged into
+  `updatedInput` (`shared/askUserQuestion`); §6 the question card; §7 the fake CLI `question` scenario. TF 5.5: how a stdio host answers it and
+  what Claude receives. DESIGN §6.1: the question card.

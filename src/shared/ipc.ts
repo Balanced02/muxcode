@@ -120,8 +120,8 @@ export interface MuxApi {
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort; a live process gets apply_flag_settings (null = model default)
     setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (needs an xhigh-capable model)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
-    respondPermission(id: string, requestId: string, decision:
-      { behavior: 'allow'; updatedPermissions?: unknown[] } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;
+    respondPermission(id: string, requestId: string, decision:   // allow.answers: AskUserQuestion answers keyed by question text (TF 5.5)
+      { behavior: 'allow'; updatedPermissions?: unknown[]; answers?: Record<string, string> } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;
     previewSwitch(id: string, toAccountId: AccountId): Promise<SwitchPreview>;
     handoffPreview(id: string, toAccountId: AccountId): Promise<HandoffPreview>;
     regenerateHandoffSummary(id: string, toAccountId: AccountId, opts?: { acknowledgeCrossOrg?: boolean }): Promise<HandoffPackage>;  // one short model call on the TARGET account; an org crossing needs acknowledgeCrossOrg (§0 rule 7)

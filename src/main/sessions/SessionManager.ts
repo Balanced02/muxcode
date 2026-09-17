@@ -26,6 +26,7 @@ import {
 } from '@shared/transcript/background';
 import { orgLabel } from '@shared/accounts';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
+import { ASK_USER_QUESTION, sanitizeAnswers } from '@shared/askUserQuestion';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
@@ -827,7 +828,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.queueItems(live, [item], true);
   }
 
-  /** TF 5.5: allow -> {behavior, updatedInput (the original input), updatedPermissions?, toolUseID}; deny -> {behavior, message, interrupt?, toolUseID}. */
+  /**
+   * TF 5.5: allow -> {behavior, updatedInput (the original input), updatedPermissions?, toolUseID}; deny -> {behavior, message, interrupt?,
+   * toolUseID}. An AskUserQuestion allow carries the user's answers in updatedInput.answers (keyed by question text; none = "The user did not
+   * answer the questions.").
+   */
   async respondPermission(conversationId: string, requestId: string, decision: PermissionDecision): Promise<void> {
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
@@ -839,6 +844,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (decision?.behavior === 'allow') {
       response = { behavior: 'allow', toolUseID: request.toolUseId };
       if (isObject(request.input)) response.updatedInput = request.input;
+      if (request.toolName === ASK_USER_QUESTION && isObject(request.input)) {
+        // The answer IS the allow: the CLI reads updatedInput.answers (only the asked questions' keys pass, TF 5.5).
+        response.updatedInput = { ...request.input, answers: sanitizeAnswers(request.input, decision.answers) };
+      }
       if (Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length) {
         // "Always allow" may only accept what the CLI itself suggested for THIS request: a forged rule (e.g. allow Bash in
         // userSettings, or setMode bypassPermissions) would be written into the account's profile for good (§0 rule 4). The one
@@ -2549,6 +2558,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (typeof req.decision_reason === 'string') p.decisionReason = req.decision_reason;
     if (typeof req.blocked_path === 'string') p.blockedPath = req.blocked_path;
     if (Array.isArray(req.permission_suggestions)) p.suggestions = req.permission_suggestions;
+    if (req.requires_user_interaction === true) p.requiresUserInteraction = true;
     live.state.pendingPermissions = [...live.state.pendingPermissions.filter((x) => x.requestId !== requestId), p];
     if (!live.switching && live.state.phase !== 'limited' && live.state.phase !== 'error') live.state.phase = 'requires_action';
     this.flushItems(live);
