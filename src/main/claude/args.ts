@@ -19,10 +19,10 @@ function assertResumeCombo(o: { resume?: string; forkSession?: boolean; sessionI
 }
 
 export function sessionArgs(o: { model?: string; permissionMode: PermissionMode; allowBypass?: boolean; resume?: string; forkSession?: boolean;
-  sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null }): string[] {
+  sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null; chrome?: boolean }): string[] {
   // -> ['--output-format','stream-json','--verbose','--input-format','stream-json','--permission-prompt-tool','stdio',
   //     '--permission-mode',mode, '--allow-dangerously-skip-permissions'?, ('--model',m)?, ('--effort',level)?, ('--resume',r)?,
-  //     '--fork-session'?, ('--session-id',id)?, '--include-partial-messages'?, ('--settings', JSON)?, ('--add-dir', d)*]
+  //     '--fork-session'?, ('--session-id',id)?, '--include-partial-messages'?, ('--settings', JSON)?, ('--add-dir', d)*, '--chrome'?]
   assertResumeCombo(o);
   const args: string[] = [...STREAM_JSON, '--permission-prompt-tool', 'stdio', '--permission-mode', o.permissionMode];
   // The availability GATE for bypassPermissions (TF permission-mode / research §Bypass): `--allow-dangerously-skip-permissions` only,
@@ -38,6 +38,9 @@ export function sessionArgs(o: { model?: string; permissionMode: PermissionMode;
   if (o.includePartialMessages) args.push('--include-partial-messages');
   if (o.settings !== undefined) args.push('--settings', JSON.stringify(o.settings));
   for (const dir of o.addDirs ?? []) args.push('--add-dir', dir);   // not restored on resume: callers re-pass them (TF 5.2)
+  // Claude in Chrome (TF 5.13): a launch flag, never restored on resume. Without it a non-interactive process ignores the profile's
+  // "enabled by default" setting, so off needs no --no-chrome.
+  if (o.chrome) args.push('--chrome');
   return args;
 }
 
@@ -57,9 +60,9 @@ export function commandsProbeArgs(o: { addDirs: string[] }): string[] {
 }
 
 export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode;
-  allowBypass?: boolean; effort?: EffortLevel | null }): string[] {
+  allowBypass?: boolean; effort?: EffortLevel | null; chrome?: boolean }): string[] {
   // interactive TUI: ('--resume',r)?, '--fork-session'?, ('--session-id',id)?, ('--model',m)?, ('--effort',level)?, ('--permission-mode',mode)?,
-  // '--allow-dangerously-skip-permissions'?, always '--settings' '{"autoContinueAtUsageLimit":false}'
+  // '--allow-dangerously-skip-permissions'?, '--chrome'?, always '--settings' '{"autoContinueAtUsageLimit":false}'
   assertResumeCombo(o);
   const args: string[] = [];
   if (o.resume !== undefined) args.push('--resume', o.resume);
@@ -70,6 +73,8 @@ export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessio
   if (o.permissionMode !== undefined) args.push('--permission-mode', o.permissionMode);
   // The bypass availability GATE (see sessionArgs): the flag, never the bare `--dangerously-skip-permissions`, and only with the opt-in.
   if (o.permissionMode === 'bypassPermissions' && o.allowBypass) args.push('--allow-dangerously-skip-permissions');
+  // The session's Claude in Chrome choice; off passes nothing, so the account's own interactive default applies (TF 5.13).
+  if (o.chrome) args.push('--chrome');
   args.push('--settings', JSON.stringify(TERMINAL_SETTINGS));
   return args;
 }

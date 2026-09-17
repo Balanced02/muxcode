@@ -23,6 +23,8 @@ describe('renderer CSP', () => {
     expect(policy.get('connect-src')).toBe("'self'");
     expect(policy.get('script-src')).toBe("'self' 'wasm-unsafe-eval'");
     expect(policy.get('object-src')).toBe("'none'");
+    // tool-result screenshots load from the app's own muxcode-image:// protocol (ARCHITECTURE §5.8 Tool images), nothing remote
+    expect(policy.get('img-src')).toBe("'self' data: blob: muxcode-image:");
   });
 
   it('the dev server adds localhost to connect-src and unsafe-inline to script-src', () => {

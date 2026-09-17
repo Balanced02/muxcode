@@ -392,7 +392,7 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
 const SUB_TRIGGER_CLASS =
   'flex h-8 cursor-default select-none items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] font-medium text-text outline-none data-[highlighted]:bg-surface-hover data-[state=open]:bg-surface-hover';
 const SUB_CONTENT_CLASS =
-  'no-drag z-[61] overflow-hidden rounded-card border border-border-strong bg-elevated p-1 text-text shadow-popover outline-none data-[state=open]:animate-pop-in';
+  'no-drag z-[91] overflow-hidden rounded-card border border-border-strong bg-elevated p-1 text-text shadow-popover outline-none data-[state=open]:animate-pop-in';
 
 function DisconnectItem({ option, onSelect }: { option: ReturnType<typeof disconnectOptions>[number]; onSelect(): void }) {
   return (

@@ -277,7 +277,7 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - Footer link "See detailed breakdown" opens the Accounts page for that account.
   - Tokens format as "787.6k / 1M"; reset and percentage formatting reuse the shared usage helpers (never re-implemented). Both themes, Geist,
     accessible (button + popover).
-- **Toasts:** a 360 px stack at the top right, 136 px from the top (below the title bar, the session header with its Session account chip, and the session toolbar), newest last. Never at the bottom: there they covered the composer's AccountLabel and Send / Stop (right panel hidden) or the terminal dock.
+- **Toasts:** a 360 px stack at the top right, 136 px from the top (below the title bar, the session header with its Session account chip, and the session toolbar), newest last. They sit above dialogs but below menus, popovers and tooltips, so an open menu stays clickable while a notice shows. Never at the bottom: there they covered the composer's AccountLabel and Send / Stop (right panel hidden) or the terminal dock.
 - **Narrow windows (the 1002 × 640 minimum):** a toolbar's primary action and a footer's alerts never scroll out of view. Mission Control's filter tabs scroll in their own group (faded edge) with shorter labels ("Awaiting", "Review"), and its footer drops the worktrees note, then shows one alert plus "+N more". Modals end 24 px above the window bottom (their middle scrolls). The handoff footer always shows why Continue is disabled.
 - **Changes panel** (right, 360 px):
   - Header: "Changes", a count badge, total `+126 −14`, filter and refresh icons.
@@ -313,6 +313,7 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 - **Resizing:** follow R2. **Collapsing:** the sidebar collapses with the title-bar toggle. The right panel can be hidden (⌘⇧C) and hides automatically below 1180 px width.
 - **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count.
 - **MCP indicator** (right of the toolbar): a plug icon, "3 MCP servers", "from claude-work" in text-3, and a chevron that opens a popover listing servers with status.
+- **Chrome chip** (MuxCode addition, left of the MCP indicator; §6.13): an app-window icon, "Chrome" 11, a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style; dashed and muted while Claude in Chrome is off for the session.
 - **Agents pill** (MuxCode addition, left of the MCP indicator): shown whenever any non-ambient background task is running — a small `primary` spinner and mono "3 agents · 1 workflow" (TUI wording), even while the session's main phase is idle. Clicking it opens the Agents tab. Hidden when nothing runs. See §6.1.
 - **Header right:** a model select pill showing the resolved display name from the session account's CLI model list ("Opus (1M context) ⌄"; the .pen file's "Opus 4.5" is a placeholder, never hardcoded), then the Session account chip.
 
@@ -552,6 +553,31 @@ The Files tab is the session folder's tree beside a code editor (Monaco, VS Code
 - **No tabs:** "Open a file to edit it" — "Pick a file on the left. ⌘S saves, ⌘W closes the tab."
 - **Unsaved edits:** closing such a tab asks "Save changes to “x”?" (Don't Save · Cancel · **Save**); closing the window or quitting with
   unsaved edits lists the files (Don't Save · Cancel · **Save All**).
+
+### 6.13 Claude in Chrome (MuxCode addition; ARCHITECTURE §5.8 · §6, TF 5.13)
+Claude can use Chrome through Anthropic's Claude in Chrome extension: open pages, click, type, fill forms and take screenshots, asking before
+each site.
+- **Chrome chip (toolbar):** see §5. Dot: none while off (dashed border), `text-4` waiting for the session to start, a 10 px spinner while
+  checking, `success` connected, `warning` no browser connected or a change waiting for the running task, `error` unavailable.
+- **Popover (320 wide):** a "Claude in Chrome" switch with the description "Claude can open pages, click, fill forms and take screenshots in
+  Chrome. It asks before acting on a site." Under it the status, 12 text-2:
+  - connected: a "Connected browsers" list (rows ≥ 32: green 7 px dot, name 12 text, "macOS · this Mac" 10.5 text-4, "In use" 11 text-3 or a
+    ghost **Use** button); with several and none picked: "Claude asks which browser to use. Pick one to skip the question."; **Check again**;
+  - not connected: "No Chrome is connected for `alex@example.com`. Open Chrome, add Claude in Chrome and sign in to it with that account." with
+    **Get the extension** (external-link icon) and **Check again**;
+  - unavailable: "Claude in Chrome isn't available in this session." in `error-text`, the CLI's reason 11.5 text-3, **Check again**;
+  - off: "Off for this session. Turning it on restarts a running session." / waiting: "Chrome turns on (off) when the current task finishes."
+    / no process yet: "On. Chrome connects when the session starts."
+  Footer (`elevated-footer`, 11 text-3): "Chrome connects through the Claude in Chrome extension, signed in with the same Claude account as the
+  session (email). Each account needs its own Chrome profile."
+- **Transcript:** a restart reads as a system note ("Restarting session to turn on Claude in Chrome"). Browser steps are tool rows with the
+  app-window icon, verb "Chrome" and a mono target ("staging.harbor.example.com/onboarding", "click (412, 318)", "type “Berths”",
+  "screenshot"); a row with images says "screenshot" / "3 screenshots" on the right and expands to thumbnails (radius 7, `border-soft`, at most
+  280×160) that open a 720 dialog "Image 2 of 3" with **Previous** / **Next**. Other MCP tools' images show the same way ("2 images").
+- **Permission card:** "Allow Claude to use Chrome?", the target row, and the CLI's line ("Allow Claude in Chrome to click on example.com?")
+  as detail; the suggestion button reads "Allow on example.com for this session" (any suggestion that only lasts for the session says "…for
+  this session" instead of "Always allow").
+- **Settings › Browser:** a switch "Claude in Chrome for new sessions" with its description and a **Get the extension** text link.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

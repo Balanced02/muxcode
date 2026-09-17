@@ -2,9 +2,9 @@
 // application menu, the service graph (src/main/services.ts) behind IPC, and the quit sequence.
 
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, screen, session, shell,
+  app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell,
   type IpcMainInvokeEvent, type OpenDialogOptions,
 } from 'electron';
 import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel, type MenuAction, type MuxEvent, type MuxHandlers } from '@shared/ipc';
@@ -16,10 +16,15 @@ import { trackPageLifecycle } from './pageLifecycle';
 import { homeDir, userDataDir } from './paths';
 import { createServices, type Services } from './services';
 import { createElectronNotifier } from './sessions/notifier';
+import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
 import { JsonStore } from './store/jsonStore';
 import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, type WindowStateFile } from './windowState';
 
 app.setName('MuxCode');
+
+// Tool-result images (screenshots) load from muxcode-image://tool/<file> (sessions/toolImages.ts). Privileges must be registered before
+// the app is ready; the handler is installed in whenReady.
+protocol.registerSchemesAsPrivileged([{ scheme: TOOL_IMAGE_SCHEME, privileges: { standard: true, secure: true } }]);
 
 // Tests (and anyone who wants an isolated instance) point Electron's own userData at a temp dir.
 // Must happen before requestSingleInstanceLock(), which is scoped to the userData dir.
@@ -285,6 +290,11 @@ if (!app.requestSingleInstanceLock()) {
     // the sanitized clipboard write the preview mock uses (no more than app.copyText already allows).
     session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(isAllowedPermission(permission)));
     session.defaultSession.setPermissionCheckHandler((_contents, permission) => isAllowedPermission(permission));
+    protocol.handle(TOOL_IMAGE_SCHEME, async (request) => {
+      const s = services ?? await servicesReady?.catch(() => undefined);
+      const file = s ? await s.toolImages.fileFor(request.url) : undefined;
+      return file ? net.fetch(pathToFileURL(file).toString()) : new Response('Not found', { status: 404 });
+    });
     windowState = new JsonStore<WindowStateFile>({
       path: path.join(userDataDir(), 'window-state.json'), defaults: () => ({ version: 1 }), migrate: migrateWindowState,
     });

@@ -1,12 +1,15 @@
 import {
-  Ban, Bot, Check, ChevronRight, CircleX, ClipboardList, FilePen, FilePlus, FileSearch, FolderSearch, Globe, ListChecks,
+  AppWindowMac, Ban, Bot, Check, ChevronLeft, ChevronRight, CircleX, ClipboardList, FilePen, FilePlus, FileSearch, FolderSearch, Globe, ListChecks,
   MessageCircleQuestionMark, NotebookPen, Plug, Search, SquareTerminal, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { ChatItem } from '@shared/chat';
+import type { ChatItem, ToolResultImage } from '@shared/chat';
+import { isChromeTool } from '@shared/chrome';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { cn } from '../../../lib/cn';
 import { useBackgroundTasks } from '../../../state/backgroundStore';
+import { Button } from '../../ui/Button';
+import { Dialog } from '../../ui/Dialog';
 import { Spinner } from '../../ui/Spinner';
 import { isTaskLive } from '../agents/agentsModel';
 import { useSessionChat } from './SessionContext';
@@ -30,6 +33,7 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 export function toolIcon(name: string): LucideIcon {
+  if (isChromeTool(name)) return AppWindowMac;
   return ICONS[name] ?? (parseMcpName(name) ? Plug : Wrench);
 }
 
@@ -71,7 +75,8 @@ function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map
   const nested = AGENT_TOOLS.has(tool.name) ? (childrenOf?.get(tool.toolUseId) ?? []) : [];
   const nestedTools = nested.filter((c): c is ToolItem => c.kind === 'tool_use');
   const detail = rowDetail(tool, nested);
-  const expandable = nestedTools.length > 0 || !!detail;
+  const images = tool.status === 'done' ? (tool.result?.images ?? []) : [];
+  const expandable = nestedTools.length > 0 || !!detail || images.length > 0;
   // Subagents open while they run, so their progress is visible; everything else starts collapsed.
   const [expanded, setExpanded] = useState(AGENT_TOOLS.has(tool.name) && tool.status === 'running');
   const meta = toolMeta(tool, nestedTools.length);
@@ -140,6 +145,7 @@ function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map
           ))}
         </div>
       )}
+      {expanded && images.length > 0 && <ResultImages images={images} indent={20} />}
       {expanded && detail && <ResultPreview text={detail} indent={nestedTools.length > 0 ? 25 : 20} />}
     </div>
   );
@@ -170,7 +176,50 @@ function rowDetail(tool: ToolItem, nested: ChatItem[]): string {
   }
   if (EDIT_TOOLS.has(tool.name) || TASK_TOOLS.has(tool.name) || tool.name === 'Bash') return '';
   if (tool.status === 'error' || tool.status === 'denied') return '';
-  return (tool.result?.text ?? '').trim();
+  const text = tool.result?.text ?? '';
+  // The images show as thumbnails: their "[image]" placeholder lines are left out of the text.
+  return (tool.result?.images?.length ? text.split('\n').filter((l) => l.trim() !== '[image]').join('\n') : text).trim();
+}
+
+/** Screenshots and other images a tool returned: thumbnails that open one at a time in a dialog. */
+function ResultImages({ images, indent }: { images: readonly ToolResultImage[]; indent: number }) {
+  const [open, setOpen] = useState<number>();
+  const shown = open === undefined ? undefined : images[open];
+  return (
+    <div className="mt-0.5 mb-1.5 flex min-w-0 flex-wrap gap-2" style={{ paddingLeft: indent }} data-testid="tool-images">
+      {images.map((img, i) => (
+        <button
+          key={`${img.src}\u0000${i}`}
+          type="button"
+          onClick={() => setOpen(i)}
+          aria-label={images.length === 1 ? 'Open image' : `Open image ${i + 1} of ${images.length}`}
+          className="overflow-hidden rounded-[7px] border border-border-soft bg-terminal transition-colors duration-150 hover:border-border-strong"
+        >
+          <img src={img.src} alt="" loading="lazy" draggable={false} className="block h-auto max-h-[160px] w-auto max-w-[280px] object-contain" />
+        </button>
+      ))}
+      <Dialog
+        open={!!shown}
+        onOpenChange={(o) => !o && setOpen(undefined)}
+        title={images.length === 1 ? 'Image' : `Image ${(open ?? 0) + 1} of ${images.length}`}
+        showTitle
+        width={720}
+        placement="center"
+        actions={images.length > 1 ? (
+          <>
+            <Button variant="secondary" size="sm" icon={ChevronLeft} disabled={!open} onClick={() => setOpen((n) => Math.max(0, (n ?? 0) - 1))}>Previous</Button>
+            <Button variant="secondary" size="sm" disabled={open === images.length - 1} onClick={() => setOpen((n) => Math.min(images.length - 1, (n ?? 0) + 1))}>Next</Button>
+          </>
+        ) : undefined}
+      >
+        {shown && (
+          <div className="flex max-h-[70vh] justify-center overflow-auto px-5 pb-3" data-testid="tool-image-dialog">
+            <img src={shown.src} alt="" className="h-auto max-w-full rounded-[7px] border border-border-soft object-contain" />
+          </div>
+        )}
+      </Dialog>
+    </div>
+  );
 }
 
 const PREVIEW_LINES = 12;

@@ -221,6 +221,7 @@ export interface Conversation {
   titleSource?: 'auto' | 'user';   // §9.4: undefined = 'auto' (SessionManager may update the title); 'user' = renamed, never auto-titled
   effort?: EffortLevel | null;     // requested reasoning effort; undefined/null = the model's default. Clamped per model at use (shared/effort.ts)
   ultracode?: boolean;             // requested session ultracode (xhigh effort + workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode)
+  chrome?: boolean;                // Claude in Chrome: every spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome
 }
 
 export interface DiscoveredSession {
@@ -262,6 +263,28 @@ export interface LiveSessionState {
   backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
   /** messages sent while a turn was running, held by MuxCode until it ends (oldest first; "interrupt and send" ones lead); absent when none. */
   queuedMessages?: QueuedMessage[];
+  /** Claude in Chrome for the running process (TF 5.13); absent when the session doesn't use Chrome and no change is pending. */
+  chrome?: ChromeSessionState;
+}
+
+/** A browser whose Claude in Chrome extension is signed in to the session's claude.ai account (list_connected_browsers, TF 5.13). */
+export interface ChromeBrowser {
+  deviceId: string;
+  name: string;
+  osPlatform?: string;
+  connectedAt?: number;            // epoch ms
+  isLocal?: boolean;               // the CLI's guess that it runs on this Mac (same OS name)
+}
+
+/** LiveSessionState.chrome. `status` comes from the last check (conversations.checkChrome, also run once a process with Chrome starts). */
+export interface ChromeSessionState {
+  launched: boolean;               // the running process was started with --chrome (false: none yet, or started without it)
+  pending?: boolean;               // turning Chrome on or off waits for the running task to finish (the process restarts then)
+  status?: 'checking' | 'connected' | 'not_connected' | 'unavailable';
+  browsers?: ChromeBrowser[];      // status connected: the account's connected browsers
+  pairedDeviceId?: string;         // the browser the account uses when several are connected (saved by select_browser)
+  message?: string;                // not_connected / unavailable: why, in the CLI's words
+  checkedAt?: number;              // epoch ms of the last finished check
 }
 
 /** A message waiting for the running turn to end (ARCHITECTURE §5.8 message queue). */
@@ -428,6 +451,7 @@ export interface AppSettings {
   rightPanelOpen: boolean;         // default true
   offerShellAliases: boolean;      // default true
   defaultEffort?: EffortLevel | null;   // default null = the model's default; new sessions clamp it to their model
+  claudeInChrome?: boolean;        // default false: new sessions start with Claude in Chrome on (Conversation.chrome, TF 5.13)
 }
 
 export interface AppInfo {

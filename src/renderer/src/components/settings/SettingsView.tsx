@@ -6,6 +6,7 @@
 import { FolderOpen, FolderPlus, RefreshCw, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { AppSettings, PermissionMode } from '@shared/models';
+import { CHROME_EXTENSION_URL } from '@shared/chrome';
 import { ALL_MODES, DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
@@ -120,6 +121,30 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
         <DefaultsSection settings={settings} home={home} />
 
         <PermissionsSection settings={settings} />
+
+        <Section title="Browser">
+          <Row>
+            <Switch
+              label="Claude in Chrome for new sessions"
+              description={(
+                <>
+                  New sessions can open pages, click, fill forms and take screenshots in Chrome, asking before each site. Chrome connects
+                  through the Claude in Chrome extension, signed in with the same Claude account as the session. Turn it on or off for one
+                  session from its toolbar.{' '}
+                  <button
+                    type="button"
+                    className="font-medium text-text underline-offset-2 hover:underline"
+                    onClick={() => void api.app.openExternal(CHROME_EXTENSION_URL)}
+                  >
+                    Get the extension
+                  </button>
+                </>
+              )}
+              checked={settings.claudeInChrome === true}
+              onCheckedChange={(v) => void updateSettings({ claudeInChrome: v })}
+            />
+          </Row>
+        </Section>
 
         <Section title="Appearance">
           <Row label="Theme" description="System follows the macOS appearance. Light and Dark keep MuxCode in one theme.">

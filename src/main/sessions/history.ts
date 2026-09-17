@@ -5,7 +5,7 @@ import { existsSync, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { ChatItem } from '@shared/chat';
 import type { Account, LimitBlock, Segment, SegmentEndReason, WindowKey } from '@shared/models';
-import { itemsFromRecords, recordUuid } from '@shared/transcript/reducer';
+import { itemsFromRecords, recordUuid, type ToolImageSink } from '@shared/transcript/reducer';
 import { classifyTranscriptRecord } from '@shared/usage/classify';
 import { projectSlug, readHeadTail, readJsonlRecords } from './jsonl';
 import { crossesOrgBoundary } from '@shared/accounts';
@@ -145,12 +145,13 @@ export async function readSegmentRecords(transcriptPath: string): Promise<any[]>
  * The first user item of a `summary` segment is flagged `handoffSummary`. `subagentRecords` (readSubagentRecords) are merged in by time
  * and nested under their tool card; they never produce limit items (a subagent's API error surfaces in its Task result, §3).
  */
-export function segmentItems(segment: Segment, records: any[], skipUuids: ReadonlySet<string>, subagentRecords: any[] = []): ChatItem[] {
+export function segmentItems(segment: Segment, records: any[], skipUuids: ReadonlySet<string>, subagentRecords: any[] = [],
+  o: { images?: ToolImageSink } = {}): ChatItem[] {
   const own = skipUuids.size ? records.filter((r) => {
     const id = recordUuid(r);
     return !id || !skipUuids.has(id);
   }) : records;
-  const items = itemsFromRecords(subagentRecords.length ? mergeByTimestamp(own, subagentRecords) : own, { segmentIndex: segment.index });
+  const items = itemsFromRecords(subagentRecords.length ? mergeByTimestamp(own, subagentRecords) : own, { segmentIndex: segment.index }, o);
   const limits: LimitItem[] = [];
   for (const r of own) {
     if (r?.type !== 'assistant' || (r.isApiErrorMessage !== true && typeof r.error !== 'string')) continue;
@@ -196,7 +197,7 @@ export function switchItem(prev: Segment, segment: Segment): SwitchItem {
  * boundary. Ids stay unique (a repeated id keeps its first item).
  */
 export async function loadConversationItems(segments: Segment[], read: (p: string) => Promise<any[]> = readSegmentRecords,
-  readSubagents: (p: string) => Promise<any[]> = readSubagentRecords): Promise<ChatItem[]> {
+  readSubagents: (p: string) => Promise<any[]> = readSubagentRecords, o: { images?: ToolImageSink } = {}): Promise<ChatItem[]> {
   const ordered = [...segments].sort((a, b) => a.index - b.index);
   const out: ChatItem[] = [];
   const ids = new Set<string>();
@@ -214,7 +215,7 @@ export async function loadConversationItems(segments: Segment[], read: (p: strin
     }
     // Only a fork copies the previous chain (TF 3.4): summary and clean segments are new sessions and keep every record.
     const skip = seg.handoffMode === 'summary' || seg.handoffMode === 'clean' ? new Set<string>() : prevUuids;
-    for (const item of segmentItems(seg, records, skip, subagents)) {
+    for (const item of segmentItems(seg, records, skip, subagents, o)) {
       if (ids.has(item.id)) continue;
       ids.add(item.id);
       out.push(item);

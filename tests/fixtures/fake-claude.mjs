@@ -1016,6 +1016,32 @@ const TOOLS = [
   'WebSearch', 'BashOutput', 'KillShell', 'SlashCommand',
 ];
 const SLASH_COMMANDS = ['clear', 'code-review', 'compact', 'context', 'init', 'security-review', 'usage'];
+// Claude in Chrome (TF 5.13): with --chrome the CLI wires its in-process `claude-in-chrome` MCP server. The fake lists that server and its
+// tools, answers `mcp_call` list_connected_browsers / select_browser (browsers from FAKE_CLAUDE_CHROME_BROWSERS, a JSON array; default one
+// Chrome; `[]` = none connected) and plays the `chrome` scenario: navigate, then a screenshot, each asking per site unless allowed.
+// FAKE_CLAUDE_CHROME_UNWIRED: --chrome is accepted but not wired (as for an account without a claude.ai sign-in).
+const CHROME_SERVER = 'claude-in-chrome';
+const CHROME_TOOLS = [
+  'navigate', 'computer', 'find', 'read_page', 'form_input', 'get_page_text', 'javascript_tool', 'tabs_context_mcp', 'tabs_create_mcp',
+  'tabs_close_mcp', 'list_connected_browsers', 'select_browser', 'switch_browser',
+].map((t) => `mcp__${CHROME_SERVER}__${t}`);
+const CHROME_NOT_CONNECTED = 'Browser extension is not connected. Please ensure the Claude browser extension is installed and running (https://claude.ai/chrome), and that you are logged into claude.ai with the same account as Claude Code.';
+const CHROME_SCREENSHOT_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGO4WR4ORww4OQCI9BPV/7AqoAAAAABJRU5ErkJggg==';
+
+function chromeWired(args) {
+  return args.has('--chrome') && !(env.FAKE_CLAUDE_CHROME_UNWIRED || '').trim();
+}
+
+function chromeBrowsers() {
+  const raw = (env.FAKE_CLAUDE_CHROME_BROWSERS || '').trim();
+  if (!raw) return [{ deviceId: 'fake-chrome-1', name: 'Chrome', osPlatform: 'macOS', connectedAt: Date.now(), isLocal: true }];
+  try {
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
 // initialize.commands (SDK SlashCommand; CLI 2.1.273 lists names without "/", an empty argumentHint as "", and folds /cost and /stats into
 // usage and /review into code-review as aliases). Already filtered to what a stream-json session can run.
 const COMMANDS = [
@@ -1145,6 +1171,7 @@ class Engine {
     if (!this.args.has('--strict-mcp-config')) {
       for (const n of Object.keys(loadAccount().gc.mcpServers ?? {})) names.add(n);
     }
+    if (chromeWired(this.args)) names.add(CHROME_SERVER);
     return [...names].map((name) => ({ name, status: 'connected' }));
   }
 
@@ -1155,7 +1182,7 @@ class Engine {
       subtype: 'init',
       cwd: S.cwd,
       session_id: S.sid,
-      tools: TOOLS,
+      tools: chromeWired(this.args) ? [...TOOLS, ...CHROME_TOOLS] : TOOLS,
       mcp_servers: this.mcpServers(),
       model: S.model,
       permissionMode: S.permissionMode,
@@ -1359,6 +1386,7 @@ class Engine {
       else if (scenario === 'agents') await this.agentsTurn(turn, started, promptText);
       else if (scenario === 'plan') await this.planTurn(turn, started, promptText);
       else if (scenario === 'question') await this.questionTurn(turn, started, promptText);
+      else if (scenario === 'chrome') await this.chromeTurn(turn, started, promptText);
       else await this.okTurn(turn, started, promptText, userRec.uuid);
     } catch (e) {
       if (!(e instanceof Aborted)) throw e;
@@ -1640,6 +1668,68 @@ class Engine {
     this.emit(
       this.resultFrame({ isError: true, text, started, stopReason: 'stop_sequence', extra: { api_error_status: 401, terminal_reason: 'api_error' } }),
     );
+  }
+
+  /** One Claude in Chrome call: asks per site (can_use_tool, tool_kind browser) unless the mode or a session rule allows it (TF 5.13). */
+  async chromeCall(turn, name, input, host, resultContent) {
+    const S = this.S;
+    const toolUseId = `toolu_${rand(12)}`;
+    const toolName = `mcp__${CHROME_SERVER}__${name}`;
+    await this.assistantMessage(turn, [{ type: 'tool_use', id: toolUseId, name: toolName, input }], { stopReason: 'tool_use', usage: this.usageFor(20, 0) });
+    const assistantUuid = S.lastUuid;
+    S.chromeAllowed ??= new Set();
+    let allowed = S.permissionMode === 'bypassPermissions' || S.chromeAllowed.has(host);
+    if (!allowed && S.stdioPermissions && S.permissionMode !== 'dontAsk') {
+      turn.pendingToolUseId = toolUseId;
+      this.stateChanged('requires_action');
+      const action = name === 'navigate' ? 'navigate' : input.action === 'screenshot' ? 'take a screenshot' : 'click';
+      const decision = await this.host.askPermission(turn, {
+        subtype: 'can_use_tool', tool_name: toolName, display_name: name, input, tool_use_id: toolUseId, tool_kind: 'browser',
+        description: `Allow Claude in Chrome to ${action} on ${host}?`,
+        permission_suggestions: [{ type: 'addRules', rules: [{ toolName: 'ClaudeInChromeDomain', ruleContent: host }], behavior: 'allow', destination: 'session' }],
+      });
+      if (turn.aborted || decision?.cancelled) throw new Aborted();
+      this.stateChanged('running');
+      turn.pendingToolUseId = null;
+      allowed = decision?.behavior === 'allow';
+      if (allowed && (decision.updatedPermissions ?? []).some((u) => u?.rules?.some?.((r) => r?.toolName === 'ClaudeInChromeDomain' && r.ruleContent === host))) {
+        S.chromeAllowed.add(host);
+      }
+    }
+    const content = !allowed
+      ? [{ type: 'text', text: 'Permission denied by user' }]
+      : chromeBrowsers().length === 0 ? [{ type: 'text', text: CHROME_NOT_CONNECTED }] : resultContent;
+    const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content, ...(allowed ? {} : { is_error: true }) }];
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult: content, sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: content });
+    await turn.pause();
+    return allowed;
+  }
+
+  /** `chrome` scenario: open example.com/pricing and take a screenshot in Claude in Chrome (needs --chrome). */
+  async chromeTurn(turn, started, promptText) {
+    const S = this.S;
+    if (!chromeWired(this.args)) {
+      const reply = "Claude in Chrome isn't connected in this session.";
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: this.usageFor(10, promptText.length) });
+      S.okTurns++;
+      this.emit(this.resultFrame({ text: reply, usage: this.usageFor(10, promptText.length), started, numTurns: 1 }));
+      return;
+    }
+    const usage = this.usageFor(30, promptText.length);
+    await this.assistantMessage(turn, [{ type: 'text', text: "I'll open the pricing page in Chrome." }], { stopReason: 'tool_use', usage });
+    const url = 'https://example.com/pricing';
+    const opened = await this.chromeCall(turn, 'navigate', { url, tabId: 101 }, 'example.com', [{ type: 'text', text: `Navigated to ${url}` }]);
+    if (opened) {
+      await this.chromeCall(turn, 'computer', { action: 'screenshot', tabId: 101 }, 'example.com', [
+        { type: 'text', text: 'Successfully captured screenshot (4x3, png)' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: CHROME_SCREENSHOT_PNG } },
+      ]);
+    }
+    const reply = opened ? 'The pricing page is open.' : "I couldn't open the page.";
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: this.usageFor(8, 0) });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 3 }));
   }
 
   async permissionTurn(turn, started, promptText) {
@@ -2196,6 +2286,29 @@ function streamJsonMode(args) {
         return success(id, { version: VERSION });
       case 'mcp_status':
         return success(id, { mcpServers: engine.mcpServers() });
+      case 'mcp_call': {
+        // Claude in Chrome's tools answer without a model turn (TF 5.13); any other server is "not connected" here.
+        const tool = typeof req.tool === 'string' ? req.tool : '';
+        if (!chromeWired(engine.args) || !tool.startsWith(`mcp__${CHROME_SERVER}__`)) return failure(id, `MCP server not connected: ${tool.split('__')[1] ?? tool}`);
+        const browsers = chromeBrowsers();
+        if (tool.endsWith('__list_connected_browsers')) {
+          return success(id, { content: [{ type: 'text', text: browsers.length ? JSON.stringify(browsers) : CHROME_NOT_CONNECTED }] });
+        }
+        if (tool.endsWith('__select_browser')) {
+          const deviceId = req.arguments?.deviceId;
+          if (!browsers.some((b) => b.deviceId === deviceId)) return success(id, { isError: true, content: [{ type: 'text', text: `No connected browser with id ${deviceId}` }] });
+          try {
+            const gcPath = globalConfigPath();
+            const gc = readJson(gcPath) || {};
+            gc.chromeExtension = { pairedDeviceId: deviceId, pairedDeviceName: browsers.find((b) => b.deviceId === deviceId)?.name };
+            writeJsonAtomic(gcPath, gc);
+          } catch {
+            /* best effort, like the CLI */
+          }
+          return success(id, { content: [{ type: 'text', text: `Selected browser ${deviceId}` }] });
+        }
+        return failure(id, `Unsupported Claude in Chrome tool in the fake: ${tool}`);
+      }
       case 'apply_flag_settings': {
         const settings = req.settings && typeof req.settings === 'object' ? req.settings : {};
         recordFlagSettings(settings);   // FAKE_CLAUDE_FLAGS_LOG: capture the exact wire shape (e.g. { ultracode: true } vs { ultracode: null })

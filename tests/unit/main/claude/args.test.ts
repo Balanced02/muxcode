@@ -90,6 +90,19 @@ describe('commandsProbeArgs', () => {
   });
 });
 
+describe('Claude in Chrome (TF 5.13)', () => {
+  it('a session passes --chrome last when on and nothing when off; a Claude terminal passes it before the settings', () => {
+    const on = sessionArgs({ permissionMode: 'default', sessionId: 'aaaa', addDirs: ['/Users/alex/Projects/harbor-docs'], chrome: true });
+    expect(on.slice(-3)).toEqual(['--add-dir', '/Users/alex/Projects/harbor-docs', '--chrome']);
+    expect(sessionArgs({ permissionMode: 'default', chrome: false })).not.toContain('--chrome');
+    expect(sessionArgs({ permissionMode: 'default' }).join(' ')).not.toMatch(/chrome/);
+    expect(terminalArgs({ resume: 'aaaa', chrome: true })).toEqual(['--resume', 'aaaa', '--chrome', '--settings', '{"autoContinueAtUsageLimit":false}']);
+    expect(terminalArgs({ resume: 'aaaa', chrome: false }).join(' ')).not.toMatch(/chrome/);
+    // probes and one-shot turns never wire Chrome
+    expect([...probeArgs(), ...oneShotArgs({ model: 'haiku' }), ...commandsProbeArgs({ addDirs: [] })].join(' ')).not.toMatch(/chrome/);
+  });
+});
+
 describe('terminalArgs', () => {
   it('always injects autoContinueAtUsageLimit:false (TF 4.8)', () => {
     expect(terminalArgs({})).toEqual(['--settings', '{"autoContinueAtUsageLimit":false}']);

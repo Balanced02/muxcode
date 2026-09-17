@@ -39,7 +39,7 @@ export function Tooltip({ content, shortcut, side = 'bottom', align = 'center', 
           sideOffset={6}
           collisionPadding={8}
           className={cn(
-            'no-drag z-[70] flex max-w-[280px] items-center gap-2 rounded-chip border border-border-strong bg-elevated px-2 py-1',
+            'no-drag z-[95] flex max-w-[280px] items-center gap-2 rounded-chip border border-border-strong bg-elevated px-2 py-1',
             'text-[11.5px] leading-snug font-medium text-text shadow-popover',
             'data-[state=delayed-open]:animate-fade-in data-[state=instant-open]:animate-fade-in data-[state=closed]:animate-fade-out',
           )}

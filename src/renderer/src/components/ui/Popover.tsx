@@ -29,7 +29,7 @@ export const PopoverContent = forwardRef<HTMLDivElement, PopoverContentProps>(fu
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
         className={cn(
-          'no-drag z-[55] overflow-hidden rounded-modal border border-border-strong bg-elevated text-text shadow-popover outline-none',
+          'no-drag z-[85] overflow-hidden rounded-modal border border-border-strong bg-elevated text-text shadow-popover outline-none',
           'data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out',
           widths[width],
           className,

@@ -3,7 +3,7 @@
 // Events go main -> renderer on EVENT_CHANNEL with payload MuxEvent. `onEvent` and `pathForFile` are preload-local.
 
 import type {
-  Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, Conversation, DiscoveredSession, EditableFile, EffortLevel,
+  Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, ChromeSessionState, Conversation, DiscoveredSession, EditableFile, EffortLevel,
   FileEntry, FilePreview, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, Project, PromptHistoryEntry, PromptHistoryInput, RankedCandidate, RecentRepo, ScanResult, SessionSummary,
   ShellAliasInfo, SlashCommandInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
@@ -120,6 +120,9 @@ export interface MuxApi {
     slashCommands(id: string): Promise<SlashCommandInfo[]>;             // the composer's "/" menu: the session process's commands, else the account's probed list
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort; a live process gets apply_flag_settings (null = model default)
     setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (needs an xhigh-capable model)
+    setChrome(id: string, on: boolean): Promise<void>;                  // stores Conversation.chrome; a running process restarts with/without --chrome once idle (TF 5.13)
+    checkChrome(id: string): Promise<ChromeSessionState | undefined>;   // asks the running process which browsers are connected (mcp_call list_connected_browsers); undefined without Chrome
+    selectChromeBrowser(id: string, deviceId: string): Promise<ChromeSessionState | undefined>;   // mcp_call select_browser (saved for the account), then checks again
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:   // allow.answers: AskUserQuestion answers keyed by question text (TF 5.5)
       { behavior: 'allow'; updatedPermissions?: unknown[]; answers?: Record<string, string> } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;
@@ -312,6 +315,9 @@ export const IPC_CHANNELS = [
   'conversations:slashCommands',
   'conversations:setEffort',
   'conversations:setUltracode',
+  'conversations:setChrome',
+  'conversations:checkChrome',
+  'conversations:selectChromeBrowser',
   'conversations:setPermissionMode',
   'conversations:respondPermission',
   'conversations:previewSwitch',

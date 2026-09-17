@@ -19,7 +19,7 @@ import { effortForModel, findModelInfo, isEffortLevel, supportsUltracode } from 
 import { historyWindow } from '@shared/transcript/window';
 import type { MockContext } from './context';
 import { createBackgroundMock } from './backgroundMock';
-import { HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID } from './data';
+import { HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_CHROME_BROWSERS, MOCK_CHROME_CONVERSATION_ID, MOCK_MAIN_CONVERSATION_ID } from './data';
 
 type HandoffKeys = 'previewSwitch' | 'handoffPreview' | 'regenerateHandoffSummary' | 'continueOn';
 
@@ -140,6 +140,18 @@ export function createSessionMock(ctx: MockContext): SessionMock {
   };
 
   /** Like SessionManager.syncUltracode: reflect the stored request; a "running" session applies it at once (get_settings readback). */
+  /** Claude in Chrome runs with a mock process (the mock restarts instantly): its browsers are connected; none without a process. */
+  const withChrome = (s: LiveSessionState, c: Conversation): LiveSessionState => {
+    const running = s.pid !== undefined && s.phase !== 'closed';
+    if (!c.chrome || !running) {
+      const { chrome: _drop, ...rest } = s;
+      void _drop;
+      return rest;
+    }
+    const paired = s.chrome?.pairedDeviceId ?? MOCK_CHROME_BROWSERS[0]!.deviceId;
+    return { ...s, chrome: { launched: true, status: 'connected', browsers: MOCK_CHROME_BROWSERS, pairedDeviceId: paired, checkedAt: Date.now() } };
+  };
+
   const withUltracode = (s: LiveSessionState, c: Conversation): LiveSessionState => {
     if (!c.ultracode) {
       const { ultracode: _drop, ...rest } = s;
@@ -493,6 +505,29 @@ export function createSessionMock(ctx: MockContext): SessionMock {
       ctx.setLive(withUltracode(ctx.liveState(c), c));
       return ctx.reply(undefined);
     },
+    setChrome: (id, on) => {
+      const c = ctx.findConversation(id);
+      if (on) c.chrome = true;
+      else delete c.chrome;
+      ctx.touch(c);
+      ctx.setLive(withChrome(ctx.liveState(c), c));
+      return ctx.reply(undefined);
+    },
+    checkChrome: (id) => {
+      const c = ctx.findConversation(id);
+      const s = withChrome(ctx.liveState(c), c);
+      ctx.setLive(s);
+      return ctx.reply(s.chrome);
+    },
+    selectChromeBrowser: (id, deviceId) => {
+      const c = ctx.findConversation(id);
+      const s = ctx.liveState(c);
+      if (!s.chrome?.launched) return ctx.fail('Claude in Chrome is not running in this session');
+      if (!s.chrome.browsers?.some((b) => b.deviceId === deviceId)) return ctx.fail("That browser isn't connected");
+      const next: LiveSessionState = { ...s, chrome: { ...s.chrome, pairedDeviceId: deviceId, checkedAt: Date.now() } };
+      ctx.setLive(next);
+      return ctx.reply(next.chrome);
+    },
     setPermissionMode: (id, mode: PermissionMode) => {
       const c = ctx.findConversation(id);
       c.permissionMode = mode;
@@ -736,6 +771,8 @@ function seedTranscripts(ctx: MockContext, harborPath: string): void {
     const c = data.conversations.find((x) => x.id === 'conv-routine-editor')!;
     data.items.set(c.id, routineEditorShowcase(c.updatedAt, harborPath));
   }
+  const chromeConv = data.conversations.find((x) => x.id === MOCK_CHROME_CONVERSATION_ID);
+  if (chromeConv && data.items.has(chromeConv.id)) data.items.set(chromeConv.id, chromeShowcase(chromeConv.updatedAt));
   const availability = data.live.get('conv-availability');
   if (availability && data.items.has('conv-availability')) {
     const c = data.conversations.find((x) => x.id === 'conv-availability')!;
@@ -760,6 +797,44 @@ function seedTranscripts(ctx: MockContext, harborPath: string): void {
       );
     }
   }
+}
+
+/** A page screenshot for the mock's Claude in Chrome turn (an SVG, so it scales; ASCII text only for btoa). */
+function mockPageShot(title: string, lines: string[], accent: string): string {
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const font = 'font-family="Helvetica, Arial, sans-serif"';
+  const body = lines.map((l, i) => `<text x="72" y="${236 + i * 42}" ${font} font-size="24" fill="#4b4b48">${esc(l)}</text>`).join('');
+  const buttonY = 268 + lines.length * 42;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800"><rect width="1280" height="800" fill="#f7f7f5"/>`
+    + `<rect width="1280" height="64" fill="#ffffff"/><rect x="40" y="22" width="132" height="20" rx="5" fill="${accent}"/>`
+    + `<rect x="1040" y="20" width="200" height="24" rx="12" fill="#ececea"/><text x="72" y="160" ${font} font-size="44" font-weight="700" fill="#1f1f1e">${esc(title)}</text>`
+    + `${body}<rect x="72" y="${buttonY}" width="196" height="54" rx="9" fill="${accent}"/><text x="118" y="${buttonY + 35}" ${font} font-size="22" fill="#ffffff">Continue</text></svg>`;
+  return `data:image/svg+xml;base64,${btoa(svg)}`;
+}
+
+/** conv-onboarding-copy: a Claude in Chrome turn (TF 5.13) with screenshots, for `npm run dev` and the renderer tests. */
+function chromeShowcase(t: number): ChatItem[] {
+  const url = 'https://staging.harbor.example.com/onboarding';
+  const shot = (title: string, lines: string[]) => ({ src: mockPageShot(title, lines, '#d97757'), mediaType: 'image/svg+xml' });
+  const tool = (n: number, name: string, input: Record<string, unknown>, text: string, secondsAgo: number, images?: { src: string; mediaType: string }[]): ChatItem => ({
+    kind: 'tool_use', id: `msg_chrome:${n}`, toolUseId: `toolu_chrome_${n}`, name: `mcp__claude-in-chrome__${name}`, input, status: 'done',
+    ts: t - secondsAgo * 1000, segmentIndex: 0, result: { text, isError: false, ...(images ? { images } : {}) },
+  });
+  return [
+    { kind: 'user', id: 'u-chrome-1', text: 'Walk through the onboarding flow on staging in Chrome and check the copy on each step.', ts: t - 90_000, segmentIndex: 0 },
+    { kind: 'assistant_text', id: 'msg_chrome:0', messageId: 'msg_chrome', text: "I'll open the staging onboarding flow and screenshot each step.", ts: t - 88_000, segmentIndex: 0 },
+    tool(1, 'tabs_context_mcp', { createIfEmpty: true }, JSON.stringify({ availableTabs: [{ tabId: 1204, title: 'New Tab', url: 'chrome://newtab/' }], tabGroupId: 88 }), 86),
+    tool(2, 'navigate', { url, tabId: 1204 }, `Navigated to ${url}`, 80),
+    tool(3, 'computer', { action: 'screenshot', tabId: 1204 }, '[image]', 76, [shot('Welcome to Harbor', ['Set up your berths in three steps.', 'You can change this later in Settings.'])]),
+    tool(4, 'find', { query: 'Continue button', tabId: 1204 }, 'Found 1 match: ref_12 button "Continue"', 70),
+    tool(5, 'computer', { action: 'left_click', ref: 'ref_12', tabId: 1204 }, 'Clicked ref_12', 66),
+    tool(6, 'computer', { action: 'screenshot', tabId: 1204 }, '[image]', 62, [shot('Add your moorings', ['Step 2 of 3', 'Name each mooring and its length.'])]),
+    {
+      kind: 'assistant_text', id: 'msg_chrome:7', messageId: 'msg_chrome', ts: t - 58_000, segmentIndex: 0,
+      text: 'Step 1 still says **berths** while step 2 says **moorings**. The product copy uses moorings, so step 1 should change to “Set up your moorings in three steps.”',
+    },
+    { kind: 'turn_result', id: 'result-chrome', durationMs: 32_400, costUsd: 0.06, isError: false, ts: t - 58_000, segmentIndex: 0 },
+  ];
 }
 
 /** The A SrMh4 main column on top of mockChat's "Carer home layout pass" items (ids and order unchanged, detail added). */

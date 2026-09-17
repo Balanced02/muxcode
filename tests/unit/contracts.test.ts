@@ -15,12 +15,12 @@ import type {
   WorktreeInfo, WorktreeRemovalPreview,
 } from '@shared/models';
 import type {
-  AccountModel, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
+  AccountModel, ChromeBrowser, ChromeSessionState, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
   SlashCommandInfo, SwitchEffort, SwitchWarningKind,
 } from '@shared/models';
 import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
-import type { ChatItem } from '@shared/chat';
+import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
 import type {
   ContinueOnOptions, CreateConversationOptions, EarlierHistory, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
@@ -88,12 +88,16 @@ type ModelEntry = {
 describe('ARCHITECTURE §3 reducer', () => {
   it('matches', () => {
     expectTypeOf<Reducer.TranscriptState>().toExtend<{ items: ChatItem[]; index: Map<string, number> }>();
-    expectTypeOf<typeof Reducer.createTranscriptState>().toEqualTypeOf<() => Reducer.TranscriptState>();
+    expectTypeOf<typeof Reducer.createTranscriptState>().toEqualTypeOf<(o?: { images?: Reducer.ToolImageSink }) => Reducer.TranscriptState>();
+    // tool-result images (§5.8 Tool images): the sink turns a base64 image into a URL the UI loads
+    expectTypeOf<Reducer.ToolImageSink>().toEqualTypeOf<(image: { mediaType: string; data: string }) => ToolResultImage | undefined>();
+    expectTypeOf<ToolResultView['images']>().toEqualTypeOf<ToolResultImage[] | undefined>();
+    expectTypeOf<ToolResultImage>().toEqualTypeOf<{ src: string; mediaType: string }>();
     expectTypeOf<typeof Reducer.applyFrame>().toEqualTypeOf<
       (s: Reducer.TranscriptState, frame: unknown, ctx: { segmentIndex: number; now: number }) => ChatItem[]>();
     expectTypeOf<typeof Reducer.applyRecord>().toEqualTypeOf<
       (s: Reducer.TranscriptState, record: unknown, ctx: { segmentIndex: number }) => ChatItem[]>();
-    expectTypeOf<typeof Reducer.itemsFromRecords>().toEqualTypeOf<(records: unknown[], ctx: { segmentIndex: number }) => ChatItem[]>();
+    expectTypeOf<typeof Reducer.itemsFromRecords>().toEqualTypeOf<(records: unknown[], ctx: { segmentIndex: number }, o?: { images?: Reducer.ToolImageSink }) => ChatItem[]>();
   });
 });
 
@@ -128,6 +132,13 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<Conversation['ultracode']>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<LiveSessionState['ultracode']>().toEqualTypeOf<{ requested?: boolean; applied?: boolean } | undefined>();
     expectTypeOf<LiveSessionState['permissionModePending']>().toEqualTypeOf<boolean | undefined>();
+    // Claude in Chrome (TF 5.13): a per-session launch flag, the running process's connection, the default for new sessions
+    expectTypeOf<Conversation['chrome']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<AppSettings['claudeInChrome']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<LiveSessionState['chrome']>().toEqualTypeOf<ChromeSessionState | undefined>();
+    expectTypeOf<ChromeSessionState>().toEqualTypeOf<{ launched: boolean; pending?: boolean; status?: 'checking' | 'connected' | 'not_connected' | 'unavailable';
+      browsers?: ChromeBrowser[]; pairedDeviceId?: string; message?: string; checkedAt?: number }>();
+    expectTypeOf<ChromeBrowser>().toEqualTypeOf<{ deviceId: string; name: string; osPlatform?: string; connectedAt?: number; isLocal?: boolean }>();
     // context window + auto-compact (EXTRAS_SPEC Feature 1; captured from get_context_usage): both undefined when unknown
     expectTypeOf<LiveSessionState['contextWindow']>().toEqualTypeOf<number | undefined>();
     expectTypeOf<LiveSessionState['autoCompactPct']>().toEqualTypeOf<number | undefined>();
@@ -195,7 +206,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 29, git: 8, files: 9, activity: 1, routines: 5, prompts: 2, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 32, git: 8, files: 9, activity: 1, routines: 5, prompts: 2, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -221,6 +232,9 @@ describe('ARCHITECTURE §4 IPC', () => {
     // full model catalog (EXTRAS_SPEC Feature 2; list_models on the live process, else the account's cached models)
     expectTypeOf<C['listModels']>().toEqualTypeOf<(id: string) => Promise<AccountModel[]>>();
     expectTypeOf<C['setUltracode']>().toEqualTypeOf<(id: string, on: boolean) => Promise<void>>();
+    expectTypeOf<C['setChrome']>().toEqualTypeOf<(id: string, on: boolean) => Promise<void>>();
+    expectTypeOf<C['checkChrome']>().toEqualTypeOf<(id: string) => Promise<ChromeSessionState | undefined>>();
+    expectTypeOf<C['selectChromeBrowser']>().toEqualTypeOf<(id: string, deviceId: string) => Promise<ChromeSessionState | undefined>>();
     // message queue (§5.8): a send while a turn runs is held until it ends; interrupt: true stops the turn and sends first
     expectTypeOf<SendOptions>().toEqualTypeOf<{ interrupt?: boolean }>();
     expectTypeOf<C['send']>().toEqualTypeOf<(id: string, text: string, opts?: SendOptions) => Promise<void>>();
@@ -383,11 +397,12 @@ describe('ARCHITECTURE §5.2 env / §5.3 binary, keychain, args', () => {
     expectTypeOf<typeof Keychain.systemKeychain>().toEqualTypeOf<Keychain.KeychainProbe>();
 
     expectTypeOf<typeof Args.sessionArgs>().toEqualTypeOf<(o: { model?: string; permissionMode: PermissionMode; allowBypass?: boolean; resume?: string; forkSession?: boolean;
-      sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null }) => string[]>();
+      sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null; chrome?: boolean }) => string[]>();
     expectTypeOf<typeof Args.probeArgs>().toEqualTypeOf<() => string[]>();
     expectTypeOf<typeof Args.commandsProbeArgs>().toEqualTypeOf<(o: { addDirs: string[] }) => string[]>();
     expectTypeOf<typeof Args.terminalArgs>().toEqualTypeOf<
-      (o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; allowBypass?: boolean; effort?: EffortLevel | null }) => string[]>();
+      (o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; allowBypass?: boolean; effort?: EffortLevel | null;
+        chrome?: boolean }) => string[]>();
     expectTypeOf<typeof Args.oneShotArgs>().toEqualTypeOf<(o: { model: string }) => string[]>();
   });
 });
@@ -580,10 +595,10 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<Conversations.ConversationsFile>().toEqualTypeOf<{ version: 1; conversations: Conversation[] }>();
     expectTypeOf<Conversations.ProjectPatch>().toEqualTypeOf<ProjectPatch>();
     expectTypeOf<Conversations.ConversationPatch>().toEqualTypeOf<
-      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode'>>>();
+      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome'>>>();
     expectTypeOf<Conversations.NewConversationInput>().toEqualTypeOf<{ projectId: string; cwd?: string; title?: string;
       model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
-      effort?: EffortLevel | null; ultracode?: boolean }>();
+      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean }>();
     expectTypeOf<Conversations.NewSegmentInput>().toEqualTypeOf<Omit<Segment, 'id' | 'index'>>();
     expectTypeOf<Conversations.ConversationStoreOptions>().toEqualTypeOf<{ dir: string; debounceMs?: number; now?: () => number; newId?: () => string;
       realpath?: (p: string) => Promise<string> }>();
@@ -632,7 +647,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       mcpServers?: (account: Account, cwd: string) => Promise<McpServerInfo[]>;
       regenerate?: typeof Handoff.regenerateWithClaude;
       onInitialize?: (accountId: string, init: InitializeResponse) => void;
-      projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined> }>();
+      projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
+      toolImages?: Reducer.ToolImageSink }>();
     expectTypeOf<ConstructorParameters<typeof Sessions.SessionManager>>().toEqualTypeOf<[o: Sessions.SessionManagerOptions]>();
     expectTypeOf<M['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
     expectTypeOf<M['open']>().toEqualTypeOf<(conversationId: string, opts?: { limit?: number }) => Promise<Open>>();
@@ -650,6 +666,9 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['listModels']>().toEqualTypeOf<(conversationId: string) => Promise<AccountModel[]>>();
     expectTypeOf<M['setEffort']>().toEqualTypeOf<(conversationId: string, effort: EffortLevel | null) => Promise<void>>();
     expectTypeOf<M['setUltracode']>().toEqualTypeOf<(conversationId: string, on: boolean) => Promise<void>>();
+    expectTypeOf<M['setChrome']>().toEqualTypeOf<(conversationId: string, on: boolean) => Promise<void>>();
+    expectTypeOf<M['checkChrome']>().toEqualTypeOf<(conversationId: string) => Promise<ChromeSessionState | undefined>>();
+    expectTypeOf<M['selectChromeBrowser']>().toEqualTypeOf<(conversationId: string, deviceId: string) => Promise<ChromeSessionState | undefined>>();
     expectTypeOf<M['setPermissionMode']>().toEqualTypeOf<(conversationId: string, mode: PermissionMode) => Promise<void>>();
     expectTypeOf<M['respondPermission']>().toEqualTypeOf<(conversationId: string, requestId: string, decision: Sessions.PermissionDecision) => Promise<void>>();
     expectTypeOf<M['previewSwitch']>().toEqualTypeOf<(conversationId: string, toAccountId: string) => Promise<SwitchPreview>>();

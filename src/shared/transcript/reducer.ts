@@ -2,7 +2,7 @@
 // (frames take `ctx.now`, records their own `timestamp`). Decoding is lenient (TF 5.3): unknown frame types, record types,
 // block types and fields are ignored, and malformed values never throw.
 
-import type { ChatItem, ToolResultView } from '../chat';
+import type { ChatItem, ToolResultImage, ToolResultView } from '../chat';
 
 type Obj = Record<string, unknown>;
 type UserItem = Extract<ChatItem, { kind: 'user' }>;
@@ -53,10 +53,18 @@ export interface TranscriptState {
   items: ChatItem[];
   index: Map<string, number>;      // item id -> position in items (items are only appended or replaced in place)
   internal?: TranscriptInternals;
+  /** Where tool-result images go (ToolResultView.images). Without it a result keeps only its "[image]" text. */
+  images?: ToolImageSink;
 }
 
-export function createTranscriptState(): TranscriptState {
-  return { items: [], index: new Map(), internal: newInternals() };
+/** A tool result's base64 image as something the UI can load (main: the tool image store's muxcode-image:// URL); undefined drops it. */
+export type ToolImageSink = (image: { mediaType: string; data: string }) => ToolResultImage | undefined;
+
+/** At most this many images per tool result reach ToolResultView.images (a browser_batch interleaves screenshots). */
+export const MAX_RESULT_IMAGES = 20;
+
+export function createTranscriptState(o: { images?: ToolImageSink } = {}): TranscriptState {
+  return { items: [], index: new Map(), internal: newInternals(), ...(o.images ? { images: o.images } : {}) };
 }
 
 /**
@@ -182,8 +190,8 @@ export function takeRemovedIds(s: TranscriptState): string[] {
   return ids;
 }
 
-export function itemsFromRecords(records: unknown[], ctx: { segmentIndex: number }): ChatItem[] {
-  const s = createTranscriptState();
+export function itemsFromRecords(records: unknown[], ctx: { segmentIndex: number }, o: { images?: ToolImageSink } = {}): ChatItem[] {
+  const s = createTranscriptState(o);
   for (const r of records) applyRecord(s, r, ctx);
   return s.items;
 }
@@ -727,7 +735,7 @@ function onUserContent(s: TranscriptState, I: TranscriptInternals, tx: Tx, u: Us
         const toolUseId = str(r.tool_use_id);
         if (!toolUseId) continue;
         toolUseIds.push(toolUseId);
-        const view = resultView(r.content, r.is_error === true, results.length === 1 ? u.structured : undefined);
+        const view = resultView(r.content, r.is_error === true, results.length === 1 ? u.structured : undefined, s.images);
         attach(s, I, tx, toolUseId, view, view.isError && (u.deniedHint || isDenialText(view.text)));
       }
       if (u.uuid && toolUseIds.length) I.results.set(u.uuid, toolUseIds);   // a retraction of this message removes those calls
@@ -830,8 +838,9 @@ function tagContent(text: string, tag: string): string | undefined {
 }
 
 /** Tool result text: a string, or text blocks joined by newlines with `[image]` / `[document]` placeholders (TF 5.3). */
-function resultView(content: unknown, isError: boolean, structured?: unknown): ToolResultView {
+function resultView(content: unknown, isError: boolean, structured?: unknown, images?: ToolImageSink): ToolResultView {
   let raw = '';
+  const shown: ToolResultImage[] = [];
   if (typeof content === 'string') raw = content;
   else if (Array.isArray(content)) {
     const parts: string[] = [];
@@ -839,16 +848,35 @@ function resultView(content: unknown, isError: boolean, structured?: unknown): T
       if (typeof b === 'string') parts.push(b);
       else if (!isObj(b)) continue;
       else if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
-      else if (b.type === 'image') parts.push('[image]');
-      else if (b.type === 'document') parts.push('[document]');
+      else if (b.type === 'image') {
+        parts.push('[image]');
+        // A base64 image block (an MCP screenshot, TF 5.13): stored by the sink, only its URL stays on the item.
+        const src = isObj(b.source) ? b.source : undefined;
+        if (images && shown.length < MAX_RESULT_IMAGES && src?.type === 'base64' && typeof src.data === 'string' && typeof src.media_type === 'string') {
+          const img = images({ mediaType: src.media_type, data: src.data });
+          if (img) shown.push(img);
+        }
+      } else if (b.type === 'document') parts.push('[document]');
     }
     raw = parts.join('\n');
   }
   const { text, truncated } = truncate(raw, MAX_TOOL_RESULT_CHARS);
   const view: ToolResultView = { text, isError };
+  if (shown.length > 0) view.images = shown;
   if (truncated) view.truncated = true;
-  withStructured(view, structured);
+  withStructured(view, withoutImageData(structured));
   return view;
+}
+
+/** An MCP result's structured copy repeats its content blocks (TF 5.13): the image bytes are dropped there too (only `images` URLs stay). */
+function withoutImageData(structured: unknown): unknown {
+  if (!Array.isArray(structured)) return structured;
+  return structured.map((b) => {
+    if (!isObj(b) || b.type !== 'image' || !isObj(b.source) || typeof b.source.data !== 'string') return b;
+    const { data: _data, ...source } = b.source;
+    void _data;
+    return { ...b, source };
+  });
 }
 
 /** Sets `view.structured` to the capped value (capStructured) and flags a trim. */

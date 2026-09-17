@@ -16,6 +16,7 @@ export function Toaster() {
   if (notices.length === 0) return null;
   return (
     <div
+      // Above dialogs (z-50); below the menus, popovers and tooltips the user opened (z-85…95), so a notice never swallows their clicks.
       className="pointer-events-none fixed top-[136px] right-4 z-[80] flex max-h-[calc(100vh-152px)] w-[360px] max-w-[calc(100vw-32px)] flex-col gap-2 overflow-hidden"
       aria-live="polite"
       data-testid="toaster"

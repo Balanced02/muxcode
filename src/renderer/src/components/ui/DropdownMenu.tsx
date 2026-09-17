@@ -20,7 +20,7 @@ export const DropdownMenuContent = forwardRef<HTMLDivElement, ComponentPropsWith
         collisionPadding={collisionPadding}
         align={align}
         className={cn(
-          'no-drag z-[60] min-w-[200px] overflow-hidden rounded-card border border-border-strong bg-elevated p-1 text-text shadow-popover outline-none',
+          'no-drag z-[90] min-w-[200px] overflow-hidden rounded-card border border-border-strong bg-elevated p-1 text-text shadow-popover outline-none',
           'data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out',
           className,
         )}

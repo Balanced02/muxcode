@@ -4,7 +4,12 @@
  * `structuredTruncated`: the structured result (`tool_use_result`) was larger than MAX_STRUCTURED_CHARS (~64 KB) and was trimmed to its
  * small fields (or dropped); `text` is unaffected (it has its own cap, `truncated`).
  */
-export interface ToolResultView { text: string; isError: boolean; truncated?: boolean; structured?: unknown; structuredTruncated?: boolean }
+export interface ToolResultView {
+  text: string; isError: boolean; truncated?: boolean; structured?: unknown; structuredTruncated?: boolean;
+  /** Images the tool returned (screenshots), in order; `src` is a URL the renderer can load (main: muxcode-image://, mock: data:). */
+  images?: ToolResultImage[];
+}
+export interface ToolResultImage { src: string; mediaType: string }
 export type ChatItem =
   | { kind: 'user'; id: string; text: string; imageCount?: number; ts: number; segmentIndex: number; synthetic?: boolean;
       handoffSummary?: boolean }   // first user message of a `summary` segment: rendered as a collapsed "Handoff summary" card

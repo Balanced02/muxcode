@@ -7,6 +7,7 @@ import {
   matchingExitPlanModeSuggestions,
   matchingPermissionSuggestions,
   PERMISSION_UPDATE_MISMATCH,
+  suggestionsLabel,
 } from '@shared/permissions';
 
 const setMode = (mode: string, destination = 'session') => ({ type: 'setMode', mode, destination });
@@ -47,5 +48,21 @@ describe('matchingExitPlanModeSuggestions (the ExitPlanMode relaxation, PERMISSI
   });
   it('the relaxation set holds exactly the two documented answers', () => {
     expect(EXIT_PLAN_MODE_ANSWERS.size).toBe(2);
+  });
+});
+
+describe('suggestionsLabel (the button that sends the suggestions back)', () => {
+  const domain = (host: string, destination = 'session') => ({ type: 'addRules', rules: [{ toolName: 'ClaudeInChromeDomain', ruleContent: host }], behavior: 'allow', destination });
+  it('names a session-only answer as such, and the site of a single Claude in Chrome rule (TF 5.13)', () => {
+    expect(suggestionsLabel([domain('example.com')])).toBe('Allow on example.com for this session');
+    expect(suggestionsLabel([setMode('acceptEdits')])).toBe('Allow for this session');
+    expect(suggestionsLabel([domain('example.com'), domain('docs.example.com')])).toBe('Allow for this session');
+  });
+  it('keeps "Always allow" for rules written to settings, and for no or mixed suggestions', () => {
+    expect(suggestionsLabel([forgedRule])).toBe('Always allow');
+    expect(suggestionsLabel([domain('example.com', 'localSettings')])).toBe('Always allow on example.com');
+    expect(suggestionsLabel([setMode('acceptEdits'), forgedRule])).toBe('Always allow');
+    expect(suggestionsLabel(undefined)).toBe('Always allow');
+    expect(suggestionsLabel([])).toBe('Always allow');
   });
 });

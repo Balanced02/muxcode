@@ -9,6 +9,7 @@ import type {
   AccountUsageState,
   ActivityEntry,
   AppSettings,
+  ChromeBrowser,
   BinaryInfo,
   Conversation,
   DiscoveredSession,
@@ -41,6 +42,12 @@ export const isMockScenario = (s: string): s is MockScenario => (MOCK_SCENARIOS 
 
 export const MOCK_PROJECT_IDS = { harbor: 'proj-harbor', tempo: 'proj-tempo', lumen: 'proj-lumen', nimbus: 'proj-nimbus' } as const;
 export const MOCK_MAIN_CONVERSATION_ID = 'conv-carer-home';
+/** Browsers whose Claude in Chrome extension is signed in to the mock's client account (conv-onboarding-copy). */
+export const MOCK_CHROME_BROWSERS: ChromeBrowser[] = [
+  { deviceId: 'chrome-client-work', name: 'Chrome · Client work', osPlatform: 'macOS', isLocal: true },
+  { deviceId: 'chrome-client-review', name: 'Chrome · Review', osPlatform: 'macOS', isLocal: true },
+];
+export const MOCK_CHROME_CONVERSATION_ID = 'conv-onboarding-copy';
 
 export interface MockData {
   scenario: MockScenario;
@@ -234,7 +241,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     conv(MOCK_MAIN_CONVERSATION_ID, P.harbor, 'Carer home layout pass', A.claude, 2, { segments: carerSegments }),
     conv('conv-routine-editor', P.harbor, 'Routine editor work', A.work, 120),
     conv('conv-availability', P.harbor, 'Availability sync fix', A.claude, 6, { worktree: availabilityWorktree, model: 'claude-fable-5-1[1m]', effort: 'max' }),
-    conv('conv-onboarding-copy', P.harbor, 'Onboarding copy pass', A.client, 2 * 24 * 60),
+    conv('conv-onboarding-copy', P.harbor, 'Onboarding copy pass', A.client, 2 * 24 * 60, { chrome: true }),
     conv('conv-repeat-rules', P.tempo, 'Weekly repeat rules', A.claude, 1, { effort: 'high' }),
     conv('conv-calendar-import', P.tempo, 'Import from calendar', A.claude, 24 * 60),
     conv('conv-token-sweep', P.tempo, 'Design tokens sweep', A.work, 60),
@@ -279,6 +286,11 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     }],
   }));
   live.set('conv-token-sweep', baseLive('conv-token-sweep', { phase: 'idle', pid: 48_110 }));
+  // Claude in Chrome (TF 5.13): two browsers signed in to the client account, the work profile picked.
+  live.set('conv-onboarding-copy', baseLive('conv-onboarding-copy', {
+    phase: 'idle', pid: 48_314,
+    chrome: { launched: true, status: 'connected', browsers: MOCK_CHROME_BROWSERS, pairedDeviceId: MOCK_CHROME_BROWSERS[0]!.deviceId, checkedAt: t0 - MIN },
+  }));
   live.set('conv-pr-review', baseLive('conv-pr-review', { phase: 'idle', pid: 48_052 }));
 
   // ---- git ---------------------------------------------------------------------------------------------------

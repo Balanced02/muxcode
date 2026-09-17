@@ -13,7 +13,7 @@ describe('settings defaults (§5.1c)', () => {
       theme: 'system', newAccountDirPrefix: `${HOME}/.claude-`, defaultPermissionMode: 'default',
       allowBypassPermissions: false, bypassConfirmed: false,
       worktreesRoot: `${HOME}/.muxcode/worktrees`, reposRoots: [`${HOME}/Projects`, `${HOME}/code`], rightPanelOpen: true, offerShellAliases: true,
-      defaultEffort: null,
+      defaultEffort: null, claudeInChrome: false,
     });
     expect('defaultAccountId' in d).toBe(false);
     expect('customBinaryPath' in d).toBe(false);
@@ -89,6 +89,13 @@ describe('settings defaults (§5.1c)', () => {
     for (const bad of ['bypassPermissions', 'dontAsk', 'manual', 'Default', 3, null, {}]) {
       expect(migrateSettings({ defaultPermissionMode: bad }, d).defaultPermissionMode).toBe('default');
     }
+  });
+
+  it('claudeInChrome (TF 5.13): a boolean, default false, clearable', () => {
+    const d = defaultSettings(HOME, () => false);
+    expect(migrateSettings({ claudeInChrome: true }, d).claudeInChrome).toBe(true);
+    for (const bad of ['yes', 1, null]) expect(migrateSettings({ claudeInChrome: bad }, d).claudeInChrome).toBe(false);
+    expect(migrateSettings({ claudeInChrome: undefined }, d).claudeInChrome).toBe(false);
   });
 
   it('allowBypassPermissions and bypassConfirmed: booleans only, default false, clearable', () => {

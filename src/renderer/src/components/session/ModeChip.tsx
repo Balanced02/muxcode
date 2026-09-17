@@ -158,7 +158,7 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
             sideOffset={6}
             collisionPadding={8}
             className={cn(
-              'no-drag z-[60] w-[288px] overflow-hidden rounded-card border border-border-strong bg-elevated p-1 text-text shadow-popover outline-none',
+              'no-drag z-[90] w-[288px] overflow-hidden rounded-card border border-border-strong bg-elevated p-1 text-text shadow-popover outline-none',
               'data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out',
             )}
             data-testid="mode-menu"

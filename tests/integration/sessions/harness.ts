@@ -52,6 +52,8 @@ export interface Harness {
   regenerate?: typeof regenerateWithClaude;
   /** The manager's projectCommands (the "/" list without a running process); default: none known (undefined). */
   projectCommands?: SessionManagerOptions['projectCommands'];
+  /** The manager's tool-result image sink (screenshots); default: none, so items keep no images. */
+  toolImages?: SessionManagerOptions['toolImages'];
   store: ConversationStore;
   activity: ActivityLog;
   usage: UsageMonitor;
@@ -140,6 +142,7 @@ export async function makeHarness(): Promise<Harness> {
       git, activity, settings: () => settings, now, mcpServers: async (a) => (a.configDir === null ? [{ name: 'linear', source: 'user' }] : [{ name: 'github', source: 'user' }]),
       regenerate: (opts) => (harness.regenerate ?? regenerateWithClaude)(opts),
       projectCommands: async (a, cwd) => harness.projectCommands?.(a, cwd),
+      toolImages: (image) => harness.toolImages?.(image),
     });
     sm.on('event', (e: MuxEvent) => events.push(e));
     sm.notifier = (n) => notifications.push(n);

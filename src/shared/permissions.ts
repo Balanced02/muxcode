@@ -14,6 +14,23 @@ export function canonicalJson(value: unknown): string {
 export const PERMISSION_UPDATE_MISMATCH = 'Permission update does not match the CLI suggestions';
 
 /**
+ * The label of the button that sends a request's suggestions back: "Always allow", or — when every suggestion only lasts for the session
+ * (`destination: 'session'`, like Claude in Chrome's site rules, TF 5.13) — "Allow for this session", naming the site of a single
+ * `ClaudeInChromeDomain` rule.
+ */
+export function suggestionsLabel(suggestions: readonly unknown[] | undefined): string {
+  const list = Array.isArray(suggestions) ? suggestions : [];
+  const sessionOnly = list.length > 0 && list.every((s) => isPlainObject(s) && s.destination === 'session');
+  const hosts = list
+    .flatMap((s) => (isPlainObject(s) && Array.isArray(s.rules) ? s.rules : []))
+    .filter((r): r is Record<string, unknown> => isPlainObject(r) && r.toolName === 'ClaudeInChromeDomain' && typeof r.ruleContent === 'string' && r.ruleContent !== '')
+    .map((r) => r.ruleContent as string);
+  const site = hosts.length === 1 ? hosts[0] : undefined;
+  if (sessionOnly) return site ? `Allow on ${site} for this session` : 'Allow for this session';
+  return site ? `Always allow on ${site}` : 'Always allow';
+}
+
+/**
  * `updates` when every entry structurally equals one of `suggestions` (the CLI's permission_suggestions of the same request).
  * Throws PERMISSION_UPDATE_MISMATCH when the request has no suggestions or any entry is not one of them.
  */

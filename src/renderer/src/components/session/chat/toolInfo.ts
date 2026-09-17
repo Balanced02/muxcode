@@ -4,6 +4,7 @@
 
 import { structuredPatch } from 'diff';
 import type { ChatItem } from '@shared/chat';
+import { CHROME_MCP_SERVER, isChromeTool } from '@shared/chrome';
 import { MINUS } from '../../../lib/format';
 
 export type ToolItem = Extract<ChatItem, { kind: 'tool_use' }>;
@@ -50,6 +51,7 @@ export function toolVerb(item: ToolItem): string {
   if (AGENT_TOOLS.has(item.name)) return 'Agent';
   if (item.name === 'ExitPlanMode') return 'Plan';
   if (item.name === 'AskUserQuestion') return 'Question';
+  if (isChromeTool(item.name)) return 'Chrome';
   const mcp = parseMcpName(item.name);
   return mcp ? mcp.server : item.name;
 }
@@ -98,6 +100,7 @@ export function toolTarget(item: ToolItem, cwd?: string): string {
     }
     default: {
       const mcp = parseMcpName(item.name);
+      if (mcp?.server === CHROME_MCP_SERVER) return chromeTarget(mcp.tool, i);
       const firstArg = Object.values(i).find((v) => typeof v === 'string' || typeof v === 'number');
       const arg = firstArg === undefined ? '' : oneLine(String(firstArg));
       if (mcp) return arg ? `${mcp.tool}  ${arg}` : mcp.tool;
@@ -179,8 +182,67 @@ export function toolMeta(item: ToolItem, childCount = 0): ToolMeta {
     case 'Task':
     case 'Agent':
       return childCount > 0 ? { text: plural(childCount, 'tool use') } : {};
-    default:
-      return {};
+    default: {
+      // Images an MCP tool returned: Claude in Chrome's are screenshots (TF 5.13).
+      const images = item.result?.images?.length ?? 0;
+      if (images === 0) return {};
+      return { text: isChromeTool(item.name) ? (images === 1 ? 'screenshot' : `${images} screenshots`) : plural(images, 'image') };
+    }
+  }
+}
+
+/** What a Claude in Chrome call does (TF 5.13 tool list), for the row target: "example.com/pricing", "click (412, 318)", "type “Berths”". */
+export function chromeTarget(tool: string, i: Obj): string {
+  const at = Array.isArray(i.coordinate) && i.coordinate.length === 2 && i.coordinate.every((n) => typeof n === 'number')
+    ? ` (${(i.coordinate as number[]).map((n) => Math.round(n)).join(', ')})`
+    : '';
+  const where = str(i.ref) ? ` ${str(i.ref)}` : at;
+  switch (tool) {
+    case 'navigate': {
+      const url = str(i.url);
+      return url === 'back' || url === 'forward' ? `go ${url}` : url.replace(/^https?:\/\//, '');
+    }
+    case 'computer': {
+      const action = str(i.action);
+      switch (action) {
+        case 'left_click': return `click${where}`;
+        case 'right_click': return `right-click${where}`;
+        case 'double_click': return `double-click${where}`;
+        case 'triple_click': return `triple-click${where}`;
+        case 'hover': return `hover${where}`;
+        case 'type': return `type “${oneLine(str(i.text))}”`;
+        case 'key': return `press ${oneLine(str(i.text))}`;
+        case 'scroll': return `scroll${str(i.scroll_direction) ? ` ${str(i.scroll_direction)}` : ''}${where}`;
+        case 'scroll_to': return `scroll to${where}`;
+        case 'left_click_drag': return 'drag';
+        case 'wait': return num(i.duration) !== undefined ? `wait ${num(i.duration)} s` : 'wait';
+        case 'screenshot': return 'screenshot';
+        case 'zoom': return 'zoom';
+        default: return action.replace(/_/g, ' ') || 'computer';
+      }
+    }
+    case 'find': return str(i.query);
+    case 'form_input': return `fill${str(i.ref) ? ` ${str(i.ref)}` : ' a field'}`;
+    case 'read_page': return 'read the page';
+    case 'get_page_text': return 'page text';
+    case 'javascript_tool': return firstLine(str(i.text)) || 'run JavaScript';
+    case 'tabs_context_mcp': return 'tabs';
+    case 'tabs_create_mcp': return 'new tab';
+    case 'tabs_close_mcp': return 'close tab';
+    case 'resize_window': return `resize ${num(i.width) ?? '?'}×${num(i.height) ?? '?'}`;
+    case 'read_console_messages': return str(i.pattern) ? `console ${str(i.pattern)}` : 'console';
+    case 'read_network_requests': return str(i.urlPattern) ? `network ${str(i.urlPattern)}` : 'network';
+    case 'gif_creator': return `GIF ${str(i.action).replace(/_/g, ' ')}`.trim();
+    case 'upload_image': return 'upload an image';
+    case 'file_upload': return Array.isArray(i.paths) ? i.paths.map((p) => String(p).split('/').pop()).join(', ') : 'upload a file';
+    case 'shortcuts_list': return 'shortcuts';
+    case 'shortcuts_execute': return str(i.command) || str(i.shortcutId) || 'shortcut';
+    case 'browser_batch': return Array.isArray(i.actions) ? plural(i.actions.length, 'action') : 'actions';
+    case 'switch_browser': return 'switch browser';
+    case 'list_connected_browsers': return 'connected browsers';
+    case 'select_browser': return 'select a browser';
+    case 'update_plan': return 'plan';
+    default: return tool.replace(/_/g, ' ');
   }
 }
 

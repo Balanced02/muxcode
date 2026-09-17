@@ -135,16 +135,32 @@ describe('PermissionPrompt keyboard shortcuts', () => {
     expect(respond).not.toHaveBeenCalled();
   });
 
-  it('offers Always allow only with suggestions and sends them as updatedPermissions', async () => {
+  it('offers the suggestions only when there are some, named by how long they last, and sends them as updatedPermissions', async () => {
     setup([bash]);
-    expect(screen.queryByRole('button', { name: /Always allow/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Always allow|for this session/ })).toBeNull();
     cleanup();
     vi.restoreAllMocks();
     const { respond } = setup([edit]);
-    fireEvent.click(screen.getByRole('button', { name: /Always allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Allow for this session' }));   // a session-only rule is not "always"
     await act(async () => {});
     expect(respond).toHaveBeenCalledTimes(1);
     expect(respond).toHaveBeenCalledWith('conv-1', 'perm-2', { behavior: 'allow', updatedPermissions: edit.suggestions });
+    cleanup();
+    vi.restoreAllMocks();
+    setup([{ ...edit, suggestions: [{ type: 'addRules', rules: [{ toolName: 'Edit' }], behavior: 'allow', destination: 'localSettings' }] }]);
+    expect(screen.getByRole('button', { name: 'Always allow' })).toBeTruthy();
+    cleanup();
+    vi.restoreAllMocks();
+    // Claude in Chrome asks per site (TF 5.13): the button names the site.
+    setup([{
+      requestId: 'perm-3', toolName: 'mcp__claude-in-chrome__computer', displayName: 'computer', toolUseId: 'toolu_3',
+      input: { action: 'left_click', coordinate: [412, 318], tabId: 7 }, description: 'Allow Claude in Chrome to click on example.com?',
+      suggestions: [{ type: 'addRules', rules: [{ toolName: 'ClaudeInChromeDomain', ruleContent: 'example.com' }], behavior: 'allow', destination: 'session' }],
+    }]);
+    expect(screen.getByRole('button', { name: 'Allow on example.com for this session' })).toBeTruthy();
+    expect(screen.getByText('Allow Claude in Chrome to click on example.com?')).toBeTruthy();
+    expect(screen.getByRole('alertdialog', { name: 'Allow Claude to use Chrome?' })).toBeTruthy();
+    expect(screen.getByTestId('permission-prompt').textContent).toContain('click (412, 318)');
   });
 
   it('previews an edit as a diff', () => {

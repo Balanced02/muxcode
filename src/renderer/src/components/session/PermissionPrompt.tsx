@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ASK_USER_QUESTION, askQuestions } from '@shared/askUserQuestion';
 import type { ChatItem } from '@shared/chat';
 import type { PermissionRequest } from '@shared/models';
+import { isChromeTool } from '@shared/chrome';
+import { suggestionsLabel } from '@shared/permissions';
 import { cn } from '../../lib/cn';
 import { useSessionStore, type PermissionDecision } from '../../state/sessionStore';
 import { selectAnyOverlayOpen, useUiStore } from '../../state/uiStore';
@@ -235,7 +237,9 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   const suggestions = request.suggestions ?? [];
   const isEdit = EDIT_TOOLS.has(request.toolName);
   const command = request.toolName === 'Bash' && typeof input.command === 'string' ? input.command : '';
-  const title = request.title?.trim() || `Allow Claude to use ${request.displayName ?? toolVerb(tool)}?`;
+  // Claude in Chrome sends bare tool names ("navigate", TF 5.13): the card names Chrome, and the description says what on which site.
+  const verb = isChromeTool(request.toolName) ? 'Chrome' : (request.displayName ?? toolVerb(tool));
+  const title = request.title?.trim() || `Allow Claude to use ${verb}?`;
   const detail = request.description?.trim() || request.decisionReason?.trim() || (typeof input.description === 'string' ? input.description.trim() : '');
 
   return (
@@ -260,7 +264,7 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
 
         <div className="flex h-[22px] min-w-0 items-center gap-2">
           <Icon size={12} aria-hidden className="shrink-0 text-text-3" />
-          <span className={cn('shrink-0 text-[11.5px] font-semibold', TOOL_VERB_TONE)}>{request.displayName ?? toolVerb(tool)}</span>
+          <span className={cn('shrink-0 text-[11.5px] font-semibold', TOOL_VERB_TONE)}>{verb}</span>
           {/* A blocked path inside the project reads relative, like the tool rows (an absolute temp or home path truncates away the file name). */}
           <span className={cn('min-w-0 flex-1 truncate font-mono text-[11px]', TOOL_TARGET_TONE)} title={request.blockedPath ?? toolTarget(tool, cwd)}>
             {request.blockedPath ? relativePath(request.blockedPath, cwd) : toolTarget(tool, cwd)}
@@ -281,7 +285,7 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
           </Button>
           {suggestions.length > 0 && (
             <Button variant="secondary" size="sm" disabled={busy} onClick={() => void decide({ behavior: 'allow', updatedPermissions: suggestions })}>
-              Always allow
+              {suggestionsLabel(suggestions)}
             </Button>
           )}
           <Button variant="ghost" size="sm" shortcut="esc" disabled={busy} onClick={() => void decide({ behavior: 'deny', message: DENY_MESSAGE })}>

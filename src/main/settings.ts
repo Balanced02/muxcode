@@ -25,6 +25,7 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     rightPanelOpen: true,
     offerShellAliases: true,
     defaultEffort: null,
+    claudeInChrome: false,           // new sessions start with Claude in Chrome off (Conversation.chrome, TF 5.13)
   };
 }
 
@@ -62,5 +63,6 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (bool(r.rightPanelOpen)) out.rightPanelOpen = r.rightPanelOpen;
   if (bool(r.offerShellAliases)) out.offerShellAliases = r.offerShellAliases;
   if (r.defaultEffort === null || isEffortLevel(r.defaultEffort)) out.defaultEffort = r.defaultEffort;
+  if (bool(r.claudeInChrome)) out.claudeInChrome = r.claudeInChrome;
   return out;
 }

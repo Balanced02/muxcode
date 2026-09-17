@@ -343,6 +343,7 @@ export interface Conversation {
   model?: string; permissionMode: PermissionMode;
   effort?: EffortLevel | null;     // reasoning effort ('low'|'medium'|'high'|'xhigh'|'max'); null/undefined = the model's default. Clamped per model at use (shared/effort.ts); §5.8 setEffort
   ultracode?: boolean;             // session ultracode (xhigh effort + standing workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode); §5.8 setUltracode
+  chrome?: boolean;                // Claude in Chrome: every chat and Claude-terminal spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome; §5.8 setChrome
   segments: Segment[];
   origin: 'app' | 'imported';
   archived?: boolean;
@@ -384,6 +385,18 @@ export interface LiveSessionState {
   mcpServers?: McpServerInfo[];    // from the running process's system/init.mcp_servers (live status)
   backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
   queuedMessages?: QueuedMessage[];  // messages sent while a turn ran, held by MuxCode until it ends (oldest first; "interrupt and send" ones lead); absent when none. §5.8
+  chrome?: ChromeSessionState;     // Claude in Chrome for the running process (TF 5.13); absent without one or when it runs without Chrome. §5.8
+}
+/** A browser whose Claude in Chrome extension is signed in to the session's claude.ai account (list_connected_browsers, TF 5.13). */
+export interface ChromeBrowser { deviceId: string; name: string; osPlatform?: string; connectedAt?: number /* epoch ms */; isLocal?: boolean }
+export interface ChromeSessionState {
+  launched: boolean;               // the running process was started with --chrome
+  pending?: boolean;               // turning Chrome on or off waits for the running task (the process restarts then)
+  status?: 'checking' | 'connected' | 'not_connected' | 'unavailable';
+  browsers?: ChromeBrowser[];      // connected: the account's connected browsers
+  pairedDeviceId?: string;         // the browser the account uses when several are connected (chromeExtension.pairedDeviceId)
+  message?: string;                // not_connected / unavailable: why, in the CLI's words
+  checkedAt?: number;              // epoch ms of the last finished check
 }
 export interface QueuedMessage {
   id: string;            // becomes the user frame's uuid (and so the transcript item id) once sent
@@ -514,6 +527,7 @@ export interface AppSettings {
   allowBypassPermissions?: boolean;       // opt-in launch gate for bypassPermissions mode; undefined = false (off). See §5.3 / §5.8, TF 5.9
   bypassConfirmed?: boolean;              // the in-app "Don't ask again" for the bypass confirmation dialog (NOT the CLI's one-time consent)
   defaultEffort?: EffortLevel | null;     // reasoning effort for new sessions; undefined/null = the model's default. Clamped to the chosen model at create (§5.8)
+  claudeInChrome?: boolean;               // default false: new sessions start with Conversation.chrome (Claude in Chrome, TF 5.13)
   defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault); undefined = first ready account
   worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
   reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
@@ -634,7 +648,11 @@ export function describeSchedule(schedule: RoutineSchedule): string;
 ## 3. Chat items (`src/shared/chat.ts`)
 
 ```ts
-export interface ToolResultView { text: string; isError: boolean; truncated?: boolean; structured?: unknown; structuredTruncated?: boolean }
+export interface ToolResultView {
+  text: string; isError: boolean; truncated?: boolean; structured?: unknown; structuredTruncated?: boolean;
+  images?: ToolResultImage[];      // images the tool returned (screenshots), in order: URLs only, never the base64 (§5.8 Tool images)
+}
+export interface ToolResultImage { src: string; mediaType: string }   // main: muxcode-image://tool/<sha256>.<ext>; the mock: data: URLs
 export type ChatItem =
   | { kind: 'user'; id: string; text: string; imageCount?: number; ts: number; segmentIndex: number; synthetic?: boolean;
       handoffSummary?: boolean }   // first user message of a `summary` segment: rendered as a collapsed "Handoff summary" card
@@ -655,13 +673,18 @@ export type ChatItem =
 Reducer (`src/shared/transcript/reducer.ts`), pure and deterministic:
 
 ```ts
-export interface TranscriptState { items: ChatItem[]; index: Map<string, number>; /* internal: open blocks, tool map */ }
-export function createTranscriptState(): TranscriptState;
+export interface TranscriptState { items: ChatItem[]; index: Map<string, number>; images?: ToolImageSink; /* internal: open blocks, tool map */ }
+/** A tool result's base64 image as a URL the UI loads (main: ToolImageStore.put); undefined drops it. Without a sink results keep "[image]" text only. */
+export type ToolImageSink = (image: { mediaType: string; data: string }) => ToolResultImage | undefined;
+export const MAX_RESULT_IMAGES: number;                                    // 20: images kept per tool result
+export function createTranscriptState(o?: { images?: ToolImageSink }): TranscriptState;
 // live stream frames (assistant/user/stream_event/result/system/*/rate_limit_event are passed through; unknown ignored)
 export function applyFrame(s: TranscriptState, frame: unknown, ctx: { segmentIndex: number; now: number }): ChatItem[]; // returns changed items
 // JSONL transcript records (compact JSON objects already parsed); skips metadata/attachment records; hides isMeta/synthetic
 export function applyRecord(s: TranscriptState, record: unknown, ctx: { segmentIndex: number }): ChatItem[];
-export function itemsFromRecords(records: unknown[], ctx: { segmentIndex: number }): ChatItem[];
+export function itemsFromRecords(records: unknown[], ctx: { segmentIndex: number }, o?: { images?: ToolImageSink }): ChatItem[];
+// A tool_result's base64 `image` blocks go through the sink (in order, at most MAX_RESULT_IMAGES) into `ToolResultView.images`; the text
+// keeps "[image]" per image, and the structured copy (`tool_use_result`, which repeats MCP content blocks) drops the image bytes.
 export function recordUuid(record: unknown): string | undefined;          // for dropping fork duplicates by uuid (§5.8)
 export function isChainRecord(record: unknown): boolean;                   // user/assistant/attachment/system record with a uuid (TF 3.1)
 export const MAX_TOOL_RESULT_CHARS: number;                                // 200 * 1024; longer tool result text is cut, `truncated: true`
@@ -872,6 +895,9 @@ export interface MuxApi {
     slashCommands(id: string): Promise<SlashCommandInfo[]>;             // the composer's "/" menu: the running process's commands (initialize.commands, commands_changed), else what a session in its folder would list (project commands and skills, §5.5 ProjectCommands), else the last process's list, else Account.slashCommands (§5.8, TF 5.6)
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort (null = model default); a live process gets apply_flag_settings { effortLevel } (§5.8)
     setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (null = off, keeps effort). Needs an xhigh-capable model (§5.8)
+    setChrome(id: string, on: boolean): Promise<void>;                  // stores Conversation.chrome; a running process restarts with/without --chrome once idle (§5.8, TF 5.13)
+    checkChrome(id: string): Promise<ChromeSessionState | undefined>;   // mcp_call list_connected_browsers on the running process; undefined without Chrome
+    selectChromeBrowser(id: string, deviceId: string): Promise<ChromeSessionState | undefined>;   // mcp_call select_browser (saved for the account), then checks again
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:
       { behavior: 'allow'; updatedPermissions?: unknown[]; answers?: Record<string, string> } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;   // updatedPermissions: only the request's own suggestions; answers: AskUserQuestion answers keyed by question text (TF 5.5)
@@ -1091,16 +1117,17 @@ export interface KeychainProbe { itemExists(service: string, account: string): P
 export const systemKeychain: KeychainProbe;                                        // /usr/bin/security, attribute-only
 
 export function sessionArgs(o: { model?: string; permissionMode: PermissionMode; allowBypass?: boolean; resume?: string; forkSession?: boolean;
-  sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[] }): string[];
+  sessionId?: string; includePartialMessages?: boolean; settings?: object; addDirs?: string[]; effort?: EffortLevel | null; chrome?: boolean }): string[];
 // -> ['--output-format','stream-json','--verbose','--input-format','stream-json','--permission-prompt-tool','stdio',
-//     '--permission-mode',mode, '--allow-dangerously-skip-permissions'?, ('--model',m)?, ('--resume',r)?, '--fork-session'?,
-//     ('--session-id',id)?, '--include-partial-messages'?, ('--settings', JSON)?]
+//     '--permission-mode',mode, '--allow-dangerously-skip-permissions'?, ('--model',m)?, ('--effort',level)?, ('--resume',r)?, '--fork-session'?,
+//     ('--session-id',id)?, '--include-partial-messages'?, ('--settings', JSON)?, ('--add-dir', d)*, '--chrome'? (TF 5.13; off passes nothing)]
 export function probeArgs(): string[];              // stream-json in/out + --verbose + --strict-mcp-config --mcp-config '{"mcpServers":{}}'
 export const COMMANDS_PROBE_SETTINGS = { disableAllHooks: true } as const;
 export function commandsProbeArgs(o: { addDirs: string[] }): string[];   // §5.5 probeCommands, TF 5.6
 // -> probeArgs + '--settings' '{"disableAllHooks":true}' + ('--add-dir', d)*   (no hooks run, not even the profile's own)
-export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; allowBypass?: boolean }): string[];
-// always includes --settings '{"autoContinueAtUsageLimit":false}'
+export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessionId?: string; model?: string; permissionMode?: PermissionMode; allowBypass?: boolean;
+  effort?: EffortLevel | null; chrome?: boolean }): string[];
+// '--chrome' when the session has it (TF 5.13); always includes --settings '{"autoContinueAtUsageLimit":false}'
 export function oneShotArgs(o: { model: string }): string[];   // handoff summary regeneration (§5.16)
 // -> stream-json in/out + --verbose + --no-session-persistence + --max-turns 1 + --permission-mode plan + --tools '' +
 //    --strict-mcp-config --mcp-config '{"mcpServers":{}}' + --model <model>   (the SDK passes the same flags; TF 5.6)
@@ -1663,6 +1690,7 @@ export interface SessionManagerOptions {
   // (account + model list); services.ts merges it with accounts.applyProbeResult, so an account that was active before its first probe
   // (active accounts are not polled, TF 4.7) still gets Account.models. Its models are mergeModels(initialize, known catalog) (§5.5), so
   // the list_models-only models of the last probe survive a session start
+  toolImages?: ToolImageSink;                                                // Tool images below: services.ts passes ToolImageStore.put
 }
 export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, conversation.updated, summaries.changed, notice)
   constructor(o: SessionManagerOptions);
@@ -1866,6 +1894,30 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   - **Carry across spawns:** ultracode is a session flag, not a launch argument, so every spawn re-applies it — after `initialize` the manager
     syncs model → effort → ultracode, calling `syncUltracode(live, conv.ultracode)` so a resume / `continueOn` / respawn (including a bypass
     respawn) restores it.
+- **Claude in Chrome (TF 5.13; DESIGN §6.13).** A launch flag carried on the conversation.
+  - `create` stores `Conversation.chrome: true` when `settings.claudeInChrome` is on. Every chat spawn (send, resume, `continueOn`) passes
+    `--chrome` when the stored choice is on, re-read at spawn; the Claude terminal (`terminalArgs`) and `terminalCommand` too.
+  - `spawnProcess` sets `live.state.chrome = { launched: true }` from the argv (else undefined; `onExit` clears it). When `system/init`
+    arrives, a process started with Chrome is checked once: `claude-in-chrome` in `mcp_servers` → `checkChrome`; missing → `status:
+    'unavailable'` with `CHROME_NOT_WIRED_MESSAGE` (a claude.ai sign-in is needed; an organisation can turn it off).
+  - `setChrome(id, on)` stores the choice. Without a process (or while a switch owns the next one) nothing else happens. A running process
+    started the other way restarts through `runRespawn` (the resume path, with `CHROME_ON_NOTE` / `CHROME_OFF_NOTE`) when idle; during a turn
+    (or limited / error) the restart is queued (`pendingRespawn`, `chrome.pending`, `CHROME_PENDING_NOTE` for a turn) unless another restart
+    is already queued; setting it back to what the process runs cancels a Chrome-only queued restart.
+  - `checkChrome(id)` (conversations.checkChrome): with a running Chrome process, `status: 'checking'` then `mcp_call { tool:
+    mcp__claude-in-chrome__list_connected_browsers, arguments: {} }` (30 s): `parseConnectedBrowsers` (`shared/chrome.ts`) gives `connected`
+    with the browsers or `not_connected` with the CLI's text; a control error is `unavailable` with its message. With more than one browser
+    `pairedDeviceId` comes from the account's global config (`chromeExtension.pairedDeviceId`, a non-secret field). A reply from a replaced
+    process is dropped. Returns a copy of the state (undefined without Chrome).
+  - `selectChromeBrowser(id, deviceId)`: `mcp_call select_browser { deviceId }` (an `isError` result rejects with its text), then `checkChrome`.
+    Without a running Chrome process it rejects.
+- **Tool images (`sessions/toolImages.ts`; §3 ToolImageSink).** Screenshots and other images in tool results never travel as base64 in items:
+  `ToolImageStore.put({ mediaType, data })` (png, jpeg, gif, webp; at most 8 MB decoded) names the image by the sha256 of its base64, writes it
+  once (0600, in a 0700 `<userData>/cache/tool-images`, via a temp file and rename, in the background) and returns
+  `{ src: 'muxcode-image://tool/<sha256>.<ext>', mediaType }` at once; `fileFor(url)` resolves only well-formed URLs of that store to their
+  file (waiting for a pending write). `prune()` (at startup, and after every ~64 MB written) deletes the oldest files while the cache is over
+  512 MB, down to 384 MB. SessionManager passes the sink to live transcripts, `loadConversationItems` and `agentTranscript`, so history read
+  back from a transcript finds the same URLs.
 - **Model list & context window (list_models / get_context_usage; §5.5 · §6.1, TF 5.6, DESIGN §4 · §6.1).**
   - `listModels(id)` sends the `list_models` control request (`{ subtype: 'list_models' }`) on the live process and maps the response
     `.models` through the probe's `modelsFromInitialize`-style mapper (value / displayName / description / effort fields). With no live
@@ -2235,6 +2287,10 @@ walks `IPC_CHANNELS`):
 **Bootstrap and lifecycle** (`index.ts`):
 - `app.setName('MuxCode')`, `app.setPath('userData', MUXCODE_USER_DATA)` and the single-instance lock stay first; a second instance
   shows (or re-creates) the main window.
+- Tool images (§5.8): `protocol.registerSchemesAsPrivileged` registers `muxcode-image` (standard, secure) before ready; `whenReady` installs
+  `protocol.handle('muxcode-image', …)`, which serves `services.toolImages.fileFor(url)` through `net.fetch(file://…)` and 404s anything else.
+  The renderer CSP allows `img-src 'self' data: blob: muxcode-image:`. `createServices` builds the store on `<userData>/cache/tool-images`,
+  prunes it and exposes it as `Services.toolImages`.
 - `whenReady`: load `<userData>/window-state.json`, install the application menu, `registerIpc(ipcMain, resolver, { isTrustedSender })`,
   start `createServices` **and create the window at once** (a deviation from the checklist order, so the window is not blank for the
   shell-env capture and `--version` runs): until the services exist, every handler awaits them; a startup failure rejects every call with
@@ -2818,6 +2874,27 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   multi-select's labels). The answers are `formatAnswer(labels, other)` per answered question (labels joined with ", "). **Submit answers**
   (↵, disabled until something is answered; ↵ in an Other field submits too) → `respondPermission` allow with `answers`; **Skip** (esc) →
   allow with `answers: {}`. Answering removes the request at once like any permission answer (the next one shows).
+- **Claude in Chrome (renderer-session / renderer-home; `session/ChromeIndicator`; §5.8 · TF 5.13 · DESIGN §6.13).**
+  - `SessionView` puts `ChromeIndicator {conversationId, enabled: conversation.chrome === true, chrome: live.chrome, running: phase not closed
+    and a pid, account}` left of the MCP indicator. Its `aria-label` names the state ("Claude in Chrome: off" | "on, connects when the
+    session starts" | "turning on" / "turning off" | "checking" | "connected" | "no browser connected" | "isn't available"); a dashed chip is
+    off, a dot shows the tone (grey waiting, green connected, amber not connected or pending, red unavailable).
+  - The popover (`chrome-popover`): a "Claude in Chrome" switch (optimistic; `conversations.setChrome`, a failure is an error notice and
+    reverts), the status (`chrome-status`): the connected browsers ("Connected browsers" list: name, platform, "this Mac", "In use" for the only
+    one or `pairedDeviceId`, else a "Use" button → `selectChromeBrowser`), not connected (sign in with the account's email + "Get the
+    extension" → `app.openExternal('https://claude.ai/chrome')` + "Check again"), unavailable (its message + "Check again"), and footer
+    guidance (same Claude account, one Chrome profile per account). Opening it re-checks a check older than a minute (once a minute).
+  - Settings › Browser: "Claude in Chrome for new sessions" (`AppSettings.claudeInChrome`, with a "Get the extension" link).
+  - Tool rows (`chat/toolInfo.ts`, `chat/ToolCard.tsx`): `mcp__claude-in-chrome__*` read "Chrome" with an app-window icon and a target per
+    tool (`chromeTarget`: the URL without scheme, "click (412, 318)" / "click ref_12", "type “…”", "press …", find's query, "read the page",
+    "new tab", "resize 1280×800", "3 actions", …); a result's images make the row expandable and its meta "screenshot" / "N screenshots"
+    (other MCP tools: "N images"). Expanded, `tool-images` shows thumbnails (max 280×160) that open a dialog (`tool-image-dialog`, Previous /
+    Next for several).
+  - `PermissionPrompt`: a Chrome request is titled "Allow Claude to use Chrome?" with the CLI's description as detail; the suggestions button
+    is `suggestionsLabel` (`shared/permissions.ts`): "Allow on <host> for this session" / "Allow for this session" when every suggestion is
+    `destination: 'session'`, else "Always allow (on <host>)".
+  - Mock: `conv-onboarding-copy` (Harbor, client account) has `chrome: true`, an idle process with two connected browsers and a Chrome turn
+    with SVG screenshots; `setChrome` / `checkChrome` / `selectChromeBrowser` answer as main does (the mock restarts instantly).
 - **Model & effort popover / Ultracode toggle (renderer-session; `session/ModelEffortPicker` + `session/EffortControl`, `lib/effort.ts`,
   `state/sessionStore.ts`; §5.8 · DESIGN §5 · §6.1).** The session-header model pill ("Opus (1M context) · High") opens a popover listing the
   account's CLI models (with descriptions) and an Effort control (the levels the model accepts, others disabled with a tooltip, plus Default).
@@ -3001,7 +3078,13 @@ Its header comment is the full reference (every env var and control file). Summa
   tool_result, then a reply) | `edit` (an Edit call, no permission prompt, that really appends ` // edited` to the first line of
   `FAKE_CLAUDE_EDIT_FILE`, cwd-relative, default `src/app.ts`, with the CLI's structured result; a missing file is a tool error) | `question`
   (an AskUserQuestion call with a single-choice and a multi-select question, raised as `can_use_tool` with `requires_user_interaction` in every
-  mode but dontAsk; the allow's `updatedInput.answers` become the CLI's tool result text, TF 5.5); a `<dir>/.fake-scenario` file beats the env var and is re-read every turn. Also `FAKE_CLAUDE_LIMIT_TYPE`,
+  mode but dontAsk; the allow's `updatedInput.answers` become the CLI's tool result text, TF 5.5) | `chrome` (with `--chrome`: `navigate` to
+  example.com/pricing then a `computer` screenshot returning a 4×3 PNG image block, each asking `can_use_tool` with `tool_kind: 'browser'`, the
+  CLI's description and a session `ClaudeInChromeDomain` suggestion unless bypass or an accepted suggestion allowed the host, TF 5.13); a `<dir>/.fake-scenario` file beats the env var and is re-read every turn.
+  Claude in Chrome: `--chrome` adds `claude-in-chrome` to init `mcp_servers` and its tools to `tools`; `mcp_call` answers
+  `list_connected_browsers` (JSON from `FAKE_CLAUDE_CHROME_BROWSERS`, default one "Chrome"; `[]` = the CLI's not-connected text) and
+  `select_browser` (saves `chromeExtension.pairedDeviceId` in the fake profile's global config); `FAKE_CLAUDE_CHROME_UNWIRED` accepts the flag
+  without wiring (mcp_call then errors "MCP server not connected"). Also `FAKE_CLAUDE_LIMIT_TYPE`,
   `FAKE_CLAUDE_LIMIT_TEXT`, `FAKE_CLAUDE_HANG=<subtypes>` (never answer those control requests), `FAKE_CLAUDE_EXIT_ON_START`, `FAKE_CLAUDE_DELAY_MS`,
   `FAKE_CLAUDE_AI_TITLE` (an `ai-title` record after a process's first ok reply),
   `FAKE_USAGE_JSON` / `.fake-usage.json`, `FAKE_MODELS_JSON` / `.fake-models.json`, `.fake-subscription`.
@@ -3296,3 +3379,11 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   per-cwd Changes filter, `useGitWatch` / `useGitWatches` / `useGitChangeCount`, the session view's and Mission Control's watches, the
   provisional summary of a new session (the Changes panel also takes the conversation from the open session), `CommitBox` `filter` and
   its warning notice, `DiffView` header notes, the Git tab's "Renamed from". DESIGN §6.1 Changes panel.
+
+### 9.11 Claude in Chrome
+- §2 `Conversation.chrome`, `AppSettings.claudeInChrome`, `LiveSessionState.chrome`, `ChromeBrowser`, `ChromeSessionState`; §3
+  `ToolResultView.images`, `ToolResultImage`, `ToolImageSink`, the reducer's image sink; §4 `conversations.setChrome / checkChrome /
+  selectChromeBrowser` (conversations 29 → 32); §5.3 `--chrome` in `sessionArgs` / `terminalArgs`; §5.8 Claude in Chrome and Tool images;
+  §5.10 the `muxcode-image` protocol, `Services.toolImages` and the CSP; §6 the Chrome chip and popover, Settings › Browser, Chrome tool rows,
+  screenshots, the permission card's suggestions label, the mock; §7 the fake CLI's `chrome` scenario and switches. TF 5.13: what CLI 2.1.273
+  does with `--chrome`. DESIGN §5 and §6.13.

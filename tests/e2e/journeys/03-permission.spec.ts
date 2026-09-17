@@ -39,8 +39,9 @@ test('a Write request shows the inline permission prompt and marks the session a
   // The blocked path inside the project reads relative, like the tool rows; the absolute path is the tooltip.
   const blocked = path.join(realpathSync(w.repo), 'fake-output.txt');
   await expect(prompt.locator(`[title="${blocked}"]`)).toHaveText('fake-output.txt');
-  await expect(prompt.getByRole('button', { name: /^Allow/ })).toBeVisible();
-  await expect(prompt.getByRole('button', { name: 'Always allow' })).toBeVisible();
+  await expect(prompt.getByRole('button', { name: 'Allow', exact: true })).toBeVisible();
+  // The CLI's suggestion (setMode acceptEdits) only lasts for the session: the button says so.
+  await expect(prompt.getByRole('button', { name: 'Allow for this session' })).toBeVisible();
   await expect(prompt.getByRole('button', { name: /^Deny/ })).toBeVisible();
   // The Write diff preview shows the content Claude wants to write.
   await expect(prompt).toContainText('Written for: Write the berth report');
@@ -58,7 +59,7 @@ test('a Write request shows the inline permission prompt and marks the session a
 test('Allow runs the tool once and Claude finishes the turn', async () => {
   const { page } = s;
   const prompt = page.getByTestId('permission-prompt');
-  await prompt.getByRole('button', { name: /^Allow/ }).click();
+  await prompt.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(prompt).toHaveCount(0);
   await expect(assistantReply(page, 'Created fake-output.txt.')).toBeVisible({ timeout: 20_000 });
   await waitIdle(page);

@@ -367,9 +367,10 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
       const effort = effortForModel(conversation.effort, target.models, model);
       const sessionId = this.newId();
       const transcriptPath = transcriptPathFor(target.configDir, env.HOME, cwd, sessionId);
+      const chrome = conversation.chrome === true;   // the session's Claude in Chrome choice rides along (TF 5.13)
       const args = forkable
-        ? terminalArgs({ resume: sourceSegment.transcriptPath, forkSession: true, sessionId, model, effort, permissionMode, allowBypass })
-        : terminalArgs({ sessionId, model, effort, permissionMode, allowBypass });
+        ? terminalArgs({ resume: sourceSegment.transcriptPath, forkSession: true, sessionId, model, effort, permissionMode, allowBypass, chrome })
+        : terminalArgs({ sessionId, model, effort, permissionMode, allowBypass, chrome });
       this.acquireLock(sessionId, t.id);
       newLockedSessionId = sessionId;
       t.accountId = target.id;
@@ -474,6 +475,7 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
       // Bypass gate flag (TF 5.9): only with the Settings opt-in, same rule as chat spawns.
       const allowBypass = this.o.settings?.().allowBypassPermissions === true;
       const effort = effortForModel(conversation.effort, account.models, model);   // the chat's rule: clamped to the model on this account
+      const chrome = conversation.chrome === true;   // Claude in Chrome, like the chat's spawns (TF 5.13)
 
       let sessionId: string;
       let transcriptPath: string;
@@ -485,12 +487,12 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
         if (this.disposed) throw new Error('Terminals are shut down');   // dispose() ran during the await and cannot see this terminal
         // A segment whose process never wrote anything has no transcript: resuming it would fail, so claim the same id instead.
         args = fs.existsSync(transcriptPath)
-          ? terminalArgs({ resume: sessionId, model, effort, permissionMode, allowBypass })
-          : terminalArgs({ sessionId, model, effort, permissionMode, allowBypass });
+          ? terminalArgs({ resume: sessionId, model, effort, permissionMode, allowBypass, chrome })
+          : terminalArgs({ sessionId, model, effort, permissionMode, allowBypass, chrome });
       } else {
         sessionId = this.newId();
         transcriptPath = transcriptPathFor(account.configDir, env.HOME, cwd, sessionId);
-        args = terminalArgs({ sessionId, model, effort, permissionMode, allowBypass });
+        args = terminalArgs({ sessionId, model, effort, permissionMode, allowBypass, chrome });
       }
 
       t = this.newTerminal(conversationId, 'claude', cols, rows, account.id);

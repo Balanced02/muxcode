@@ -31,6 +31,7 @@ import { limitLabel } from './sessions/history';
 import type { SessionNotifier } from './sessions/notifier';
 import { SessionManager } from './sessions/SessionManager';
 import { TranscriptIndex } from './sessions/TranscriptIndex';
+import { ToolImageStore } from './sessions/toolImages';
 import { defaultSettings, migrateSettings } from './settings';
 import { JsonStore } from './store/jsonStore';
 import { TerminalManager, type PtySpawn } from './terminal/TerminalManager';
@@ -96,6 +97,8 @@ export interface Services {
   readonly store: ConversationStore;
   readonly index: TranscriptIndex;
   readonly sessions: SessionManager;
+  /** Tool-result images (screenshots) served as muxcode-image:// URLs (index.ts registers the protocol). */
+  readonly toolImages: ToolImageStore;
   readonly terminals: TerminalManager;
   readonly routines: RoutineService;
   readonly prompts: PromptHistory;
@@ -269,8 +272,11 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const projectCommands = new ProjectCommands({
     binary: () => binaryInfo.path, baseEnv: baseEnvFn, home, probeCwd, linksDir: path.join(userData, 'command-links'),
   });
+  const toolImages = new ToolImageStore({ dir: path.join(userData, 'cache', 'tool-images') });
+  void toolImages.prune();
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
+    toolImages: (image) => toolImages.put(image),
     mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
     projectCommands: (a, cwd) => projectCommands.list(a, cwd),
     // A running session's initialize carries the account's model list: an account active before its first probe gets it too (TF 4.7).
@@ -375,7 +381,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   let disposing: Promise<void> | undefined;
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
-    accounts, usage: monitor, store, index, sessions, terminals, routines, prompts, electron: o.electron,
+    accounts, usage: monitor, store, index, sessions, toolImages, terminals, routines, prompts, electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
         try {

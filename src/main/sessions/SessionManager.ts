@@ -11,7 +11,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, promises as fsp, statSync } from 'node:fs';
 import path from 'node:path';
 import type {
-  Account, AccountModel, AccountUsageState, AppSettings, BinaryInfo, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
+  Account, AccountModel, AccountUsageState, AppSettings, BinaryInfo, ChromeSessionState, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, Segment, SessionActivity, SessionSummary, SlashCommandInfo,
   SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
@@ -20,13 +20,16 @@ import type { EffortLevel } from '@shared/models';
 import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
 import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
 import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions, SendOptions } from '@shared/ipc';
-import { applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type TranscriptState } from '@shared/transcript/reducer';
+import {
+  applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type ToolImageSink, type TranscriptState,
+} from '@shared/transcript/reducer';
 import {
   applyBackgroundFrame, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState, type BackgroundState, type BackgroundTask,
 } from '@shared/transcript/background';
 import { orgLabel } from '@shared/accounts';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
 import { ASK_USER_QUESTION, sanitizeAnswers } from '@shared/askUserQuestion';
+import { CHROME_LIST_BROWSERS_TOOL, CHROME_MCP_SERVER, CHROME_SELECT_BROWSER_TOOL, mcpResultText, parseConnectedBrowsers } from '@shared/chrome';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
@@ -37,7 +40,7 @@ import { activeBlockFor, blockAppliesToModel as blockApplies, modelOffered, rank
 import { DEFAULT_CONVERSATION_TITLE, type ConversationStore, type NewSegmentInput } from './ConversationStore';
 import type { TranscriptIndex } from './TranscriptIndex';
 import { LiveLock } from './liveLock';
-import { diffProfiles } from './configDiff';
+import { diffProfiles, globalConfigPath } from './configDiff';
 import { extractTitle, readHeadTail, readJsonlRecords } from './jsonl';
 import { backgroundDisk, mergeBackgroundTasks } from './backgroundDisk';
 import { buildHandoffPackage, recommendMode, regenerateWithClaude, renderHandoffSummary, transcriptExcerpt } from './handoff';
@@ -84,6 +87,8 @@ export interface SessionManagerOptions {
    * claude/projectCommands ProjectCommands.list, which includes the project's .claude/commands and skills); undefined when unknown.
    */
   projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
+  /** Keeps tool-result images (screenshots) and returns the URL items carry (sessions/toolImages.ts); without it images are not shown. */
+  toolImages?: ToolImageSink;
 }
 
 /** Frames are coalesced into one `session.items` event per ~30 fps while text streams; committed blocks flush at once. */
@@ -121,6 +126,14 @@ export const BYPASS_OFF_NOTE = 'Bypass permissions is off in Settings; restartin
 export const BYPASS_PENDING_NOTE = 'Bypass permissions will start when the current task finishes.';
 /** System note pushed when a bypass-OFF respawn (Settings gate turned off) is DEFERRED behind an active turn (B2). */
 export const BYPASS_OFF_PENDING_NOTE = 'Bypass permissions turns off when the current task finishes.';
+/** System notes when a session restarts to turn Claude in Chrome on or off (a launch flag, TF 5.13), and when that waits for the task. */
+export const CHROME_ON_NOTE = 'Restarting session to turn on Claude in Chrome';
+export const CHROME_OFF_NOTE = 'Restarting session to turn off Claude in Chrome';
+export const CHROME_PENDING_NOTE = 'Claude in Chrome changes when the current task finishes.';
+/** Why a process started with --chrome has no claude-in-chrome server (TF 5.13: a claude.ai sign-in with user:inference; org policy). */
+export const CHROME_NOT_WIRED_MESSAGE = "Claude Code didn't start Claude in Chrome for this account. It needs a claude.ai sign-in, and an organization can turn it off.";
+/** list_connected_browsers opens the bridge and waits up to 10 s for an extension (TF 5.13). */
+const CHROME_CHECK_TIMEOUT_MS = 30_000;
 /** Warn notice when apply_flag_settings rejects ultracode: needs workflows enabled AND an xhigh-capable model (shared/effort.ts supportsUltracode). */
 export const ULTRACODE_UNAVAILABLE_NOTE = 'Ultracode needs workflows enabled and an xhigh-capable model on this account';
 
@@ -192,6 +205,8 @@ interface Live {
   /** The current process was spawned WITH `--allow-dangerously-skip-permissions` (research §Bypass): only such a process can enter
    *  bypassPermissions live; one without it must be respawned with the flag. */
   spawnedWithBypassFlag?: boolean;
+  /** The process whose Claude in Chrome connection was checked after its init (the automatic check runs once per process). */
+  chromeCheckedProc?: ClaudeProcess;
   /** The `--permission-mode` the current process was LAUNCHED with: onInit reconciles only a CLI decline of THIS (not a mode the user
    *  has since queued for the next respawn). */
   launchedPermissionMode?: PermissionMode;
@@ -352,6 +367,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const effort = effortForModel(requestedEffort, account.models, model);
     let conversation = this.o.store.createConversation({
       projectId, title: opts.title, model, permissionMode, origin: 'app', initialAccountId: account.id, worktree, effort,
+      chrome: settings.claudeInChrome === true,   // Claude in Chrome for new sessions (TF 5.13)
     });
     if (typeof opts.title === 'string' && opts.title.trim()) conversation = this.o.store.renameConversation(conversation.id, opts.title);
     this.o.activity.add({
@@ -649,6 +665,102 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         throw e;
       }
       this.emitState(live, { summaries: false });
+    }
+  }
+
+  /** Whether spawns of this session pass --chrome (the stored choice, re-read so a toggle during a start counts). */
+  private chromeFor(live: Live): boolean {
+    return this.o.store.getConversation(live.id)?.chrome === true;
+  }
+
+  /**
+   * conversations.setChrome (TF 5.13). Claude in Chrome is a launch flag: the choice is stored, and a running process that was started
+   * the other way restarts (resuming the session) at once when idle, or when the running task finishes. Turning it back before that
+   * cancels a restart queued only for Chrome.
+   */
+  async setChrome(conversationId: string, on: boolean): Promise<void> {
+    this.conv(conversationId);
+    const next = on === true;
+    this.o.store.updateConversation(conversationId, { chrome: next });
+    const live = this.lives.get(conversationId);
+    if (!live) return;
+    await this.waitStarting(live);
+    // No process, or a switch owns the next one: the next spawn reads the stored choice.
+    if (!this.procAlive(live) || live.switching) {
+      this.emitState(live, { summaries: false });
+      return;
+    }
+    const launched = live.state.chrome?.launched === true;
+    const chromeNote = (note: string | undefined) => note === CHROME_ON_NOTE || note === CHROME_OFF_NOTE;
+    if (launched === next) {
+      if (chromeNote(live.pendingRespawn?.note)) live.pendingRespawn = undefined;
+      if (live.state.chrome?.pending) live.state.chrome = { ...live.state.chrome, pending: undefined };
+      this.emitState(live, { summaries: false });
+      return;
+    }
+    const note = next ? CHROME_ON_NOTE : CHROME_OFF_NOTE;
+    if (this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error') {
+      // A queued restart (a bypass change) already restarts with the stored choice; otherwise queue one for the idle boundary.
+      if (!live.pendingRespawn || chromeNote(live.pendingRespawn.note)) live.pendingRespawn = { note };
+      live.state.chrome = { ...(live.state.chrome ?? { launched }), pending: true };
+      this.emitState(live, { summaries: false });
+      if (this.isTurnActive(live)) this.pushSystemNote(live, 'info', CHROME_PENDING_NOTE);
+      return;
+    }
+    await this.runRespawn(live, note);
+  }
+
+  /**
+   * conversations.checkChrome (TF 5.13): asks the running process which of the account's browsers are connected (`mcp_call`
+   * list_connected_browsers, no model turn) and keeps the answer in LiveSessionState.chrome. Undefined when no process runs with Chrome.
+   */
+  async checkChrome(conversationId: string): Promise<ChromeSessionState | undefined> {
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (!live) return undefined;
+    await this.waitStarting(live);
+    const proc = live.proc;
+    if (!proc || !this.procAlive(live) || !live.state.chrome?.launched) return live.state.chrome ? structuredClone(live.state.chrome) : undefined;
+    live.state.chrome = { ...live.state.chrome, status: 'checking' };
+    this.emitState(live, { summaries: false });
+    let next: ChromeSessionState;
+    try {
+      const res = await proc.request('mcp_call', { tool: CHROME_LIST_BROWSERS_TOOL, arguments: {} }, CHROME_CHECK_TIMEOUT_MS);
+      const { browsers, message } = parseConnectedBrowsers(res);
+      next = { launched: true, status: browsers.length > 0 ? 'connected' : 'not_connected', browsers, checkedAt: this.now() };
+      if (message && browsers.length === 0) next.message = message;
+      const paired = browsers.length > 1 ? await this.pairedChromeDevice(live) : undefined;
+      if (paired && browsers.some((b) => b.deviceId === paired)) next.pairedDeviceId = paired;
+    } catch (e) {
+      next = { launched: true, status: 'unavailable', message: errorMessage(e), checkedAt: this.now() };
+    }
+    if (live.proc !== proc) return live.state.chrome ? structuredClone(live.state.chrome) : undefined;   // restarted meanwhile
+    live.state.chrome = { ...next, ...(live.state.chrome?.pending ? { pending: true } : {}) };
+    this.emitState(live, { summaries: false });
+    return structuredClone(live.state.chrome);
+  }
+
+  /** conversations.selectChromeBrowser (TF 5.13): `mcp_call` select_browser (the CLI saves it for the account), then checks again. */
+  async selectChromeBrowser(conversationId: string, deviceId: string): Promise<ChromeSessionState | undefined> {
+    if (typeof deviceId !== 'string' || !deviceId.trim()) throw new Error('A browser is required');
+    this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (!live || !live.proc || !this.procAlive(live) || !live.state.chrome?.launched) throw new Error('Claude in Chrome is not running in this session');
+    const res = await live.proc.request('mcp_call', { tool: CHROME_SELECT_BROWSER_TOOL, arguments: { deviceId } }, CHROME_CHECK_TIMEOUT_MS);
+    if (isObject(res) && res.isError === true) throw new Error(mcpResultText(res) || "Couldn't select that browser");
+    return this.checkChrome(conversationId);
+  }
+
+  /** The browser the session's account picked earlier (`chromeExtension.pairedDeviceId` in its global config; not a secret). */
+  private async pairedChromeDevice(live: Live): Promise<string | undefined> {
+    const configDir = live.segment?.configDir ?? this.o.accounts().find((a) => a.id === live.state.accountId)?.configDir;
+    if (configDir === undefined) return undefined;
+    try {
+      const raw = JSON.parse(await fsp.readFile(await globalConfigPath(configDir, this.o.home), 'utf8')) as unknown;
+      const ext = isObject(raw) && isObject(raw.chromeExtension) ? raw.chromeExtension : undefined;
+      return ext && typeof ext.pairedDeviceId === 'string' && ext.pairedDeviceId ? ext.pairedDeviceId : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -1062,8 +1174,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const { permissionMode, allowBypass } = this.spawnPermissionMode(live);
       const args = effective === 'full_history'
         // TF 3.5 step 4: resume the ABSOLUTE source path, fork into the target profile with an id the app picks, explicit model.
-        ? sessionArgs({ permissionMode, allowBypass, model, effort, resume: sourceTranscript, forkSession: true, sessionId: newSid, includePartialMessages: true })
-        : sessionArgs({ permissionMode, allowBypass, model, effort, sessionId: newSid, includePartialMessages: true });
+        ? sessionArgs({ permissionMode, allowBypass, model, effort, resume: sourceTranscript, forkSession: true, sessionId: newSid, includePartialMessages: true, chrome: this.chromeFor(live) })
+        : sessionArgs({ permissionMode, allowBypass, model, effort, sessionId: newSid, includePartialMessages: true, chrome: this.chromeFor(live) });
       const newSegment: NewSegmentInput = {
         accountId: to.id, configDir: to.configDir, claudeSessionId: newSid, transcriptPath: transcriptPathFor(to.configDir, this.o.home, real, newSid),
         startedAt: now, handoffMode: effective,
@@ -1171,6 +1283,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (configDir !== null) parts.push(`CLAUDE_CONFIG_DIR=${shellQuote(configDir)}`);
     parts.push('claude');
     if (latest) parts.push('--resume', shellQuote(latest.claudeSessionId));
+    if (conv.chrome === true) parts.push('--chrome');
     return parts.join(' ');
   }
 
@@ -1228,7 +1341,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // An agent transcript's records are `isSidechain:true` with no parent tool id (it lives in the meta, research-agents §2.2), which the
     // reducer skips. For the standalone drawer we render the agent's own turns as a top-level conversation, so clear isSidechain.
     const own = records.map((r) => (isObject(r) && r.isSidechain === true ? { ...r, isSidechain: false } : r));
-    const items = itemsFromRecords(own, { segmentIndex: 0 });
+    const items = itemsFromRecords(own, { segmentIndex: 0 }, { images: this.o.toolImages });
     const limit = pageLimit(opts?.limit) ?? 200;
     return items.length > limit ? items.slice(items.length - limit) : items;
   }
@@ -1521,7 +1634,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       state.limit = limit;
     }
     live = {
-      id, state, tx: createTranscriptState(), loaded: false, newSegment: false, stopping: false, switching: false, turnRunning: false, authFailed: false,
+      id, state, tx: createTranscriptState({ images: this.o.toolImages }), loaded: false, newSegment: false, stopping: false, switching: false, turnRunning: false, authFailed: false,
       denied: new Set(), pendingItems: new Map(), pendingRemoved: new Set(), turnWaiters: [], bg: createBackgroundState(), queue: [],
     };
     this.lives.set(id, live);
@@ -1615,7 +1728,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private async loadHistory(live: Live): Promise<void> {
     const conv = this.conv(live.id);
     const key = await this.historyKey(conv);            // taken before reading: a write during the read changes it again
-    const items = await loadConversationItems(conv.segments);
+    const items = await loadConversationItems(conv.segments, undefined, undefined, { images: this.o.toolImages });
     const reload = live.stale === true;
     live.stale = false;
     if (this.procAlive(live) || live.starting) {
@@ -1625,7 +1738,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return;
     }
     this.flushItems(live);
-    live.tx = { items, index: new Map(items.map((it, i) => [it.id, i])) };   // no `internal`: the reducer rebuilds its tool map
+    // no `internal`: the reducer rebuilds its tool map
+    live.tx = { items, index: new Map(items.map((it, i) => [it.id, i])), ...(this.o.toolImages ? { images: this.o.toolImages } : {}) };
     live.denied.clear();
     live.loaded = true;
     live.historyKey = key;
@@ -2039,7 +2153,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const effort = effortForModel(conv.effort, account.models, conv.model);   // clamped to the model on this account (shared/effort.ts)
       await this.spawnProcess(live, {
         account, configDir: account.configDir, cwd: conv.cwd, sessionId: sid, holderIds: [sid], effort,
-        args: sessionArgs({ permissionMode, allowBypass, model: conv.model, effort, sessionId: sid, includePartialMessages: true }),
+        args: sessionArgs({ permissionMode, allowBypass, model: conv.model, effort, sessionId: sid, includePartialMessages: true, chrome: conv.chrome === true }),
         newSegment: {
           accountId: account.id, configDir: account.configDir, claudeSessionId: sid,
           transcriptPath: transcriptPathFor(account.configDir, this.o.home, real, sid), startedAt: this.now(),
@@ -2066,7 +2180,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     await this.spawnProcess(live, {
       account, configDir: latest.configDir, cwd: conv.cwd, sessionId: sid, holderIds: [sid], segment: latest, effort,
       args: sessionArgs({
-        permissionMode, allowBypass, model, effort, includePartialMessages: true, ...(resume ? { resume } : { sessionId: sid }),
+        permissionMode, allowBypass, model, effort, includePartialMessages: true, ...(resume ? { resume } : { sessionId: sid }), chrome: conv.chrome === true,
       }),
     });
   }
@@ -2124,6 +2238,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.launchedPermissionMode = isPermissionMode(pmArg) ? pmArg : undefined;
     live.pendingRespawn = undefined;
     live.state.permissionModePending = undefined;   // B2: a fresh spawn carries the current mode, so no queued mode change remains (emitState below)
+    // Claude in Chrome runs with this process or not at all (a launch flag, TF 5.13); a fresh spawn also satisfies a pending on/off change.
+    live.state.chrome = plan.args.includes('--chrome') ? { launched: true } : undefined;
+    live.chromeCheckedProc = undefined;
     // §B: a fresh background epoch for each process (the CLI resets its background registry on every spawn; research-agents §1.2).
     this.cancel(live.bgTimer);
     live.bgTimer = undefined;
@@ -2461,6 +2578,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // emits state below.)
     live.pendingRespawn = undefined;
     live.state.permissionModePending = undefined;
+    live.state.chrome = undefined;   // Claude in Chrome lives with the process; the next spawn reads the stored choice (TF 5.13)
     // Everything this process wrote is in the items already (live frames): the transcripts as they are now are the loaded history, so an
     // idle session re-reads them only once something else (a Claude terminal, another app) writes the session (checkFresh).
     const conv = this.o.store.getConversation(live.id);
@@ -2671,6 +2789,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (Array.isArray(frame.mcp_servers)) {
       live.mcpInit = frame.mcp_servers;
       live.state.mcpServers = mergeLiveMcpStatus(live.mcpBase ?? [], frame.mcp_servers);
+      // A process started with --chrome: find out once whether a browser is connected (no model turn; TF 5.13). No claude-in-chrome
+      // server in init means Claude Code did not wire it for this account.
+      if (live.state.chrome?.launched && live.proc && live.chromeCheckedProc !== live.proc) {
+        live.chromeCheckedProc = live.proc;
+        if (frame.mcp_servers.some((m) => isObject(m) && m.name === CHROME_MCP_SERVER)) void this.checkChrome(live.id).catch(() => undefined);
+        else live.state.chrome = { launched: true, status: 'unavailable', message: CHROME_NOT_WIRED_MESSAGE, checkedAt: this.now() };
+      }
     }
     // TF 3.2 suggests `memory_paths.auto` (<profile>/projects/<slug>/memory/) for the slug, but auto memory is keyed by the git-root
     // slug (TF 3.1): in a subfolder or worktree it is not the transcript's dir. The computed slug(realpath cwd) path stays; the memory

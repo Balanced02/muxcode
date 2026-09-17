@@ -303,3 +303,30 @@ describe('ConversationStore.removeConversation (conversations.remove)', () => {
     expect(reloaded.listAllConversations({ includeArchived: true }).map((c) => c.id)).toEqual([keep.id]);
   });
 });
+
+describe('Claude in Chrome per session (TF 5.13)', () => {
+  it('stores only true: set at creation, turned on and off by a patch, dropped from a loaded record when not true', async () => {
+    const dir = mkProjectDir('harbor');
+    const s = makeStore();
+    await s.load();
+    const project = await s.addProject(dir);
+    const on = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', chrome: true });
+    const off = s.createConversation({ projectId: project.id, permissionMode: 'default', origin: 'app', chrome: false });
+    expect(on.chrome).toBe(true);
+    expect('chrome' in off).toBe(false);
+    expect(s.updateConversation(on.id, { chrome: false })).not.toHaveProperty('chrome');
+    expect(s.updateConversation(off.id, { chrome: true }).chrome).toBe(true);
+    expect(s.updateConversation(off.id, { chrome: 'yes' as unknown as boolean })).not.toHaveProperty('chrome');
+    s.updateConversation(off.id, { chrome: true });
+    await s.flush();
+
+    const file = path.join(userData, 'conversations.json');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { conversations: Record<string, unknown>[] };
+    raw.conversations.find((c) => c.id === on.id)!.chrome = 'true';
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const again = makeStore();
+    await again.load();
+    expect(again.getConversation(on.id)).not.toHaveProperty('chrome');
+    expect(again.getConversation(off.id)?.chrome).toBe(true);
+  });
+});

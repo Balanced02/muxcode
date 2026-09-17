@@ -72,7 +72,7 @@ export function Select({ value, onValueChange, options, placeholder = 'Select…
             sideOffset={4}
             collisionPadding={8}
             className={cn(
-              'no-drag z-[60] max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-card border border-border-strong bg-elevated p-1 shadow-popover',
+              'no-drag z-[90] max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-card border border-border-strong bg-elevated p-1 shadow-popover',
               'data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out',
               contentClassName,
             )}

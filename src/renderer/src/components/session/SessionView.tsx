@@ -24,6 +24,7 @@ import { Transcript } from './chat/Transcript';
 import { Composer } from './Composer';
 import { FilesTab } from './files/FilesTab';
 import { GitTab } from './git/GitTab';
+import { ChromeIndicator } from './ChromeIndicator';
 import { McpIndicator } from './McpIndicator';
 import { PermissionPrompt } from './PermissionPrompt';
 import { SessionHeader } from './SessionHeader';
@@ -128,7 +129,18 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           gitCount={gitCount}
           taskCount={openTasks}
           agentCount={agentCount}
-          right={<McpIndicator account={account} cwd={conversation?.cwd} liveServers={live?.mcpServers} />}
+          right={(
+            <>
+              <ChromeIndicator
+                conversationId={conversationId}
+                enabled={conversation?.chrome === true}
+                chrome={live?.chrome}
+                running={!!live && live.phase !== 'closed' && live.pid !== undefined}
+                account={account}
+              />
+              <McpIndicator account={account} cwd={conversation?.cwd} liveServers={live?.mcpServers} />
+            </>
+          )}
         />
         {showBanner && (
           <AvailabilityBanner
