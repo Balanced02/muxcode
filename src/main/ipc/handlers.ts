@@ -308,14 +308,20 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     },
 
     git: {
-      status: async (cwd) => git.status(guardCwd(cwd)),
+      async status(cwd) {
+        const dir = guardCwd(cwd);
+        const status = await git.status(dir);
+        sessions.noteGitStatus(dir, status);   // summaries (toolbar, Mission Control, palette) follow what the panel shows
+        return status;
+      },
       diff: async (cwd, p, opts) => git.diff(guardCwd(cwd), p, opts),
-      async commit(cwd, message, paths) {
+      async commit(cwd, message, paths, opts) {
         const dir = guardCwd(cwd);
         const before = await git.status(dir);
-        const result = await git.commit(dir, message, paths);
+        const staged = opts?.staged === true;
+        const result = await git.commit(dir, message, paths, staged ? { staged } : undefined);
         if (result.ok) {
-          const n = Array.isArray(paths) && paths.length > 0 ? paths.length : before.files.length;
+          const n = staged ? before.files.filter((f) => f.staged).length : Array.isArray(paths) && paths.length > 0 ? paths.length : before.files.length;
           const where = projectForCwd(dir);
           activity.add({
             kind: 'committed', text: `Committed ${plural(n, 'file')}${before.branch ? ` on ${before.branch}` : ''}`,

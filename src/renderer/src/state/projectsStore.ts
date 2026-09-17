@@ -89,7 +89,17 @@ export const useProjectsStore = create<ProjectsState>()((set, get) => {
     applyConversation(conversation) {
       const summaries = get().summaries;
       const i = summaries.findIndex((s) => s.conversation.id === conversation.id);
-      if (i < 0) return;   // new sessions arrive with summaries.changed
+      if (i < 0) {
+        // A new session (its conversation.updated comes before conversations.create answers): listed at once, so the sidebar and the
+        // session's panels have it before summaries.changed brings the full summary (debounced in main).
+        if (conversation.archived || get().status.summaries !== 'ready') return;
+        const provisional: SessionSummary = { conversation, status: 'idle' };
+        const accountId = conversation.segments.at(-1)?.accountId ?? conversation.initialAccountId;
+        if (accountId) provisional.accountId = accountId;
+        if (conversation.worktree?.branch) provisional.branch = conversation.worktree.branch;
+        set({ summaries: [provisional, ...summaries] });
+        return;
+      }
       const next = [...summaries];
       next[i] = { ...next[i]!, conversation };
       set({ summaries: conversation.archived ? next.filter((s) => s.conversation.id !== conversation.id) : next });

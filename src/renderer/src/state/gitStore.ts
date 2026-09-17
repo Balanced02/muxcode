@@ -2,9 +2,9 @@
 // watched), the Changes filter, commits and diffs. ARCHITECTURE §6 data rules: render git.status(cwd) and refetch on git.changed
 // while git.watch(cwd) is active. Paths in GitStatus / git.diff / git.commit are repo-root relative (§4).
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import type { GitCommitResult, GitDiff, GitFileChange, GitStatus } from '@shared/models';
+import type { GitCommitOptions, GitCommitResult, GitDiff, GitFileChange, GitStatus } from '@shared/models';
 import { api, errorMessage } from '../lib/api';
 import { onMuxEventType } from '../lib/events';
 import type { LoadStatus } from './appStore';
@@ -15,6 +15,9 @@ export const GIT_FILTERS: readonly GitFilter[] = ['all', 'staged', 'unstaged'];
 
 /** Trailing debounce for git.changed bursts (main already debounces its fs watch at 500 ms; this coalesces what is left). */
 export const GIT_REFRESH_DEBOUNCE_MS = 250;
+
+/** useGitWatches watches at most this many folders (Mission Control: its newest sessions' folders). */
+export const GIT_WATCH_MANY_MAX = 16;
 
 export interface GitCwdState {
   status?: GitStatus;
@@ -31,21 +34,21 @@ export interface GitCwdState {
 
 export interface GitState {
   byCwd: Record<string, GitCwdState>;
-  /** Changes panel filter (all / staged / unstaged); also decides which files "Commit N files" commits. */
-  filter: GitFilter;
+  /** Changes panel filter per cwd (all / staged / unstaged; absent: all); also decides what the panel's "Commit N files" commits. */
+  filters: Record<string, GitFilter>;
 
-  setFilter(filter: GitFilter): void;
+  setFilter(cwd: string, filter: GitFilter): void;
   /** git.status(cwd). Concurrent loads for one cwd: only the newest answer is applied. */
   load(cwd: string): Promise<void>;
   /** Debounced load (git.changed). */
   scheduleRefresh(cwd: string): void;
-  /** Ref-counted git.watch(cwd) + an initial load; returns the matching unwatch. */
+  /** Ref-counted git.watch(cwd) + a load (unless the cwd is already watched and loaded); returns the matching unwatch. */
   watch(cwd: string): () => void;
   /**
    * git.commit; on success the status is reloaded. Never throws: a rejection becomes `{ ok: false, error }`. While a commit for
    * the cwd is in flight another call resolves `{ ok: false, error: COMMIT_IN_PROGRESS }` at once (no git call, commitError kept).
    */
-  commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;
+  commit(cwd: string, message: string, paths?: string[], opts?: GitCommitOptions): Promise<GitCommitResult>;
   clearCommitError(cwd: string): void;
   /** git.diff passthrough (no cache; the drawer refetches when `version` changes). */
   loadDiff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;
@@ -70,10 +73,11 @@ export const useGitStore = create<GitState>()((set, get) => {
 
   return {
     byCwd: {},
-    filter: 'all',
+    filters: {},
 
-    setFilter(filter) {
-      if (filter !== get().filter) set({ filter });
+    setFilter(cwd, filter) {
+      if (filter === (get().filters[cwd] ?? 'all')) return;
+      set({ filters: { ...get().filters, [cwd]: filter } });
     },
 
     async load(cwd) {
@@ -111,7 +115,8 @@ export const useGitStore = create<GitState>()((set, get) => {
       const n = watchCounts.get(cwd) ?? 0;
       watchCounts.set(cwd, n + 1);
       if (n === 0) api.git.watch(cwd).catch((err) => console.warn('[git] watch failed', errorMessage(err)));
-      void get().load(cwd);
+      // A watched cwd with a status is kept fresh by git.changed: another view mounting it doesn't run git again.
+      if (n === 0 || !get().byCwd[cwd]?.status) void get().load(cwd);
       let released = false;
       return () => {
         if (released) return;
@@ -129,13 +134,13 @@ export const useGitStore = create<GitState>()((set, get) => {
       };
     },
 
-    async commit(cwd, message, paths) {
+    async commit(cwd, message, paths, opts) {
       // Single flight per cwd: a double click, a repeated ⌘↵ or a second commit box never starts a second `git commit`.
       if (get().byCwd[cwd]?.committing) return { ok: false, error: COMMIT_IN_PROGRESS };
       patch(cwd, { committing: true, commitError: undefined });
       let result: GitCommitResult;
       try {
-        result = await api.git.commit(cwd, message, paths);
+        result = await (opts ? api.git.commit(cwd, message, paths, opts) : api.git.commit(cwd, message, paths));
       } catch (err) {
         result = { ok: false, error: errorMessage(err) };
       }
@@ -170,21 +175,68 @@ export function resetGitStoreForTests(): void {
   loadSeq.clear();
   detachEvents?.();
   detachEvents = null;
-  useGitStore.setState({ byCwd: {}, filter: 'all' });
+  useGitStore.setState({ byCwd: {}, filters: {} });
 }
 
 /** Watches `cwd` while mounted and returns its state (EMPTY_GIT_STATE until the first load starts). */
 export function useGitStatus(cwd: string | undefined): GitCwdState {
+  useGitWatch(cwd);
+  return useGitStore((s) => (cwd ? s.byCwd[cwd] : undefined) ?? EMPTY_GIT_STATE);
+}
+
+/**
+ * Watches `cwd` while mounted without subscribing to its state. Every status loaded this way also brings the session summaries up to
+ * date in main (git.status → SessionManager.noteGitStatus), so the toolbar, Mission Control and the palette follow the folder.
+ */
+export function useGitWatch(cwd: string | undefined): void {
   const watch = useGitStore((s) => s.watch);
   useEffect(() => (cwd ? watch(cwd) : undefined), [cwd, watch]);
-  return useGitStore((s) => (cwd ? s.byCwd[cwd] : undefined) ?? EMPTY_GIT_STATE);
+}
+
+/**
+ * useGitWatch for a list of folders, newest first: the first GIT_WATCH_MANY_MAX distinct ones. Only folders that join or leave the list
+ * are watched or released, so a reordered list runs no git.
+ */
+export function useGitWatches(cwds: readonly string[]): void {
+  const key = [...new Set(cwds)].slice(0, GIT_WATCH_MANY_MAX).sort().join('\0');
+  const held = useRef(new Map<string, () => void>());
+  useEffect(() => {
+    const wanted = new Set(key ? key.split('\0') : []);
+    for (const [cwd, release] of held.current) {
+      if (wanted.has(cwd)) continue;
+      release();
+      held.current.delete(cwd);
+    }
+    for (const cwd of wanted) if (!held.current.has(cwd)) held.current.set(cwd, useGitStore.getState().watch(cwd));
+  }, [key]);
+  useEffect(() => {
+    const map = held.current;
+    return () => {
+      for (const release of map.values()) release();
+      map.clear();
+    };
+  }, []);
+}
+
+/** Changed files in `cwd` by its loaded status; undefined before the first load and outside a repository. */
+export function useGitChangeCount(cwd: string | undefined): number | undefined {
+  return useGitStore((s) => {
+    const status = cwd ? s.byCwd[cwd]?.status : undefined;
+    return status?.isRepo ? status.files.length : undefined;
+  });
 }
 
 // ---- pure helpers (Changes panel, commit box) ------------------------------------------------------------------------
 
+/** The Changes filter for a cwd (all until the user picks one there). */
+export function useGitFilter(cwd: string | undefined): GitFilter {
+  return useGitStore((s) => (cwd ? s.filters[cwd] : undefined) ?? 'all');
+}
+
+/** A partly staged file is in both lists: staged (its index changes) and unstaged (its working tree changes). */
 export function filterChanges(files: readonly GitFileChange[], filter: GitFilter): GitFileChange[] {
   if (filter === 'staged') return files.filter((f) => f.staged);
-  if (filter === 'unstaged') return files.filter((f) => !f.staged);
+  if (filter === 'unstaged') return files.filter((f) => f.unstaged);
   return [...files];
 }
 
@@ -262,6 +314,8 @@ export interface CommitPlan {
   count: number;
   /** Paths for git.commit (the listed files); undefined commits every change (filter `all` with more than COMMIT_EXPLICIT_PATHS_LIMIT files). */
   paths?: string[];
+  /** Filter `staged`: commit exactly what is staged (git.commit `{ staged: true }`, no paths), never the working tree of those files. */
+  staged?: boolean;
   disabled: boolean;
   reason?: 'loading' | 'not_repo' | 'nothing' | 'empty_message' | 'committing';
   label: string;
@@ -275,12 +329,13 @@ export function commitPlan(o: { status?: GitStatus; filter: GitFilter; message: 
   const files = filterChanges(status.files, filter);
   const count = files.length;
   const label = count === 0 ? 'Nothing to commit' : `Commit ${count} ${count === 1 ? 'file' : 'files'}`;
-  const paths = filter === 'all' && count > COMMIT_EXPLICIT_PATHS_LIMIT ? undefined : files.map((f) => f.path);
+  const staged = filter === 'staged';
+  const paths = staged || (filter === 'all' && count > COMMIT_EXPLICIT_PATHS_LIMIT) ? undefined : files.map((f) => f.path);
   let reason: CommitPlan['reason'];
   if (committing) reason = 'committing';
   else if (count === 0) reason = 'nothing';
   else if (!message.trim()) reason = 'empty_message';
-  return { count, paths, disabled: reason !== undefined, reason, label };
+  return { count, paths, ...(staged ? { staged } : {}), disabled: reason !== undefined, reason, label };
 }
 
 /** Commit message suggested from the session title: one trimmed line, at most 72 characters; '' for untitled sessions. */

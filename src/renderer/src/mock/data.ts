@@ -282,7 +282,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
   live.set('conv-pr-review', baseLive('conv-pr-review', { phase: 'idle', pid: 48_052 }));
 
   // ---- git ---------------------------------------------------------------------------------------------------
-  const change = (path: string, status: GitFileChange['status'], additions: number, deletions: number): GitFileChange => ({ path, status, staged: false, additions, deletions });
+  const change = (path: string, status: GitFileChange['status'], additions: number, deletions: number): GitFileChange => ({ path, status, staged: false, unstaged: true, additions, deletions });
   const changesByCwd = new Map<string, GitFileChange[]>([
     [harborPath, [
       change('src/screens/CarerHome.tsx', 'M', 18, 4),

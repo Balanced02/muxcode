@@ -95,6 +95,32 @@ describe('bootstrap + stores with the mock', () => {
     expect(useProjectsStore.getState().summaries.some((s) => s.conversation.id === created.id)).toBe(false);
   });
 
+  it('a conversation.updated for a session not listed yet lists it at once, until summaries.changed brings its summary', () => {
+    const store = useProjectsStore.getState;
+    const base = store().summaries[0]!.conversation;
+    const fresh = {
+      ...base, id: 'conv-berth-planner', title: 'Berth planner', segments: [], initialAccountId: 'acc-claude', archived: undefined,
+      worktree: { path: '/Users/alex/.muxcode/worktrees/harbor/berth-planner', branch: 'session/berth-planner', baseBranch: 'main', createdByApp: true },
+    };
+    const before = store().summaries;
+    applyEventToStores({ type: 'conversation.updated', conversation: fresh });
+    expect(store().summaries[0]).toEqual({ conversation: fresh, status: 'idle', accountId: 'acc-claude', branch: 'session/berth-planner' });
+    expect(store().summaries.slice(1)).toEqual(before);
+
+    applyEventToStores({ type: 'conversation.updated', conversation: { ...fresh, id: 'conv-archived-elsewhere', archived: true } });
+    expect(store().summaries.some((s) => s.conversation.id === 'conv-archived-elsewhere')).toBe(false);
+
+    // Before the first summaries load, the load decides what is listed.
+    const status = store().status;
+    useProjectsStore.setState({ status: { ...status, summaries: 'loading' } });
+    applyEventToStores({ type: 'conversation.updated', conversation: { ...fresh, id: 'conv-before-load' } });
+    expect(store().summaries.some((s) => s.conversation.id === 'conv-before-load')).toBe(false);
+    useProjectsStore.setState({ status });
+
+    applyEventToStores({ type: 'summaries.changed', summaries: before });
+    expect(store().summaries).toEqual(before);
+  });
+
   it('applies projects.changed and resolves the selected project from a conversation', async () => {
     await api.projects.update('proj-nimbus', { name: 'Nimbus Core' });
     await tick();

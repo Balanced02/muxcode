@@ -5,7 +5,8 @@ import type { GitFileChange } from '@shared/models';
 import { cn } from '../../lib/cn';
 import { formatLineStats, tildify } from '../../lib/format';
 import { useAppStore } from '../../state/appStore';
-import { filterChanges, GIT_FILTERS, sumChanges, useGitStatus, useGitStore, type GitFilter } from '../../state/gitStore';
+import { filterChanges, GIT_FILTERS, sumChanges, useGitFilter, useGitStatus, useGitStore, type GitFilter } from '../../state/gitStore';
+import { useSessionStore } from '../../state/sessionStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useUiStore } from '../../state/uiStore';
 import { Badge } from '../ui/Badge';
@@ -52,14 +53,18 @@ export function visibleChangeRange(scrollTop: number, viewportHeight: number, co
  * and the commit box. git.status(cwd) is watched while mounted and refetched on git.changed. A row opens the diff drawer.
  */
 export function ChangesPanel({ conversationId, drawerAnchorRef, className, hideCommit }: ChangesPanelProps) {
-  const conversation = useProjectsStore((s) => s.summaries.find((x) => x.conversation.id === conversationId)?.conversation);
+  // The summaries list a session a moment after it is created; the open session's own record covers that moment.
+  const summaryConversation = useProjectsStore((s) => s.summaries.find((x) => x.conversation.id === conversationId)?.conversation);
+  const openConversation = useSessionStore((s) => s.sessions[conversationId]?.conversation);
+  const conversation = summaryConversation ?? openConversation;
   const summariesStatus = useProjectsStore((s) => s.status.summaries);
   const summariesError = useProjectsStore((s) => s.errors.summaries);
   const cwd = conversation?.cwd;
   const git = useGitStatus(cwd);
   const load = useGitStore((s) => s.load);
-  const filter = useGitStore((s) => s.filter);
-  const setFilter = useGitStore((s) => s.setFilter);
+  const filter = useGitFilter(cwd);
+  const setFilterFor = useGitStore((s) => s.setFilter);
+  const setFilter = (f: GitFilter) => cwd && setFilterFor(cwd, f);
   const navigate = useUiStore((s) => s.navigate);
   const home = useAppStore((s) => s.appInfo?.home);
 

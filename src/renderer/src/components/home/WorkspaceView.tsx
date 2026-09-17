@@ -25,7 +25,7 @@ import { Select } from '../ui/Select';
 import { EmptyState, Skeleton } from '../ui/Surfaces';
 import { ConfirmDialog } from './ConfirmDialog';
 import { openNewSessionFor, removeProject, upsertProject } from './projectActions';
-import { useGitSummary } from './useGitSummary';
+import { useGitSummaries, useGitSummary } from './useGitSummary';
 
 export interface WorkspaceViewProps {
   projectId: string;
@@ -98,6 +98,11 @@ function ProjectOverview({ project }: { project: Project }) {
     () => allSummaries.filter((s) => s.conversation.projectId === project.id).sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt),
     [allSummaries, project.id],
   );
+  // A worktree session counts its own folder; loading it here also brings its summary up to date (git.status, §5.8).
+  const worktreeGit = useGitSummaries(useMemo(
+    () => [...new Set(sessions.map((s) => s.conversation.cwd).filter((cwd) => cwd !== project.path))],
+    [sessions, project.path],
+  ));
   const color = accounts.find((a) => a.id === project.defaultAccountId)?.color ?? paletteColor(Math.max(0, projects.findIndex((p) => p.id === project.id)));
 
   // Mark the project as opened (home ordering, "most recent project" for New session).
@@ -183,7 +188,13 @@ function ProjectOverview({ project }: { project: Project }) {
             <ul className="divide-y divide-border-soft overflow-hidden rounded-[11px] border border-border bg-surface">
               {sessions.map((s) => (
                 <li key={s.conversation.id}>
-                  <SessionListRow summary={s} account={accounts.find((a) => a.id === s.accountId)} now={now} projectPath={project.path} />
+                  <SessionListRow
+                    summary={s}
+                    account={accounts.find((a) => a.id === s.accountId)}
+                    now={now}
+                    projectPath={project.path}
+                    uncommitted={worktreeGit[s.conversation.cwd]?.uncommitted}
+                  />
                 </li>
               ))}
             </ul>
@@ -219,10 +230,13 @@ async function revealProject(path: string): Promise<void> {
   }
 }
 
-function SessionListRow({ summary, account, now, projectPath }: { summary: SessionSummary; account?: Account; now: number; projectPath: string }) {
+function SessionListRow({ summary, account, now, projectPath, uncommitted }: {
+  summary: SessionSummary; account?: Account; now: number; projectPath: string; uncommitted?: number;
+}) {
   const navigate = useUiStore((s) => s.navigate);
   const { conversation, activity } = summary;
   const branch = summary.branch ?? conversation.worktree?.branch;
+  const changed = uncommitted ?? summary.changes?.files ?? 0;
   return (
     <button
       type="button"
@@ -242,10 +256,10 @@ function SessionListRow({ summary, account, now, projectPath }: { summary: Sessi
           {branch && activity && <span aria-hidden className="text-text-4">·</span>}
           {activity && <span className="min-w-0 truncate font-mono">{activity.text}</span>}
           {/* The header already counts the project folder; only a worktree has its own changes. */}
-          {conversation.cwd !== projectPath && summary.changes && summary.changes.files > 0 && (
+          {conversation.cwd !== projectPath && changed > 0 && (
             <>
               <span aria-hidden className="text-text-4">·</span>
-              <span className="shrink-0 text-warning">{summary.changes.files} uncommitted</span>
+              <span className="shrink-0 text-warning">{changed} uncommitted</span>
             </>
           )}
         </span>

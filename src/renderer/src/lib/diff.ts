@@ -21,6 +21,8 @@ export interface ParsedDiff {
   oldPath?: string;
   newPath?: string;
   binary: boolean;
+  /** What a patch without content lines changes (a file mode, an empty file added or deleted, a rename): shown instead of "No changes". */
+  headerNotes?: string[];
 }
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
@@ -38,6 +40,7 @@ export function parseUnifiedPatch(patch: string): ParsedDiff {
   let newLeft = 0;
   const lines = patch.replace(/\r\n/g, '\n').split('\n');
   if (lines.at(-1) === '') lines.pop();
+  const header = { oldMode: '', newMode: '', created: false, deleted: false, renamedOnly: false };
   for (const line of lines) {
     if (line.startsWith('diff --git ')) {
       oldLeft = newLeft = 0;   // a truncated hunk (git.diff `truncated`) ends at the next file header
@@ -62,6 +65,11 @@ export function parseUnifiedPatch(patch: string): ParsedDiff {
       if (line.startsWith('--- ')) out.oldPath = stripPrefix(line.slice(4));
       else if (line.startsWith('+++ ')) out.newPath = stripPrefix(line.slice(4));
       else if (/^Binary files .* differ$/.test(line) || line.startsWith('GIT binary patch')) out.binary = true;
+      else if (line.startsWith('old mode ')) header.oldMode = line.slice(9).trim();
+      else if (line.startsWith('new mode ')) header.newMode = line.slice(9).trim();
+      else if (line.startsWith('new file mode ')) header.created = true;
+      else if (line.startsWith('deleted file mode ')) header.deleted = true;
+      else if (line === 'similarity index 100%') header.renamedOnly = true;
       continue;
     }
     const sign = line[0];
@@ -81,7 +89,23 @@ export function parseUnifiedPatch(patch: string): ParsedDiff {
       newLeft--;
     }
   }
+  const notes: string[] = [];
+  const empty = out.rows.length === 0 && !out.binary;
+  if (header.renamedOnly) notes.push('Renamed with no content changes');
+  if (header.created && empty) notes.push('New empty file');
+  if (header.deleted && empty) notes.push('Deleted an empty file');
+  if (header.oldMode && header.newMode) notes.push(modeNote(header.oldMode, header.newMode));
+  if (notes.length > 0) out.headerNotes = notes;
   return out;
+}
+
+/** "Made executable (100644 → 100755)" for a chmod-only change. */
+function modeNote(from: string, to: string): string {
+  const executable = (mode: string) => mode === '100755';
+  const modes = `(${from} → ${to})`;
+  if (!executable(from) && executable(to)) return `Made executable ${modes}`;
+  if (executable(from) && !executable(to)) return `No longer executable ${modes}`;
+  return `File mode changed ${modes}`;
 }
 
 function stripPrefix(p: string): string | undefined {

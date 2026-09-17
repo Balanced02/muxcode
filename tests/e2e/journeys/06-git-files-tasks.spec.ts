@@ -1,9 +1,12 @@
 // Journey 6: the right panel and the Files / Git / Tasks tabs on a real repository. The Changes panel lists the harbor repo's
 // uncommitted files with +/− counts, a row opens its diff (and the Git tab), committing shows the new commit's sha in a toast and
-// clears the list; the Files tab browses and previews the tree; a TodoWrite turn (fake `todo` scenario) fills the Tasks tab.
+// clears the list; the Staged filter commits only what is staged, and the counts outside the panel follow changes made while the session
+// was off screen; the Files tab browses and previews the tree; a TodoWrite turn (fake `todo` scenario) fills the Tasks tab.
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import {
-  accountsByAlias, addProjectViaApi, assistantReply, createSessionViaApi, createWorld, disposeWorld, git, launch, sendMessage,
+  accountsByAlias, addProjectViaApi, assistantReply, createSessionViaApi, createWorld, disposeWorld, git, gotoHash, launch, sendMessage,
   setupAccountsViaApi, shoot, waitIdle, type ConversationLite, type Launched, type World,
 } from '../support/harness';
 
@@ -94,6 +97,56 @@ test('committing shows the sha in a toast and clears the Changes list', async ()
   expect(git(w, w.repo, ['show', '--name-only', '--format=', 'HEAD']).trim().split('\n').sort()).toEqual(['README.md', 'src/availability.ts', 'src/schedule.ts']);
   // Author is the git identity from the test gitconfig, never the machine's.
   expect(git(w, w.repo, ['log', '-1', '--format=%an <%ae>']).trim()).toBe('Alex <alex@example.com>');
+});
+
+test('Staged commits only what is staged; the Git counts follow changes made while the session was off screen', async () => {
+  const { page } = s;
+  const panel = page.getByTestId('changes-panel');
+  const rows = panel.getByTestId('changes-list').locator('button[data-path]');
+  const gitTab = page.getByRole('tab', { name: /Git/ });
+  // README.md: a staged line, then a line added after staging; src/schedule.ts: not staged at all.
+  const readme = readFileSync(path.join(w.repo, 'README.md'), 'utf8');
+  writeFileSync(path.join(w.repo, 'README.md'), `${readme}Staged line.\n`);
+  git(w, w.repo, ['add', 'README.md']);
+  writeFileSync(path.join(w.repo, 'README.md'), `${readme}Staged line.\nNot staged line.\n`);
+  const schedule = readFileSync(path.join(w.repo, 'src', 'schedule.ts'), 'utf8');
+  writeFileSync(path.join(w.repo, 'src', 'schedule.ts'), `${schedule}// not staged\n`);
+  await expect(rows).toHaveCount(2, { timeout: 15_000 });
+
+  await panel.getByRole('button', { name: 'Filter changes' }).click();
+  await page.getByRole('menuitem', { name: /^Staged/ }).click();
+  await expect(rows).toHaveCount(1);
+  const box = panel.getByTestId('commit-box');
+  await box.getByRole('textbox', { name: 'Commit message' }).fill('Add the staged line');
+  await box.getByRole('button', { name: 'Commit 1 file' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Committed 1 file on main' })).toBeVisible({ timeout: 15_000 });
+  expect(git(w, w.repo, ['show', 'HEAD:README.md'])).toBe(`${readme}Staged line.\n`);
+  expect(git(w, w.repo, ['status', '--porcelain']).split('\n').filter(Boolean).sort()).toEqual([' M README.md', ' M src/schedule.ts']);
+  await panel.getByRole('button', { name: 'Filter: Staged' }).click();
+  await page.getByRole('menuitem', { name: /^All changes/ }).click();
+  await expect(rows).toHaveCount(2, { timeout: 15_000 });
+  await expect(gitTab).toContainText('2');
+
+  // Off the session nothing watches the folder: two files appear, and back on the session the toolbar counts them.
+  await gotoHash(page, '#/settings');
+  await expect(page.getByTestId('session-view')).toHaveCount(0);
+  writeFileSync(path.join(w.repo, 'src', 'tides.ts'), 'export const tides = [];\n');
+  writeFileSync(path.join(w.repo, 'src', 'moorings.ts'), 'export const moorings = [];\n');
+  await gotoHash(page, `#/s/${session.id}/chat`);
+  await expect(gitTab).toContainText('4', { timeout: 15_000 });
+
+  // Mission Control has the new count, and follows the folder while it is open.
+  await gotoHash(page, '#/mission');
+  const card = page.getByTestId('mission-card').filter({ hasText: 'Availability check' });
+  await expect(card).toContainText('4 files', { timeout: 15_000 });
+  writeFileSync(path.join(w.repo, 'src', 'pilots.ts'), 'export const pilots = [];\n');
+  await expect(card).toContainText('5 files', { timeout: 15_000 });
+  await shoot(page, w, '04b-mission-counts');
+
+  git(w, w.repo, ['add', '-A']);
+  git(w, w.repo, ['commit', '-q', '-m', 'Tides, moorings and pilots']);
+  await gotoHash(page, `#/s/${session.id}/chat`);
+  await expect(rows).toHaveCount(0, { timeout: 15_000 });
 });
 
 test('the Files tab shows the project tree and opens a file in the editor', async () => {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
-import { CLEAN_START_PROMPT } from '../../../src/main/sessions/SessionManager';
+import { CLEAN_START_PROMPT, SUMMARIES_DEBOUNCE_MS } from '../../../src/main/sessions/SessionManager';
 import { listTranscripts, projectSlug, readJsonl, setScenario, writeLiveSession } from '../../fixtures/home.mjs';
 import { alive, makeHarness, type Harness } from './harness';
 
@@ -686,6 +686,29 @@ describe('single writer', () => {
     await H.sm.releaseForTerminal(conv.id);
     expect(H.sm.lock.holder(sid)).toBeUndefined();
     expect(H.state(conv.id)!.phase).toBe('closed');
+  });
+});
+
+describe('git status in summaries', () => {
+  it('a git.status answer replaces the cached one: summaries.changed goes out when the counts change, not when they are the same', async () => {
+    const c = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    const changes = (summaries: { conversation: { id: string }; changes?: unknown }[]) => summaries.find((s) => s.conversation.id === c.id)?.changes;
+    expect(changes(await H.sm.summaries())).toEqual({ files: 0, additions: 0, deletions: 0 });
+    fs.writeFileSync(path.join(H.repo, 'berths.md'), 'A1\nA2\n');
+    expect(changes(await H.sm.summaries())).toEqual({ files: 0, additions: 0, deletions: 0 });   // cached, and nothing watches the folder
+    await new Promise((r) => setTimeout(r, SUMMARIES_DEBOUNCE_MS + 150));   // the create's own summaries.changed
+    H.events.length = 0;
+
+    H.sm.noteGitStatus(H.repo, await H.git.status(H.repo));
+    const e = await H.waitFor(() => H.events.find((x) => x.type === 'summaries.changed'), 'summaries.changed');
+    expect(e.type === 'summaries.changed' && changes(e.summaries)).toEqual({ files: 1, additions: 2, deletions: 0 });
+    expect(changes(await H.sm.summaries())).toEqual({ files: 1, additions: 2, deletions: 0 });
+
+    H.events.length = 0;
+    H.sm.noteGitStatus(H.repo, await H.git.status(H.repo));   // same counts: nothing to send
+    H.sm.noteGitStatus(path.join(H.repo, 'no-session-here'), { ...(await H.git.status(H.repo)), files: [] });   // no session in that folder
+    await new Promise((r) => setTimeout(r, SUMMARIES_DEBOUNCE_MS + 200));
+    expect(H.events.filter((x) => x.type === 'summaries.changed')).toHaveLength(0);
   });
 });
 

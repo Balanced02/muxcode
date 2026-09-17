@@ -4,7 +4,7 @@
 
 import type {
   Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, Conversation, DiscoveredSession, EditableFile, EffortLevel,
-  FileEntry, FilePreview, FileStamp, FileVersion, FileWriteOptions, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
+  FileEntry, FilePreview, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, Project, PromptHistoryEntry, PromptHistoryInput, RankedCandidate, RecentRepo, ScanResult, SessionSummary,
   ShellAliasInfo, SlashCommandInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
 } from './models';
@@ -138,7 +138,7 @@ export interface MuxApi {
   git: {
     status(cwd: string): Promise<GitStatus>;
     diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;
-    commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;   // stages paths (or all changes), commits; never pushes
+    commit(cwd: string, message: string, paths?: string[], opts?: GitCommitOptions): Promise<GitCommitResult>;   // stages paths (or all changes) and commits, or commits exactly what is staged (`staged`); never pushes
     branches(cwd: string): Promise<GitBranches>;
     removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;  // app-created only; changed or ignored files need force + the reviewed lists
     previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;       // what removal deletes (the UI confirms with this list)

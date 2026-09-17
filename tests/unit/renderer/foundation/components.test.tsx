@@ -143,6 +143,21 @@ describe('diff parsing', () => {
     expect(d.rows[4]).toMatchObject({ kind: 'add', newNo: 63 });
     expect(d.rows[9]).toMatchObject({ kind: 'add', newNo: 91, text: 'const a = 2;' });
     expect(parseUnifiedPatch('Binary files a/x.png and b/x.png differ\n').binary).toBe(true);
+    expect(d.headerNotes).toBeUndefined();
+  });
+
+  it('describes a patch that changes no lines: a file mode, an empty file, a rename', () => {
+    const notes = (patch: string) => parseUnifiedPatch(patch).headerNotes;
+    expect(notes('diff --git a/deploy.sh b/deploy.sh\nold mode 100644\nnew mode 100755\n')).toEqual(['Made executable (100644 → 100755)']);
+    expect(notes('diff --git a/deploy.sh b/deploy.sh\nold mode 100755\nnew mode 100644\n')).toEqual(['No longer executable (100755 → 100644)']);
+    expect(notes('diff --git a/.keep b/.keep\nnew file mode 100644\nindex 0000000..e69de29\n')).toEqual(['New empty file']);
+    expect(notes('diff --git a/.keep b/.keep\ndeleted file mode 100644\nindex e69de29..0000000\n')).toEqual(['Deleted an empty file']);
+    expect(notes('diff --git a/x.sh b/y.sh\nold mode 100644\nnew mode 100755\nsimilarity index 100%\nrename from x.sh\nrename to y.sh\n'))
+      .toEqual(['Renamed with no content changes', 'Made executable (100644 → 100755)']);
+    // A new file with content is described by its lines.
+    expect(notes('diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\n')).toBeUndefined();
+    render(<DiffView patch={'diff --git a/deploy.sh b/deploy.sh\nold mode 100644\nnew mode 100755\n'} path="deploy.sh" />);
+    expect(screen.getByText('Made executable (100644 → 100755)')).toBeTruthy();
   });
 
   it('diffs old/new strings with an optional start line and no newline notes', () => {

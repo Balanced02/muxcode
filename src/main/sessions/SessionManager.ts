@@ -106,6 +106,8 @@ const INTERRUPT_WAIT_MS = 5_000;
 const STOP_WAIT_MS = 5_000;
 const DISPOSE_WAIT_MS = 2_000;
 const GIT_STATUS_TTL_MS = 15_000;
+/** What a session summary shows of a git status (SessionSummary.branch / changes, and `review` needs files). */
+const gitCountsKey = (s: GitStatus): string => JSON.stringify([s.isRepo, s.branch ?? null, s.files.length, s.additions, s.deletions]);
 /** Resume a limited session this long after its reset (the usage monitor re-probes at resetsAt + 60 s, TF 4.7). */
 const RESUME_AFTER_RESET_MS = 60_000;
 /** Timers never sleep longer than this: they do not run while the Mac sleeps, so wall-clock deadlines are re-checked (TF 4.7). */
@@ -283,7 +285,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private readonly lives = new Map<string, Live>();
   private readonly timers = new Set<NodeJS.Timeout>();
   private readonly activeAccounts = new Map<string, number>();
-  private readonly gitCache = new Map<string, { at: number; status: Promise<GitStatus | undefined> }>();
+  /** cwd -> the git status summaries() uses: `value` once it has resolved (noteGitStatus compares against it). */
+  private readonly gitCache = new Map<string, { at: number; status: Promise<GitStatus | undefined>; value?: GitStatus }>();
   private readonly tailCache = new Map<string, { key: string; activity?: SessionActivity }>();
   /** conversationId -> a short-TTL cache of the bounded disk background counts for summaries() (§B). */
   private readonly bgCountsCache = new Map<string, { at: number; sig: string; counts: { running: number; total: number } | undefined }>();
@@ -1737,8 +1740,25 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const hit = this.gitCache.get(cwd);
     if (hit && now - hit.at < GIT_STATUS_TTL_MS) return hit.status;
     const status = this.o.git.status(cwd).catch(() => undefined);
-    this.gitCache.set(cwd, { at: now, status });
+    const entry: { at: number; status: Promise<GitStatus | undefined>; value?: GitStatus } = { at: now, status };
+    this.gitCache.set(cwd, entry);
+    void status.then((value) => {
+      if (value) entry.value = value;
+    });
     return status;
+  }
+
+  /**
+   * git.status answered for `cwd` (the Changes panel, the Git tab, Home, Mission Control's watches): summaries use that answer from now on
+   * rather than an older cached one, and summaries.changed goes out again when a session in that folder would show other counts or another
+   * branch. Without this, a folder nobody watched kept its old counts on Mission Control, the toolbar and the palette (§5.8 summaries).
+   */
+  noteGitStatus(cwd: string, status: GitStatus): void {
+    if (this.disposed) return;
+    const prev = this.gitCache.get(cwd);
+    this.gitCache.set(cwd, { at: this.now(), status: Promise.resolve(status), value: status });
+    if (prev?.value && gitCountsKey(prev.value) === gitCountsKey(status)) return;
+    if (this.o.store.listAllConversations().some((c) => c.cwd === cwd)) this.scheduleSummaries();
   }
 
   /** Activity of a session without loaded items: from the latest transcript's tail (cached by size + mtime). */

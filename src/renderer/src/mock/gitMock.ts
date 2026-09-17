@@ -88,9 +88,9 @@ function readKnobs(): GitMockKnobs {
 }
 
 const MANY_EXTRA: GitFileChange[] = [
-  { path: 'docs/Design notes/Carer home.md', oldPath: 'docs/carer-home.md', status: 'R', staged: true, additions: 4, deletions: 2 },
+  { path: 'docs/Design notes/Carer home.md', oldPath: 'docs/carer-home.md', status: 'R', staged: true, unstaged: false, additions: 4, deletions: 2 },
   ...Array.from({ length: 3000 }, (_, i): GitFileChange => ({
-    path: `vendor/cache/pkg-${String(i).padStart(4, '0')}/index.js`, status: '?', staged: false, additions: 12 + (i % 40), deletions: 0,
+    path: `vendor/cache/pkg-${String(i).padStart(4, '0')}/index.js`, status: '?', staged: false, unstaged: true, additions: 12 + (i % 40), deletions: 0,
   })),
 ];
 
@@ -111,10 +111,12 @@ export function createGitMock(ctx: MockContext, knobs: GitMockKnobs = readKnobs(
       const patch = f && opts?.staged !== true ? mockPatch(f) : '';
       return ctx.reply({ path, patch, truncated: false, binary: !!f?.binary });
     },
-    commit: (cwd, message, paths) => {
+    commit: (cwd, message, paths, opts) => {
       const files = data.changesByCwd.get(cwd) ?? [];
-      const committed = paths ? files.filter((f) => paths.includes(f.path)) : files;
+      // Like main: `staged` commits exactly the staged files; otherwise the listed paths (or everything).
+      const committed = opts?.staged ? files.filter((f) => f.staged) : paths ? files.filter((f) => paths.includes(f.path)) : files;
       if (!message.trim()) return ctx.reply({ ok: false, error: 'Aborting commit due to empty commit message.' });
+      if (opts?.staged && committed.length === 0) return ctx.reply({ ok: false, error: 'Nothing is staged' });
       if (committed.length === 0) return ctx.reply({ ok: false, error: 'nothing to commit, working tree clean' });
       if (/hook-fail/i.test(message)) return ctx.reply({ ok: false, error: HOOK_FAILURE });
       data.changesByCwd.set(cwd, files.filter((f) => !committed.includes(f)));

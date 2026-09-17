@@ -7,8 +7,9 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { GitDiff } from '@shared/models';
 import { errorMessage } from '../../../lib/api';
 import { cn } from '../../../lib/cn';
-import { formatLineStats, plural } from '../../../lib/format';
-import { useGitStatus, useGitStore } from '../../../state/gitStore';
+import { formatLineStats, plural, tildify } from '../../../lib/format';
+import { useAppStore } from '../../../state/appStore';
+import { printablePath, useGitStatus, useGitStore } from '../../../state/gitStore';
 import { PANE_SIZES, useUiStore } from '../../../state/uiStore';
 import { SplitPane } from '../../layout/ResizablePanes';
 import { ChangeRow } from '../../panels/ChangeRow';
@@ -26,6 +27,7 @@ export interface GitTabProps {
 export function GitTab({ cwd, sessionTitle }: GitTabProps) {
   const git = useGitStatus(cwd);
   const load = useGitStore((s) => s.load);
+  const home = useAppStore((s) => s.appInfo?.home);
   const queryFile = useUiStore((s) => s.query.file);
   const status = git.status;
   const files = useMemo(() => status?.files ?? [], [status]);
@@ -55,7 +57,7 @@ export function GitTab({ cwd, sessionTitle }: GitTabProps) {
   if (!status.isRepo) {
     return (
       <EmptyState className="flex-1" icon={FolderGit2} title="Not a git repository">
-        <span className="font-mono text-[11.5px]">{cwd}</span>
+        <span className="font-mono text-[11.5px]">{tildify(cwd, home)}</span>
       </EmptyState>
     );
   }
@@ -120,16 +122,16 @@ export function GitTab({ cwd, sessionTitle }: GitTabProps) {
                 </div>
               ))}
             </div>
-            <CommitBox cwd={cwd} status={status} sessionTitle={sessionTitle} focusable />
+            <CommitBox cwd={cwd} status={status} sessionTitle={sessionTitle} focusable filter="all" />
           </div>
-          <FileDiff cwd={cwd} path={selected?.path} version={git.version} />
+          <FileDiff cwd={cwd} path={selected?.path} oldPath={selected?.oldPath} version={git.version} />
         </SplitPane>
       )}
     </div>
   );
 }
 
-function FileDiff({ cwd, path, version }: { cwd: string; path?: string; version: number }) {
+function FileDiff({ cwd, path, oldPath, version }: { cwd: string; path?: string; oldPath?: string; version: number }) {
   const loadDiff = useGitStore((s) => s.loadDiff);
   const [state, setState] = useState<{ key: string; path?: string; diff?: GitDiff; error?: string }>({ key: '' });
   const [attempt, setAttempt] = useState(0);
@@ -171,6 +173,11 @@ function FileDiff({ cwd, path, version }: { cwd: string; path?: string; version:
         </EmptyState>
       ) : current.diff ? (
         <>
+          {oldPath && oldPath !== path && (
+            <p className="mb-2 min-w-0 truncate text-[11.5px] text-text-3" data-testid="git-diff-renamed">
+              Renamed from <span className="font-mono whitespace-pre text-text-2">{printablePath(oldPath)}</span>
+            </p>
+          )}
           {current.diff.binary ? (
             <EmptyState size="sm" icon={GitCompareArrows} title="Binary file">
               <span className="font-mono text-[11px]">{path}</span> has no text diff.

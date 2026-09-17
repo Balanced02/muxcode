@@ -61,8 +61,8 @@ describe('hostile file names (-z parsing, literal pathspecs, no shell)', () => {
 
     const st = await s.status(repo);
     const map = byPath(st.files);
-    for (const n of HOSTILE) expect(map[n], JSON.stringify(n)).toEqual({ path: n, status: 'M', staged: false, additions: 1, deletions: 0 });
-    expect(map['untracked\nnew ✓.txt']).toEqual({ path: 'untracked\nnew ✓.txt', status: '?', staged: false, additions: 1, deletions: 0 });
+    for (const n of HOSTILE) expect(map[n], JSON.stringify(n)).toEqual({ path: n, status: 'M', staged: false, unstaged: true, additions: 1, deletions: 0 });
+    expect(map['untracked\nnew ✓.txt']).toEqual({ path: 'untracked\nnew ✓.txt', status: '?', staged: false, unstaged: true, additions: 1, deletions: 0 });
     expect(st.files).toHaveLength(HOSTILE.length + 1);
 
     for (const n of HOSTILE) {
@@ -91,7 +91,7 @@ describe('status edge cases', () => {
     fx.git(repo, ['mv', 'old.txt', 'new.txt']);
     fx.write(repo, 'new.txt', Array.from({ length: 41 }, (_, i) => `other ${i}`).join('\n') + '\n');
     const st = await service().status(repo);
-    expect(st.files).toEqual([{ path: 'new.txt', oldPath: 'old.txt', status: 'R', staged: true, additions: 41, deletions: 20 }]);
+    expect(st.files).toEqual([{ path: 'new.txt', oldPath: 'old.txt', status: 'R', staged: true, unstaged: true, additions: 41, deletions: 20 }]);
     expect([st.additions, st.deletions]).toEqual([41, 20]);
   });
 
@@ -192,7 +192,7 @@ describe('commit edge cases', () => {
     const r2 = await service().commit(some, 'Only a', ['a.txt']);
     expect(r2).toMatchObject({ ok: true });
     expect(fx.git(some, ['show', '--name-only', '--format=', 'HEAD']).trim()).toBe('a.txt');
-    expect((await service().status(some)).files).toEqual([{ path: 'b.txt', status: '?', staged: false, additions: 1, deletions: 0 }]);
+    expect((await service().status(some)).files).toEqual([{ path: 'b.txt', status: '?', staged: false, unstaged: true, additions: 1, deletions: 0 }]);
   });
 
   it('a failing hook in subset mode leaves HEAD alone; a chatty passing hook does not replace the summary', async () => {
@@ -209,6 +209,102 @@ describe('commit edge cases', () => {
     expect(fx.git(repo, ['rev-parse', 'HEAD']).trim()).toBe(head);
     const good = await s.commit(repo, 'Ready', ['a.txt']);
     expect(good).toMatchObject({ ok: true, summary: expect.stringMatching(/^\[main [0-9a-f]+\] Ready$/) });
+  });
+
+  it('Staged only commits the index as it is: a partly staged file commits its staged part and keeps the rest as an edit', async () => {
+    const repo = fx.initRepo(uniq('staged-only'), { 'a.txt': 'a\n', 'b.txt': 'b\n' });
+    fx.write(repo, 'a.txt', 'a\nstaged\n');
+    fx.write(repo, 'n.txt', 'new\n');
+    fx.git(repo, ['add', 'a.txt', 'n.txt']);
+    fx.write(repo, 'a.txt', 'a\nstaged\nnot staged\n');
+    fx.write(repo, 'b.txt', 'b\nnot staged\n');
+    fx.write(repo, 'u.txt', 'untracked\n');
+    const s = service();
+    expect(await s.commit(repo, 'Staged part', undefined, { staged: true })).toMatchObject({ ok: true });
+    expect(fx.git(repo, ['show', '--name-status', '--format=', 'HEAD']).trim().split('\n').sort()).toEqual(['A\tn.txt', 'M\ta.txt']);
+    expect(fx.git(repo, ['show', 'HEAD:a.txt'])).toBe('a\nstaged\n');
+    expect(byPath((await s.status(repo)).files)).toEqual({
+      'a.txt': { path: 'a.txt', status: 'M', staged: false, unstaged: true, additions: 1, deletions: 0 },
+      'b.txt': { path: 'b.txt', status: 'M', staged: false, unstaged: true, additions: 1, deletions: 0 },
+      'u.txt': { path: 'u.txt', status: '?', staged: false, unstaged: true, additions: 1, deletions: 0 },
+    });
+
+    // Nothing staged: refused, whatever paths come with it (Staged only ignores them).
+    const head = fx.git(repo, ['rev-parse', 'HEAD']).trim();
+    expect(await s.commit(repo, 'Nothing staged', ['b.txt'], { staged: true })).toEqual({ ok: false, error: 'Nothing is staged' });
+    expect(fx.git(repo, ['rev-parse', 'HEAD']).trim()).toBe(head);
+  });
+
+  it('a failed commit leaves the staging exactly as it was, for everything and for a subset', async () => {
+    const repo = fx.initRepo(uniq('keep-index'), { 'a.txt': 'a\n', 'b.txt': 'b\n', 'gone.txt': 'g\n', 'skip.txt': 's\n' });
+    fx.write(repo, 'a.txt', 'a\nstaged\n');
+    fx.git(repo, ['add', 'a.txt']);
+    fx.write(repo, 'a.txt', 'a\nstaged\nnot staged\n');
+    fx.write(repo, 'b.txt', 'b\nnot staged\n');
+    fx.write(repo, 'new.txt', 'untracked\n');
+    fx.write(repo, 'intent.txt', 'intent to add\n');
+    fx.git(repo, ['add', '-N', 'intent.txt']);
+    rmSync(path.join(repo, 'gone.txt'));
+    fx.git(repo, ['update-index', '--skip-worktree', 'skip.txt']);
+    fx.write(repo, 'skip.txt', 's\nlocal only\n');
+    const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
+    writeFileSync(hook, '#!/bin/sh\necho "lint failed" >&2\nexit 1\n');
+    chmodSync(hook, 0o755);
+    const snapshot = () => [
+      fx.git(repo, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
+      fx.git(repo, ['ls-files', '-s']),
+      fx.git(repo, ['ls-files', '-v']),   // S: skip-worktree
+    ];
+    const before = snapshot();
+    expect(before[0]).toContain('1 MM ');
+    expect(before[0]).toContain('1 .A ');
+    expect(before[2]).toContain('S skip.txt');
+    const head = fx.git(repo, ['rev-parse', 'HEAD']).trim();
+    const s = service();
+
+    expect(await s.commit(repo, 'Everything')).toMatchObject({ ok: false, error: expect.stringContaining('lint failed') });
+    expect(snapshot()).toEqual(before);
+    expect(await s.commit(repo, 'Some', ['b.txt', 'new.txt', 'gone.txt'])).toMatchObject({ ok: false, error: expect.stringContaining('lint failed') });
+    expect(snapshot()).toEqual(before);
+    expect(fx.git(repo, ['rev-parse', 'HEAD']).trim()).toBe(head);
+    expect(existsSync(path.join(repo, '.git', 'index.lock'))).toBe(false);
+
+    // A repository without an index yet (nothing ever staged) has none again.
+    const fresh = fx.initRepo(uniq('keep-no-index'));
+    fx.write(fresh, 'a.txt', 'a\n');
+    writeFileSync(path.join(fresh, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n');
+    chmodSync(path.join(fresh, '.git', 'hooks', 'pre-commit'), 0o755);
+    expect(existsSync(path.join(fresh, '.git', 'index'))).toBe(false);
+    expect(await s.commit(fresh, 'Root')).toMatchObject({ ok: false });
+    expect(existsSync(path.join(fresh, '.git', 'index'))).toBe(false);
+    expect((await s.status(fresh)).files).toEqual([{ path: 'a.txt', status: '?', staged: false, unstaged: true, additions: 1, deletions: 0 }]);
+  });
+
+  it("returns git's warnings with the commit (not the hints), at most six, and a note when git made up the identity", async () => {
+    const name = uniq('warnings');
+    const repo = fx.initRepo(name, { 'a.txt': 'a\n' });
+    for (let i = 1; i <= 7; i++) fx.initRepo(`${name}/tool-${i}`, { 'x.txt': `${i}\n` });
+    const res = await service().commit(repo, 'Vendor the tools');
+    expect(res).toMatchObject({ ok: true });
+    expect(res.warnings).toEqual([1, 2, 3, 4, 5, 6].map((i) => `adding embedded git repository: tool-${i}`).concat('…and 1 more'));
+
+    const plain = fx.initRepo(uniq('identity'), { 'a.txt': 'a\n' });
+    fx.write(plain, 'a.txt', 'a\nb\n');
+    const real = recordingExec([]);
+    const exec: GitExec = async (args, o) => {
+      const r = await real(args, o);
+      if (!args.includes('commit') || r.code !== 0) return r;
+      const advice = 'Your name and email address were configured automatically based\non your username and hostname. Please check that they are accurate.\n';
+      return { ...r, stdout: r.stdout.replace('\n', `\n Committer: alex <alex@example.com>\n${advice}\n`) };
+    };
+    const made = await service({ exec }).commit(plain, 'Implicit identity');
+    expect(made).toMatchObject({ ok: true, summary: expect.stringMatching(/\] Implicit identity$/) });
+    expect(made.warnings).toEqual(['Git chose the author name and email by itself (alex <alex@example.com>). Set user.name and user.email to pick them.']);
+    const quiet = fx.initRepo(uniq('quiet'), { 'a.txt': 'a\n' });
+    fx.write(quiet, 'a.txt', 'a\nb\n');
+    const clean = await service().commit(quiet, 'No warnings');
+    expect(clean.ok).toBe(true);
+    expect(clean).not.toHaveProperty('warnings');
   });
 
   it('keeps the message byte for byte: CRLF-free multi-line text, a leading dash, unicode and trailing blank lines', async () => {
@@ -237,7 +333,7 @@ describe('commit edge cases', () => {
     const res = await s.commit(repo, 'Selected', ['ad.txt', 'moved.txt', 'a.txt']);
     expect(res).toMatchObject({ ok: true });
     expect(fx.git(repo, ['show', '--name-status', '--format=', 'HEAD']).trim().split('\n').sort()).toEqual(['D\told.txt', 'M\ta.txt']);
-    expect((await s.status(repo)).files).toEqual([{ path: 'b.txt', status: 'M', staged: false, additions: 1, deletions: 0 }]);
+    expect((await s.status(repo)).files).toEqual([{ path: 'b.txt', status: 'M', staged: false, unstaged: true, additions: 1, deletions: 0 }]);
 
     // Only such entries selected: nothing is left to commit.
     fx.write(repo, 'ghost.txt', 'g\n');
@@ -393,9 +489,9 @@ describe('watch lifecycle', () => {
     const opened: string[] = [];
     const s = service({ watch: (dir) => { opened.push(dir); return () => { closed.push(dir); if (closed.length === 1) throw new Error('boom'); }; } });
     s.watch(wt.path);
-    await vi.waitFor(() => expect(opened).toHaveLength(2));
+    await vi.waitFor(() => expect(opened).toHaveLength(3));   // the worktree, its git dir, the main repository's refs
     s.unwatch(wt.path);
-    expect(closed).toHaveLength(2);
+    expect(closed).toHaveLength(3);
   });
 
   it('real fs.watch: no events after unwatch', async () => {

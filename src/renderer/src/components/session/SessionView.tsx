@@ -9,6 +9,7 @@ import type { SessionTab } from '../../lib/router';
 import { useAccount } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import { useBackgroundRunningCount, useBackgroundStore } from '../../state/backgroundStore';
+import { useGitChangeCount, useGitWatch } from '../../state/gitStore';
 import { useProject, useSummary } from '../../state/projectsStore';
 import { sessionTasks, useSessionEntry, useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
@@ -65,6 +66,9 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   const onLoadEarlier = useCallback(() => loadEarlier(conversationId), [loadEarlier, conversationId]);
   const agentCount = useBackgroundRunningCount(conversationId);
   const now = useNow(30_000);
+  // The toolbar's Git count follows the folder while the session is on screen, with the Changes panel hidden too.
+  useGitWatch(conversation?.cwd);
+  const gitCount = useGitChangeCount(conversation?.cwd) ?? summary?.changes?.files;
 
   const availability = sessionAvailability(account, usage, live, now);
   const bannerKey = availability && account ? `${account.id}:${availability.kind}:${availability.resetsAt ?? ''}` : '';
@@ -121,7 +125,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
         <SessionToolbar
           tab={tab}
           onTabChange={(t) => navigate({ name: 'session', conversationId, tab: t })}
-          gitCount={summary?.changes?.files}
+          gitCount={gitCount}
           taskCount={openTasks}
           agentCount={agentCount}
           right={<McpIndicator account={account} cwd={conversation?.cwd} liveServers={live?.mcpServers} />}

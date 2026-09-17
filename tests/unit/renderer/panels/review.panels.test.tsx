@@ -95,7 +95,7 @@ const wrap = (el: ReactElement) => render(<TooltipProvider>{el}<Toaster /></Tool
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 const frame = () => act(async () => { await new Promise((r) => requestAnimationFrame(() => r(undefined))); });
 
-const change = (path: string, o: Partial<GitFileChange> = {}): GitFileChange => ({ path, status: 'M', staged: false, additions: 3, deletions: 1, ...o });
+const change = (path: string, o: Partial<GitFileChange> = {}): GitFileChange => ({ path, status: 'M', staged: false, unstaged: !o.staged, additions: 3, deletions: 1, ...o });
 const status = (files: GitFileChange[]): GitStatus => ({ isRepo: true, root: HARBOR, branch: 'feature/carer-home', ahead: 0, behind: 0, files, ...sumChanges(files) });
 
 beforeAll(async () => {

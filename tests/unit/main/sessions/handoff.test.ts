@@ -43,8 +43,8 @@ const ITEMS: ChatItem[] = [
 const GIT: GitStatus = {
   isRepo: true, root: CWD, branch: 'feature/carer-home', head: 'abc1234', ahead: 0, behind: 0, additions: 42, deletions: 7,
   files: [
-    { path: 'src/screens/CarerHome.tsx', status: 'M', staged: false, additions: 30, deletions: 5 },
-    { path: 'src/components/Avatar.tsx', status: '?', staged: false, additions: 12, deletions: 0 },
+    { path: 'src/screens/CarerHome.tsx', status: 'M', staged: false, unstaged: true, additions: 30, deletions: 5 },
+    { path: 'src/components/Avatar.tsx', status: '?', staged: false, unstaged: true, additions: 12, deletions: 0 },
   ],
 };
 

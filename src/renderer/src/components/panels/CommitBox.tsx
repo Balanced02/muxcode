@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import type { GitStatus } from '@shared/models';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
-import { commitPlan, EMPTY_GIT_STATE, suggestCommitMessage, useGitStore } from '../../state/gitStore';
+import { commitPlan, EMPTY_GIT_STATE, suggestCommitMessage, useGitFilter, useGitStore, type GitFilter } from '../../state/gitStore';
 import { Spinner } from '../ui/Spinner';
 import { Tooltip } from '../ui/Tooltip';
 import { TEXT_MID, TEXT_STRONG_MID } from './panelStyles';
@@ -17,6 +17,8 @@ export interface CommitBoxProps {
   className?: string;
   /** Focus the message field on uiStore.focusCommitMessage() (the Git tab's box; the right panel's box stays put). */
   focusable?: boolean;
+  /** What "Commit N files" covers: the Changes panel's filter for the cwd by default; the Git tab, which lists every change, passes 'all'. */
+  filter?: GitFilter;
 }
 
 const MAX_MESSAGE_HEIGHT = 96;
@@ -27,8 +29,9 @@ const handledRequests = new Set<number>();
  * A SrMh4 commit box: message field (bg, radius 8, 12 px), mono branch on the left and "Commit N files" on the right. The commit
  * covers the files the Changes filter shows (all changes, or only the staged / unstaged ones). ⌘↵ commits from the field.
  */
-export function CommitBox({ cwd, status, sessionTitle, className, focusable }: CommitBoxProps) {
-  const filter = useGitStore((s) => s.filter);
+export function CommitBox({ cwd, status, sessionTitle, className, focusable, filter: fixedFilter }: CommitBoxProps) {
+  const panelFilter = useGitFilter(cwd);
+  const filter = fixedFilter ?? panelFilter;
   const git = useGitStore((s) => s.byCwd[cwd] ?? EMPTY_GIT_STATE);
   const commit = useGitStore((s) => s.commit);
   const clearCommitError = useGitStore((s) => s.clearCommitError);
@@ -59,7 +62,7 @@ export function CommitBox({ cwd, status, sessionTitle, className, focusable }: C
   const run = async () => {
     if (plan.disabled) return;
     const count = plan.count;
-    const result = await commit(cwd, message.trim(), plan.paths);
+    const result = await commit(cwd, message.trim(), plan.paths, plan.staged ? { staged: true } : undefined);
     if (!result.ok) return;
     setDraft('');
     const on = status.branch ? ` on ${status.branch}` : '';
@@ -68,6 +71,8 @@ export function CommitBox({ cwd, status, sessionTitle, className, focusable }: C
       message: `Committed ${count} ${count === 1 ? 'file' : 'files'}${on}`,
       detail: [result.commit, message.trim().split('\n')[0]].filter(Boolean).join(' · '),
     });
+    // What git warned about (an embedded repository committed as a gitlink, an identity it made up) is worth seeing.
+    if (result.warnings?.length) pushNotice({ level: 'warn', message: 'Git warned about this commit', detail: result.warnings.join('\n') });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {

@@ -8,7 +8,9 @@ import { EventEmitter } from 'node:events';
 import { watch as fsWatch, promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { GitBranches, GitCommitResult, GitDiff, GitFileChange, GitFileStatus, GitInstallInfo, GitStatus, WorktreeInfo } from '@shared/models';
+import type {
+  GitBranches, GitCommitOptions, GitCommitResult, GitDiff, GitFileChange, GitFileStatus, GitInstallInfo, GitStatus, WorktreeInfo,
+} from '@shared/models';
 import { buildChildEnv } from '../env/childEnv';
 
 /** Runs `git <args>` in cwd. Resolves with the exit code (never rejects on a non-zero exit; rejects only when git cannot start). */
@@ -196,6 +198,63 @@ function statusLetter(e: StatusEntry): GitFileStatus {
 
 /** The worktree differs from the index for this entry, so a commit has to `add` it first. */
 const needsAdd = (e: StatusEntry): boolean => e.kind === '?' || e.kind === 'u' || e.xy[1] !== '.';
+
+interface IndexBackup { file: string; bytes: Buffer | null }
+
+/**
+ * Puts an index backup back the way git writes the index: into `index.lock` (created exclusively, so a git that holds the index is never
+ * overwritten) and renamed over the index. Retries briefly while another git holds the lock; false when it could not.
+ */
+async function restoreIndexFile(b: IndexBackup): Promise<boolean> {
+  const lock = `${b.file}.lock`;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let handle: fsp.FileHandle;
+    try {
+      handle = await fsp.open(lock, 'wx');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+      await new Promise((r) => setTimeout(r, 50));
+      continue;
+    }
+    try {
+      if (b.bytes) await handle.writeFile(b.bytes);
+      await handle.close();
+      if (b.bytes) await fsp.rename(lock, b.file);
+      else {
+        await fsp.rm(b.file, { force: true });
+        await fsp.rm(lock, { force: true });
+      }
+      return true;
+    } catch {
+      await handle.close().catch(() => undefined);
+      await fsp.rm(lock, { force: true }).catch(() => undefined);
+      return false;
+    }
+  }
+  return false;
+}
+
+/** A successful commit reports at most this many git warnings. */
+const MAX_COMMIT_WARNINGS = 6;
+
+/**
+ * Git's warnings worth showing after a commit: its `warning:` lines (not the hints under them), and a note when git made up the identity
+ * ("Your name and email address were configured automatically", with the committer it used).
+ */
+function gitWarnings(...outputs: string[]): string[] {
+  const out: string[] = [];
+  for (const text of outputs) {
+    for (const line of text.split('\n')) {
+      const m = /^warning:\s*(.+?)\s*$/.exec(line);
+      if (m && !out.includes(m[1]!)) out.push(m[1]!);
+    }
+    if (/configured automatically/i.test(text)) {
+      const who = /Committer:\s*(.+)/.exec(text)?.[1]?.trim();
+      out.push(`Git chose the author name and email by itself${who ? ` (${who})` : ''}. Set user.name and user.email to pick them.`);
+    }
+  }
+  return out;
+}
 
 interface LineCounts { additions: number; deletions: number; binary: boolean }
 
@@ -407,6 +466,7 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
         }
         const change: GitFileChange = {
           path: e.path, status: statusLetter(e), staged: e.kind !== '?' && e.kind !== 'u' && e.xy[0] !== '.',
+          unstaged: e.kind === '?' || e.kind === 'u' || e.xy[1] !== '.',
           additions: c?.additions ?? 0, deletions: c?.deletions ?? 0,
         };
         if (e.oldPath !== undefined) change.oldPath = e.oldPath;
@@ -467,20 +527,42 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
   }
 
   /**
-   * git.commit: stages then commits with the message on stdin (`commit -F -`); never pushes. Without `paths` (or when they cover every
-   * change): `add -A` + `commit`. With a subset: `add` for those paths whose working tree differs, then `commit --only -- <paths>`
-   * (a rename includes its origin), so other staged changes stay staged. Hooks run; a failure returns `{ok:false, error}`.
+   * git.commit: commits with the message on stdin (`commit -F -`); never pushes. Hooks run; a failure returns `{ok:false, error}`.
+   * - `staged`: exactly what is staged, as it is staged (`commit` with no add and no paths); nothing staged -> "Nothing is staged".
+   * - No `paths` (or paths covering every change): `add -A` + `commit`.
+   * - A subset: `add` for those paths whose working tree differs, then `commit --only -- <paths>` (a rename includes its origin), so other
+   *   staged changes stay staged.
+   * A commit that fails after its `add` puts the index file back as it was (copied before the add): a failed hook never changes what is
+   * staged. Git's warnings on a successful commit (an embedded repository added as a gitlink, an identity git set up by itself,
+   * line-ending conversions) come back in `warnings`.
    */
-  async commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult> {
+  async commit(cwd: string, message: string, paths?: string[], opts?: GitCommitOptions): Promise<GitCommitResult> {
     if (typeof message !== 'string' || !message.trim()) return { ok: false, error: 'Aborting commit due to empty commit message.' };
+    const stagedOnly = opts?.staged === true;
     let rels: string[] | undefined;
     try {
-      rels = paths?.map(repoRelative);
+      rels = stagedOnly ? undefined : paths?.map(repoRelative);
     } catch (e) {
       return { ok: false, error: errorText(e) };
     }
     const root = await this.repoRoot(cwd);
     if (!root) return { ok: false, error: 'Not a git repository' };
+
+    const warnings: string[] = [];
+    // `add` changes the index before the commit runs: when the commit then fails (a hook, signing), the index file goes back to the copy
+    // taken before, byte for byte, so the staging stays as the user left it (partly staged files, intent-to-add, skip-worktree bits).
+    let backup: IndexBackup | undefined;
+    let added = false;
+    const add = async (args: string[], o: { input?: string } = {}) => {
+      backup ??= await this.backupIndex(root);
+      const r = await this.run(root, args, { ...o, timeoutMs: COMMIT_TIMEOUT_MS });
+      added = true;
+      warnings.push(...gitWarnings(r.stderr));
+      return r;
+    };
+    const restoreIndex = async () => {
+      if (added && backup) await restoreIndexFile(backup);
+    };
 
     try {
       const st = await this.run(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--find-renames']);
@@ -495,41 +577,70 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
       }
 
       let commitArgs = ['commit', '-F', '-'];
-      if (!rels) {
-        const add = await this.run(root, ['add', '-A'], { timeoutMs: COMMIT_TIMEOUT_MS });
-        if (add.code !== 0) return { ok: false, error: outputError(add, 'git add') };
+      if (stagedOnly) {
+        if (!changed.some((e) => e.kind !== '?' && e.xy[0] !== '.')) return { ok: false, error: 'Nothing is staged' };
+      } else if (!rels) {
+        const r = await add(['add', '-A']);
+        if (r.code !== 0) {
+          await restoreIndex();
+          return { ok: false, error: outputError(r, 'git add') };
+        }
       } else {
         const wanted = new Set(rels.map((r) => r.replace(/\/$/, '')));
         const selected = changed.filter((e) => wanted.has(e.path.replace(/\/$/, '')) || (e.oldPath !== undefined && wanted.has(e.oldPath)));
         if (selected.length === 0) return { ok: false, error: 'nothing to commit: the selected files have no changes' };
         const toAdd = selected.filter(needsAdd).map((e) => e.path);
         if (toAdd.length > 0) {
-          const add = await this.run(root, ['--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'],
-            { input: toAdd.join('\0'), timeoutMs: COMMIT_TIMEOUT_MS });
-          if (add.code !== 0) return { ok: false, error: outputError(add, 'git add') };
+          const r = await add(['--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: toAdd.join('\0') });
+          if (r.code !== 0) {
+            await restoreIndex();
+            return { ok: false, error: outputError(r, 'git add') };
+          }
         }
         if (selected.length < changed.length) {
           // A path staged as new (or as a rename target) and then deleted from the working tree is in neither HEAD nor, after
           // the add, the index: `commit --only` would fail with "pathspec did not match". Its rename origin still commits.
           const vanished = (e: StatusEntry) => e.xy[1] === 'D' && (e.kind === '2' || e.xy[0] === 'A');
           const pathspec = [...new Set(selected.flatMap((e) => [...(e.oldPath !== undefined ? [e.oldPath] : []), ...(vanished(e) ? [] : [e.path])]))];
-          if (pathspec.length === 0) return { ok: false, error: 'nothing to commit: the selected files have no changes' };
+          if (pathspec.length === 0) {
+            await restoreIndex();
+            return { ok: false, error: 'nothing to commit: the selected files have no changes' };
+          }
           commitArgs = ['--literal-pathspecs', 'commit', '-F', '-', '--only', '--', ...pathspec];
         }
       }
 
       const input = message.endsWith('\n') ? message : `${message}\n`;
       const c = await this.run(root, commitArgs, { input, timeoutMs: COMMIT_TIMEOUT_MS });
-      if (c.code !== 0) return { ok: false, error: outputError(c, 'git commit') };
+      if (c.code !== 0) {
+        await restoreIndex();
+        return { ok: false, error: outputError(c, 'git commit') };
+      }
+      warnings.push(...gitWarnings(c.stderr, c.stdout));
       const summary = c.stdout.split('\n')[0]?.trim() || undefined;
       const sha = await this.run(root, ['rev-parse', '--short', 'HEAD']);
       const commit = sha.code === 0 ? sha.stdout.trim() : /^\[.*? (?:\(root-commit\) )?([0-9a-f]{4,})\]/.exec(summary ?? '')?.[1];
       const result: GitCommitResult = { ok: true };
       if (commit) result.commit = commit;
       if (summary) result.summary = summary;
+      const unique = [...new Set(warnings)];
+      if (unique.length) result.warnings = unique.length > MAX_COMMIT_WARNINGS ? [...unique.slice(0, MAX_COMMIT_WARNINGS), `…and ${unique.length - MAX_COMMIT_WARNINGS} more`] : unique;
       return result;
     } catch (e) {
+      await restoreIndex();
       return { ok: false, error: errorText(e) };
+    }
+  }
+
+  /** The repository's index file and its bytes (null: no index yet); undefined when either can't be read. */
+  private async backupIndex(root: string): Promise<IndexBackup | undefined> {
+    try {
+      const r = await this.run(root, ['rev-parse', '--git-path', 'index']);   // relative to root, or absolute in a linked worktree
+      if (r.code !== 0 || !r.stdout.trim()) return undefined;
+      const file = path.resolve(root, r.stdout.replace(/\n$/, ''));
+      return { file, bytes: await fsp.readFile(file).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return null; throw e; }) };
+    } catch {
+      return undefined;
     }
   }
 
@@ -727,12 +838,14 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
   private async startWatch(cwd: string, entry: WatchEntry): Promise<void> {
     let root = cwd;
     let gitDir: string | undefined;
+    let commonDir: string | undefined;
     try {
-      const r = await this.run(cwd, ['rev-parse', '--show-toplevel', '--absolute-git-dir']);
+      const r = await this.run(cwd, ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-common-dir']);
       if (r.code === 0) {
-        const [top, dir] = r.stdout.split('\n');
+        const [top, dir, common] = r.stdout.split('\n');
         if (top) root = top;
         if (dir) gitDir = dir;
+        if (common) commonDir = path.resolve(cwd, common);
       }
     } catch { /* not a repo or git missing: watch cwd itself */ }
     if (entry.closed) return;
@@ -747,6 +860,16 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
     };
     start(root, '');
     if (gitDir && path.relative(root, gitDir).startsWith('..')) start(gitDir, '.git/');
+    // A linked worktree's branches and remote-tracking refs live in the main repository's git dir: a fetch or a commit there changes
+    // ahead / behind here. Only ref changes count (not that checkout's index or objects).
+    if (gitDir && commonDir && path.resolve(commonDir) !== path.resolve(gitDir)) {
+      try {
+        entry.closers.push(this.watchFn(commonDir, (rel) => {
+          const p = rel.replace(/\\/g, '/');
+          if (p === 'packed-refs' || p.startsWith('refs/') || p.startsWith('reftable/')) this.schedule(cwd, entry);
+        }));
+      } catch { /* unwatchable dir: no events */ }
+    }
   }
 
   private schedule(cwd: string, entry: WatchEntry): void {

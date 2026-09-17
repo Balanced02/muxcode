@@ -357,7 +357,9 @@ export type GitFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';   // U = un
 export interface GitFileChange {
   path: string;                    // repo-root relative, posix separators
   oldPath?: string;                // renames/copies
-  status: GitFileStatus; staged: boolean;
+  status: GitFileStatus;
+  staged: boolean;                 // the index differs from HEAD for it
+  unstaged: boolean;               // the working tree differs from the index (untracked and conflicted files too); both for a partly staged file
   additions: number; deletions: number; binary?: boolean;
 }
 export interface GitStatus {
@@ -368,7 +370,12 @@ export interface GitStatus {
   error?: string;
 }
 export interface GitDiff { path: string; patch: string; truncated: boolean; binary: boolean }
-export interface GitCommitResult { ok: boolean; commit?: string; summary?: string; error?: string }
+export interface GitCommitResult {
+  ok: boolean; commit?: string; summary?: string; error?: string;
+  warnings?: string[];             // what git warned about on a successful commit (an embedded repository, an automatic identity, …)
+}
+/** git.commit options: `staged` commits exactly what is staged (no add, no paths). */
+export interface GitCommitOptions { staged?: boolean }
 export interface GitBranches { current?: string; local: string[] }
 export interface RecentRepo { path: string; name: string; branch?: string; lastCommitSubject?: string; lastCommitAt?: number }
 export interface FileEntry {

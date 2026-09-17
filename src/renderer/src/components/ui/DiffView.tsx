@@ -87,7 +87,7 @@ export function DiffView({
       {diff.binary ? (
         <div className="px-3 py-3 text-[12px] text-text-3">Binary file not shown</div>
       ) : rows.length === 0 ? (
-        <div className="px-3 py-3 text-[12px] text-text-3">No changes</div>
+        <div className="px-3 py-3 text-[12px] text-text-3">{diff.headerNotes?.join(' · ') ?? 'No changes'}</div>
       ) : (
         <div className="selectable overflow-auto py-1.5" style={expanded && maxHeight ? { maxHeight } : undefined}>
           <div className="min-w-max font-mono text-[11.5px] leading-[19px]">

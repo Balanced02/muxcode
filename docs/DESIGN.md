@@ -283,6 +283,9 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - Header: "Changes", a count badge, total `+126 −14`, filter and refresh icons.
   - Rows: status letter tile (`M` warning, `A` success, `D` error, 16 px mono), mono path with the directory in text-3 and filename in text, and `+x −y` on the right.
   - Commit box: message input, then mono branch on the left and a "Commit N files" secondary button on the right.
+  - The filter (All / Staged / Unstaged) belongs to the session's folder. A partly staged file is listed under both Staged and Unstaged; with Staged the button commits exactly what is staged (the rest of such a file stays an edit). The Git tab lists every file and its commit box always commits the listed files.
+  - A commit git warned about (an embedded repository, an identity git made up) shows a warning toast "Git warned about this commit" with git's warnings as the detail. A failed commit (a hook) leaves the staging as it was.
+  - A diff with no changed lines says what changed instead of "No changes": "Made executable (100644 → 100755)", "New empty file", "Deleted an empty file", "Renamed with no content changes".
 - **Terminal dock:**
   - `terminal-bg` background.
   - Header: terminal icon, `zsh` label and mono workspace name in text-3; `+`, split, maximise and collapse icons.

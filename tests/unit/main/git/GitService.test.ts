@@ -120,17 +120,18 @@ describe('status', () => {
 
     const files = byPath(st.files);
     expect(st.files).toHaveLength(Object.keys(files).length);   // one entry per path
-    expect(files['mod.txt']).toEqual({ path: 'mod.txt', status: 'M', staged: false, additions: 2, deletions: 1 });
-    expect(files['del.txt']).toEqual({ path: 'del.txt', status: 'D', staged: false, additions: 0, deletions: 2 });
-    expect(files['new.txt']).toEqual({ path: 'new.txt', oldPath: 'old.txt', status: 'R', staged: true, additions: 0, deletions: 0 });
+    expect(files['mod.txt']).toEqual({ path: 'mod.txt', status: 'M', staged: false, unstaged: true, additions: 2, deletions: 1 });
+    expect(files['del.txt']).toEqual({ path: 'del.txt', status: 'D', staged: false, unstaged: true, additions: 0, deletions: 2 });
+    expect(files['new.txt']).toEqual({ path: 'new.txt', oldPath: 'old.txt', status: 'R', staged: true, unstaged: false, additions: 0, deletions: 0 });
     expect(files['old.txt']).toBeUndefined();
-    expect(files['both.txt']).toEqual({ path: 'both.txt', status: 'M', staged: true, additions: 2, deletions: 0 });   // vs HEAD, not staged+unstaged sums
-    expect(files['gone.txt']).toEqual({ path: 'gone.txt', status: 'D', staged: true, additions: 0, deletions: 1 });
-    expect(files['added.txt']).toEqual({ path: 'added.txt', status: 'A', staged: true, additions: 1, deletions: 0 });
-    expect(files['img.bin']).toEqual({ path: 'img.bin', status: 'M', staged: false, additions: 0, deletions: 0, binary: true });
-    expect(files['untracked.txt']).toEqual({ path: 'untracked.txt', status: '?', staged: false, additions: 3, deletions: 0 });
-    expect(files['sub/deep/n.txt']).toEqual({ path: 'sub/deep/n.txt', status: '?', staged: false, additions: 1, deletions: 0 });
-    expect(files['new.bin']).toEqual({ path: 'new.bin', status: '?', staged: false, additions: 0, deletions: 0, binary: true });
+    // vs HEAD, not staged+unstaged sums; staged, then edited again: in both lists
+    expect(files['both.txt']).toEqual({ path: 'both.txt', status: 'M', staged: true, unstaged: true, additions: 2, deletions: 0 });
+    expect(files['gone.txt']).toEqual({ path: 'gone.txt', status: 'D', staged: true, unstaged: false, additions: 0, deletions: 1 });
+    expect(files['added.txt']).toEqual({ path: 'added.txt', status: 'A', staged: true, unstaged: false, additions: 1, deletions: 0 });
+    expect(files['img.bin']).toEqual({ path: 'img.bin', status: 'M', staged: false, unstaged: true, additions: 0, deletions: 0, binary: true });
+    expect(files['untracked.txt']).toEqual({ path: 'untracked.txt', status: '?', staged: false, unstaged: true, additions: 3, deletions: 0 });
+    expect(files['sub/deep/n.txt']).toEqual({ path: 'sub/deep/n.txt', status: '?', staged: false, unstaged: true, additions: 1, deletions: 0 });
+    expect(files['new.bin']).toEqual({ path: 'new.bin', status: '?', staged: false, unstaged: true, additions: 0, deletions: 0, binary: true });
     expect(files['dir with space/file one.txt']).toMatchObject({ status: 'M', additions: 1, deletions: 0 });
 
     expect(st.additions).toBe(st.files.reduce((n, f) => n + f.additions, 0));
@@ -169,8 +170,8 @@ describe('status', () => {
     expect(st.head).toBeUndefined();
     expect(st.branch).toBe('main');
     expect(byPath(st.files)).toEqual({
-      'a.txt': { path: 'a.txt', status: 'A', staged: true, additions: 2, deletions: 0 },
-      'b.txt': { path: 'b.txt', status: '?', staged: false, additions: 1, deletions: 0 },
+      'a.txt': { path: 'a.txt', status: 'A', staged: true, unstaged: true, additions: 2, deletions: 0 },
+      'b.txt': { path: 'b.txt', status: '?', staged: false, unstaged: true, additions: 1, deletions: 0 },
     });
   });
 
@@ -327,7 +328,7 @@ describe('commit', () => {
     expect(fx.git(repo, ['show', '-M', '--name-status', '--format=', 'HEAD']).trim().split('\n').sort())
       .toEqual(['A\tc.txt', 'D\tgone.txt', 'M\ta.txt', 'R100\told.txt\tnew.txt']);
     const left = (await service().status(repo)).files;
-    expect(left).toEqual([{ path: 'b.txt', status: 'M', staged: true, additions: 1, deletions: 0 }]);
+    expect(left).toEqual([{ path: 'b.txt', status: 'M', staged: true, unstaged: false, additions: 1, deletions: 0 }]);
   });
 
   it('returns hook failures as {ok:false, error} and leaves HEAD alone', async () => {
@@ -610,7 +611,7 @@ describe('watch', () => {
     expect(watchers).toEqual([]);
   });
 
-  it('watches the repo root for a subdirectory cwd and a linked worktree git dir outside the worktree', async () => {
+  it('watches the repo root for a subdirectory cwd; a linked worktree: its git dir and the refs of the main repository', async () => {
     const repo = fx.initRepo(uniq('watch-wt'), { 'src/a.ts': 'a\n' });
     const { watchers, watch } = fakeWatch();
     const s = service({ watch, watchDebounceMs: 20 });
@@ -624,13 +625,23 @@ describe('watch', () => {
 
     const wt = await s.addWorktree({ repo, branch: 'session/watch', root: path.join(fx.dir, uniq('worktrees')) });
     s.watch(wt.path);
-    await vi.waitFor(() => expect(watchers).toHaveLength(3));
+    await vi.waitFor(() => expect(watchers).toHaveLength(4));
     expect(watchers[1].dir).toBe(wt.path);
     expect(watchers[2].dir).toBe(path.join(repo, '.git', 'worktrees', path.basename(wt.path)));
+    expect(watchers[3].dir).toBe(path.join(repo, '.git'));
     watchers[2].cb('index');
     await vi.waitFor(() => expect(events).toEqual([wt.path]));
     watchers[0].cb('src/a.ts');
     await vi.waitFor(() => expect(events).toEqual([wt.path, sub]));
+
+    // The main repository's git dir: a fetch there (remote-tracking refs, packed refs) refreshes the worktree; its index and objects don't.
+    for (const noise of ['index', 'objects/ab/cdef', 'logs/HEAD', 'FETCH_HEAD', 'worktrees/other/index']) watchers[3].cb(noise);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(events).toEqual([wt.path, sub]);
+    watchers[3].cb('refs/remotes/origin/main');
+    await vi.waitFor(() => expect(events).toEqual([wt.path, sub, wt.path]));
+    watchers[3].cb('packed-refs');
+    await vi.waitFor(() => expect(events).toEqual([wt.path, sub, wt.path, wt.path]));
   });
 
   it('default recursive fs.watch reports real file changes', async () => {
@@ -654,6 +665,6 @@ describe('symlinks in status', () => {
     const outside = fx.write(fx.dir, `${uniq('outside')}/big.txt`, 'x\n'.repeat(100));
     symlinkSync(outside, path.join(repo, 'link.txt'));
     const st = await service().status(repo);
-    expect(st.files).toEqual([{ path: 'link.txt', status: '?', staged: false, additions: 1, deletions: 0 }]);
+    expect(st.files).toEqual([{ path: 'link.txt', status: '?', staged: false, unstaged: true, additions: 1, deletions: 0 }]);
   });
 });

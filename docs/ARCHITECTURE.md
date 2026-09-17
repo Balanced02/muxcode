@@ -468,7 +468,9 @@ export type GitFileStatus = 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';   // U = un
 export interface GitFileChange {
   path: string;                    // repo-root relative, posix separators
   oldPath?: string;                // renames/copies
-  status: GitFileStatus; staged: boolean;
+  status: GitFileStatus;
+  staged: boolean;                 // the index differs from HEAD for it
+  unstaged: boolean;               // the working tree differs from the index (untracked and conflicted files too); both for a partly staged file
   additions: number; deletions: number; binary?: boolean;
 }
 export interface GitStatus {
@@ -479,7 +481,12 @@ export interface GitStatus {
   error?: string;
 }
 export interface GitDiff { path: string; patch: string; truncated: boolean; binary: boolean }
-export interface GitCommitResult { ok: boolean; commit?: string; summary?: string; error?: string }
+export interface GitCommitResult {
+  ok: boolean; commit?: string; summary?: string; error?: string;
+  warnings?: string[];             // what git warned about on a successful commit (an embedded repository, an automatic identity, …)
+}
+/** git.commit options: `staged` commits exactly what is staged (no add, no paths). */
+export interface GitCommitOptions { staged?: boolean }
 export interface GitBranches { current?: string; local: string[] }
 export interface RecentRepo { path: string; name: string; branch?: string; lastCommitSubject?: string; lastCommitAt?: number }
 export interface FileEntry {
@@ -883,7 +890,7 @@ export interface MuxApi {
   git: {
     status(cwd: string): Promise<GitStatus>;
     diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;
-    commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;   // stages paths (or all changes), commits; never pushes
+    commit(cwd: string, message: string, paths?: string[], opts?: GitCommitOptions): Promise<GitCommitResult>;   // stages paths (or all changes), commits; opts.staged: exactly what is staged; never pushes
     branches(cwd: string): Promise<GitBranches>;
     removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;  // app-created only; changed or ignored files need force + the reviewed lists
     previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;       // what removal deletes (the UI confirms with it)
@@ -1694,6 +1701,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   refreshHistory(conversationId: string): Promise<void>;              // a loaded idle session re-reads a changed history (reset) and syncs its idle state; never rejects
   loadEarlier(conversationId: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>;   // conversations.loadEarlier
   previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;   // git.previewRemoveWorktree
+  noteGitStatus(cwd: string, status: GitStatus): void;                // git.status answers: summaries use them; summaries.changed when the counts change
   assertWorktreeRemovable(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // no force: rejects changed or ignored files; force: rejects any not in opts.expected
   assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): { mode: HandoffMode; to: Account; fromId: string | undefined };   // continueOn's checks, no side effects
   activeTimerCount(): number;                                          // test seam
@@ -1776,7 +1784,11 @@ with `handoffMode` → `account_switch` item → log `account_switched` ("Switch
 hasUncommittedChanges: the cwd has uncommitted changes && lastTurnMadeEdits(items) })` (only the session whose last turn edited files is
 "Ready to review"; the others sharing that folder stay idle), `activity = missionActivity(items, live)` (items of loaded conversations only), `accountId` =
 `store.currentAccountId`, `branch` = worktree branch else `GitService.status(cwd).branch`, `changes` from that status (one call per
-distinct cwd). Emits `summaries.changed`, debounced ~500 ms, when a phase, item or git state changes.
+distinct cwd, cached 15 s and dropped on `git.changed`). Emits `summaries.changed`, debounced ~500 ms, when a phase, item or git state changes.
+`noteGitStatus(cwd, status)` (called by the `git.status` handler) makes a status the renderer loaded the cached one, and schedules
+`summaries.changed` when a session in that folder would show other counts or another branch (not when they are the same): the toolbar's
+Git count, Mission Control and the palette follow what the Changes panel, the Git tab, Home and Mission Control's watches load, also for a
+folder nobody watched while it changed.
 
 **removeWorktree.** App-created worktrees only (`worktree.createdByApp`). `assertWorktreeRemovable(id, opts)` runs before anything stops.
 Without `force` it rejects a worktree with changed or ignored files ("Removing this worktree deletes 2 changed files and 3 ignored entries
@@ -2212,8 +2224,8 @@ walks `IPC_CHANNELS`):
 | `conversations.remove` | close its terminals, `await sessions.remove(id)` |
 | `conversations.continueOn` | `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` + activity `account_switched`; other modes → `sessions.assertCanContinueOn` first (a refused handoff closes nothing), then close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
 | every other `conversations.*` | SessionManager method of the same name (sync `scheduleResumeAtReset`, `cancelScheduledResume`, `terminalCommand` wrapped) |
-| `git.status/diff/branches/watch/unwatch` | GitService (cwd guard; per-window watch refs) |
-| `git.commit` | `git.status` first (branch, file count), `git.commit`; on `ok` activity `committed` "Committed N files on <branch>" (N = `paths.length` or the files in that status) |
+| `git.status/diff/branches/watch/unwatch` | GitService (cwd guard; per-window watch refs); `git.status` also passes its answer to `sessions.noteGitStatus(cwd, status)` |
+| `git.commit` | `git.status` first (branch, file count), `git.commit(cwd, message, paths, { staged })`; on `ok` activity `committed` "Committed N files on <branch>" (N = the staged files in that status for `opts.staged`, else `paths.length` or the files in that status) |
 | `git.removeWorktree` | `sessions.assertWorktreeRemovable(id, opts)` first (nothing stops for a refused removal: without `force` changed or ignored files, with `force` any path not in `opts.expected`); then close the conversation's terminals (they run in the folder that goes away) and `sessions.removeWorktree(id, opts)` (checks again after the stop) |
 | `git.previewRemoveWorktree` | `sessions.previewRemoveWorktree` |
 | `files.*` | FileService (cwd guard) |
@@ -2275,7 +2287,7 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
   repoRoot(cwd: string): Promise<string | null>;                             // `rev-parse --show-toplevel`
   status(cwd: string): Promise<GitStatus>;                                   // git.status
   diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;          // git.diff
-  commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;       // git.commit
+  commit(cwd: string, message: string, paths?: string[], opts?: GitCommitOptions): Promise<GitCommitResult>;   // git.commit
   branches(cwd: string): Promise<GitBranches>;                               // git.branches
   lastCommit(cwd: string): Promise<{ subject: string; at: number } | null>;  // `log -1 --format=%s%x00%ct` (at in ms)
   listFiles(cwd: string): Promise<string[]>;                                 // `ls-files --cached --others --exclude-standard -z`, cwd-relative
@@ -2297,7 +2309,8 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
   names, URLs) are passed after `--` (with `--literal-pathspecs`) or validated so they cannot be read as options (a branch or URL starting with `-` is rejected).
 - **status:** `status --porcelain=v2 --branch -z --untracked-files=all --find-renames` + `diff --numstat -z -M HEAD` (the empty tree when
   there is no HEAD, so unstaged edits of added files count too), run at the repo root. One `GitFileChange` per path (a tracked entry wins over
-  an untracked one); `staged` = the index differs from HEAD; additions/deletions are working tree vs HEAD; untracked files count their lines as
+  an untracked one); `staged` = the index differs from HEAD; `unstaged` = the working tree differs from the index (always for untracked and
+  conflicted files; a partly staged file is both); additions/deletions are working tree vs HEAD; untracked files count their lines as
   additions (regular files, first 2 MB, first 2 000 files; a symlink counts 1 and is never followed); binaries are 0/0 with `binary: true`.
   A staged rename whose working-tree content is no longer similar keeps the origin's deleted lines in its counts. `head` is the 7-char abbreviation. Outside a repo: `{ isRepo: false, ahead: 0, behind: 0, files: [], additions: 0, deletions: 0 }`, no throw.
 - **diff:** `staged: true` → `diff --cached` (HEAD vs index), `staged: false` → `diff` (index vs working tree), omitted → `diff HEAD`
@@ -2306,9 +2319,17 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
   line at a UTF-8 character boundary) with `truncated: true`.
 - **commit:** without `paths` (or when they cover every change): `add -A`, then `commit -F -` with the message on stdin. With a subset:
   `add -A` for the selected paths whose working tree differs, then `commit -F - --only -- <paths + rename origins>`, so other staged changes
-  stay staged (a path staged as new or as a rename target and then deleted is left out of `--only`: it is in neither HEAD nor the index). Hooks run; a failure returns `{ ok: false, error: stderr || stdout }` (staged files stay staged). Empty message or nothing to
+  stay staged (a path staged as new or as a rename target and then deleted is left out of `--only`: it is in neither HEAD nor the index).
+  `opts.staged` (the Changes panel's Staged filter): a plain `commit -F -` of the index as it is, `paths` ignored, no `add`: a partly staged
+  file commits its staged part and keeps the rest as an edit; nothing staged → `ok: false` "Nothing is staged".
+  Hooks run; a failure returns `{ ok: false, error: stderr || stdout }`. A commit that fails after `add` changed the index (a hook, signing)
+  puts the index file back as it was before, byte for byte (copied before the `add`, written back through `index.lock` and a rename): partly
+  staged files, intent-to-add entries and skip-worktree bits stay as the user left them. Empty message or nothing to
   commit → `ok: false` without committing. A commit that would include a conflicted (unmerged) file returns `ok: false` ("Resolve the
   merge conflict in <path> before committing") without staging anything: `add` would mark it resolved and commit its markers. `summary` is the first line of stdout; `commit` = `rev-parse --short HEAD`.
+  `warnings` (successful commits): git's `warning:` lines from `add` and `commit` (not the `hint:` lines under them, deduped, at most 6 plus
+  "…and N more"), and "Git chose the author name and email by itself (<committer>). Set user.name and user.email to pick them." when git
+  made up the identity ("configured automatically").
 - **Worktrees:** `worktree add -b <branch> -- <root>/<repoName>/<branchSlug> <base>` (branchSlug = branch with `/` → `-`; `-2`, `-3`, … when
   that dir exists; adds are serialised per `<root>/<repoName>`, and when the dir appears between the check and the add the next suffix is tried),
   `worktree list --porcelain -z`, `worktree remove [--force]` (git refuses modified or untracked files without force; the branch is kept).
@@ -2319,9 +2340,11 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
   --porcelain=v2 -z -uall` plus `ignoredFiles` (rejects outside a worktree).
   `worktree add -b` creates the branch before it checks the target, so a failed add deletes the branch it created (never an existing one).
 - **clone:** `clone -- <url> <parentDir>/<name from url>`; rejects when the target exists.
-- **Watching:** a ref-counted, debounced recursive watch on the repo root, plus a linked worktree's git dir (it lives outside the worktree),
-  ignoring `.git/objects`, `.git/logs`, `.git/fsmonitor--daemon` and `node_modules`, emits `'changed'` with the watched cwd (at the latest
-  4 debounce periods into a steady stream of changes). The renderer calls `git.watch` for the session on screen and `git.unwatch` when it leaves.
+- **Watching:** a ref-counted, debounced recursive watch on the repo root, plus a linked worktree's git dir (it lives outside the worktree)
+  and the main repository's git dir for ref changes only (`refs/…`, `packed-refs`, `reftable/…`: a fetch or commit in the main checkout changes
+  the worktree's ahead / behind), ignoring `.git/objects`, `.git/logs`, `.git/fsmonitor--daemon` and `node_modules`, emits `'changed'` with the
+  watched cwd (at the latest 4 debounce periods into a steady stream of changes). The renderer calls `git.watch` for the session on screen
+  (and for Mission Control's folders) and `git.unwatch` when it leaves.
 - Tests use temp git repos (with `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` pointed at temp files) or an injected `exec`.
 
 ### 5.12 Files (`files/FileService.ts`)
@@ -2631,7 +2654,12 @@ Overlays: the command palette (⌘K, A `hDHZ0`), the account switcher (⌘⇧A, 
 Renderer data rules (v2):
 - Account badges use `Account.monogram` + `Account.color`; status text and dimming come from `accountAvailability()` (§2b), never ad-hoc checks.
 - Sidebar, home and Mission Control render `projects.summaries()` and patch it from `summaries.changed`; the Changes panel renders
-  `git.status(cwd)` and refetches on `git.changed` while `git.watch(cwd)` is active.
+  `git.status(cwd)` and refetches on `git.changed` while `git.watch(cwd)` is active. Counts stay current because every `git.status` updates
+  the summaries in main (§5.8 `noteGitStatus`): the session view watches its folder even with the right panel hidden (its toolbar's Git count
+  reads the loaded status first), Mission Control watches the folders of its first 16 distinct sessions (`useGitWatches`), and a project's
+  overview loads its worktree sessions' folders (`useGitSummaries`). A `conversation.updated` for a conversation not listed yet (a new
+  session: it arrives before `conversations.create` answers) adds a provisional summary `{ conversation, status: 'idle', accountId?, branch? }`
+  once summaries have loaded, so the sidebar and the session's panels have it before `summaries.changed`.
 - The drop zone gets a folder path with `window.mux.pathForFile(file)` and then calls `projects.add`; "paste a Git URL" calls `projects.clone`.
 - The handoff screen is `conversations.handoffPreview` → (optional `regenerateHandoffSummary`) → `continueOn({ mode, package, … })`.
 - Routines page (DESIGN §6.11): the sidebar's "Routines" row (after Accounts; trailing count of active routines) and the palette's
@@ -2692,11 +2720,14 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   As implemented, the dock also steps aside while this session's Terminal tab is on screen. `terminalOpen` is left as it is, and a 32 px bar under the Changes pane moves the terminal back. The same bar shows while the dock is hidden, and a click or ⌘J reopens it.
 - **Panels state (renderer-panels, additive).**
   - `state/gitStore.ts`:
-    - `useGitStatus(cwd)` watches the cwd while mounted: a ref-counted `git.watch`/`unwatch`, one `git.status` load, and a refetch 250 ms after a burst of `git.changed`. It returns `{ status?, loadStatus, refreshing, error?, version, committing, commitError? }`.
-    - `useGitStore`: `filter` (`all`/`staged`/`unstaged`, shared by the Changes panel and the commit box), `load`, `commit(cwd, message, paths?)` (never throws; a failure sets `commitError` with ANSI escapes stripped; one commit per cwd at a time, a second call resolves `{ ok: false, error: COMMIT_IN_PROGRESS }` without calling git), `loadDiff`.
+    - `useGitStatus(cwd)` watches the cwd while mounted: a ref-counted `git.watch`/`unwatch`, a `git.status` load (skipped when the cwd is already watched and loaded), and a refetch 250 ms after a burst of `git.changed`. It returns `{ status?, loadStatus, refreshing, error?, version, committing, commitError? }`.
+    - `useGitWatch(cwd)` (the same watch without subscribing to the state), `useGitWatches(cwds)` (the first `GIT_WATCH_MANY_MAX` 16 distinct folders; only folders that join or leave the list are watched or released), `useGitChangeCount(cwd)` (files in the loaded status; undefined before it loads and outside a repository).
+    - `useGitStore`: `filters` per cwd (`all`/`staged`/`unstaged`; `setFilter(cwd, filter)`, `useGitFilter(cwd)`: a session's filter never carries into another folder), `load`, `commit(cwd, message, paths?, opts?)` (never throws; a failure sets `commitError` with ANSI escapes stripped; one commit per cwd at a time, a second call resolves `{ ok: false, error: COMMIT_IN_PROGRESS }` without calling git), `loadDiff`.
+    - `filterChanges`: `staged` lists `staged` files, `unstaged` lists `unstaged` files (a partly staged file is in both).
     - Pure helpers: `filterChanges`, `sumChanges`, `splitChangePath`, `printablePath`, `cleanGitOutput`, `changeStats`, `commitPlan`, `suggestCommitMessage`.
-    - `CommitBox {cwd, status, sessionTitle?, className?, focusable?}`: a `focusable` box (the Git tab's) focuses its message once per `uiStore.focusCommitMessage()` request, also when it mounts right after the request.
-    - `commitPlan` passes the listed files' paths, so a file that changed after the last refresh is never committed unseen; only filter `all` with more than `COMMIT_EXPLICIT_PATHS_LIMIT` (1000) files commits every change.
+    - `CommitBox {cwd, status, sessionTitle?, className?, focusable?, filter?}`: a `focusable` box (the Git tab's) focuses its message once per `uiStore.focusCommitMessage()` request, also when it mounts right after the request. `filter` defaults to the cwd's Changes filter; the Git tab passes `all` (it lists every file). A successful commit with `warnings` shows a warning notice "Git warned about this commit" with them as its detail.
+    - `commitPlan` passes the listed files' paths, so a file that changed after the last refresh is never committed unseen; only filter `all` with more than `COMMIT_EXPLICIT_PATHS_LIMIT` (1000) files commits every change. Filter `staged` plans `{ staged: true }` without paths: the commit takes the index as it is.
+    - `ui/DiffView` shows `ParsedDiff.headerNotes` for a patch without content lines instead of "No changes": "Made executable (100644 → 100755)" / "No longer executable (…)" / "File mode changed (…)", "New empty file", "Deleted an empty file", "Renamed with no content changes". The Git tab's diff says "Renamed from <old path>" above a renamed file's diff and tildifies the folder of "Not a git repository".
   - The Changes list renders only the rows in view once it has more than 150 files (`visibleChangeRange`); ↑/↓/PageUp/PageDown/Home/End and the drawer's previous / next scroll unrendered rows in.
   - `state/terminalStore.ts`: terminal sessions per conversation outlive their views, so hiding the dock or switching tabs keeps the shell running.
     - Actions: `open(conversationId, kind?, { cols, rows, activate })` allows one `claude` terminal per conversation; `reopen`, `close`, `closeAll(conversationId)`, `write`, `resize`, `setActive`, `toggleSplit`, `dismissLimit`.
@@ -3257,3 +3288,11 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   and the `closeTab` menu action; §5.10 `ElectronBindings.trashItem` and the File menu (Close Tab ⌘W, Close Window ⌘⇧W); §5.12 editing;
   §6 the Files tab editor (tree actions, editor store, buffers, Monaco, conflicts with changes on disk, unsaved-changes guard, keys). DESIGN
   §6.12 and the shortcut table.
+
+### 9.10 Git changes fixes (QA pass)
+- §2 `GitFileChange.unstaged`, `GitCommitResult.warnings`, `GitCommitOptions`; §4 `git.commit(cwd, message, paths?, opts?)` and the
+  `git.status` / `git.commit` handlers; §5.8 `noteGitStatus` and summaries freshness; §5.11 status `unstaged`, the Staged-only commit,
+  the index put back after a failed commit, commit warnings, and the watch on the main repository's refs for a linked worktree; §6 the
+  per-cwd Changes filter, `useGitWatch` / `useGitWatches` / `useGitChangeCount`, the session view's and Mission Control's watches, the
+  provisional summary of a new session (the Changes panel also takes the conversation from the open session), `CommitBox` `filter` and
+  its warning notice, `DiffView` header notes, the Git tab's "Renamed from". DESIGN §6.1 Changes panel.

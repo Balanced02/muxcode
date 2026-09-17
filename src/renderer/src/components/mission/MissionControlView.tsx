@@ -13,6 +13,7 @@ import { MINUS } from '../../lib/format';
 import { fadeMaskStyle, useOverflowEdges } from '../../lib/overflowFade';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
+import { useGitWatches } from '../../state/gitStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
@@ -76,6 +77,8 @@ export function MissionControlView() {
   useEffect(() => {
     if (useProjectsStore.getState().status.summaries === 'idle') void useProjectsStore.getState().loadSummaries();
   }, []);
+  // The cards' "N files · +a −d" follow their folders while Mission Control is open (the statuses loaded here update summaries in main).
+  useGitWatches(summaries.map((s) => s.conversation.cwd));
   useEffect(() => {
     setSyncedAt(Date.now());
   }, [summaries]);

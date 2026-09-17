@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 // gitStore: status loads, git.changed debounce while watched, ref-counted watch, commits, and the pure Changes helpers.
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitFileChange, GitStatus } from '@shared/models';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { emitLocalMuxEvent } from '../../../../src/renderer/src/lib/events';
 import {
-  changeStats, COMMIT_EXPLICIT_PATHS_LIMIT, commitPlan, filterChanges, GIT_REFRESH_DEBOUNCE_MS, resetGitStoreForTests, splitChangePath, suggestCommitMessage,
-  sumChanges, useGitStore,
+  changeStats, COMMIT_EXPLICIT_PATHS_LIMIT, commitPlan, filterChanges, GIT_REFRESH_DEBOUNCE_MS, GIT_WATCH_MANY_MAX, resetGitStoreForTests, splitChangePath,
+  suggestCommitMessage, sumChanges, useGitChangeCount, useGitStore, useGitWatches,
 } from '../../../../src/renderer/src/state/gitStore';
 
 const CWD = '/Users/alex/Projects/harbor';
-const change = (path: string, o: Partial<GitFileChange> = {}): GitFileChange => ({ path, status: 'M', staged: false, additions: 1, deletions: 0, ...o });
+const change = (path: string, o: Partial<GitFileChange> = {}): GitFileChange => ({ path, status: 'M', staged: false, unstaged: !o.staged, additions: 1, deletions: 0, ...o });
 const status = (files: GitFileChange[], o: Partial<GitStatus> = {}): GitStatus => ({
   isRepo: true, root: CWD, branch: 'feature/carer-home', ahead: 0, behind: 0, files, ...sumChanges(files), ...o,
 });
@@ -50,6 +51,10 @@ describe('change rows: path splitting and stats', () => {
     expect(filterChanges(files, 'staged').map((f) => f.path)).toEqual(['a.ts', 'c.ts']);
     expect(filterChanges(files, 'unstaged').map((f) => f.path)).toEqual(['b.ts']);
     expect(sumChanges(filterChanges(files, 'staged'))).toEqual({ additions: 3, deletions: 3 });
+    // A partly staged file (staged, then edited again) is in both lists.
+    const partly = [...files, change('d.ts', { staged: true, unstaged: true })];
+    expect(filterChanges(partly, 'staged').map((f) => f.path)).toEqual(['a.ts', 'c.ts', 'd.ts']);
+    expect(filterChanges(partly, 'unstaged').map((f) => f.path)).toEqual(['b.ts', 'd.ts']);
   });
 });
 
@@ -65,9 +70,9 @@ describe('commit button: disabled / enabled', () => {
     expect(commitPlan({ status: status(many), filter: 'unstaged', message: 'x', committing: false }).paths).toHaveLength(many.length);
   });
 
-  it('commits only the filtered files with their paths', () => {
-    expect(commitPlan({ status: status(files), filter: 'staged', message: 'x', committing: false })).toMatchObject({
-      count: 1, paths: ['src/a.ts'], disabled: false, label: 'Commit 1 file',
+  it('staged commits exactly what is staged (no paths: never the working tree of those files); unstaged commits the listed paths', () => {
+    expect(commitPlan({ status: status(files), filter: 'staged', message: 'x', committing: false })).toEqual({
+      count: 1, staged: true, disabled: false, reason: undefined, label: 'Commit 1 file',
     });
     expect(commitPlan({ status: status(files), filter: 'unstaged', message: 'x', committing: false })).toMatchObject({
       count: 2, paths: ['src/b.ts', 'src/c.ts'], disabled: false,
@@ -163,6 +168,46 @@ describe('gitStore loads and live refresh', () => {
     b();
     expect(unwatchApi).toHaveBeenCalledTimes(1);
     expect(unwatchApi).toHaveBeenCalledWith(CWD);
+  });
+
+  it('a second view watching a loaded cwd runs no git; the change count reads the loaded status', async () => {
+    const statusSpy = vi.spyOn(api.git, 'status').mockResolvedValue(status([change('a.ts'), change('b.ts')]));
+    vi.spyOn(api.git, 'watch').mockResolvedValue(undefined);
+    vi.spyOn(api.git, 'unwatch').mockResolvedValue(undefined);
+    const count = renderHook(() => useGitChangeCount(CWD));
+    expect(count.result.current).toBeUndefined();
+    const a = git().watch(CWD);
+    await vi.waitFor(() => expect(count.result.current).toBe(2));
+    const b = git().watch(CWD);
+    expect(statusSpy).toHaveBeenCalledTimes(1);
+    a();
+    b();
+    act(() => git().byCwd[CWD] && useGitStore.setState({ byCwd: { [CWD]: { ...git().byCwd[CWD]!, status: status([], { isRepo: false }) } } }));
+    expect(count.result.current).toBeUndefined();   // outside a repository: no count
+  });
+
+  it('useGitWatches watches the first folders of the list and, when the list changes, only the folders that join or leave', async () => {
+    vi.spyOn(api.git, 'status').mockResolvedValue(status([]));
+    const watchApi = vi.spyOn(api.git, 'watch').mockResolvedValue(undefined);
+    const unwatchApi = vi.spyOn(api.git, 'unwatch').mockResolvedValue(undefined);
+    const folders = Array.from({ length: GIT_WATCH_MANY_MAX + 4 }, (_, i) => `/Users/alex/Projects/p${String(i).padStart(2, '0')}`);
+    const watched = () => watchApi.mock.calls.map(([cwd]) => cwd).sort();
+    const hook = renderHook(({ cwds }) => useGitWatches(cwds), { initialProps: { cwds: [...folders, folders[0]!] } });
+    expect(watched()).toEqual(folders.slice(0, GIT_WATCH_MANY_MAX));
+
+    hook.rerender({ cwds: folders.slice(0, GIT_WATCH_MANY_MAX).reverse() });   // same folders, another order
+    expect(watchApi).toHaveBeenCalledTimes(GIT_WATCH_MANY_MAX);
+    expect(unwatchApi).not.toHaveBeenCalled();
+
+    const last = folders.at(-1)!;
+    hook.rerender({ cwds: [last, ...folders.slice(1, GIT_WATCH_MANY_MAX)] });   // p00 leaves, the last one joins
+    expect(unwatchApi.mock.calls).toEqual([[folders[0]]]);
+    expect(watchApi).toHaveBeenLastCalledWith(last);
+    expect(watchApi).toHaveBeenCalledTimes(GIT_WATCH_MANY_MAX + 1);
+
+    hook.unmount();
+    expect(unwatchApi).toHaveBeenCalledTimes(GIT_WATCH_MANY_MAX + 1);
+    expect(new Set(unwatchApi.mock.calls.map(([cwd]) => cwd)).size).toBe(GIT_WATCH_MANY_MAX + 1);
   });
 
   it('commit: success reloads the status; hook output and rejections become commitError', async () => {

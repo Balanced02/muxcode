@@ -15,7 +15,7 @@ import type {
   WorktreeInfo, WorktreeRemovalPreview,
 } from '@shared/models';
 import type {
-  AccountModel, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
+  AccountModel, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
   SlashCommandInfo, SwitchEffort, SwitchWarningKind,
 } from '@shared/models';
 import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
@@ -159,10 +159,11 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
       kind: 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created' | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran';
       text: string; projectId?: string; conversationId?: string; accountId?: string }>();
     expectTypeOf<GitStatus>().toEqualTypeOf<{ isRepo: boolean; root?: string; branch?: string; head?: string; upstream?: string; ahead: number; behind: number;
-      files: { path: string; oldPath?: string; status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?'; staged: boolean; additions: number; deletions: number; binary?: boolean }[];
+      files: { path: string; oldPath?: string; status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?'; staged: boolean; unstaged: boolean; additions: number; deletions: number; binary?: boolean }[];
       additions: number; deletions: number; error?: string }>();
     expectTypeOf<GitDiff>().toEqualTypeOf<{ path: string; patch: string; truncated: boolean; binary: boolean }>();
-    expectTypeOf<GitCommitResult>().toEqualTypeOf<{ ok: boolean; commit?: string; summary?: string; error?: string }>();
+    expectTypeOf<GitCommitResult>().toEqualTypeOf<{ ok: boolean; commit?: string; summary?: string; error?: string; warnings?: string[] }>();
+    expectTypeOf<GitCommitOptions>().toEqualTypeOf<{ staged?: boolean }>();
     expectTypeOf<GitBranches>().toEqualTypeOf<{ current?: string; local: string[] }>();
     expectTypeOf<RecentRepo>().toEqualTypeOf<{ path: string; name: string; branch?: string; lastCommitSubject?: string; lastCommitAt?: number }>();
     expectTypeOf<FileEntry>().toEqualTypeOf<{ path: string; name: string; type: 'file' | 'dir'; size?: number; ignored?: boolean }>();
@@ -246,7 +247,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<MuxApi['git']>().toEqualTypeOf<{
       status(cwd: string): Promise<GitStatus>;
       diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;
-      commit(cwd: string, message: string, paths?: string[]): Promise<GitCommitResult>;
+      commit(cwd: string, message: string, paths?: string[], opts?: GitCommitOptions): Promise<GitCommitResult>;
       branches(cwd: string): Promise<GitBranches>;
       removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;
       previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;

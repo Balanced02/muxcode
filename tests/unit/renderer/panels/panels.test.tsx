@@ -110,7 +110,7 @@ afterEach(() => {
   for (const n of useAppStore.getState().notices) useAppStore.getState().dismissNotice(n.id);
 });
 
-const change = (path: string, o: Partial<GitFileChange> = {}): GitFileChange => ({ path, status: 'M', staged: false, additions: 18, deletions: 4, ...o });
+const change = (path: string, o: Partial<GitFileChange> = {}): GitFileChange => ({ path, status: 'M', staged: false, unstaged: !o.staged, additions: 18, deletions: 4, ...o });
 const status = (files: GitFileChange[]): GitStatus => ({ isRepo: true, root: HARBOR, branch: 'feature/carer-home', ahead: 0, behind: 0, files, ...sumChanges(files) });
 
 describe('ChangeRow', () => {
@@ -184,21 +184,21 @@ describe('CommitBox', () => {
     expect(screen.getByRole('button', { name: 'Commit 1 file' })).toHaveProperty('disabled', true);
     fireEvent.change(field, { target: { value: 'fix: header row' } });
     expect(screen.getByRole('button', { name: 'Commit 1 file' })).toHaveProperty('disabled', false);
-    act(() => useGitStore.getState().setFilter('unstaged'));
+    act(() => useGitStore.getState().setFilter(HARBOR, 'unstaged'));
     expect(screen.getByRole('button', { name: 'Nothing to commit' })).toHaveProperty('disabled', true);
-    act(() => useGitStore.getState().setFilter('staged'));
+    act(() => useGitStore.getState().setFilter(HARBOR, 'staged'));
     expect(screen.getByRole('button', { name: 'Commit 1 file' })).toHaveProperty('disabled', false);
   });
 
-  it('commits only the filtered paths and shows hook output when the commit fails', async () => {
+  it('with the Staged filter commits exactly what is staged, and shows hook output when the commit fails', async () => {
     const files = [change('a.ts', { staged: true }), change('b.ts')];
-    act(() => useGitStore.getState().setFilter('staged'));
+    act(() => useGitStore.getState().setFilter(HARBOR, 'staged'));
     vi.spyOn(api.git, 'commit').mockResolvedValue({ ok: false, error: 'husky - pre-commit hook exited with code 1 (error)\n✖ eslint' });
     wrap(<CommitBox cwd={HARBOR} status={status(files)} sessionTitle="Carer home layout pass" />);
     fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'Carer home layout pass' } });
     fireEvent.click(screen.getByRole('button', { name: 'Commit 1 file' }));
     await flush();
-    expect(api.git.commit).toHaveBeenCalledWith(HARBOR, 'Carer home layout pass', ['a.ts']);
+    expect(api.git.commit).toHaveBeenCalledWith(HARBOR, 'Carer home layout pass', undefined, { staged: true });
     const alert = await screen.findByTestId('commit-error');
     expect(alert.textContent).toContain('Commit failed');
     expect(alert.textContent).toContain('pre-commit hook exited with code 1');
@@ -301,11 +301,11 @@ describe('ChangesPanel states', () => {
     wrap(<RightPanel conversationId={CONV} />);
     const panel = await screen.findByTestId('changes-panel');
     await waitFor(() => expect(within(panel).getAllByRole('listitem')).toHaveLength(3));
-    act(() => useGitStore.getState().setFilter('staged'));
+    act(() => useGitStore.getState().setFilter(HARBOR, 'staged'));
     expect(within(panel).getAllByRole('listitem')).toHaveLength(1);
     expect(within(panel).getByRole('button', { name: 'Filter: Staged' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: 'Commit 1 file' })).toBeTruthy();
-    act(() => useGitStore.getState().setFilter('all'));
+    act(() => useGitStore.getState().setFilter(HARBOR, 'all'));
   });
 });
 
