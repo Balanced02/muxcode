@@ -392,6 +392,17 @@ export interface QueuedMessage {
   interrupt?: boolean;   // "interrupt and send": the running turn was interrupted for it; it goes out alone, before the rest
 }
 
+/** A composer attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped or picked files. */
+export interface PromptAttachment { path: string; kind: 'file' | 'image' }
+/** A message sent from a composer, recalled with ↑ / ↓ (§5.18, TF 5.12). */
+export interface PromptHistoryEntry {
+  text: string;                        // the draft as sent (trimmed), without the attachments' @-mention line
+  attachments?: PromptAttachment[];    // the chips it was sent with
+  projectId: string; conversationId: string;
+  at: number;                          // when it was sent (epoch ms)
+}
+export type PromptHistoryInput = Pick<PromptHistoryEntry, 'text' | 'attachments'>;
+
 export type TerminalKind = 'shell' | 'claude';
 
 /** What a SwitchPreview warning is about, so a screen that already shows that fact elsewhere (a banner, the org notice) can skip it. */
@@ -893,6 +904,10 @@ export interface MuxApi {
     update(id: string, patch: Partial<RoutineInput>): Promise<RoutineView>;   // a new schedule or resuming starts from now (no catch-up); model '' = the account default
     remove(id: string): Promise<void>;                                 // earlier runs' sessions stay
     runNow(id: string): Promise<RoutineRun>;                           // paused or not; resolves the run as recorded (started / skipped / failed)
+  };
+  prompts: {                                                           // §5.18 (prompts 2): the composer's ↑ / ↓ history
+    history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, ≤ 100
+    record(conversationId: string, entry: PromptHistoryInput): Promise<void>;   // a message sent from the composer; unknown session -> "Unknown session: <id>"
   };
   terminal: {
     open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
@@ -2142,6 +2157,7 @@ terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: se
                             onBlock: usage.ingestBlock + activity limit_hit }
 routines = RoutineService{ JsonStore routines.json, sessions (create / send / liveState), accounts.list, store.listProjects, usage.getAll,
                            activity, notifier }   → load(); start() in Services.start(); stop() + flush() in dispose()
+prompts  = PromptHistory{ JsonStore prompt-history.json }   → load(); flush() in dispose(); projects.remove → forgetProject(id)
 ```
 
 **Events** (all into one stream; `index.ts` forwards it with `createEventSender(() => every window's webContents)`): AccountService
@@ -2512,6 +2528,37 @@ MuxCode watches the clock itself, like Claude Code Desktop's local scheduled tas
 - **Unattended:** a run that meets a permission prompt waits for an answer like any session (the per-routine permission mode decides how
   often); the session's own notifications apply.
 
+### 5.18 Prompt history (`prompts/PromptHistory.ts`, `shared/promptHistory.ts`)
+The CLI records prompt history only for its own terminal UI (`<configDir>/history.jsonl`), never for SDK / stream-json sessions (TF 5.12), so
+MuxCode keeps its own for the composer's ↑ / ↓.
+```ts
+// shared/promptHistory.ts (pure; also used by the mock)
+export const PROMPT_HISTORY_PER_PROJECT = 100;
+export const PROMPT_HISTORY_MAX_CHARS = 20_000;
+export function promptAttachments(v: unknown): PromptAttachment[] | undefined;   // non-blank path strings (≤ 4096 chars) of kind file / image, by path once, ≤ 50; undefined when none
+export function isRepeatOf(previous: PromptHistoryEntry | undefined, next: Pick<PromptHistoryEntry, 'conversationId' | 'text' | 'attachments'>): boolean;
+export function historyOrder(entries: readonly PromptHistoryEntry[], projectId: string, conversationId: string): PromptHistoryEntry[];
+
+// prompts/PromptHistory.ts
+export interface PromptHistoryFile { version: 1; entries: PromptHistoryEntry[] }   // <userData>/prompt-history.json, oldest first
+export interface PromptHistoryOptions { store: JsonStore<PromptHistoryFile>; now?: () => number }
+export class PromptHistory {
+  constructor(o: PromptHistoryOptions);
+  load(): Promise<void>;                             // drops entries it can't read (no project / session / time, blank without chips)
+  flush(): Promise<void>;
+  record(entry: { projectId: string; conversationId: string; text: unknown; attachments?: unknown }): void;
+  list(projectId: string, conversationId: string): PromptHistoryEntry[];   // historyOrder, copies
+  forgetProject(projectId: string): void;
+}
+```
+- **record:** the text is trimmed; skipped when it has no text and no attachments, is longer than `PROMPT_HISTORY_MAX_CHARS`, or repeats the
+  project's newest entry (`isRepeatOf`: same session, text and attachments, as the CLI dedupes). `at` = `max(now, last at + 1)`, so order is
+  kept within a millisecond. Each project keeps its newest `PROMPT_HISTORY_PER_PROJECT` entries.
+- **list / historyOrder:** of the project's newest 100 entries, this session's first (newest first), then the other sessions' (newest
+  first) — the CLI's order.
+- **IPC** (`handlers.ts`): `prompts.history(id)` / `prompts.record(id, entry)` resolve the conversation (`conversationOrThrow`) for its
+  project; `projects.remove` calls `forgetProject`. Messages sent by routines (§5.17) are not recorded: only the composer records.
+
 ---
 
 ## 6. UI (renderer)
@@ -2740,6 +2787,23 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   with interrupt), **Edit** (`dequeue` into the draft, after what is typed) and **Remove** (`dequeue`). ↑ on an empty composer takes every
   queued message back into the draft. Stop / esc (and the palette's Stop / Interrupt) go through `sessionStore.interrupt`, which puts the
   queued texts back into the draft before what is typed and only then interrupts. The mock queues and flushes the same way.
+- **Composer prompt history (renderer-session; `session/Composer` + `lib/historyBrowse`; §5.18 · DESIGN §4, TF 5.12).** The composer loads
+  `api.prompts.history(conversationId)` when it mounts or the session changes and on textarea focus (not while browsing). Keys, after the
+  "/" and @ menus (which keep ↑ / ↓ while they show) and Esc:
+  - ↑ (or ⌃P) on an empty composer with queued messages takes them back first (§5.8 queue). Otherwise ↑ with the caret on the first row
+    (no line break before it, and the first visual row by `caretRowEdges`, which measures soft wraps on a hidden copy of the textarea;
+    a selection never counts) steps to the next older message; ↓ (or ⌃N) on the last row steps newer while browsing. Otherwise the keys
+    move the caret as usual; ↑ at the oldest message is swallowed.
+  - `historyStep(entries, browse, current, direction)`: leaving the draft saves it when it has text or chips; leaving a message remembers its
+    edits (shown again when browsing back); ↓ past the newest brings the draft back (or an empty composer). The shown text and chips
+    replace the composer's; the caret goes to the end after ↑ and the start after ↓ (placed in a layout effect once the textarea holds the
+    text). While a recalled text is unchanged the "/" and @ menus stay closed.
+  - Footer: "History 3/12" (`data-testid="history-position"`, `aria-live="polite"`; the newest is N/N) while a recalled message is shown
+    unedited.
+  - Sending (a message that went out, or a `/model` / `/effort` / `/rename` MuxCode runs itself; not a refused `/clear`) calls
+    `api.prompts.record(conversationId, { text: typed.trim(), attachments? })`, puts it first in the loaded list at once (unless a repeat)
+    and reloads, and browsing starts over. A failed send records nothing (the draft stays). The mock (`mock/promptsMock.ts`) seeds the
+    history with the user messages of its transcripts and applies the same shared rules.
 - **Composer drag-to-upload (renderer-session; `session/Composer`; DESIGN §4 · §6.1).** The composer surface (the card around the textarea)
   accepts a file drag: on `dragover` with files (`isFileDrag`, reused from `home/projectActions`) it shows a dashed "Drop files to attach"
   overlay; on `drop` it resolves each file's path with the preload `pathForFile` (as `droppedPaths` does) and adds it as a `ComposerAttachment`
@@ -3099,3 +3163,9 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `routines` group (5 channels) and `routines.changed`; §5.10 the service graph, events and wake; §5.17 `RoutineService`; §6 the `#/routines`
   route, `RoutinesView` / `RoutineDialog`, `routinesStore`, sidebar row, palette command and mock. TF 5.11: Claude Code's scheduling models
   and why MuxCode mirrors Desktop's local tasks. DESIGN §6.11: the page and the dialog.
+
+### 9.8 Prompt history (↑ / ↓ in the composer)
+- §2 `PromptAttachment`, `PromptHistoryEntry`, `PromptHistoryInput`; §4 the `prompts` group (2 channels); §5.10 the service graph and
+  `projects.remove`; §5.18 `PromptHistory` and `shared/promptHistory.ts`; §6 the composer's ↑ / ↓, ⌃P / ⌃N, the "History k/N" label,
+  recording on send, `lib/historyBrowse` and the mock. TF 5.12: how CLI 2.1.273 records and walks its prompt history (none for SDK
+  sessions). DESIGN §4 and the shortcut table.

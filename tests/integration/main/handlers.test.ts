@@ -435,6 +435,29 @@ describe('handlers', () => {
     await expect(api.routines.runNow(routine.id)).rejects.toThrow('That routine no longer exists');
   });
 
+  it('prompts: recorded per project, this session first; unknown sessions rejected; persisted; forgotten with the project', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const a = await api.conversations.create(project.id, { accountId: personal.id });
+    const b = await api.conversations.create(project.id, { accountId: personal.id });
+    await api.prompts.record(a.id, { text: 'Plan the carer home layout pass' });
+    await api.prompts.record(b.id, { text: 'Fix the header spacing', attachments: [{ path: 'src/screens/CarerHome.tsx', kind: 'file' }] });
+    await api.prompts.record(a.id, { text: '  Run the snapshot tests  ' });
+    await api.prompts.record(a.id, { text: 'Run the snapshot tests' });   // a repeat
+    expect((await api.prompts.history(a.id)).map((e) => [e.conversationId, e.text])).toEqual([
+      [a.id, 'Run the snapshot tests'], [a.id, 'Plan the carer home layout pass'], [b.id, 'Fix the header spacing'],
+    ]);
+    expect((await api.prompts.history(b.id))[0]).toMatchObject({ text: 'Fix the header spacing', attachments: [{ path: 'src/screens/CarerHome.tsx', kind: 'file' }], projectId: project.id });
+    await expect(api.prompts.record('conv-nope', { text: 'x' })).rejects.toThrow('Unknown session: conv-nope');
+    await expect(api.prompts.history('conv-nope')).rejects.toThrow('Unknown session: conv-nope');
+
+    await s.prompts.flush();
+    expect(JSON.parse(fs.readFileSync(path.join(userData, 'prompt-history.json'), 'utf8')).entries).toHaveLength(3);
+    await api.projects.remove(project.id);
+    await s.prompts.flush();
+    expect(JSON.parse(fs.readFileSync(path.join(userData, 'prompt-history.json'), 'utf8')).entries).toEqual([]);
+  });
+
   it('git + files: cwd-guarded; commit logs activity; watch refs are per window and released with it', async () => {
     const project = await api.projects.add(repo);
     await expect(api.git.status('/')).rejects.toThrow(/Not a MuxCode project/);

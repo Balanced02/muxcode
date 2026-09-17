@@ -119,7 +119,7 @@ test('preload exposes window.mux with every IPC group', async () => {
   });
   expect(shape).not.toBeNull();
   expect(Object.keys(shape!).sort()).toEqual(
-    ['accounts', 'activity', 'app', 'conversations', 'files', 'git', 'onEvent', 'pathForFile', 'projects', 'routines', 'setup', 'terminal', 'usage']);
+    ['accounts', 'activity', 'app', 'conversations', 'files', 'git', 'onEvent', 'pathForFile', 'projects', 'prompts', 'routines', 'setup', 'terminal', 'usage']);
   expect(shape!.onEvent).toBe('function');
   expect(shape!.pathForFile).toBe('function');
   // Every MuxApi method (IPC_CHANNELS) and nothing else is exposed by the preload (besides the preload-local members).

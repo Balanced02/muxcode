@@ -14,7 +14,9 @@ import type {
   SegmentEndReason, SessionActivity, SessionSummary, ShellAliasInfo, SwitchPreview, TaskItem, UsageSnapshot, UsageWindow,
   WorktreeInfo, WorktreeRemovalPreview,
 } from '@shared/models';
-import type { AccountModel, EffortLevel, QueuedMessage, SlashCommandInfo, SwitchEffort, SwitchWarningKind } from '@shared/models';
+import type {
+  AccountModel, EffortLevel, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage, SlashCommandInfo, SwitchEffort, SwitchWarningKind,
+} from '@shared/models';
 import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
 import type { ChatItem } from '@shared/chat';
@@ -28,6 +30,7 @@ import type { GetUsageResponse, HostControlRequest, InitializeResponse, SystemIn
 
 import type * as SharedAccounts from '@shared/accounts';
 import type * as SharedRoutines from '@shared/routines';
+import type * as SharedPrompts from '@shared/promptHistory';
 import type { Routine, RoutineInput, RoutineRun, RoutineSchedule, RoutineView } from '@shared/routines';
 import type * as Tasks from '@shared/transcript/tasks';
 import type * as Mission from '@shared/transcript/mission';
@@ -48,6 +51,7 @@ import type * as Args from '../../src/main/claude/args';
 import type * as Proc from '../../src/main/claude/ClaudeProcess';
 import type * as Probe from '../../src/main/claude/probe';
 import type * as Routines from '../../src/main/routines/RoutineService';
+import type * as Prompts from '../../src/main/prompts/PromptHistory';
 import type * as Notifier from '../../src/main/sessions/notifier';
 import type * as ProjectCmds from '../../src/main/claude/projectCommands';
 import type * as Rc from '../../src/main/accounts/rcParser';
@@ -189,7 +193,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 29, git: 8, files: 3, activity: 1, routines: 5, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 29, git: 8, files: 3, activity: 1, routines: 5, prompts: 2, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -260,6 +264,18 @@ describe('ARCHITECTURE §4 IPC', () => {
       read(cwd: string, path: string): Promise<FilePreview>;
       search(cwd: string, query: string, limit?: number): Promise<FileEntry[]> }>();
     expectTypeOf<MuxApi['activity']>().toEqualTypeOf<{ list(limit?: number): Promise<ActivityEntry[]> }>();
+    // prompt history (§5.18)
+    expectTypeOf<MuxApi['prompts']>().toEqualTypeOf<{
+      history(conversationId: string): Promise<PromptHistoryEntry[]>;
+      record(conversationId: string, entry: PromptHistoryInput): Promise<void> }>();
+    expectTypeOf<PromptAttachment>().toEqualTypeOf<{ path: string; kind: 'file' | 'image' }>();
+    expectTypeOf<PromptHistoryEntry>().toEqualTypeOf<{ text: string; attachments?: PromptAttachment[]; projectId: string; conversationId: string; at: number }>();
+    expectTypeOf<PromptHistoryInput>().toEqualTypeOf<Pick<PromptHistoryEntry, 'text' | 'attachments'>>();
+    expectTypeOf<typeof SharedPrompts.promptAttachments>().toEqualTypeOf<(v: unknown) => PromptAttachment[] | undefined>();
+    expectTypeOf<typeof SharedPrompts.isRepeatOf>().toEqualTypeOf<
+      (previous: PromptHistoryEntry | undefined, next: Pick<PromptHistoryEntry, 'conversationId' | 'text' | 'attachments'>) => boolean>();
+    expectTypeOf<typeof SharedPrompts.historyOrder>().toEqualTypeOf<
+      (entries: readonly PromptHistoryEntry[], projectId: string, conversationId: string) => PromptHistoryEntry[]>();
     // routines (§5.17)
     expectTypeOf<MuxApi['routines']>().toEqualTypeOf<{
       list(): Promise<RoutineView[]>;
@@ -800,6 +816,20 @@ describe('ARCHITECTURE §5.17 routines', () => {
   });
 });
 
+describe('ARCHITECTURE §5.18 prompt history', () => {
+  it('matches', () => {
+    expectTypeOf<Prompts.PromptHistoryFile>().toEqualTypeOf<{ version: 1; entries: PromptHistoryEntry[] }>();
+    expectTypeOf<Prompts.PromptHistoryOptions>().toEqualTypeOf<{ store: Store.JsonStore<Prompts.PromptHistoryFile>; now?: () => number }>();
+    type H = Prompts.PromptHistory;
+    expectTypeOf<ConstructorParameters<typeof Prompts.PromptHistory>>().toEqualTypeOf<[o: Prompts.PromptHistoryOptions]>();
+    expectTypeOf<H['load']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<H['flush']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<H['record']>().toEqualTypeOf<(entry: { projectId: string; conversationId: string; text: unknown; attachments?: unknown }) => void>();
+    expectTypeOf<H['list']>().toEqualTypeOf<(projectId: string, conversationId: string) => PromptHistoryEntry[]>();
+    expectTypeOf<H['forgetProject']>().toEqualTypeOf<(projectId: string) => void>();
+  });
+});
+
 describe('ARCHITECTURE §4b protocol (v2 additions)', () => {
   it('matches', () => {
     expectTypeOf<Extract<HostControlRequest, { subtype: 'rename_session' }>>().toEqualTypeOf<
@@ -864,6 +894,10 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/pageLifecycle'), ['trackPageLifecycle'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/history'), ['loadConversationItems', 'crossesOrgBoundary'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/notifier'), ['createElectronNotifier'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/prompts/PromptHistory'), ['PromptHistory'])).toEqual([]);
+    const sharedPrompts = await import('@shared/promptHistory');
+    expect(fnNames(sharedPrompts, ['promptAttachments', 'isRepeatOf', 'historyOrder'])).toEqual([]);
+    expect([sharedPrompts.PROMPT_HISTORY_PER_PROJECT, sharedPrompts.PROMPT_HISTORY_MAX_CHARS]).toEqual([100, 20_000]);
     const routines = await import('../../src/main/routines/RoutineService');
     expect(fnNames(routines, ['RoutineService'])).toEqual([]);
     expect(routines.ROUTINE_CHECK_MS).toBe(30_000);

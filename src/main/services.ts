@@ -13,6 +13,7 @@ import { AccountService, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
 import { ActivityLog, type ActivityFile } from './activity/ActivityLog';
+import { PromptHistory, type PromptHistoryFile } from './prompts/PromptHistory';
 import { RoutineService, type RoutinesFile } from './routines/RoutineService';
 import { resolveClaudeBinary } from './claude/binary';
 import { systemKeychain, type KeychainProbe } from './claude/keychain';
@@ -95,6 +96,7 @@ export interface Services {
   readonly sessions: SessionManager;
   readonly terminals: TerminalManager;
   readonly routines: RoutineService;
+  readonly prompts: PromptHistory;
   readonly electron: ElectronBindings;
   /** Every MuxEvent for the renderer (index.ts forwards them with createEventSender). Returns an unsubscribe function. */
   onEvent(cb: (e: MuxEvent) => void): () => void;
@@ -324,11 +326,17 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   await routines.load();
   routines.on('changed', (list) => send({ type: 'routines.changed', routines: list }));
 
+  // prompt history (§5.18): what the composer's ↑ recalls
+  const prompts = new PromptHistory({
+    store: new JsonStore<PromptHistoryFile>({ path: path.join(userData, 'prompt-history.json'), defaults: () => ({ version: 1, entries: [] }), debounceMs: o.storeDebounceMs }),
+  });
+  await prompts.load();
+
   // handlers (per owner = per webContents)
   const scopes = new Map<string, HandlerScope>();
   const handlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index,
-    sessions, terminals, routines,
+    sessions, terminals, routines, prompts,
   };
   const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
   terminals.on('event', (e: MuxEvent) => {
@@ -365,7 +373,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   let disposing: Promise<void> | undefined;
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
-    accounts, usage: monitor, store, index, sessions, terminals, routines, electron: o.electron,
+    accounts, usage: monitor, store, index, sessions, terminals, routines, prompts, electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
         try {
@@ -396,7 +404,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
         git.dispose();
-        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush()]);
+        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush()]);
         for (const r of flushed) if (r.status === 'rejected') console.error('[muxcode] saving app data failed', r.reason);
       })();
       return disposing;

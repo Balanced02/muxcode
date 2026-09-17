@@ -1,9 +1,10 @@
 import { ArrowUp, AtSign, Clock3, CornerDownLeft, FileCode, GitBranch, ImageIcon, Paperclip, Pencil, Square, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { SendOptions } from '@shared/ipc';
-import type { Account, FileEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
+import type { Account, FileEntry, PromptAttachment, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/cn';
+import { caretOnFirstLine, caretOnLastLine, caretRowEdges, historyStep, NOT_BROWSING, sameDraft, snapshotOf, type HistoryBrowse, type HistoryStep } from '../../lib/historyBrowse';
 import { activeSlash, namesCommand, nativeSlashAction, rankSlashCommands, startsCommand } from '../../lib/slashCommands';
 import { useAppStore } from '../../state/appStore';
 import { useSessionStore } from '../../state/sessionStore';
@@ -16,11 +17,8 @@ import { UsagePopover } from './UsagePopover';
 import { basename, composePrompt } from './chat/mentions';
 import { isFileDrag } from '../home/projectActions';
 
-export interface ComposerAttachment {
-  /** Path sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
-  path: string;
-  kind: 'file' | 'image';
-}
+/** An attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
+export type ComposerAttachment = PromptAttachment;
 
 export interface ComposerProps {
   conversationId: string;
@@ -53,7 +51,8 @@ const MAX_TEXTAREA_PX = 220;
 /**
  * Composer (DESIGN §4; A SrMh4): surface card, placeholder "Ask Claude to change something…", attach / @ mention / image, mono
  * repo · branch, the session AccountLabel, and a send button that turns into stop while running. ↵ sends, ⇧↵ adds a newline.
- * @ opens a files.search popover; picking a file adds a chip, and chips are sent as a trailing line of @-mentions.
+ * @ opens a files.search popover; picking a file adds a chip, and chips are sent as a trailing line of @-mentions. ↑ / ↓ on the first / last
+ * row walk the messages sent before (prompts.history), like the Claude Code CLI.
  */
 export function Composer({ conversationId, cwd, account, repoName, branch, running, awaitingPermission, disabledReason, busy }: ComposerProps) {
   const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
@@ -84,6 +83,32 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     });
     return () => cancelAnimationFrame(frame);
   }, [focusRequest, disabled]);
+
+  // ---- prompt history: ↑ / ↓ (lib/historyBrowse; §5.18) ----
+  const [historyEntries, setHistoryEntries] = useState<PromptHistoryEntry[]>([]);
+  const [browse, setBrowse] = useState<HistoryBrowse>(NOT_BROWSING);
+  /** The text a recalled message was shown with: while it is unchanged the "/" and @ menus stay closed (like the CLI). */
+  const recalledText = useRef<string | null>(null);
+  const historyFor = useRef(conversationId);
+  historyFor.current = conversationId;
+  const browsing = useRef(false);
+  browsing.current = browse.index >= 0;
+  /** Reloads the history, unless ↑ / ↓ are in the middle of it (a new list would shift what they step to). */
+  const refreshHistory = useCallback(() => {
+    const id = conversationId;
+    api.prompts.history(id).then(
+      (list) => {
+        if (historyFor.current === id && !browsing.current) setHistoryEntries(list);
+      },
+      () => undefined,
+    );
+  }, [conversationId]);
+  useEffect(() => {
+    setHistoryEntries([]);
+    setBrowse(NOT_BROWSING);
+    recalledText.current = null;
+    refreshHistory();
+  }, [refreshHistory]);
 
   // ---- @ mention popover ----
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
@@ -123,7 +148,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   }, [mention, cwd]);
 
   const updateMention = useCallback((text: string, caret: number) => {
-    const next = activeMention(text, caret);
+    const next = recalledText.current === text ? null : activeMention(text, caret);
     setMention((prev) => (prev?.start === next?.start && prev?.query === next?.query ? prev : next));
   }, []);
 
@@ -166,7 +191,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const slashDismissed = useRef<string | null>(null);
   const updateSlash = useCallback((text: string, caret: number, o: { typed?: boolean } = {}) => {
     if (o.typed) slashDismissed.current = null;
-    const next = slashDismissed.current === text ? null : activeSlash(text, caret);
+    const next = slashDismissed.current === text || recalledText.current === text ? null : activeSlash(text, caret);
     setSlash((prev) => (prev?.query === next?.query && prev?.end === next?.end ? prev : next));
   }, []);
 
@@ -200,6 +225,16 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     });
   };
 
+  // A recalled message's caret goes where historyStep put it once the textarea shows the text (setting the value moves the caret to the end).
+  const pendingCaret = useRef<{ text: string; pos: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    const pending = pendingCaret.current;
+    if (!el || !pending || el.value !== pending.text) return;
+    pendingCaret.current = null;
+    el.setSelectionRange(pending.pos, pending.pos);
+  });
+
   // ---- autosize ----
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -210,8 +245,23 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
 
   const canSend = !disabled && !sending && (draft.trim() !== '' || attachments.length > 0);
 
+  /** A message went out (or ran as a MuxCode command): into the history, newest first, and browsing starts over. */
+  const recordPrompt = (text: string, sent: ComposerAttachment[]) => {
+    setBrowse(NOT_BROWSING);
+    recalledText.current = null;
+    const entry = { text: text.trim(), ...(sent.length ? { attachments: sent } : {}) };
+    setHistoryEntries((list) => {
+      const newest = list[0];
+      const repeat = newest?.conversationId === conversationId && sameDraft(snapshotOf(newest), { text: entry.text, attachments: sent });
+      return repeat ? list : [{ ...entry, projectId: newest?.projectId ?? '', conversationId, at: Date.now() }, ...list];
+    });
+    api.prompts.record(conversationId, entry).then(refreshHistory, () => undefined);
+  };
+
   const submit = async (opts?: SendOptions) => {
     if (!canSend) return;
+    const typed = draft;
+    const chips = attachments;
     // /model, /effort and /rename with an argument run through MuxCode's own controls; /clear and /exit are refused (lib/slashCommands).
     const native = attachments.length === 0 ? nativeSlashAction(draft) : undefined;
     if (native) {
@@ -225,6 +275,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       else await store.rename(conversationId, native.title);
       setDraft(conversationId, '');
       setSlash(null);
+      recordPrompt(typed, []);
       return;
     }
     const text = composePrompt(draft, attachments.map((a) => a.path));
@@ -234,7 +285,19 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       setAttachments([]);
       setMention(null);
       setSlash(null);   // clearing the draft programmatically fires no onChange
+      recordPrompt(typed, chips);
     }
+  };
+
+  /** Shows a history step: the recalled text and chips, the caret at its start or end, the menus closed until it is edited. */
+  const showHistory = (step: HistoryStep) => {
+    setBrowse(step.browse);
+    recalledText.current = step.show.text;
+    pendingCaret.current = { text: step.show.text, pos: step.caret === 'end' ? step.show.text.length : 0 };
+    setDraft(conversationId, step.show.text);
+    setAttachments(step.show.attachments);
+    setMention(null);
+    setSlash(null);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -298,11 +361,37 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       }
       return;
     }
-    // ↑ on an empty composer takes the queued messages back for editing (like the Claude Code TUI).
-    if (e.key === 'ArrowUp' && !e.shiftKey && !e.metaKey && !e.altKey && draft === '' && attachments.length === 0 && queued?.length) {
+    // ↑ / ↓ (and ⌃P / ⌃N, as in the CLI). With a menu open they moved its highlight above.
+    const onlyCtrl = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    const noModifiers = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    const older = (e.key === 'ArrowUp' && noModifiers) || (onlyCtrl && e.key === 'p');
+    const newer = (e.key === 'ArrowDown' && noModifiers) || (onlyCtrl && e.key === 'n');
+    // ↑ on an empty composer takes the queued messages back for editing first (like the Claude Code TUI).
+    if (older && draft === '' && attachments.length === 0 && queued?.length) {
       e.preventDefault();
+      setBrowse(NOT_BROWSING);
       void editQueued();
       return;
+    }
+    // Then history: ↑ on the first row recalls the message sent before, ↓ on the last row the one after, and past the newest the draft.
+    const menuShown = (slash && slashResults.length > 0) || (!!mention && (results.length > 0 || searching));
+    if ((older || newer) && !disabled && !menuShown) {
+      const el = e.currentTarget;
+      const caret = el.selectionStart ?? 0;
+      const collapsed = caret === (el.selectionEnd ?? caret);
+      const edge = collapsed && (older ? caretOnFirstLine(draft, caret) && caretRowEdges(el).first : caretOnLastLine(draft, caret) && caretRowEdges(el).last);
+      if (edge) {
+        const step = historyStep(historyEntries, browse, { text: draft, attachments }, older ? 'older' : 'newer');
+        if (step) {
+          e.preventDefault();
+          showHistory(step);
+          return;
+        }
+        if (older && browse.index >= 0) {
+          e.preventDefault();   // the oldest message: stay on it
+          return;
+        }
+      }
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
       if (draft.trim() === '' && attachments.length === 0) {
@@ -396,6 +485,11 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   };
 
   const context = [repoName, branch].filter(Boolean).join(' · ');
+  // "History 3/12" while a recalled message is shown unedited (the newest is 12/12), like the CLI's label.
+  const shown = browse.index >= 0 ? historyEntries[browse.index] : undefined;
+  const historyLabel = shown && sameDraft({ text: draft, attachments }, snapshotOf(shown))
+    ? `History ${historyEntries.length - browse.index}/${historyEntries.length}`
+    : undefined;
   const slashMenuOpen = !!slash && !disabled;
   const popoverOpen = slashMenuOpen || (!!mention && !disabled && (results.length > 0 || searching || mention.query !== ''));
   // While the popover fades out it keeps showing what it showed, rather than flipping to the other list's (empty) content.
@@ -486,6 +580,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               placeholder={disabledReason ?? (running ? 'Claude is working — ↵ queues a message, ⌘↵ interrupts and sends' : 'Ask Claude to change something…')}
               onChange={onChange}
               onKeyDown={onKeyDown}
+              onFocus={refreshHistory}   // messages sent from other sessions or windows meanwhile
               onSelect={(e) => {
                 updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
                 updateSlash(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
@@ -513,6 +608,11 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                       <span className="truncate font-mono text-[10.5px] text-text-3">{context}</span>
                     </span>
                   </>
+                )}
+                {historyLabel && (
+                  <span className="shrink-0 text-[10.5px] text-text-4 tabular" data-testid="history-position" aria-live="polite">
+                    {historyLabel}
+                  </span>
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-2.5">

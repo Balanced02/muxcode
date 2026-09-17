@@ -5,7 +5,7 @@
 import type {
   Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, Conversation, DiscoveredSession, EffortLevel, FileEntry,
   FilePreview, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
-  LiveSessionState, McpServerInfo, PermissionMode, Project, RankedCandidate, RecentRepo, ScanResult, SessionSummary,
+  LiveSessionState, McpServerInfo, PermissionMode, Project, PromptHistoryEntry, PromptHistoryInput, RankedCandidate, RecentRepo, ScanResult, SessionSummary,
   ShellAliasInfo, SlashCommandInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
 } from './models';
 import type { ChatItem } from './chat';
@@ -159,6 +159,10 @@ export interface MuxApi {
     update(id: string, patch: Partial<RoutineInput>): Promise<RoutineView>;   // a new schedule or resuming starts from now (no catch-up)
     remove(id: string): Promise<void>;                                 // past runs' sessions stay
     runNow(id: string): Promise<RoutineRun>;                           // paused or not; resolves the run as recorded (started / skipped / failed)
+  };
+  prompts: {                                                           // §5.18: the composer's ↑ / ↓ history
+    history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, at most 100
+    record(conversationId: string, entry: PromptHistoryInput): Promise<void>;   // a message sent from the composer
   };
   terminal: {
     open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
@@ -334,6 +338,8 @@ export const IPC_CHANNELS = [
   'routines:update',
   'routines:remove',
   'routines:runNow',
+  'prompts:history',
+  'prompts:record',
 
   'terminal:open',
   'terminal:write',

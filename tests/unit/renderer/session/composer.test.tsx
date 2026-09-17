@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // Composer (DESIGN §4): ↵ sends / ⇧↵ newline, @ mention popover over files.search inserting a file chip, chips sent as trailing
-// @-mentions, stop while running (esc interrupts), disabled when the account can't take requests.
+// @-mentions, stop while running (esc interrupts), disabled when the account can't take requests, ↑ / ↓ prompt history.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LiveSessionState, QueuedMessage, SlashCommandInfo } from '@shared/models';
+import type { LiveSessionState, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import { Composer, activeMention } from '../../../../src/renderer/src/components/session/Composer';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
@@ -376,5 +376,139 @@ describe('"/" command menu', () => {
     fireEvent.keyDown(textarea(), { key: 'ArrowDown' });        // arrowed to a description match: ↵ takes it
     await enter();
     expect(textarea().value).toBe('/berth-report ');
+  });
+});
+
+describe('prompt history (↑ / ↓, §5.18)', () => {
+  const CHIP = { path: 'src/screens/CarerHome.tsx', kind: 'file' as const };
+  const ENTRIES: PromptHistoryEntry[] = [   // this session's first, newest first (prompts.history)
+    { text: 'Run the snapshot tests', projectId: 'proj-harbor', conversationId: CONV, at: 3 },
+    { text: 'Fix the header spacing', attachments: [CHIP], projectId: 'proj-harbor', conversationId: CONV, at: 2 },
+    { text: '/compact', projectId: 'proj-harbor', conversationId: 'conv-other', at: 4 },
+  ];
+  const key = async (k: string, extra: Record<string, unknown> = {}) => {
+    let notPrevented = true;
+    await act(async () => {
+      notPrevented = fireEvent.keyDown(textarea(), { key: k, ...extra });
+      await new Promise((r) => setTimeout(r, 0));   // the caret is placed in the next frame
+    });
+    return notPrevented;
+  };
+  const label = () => screen.queryByTestId('history-position')?.textContent;
+  const chips = () => screen.queryAllByTestId('composer-chip').map((c) => c.getAttribute('title'));
+  /** prompts.* as main answers them: a recorded message is the next history's newest. */
+  const renderWithHistory = async () => {
+    let entries = [...ENTRIES];
+    const history = vi.spyOn(api.prompts, 'history').mockImplementation(async () => entries);
+    const record = vi.spyOn(api.prompts, 'record').mockImplementation(async (conversationId, e) => {
+      entries = [{ ...e, projectId: 'proj-harbor', conversationId, at: 9 }, ...entries];
+    });
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
+    await act(async () => {});
+    return { history, record };
+  };
+
+  it('↑ recalls the messages sent before, newest first, with their chips and the caret at the end; ↓ comes back to the draft', async () => {
+    await renderWithHistory();
+    type('half typed');
+    expect(await key('ArrowUp')).toBe(false);
+    expect(textarea().value).toBe('Run the snapshot tests');
+    expect(textarea().selectionStart).toBe('Run the snapshot tests'.length);
+    expect(label()).toBe('History 3/3');
+
+    await key('ArrowUp');
+    expect(textarea().value).toBe('Fix the header spacing');
+    expect(chips()).toEqual([CHIP.path]);
+    expect(label()).toBe('History 2/3');
+    await key('ArrowUp');
+    expect(textarea().value).toBe('/compact');                  // another session's message; the "/" menu stays closed
+    expect(screen.queryByRole('listbox', { name: 'Commands' })).toBeNull();
+    expect(await key('ArrowUp')).toBe(false);                   // the oldest: stays
+    expect(textarea().value).toBe('/compact');
+
+    await key('ArrowDown');
+    expect(textarea().value).toBe('Fix the header spacing');
+    expect(textarea().selectionStart).toBe(0);
+    await key('ArrowDown');
+    await key('ArrowDown');
+    expect(textarea().value).toBe('half typed');
+    expect(chips()).toEqual([]);
+    expect(label()).toBeUndefined();
+    expect(await key('ArrowDown')).toBe(true);                  // not browsing: the caret's key again
+  });
+
+  it('only on the first / last line: ↑ inside a multi-line draft moves the caret; edits to a recalled message are kept while browsing', async () => {
+    await renderWithHistory();
+    type('first line\nsecond line');
+    expect(await key('ArrowUp')).toBe(true);                    // caret on the second line
+    expect(textarea().value).toBe('first line\nsecond line');
+    textarea().setSelectionRange(3, 3);
+    await key('ArrowUp');
+    expect(textarea().value).toBe('Run the snapshot tests');
+
+    type('Run the snapshot tests again');                       // edited: no label
+    expect(label()).toBeUndefined();
+    await key('ArrowUp');
+    expect(textarea().value).toBe('Fix the header spacing');
+    await key('ArrowDown');
+    expect(textarea().value).toBe('Run the snapshot tests again');
+    await key('ArrowDown');
+    expect(textarea().value).toBe('first line\nsecond line');
+  });
+
+  it('⌃P / ⌃N work like ↑ / ↓; a message sent is recorded with its chips and is the next ↑', async () => {
+    const { record } = await renderWithHistory();
+    vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
+    await key('p', { ctrlKey: true });
+    await key('p', { ctrlKey: true });
+    expect(textarea().value).toBe('Fix the header spacing');
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter' });
+    });
+    expect(api.conversations.send).toHaveBeenCalledWith(CONV, 'Fix the header spacing\n\n@src/screens/CarerHome.tsx');
+    expect(record).toHaveBeenCalledWith(CONV, { text: 'Fix the header spacing', attachments: [CHIP] });
+
+    type('Ship it');
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter' });
+    });
+    expect(record).toHaveBeenLastCalledWith(CONV, { text: 'Ship it' });
+    await key('ArrowUp');
+    expect(textarea().value).toBe('Ship it');
+    await key('n', { ctrlKey: true });
+    expect(textarea().value).toBe('');
+  });
+
+  it('a MuxCode command is recorded too; a refused one is not; a menu keeps the arrows; queued messages come before history', async () => {
+    const { record } = await renderWithHistory();
+    vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
+    vi.spyOn(api.conversations, 'slashCommands').mockResolvedValue([{ name: 'compact' }, { name: 'context' }]);
+    type('/effort max');
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter' });
+    });
+    expect(record).toHaveBeenCalledWith(CONV, { text: '/effort max' });
+    type('/clear');
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter' });
+    });
+    expect(record).toHaveBeenCalledTimes(1);
+
+    type('/co');
+    await screen.findByRole('listbox', { name: 'Commands' });
+    await key('ArrowUp');
+    expect(textarea().value).toBe('/co');                        // the menu's highlight moved instead
+    cleanup();
+
+    const dequeue = vi.spyOn(api.conversations, 'dequeue').mockResolvedValue(['Also update the README']);
+    useSessionStore.setState({ sessions: { [CONV]: { status: 'ready', items: [], index: {}, live: {
+      conversationId: CONV, phase: 'running', mode: 'chat', accountId: ACCOUNTS.work.id, permissionMode: 'default', pendingPermissions: [],
+      queuedMessages: [{ id: 'q1', text: 'Also update the README', ts: 1 }],
+    } } }, drafts: {} });
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    await act(async () => {});
+    await key('ArrowUp');
+    expect(dequeue).toHaveBeenCalledWith(CONV, undefined);
+    expect(textarea().value).toBe('Also update the README');
   });
 });

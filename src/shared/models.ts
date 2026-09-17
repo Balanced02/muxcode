@@ -272,6 +272,22 @@ export interface QueuedMessage {
   interrupt?: boolean;   // "interrupt and send": the running turn was interrupted for it, and it goes out alone, first
 }
 
+/** A composer attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped or picked files. */
+export interface PromptAttachment {
+  path: string;
+  kind: 'file' | 'image';
+}
+
+/** A message sent from a composer, recalled with ↑ / ↓ (ARCHITECTURE §5.18 prompt history, TF 5.12). */
+export interface PromptHistoryEntry {
+  text: string;                        // the draft as sent (trimmed), without the attachments' @-mention line
+  attachments?: PromptAttachment[];    // the chips it was sent with
+  projectId: string;
+  conversationId: string;
+  at: number;                          // when it was sent (epoch ms)
+}
+export type PromptHistoryInput = Pick<PromptHistoryEntry, 'text' | 'attachments'>;
+
 export type TerminalKind = 'shell' | 'claude';
 
 /** What a SwitchPreview warning is about, so a screen that already shows that fact elsewhere (a banner, the org notice) can skip it. */

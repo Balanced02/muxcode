@@ -227,6 +227,12 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
     "Next" for one that interrupted the turn — then the message in 12 text-2 truncated to one line, and 20 px ghost icon buttons: **Send now**
     (return glyph; only while a turn runs; interrupts it), **Edit** (pencil; back into the input) and **Remove** (x). ↑ in an empty input
     takes them all back for editing, and Stop puts them back into the input instead of sending them.
+  - **Prompt history (MuxCode addition; ARCHITECTURE §5.18 · §6, TF 5.12):** like the Claude Code CLI, ↑ (or ⌃P) with the caret on the
+    input's first row brings back the message sent before, with its attachment chips and the caret at the end; repeated ↑ walks older
+    messages, this session's first, then the project's other sessions'. ↓ (or ⌃N) on the last row walks back, and past the newest the text
+    that was typed before comes back. Inside a longer text the arrows move the caret as usual. Edits to a recalled message are kept while
+    browsing. While a recalled message is shown unedited, the footer shows "History 3/12" after repo · branch (10.5 text-4, tabular
+    figures) and the "/" and @ menus stay closed.
   - **Drag-to-upload (MuxCode addition; ARCHITECTURE §6):** dragging files over the card reveals a dashed `primary` drop zone filling it, with
     "Drop files to attach" (13 text-2) centred over a `surface-2` wash (~92% opacity; both themes). Dropped files become **attachment chips** under
     the textarea — the same chips `@`-mentions use (mono filename, an `x` to remove; an image gets the image glyph, as when picked) — de-duped
@@ -538,6 +544,7 @@ while it is open, each run in a new session.
   | ⌘1…5 | Chat / Files / Git / Tasks / Terminal |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
   | ⌘↵ | While a turn runs: interrupt it and send the message |
-  | ↑ | In an empty composer: take queued messages back for editing |
+  | ↑ | In an empty composer: take queued messages back for editing; otherwise, on the first row: the previous message sent (⌃P too) |
+  | ↓ | While browsing sent messages, on the last row: the next one, then the draft again (⌃N too) |
   | esc | Interrupt when focused in a running session (queued messages return to the composer) |
 - **Focus ring:** 2 px `primary` at 60% with a 1 px offset.
