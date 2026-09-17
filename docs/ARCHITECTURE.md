@@ -563,7 +563,8 @@ export type ChatItem =
   | { kind: 'tool_use'; id: string; toolUseId: string; name: string; input: unknown;
       status: 'running' | 'done' | 'error' | 'denied'; result?: ToolResultView;
       parentToolUseId?: string | null; ts: number; segmentIndex: number }
-  | { kind: 'system_note'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; segmentIndex: number }
+  | { kind: 'system_note'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; segmentIndex: number;
+      markdown?: boolean }   // the text is Markdown: a local slash command's output (/context, /usage; TF 5.6)
   | { kind: 'compact_boundary'; id: string; ts: number; preTokens?: number; segmentIndex: number }
   | { kind: 'limit'; id: string; block: import('./models').LimitBlock; ts: number; segmentIndex: number }
   | { kind: 'account_switch'; id: string; fromAccountId: string; toAccountId: string; ts: number; segmentIndex: number; cacheCreationTokens?: number;
@@ -620,7 +621,8 @@ Rules:
 - `result` → `turn_result` (`durationMs` = `duration_ms`, `costUsd` = cumulative `total_cost_usd`); an error result with non-empty `errors[]` also adds an error note.
   `system/api_retry` → one `warn` note per turn, updated by later attempts. `system/compact_boundary` (frames and records, even `isMeta`) → divider with `preTokens`.
   `system/local_command_output` → `info` note. A local slash command's output (TF 5.6) — a replayed user frame or a user / `system/local_command`
-  record holding `<local-command-stdout>` or `<local-command-stderr>` — becomes an `info` note with terminal colour codes stripped; when a
+  record holding `<local-command-stdout>` or `<local-command-stderr>` — becomes an `info` note with `markdown: true` (rendered with the
+  Markdown component) and terminal colour codes stripped; when a
   turn's `result` has `num_turns: 0` and non-empty `result` text but no such note came first, that text becomes the note (`<result id>:output`).
   Other system subtypes, `rate_limit_event`, control frames and unknown types are ignored.
 - Only human text becomes a `user` item. `isMeta` records, compact summaries, `origin.kind` other than `human` (task notifications, peers), `<system-reminder>` /

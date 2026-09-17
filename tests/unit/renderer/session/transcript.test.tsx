@@ -269,6 +269,20 @@ describe('continuation divider and turn chrome', () => {
     expect(card.textContent).not.toContain('3pm (UTC)');
   });
 
+  it("renders a local command's output note as Markdown (a heading, bold text), other notes as plain text", () => {
+    const now = Date.now();
+    const items: ChatItem[] = [
+      { kind: 'system_note', id: 'n-out', level: 'info', text: '## Context Usage\n\n**Model:** claude-sonnet-4-6', ts: now, segmentIndex: 0, markdown: true },
+      { kind: 'system_note', id: 'n-plain', level: 'info', text: '/model **sonnet**', ts: now, segmentIndex: 0 },
+    ];
+    render(withContext(<Transcript items={items} />));
+    const [out, plain] = screen.getAllByTestId('system-note');
+    expect(out!.querySelector('h3')?.textContent).toBe('Context Usage');   // Markdown renders headings small (h1/h2 → h3)
+    expect(out!.querySelector('strong')?.textContent).toBe('Model:');
+    expect(out!.textContent).not.toContain('##');
+    expect(plain!.textContent).toBe('/model **sonnet**');
+  });
+
   it('shows file chips for trailing @-mentions and image attachments under the message', () => {
     render(withContext(<Transcript items={[user('u1', 'Fix the layout.\n\n@src/screens/CarerHome.tsx @src/components/ShiftCard.tsx', { imageCount: 2 })]} />));
     const chips = screen.getByTestId('message-attachments');

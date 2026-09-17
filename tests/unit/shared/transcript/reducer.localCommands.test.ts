@@ -18,6 +18,7 @@ describe('local slash command output', () => {
     const text = '## Context Usage\n\n**Tokens:** \u001b[1m13.6k\u001b[22m / 200k';
     const s = run([replay(`<local-command-stdout>${text}</local-command-stdout>`), result({ num_turns: 0, result: text, total_cost_usd: 0 })]);
     expect(notes(s)).toEqual([['info', '## Context Usage\n\n**Tokens:** 13.6k / 200k']]);
+    expect(s.items[0]).toMatchObject({ kind: 'system_note', markdown: true });   // command output is Markdown; a command name note is not
     expect(s.items.map((i) => i.kind)).toEqual(['system_note', 'turn_result']);
   });
 

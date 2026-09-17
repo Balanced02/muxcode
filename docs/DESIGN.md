@@ -219,7 +219,8 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
     the highlighted row gets `surface-hover`. The list scrolls past 300 px. Empty states: "No commands match “/x”", or "Commands appear once
     the session has started". Tab or ↵ completes the name ("/compact "); ↵ on a fully typed name sends it. `/model`, `/effort` and
     `/rename` with an argument change the session through MuxCode's own controls; `/clear` and `/exit` are not listed and are refused with a
-    toast. Output of local commands (/context, /usage) appears in the transcript as info notes.
+    toast. Output of local commands (/context, /usage) appears in the transcript as info notes rendered as Markdown (small headings, bold, tables)
+    in the note's muted tone. While the menu fades out it keeps its own content.
   - **Message queue (MuxCode addition; ARCHITECTURE §5.8 · §6):** while Claude works the placeholder reads "Claude is working — ↵ queues a
     message, ⌘↵ interrupts and sends". Queued messages sit above the attachments as compact rows (26 px, radius 7, dashed `border-strong`,
     `surface` fill — `surface-2` in light): a 11 px clock glyph (text-3) and "Queued" 10.5/500 text-3 — or a `primary` return glyph and

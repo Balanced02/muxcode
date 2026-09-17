@@ -398,6 +398,11 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const context = [repoName, branch].filter(Boolean).join(' · ');
   const slashMenuOpen = !!slash && !disabled;
   const popoverOpen = slashMenuOpen || (!!mention && !disabled && (results.length > 0 || searching || mention.query !== ''));
+  // While the popover fades out it keeps showing what it showed, rather than flipping to the other list's (empty) content.
+  const popoverMode = useRef<'commands' | 'files'>('files');
+  if (popoverOpen) popoverMode.current = slashMenuOpen ? 'commands' : 'files';
+  const lastCommandMenu = useRef({ query: '', results: [] as SlashCommandInfo[], known: false });
+  if (slashMenuOpen && slash) lastCommandMenu.current = { query: slash.query, results: slashResults, known: (commands?.length ?? 0) > 0 };
 
   return (
     <div className="mx-auto w-full max-w-[832px] shrink-0 px-4 pt-2 pb-3.5" data-testid="composer">
@@ -555,14 +560,14 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
             if (textareaRef.current?.contains(e.target as Node)) e.preventDefault();
           }}
           className="p-1"
-          data-testid={slashMenuOpen ? 'slash-popover' : 'mention-popover'}
+          data-testid={popoverMode.current === 'commands' ? 'slash-popover' : 'mention-popover'}
         >
-          {slashMenuOpen && slash ? (
+          {popoverMode.current === 'commands' ? (
             <CommandMenu
-              query={slash.query}
-              results={slashResults}
+              query={lastCommandMenu.current.query}
+              results={lastCommandMenu.current.results}
               loading={commandsLoading}
-              known={(commands?.length ?? 0) > 0}
+              known={lastCommandMenu.current.known}
               highlight={highlight}
               onHighlight={setHighlight}
               onPick={pickCommand}

@@ -13,7 +13,8 @@ export type ChatItem =
   | { kind: 'tool_use'; id: string; toolUseId: string; name: string; input: unknown;
       status: 'running' | 'done' | 'error' | 'denied'; result?: ToolResultView;
       parentToolUseId?: string | null; ts: number; segmentIndex: number }
-  | { kind: 'system_note'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; segmentIndex: number }
+  | { kind: 'system_note'; id: string; level: 'info' | 'warn' | 'error'; text: string; ts: number; segmentIndex: number;
+      markdown?: boolean }   // the text is Markdown: a local slash command's output (/context, /usage; TF 5.6)
   | { kind: 'compact_boundary'; id: string; ts: number; preTokens?: number; segmentIndex: number }
   | { kind: 'limit'; id: string; block: import('./models').LimitBlock; ts: number; segmentIndex: number }
   | { kind: 'account_switch'; id: string; fromAccountId: string; toAccountId: string; ts: number; segmentIndex: number; cacheCreationTokens?: number;

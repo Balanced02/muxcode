@@ -283,7 +283,12 @@ function NoteLine({ item }: { item: Of<'system_note'> }) {
   return (
     <div className={cn('flex min-w-0 items-start gap-2 text-[12px] leading-[18px]', NOTE_TONE[item.level])} data-testid="system-note" data-level={item.level}>
       <Icon size={13} aria-hidden className="mt-[2.5px] shrink-0" />
-      <span className="selectable min-w-0 break-words whitespace-pre-wrap">{item.text}</span>
+      {item.markdown ? (
+        // A local command's output (/context, /usage): its headings, lists and tables read as such, in the note's muted tone.
+        <Markdown className="selectable min-w-0 flex-1 text-[12px] leading-[18px] text-text-2">{item.text}</Markdown>
+      ) : (
+        <span className="selectable min-w-0 break-words whitespace-pre-wrap">{item.text}</span>
+      )}
     </div>
   );
 }

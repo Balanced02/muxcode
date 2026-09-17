@@ -751,8 +751,12 @@ function userText(s: TranscriptState, I: TranscriptInternals, tx: Tx, text: stri
   const existing = get(s, id);
   const ts = existing?.ts ?? c.ts;
   if (cls.kind === 'note') {
-    put(s, tx, { kind: 'system_note', id, level: 'info', text: cls.text, ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
-    if (cls.output) I.localOutput = I.turn;
+    const note: NoteItem = { kind: 'system_note', id, level: 'info', text: cls.text, ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex };
+    if (cls.output) {
+      note.markdown = true;   // a local command's output is Markdown (/context prints a heading and a table)
+      I.localOutput = I.turn;
+    }
+    put(s, tx, note);
     return;
   }
   const item: UserItem = { kind: 'user', id, text, ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex };
@@ -975,7 +979,7 @@ function onResult(s: TranscriptState, I: TranscriptInternals, tx: Tx, frame: Obj
   if (frame.num_turns === 0 && !isError && output && I.localOutput !== I.turn) {
     const noteId = `${id}:output`;
     const existingNote = get(s, noteId);
-    put(s, tx, { kind: 'system_note', id: noteId, level: 'info', text: truncate(output, MAX_TOOL_RESULT_CHARS).text, ts: existingNote?.ts ?? c.ts, segmentIndex: existingNote?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
+    put(s, tx, { kind: 'system_note', id: noteId, level: 'info', text: truncate(output, MAX_TOOL_RESULT_CHARS).text, ts: existingNote?.ts ?? c.ts, segmentIndex: existingNote?.segmentIndex ?? c.segmentIndex, markdown: true } satisfies NoteItem);
   }
   const existing = get(s, id);
   const item: Extract<ChatItem, { kind: 'turn_result' }> = { kind: 'turn_result', id, isError, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex };
@@ -1022,7 +1026,7 @@ function onSystemFrame(s: TranscriptState, I: TranscriptInternals, tx: Tx, frame
       if (!inner) return;
       const id = uuid ?? fallbackId(I, 'note', c);
       const existing = get(s, id);
-      put(s, tx, { kind: 'system_note', id, level: 'info', text: truncate(inner, MAX_TOOL_RESULT_CHARS).text, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
+      put(s, tx, { kind: 'system_note', id, level: 'info', text: truncate(stripAnsi(inner), MAX_TOOL_RESULT_CHARS).text, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex, markdown: true } satisfies NoteItem);
       return;
     }
     case 'model_refusal_fallback':
