@@ -197,6 +197,8 @@ export interface InitializeResponse {
   current_permission_mode?: string;
   session_state?: string;
   pid?: number;
+  /** SDK SlashCommand[]: the commands this session can run, already filtered to the non-interactive ones (TF 5.6); names without "/". */
+  commands?: { name: string; description?: string; argumentHint?: string; aliases?: string[]; [key: string]: unknown }[];
   [key: string]: unknown;
 }
 

@@ -1009,14 +1009,23 @@ const TOOLS = [
   'Task', 'Bash', 'Glob', 'Grep', 'ExitPlanMode', 'Read', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'TodoWrite',
   'WebSearch', 'BashOutput', 'KillShell', 'SlashCommand',
 ];
-const SLASH_COMMANDS = ['compact', 'context', 'cost', 'init', 'review', 'security-review', 'usage'];
+const SLASH_COMMANDS = ['clear', 'code-review', 'compact', 'context', 'init', 'security-review', 'usage'];
+// initialize.commands (SDK SlashCommand; CLI 2.1.273 lists names without "/", an empty argumentHint as "", and folds /cost and /stats into
+// usage and /review into code-review as aliases). Already filtered to what a stream-json session can run.
 const COMMANDS = [
+  { name: 'clear', description: 'Clear conversation history and free up context', argumentHint: '', aliases: ['reset', 'new'] },
+  { name: 'code-review', description: 'Review a pull request', argumentHint: '', aliases: ['review'] },
   { name: 'compact', description: 'Clear conversation history but keep a summary in context', argumentHint: '<optional custom summarization instructions>' },
-  { name: 'context', description: 'Visualize current context usage', argumentHint: '' },
-  { name: 'cost', description: 'Show the total cost and duration of the current session', argumentHint: '' },
+  { name: 'context', description: 'Visualize current context usage as a colored grid', argumentHint: '' },
   { name: 'init', description: 'Initialize a new CLAUDE.md file with codebase documentation', argumentHint: '' },
-  { name: 'review', description: 'Review a pull request', argumentHint: '' },
+  { name: 'security-review', description: 'Complete a security review of the pending changes on the current branch', argumentHint: '' },
+  { name: 'usage', description: 'Show plan usage limits', argumentHint: '', aliases: ['cost', 'stats'] },
 ];
+/** Local commands run without a model call (TF 5.6): their output is what the CLI echoes back (synthetic text). */
+const LOCAL_COMMAND_OUTPUT = {
+  context: (S) => `## Context Usage\n\n**Model:** ${S.model}\n**Tokens:** ${Math.round((S.lastContextTokens || 13000) / 100) / 10}k / 200k`,
+  usage: (S) => `Total cost:            $${S.totalCost.toFixed(4)}\nTotal duration (API):  0s`,
+};
 
 class Engine {
   constructor(session, host, args) {
@@ -1225,6 +1234,16 @@ class Engine {
       if (S.crossProfile && S.turns === 1 && acct.oa?.emailAddress) {
         S.append('attachment', { attachment: { type: 'session_context', context: { userEmail: acct.oa.emailAddress }, changed: true, reason: 'session_start' } });
       }
+      // A slash command (string content starting with "/"): a local one (or an unknown name) answers without a model call; a prompt
+      // command (init, code-review, a custom one) expands into an ordinary turn, which the echo below stands in for.
+      const slash = typeof content === 'string' ? /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(content.trim()) : null;
+      if (slash) {
+        const command = COMMANDS.find((c) => c.name === slash[1] || (c.aliases ?? []).includes(slash[1]));
+        const local = command && LOCAL_COMMAND_OUTPUT[command.name];
+        if (local || !command) {
+          return await this.localCommandTurn(started, slash[1], (slash[2] ?? '').trim(), local ? local(S) : `Unknown command: /${slash[1]}`);
+        }
+      }
       const userRec = S.append('user', { message: { role: 'user', content } });
       S.appendMeta({ type: 'last-prompt', lastPrompt: promptText.slice(0, 200), leafUuid: userRec.uuid, sessionId: S.sid });
 
@@ -1266,6 +1285,19 @@ class Engine {
       this.current = null;
       if (input.shouldQuery !== false) this.stateChanged('idle');
     }
+  }
+
+  /**
+   * A local slash command (TF 5.6): the transcript gets the command and its output as `system/local_command` records; live, the output is
+   * echoed as a replayed `<local-command-stdout>` user message and the turn ends with a result of num_turns 0 carrying the same text.
+   */
+  async localCommandTurn(started, name, args, output) {
+    const S = this.S;
+    S.append('system', { subtype: 'local_command', level: 'info', content: `<command-name>/${name}</command-name>\n<command-message>${name}</command-message>\n<command-args>${args}</command-args>` });
+    const stdout = `<local-command-stdout>${output}</local-command-stdout>`;
+    const rec = S.append('system', { subtype: 'local_command', level: 'info', content: stdout });
+    this.emit({ type: 'user', message: { role: 'user', content: stdout }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, isReplay: true });
+    this.emit(this.resultFrame({ text: output, started, numTurns: 0 }));
   }
 
   async okTurn(turn, started, promptText, userUuid) {

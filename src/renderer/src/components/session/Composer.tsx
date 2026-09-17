@@ -1,9 +1,11 @@
 import { ArrowUp, AtSign, Clock3, CornerDownLeft, FileCode, GitBranch, ImageIcon, Paperclip, Pencil, Square, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { SendOptions } from '@shared/ipc';
-import type { Account, FileEntry, QueuedMessage } from '@shared/models';
+import type { Account, FileEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/cn';
+import { activeSlash, namesCommand, nativeSlashAction, rankSlashCommands, startsCommand } from '../../lib/slashCommands';
+import { useAppStore } from '../../state/appStore';
 import { useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/Popover';
@@ -125,6 +127,61 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     setMention((prev) => (prev?.start === next?.start && prev?.query === next?.query ? prev : next));
   }, []);
 
+  // ---- "/" command menu (the session's CLI commands; lib/slashCommands) ----
+  const [slash, setSlash] = useState<{ query: string; end: number } | null>(null);
+  const [commands, setCommands] = useState<SlashCommandInfo[] | null>(null);
+  const [commandsLoading, setCommandsLoading] = useState(false);
+  const slashActive = slash !== null;
+
+  useEffect(() => {
+    if (!slashActive) return;
+    let current = true;   // refetched each time the menu opens: the list follows the session process (commands_changed)
+    setCommandsLoading(true);
+    api.conversations.slashCommands(conversationId).then(
+      (list) => {
+        if (!current) return;
+        setCommands(list);
+        setCommandsLoading(false);
+      },
+      () => {
+        if (!current) return;
+        setCommands((c) => c ?? []);
+        setCommandsLoading(false);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [slashActive, conversationId]);
+
+  const slashResults = useMemo(() => (slash ? rankSlashCommands(commands ?? [], slash.query) : []), [slash, commands]);
+  // Arrowing to an entry makes ↵ take it even when only its description matched (see onKeyDown).
+  const [menuNavigated, setMenuNavigated] = useState(false);
+  useEffect(() => {
+    setHighlight(0);
+    setMenuNavigated(false);
+  }, [slash?.query]);
+
+  // The draft the menu was dismissed on (esc): moving the caret doesn't bring it back, typing does.
+  const slashDismissed = useRef<string | null>(null);
+  const updateSlash = useCallback((text: string, caret: number, o: { typed?: boolean } = {}) => {
+    if (o.typed) slashDismissed.current = null;
+    const next = slashDismissed.current === text ? null : activeSlash(text, caret);
+    setSlash((prev) => (prev?.query === next?.query && prev?.end === next?.end ? prev : next));
+  }, []);
+
+  const pickCommand = (command: SlashCommandInfo) => {
+    if (!slash) return;
+    const head = `/${command.name} `;
+    setDraft(conversationId, head + draft.slice(slash.end).replace(/^\s+/, ''));
+    setSlash(null);
+    const el = textareaRef.current;
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(head.length, head.length);
+    });
+  };
+
   const addAttachment = (a: ComposerAttachment) => {
     setAttachments((list) => (list.some((x) => x.path === a.path) ? list : [...list, a]));
   };
@@ -155,12 +212,28 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
 
   const submit = async (opts?: SendOptions) => {
     if (!canSend) return;
+    // /model, /effort and /rename with an argument run through MuxCode's own controls; /clear and /exit are refused (lib/slashCommands).
+    const native = attachments.length === 0 ? nativeSlashAction(draft) : undefined;
+    if (native) {
+      if (native.kind === 'refuse') {
+        useAppStore.getState().pushNotice({ level: 'warn', message: native.message });
+        return;
+      }
+      const store = useSessionStore.getState();
+      if (native.kind === 'model') await store.setModel(conversationId, native.model);
+      else if (native.kind === 'effort') await store.setEffort(conversationId, native.effort);
+      else await store.rename(conversationId, native.title);
+      setDraft(conversationId, '');
+      setSlash(null);
+      return;
+    }
     const text = composePrompt(draft, attachments.map((a) => a.path));
     const ok = await send(conversationId, text, opts);
     if (ok) {
       setDraft(conversationId, '');
       setAttachments([]);
       setMention(null);
+      setSlash(null);   // clearing the draft programmatically fires no onChange
     }
   };
 
@@ -173,6 +246,24 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       e.preventDefault();
       modeChipRef.current?.cycle();
       return;
+    }
+    if (slash && !disabled && slashResults.length > 0) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = slashResults.length;
+        setHighlight((h) => (e.key === 'ArrowDown' ? (h + 1) % n : (h - 1 + n) % n));
+        setMenuNavigated(true);
+        return;
+      }
+      // Tab completes the highlighted entry. ↵ completes it when its name starts with what is typed (or it was arrowed to), and sends
+      // otherwise: a fully typed name runs, and "/clear" must not turn into "/compact" because the latter's description mentions clearing.
+      const command = slashResults[highlight];
+      const enterCompletes = !!command && !namesCommand(command, slash.query) && (menuNavigated || startsCommand(command, slash.query));
+      if (command && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && enterCompletes))) {
+        e.preventDefault();
+        pickCommand(command);
+        return;
+      }
     }
     const popoverOpen = !!mention && (results.length > 0 || searching);
     if (popoverOpen) {
@@ -193,9 +284,11 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       }
     }
     if (e.key === 'Escape') {
-      if (mention) {
+      if (mention || slash) {
         e.preventDefault();
+        if (slash) slashDismissed.current = draft;
         setMention(null);
+        setSlash(null);
         return;
       }
       if (awaitingPermission) return;   // the permission prompt denies
@@ -238,6 +331,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const onChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
     setDraft(conversationId, e.target.value);
     updateMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
+    updateSlash(e.target.value, e.target.selectionStart ?? e.target.value.length, { typed: true });
   };
 
   const onFiles = (e: ChangeEvent<HTMLInputElement>, kind: ComposerAttachment['kind']) => {
@@ -302,11 +396,19 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   };
 
   const context = [repoName, branch].filter(Boolean).join(' · ');
-  const popoverOpen = !!mention && !disabled && (results.length > 0 || searching || mention.query !== '');
+  const slashMenuOpen = !!slash && !disabled;
+  const popoverOpen = slashMenuOpen || (!!mention && !disabled && (results.length > 0 || searching || mention.query !== ''));
 
   return (
     <div className="mx-auto w-full max-w-[832px] shrink-0 px-4 pt-2 pb-3.5" data-testid="composer">
-      <Popover open={popoverOpen} onOpenChange={(o) => !o && setMention(null)}>
+      <Popover
+        open={popoverOpen}
+        onOpenChange={(o) => {
+          if (o) return;
+          setMention(null);
+          setSlash(null);
+        }}
+      >
         <PopoverAnchor asChild>
           <div
             className={cn(
@@ -379,11 +481,16 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               placeholder={disabledReason ?? (running ? 'Claude is working — ↵ queues a message, ⌘↵ interrupts and sends' : 'Ask Claude to change something…')}
               onChange={onChange}
               onKeyDown={onKeyDown}
-              onSelect={(e) => updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+              onSelect={(e) => {
+                updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+                updateSlash(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+              }}
               onBlur={() => {
-                // Close the file list once focus has really left (the @ button and a picked row hand focus straight back).
+                // Close the file list / command menu once focus has really left (the @ button and a picked row hand focus straight back).
                 setTimeout(() => {
-                  if (document.activeElement !== textareaRef.current) setMention(null);
+                  if (document.activeElement === textareaRef.current) return;
+                  setMention(null);
+                  setSlash(null);
                 }, 150);
               }}
               className="selectable block max-h-[220px] min-h-5 w-full resize-none bg-transparent text-[13.5px] leading-5 text-text outline-none placeholder:text-text-3 disabled:cursor-not-allowed"
@@ -448,8 +555,20 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
             if (textareaRef.current?.contains(e.target as Node)) e.preventDefault();
           }}
           className="p-1"
-          data-testid="mention-popover"
+          data-testid={slashMenuOpen ? 'slash-popover' : 'mention-popover'}
         >
+          {slashMenuOpen && slash ? (
+            <CommandMenu
+              query={slash.query}
+              results={slashResults}
+              loading={commandsLoading}
+              known={(commands?.length ?? 0) > 0}
+              highlight={highlight}
+              onHighlight={setHighlight}
+              onPick={pickCommand}
+            />
+          ) : (
+          <>
           <div className="flex items-center gap-2 px-2 pt-1 pb-1.5 text-[10.5px] font-semibold tracking-[0.06em] text-text-3 uppercase">
             <span className="flex-1">Files</span>
             {searching && <Spinner size={11} />}
@@ -478,11 +597,55 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               })}
             </ul>
           )}
+          </>
+          )}
         </PopoverContent>
       </Popover>
       <input ref={fileInputRef} type="file" multiple hidden tabIndex={-1} onChange={(e) => onFiles(e, 'file')} />
       <input ref={imageInputRef} type="file" accept="image/*" multiple hidden tabIndex={-1} onChange={(e) => onFiles(e, 'image')} />
     </div>
+  );
+}
+
+/**
+ * The "/" menu (DESIGN §4 Composer): the session's CLI commands matching what is typed after "/" — the name in mono, its argument hint
+ * dimmed, the description truncated. ↑↓ move, ↵ / Tab complete (↵ on a fully typed name sends), a click completes.
+ */
+function CommandMenu({ query, results, loading, known, highlight, onHighlight, onPick }: {
+  query: string; results: SlashCommandInfo[]; loading: boolean; known: boolean; highlight: number; onHighlight(i: number): void;
+  onPick(command: SlashCommandInfo): void;
+}) {
+  return (
+    <>
+      <div className="flex items-center gap-2 px-2 pt-1 pb-1.5 text-[10.5px] font-semibold tracking-[0.06em] text-text-3 uppercase">
+        <span className="flex-1">Commands</span>
+        {loading && <Spinner size={11} />}
+      </div>
+      {results.length === 0 ? (
+        <div className="px-2 py-2 text-[12px] text-text-3">
+          {loading && !known ? 'Loading commands…' : known ? `No commands match “/${query}”` : 'Commands appear once the session has started'}
+        </div>
+      ) : (
+        <ul role="listbox" aria-label="Commands" className="max-h-[300px] overflow-y-auto">
+          {results.map((c, i) => (
+            <li
+              key={c.name}
+              ref={i === highlight ? (el) => el?.scrollIntoView?.({ block: 'nearest' }) : undefined}
+              role="option"
+              aria-selected={i === highlight}
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => onHighlight(i)}
+              onClick={() => onPick(c)}
+              className={cn('flex h-8 min-w-0 cursor-default items-center gap-2.5 rounded-[7px] px-2', i === highlight && 'bg-surface-hover')}
+            >
+              <span className="shrink-0 font-mono text-[12.5px] font-medium text-text">/{c.name}</span>
+              {c.argumentHint && <span className="max-w-[160px] shrink-0 truncate font-mono text-[11px] text-text-4">{c.argumentHint}</span>}
+              {c.description && <span className="min-w-0 flex-1 truncate text-[11.5px] text-text-3">{c.description}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 

@@ -12,8 +12,8 @@ import { existsSync, promises as fsp, statSync } from 'node:fs';
 import path from 'node:path';
 import type {
   Account, AccountModel, AccountUsageState, AppSettings, BinaryInfo, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
-  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, Segment, SessionActivity, SessionSummary, SwitchPreview,
-  SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
+  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, Segment, SessionActivity, SessionSummary, SlashCommandInfo,
+  SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
 import type { ChatItem } from '@shared/chat';
 import type { EffortLevel } from '@shared/models';
@@ -49,7 +49,7 @@ import { needsCandidateBoost, type UsageMonitor } from '../usage/UsageMonitor';
 import type { GitService } from '../git/GitService';
 import type { ActivityLog } from '../activity/ActivityLog';
 import { ClaudeProcess, ControlRequestError } from '../claude/ClaudeProcess';
-import { modelsFromList } from '../claude/probe';
+import { commandsFromList, modelsFromList } from '../claude/probe';
 import { stderrForUi } from '../claude/stderrForUi';
 import { sessionArgs } from '../claude/args';
 import { buildChildEnv } from '../env/childEnv';
@@ -193,6 +193,8 @@ interface Live {
   respawning?: Promise<void>;
   /** Messages sent while a turn ran, held until it ends (§5.8 message queue); mirrored to state.queuedMessages. */
   queue: QueuedMessage[];
+  /** The slash commands of the latest process (initialize.commands, replaced by system/commands_changed); kept after it exits. */
+  commands?: SlashCommandInfo[];
 }
 
 interface SpawnPlan {
@@ -584,6 +586,19 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     } catch {
       return cached;
     }
+  }
+
+  /**
+   * conversations.slashCommands: what the composer's "/" menu offers — the session process's own list (its initialize.commands, kept
+   * current by system/commands_changed, and remembered after the process exits), else the account's list from its last probe (which ran
+   * in a neutral folder: no project commands or MCP prompts until the session starts). `[]` when neither is known.
+   */
+  async slashCommands(conversationId: string): Promise<SlashCommandInfo[]> {
+    const conv = this.conv(conversationId);
+    const live = this.lives.get(conversationId);
+    if (live?.commands) return live.commands.map((c) => ({ ...c }));
+    const account = this.o.accounts().find((a) => a.id === (live?.segment?.accountId ?? this.accountIdFor(conv)));
+    return (account?.slashCommands ?? []).map((c) => ({ ...c }));
   }
 
   /**
@@ -2094,6 +2109,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         if (proc.spawnError) throw proc.spawnError;
         // initialize never carries systemPrompt, so Claude Code's default prompt applies (§0 rule 5, TF 5.6).
         const init = await proc.request<InitializeResponse>('initialize', undefined, INIT_TIMEOUT_MS);
+        const commands = commandsFromList(init?.commands);   // this cwd's list: project commands and skills included (TF 5.6)
+        if (commands) live.commands = commands;
         try {
           this.o.onInitialize?.(plan.account.id, init);
         } catch (err) {
@@ -2469,6 +2486,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       case 'system':
         if (frame.subtype === 'init') this.onInit(live, frame);
         else if (frame.subtype === 'session_state_changed') this.onSessionState(live, frame.state);
+        else if (frame.subtype === 'commands_changed') {
+          const commands = commandsFromList(frame.commands);   // the whole list again (TF 5.6)
+          if (commands) live.commands = commands;
+        }
         else if (frame.subtype === 'ai_title' || frame.subtype === 'ai-title') {
           const t = frame.aiTitle ?? frame.title;
           if (typeof t === 'string') this.setAutoTitle(live.id, t);

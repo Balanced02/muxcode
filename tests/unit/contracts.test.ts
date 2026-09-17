@@ -14,7 +14,7 @@ import type {
   SegmentEndReason, SessionActivity, SessionSummary, ShellAliasInfo, SwitchPreview, TaskItem, UsageSnapshot, UsageWindow,
   WorktreeInfo, WorktreeRemovalPreview,
 } from '@shared/models';
-import type { AccountModel, EffortLevel, QueuedMessage, SwitchEffort, SwitchWarningKind } from '@shared/models';
+import type { AccountModel, EffortLevel, QueuedMessage, SlashCommandInfo, SwitchEffort, SwitchWarningKind } from '@shared/models';
 import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
 import type { ChatItem } from '@shared/chat';
@@ -184,7 +184,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 28, git: 8, files: 3, activity: 1, terminal: 4 });
+    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 29, git: 8, files: 3, activity: 1, terminal: 4 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -214,6 +214,10 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<SendOptions>().toEqualTypeOf<{ interrupt?: boolean }>();
     expectTypeOf<C['send']>().toEqualTypeOf<(id: string, text: string, opts?: SendOptions) => Promise<void>>();
     expectTypeOf<C['dequeue']>().toEqualTypeOf<(id: string, messageId?: string) => Promise<string[]>>();
+    // slash command suggestions: the session's initialize.commands, else the account's probed list
+    expectTypeOf<C['slashCommands']>().toEqualTypeOf<(id: string) => Promise<SlashCommandInfo[]>>();
+    expectTypeOf<SlashCommandInfo>().toEqualTypeOf<{ name: string; description?: string; argumentHint?: string; aliases?: string[] }>();
+    expectTypeOf<Account['slashCommands']>().toEqualTypeOf<SlashCommandInfo[] | undefined>();
     expectTypeOf<LiveSessionState['queuedMessages']>().toEqualTypeOf<QueuedMessage[] | undefined>();
     expectTypeOf<QueuedMessage>().toEqualTypeOf<{ id: string; text: string; ts: number; interrupt?: boolean }>();
     expectTypeOf<ContinueOnOptions>().toEqualTypeOf<{ mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }>();
@@ -344,7 +348,9 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
       ok: boolean; durationMs: number; error?: string;
       account?: { email?: string; organization?: string; subscriptionType?: string; apiProvider?: string };
       models?: ModelEntry[];
+      commands?: SlashCommandInfo[];
       usage?: GetUsageResponse }>();
+    expectTypeOf<typeof Probe.commandsFromList>().toEqualTypeOf<(commands: unknown) => SlashCommandInfo[] | undefined>();
     expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; configDir: string | null; baseEnv: Env;
       cwd: string; usage: boolean; timeoutMs?: number }) => Promise<Probe.ProbeResult>>();
   });

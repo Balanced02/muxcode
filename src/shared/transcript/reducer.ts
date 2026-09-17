@@ -42,6 +42,7 @@ export interface TranscriptInternals {
   orphans: Map<string, BlockState[]>;                             // parent key -> streamed blocks closed without a committed frame
   turn: number;                                                   // result frames seen
   retry?: { turn: number; id: string };                           // the api_retry note of the current turn
+  localOutput?: number;                                           // the turn whose local command output is already a note (result fallback skips it)
   seq: number;                                                    // fallback id counter
   lastTs: number;                                                 // newest record timestamp (records without one reuse it)
   results: Map<string, string[]>;                                 // user frame/record uuid -> tool_use ids it carried results for
@@ -751,6 +752,7 @@ function userText(s: TranscriptState, I: TranscriptInternals, tx: Tx, text: stri
   const ts = existing?.ts ?? c.ts;
   if (cls.kind === 'note') {
     put(s, tx, { kind: 'system_note', id, level: 'info', text: cls.text, ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
+    if (cls.output) I.localOutput = I.turn;
     return;
   }
   const item: UserItem = { kind: 'user', id, text, ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex };
@@ -776,12 +778,19 @@ function extractUserText(content: unknown): { text: string; images: number } {
 const COMMAND_ARGS_MAX = 200;
 /** Wrappers the CLI stores in user content that are not human text (never shown). */
 const SKIPPED_WRAPPERS = [
-  '<local-command-stdout>', '<local-command-stderr>', '<local-command-caveat>', '<command-message>', '<command-args>',
+  '<local-command-caveat>', '<command-message>', '<command-args>',
   '<system-reminder>', '<task-notification>', '<bash-stdout>', '<bash-stderr>', '<user-prompt-submit-hook>',
 ];
 
-function classifyUserText(text: string): { kind: 'human' } | { kind: 'note'; text: string } | { kind: 'skip' } {
+function classifyUserText(text: string): { kind: 'human' } | { kind: 'note'; text: string; output?: boolean } | { kind: 'skip' } {
   const t = text.trimStart();
+  // A local slash command's output (/context, /usage, "Unknown command: /x"): the CLI echoes it as a user message (a replayed frame live, a
+  // record in the transcript; TF 5.6). Shown as a note, without terminal colour codes.
+  for (const tag of ['local-command-stdout', 'local-command-stderr']) {
+    if (!t.startsWith(`<${tag}>`)) continue;
+    const out = stripAnsi(tagContent(t, tag) ?? '').trim();
+    return out ? { kind: 'note', text: truncate(out, MAX_TOOL_RESULT_CHARS).text, output: true } : { kind: 'skip' };
+  }
   if (t.trimEnd() === '[Request interrupted by user]' || t.trimEnd() === '[Request interrupted by user for tool use]') {
     return { kind: 'note', text: 'Interrupted by user' };
   }
@@ -798,6 +807,14 @@ function classifyUserText(text: string): { kind: 'human' } | { kind: 'note'; tex
   if (bash !== undefined) return bash.trim() ? { kind: 'note', text: `! ${truncate(bash.trim(), COMMAND_ARGS_MAX).text}` } : { kind: 'skip' };
   if (SKIPPED_WRAPPERS.some((w) => t.startsWith(w))) return { kind: 'skip' };
   return { kind: 'human' };
+}
+
+/** Terminal colour and cursor codes (CSI / OSC sequences) that command output written by the terminal UI can carry. */
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_RE, '');
 }
 
 function tagContent(text: string, tag: string): string | undefined {
@@ -952,6 +969,13 @@ function onResult(s: TranscriptState, I: TranscriptInternals, tx: Tx, frame: Obj
     const noteId = `${id}:errors`;
     const existing = get(s, noteId);
     put(s, tx, { kind: 'system_note', id: noteId, level: 'error', text: errors.join('\n'), ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
+  }
+  // A local slash command ends with num_turns 0 and its output as `result` (TF 5.6): when no replayed output frame showed it, the result does.
+  const output = typeof frame.result === 'string' ? stripAnsi(frame.result).trim() : '';
+  if (frame.num_turns === 0 && !isError && output && I.localOutput !== I.turn) {
+    const noteId = `${id}:output`;
+    const existingNote = get(s, noteId);
+    put(s, tx, { kind: 'system_note', id: noteId, level: 'info', text: truncate(output, MAX_TOOL_RESULT_CHARS).text, ts: existingNote?.ts ?? c.ts, segmentIndex: existingNote?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
   }
   const existing = get(s, id);
   const item: Extract<ChatItem, { kind: 'turn_result' }> = { kind: 'turn_result', id, isError, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex };

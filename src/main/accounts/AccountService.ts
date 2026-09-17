@@ -22,7 +22,7 @@ import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE, accountMonogram } from '@shared/accounts';
 import type { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
-import { probeAccount, type ProbeResult } from '../claude/probe';
+import { commandsFromList, probeAccount, type ProbeResult } from '../claude/probe';
 import { MAX_TIMER_MS } from '../claude/ClaudeProcess';
 import { assertValidConfigDir, buildChildEnv } from '../env/childEnv';
 import { runAuthStatus } from './authStatus';
@@ -141,6 +141,8 @@ function normalizeAccount(raw: unknown, index: number, now: number): Account | u
   if (typeof raw.planLabel === 'string') a.planLabel = raw.planLabel;
   if (typeof raw.statusDetail === 'string') a.statusDetail = raw.statusDetail;
   if (Array.isArray(raw.models)) a.models = raw.models.filter((m) => isObject(m) && typeof m.value === 'string') as Account['models'];
+  const commands = commandsFromList(raw.slashCommands);
+  if (commands) a.slashCommands = commands;
   if (typeof raw.lastCheckedAt === 'number' && Number.isFinite(raw.lastCheckedAt)) a.lastCheckedAt = raw.lastCheckedAt;
   if (Array.isArray(raw.mcpServers)) {
     a.mcpServers = raw.mcpServers.filter((m) => isObject(m) && typeof m.name === 'string').map((m) => ({ name: m.name, source: m.source })) as McpServerInfo[];
@@ -469,6 +471,9 @@ export class AccountService extends EventEmitter {
     if (!a || !result) return;
     const before = JSON.stringify(a);
     if (Array.isArray(result.models) && result.models.length > 0) a.models = result.models.map((m) => ({ ...m }));
+    // Only a probe carries commands: a live session's initialize (onInitialize) lists its project's commands too, which must not become
+    // every session's fallback.
+    if (Array.isArray(result.commands)) a.slashCommands = result.commands.map((c) => ({ ...c, ...(c.aliases ? { aliases: [...c.aliases] } : {}) }));
     const sub = normalizeSubscription(result.account?.subscriptionType);
     if (sub) a.identity.subscriptionType = sub;
     if (result.account?.email && !a.identity.email) a.identity.email = result.account.email;

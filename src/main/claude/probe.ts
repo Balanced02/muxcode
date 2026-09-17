@@ -2,7 +2,7 @@
 // initialize is sent WITHOUT systemPrompt; no MCP servers are started (probeArgs); stdin is closed afterwards and the process is
 // given 3 s to exit before it is killed. Never throws: every failure, including a bad configDir, is `ok: false`.
 
-import type { AccountModel } from '@shared/models';
+import type { AccountModel, SlashCommandInfo } from '@shared/models';
 import { EFFORT_LEVELS } from '@shared/effort';
 import type { GetUsageResponse, InitializeResponse } from '@shared/protocol';
 import { buildChildEnv } from '../env/childEnv';
@@ -20,6 +20,7 @@ export interface ProbeResult {
   ok: boolean; durationMs: number; error?: string;
   account?: { email?: string; organization?: string; subscriptionType?: string; apiProvider?: string };
   models?: AccountModel[];
+  commands?: SlashCommandInfo[];   // initialize.commands (the probe's neutral cwd: no project commands, no MCP prompts)
   usage?: GetUsageResponse;
 }
 
@@ -66,6 +67,31 @@ export function modelsFromList(models: unknown): ProbeModel[] | undefined {
     if (Array.isArray(r.supportedEffortLevels)) model.supportedEffortLevels = EFFORT_LEVELS.filter((l) => (r.supportedEffortLevels as unknown[]).includes(l));
     if (typeof r.supportsAdaptiveThinking === 'boolean') model.supportsAdaptiveThinking = r.supportsAdaptiveThinking;
     out.push(model);
+  }
+  return out;
+}
+
+/**
+ * Maps `initialize.commands` or a `system/commands_changed` `commands` list (SDK SlashCommand: name, description, argumentHint, aliases?;
+ * TF 5.6) to SlashCommandInfo, leniently: a non-array is `undefined`; entries without a string name are skipped; a leading "/" is dropped;
+ * an empty description / argumentHint and non-string aliases are left out. Shared by the probe and SessionManager.
+ */
+export function commandsFromList(commands: unknown): SlashCommandInfo[] | undefined {
+  if (!Array.isArray(commands)) return undefined;
+  const out: SlashCommandInfo[] = [];
+  for (const raw of commands as unknown[]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>;
+    const name = str(r.name)?.trim().replace(/^\/+/, '');
+    if (!name) continue;
+    const command: SlashCommandInfo = { name };
+    const description = str(r.description)?.trim(); if (description) command.description = description;
+    const argumentHint = str(r.argumentHint)?.trim(); if (argumentHint) command.argumentHint = argumentHint;
+    if (Array.isArray(r.aliases)) {
+      const aliases = (r.aliases as unknown[]).filter((a): a is string => typeof a === 'string' && a.trim() !== '').map((a) => a.trim().replace(/^\/+/, ''));
+      if (aliases.length) command.aliases = aliases;
+    }
+    out.push(command);
   }
   return out;
 }
@@ -125,6 +151,8 @@ export async function probeAccount(o: { binary: string; configDir: string | null
       const init = await p.request<InitializeResponse>('initialize', {}, Infinity);   // the overall timer below governs
       result.account = accountFromInitialize(init);
       result.models = modelsFromInitialize(init);
+      const commands = commandsFromList(init?.commands);
+      if (commands) result.commands = commands;
       // Best-effort: list_models is the session's full selectable catalog (SPEC FEATURE 2). Merge any models it advertises that
       // initialize omitted (dedupe by value; initialize wins for display metadata). A CLI that lacks or refuses list_models keeps the
       // initialize list — never throw (the overall timer above still governs).

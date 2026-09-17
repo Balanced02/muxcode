@@ -261,6 +261,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       stop: (id) => sessions.stop(id),
       setModel: (id, model) => sessions.setModel(id, model),
       listModels: (id) => sessions.listModels(id),
+      slashCommands: (id) => sessions.slashCommands(id),
       setEffort: (id, effort) => sessions.setEffort(id, effort),
       setUltracode: (id, on) => sessions.setUltracode(id, on),
       setPermissionMode: (id, mode) => sessions.setPermissionMode(id, mode),

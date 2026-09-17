@@ -362,6 +362,44 @@ describe('message queue (§5.8)', () => {
   });
 });
 
+describe('slash commands', () => {
+  const FAKE_COMMANDS = ['clear', 'code-review', 'compact', 'context', 'init', 'security-review', 'usage'];
+
+  it("slashCommands: the account's probed list before a process exists, then the process's own initialize.commands (kept after it exits)", async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    expect(await H.sm.slashCommands(conv.id)).toEqual([]);                           // nothing probed, nothing live
+    H.personal.slashCommands = [{ name: 'compact', description: 'Clear conversation history but keep a summary in context' }];
+    expect((await H.sm.slashCommands(conv.id)).map((c) => c.name)).toEqual(['compact']);
+
+    await H.sendAndWait(conv.id, 'Hello');
+    const live = await H.sm.slashCommands(conv.id);
+    expect(live.map((c) => c.name)).toEqual(FAKE_COMMANDS);
+    expect(live.find((c) => c.name === 'usage')).toEqual({ name: 'usage', description: 'Show plan usage limits', aliases: ['cost', 'stats'] });
+    expect(live.find((c) => c.name === 'context')).toEqual({ name: 'context', description: 'Visualize current context usage as a colored grid' });
+    await H.sm.stop(conv.id);
+    expect((await H.sm.slashCommands(conv.id)).map((c) => c.name)).toEqual(FAKE_COMMANDS);
+  });
+
+  it('a local command shows its output as a note without a model reply (an alias too); an unknown one says so; a reload shows both', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sendAndWait(conv.id, '/context');
+    await H.sendAndWait(conv.id, '/cost');
+    await H.sendAndWait(conv.id, '/nosuch');
+    const notes = ofKind(H.items(conv.id), 'system_note').map((n) => n.text);
+    expect(notes).toEqual([expect.stringContaining('## Context Usage'), expect.stringContaining('Total cost:'), 'Unknown command: /nosuch']);
+    expect(texts(H.items(conv.id), 'assistant_text')).toEqual(['Echo: Hello']);
+    expect(ofKind(H.items(conv.id), 'turn_result')).toHaveLength(4);
+
+    await H.sm.stop(conv.id);
+    await H.restart();
+    const opened = await H.sm.open(conv.id);
+    expect(ofKind(opened.items, 'system_note').map((n) => n.text)).toEqual([
+      '/context', expect.stringContaining('## Context Usage'), '/cost', expect.stringContaining('Total cost:'), '/nosuch', 'Unknown command: /nosuch',
+    ]);
+  });
+});
+
 describe('limits', () => {
   it('limit_on_first_turn on the Team profile: phase limited, one limit item, segment ended, usage block, activity, notification', async () => {
     setScenario(H.workProfile.dir, 'limit_on_first_turn');

@@ -9,7 +9,7 @@
 // - scripted turns for `send`: streamed thinking and text, a Read, then an Edit, or a Bash call that waits for permission.
 
 import type { ChatItem } from '@shared/chat';
-import type { Conversation, FileEntry, FilePreview, LiveSessionState, PermissionMode, PermissionRequest } from '@shared/models';
+import type { Conversation, FileEntry, FilePreview, LiveSessionState, PermissionMode, PermissionRequest, SlashCommandInfo } from '@shared/models';
 import type { MuxApi } from '@shared/ipc';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
 import { effortForModel, findModelInfo, isEffortLevel, supportsUltracode } from '@shared/effort';
@@ -29,6 +29,22 @@ type ToolItem = Extract<ChatItem, { kind: 'tool_use' }>;
 
 const CONTINUE_PROMPT = 'Continue from where you left off.';
 const DENIED_TEXT = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
+
+/** The composer's "/" menu in the mock: a CLI 2.1.273-style initialize.commands list (built-ins, a project and a user command). */
+const MOCK_SLASH_COMMANDS: SlashCommandInfo[] = [
+  { name: 'compact', description: 'Clear conversation history but keep a summary in context', argumentHint: '<optional custom summarization instructions>' },
+  { name: 'context', description: 'Visualize current context usage as a colored grid' },
+  { name: 'usage', description: 'Show plan usage limits', aliases: ['cost', 'stats'] },
+  { name: 'init', description: 'Initialize a new CLAUDE.md file with codebase documentation' },
+  { name: 'code-review', description: 'Review a pull request', aliases: ['review'] },
+  { name: 'security-review', description: 'Complete a security review of the pending changes on the current branch' },
+  { name: 'model', description: 'Set the AI model for Claude Code', argumentHint: '[model]' },
+  { name: 'effort', description: 'Set effort level for model usage', argumentHint: '[low|medium|high|xhigh|max]' },
+  { name: 'rename', description: 'Rename the current conversation', argumentHint: '[name]' },
+  { name: 'clear', description: 'Clear conversation history and free up context', aliases: ['reset', 'new'] },
+  { name: 'berth-report', description: 'Summarise berth availability for a week (project)', argumentHint: '<week>' },
+  { name: 'release-notes', description: 'Draft release notes from merged changes (user)' },
+];
 
 /** Time between streamed text chunks of a scripted turn. */
 export const MOCK_STREAM_MS = 45;
@@ -447,6 +463,7 @@ export function createSessionMock(ctx: MockContext): SessionMock {
     },
     // list_models control request: the session's selectable catalog. In the mock that is the account's initialize models (SessionManager
     // falls back to Account.models when there is no live process, and a local session's list_models equals initialize).
+    slashCommands: () => ctx.reply(MOCK_SLASH_COMMANDS.map((c) => ({ ...c }))),
     listModels: (id) => {
       const c = ctx.findConversation(id);
       return ctx.reply(ctx.accountById(ctx.currentAccountId(c))?.models ?? []);

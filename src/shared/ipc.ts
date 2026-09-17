@@ -6,7 +6,7 @@ import type {
   Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, Conversation, DiscoveredSession, EffortLevel, FileEntry,
   FilePreview, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, Project, RankedCandidate, RecentRepo, ScanResult, SessionSummary,
-  ShellAliasInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
+  ShellAliasInfo, SlashCommandInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
 } from './models';
 import type { ChatItem } from './chat';
 import type { BackgroundTask } from './transcript/background';
@@ -116,6 +116,7 @@ export interface MuxApi {
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     listModels(id: string): Promise<AccountModel[]>;                    // list_models control request on the live process (falls back to the account's cached models)
+    slashCommands(id: string): Promise<SlashCommandInfo[]>;             // the composer's "/" menu: the session process's commands, else the account's probed list
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort; a live process gets apply_flag_settings (null = model default)
     setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (needs an xhigh-capable model)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
@@ -288,6 +289,7 @@ export const IPC_CHANNELS = [
   'conversations:stop',
   'conversations:setModel',
   'conversations:listModels',
+  'conversations:slashCommands',
   'conversations:setEffort',
   'conversations:setUltracode',
   'conversations:setPermissionMode',

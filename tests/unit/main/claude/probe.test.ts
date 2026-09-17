@@ -1,6 +1,6 @@
 // probe mapping helpers (ARCHITECTURE §5.5). The end-to-end probe runs in tests/integration/claude/fakeCli.test.ts.
 import { describe, expect, it } from 'vitest';
-import { accountFromInitialize, DEFAULT_PROBE_TIMEOUT_MS, modelsFromInitialize, probeAccount, PROBE_EXIT_GRACE_MS } from '../../../../src/main/claude/probe';
+import { accountFromInitialize, commandsFromList, DEFAULT_PROBE_TIMEOUT_MS, modelsFromInitialize, probeAccount, PROBE_EXIT_GRACE_MS } from '../../../../src/main/claude/probe';
 
 describe('probe helpers', () => {
   it('accountFromInitialize keeps the four documented string fields only', () => {
@@ -9,6 +9,25 @@ describe('probe helpers', () => {
     expect(accountFromInitialize({ account: { email: 42 as unknown as string, apiProvider: 'firstParty' } })).toEqual({ apiProvider: 'firstParty' });
     expect(accountFromInitialize({})).toBeUndefined();
     expect(accountFromInitialize(undefined)).toBeUndefined();
+  });
+
+  it('commandsFromList maps initialize.commands leniently (names without "/", empty hints and bad aliases dropped)', () => {
+    expect(commandsFromList([
+      { name: 'compact', description: 'Clear conversation history but keep a summary in context', argumentHint: '<optional custom summarization instructions>' },
+      { name: '/usage', description: 'Show plan usage limits', argumentHint: '', aliases: ['cost', '/stats', 7, ''] },
+      { name: 'context', description: '', argumentHint: '   ' },
+      { description: 'no name' },
+      { name: '' },
+      null,
+      'init',
+    ])).toEqual([
+      { name: 'compact', description: 'Clear conversation history but keep a summary in context', argumentHint: '<optional custom summarization instructions>' },
+      { name: 'usage', description: 'Show plan usage limits', aliases: ['cost', 'stats'] },
+      { name: 'context' },
+    ]);
+    expect(commandsFromList(undefined)).toBeUndefined();
+    expect(commandsFromList({ commands: [] })).toBeUndefined();
+    expect(commandsFromList([])).toEqual([]);
   });
 
   it('modelsFromInitialize maps value/displayName/description and skips bad entries', () => {

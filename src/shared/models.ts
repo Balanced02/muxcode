@@ -60,12 +60,21 @@ export interface Account {
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
   models?: AccountModel[];         // from initialize probe (value, displayName, description, effort support)
+  slashCommands?: SlashCommandInfo[];   // from the zero-cost probe's initialize.commands (neutral cwd: built-ins, user/plugin commands, skills); the fallback before a session's process has its own list
   addedAt: number;
   lastCheckedAt?: number;
   monogram: string;                // accountMonogram(alias) (src/shared/accounts.ts); recomputed on every alias change
   mcpServers?: McpServerInfo[];    // last known servers for this profile (accounts/mcp.ts); names + source only
   shellAlias?: ShellAliasInfo;     // alias that launches this profile (found in an rc file or installed by the app)
   needsNaming?: boolean;           // created by a sign-in whose Name this account step was not answered yet; cleared by accounts.update(alias) / confirmNaming
+}
+
+/** One slash command the CLI can run in a stream-json session (`initialize.commands`, TF 5.6): `name` has no leading slash. */
+export interface SlashCommandInfo {
+  name: string;
+  description?: string;
+  argumentHint?: string;           // e.g. "<optional custom summarization instructions>"; absent when empty
+  aliases?: string[];              // other names the CLI accepts for it ("cost" for "usage")
 }
 
 export type McpServerSource = 'user' | 'project' | 'local' | 'plugin' | 'claude.ai' | 'unknown';

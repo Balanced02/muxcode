@@ -197,6 +197,7 @@ export interface Account {
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
   models?: { value: string; displayName?: string; description?: string }[];  // from initialize probe
+  slashCommands?: SlashCommandInfo[];   // the probe's initialize.commands (neutral folder: built-ins, user/plugin commands, skills); only a probe sets it, never a live session's initialize (§5.5). The composer's "/" menu falls back to it
   addedAt: number;
   lastCheckedAt?: number;
   monogram: string;                // accountMonogram(alias) (src/shared/accounts.ts); recomputed on every alias change
@@ -204,6 +205,9 @@ export interface Account {
   shellAlias?: ShellAliasInfo;     // alias that launches this profile (found in an rc file or installed by the app)
   needsNaming?: boolean;           // created by a sign-in whose Name this account step was not answered yet; cleared by accounts.update(alias) / confirmNaming
 }
+
+/** One slash command a stream-json session can run (initialize.commands, TF 5.6); `name` without the leading "/". */
+export interface SlashCommandInfo { name: string; description?: string; argumentHint?: string; aliases?: string[] }
 
 export type McpServerSource = 'user' | 'project' | 'local' | 'plugin' | 'claude.ai' | 'unknown';
 export type McpServerStatus = 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled';
@@ -614,9 +618,12 @@ Rules:
   The reducer has no account, so it never creates `limit` items: SessionManager adds them from `classify` (§5.8 limit handling).
 - `result` → `turn_result` (`durationMs` = `duration_ms`, `costUsd` = cumulative `total_cost_usd`); an error result with non-empty `errors[]` also adds an error note.
   `system/api_retry` → one `warn` note per turn, updated by later attempts. `system/compact_boundary` (frames and records, even `isMeta`) → divider with `preTokens`.
-  `system/local_command_output` → `info` note. Other system subtypes, `rate_limit_event`, control frames and unknown types are ignored.
+  `system/local_command_output` → `info` note. A local slash command's output (TF 5.6) — a replayed user frame or a user / `system/local_command`
+  record holding `<local-command-stdout>` or `<local-command-stderr>` — becomes an `info` note with terminal colour codes stripped; when a
+  turn's `result` has `num_turns: 0` and non-empty `result` text but no such note came first, that text becomes the note (`<result id>:output`).
+  Other system subtypes, `rate_limit_event`, control frames and unknown types are ignored.
 - Only human text becomes a `user` item. `isMeta` records, compact summaries, `origin.kind` other than `human` (task notifications, peers), `<system-reminder>` /
-  `<local-command-stdout>` / `<task-notification>` wrappers, and `tool_result`-only user records are skipped. A `<command-name>` wrapper (user record or
+  `<task-notification>` / `<local-command-caveat>` wrappers, and `tool_result`-only user records are skipped. A `<command-name>` wrapper (user record or
   `system/local_command`) becomes a compact `info` note ("/model sonnet"), `<bash-input>` becomes "! cmd", and "[Request interrupted by user…]" becomes
   "Interrupted by user". A prompt queued mid-turn exists only as an `attachment` `queued_command` (`commandMode: 'prompt'`) and becomes a `user` item.
   The synthetic "Continue from where you left off." is kept with `synthetic: true`, including the `isMeta` copy the CLI writes for an API-error tail; the
@@ -779,6 +786,7 @@ export interface MuxApi {
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     listModels(id: string): Promise<AccountModel[]>;                    // list_models control request on the live process; falls back to the account's cached Account.models (§5.8 · §5.5, TF 5.6)
+    slashCommands(id: string): Promise<SlashCommandInfo[]>;             // the composer's "/" menu: the session process's commands (initialize.commands, commands_changed), else Account.slashCommands (§5.8, TF 5.6)
     setEffort(id: string, effort: EffortLevel | null): Promise<void>;   // stores Conversation.effort (null = model default); a live process gets apply_flag_settings { effortLevel } (§5.8)
     setUltracode(id: string, on: boolean): Promise<void>;               // stores Conversation.ultracode; a live process gets apply_flag_settings { ultracode: on ? true : null } (null = off, keeps effort). Needs an xhigh-capable model (§5.8)
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
@@ -1095,6 +1103,10 @@ throws. So `Account.models` becomes the full selectable catalog wherever the CLI
 `initialize.models`; TF 5.6). The merge helper is exported (`mergeModels(base, extra)`) because a live session's `initialize` (§5.8
 `onInitialize`, which carries no `list_models` entries) is merged INTO the account's known catalog the same way rather than replacing it, so
 starting a session never drops a `list_models`-only model; the next probe replaces the whole catalog again.
+
+**Slash commands (TF 5.6).** The probe also maps `initialize.commands` with `commandsFromList` (lenient: names without "/", empty hints and bad
+aliases dropped) into `ProbeResult.commands`, which `AccountService.applyProbeResult` stores as `Account.slashCommands`. Only a probe carries it:
+a live session's `initialize` (`onInitialize`) lists that project's commands too, which must not become every session's fallback.
 
 ### 5.6 Accounts
 ```ts
@@ -1515,6 +1527,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   stop(conversationId: string): Promise<void>;                         // interrupt if running, closeInput, wait, release lock
   setModel(conversationId: string, model: string): Promise<void>;
   listModels(conversationId: string): Promise<AccountModel[]>;         // list_models on the live process (mapped like the probe); no live process -> the account's cached Account.models
+  slashCommands(conversationId: string): Promise<SlashCommandInfo[]>;  // live.commands (initialize.commands at spawn, replaced by system/commands_changed, kept after exit), else the account's probed Account.slashCommands, else []
   setPermissionMode(conversationId: string, mode: PermissionMode): Promise<void>;
   respondPermission(conversationId: string, requestId: string, decision: PermissionDecision): Promise<void>;
   previewSwitch(conversationId: string, toAccountId: string): Promise<SwitchPreview>;
@@ -1729,6 +1742,9 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
     `stop`, `continueOn` and respawns keep the queue).
   - Every host `user` frame carries `priority: "later"` (TF 5.4): with no turn running it starts one at once, and a race with MuxCode's own
     turn tracking can never fold a message into a turn that has just started.
+- **Slash commands (TF 5.6).** `spawnProcess` maps the `initialize` response's `commands` (`commandsFromList`) into `live.commands`, and a
+  `system/commands_changed` frame replaces it; the list stays after the process exits. `slashCommands(id)` returns a copy of `live.commands`,
+  else the session account's `Account.slashCommands` (probed in a neutral folder), else `[]`. Commands themselves are ordinary user text.
 - **Permission modes / bypass (TF 5.9):** `setPermissionMode(id, mode)` stores `Conversation.permissionMode` and, when a process is live,
   sends `set_permission_mode {mode}`, EXCEPT for bypass:
   - `mode === 'bypassPermissions'` while `!settings.allowBypassPermissions` → reject with "Enable 'Allow bypass permissions' in Settings ›
@@ -2513,6 +2529,17 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   Usage comes from the `usageStore` for the session's current account (`sessionAccountId`); context from the live session state. A footer
   "See detailed breakdown" opens the Accounts page for that account. The mock live state carries `contextWindow`/`autoCompactPct` so the popover
   renders under `npm run dev`.
+- **Composer "/" command menu (renderer-session; `session/Composer` + pure `lib/slashCommands`; §5.8 · DESIGN §4, TF 5.6).** Typing "/" as the
+  first character (the caret still in that first word, `activeSlash`) opens a "Commands" list in the composer's popover
+  (`data-testid="slash-popover"`, `role="listbox"` "Commands"), fetched with `api.conversations.slashCommands` each time it opens.
+  `rankSlashCommands` orders a name prefix, then an alias prefix, a name substring, a description substring, alphabetically within each, and
+  never offers `/clear` (reset, new) or `/exit`. Rows show `/name` in mono, the argument hint dimmed and the description. ↑↓ move; Tab
+  completes the highlighted entry to "/name "; ↵ completes it when its name or alias starts with what is typed (or it was arrowed to) and
+  otherwise sends what is typed, so a fully typed name runs and "/clear" never turns into "/compact". Esc closes the menu, which then stays
+  closed until the text changes. On send, `nativeSlashAction` intercepts `/model <id>` (`sessionStore.setModel`), `/effort <level|default>`
+  (`setEffort`) and `/rename <title>` (`rename`), so the header and the stored session agree with the CLI, and refuses `/clear` and `/exit`
+  with a `warn` notice (draft kept). Everything else goes to the CLI as typed; local command output shows as notes (§3). The mock lists a
+  sample catalogue.
 - **Composer message queue (renderer-session; `session/Composer`; §5.8 · DESIGN §4).** While a turn runs the textarea stays usable: ↵ (or the
   Queue button, which joins Stop once something is typed) sends with no options, which main queues; ⌘↵ sends with `{ interrupt: true }`.
   The placeholder says so ("Claude is working — ↵ queues a message, ⌘↵ interrupts and sends"). `LiveSessionState.queuedMessages` renders as a

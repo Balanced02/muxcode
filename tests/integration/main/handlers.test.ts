@@ -224,10 +224,14 @@ describe('handlers', () => {
     // (the fake CLI's list_models appends a synthetic claude-opus-4-8 to each profile's lineup), so Account.models is the full catalog.
     expect(accounts.find((a) => a.id === personal.id)?.models?.map((m) => m.value)).toEqual(['default', 'opus[1m]', 'claude-fable-5-1[1m]', 'sonnet', 'haiku', 'claude-opus-4-8']);
     expect(accounts.find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(['default', 'sonnet', 'haiku', 'claude-opus-4-8']);
+    // The probe also keeps initialize.commands: the composer's "/" menu before a session process exists.
+    const probedCommands = accounts.find((a) => a.id === personal.id)?.slashCommands?.map((c) => c.name);
+    expect(probedCommands).toEqual(['clear', 'code-review', 'compact', 'context', 'init', 'security-review', 'usage']);
     expect(events.some((e) => e.type === 'usage.changed')).toBe(true);
 
     const project = await api.projects.add(repo);
     const conv = await api.conversations.create(project.id, { accountId: personal.id, model: 'claude-fable-5-1[1m]' });
+    expect((await api.conversations.slashCommands(conv.id)).map((c) => c.name)).toEqual(probedCommands);
     const ranked = await api.usage.rankFor(conv.id);
     expect(ranked.map((r) => r.accountId).sort()).toEqual([personal.id, team.id].sort());
     expect(ranked.at(-1)).toMatchObject({ accountId: personal.id, eligible: false });

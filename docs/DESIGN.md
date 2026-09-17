@@ -213,6 +213,13 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - `surface` card with `border`, radius 12.
   - Placeholder "Ask Claude to change something…" (13.5 text-3).
   - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a round 28 px `primary` send button with an up-arrow. While running it becomes a stop square; once something is typed, the up-arrow button (**Queue**) sits beside it again.
+  - **"/" command menu (MuxCode addition; ARCHITECTURE §6, TF 5.6):** typing "/" at the start of the input opens a popover above the card, like
+    the `@` file list (same surface, radius, 420 px): a "COMMANDS" header (10.5/600 caps text-3, a spinner while loading) and 32 px rows with
+    `/name` in Geist Mono 12.5/500 text, the argument hint in mono 11 text-4 (at most 160 px), and the description in 11.5 text-3 truncated;
+    the highlighted row gets `surface-hover`. The list scrolls past 300 px. Empty states: "No commands match “/x”", or "Commands appear once
+    the session has started". Tab or ↵ completes the name ("/compact "); ↵ on a fully typed name sends it. `/model`, `/effort` and
+    `/rename` with an argument change the session through MuxCode's own controls; `/clear` and `/exit` are not listed and are refused with a
+    toast. Output of local commands (/context, /usage) appears in the transcript as info notes.
   - **Message queue (MuxCode addition; ARCHITECTURE §5.8 · §6):** while Claude works the placeholder reads "Claude is working — ↵ queues a
     message, ⌘↵ interrupts and sends". Queued messages sit above the attachments as compact rows (26 px, radius 7, dashed `border-strong`,
     `surface` fill — `surface-2` in light): a 11 px clock glyph (text-3) and "Queued" 10.5/500 text-3 — or a `primary` return glyph and

@@ -73,6 +73,7 @@ describe('itemsFromRecords: JSONL transcript (TF 3.1)', () => {
     const items = itemsFromRecords(records, { segmentIndex: 1 });
     expect(items.map((i) => [i.kind, i.id])).toEqual([
       ['system_note', ids.cmd],
+      ['system_note', ids.cmdOut],
       ['user', ids.human],
       ['thinking', ids.think],
       ['assistant_text', ids.say],
@@ -88,9 +89,13 @@ describe('itemsFromRecords: JSONL transcript (TF 3.1)', () => {
       ['assistant_text', `${ids.multi}:0`],
       ['tool_use', `${ids.multi}:1`],
       ['system_note', ids.localCmd],
+      ['system_note', ids.localOut],
     ]);
     const get = (id: string) => items.find((i) => i.id === id)!;
     expect(get(ids.cmd!)).toEqual({ kind: 'system_note', id: ids.cmd, level: 'info', text: '/model sonnet', ts: ms(0), segmentIndex: 1 });
+    // A local command's output is a note too (TF 5.6), from a user record or a system/local_command record alike.
+    expect(get(ids.cmdOut!)).toMatchObject({ kind: 'system_note', level: 'info', text: 'Set model to Sonnet' });
+    expect(get(ids.localOut!)).toMatchObject({ kind: 'system_note', level: 'info', text: 'Total cost: $0.10' });
     expect(get(ids.human!)).toEqual({ kind: 'user', id: ids.human, text: 'Fix the carer home header overlap', ts: ms(1), segmentIndex: 1 });
     expect(get(ids.think!)).toEqual({ kind: 'thinking', id: ids.think, text: 'The header uses absolute positioning.', ts: ms(2), segmentIndex: 1, parentToolUseId: null });
     expect(get(ids.say!)).toEqual({ kind: 'assistant_text', id: ids.say, messageId: 'msg_A', text: "I'll make it a flex row.", ts: ms(2), segmentIndex: 1, parentToolUseId: null });

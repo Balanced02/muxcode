@@ -246,7 +246,7 @@ describe('tool results', () => {
 });
 
 describe('records: what is and is not a user item', () => {
-  it('skips meta, wrappers and tool-result-only records; keeps human text; flags only the continuation prompt', () => {
+  it('skips meta, wrappers and tool-result-only records; keeps human text and local command output; flags only the continuation prompt', () => {
     const items = itemsFromRecords([
       userRecord('<command-message>review is running…</command-message>\n<command-name>/review</command-name>'),
       userRecord('<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>'),
@@ -260,7 +260,7 @@ describe('records: what is and is not a user item', () => {
       userRecord(`  ${CONTINUE_PROMPT}\n`),
     ], { segmentIndex: 0 });
     expect(items.map((i) => [i.kind, 'text' in i ? i.text : '', i.kind === 'user' ? i.synthetic === true : '-'])).toEqual([
-      ['system_note', '/review', '-'], ['system_note', '/clear', '-'], ['system_note', 'Interrupted by user', '-'],
+      ['system_note', '/review', '-'], ['system_note', '/clear', '-'], ['system_note', 'oops', '-'], ['system_note', 'Interrupted by user', '-'],
       ['user', '<div> overlaps the header', false], ['user', `  ${CONTINUE_PROMPT}\n`, true],
     ]);
   });

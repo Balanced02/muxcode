@@ -3,9 +3,10 @@
 // @-mentions, stop while running (esc interrupts), disabled when the account can't take requests.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { LiveSessionState, QueuedMessage } from '@shared/models';
+import type { LiveSessionState, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import { Composer, activeMention } from '../../../../src/renderer/src/components/session/Composer';
 import { api } from '../../../../src/renderer/src/lib/api';
+import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { ACCOUNTS, HARBOR, installDomShims, resetSessionStore } from './fixtures';
@@ -277,5 +278,103 @@ describe('message queue (§5.8)', () => {
     rerender(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
     expect(screen.queryByRole('button', { name: 'Send now (interrupts the turn)' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Remove from queue' })).toHaveLength(2);
+  });
+});
+
+describe('"/" command menu', () => {
+  const LIST: SlashCommandInfo[] = [
+    { name: 'compact', description: 'Clear conversation history but keep a summary in context', argumentHint: '<optional custom summarization instructions>' },
+    { name: 'context', description: 'Visualize current context usage as a colored grid' },
+    { name: 'clear', description: 'Clear conversation history and free up context', aliases: ['reset', 'new'] },
+    { name: 'usage', description: 'Show plan usage limits', aliases: ['cost', 'stats'] },
+    { name: 'berth-report', description: 'Summarise berth availability for a week (project)', argumentHint: '<week>' },
+  ];
+  const menu = () => screen.queryByRole('listbox', { name: 'Commands' });
+  const options = () => within(menu()!).getAllByRole('option').map((o) => o.textContent);
+  const enter = async (extra: Record<string, unknown> = {}) => {
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter', ...extra });
+    });
+  };
+
+  it('"/" lists the session\'s commands (never /clear) with their hints; ↵ completes a name being typed, ↑↓ move, esc closes without interrupting', async () => {
+    const list = vi.spyOn(api.conversations, 'slashCommands').mockResolvedValue(LIST);
+    const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    type('/');
+    await screen.findByRole('listbox', { name: 'Commands' });
+    expect(list).toHaveBeenCalledWith(CONV);
+    expect(options()).toEqual([
+      '/berth-report<week>Summarise berth availability for a week (project)',
+      '/compact<optional custom summarization instructions>Clear conversation history but keep a summary in context',
+      '/contextVisualize current context usage as a colored grid',
+      '/usageShow plan usage limits',
+    ]);
+
+    type('/co');
+    await waitFor(() => expect(options()).toHaveLength(3));   // compact, context, then usage through its alias "cost"
+    await enter();
+    expect(textarea().value).toBe('/compact ');                // ↵ completes the highlighted name
+    await waitFor(() => expect(menu()).toBeNull());
+
+    type('/co');
+    await waitFor(() => expect(options()).toHaveLength(3));
+    fireEvent.keyDown(textarea(), { key: 'ArrowDown' });
+    fireEvent.keyDown(textarea(), { key: 'Tab' });
+    expect(textarea().value).toBe('/context ');
+
+    type('/us');
+    await screen.findByRole('listbox', { name: 'Commands' });
+    fireEvent.keyDown(textarea(), { key: 'Escape' });
+    await waitFor(() => expect(menu()).toBeNull());
+    fireEvent.select(textarea());                               // moving the caret doesn't bring a dismissed menu back…
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(menu()).toBeNull();
+    expect(interrupt).not.toHaveBeenCalled();
+    type('/usa');                                               // …typing does
+    await screen.findByRole('listbox', { name: 'Commands' });
+  });
+
+  it('↵ on a fully typed name sends it; /model and /effort run through MuxCode; /clear is refused, never completed into /compact', async () => {
+    vi.spyOn(api.conversations, 'slashCommands').mockResolvedValue(LIST);
+    const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
+    const setModel = vi.spyOn(api.conversations, 'setModel').mockResolvedValue(undefined);
+    const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
+
+    type('/context');
+    await screen.findByRole('listbox', { name: 'Commands' });
+    await enter();
+    expect(send).toHaveBeenCalledWith(CONV, '/context');
+    expect(textarea().value).toBe('');
+    await waitFor(() => expect(menu()).toBeNull());
+
+    type('/cost');                                              // an alias names the command too
+    await screen.findByRole('listbox', { name: 'Commands' });
+    await enter();
+    expect(send).toHaveBeenLastCalledWith(CONV, '/cost');
+
+    type('/model claude-opus-4-8');
+    await enter();
+    expect(setModel).toHaveBeenCalledWith(CONV, 'claude-opus-4-8');
+    type('/effort max');
+    await enter();
+    expect(setEffort).toHaveBeenCalledWith(CONV, 'max');
+    expect(textarea().value).toBe('');
+    expect(send).toHaveBeenCalledTimes(2);                      // neither went to the CLI
+
+    type('/clear');
+    await screen.findByRole('listbox', { name: 'Commands' });   // lists /compact (its description mentions clearing), never /clear
+    expect(options()).toEqual([expect.stringContaining('/compact')]);
+    await enter();
+    expect(textarea().value).toBe('/clear');                    // not completed, not sent: refused with a notice
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(useAppStore.getState().notices.at(-1)).toMatchObject({ level: 'warn', message: expect.stringContaining('new session') });
+
+    type('/week');
+    await waitFor(() => expect(options()).toEqual([expect.stringContaining('/berth-report')]));
+    fireEvent.keyDown(textarea(), { key: 'ArrowDown' });        // arrowed to a description match: ↵ takes it
+    await enter();
+    expect(textarea().value).toBe('/berth-report ');
   });
 });
