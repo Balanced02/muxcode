@@ -37,7 +37,6 @@ const SIGN_IN_QUIT_MS = 10_000;
 const REMOVING = 'This browser profile is being deleted.';
 const RELEASED = 'This session no longer uses this browser profile.';
 
-const withoutHash = (url: string): string => url.replace(/#.*$/s, '');
 
 async function defaultLaunch(o: LaunchRequest): Promise<BrowserContext> {
   const { chromium } = await import('playwright-core');
@@ -69,6 +68,8 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
   private readonly instances = new Map<string, Instance>();
   private readonly sessions = new Map<string, BrowserSession>();
   private readonly signIns = new Map<string, ChildProcess>();
+  /** Profiles whose sign-in Chrome is being quit: signing in again waits for it, so no untracked Chrome is handed the folder. */
+  private readonly quitting = new Map<string, Promise<void>>();
   private readonly removing = new Set<string>();
   private disposed = false;
 
@@ -177,6 +178,10 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     const profile = this.o.profiles.get(profileId);
     if (!profile) throw new Error('Unknown browser profile');
     if (this.removing.has(profileId)) throw new Error(REMOVING);
+    // A "Done signing in" still running: its Chrome is quitting, so handing a window over to it would leave a Chrome MuxCode doesn't track.
+    await this.quitting.get(profileId)?.catch(() => undefined);
+    if (this.removing.has(profileId)) throw new Error(REMOVING);
+    if (this.disposed) throw new Error('MuxCode is quitting');
     const chrome = await this.o.chrome();
     if (!chrome.found || !chrome.executablePath) throw new Error('Google Chrome is not installed.');
     const dir = this.o.profiles.dirFor(profileId);
@@ -239,9 +244,11 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
    * Its exit ends `signing_in` (openForSignIn's listener).
    */
   private async endSignIn(profileId: string): Promise<void> {
+    const running = this.quitting.get(profileId);
+    if (running) return running;
     const child = this.signIns.get(profileId);
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    await new Promise<void>((resolve) => {
+    const quit = new Promise<void>((resolve) => {
       const timers: NodeJS.Timeout[] = [];
       const gone = () => {
         for (const t of timers) clearTimeout(t);
@@ -253,6 +260,12 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
       timers.push(setTimeout(gone, SIGN_IN_QUIT_MS + 5_000));   // never wait forever for an exit event
       child.kill('SIGTERM');
     });
+    this.quitting.set(profileId, quit);
+    try {
+      await quit;
+    } finally {
+      if (this.quitting.get(profileId) === quit) this.quitting.delete(profileId);
+    }
   }
 
   /** The conversation's tabs close (archive, removal, a profile change). */
@@ -403,16 +416,19 @@ export class BrowserSession {
       if (dialog.type() === 'beforeunload') void dialog.accept().catch(() => undefined);
       else this.dialogs.set(page, dialog);
     });
-    // The tab moved on: Chrome closed the old document's dialog itself, and the console starts over for a new document (a change of the
-    // #hash alone keeps it).
-    let documentUrl = withoutHash(page.url());
+    // The tab moved on: Chrome closed the old document's dialog itself, and the console starts over for the new document — including a
+    // reload of the same URL. Playwright reports a page's own route changes (pushState) as `framenavigated` too, and those deliver no
+    // `domcontentloaded`, so what the live document logged survives them: the messages before the commit go only once the new page loads.
+    let cutAt: number | undefined;
     page.on('framenavigated', (frame: Frame) => {
       if (frame !== page.mainFrame()) return;
       this.dialogs.delete(page);
-      const url = withoutHash(frame.url());
-      if (url === documentUrl) return;
-      documentUrl = url;
-      log.length = 0;
+      cutAt = log.length;
+    });
+    page.on('domcontentloaded', () => {
+      if (cutAt === undefined) return;
+      log.splice(0, cutAt);
+      cutAt = undefined;
     });
     page.on('popup', (popup: Page) => {
       this.track(popup);

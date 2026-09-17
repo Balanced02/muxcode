@@ -121,7 +121,15 @@ class FakePage extends EventEmitter {
     this.navigate(url);
     return null;
   }
+  /** A load: the new document commits, then fires domcontentloaded. */
   navigate(url: string) {
+    this.currentUrl = url;
+    this.emit('framenavigated', this.frame);
+    this.emit('domcontentloaded');
+  }
+
+  /** The page's own route change (pushState, a #hash): Playwright reports it as framenavigated, with no load. */
+  route(url: string) {
     this.currentUrl = url;
     this.emit('framenavigated', this.frame);
   }
@@ -227,6 +235,39 @@ describe('signing in', () => {
 
     await browser.contextFor(profile.id);
     expect(launches).toHaveLength(1);
+  });
+
+  it('signing in again while that Chrome is quitting waits for it, then starts one MuxCode tracks', async () => {
+    const profile = await harbor();
+    const { browser, children, spawns } = setup();
+    await browser.openForSignIn(profile.id);
+    const [first] = children;
+    const stopping = browser.stop(profile.id);
+    await tick();
+    expect(first!.signals).toEqual(['SIGTERM']);
+
+    // The user clicks Sign in… while Chrome is still shutting down: handing the folder over now would leave a Chrome in no map.
+    let signedIn = false;
+    const again = browser.openForSignIn(profile.id).then(() => {
+      signedIn = true;
+    });
+    await tick();
+    expect(spawns).toHaveLength(1);
+    expect(signedIn).toBe(false);
+
+    first!.exit('SIGTERM');
+    await stopping;
+    await again;
+    expect(spawns).toHaveLength(2);
+    expect(browser.isSigningIn(profile.id)).toBe(true);
+    expect(browser.status(profile.id).state).toBe('signing_in');
+    // The new one is tracked: stopping quits it too.
+    const stoppingAgain = browser.stop(profile.id);
+    await tick();
+    expect(children[1]!.signals).toEqual(['SIGTERM']);
+    children[1]!.exit('SIGTERM');
+    await stoppingAgain;
+    expect(browser.isSigningIn(profile.id)).toBe(false);
   });
 
   it('kills a sign-in Chrome still running 10 s after SIGTERM', async () => {
@@ -456,17 +497,29 @@ describe('browser tools', () => {
     expect(await run('handle_dialog', { accept: false })).toMatchObject({ isError: true, content: [{ text: 'Target page, context or browser has been closed' }] });
   });
 
-  it("keeps a tab's console for its current document: a new page starts over, a #hash change doesn't", async () => {
+  it("keeps a tab's console for its current document: a load starts over (a reload too), the page's own route changes don't", async () => {
     const { session, page, run } = await onPage();
     const message = (text: string) => ({ type: () => 'error', text: () => text, location: () => ({ url: page.url(), lineNumber: 3 }) });
+    const texts = () => session.consoleOf(page as unknown as Page).map((e) => e.text);
     page.emit('console', message('tide feed offline'));
-    page.navigate('https://app.example.com/berths#list');
+    // pushState and a #hash keep the live document's messages: nothing reloaded.
+    page.route('https://app.example.com/berths#list');
     page.emit('pageerror', new Error('berth list failed'));
-    expect(session.consoleOf(page as unknown as Page).map((e) => e.text)).toEqual(['tide feed offline', 'berth list failed']);
+    page.route('https://app.example.com/berths/42');
+    expect(texts()).toEqual(['tide feed offline', 'berth list failed']);
     page.navigate('https://app.example.com/moorings');
     expect(textOf(await run('console'))).toBe('No console messages.\nPage: Berths — https://app.example.com/moorings');
     page.emit('console', message('moorings ready'));
     expect(textOf(await run('console'))).toMatch(/^\[error\] moorings ready \(https:\/\/app\.example\.com\/moorings:3\)/);
+    // A reload is a new document at the same URL: what the last load logged goes.
+    page.navigate('https://app.example.com/moorings');
+    expect(texts()).toEqual([]);
+    // Messages logged between the commit and the load belong to the new document.
+    page.emit('console', message('moorings ready'));
+    page.emit('framenavigated', page.frame);
+    page.emit('console', message('early on the next page'));
+    page.emit('domcontentloaded');
+    expect(texts()).toEqual(['early on the next page']);
   });
 
   it('type slowly: the timeout grows with the text; text too long to finish is refused before the field is emptied', async () => {
@@ -534,6 +587,22 @@ describe('browser tools', () => {
     expect(textOf(await run('press_key', { key: 'Enter' }))).toBe('Pressed Enter.\nOpened a new tab (now the current tab).\nPage: Moorings — https://app.example.com/moorings');
     expect(Date.now() - started).toBeGreaterThanOrEqual(250);
     expect(textOf(await run('tabs'))).toBe('  0: Berths — https://app.example.com/berths\n* 1: Moorings — https://app.example.com/moorings');
+  });
+
+  it('a click that closed its own tab says so, instead of claiming a new tab opened', async () => {
+    const { session, context, page, run } = await onPage();
+    const second = await session.openTab() as unknown as FakePage;
+    second.navigate('https://app.example.com/moorings');
+    second.titleText = 'Moorings';
+    session.selectTab(0);
+    const cdp = Object.assign(new EventEmitter(), { send: async () => ({}) });
+    context.cdp = cdp;
+    // window.close() on the tab the click ran on: the session falls back to the tab left open.
+    page.onAction = () => {
+      void page.close();
+    };
+    expect(textOf(await run('click', { ref: 'e2', element: 'Close' })))
+      .toBe('Clicked Close (e2).\nThat tab closed; this is the tab it left behind.\nPage: Moorings — https://app.example.com/moorings');
   });
 
   it('upload_file refuses every path without upload roots, before touching the input', async () => {

@@ -178,7 +178,9 @@ async function act(session: BrowserSession, page: Page, action: () => Promise<un
   if (popup) await popup.waitForLoadState('domcontentloaded', { timeout: 5_000 }).catch(() => undefined);
   else await settle(page);
   const now = session.currentPage() ?? page;
-  return [now !== page ? 'Opened a new tab (now the current tab).' : '', await pageLine(session, now)];
+  // The current tab can also change because the action closed the one it ran on (a "Close" button): that is not a new tab.
+  const moved = now === page ? '' : popup ? 'Opened a new tab (now the current tab).' : page.isClosed() ? 'That tab closed; this is the tab it left behind.' : '';
+  return [moved, await pageLine(session, now)];
 }
 
 function describe(args: Args, fallback: string): string {

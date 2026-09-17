@@ -2927,7 +2927,8 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
     a page's load-time dialog opens.
   - Refs are `aria-ref=<ref>` locators; actions time out after 15 s, navigation after 30 s; an action that opens a dialog returns at once.
     `click`, `press_key`, `type` with submit and `select_option` notice a tab they opened (Chrome's `Page.windowOpen` on a DevTools session of
-    the tab), wait for it (up to 10 s, then its DOM up to 5 s) and report it: "Opened a new tab (now the current tab)."
+    the tab), wait for it (up to 10 s, then its DOM up to 5 s) and report it: "Opened a new tab (now the current tab)."; an action that closed
+    the tab it ran on says "That tab closed; this is the tab it left behind." instead.
   - `type` with `slowly`: 15 s + 50 ms per character (at most 100 s); over 1 500 characters is refused before the field is emptied.
   - `upload_file`: `paths` must be a non-empty list of non-empty strings (`uploadPaths`, the permission card's reading too), and each path
     must be absolute, inside one of `ctx.uploadRoots` as written and after `realpath` (roots realpath'd too, compared at a path boundary), not
@@ -3179,7 +3180,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     ("Update Chrome to version 136 or later"); the profiles list (`browser-profiles`, "Browser profiles"): colour dot, name (click **Rename** for
     an inline input: Enter saves, Escape or blur without a change cancels, a failed save keeps editing), the state ("Not open" | "Opening…" |
     "Open · N tab(s)" | "Open for signing in" | the error), a "Show window" switch (`Show <name>'s window`), **Sign in…** (disabled without a
-    usable Chrome; while signing in it opens the window again), **Close** while open, **Done** while signing in (`stop`), **Rename**, **Delete** (ConfirmDialog "Delete “<name>”?", danger: "Its Chrome
+    usable Chrome or while a sign-in or close is in flight; while signing in it opens the window again), **Close** while open, **Done** while signing in (`stop`), **Rename**, **Delete** (ConfirmDialog "Delete “<name>”?", danger: "Its Chrome
     folder and every sign-in in it are deleted. Sessions that use it lose the agent browser."); loading skeleton, a load error with **Try
     again**, "No profiles yet."; an add row ("New profile name" input, Enter or **Add profile**; cleared on success); and the row "Agent
     browser for new sessions" (Select None + profiles → `updateSettings({ defaultBrowserProfileId })`, disabled without profiles).

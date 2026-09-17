@@ -274,7 +274,7 @@ function ProfileRow({ profile: p, status, chromeUsable, renaming, onRename, onRe
           size="sm"
           icon={LogIn}
           loading={busy === 'sign-in'}
-          disabled={!chromeUsable}
+          disabled={!chromeUsable || !!busy}
           onClick={() => void run('sign-in', () => openToSignIn(p.id))}
         >
           Sign in…

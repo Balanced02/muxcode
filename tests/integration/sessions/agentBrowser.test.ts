@@ -364,7 +364,7 @@ describe('agent browser sessions', () => {
     await switched;
     delete H.extraEnv.FAKE_CLAUDE_INIT_DELAY_MS;
     expect(H.log()).toHaveLength(2);
-    await H.waitFor(() => (H.log().length >= 3 && H.state(conv.id)?.browser?.connected ? true : undefined), 'the restart with the browser');
+    await H.waitFor(() => (H.log().length >= 3 && H.state(conv.id)?.browser?.connected && H.state(conv.id)?.phase === 'idle' ? true : undefined), 'the restart with the browser');
     expect(notes(conv.id)).toContain(BROWSER_ON_NOTE);
     expect(H.log()[2]!.CLAUDE_CONFIG_DIR).toBe(H.work.configDir);
   });
@@ -380,7 +380,7 @@ describe('agent browser sessions', () => {
     delete H.extraEnv.FAKE_CLAUDE_INIT_DELAY_MS;
     await H.sm.setBrowserProfile(conv.id, HARBOR_PROFILE);           // waits for that start, which declared no browser
     await chrome;
-    await H.waitFor(() => (H.log().length >= 3 && H.state(conv.id)?.browser?.connected ? true : undefined), 'the restart with the browser');
+    await H.waitFor(() => (H.log().length >= 3 && H.state(conv.id)?.browser?.connected && H.state(conv.id)?.phase === 'idle' ? true : undefined), 'the restart with the browser');
     expect(H.log()[2]!.argv).toContain('--chrome');
     expect(notes(conv.id)).toEqual(expect.arrayContaining([CHROME_ON_NOTE, BROWSER_ON_NOTE]));
     expect(H.state(conv.id)!.phase).toBe('idle');
