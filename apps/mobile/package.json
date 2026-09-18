@@ -9,6 +9,7 @@
     "ios": "expo run:ios",
     "android": "expo run:android",
     "prebuild": "expo prebuild --clean",
+    "apk": "expo prebuild --platform android && cd android && ./gradlew assembleRelease",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },

@@ -55,9 +55,13 @@ const config: ExpoConfig = {
     ['expo-camera', { cameraPermission: CAMERA_REASON, recordAudioAndroid: false }],
     ['expo-local-authentication', { faceIDPermission: FACE_ID_REASON }],
     ['expo-secure-store', { faceIDPermission: FACE_ID_REASON, configureAndroidBackup: false }],
-    // No image: a dark plate that matches `bg` is enough, and it means no binary asset in a public repo for a splash that the
-    // font load hides within a frame or two anyway.
-    ['expo-splash-screen', { backgroundColor: '#0D0E10', dark: { backgroundColor: '#0D0E10' } }],
+    // The splash is a dark plate that matches `bg` and nothing else: artwork the font load would hide within a frame or two is not
+    // worth drawing. The image is a 96-byte transparent PNG rather than nothing, because the plugin's generated Android theme
+    // references `drawable/splashscreen_logo` whether or not the config asked for a logo, and the build fails without it.
+    ['expo-splash-screen', {
+      backgroundColor: '#0D0E10', image: './assets/splash-icon.png', imageWidth: 64,
+      dark: { backgroundColor: '#0D0E10', image: './assets/splash-icon.png' },
+    }],
   ],
   experiments: {
     // Off deliberately: typed routes are generated into .expo/types by `expo start`, and `npm run typecheck` must pass on a

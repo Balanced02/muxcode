@@ -725,6 +725,15 @@ token module; the renderer's Tailwind, Radix and Monaco stack does not cross ove
 Accounts and Settings, and the Approvals inbox — every `pendingPermissions` from every live session in one list — is the screen the
 app exists for.
 
+**Running it on a device.** `ios/` and `android/` are gitignored (§11.2), so the native projects are generated on demand:
+`npm run prebuild -w apps/mobile` writes them from `app.config.ts`, and `npm run apk -w apps/mobile` goes on to produce
+`apps/mobile/android/app/build/outputs/apk/release/app-release.apk` — a ~125 MB universal build, every ABI in one file, that
+`adb install -r` puts on an emulator or a real phone. It is **signed with the debug keystore** Expo generates, which is what lets it
+install without a Play account; it is a build for the owner's own devices and nothing more. The one asset this needs is
+`assets/splash-icon.png`, 96 transparent bytes: `expo-splash-screen` always points its generated Android theme at
+`drawable/splashscreen_logo`, so the Gradle build fails on a colour-only splash without it. iOS needs the Apple account and a dev
+build; the phases below reach TestFlight at 8.
+
 ---
 
 ## 8. Phases

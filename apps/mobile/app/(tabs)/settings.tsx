@@ -142,11 +142,12 @@ export default function SettingsScreen() {
         ) : null}
 
         <View style={{ gap: theme.space.md }}>
-          <Text variant="section">Not in this build</Text>
+          <Text variant="section">What this phone cannot do</Text>
           <Card theme={theme}>
             <Text variant="secondary">
-              This phone can watch, not type. Sending a prompt, approving a tool and the terminal all stay at the Mac for now. A
-              session waiting for an answer says so and points you there rather than showing a control that would refuse.
+              The terminal stays at the Mac. Everything else — sending a prompt, answering an approval, switching accounts — works
+              here, as far as the capabilities armed for this device allow. A control that needs one you have not armed says which
+              it is rather than refusing quietly.
             </Text>
             <Text variant="meta">
               And while this app is closed, nothing reaches it at all: there is no push notification, because there is no server.
