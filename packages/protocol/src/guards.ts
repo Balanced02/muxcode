@@ -1,0 +1,181 @@
+// The five argument guards (docs/REMOTE.md §3.3). Pure argument validation: no clock, no I/O, no services.
+//
+// A rule keyed only by channel cannot discriminate by argument, and several channels need exactly that: `app:updateSettings` decides
+// which binary runs, and `conversations:respondPermission` is both "leave plan mode" (session-scoped, harmless) and "always allow"
+// (a lasting rule written into an account's profile). Guards run on the Mac, before dispatch, and a guard may rewrite the arguments
+// (pageLimit clamps a page size) — never in place: the caller's objects are cloned.
+//
+// The handlers still run their own checks afterwards (matchingPermissionSuggestions, the cwd guard, assertAbsolutePath …), so a phone
+// gains nothing by lying here. These guards exist to keep a *capability* decision out of the handler layer, not to replace it.
+
+import type { AppSettings } from '@shared/models';
+import { EXIT_PLAN_MODE_ANSWERS, canonicalJson } from '@shared/permissions';
+import { isDefaultableMode, isPermissionMode } from '@shared/permissionModes';
+import type { IpcChannel } from './channels';
+import { RemoteError, isPlainObject } from './frames';
+import { type GuardId, type RemoteCap, type RemoteCapHolder, capActive, capMessage } from './policy';
+
+/** The Mac-side facts a guard needs. Everything else about the device stays in devices.ts. */
+export interface GuardEnv {
+  /** Epoch ms; defaults to now. Capability expiry is checked against it. */
+  now?: number;
+  /** settings.allowBypassPermissions: the Mac-wide gate that must be true as well as the device's `bypass` capability. */
+  allowBypassPermissions?: boolean;
+  /** The terminal ids this device's owner scope holds (handlersFor('remote:<id>') -> scope.terminals). Absent means none. */
+  ownsTerminal?: (terminalId: string) => boolean;
+}
+
+/** Page size a remote caller may ask for, whatever it sends: HISTORY_PAGE_ITEMS, the desktop's own page (shared/transcript/window). */
+export const REMOTE_PAGE_LIMIT = 300;
+
+/**
+ * app:updateSettings, field by field. Every AppSettings key is classified below and the `Exclude<>` check makes a new key fail
+ * `npm run typecheck` until someone decides which list it belongs in.
+ */
+export const SETTINGS_FREE = [
+  'theme', 'warnThresholdPct', 'idlePollMinutes', 'defaultPermissionMode', 'defaultEffort',
+  'claudeInChrome', 'defaultBrowserProfileId', 'rightPanelOpen', 'offerShellAliases', 'defaultAccountId',
+] as const satisfies readonly (keyof AppSettings)[];
+
+/** These decide how permissions behave, so they are a `rules` privilege rather than a preference. */
+export const SETTINGS_NEEDS_RULES = [
+  'allowBypassPermissions', 'bypassConfirmed', 'confirmCrossOrgSwitch',
+] as const satisfies readonly (keyof AppSettings)[];
+
+/** Never, at any capability: these decide which binary runs and where files land. */
+export const SETTINGS_NEVER = [
+  'claudeBinary', 'customBinaryPath', 'newAccountDirPrefix', 'worktreesRoot', 'reposRoots', 'onboardingComplete',
+] as const satisfies readonly (keyof AppSettings)[];
+
+type ClassifiedSetting = (typeof SETTINGS_FREE)[number] | (typeof SETTINGS_NEEDS_RULES)[number] | (typeof SETTINGS_NEVER)[number];
+type MissingSettings = Exclude<keyof AppSettings, ClassifiedSetting>;
+const _allSettingsClassified: [MissingSettings] extends [never] ? true : MissingSettings = true;
+void _allSettingsClassified;
+
+const FREE_SET: ReadonlySet<string> = new Set<string>(SETTINGS_FREE);
+const RULES_SET: ReadonlySet<string> = new Set<string>(SETTINGS_NEEDS_RULES);
+const NEVER_SET: ReadonlySet<string> = new Set<string>(SETTINGS_NEVER);
+
+function requireCap(device: RemoteCapHolder, cap: RemoteCap, env: GuardEnv): void {
+  if (!capActive(device, cap, env.now)) throw new RemoteError('NEEDS_CAP', capMessage(cap));
+}
+
+/**
+ * Runs `guard` over `args` and returns the arguments to dispatch with (possibly rewritten). Throws a RemoteError the session turns
+ * into `res{ok:false}`.
+ */
+export function applyGuard(
+  guard: GuardId,
+  ch: IpcChannel,
+  args: readonly unknown[],
+  device: RemoteCapHolder,
+  env: GuardEnv = {},
+): unknown[] {
+  switch (guard) {
+    case 'settingsPatch':
+      return settingsPatch(args, device, env);
+    case 'permissionAnswer':
+      return permissionAnswer(args, device, env);
+    case 'permissionMode':
+      return permissionMode(args, device, env);
+    case 'terminalOwned':
+      return terminalOwned(args, env);
+    case 'pageLimit':
+      return pageLimit(ch, args);
+    default: {
+      const never: never = guard;
+      void never;
+      throw new RemoteError('REMOTE_DENIED', 'This call has no remote guard.');
+    }
+  }
+}
+
+function settingsPatch(args: readonly unknown[], device: RemoteCapHolder, env: GuardEnv): unknown[] {
+  const patch = args[0];
+  if (!isPlainObject(patch)) throw new RemoteError('BAD_ARGS', 'A settings change needs a patch object.');
+  for (const key of Object.keys(patch)) {
+    if (NEVER_SET.has(key)) throw new RemoteError('REMOTE_DENIED', `"${key}" can only be changed on your Mac.`);
+    if (RULES_SET.has(key)) {
+      requireCap(device, 'rules', env);
+      continue;
+    }
+    if (!FREE_SET.has(key)) throw new RemoteError('BAD_ARGS', `"${key}" is not a setting a phone can change.`);
+  }
+  // The desktop UI only ever offers the four defaultable modes; a phone must not be the one that stores `bypassPermissions` as the
+  // default for every new session (shared/permissionModes.ts: DEFAULT_MODES).
+  if ('defaultPermissionMode' in patch && !isDefaultableMode(patch.defaultPermissionMode)) {
+    throw new RemoteError('BAD_ARGS', 'That is not a mode new sessions can default to.');
+  }
+  return [...args];
+}
+
+function permissionAnswer(args: readonly unknown[], device: RemoteCapHolder, env: GuardEnv): unknown[] {
+  const decision = args[2];
+  if (!isPlainObject(decision)) throw new RemoteError('BAD_ARGS', 'A permission answer needs a decision.');
+  if (decision.behavior === 'deny') return [...args];                  // deny is always free: it is the safe direction
+  if (decision.behavior !== 'allow') throw new RemoteError('BAD_ARGS', 'A permission answer is either allow or deny.');
+
+  const updates = decision.updatedPermissions;
+  if (updates === undefined || updates === null) return [...args];     // a plain allow: the card the CLI already asked about
+  if (!Array.isArray(updates)) throw new RemoteError('BAD_ARGS', 'updatedPermissions must be a list.');
+  if (updates.length === 0) return [...args];
+
+  // The two documented ExitPlanMode answers are a session-scoped setMode and never a profile write (shared/permissions.ts), so
+  // leaving plan mode from a phone is free. Anything else is the CLI writing a lasting rule into the account's settings: `rules`.
+  const sessionScopedOnly = updates.every((u) => EXIT_PLAN_MODE_ANSWERS.has(canonicalJson(u)));
+  if (!sessionScopedOnly) requireCap(device, 'rules', env);
+  return [...args];
+}
+
+function permissionMode(args: readonly unknown[], device: RemoteCapHolder, env: GuardEnv): unknown[] {
+  const mode = args[1];
+  if (!isPermissionMode(mode)) throw new RemoteError('BAD_ARGS', 'That is not a permission mode.');
+  // dontAsk maps to *deny* at runtime (shared/permissionModes.ts), so it only ever increases safety: free, like the other modes.
+  if (mode !== 'bypassPermissions') return [...args];
+  requireCap(device, 'bypass', env);
+  // Both gates, and no new AppSettings key: the device's `bypass` capability sits on top of the Mac's existing opt-in.
+  if (env.allowBypassPermissions !== true) {
+    throw new RemoteError('REMOTE_DENIED', 'Bypass mode is off for this Mac. Turn it on in Settings on your Mac first.');
+  }
+  return [...args];
+}
+
+function terminalOwned(args: readonly unknown[], env: GuardEnv): unknown[] {
+  const terminalId = args[0];
+  if (typeof terminalId !== 'string' || terminalId === '') throw new RemoteError('BAD_ARGS', 'That call needs a terminal id.');
+  // Fail closed when the session did not pass an owner check at all.
+  if (env.ownsTerminal?.(terminalId) !== true) throw new RemoteError('NOT_OWNER', 'That terminal belongs to another window.');
+  return [...args];
+}
+
+function clampLimit(limit: unknown): number {
+  if (typeof limit === 'number' && Number.isInteger(limit) && limit >= 1) return Math.min(limit, REMOTE_PAGE_LIMIT);
+  return REMOTE_PAGE_LIMIT;
+}
+
+/**
+ * Clamps the page size of the three history calls. An absent limit means "everything" to the desktop; for a phone it means one page,
+ * because an unprojected whole history really is megabytes (REMOTE.md §2.4).
+ */
+function pageLimit(ch: IpcChannel, args: readonly unknown[]): unknown[] {
+  const next = [...args];
+  switch (ch) {
+    case 'conversations:open': {
+      const opts = isPlainObject(next[1]) ? next[1] : {};
+      next[1] = { ...opts, limit: clampLimit(opts.limit) };
+      return next;
+    }
+    case 'conversations:loadEarlier': {
+      if (typeof next[1] !== 'string' || next[1] === '') throw new RemoteError('BAD_ARGS', 'loadEarlier needs the item to load before.');
+      next[2] = clampLimit(next[2]);
+      return next;
+    }
+    case 'conversations:agentTranscript': {
+      const opts = isPlainObject(next[1]) ? next[1] : {};
+      next[1] = { ...opts, limit: clampLimit(opts.limit) };
+      return next;
+    }
+    default:
+      return next;
+  }
+}

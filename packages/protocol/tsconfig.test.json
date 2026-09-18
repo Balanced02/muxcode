@@ -1,0 +1,8 @@
+{
+  // The tests may use node (the purity test reads src/ from disk); src itself may not, which is why they are separate projects.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["tests/**/*", "vitest.config.ts"]
+}

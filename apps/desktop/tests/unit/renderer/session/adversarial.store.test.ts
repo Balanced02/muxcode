@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// Adversarial review of the session store and the pure transcript helpers: upsert/reset fuzzing against a reference model,
-// streaming throughput (5k deltas over 3k items), permission answers that race stale session.state, ANSI and huge outputs,
-// malformed tool inputs and patches. Placeholder data only.
+// Adversarial review of the session store and the renderer's transcript helpers: snapshots that race live updates, streaming
+// throughput (5k deltas over 3k items), permission answers that race stale session.state, ANSI and huge outputs, malformed tool
+// inputs and patches. The pure upsert/reset fuzzing moved with the functions (tests/unit/shared/transcript/items.test.ts).
+// Placeholder data only.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import type { LiveSessionState, PermissionRequest } from '@shared/models';
@@ -11,7 +12,7 @@ import { bashOutput, editHunks, hunksToPatch, patchStats, stripAnsi, toolMeta, t
 import { parseUnifiedPatch } from '../../../../src/renderer/src/lib/diff';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { emitLocalMuxEvent } from '../../../../src/renderer/src/lib/events';
-import { ensureSessionEvents, upsertItems, useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
+import { ensureSessionEvents, useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
 import { resetSessionStore, text, tool, user } from './fixtures';
 
 beforeEach(() => resetSessionStore());
@@ -33,40 +34,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** Tiny deterministic PRNG (mulberry32). */
-function rng(seed: number) {
-  let a = seed;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-describe('upsertItems: fuzzed against a reference model', () => {
-  it('never duplicates ids and matches Map semantics across random upserts and resets', () => {
-    for (let seed = 1; seed <= 40; seed++) {
-      const r = rng(seed);
-      let state = upsertItems([], {}, []);
-      let model = new Map<string, ChatItem>();
-      for (let step = 0; step < 120; step++) {
-        const n = Math.floor(r() * 6);
-        const batch = Array.from({ length: n }, (_, k) => text(`i${Math.floor(r() * 12)}`, `s${seed}-${step}-${k}`));
-        const reset = r() < 0.08;
-        state = upsertItems(state.items, state.index, batch, reset);
-        if (reset) model = new Map();
-        for (const it of batch) model.set(it.id, it);   // Map keeps the first insertion position, the last value wins
-        expect(ids(state.items)).toEqual([...model.keys()]);
-        expect(state.items).toEqual([...model.values()]);
-        expect(new Set(ids(state.items)).size).toBe(state.items.length);
-        for (const [id, at] of Object.entries(state.index)) expect(state.items[at]?.id).toBe(id);
-        expect(Object.keys(state.index)).toHaveLength(state.items.length);
-      }
-    }
-  });
-
+describe('session store: snapshots that race live updates', () => {
   it('a reset buffered while open is in flight wins over the snapshot, and later upserts do not duplicate', async () => {
     const pending = deferred<Awaited<ReturnType<typeof api.conversations.open>>>();
     vi.spyOn(api.conversations, 'open').mockReturnValue(pending.promise);

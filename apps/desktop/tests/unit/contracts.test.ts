@@ -24,7 +24,7 @@ import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
 import type { BrowserProfile, BrowserProfilePatch, BrowserProfileState, BrowserProfileStatus, BrowserSiteSuggestion, ChromeInstall } from '@shared/browser';
 import type {
-  ContinueOnOptions, CreateConversationOptions, EarlierHistory, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
+  ContinueOnOptions, CreateConversationOptions, EarlierHistory, IpcChannel, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
   OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, SendOptions, ShellAliasPreview, TerminalOpenOptions,
 } from '@shared/ipc';
 import { IPC_CHANNELS, splitChannel } from '@shared/ipc';
@@ -73,6 +73,7 @@ import type * as Lock from '../../src/main/sessions/liveLock';
 import type * as Sessions from '../../src/main/sessions/SessionManager';
 import type * as Terminal from '../../src/main/terminal/TerminalManager';
 import type * as Register from '../../src/main/ipc/register';
+import type * as Dispatch from '../../src/main/ipc/dispatch';
 import type * as Git from '../../src/main/git/GitService';
 import type * as Files from '../../src/main/files/FileService';
 import type * as Repos from '../../src/main/repos/RecentRepos';
@@ -761,6 +762,8 @@ describe('ARCHITECTURE §5.9 terminal / §5.10 IPC glue', () => {
     expectTypeOf<typeof Register.registerIpc>().toEqualTypeOf<
       (ipc: Register.IpcMainLike, handlers: MuxHandlers | ((event: IpcMainInvokeEvent) => MuxHandlers), o?: Register.RegisterIpcOptions) => () => void>();
     expectTypeOf<typeof Register.createEventSender>().toEqualTypeOf<(targets: () => Register.EventTarget[]) => (e: MuxEvent) => void>();
+    // ipc/dispatch.ts: the one router, called by registerIpc and by the remote bridge (REMOTE.md §7).
+    expectTypeOf<typeof Dispatch.dispatchChannel>().toEqualTypeOf<(handlers: MuxHandlers, ch: IpcChannel, args: readonly unknown[]) => Promise<unknown>>();
   });
 });
 

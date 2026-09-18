@@ -6,7 +6,7 @@ import type { ChatItem } from '@shared/chat';
 import type { Conversation, LiveSessionState } from '@shared/models';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { emitLocalMuxEvent } from '../../../../src/renderer/src/lib/events';
-import { countMessages, ensureSessionEvents, upsertItems, useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
+import { countMessages, ensureSessionEvents, useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
 import { resetSessionStore, text, tool, user } from './fixtures';
 
 beforeEach(() => resetSessionStore());
@@ -27,42 +27,6 @@ function deferred<T>() {
   const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
 }
-
-describe('upsertItems', () => {
-  it('replaces an existing id in place and appends new ids', () => {
-    const a = user('a', 'hi');
-    const b = text('b', 'Work', { streaming: true });
-    let s = upsertItems([], {}, [a, b]);
-    const committed = text('b', 'Working on it');
-    s = upsertItems(s.items, s.index, [committed, text('c', 'more')]);
-    expect(ids(s.items)).toEqual(['a', 'b', 'c']);
-    expect(s.items[1]).toBe(committed);
-    expect(s.index).toEqual({ a: 0, b: 1, c: 2 });
-  });
-
-  it('collapses duplicate ids inside one batch and returns the same arrays when nothing changed', () => {
-    const b1 = text('b', 'W', { streaming: true });
-    const b2 = text('b', 'Wo', { streaming: true });
-    const s = upsertItems([], {}, [b1, b2, b2]);
-    expect(s.items).toEqual([b2]);
-    const same = upsertItems(s.items, s.index, [b2]);
-    expect(same.items).toBe(s.items);
-    expect(same.index).toBe(s.index);
-  });
-
-  it('reset replaces everything (and dedupes)', () => {
-    const s = upsertItems([user('a', 'x')], { a: 0 }, [text('z', '1'), text('z', '2'), user('y', 'q')], true);
-    expect(ids(s.items)).toEqual(['z', 'y']);
-    expect((s.items[0] as Extract<ChatItem, { kind: 'assistant_text' }>).text).toBe('2');
-  });
-
-  it('recovers from a stale index without duplicating the item', () => {
-    const list = [user('a', 'x'), text('b', 'y')];
-    const s = upsertItems(list, { a: 1, b: 0 }, [text('b', 'y2')]);
-    expect(ids(s.items)).toEqual(['a', 'b']);
-    expect(s.index.b).toBe(1);
-  });
-});
 
 describe('session store events', () => {
   it('applies a stream of session.items deltas for one block as a single item', async () => {

@@ -1,0 +1,14 @@
+{
+  "name": "@muxcode/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The MuxCode Remote wire contract: frames, the channel policy, the argument guards and the event pipeline, shared by the desktop app, the mobile app and the relay's tests.",
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run"
+  }
+}

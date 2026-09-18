@@ -13,7 +13,7 @@ import { api } from '../../../../src/renderer/src/lib/api';
 import { emitLocalMuxEvent } from '../../../../src/renderer/src/lib/events';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import {
-  countMessages, ensureSessionEvents, removeItems, sessionTasks, useSessionStore,
+  countMessages, ensureSessionEvents, sessionTasks, useSessionStore,
 } from '../../../../src/renderer/src/state/sessionStore';
 import { HARBOR, installDomShims, resetSessionStore, seedAccounts, text, tool, user } from './fixtures';
 
@@ -117,7 +117,6 @@ describe('sessionStore: history windows', () => {
 
 describe('sessionStore: retracted output (removedIds)', () => {
   it('removes items before applying the upsert, also for events that race conversations.open', async () => {
-    expect(removeItems([user('a', 'x')], { a: 0 }, ['nope']).items).toHaveLength(1);
     let resolve!: (v: Awaited<ReturnType<typeof api.conversations.open>>) => void;
     vi.spyOn(api.conversations, 'open').mockReturnValue(new Promise((r) => (resolve = r)));
     const opening = useSessionStore.getState().open(CONV);

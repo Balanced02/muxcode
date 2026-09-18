@@ -20,13 +20,15 @@
     "forceConsistentCasingInFileNames": true,
     "noEmit": true,
     "paths": {
-      "@shared/*": ["../../packages/shared/src/*"]
+      "@shared/*": ["../../packages/shared/src/*"],
+      "@protocol/*": ["../../packages/protocol/src/*"]
     }
   },
   "include": [
     "src/main/**/*",
     "src/preload/**/*",
     "../../packages/shared/src/**/*",
+    "../../packages/protocol/src/**/*",
     "tests/unit/**/*",
     "tests/setup/**/*",
     "tests/integration/**/*",

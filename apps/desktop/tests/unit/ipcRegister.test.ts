@@ -1,8 +1,10 @@
-// src/main/ipc/register.ts (ARCHITECTURE §5.10): one handler per IPC_CHANNELS entry, routed to handlers[group][method].
+// src/main/ipc/register.ts and ipc/dispatch.ts (ARCHITECTURE §5.10): one handler per IPC_CHANNELS entry, routed to
+// handlers[group][method] by the one dispatcher the remote bridge uses too.
 import { describe, expect, it } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
 import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel } from '@shared/ipc';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
+import { dispatchChannel } from '../../src/main/ipc/dispatch';
 import { createEventSender, registerIpc } from '../../src/main/ipc/register';
 import type { EventTarget, IpcMainLike } from '../../src/main/ipc/register';
 
@@ -59,6 +61,26 @@ describe('registerIpc', () => {
     registerIpc(ipc, echoHandlers(calls), { isTrustedSender: () => false });
     expect(() => handlers.get('app:getInfo')!(event)).toThrow(/untrusted IPC sender/);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('dispatchChannel', () => {
+  it('routes to handlers[group][method] with `this` bound, and says which channel has no handler', async () => {
+    const calls: { channel: string; self: unknown; args: unknown[] }[] = [];
+    const handlers = echoHandlers(calls);
+    await expect(dispatchChannel(handlers, 'files:read', ['/Users/alex/Projects/harbor', 'README.md'])).resolves.toBe('files:read');
+    expect(calls.at(-1)).toEqual({ channel: 'files:read', self: handlers.files, args: ['/Users/alex/Projects/harbor', 'README.md'] });
+
+    // Synchronously, as the ipcMain listener threw before the extraction.
+    expect(() => dispatchChannel({} as MuxHandlers, 'app:getInfo', [])).toThrow(/no handler for app:getInfo/);
+    const halfBuilt = { app: {} } as unknown as MuxHandlers;
+    expect(() => dispatchChannel(halfBuilt, 'app:getInfo', [])).toThrow(/no handler for app:getInfo/);
+  });
+
+  it('always returns a promise, even for a handler that returned a plain value or threw', async () => {
+    const handlers = { app: { getInfo: () => 'sync' as unknown, updateSettings: () => { throw new Error('nope'); } } } as unknown as MuxHandlers;
+    await expect(dispatchChannel(handlers, 'app:getInfo', [])).resolves.toBe('sync');
+    expect(() => dispatchChannel(handlers, 'app:updateSettings', [{}])).toThrow('nope');
   });
 });
 

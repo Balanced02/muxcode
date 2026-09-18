@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    // DOM is here only because packages/shared's own modules name `URL` (browser.ts) and `File` (ipc.ts, the preload-local
+    // pathForFile), and tsc checks them through the imports. This package uses neither, and `types: []` below still keeps node out.
+    "lib": ["ES2024", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    // No ambient types at all: the package must compile without node or DOM globals, because the identical code runs in
+    // Electron main, in Hermes on the phone and in the relay. A stray `Buffer`/`process`/`window` is a typecheck error here.
+    "types": [],
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "useUnknownInCatchVariables": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "noEmit": true,
+    "paths": {
+      "@shared/*": ["../shared/src/*"],
+      "@protocol/*": ["./src/*"]
+    }
+  },
+  "include": ["src/**/*"]
+}

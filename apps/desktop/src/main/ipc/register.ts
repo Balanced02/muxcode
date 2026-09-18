@@ -1,11 +1,13 @@
 // ipcMain handlers <-> services; event forwarding (docs/ARCHITECTURE.md §5.10).
-// Generic glue: every channel in IPC_CHANNELS is routed to handlers[group][method](...args).
+// Generic glue: every channel in IPC_CHANNELS is routed to handlers[group][method](...args) by ipc/dispatch.ts, which the remote
+// bridge calls too, so a phone and a window run the identical handler.
 // The MuxHandlers object is built from the services by src/main/services.ts (createServices → handlersFor(owner)); index.ts
 // passes a resolver so each window gets handlers that track its own git watches and terminals.
 
 import type { IpcMainInvokeEvent } from 'electron';
-import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel } from '@shared/ipc';
+import { EVENT_CHANNEL, IPC_CHANNELS } from '@shared/ipc';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
+import { dispatchChannel } from './dispatch';
 
 /** The subset of Electron's ipcMain used here (injectable for tests). */
 export interface IpcMainLike {
@@ -31,16 +33,12 @@ export interface RegisterIpcOptions {
  */
 export function registerIpc(ipc: IpcMainLike, handlers: MuxHandlers | ((event: IpcMainInvokeEvent) => MuxHandlers), o: RegisterIpcOptions = {}): () => void {
   for (const channel of IPC_CHANNELS) {
-    const { group, method } = splitChannel(channel);
     ipc.handle(channel, (event, ...args) => {
       if (o.isTrustedSender && !o.isTrustedSender(event)) {
         throw new Error(`untrusted IPC sender for ${channel}`);
       }
       const resolved = typeof handlers === 'function' ? handlers(event) : handlers;
-      const target = resolved[group] as unknown as Record<string, (...a: unknown[]) => unknown>;
-      const fn = target?.[method];
-      if (typeof fn !== 'function') throw new Error(`no handler for ${channel}`);
-      return fn.apply(target, args);
+      return dispatchChannel(resolved, channel, args);
     });
   }
   return () => {

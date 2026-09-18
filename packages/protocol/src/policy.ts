@@ -1,0 +1,355 @@
+// What a phone may call, and what it needs first (docs/REMOTE.md §1.4, §3). Pure TS.
+//
+// One entry per IPC channel, and the `Exclude<>` check below fails `npm run typecheck` — naming the channel — until someone decides.
+// That is the structural answer to the only failure mode that really threatens this design: a desktop method added without a remote
+// decision, or a channel that should have been `never` leaking in by default (REMOTE.md §8, "drift and policy rot").
+//
+// The rules are keyed by channel only. Anything that has to look at an argument is a `guard` (guards.ts), because a permission answer
+// that writes a lasting rule into an account's profile and one that just leaves plan mode are the same channel.
+
+import { IPC_CHANNELS, isIpcChannel } from './channels';
+import type { IpcChannel } from './channels';
+
+export type RemoteCap = 'write' | 'shell' | 'bypass' | 'rules';
+export type RemoteCaps = Readonly<Record<RemoteCap, boolean>>;
+
+export const REMOTE_CAPS = ['write', 'shell', 'bypass', 'rules'] as const satisfies readonly RemoteCap[];
+
+type MissingCaps = Exclude<RemoteCap, (typeof REMOTE_CAPS)[number]>;
+const _allCapsListed: [MissingCaps] extends [never] ? true : MissingCaps = true;
+void _allCapsListed;
+
+export type GuardId =
+  | 'settingsPatch'      // app:updateSettings — a field allowlist
+  | 'permissionAnswer'   // conversations:respondPermission — classify updatedPermissions
+  | 'permissionMode'     // conversations:setPermissionMode — bypassPermissions needs the `bypass` cap
+  | 'terminalOwned'      // terminal:write|resize|close — the id must be in this device's scope
+  | 'pageLimit';         // conversations:open|loadEarlier|agentTranscript — clamp the page size for remote callers
+
+export const GUARD_IDS = [
+  'settingsPatch', 'permissionAnswer', 'permissionMode', 'terminalOwned', 'pageLimit',
+] as const satisfies readonly GuardId[];
+
+type MissingGuards = Exclude<GuardId, (typeof GUARD_IDS)[number]>;
+const _allGuardsListed: [MissingGuards] extends [never] ? true : MissingGuards = true;
+void _allGuardsListed;
+
+export type RemoteRule =
+  | { mode: 'allow'; timeoutMs?: number; guard?: GuardId }
+  | { mode: 'cap'; cap: RemoteCap; timeoutMs?: number; guard?: GuardId }
+  | { mode: 'never'; reason: string };
+
+/** Default request timeout. The Mac drops the response after this and the phone shows the call as failed (REMOTE.md §2.3). */
+export const DEFAULT_TIMEOUT_MS = 15_000;
+/** The known-slow set: a probe, a model call, a clone, or a whole history page. */
+export const SLOW_TIMEOUT_MS = 120_000;
+/** A capability auto-expires this long after it was armed at the Mac (`capsUntil`; the phone shows the countdown). */
+export const CAP_TTL_MS = 8 * 60 * 60 * 1000;
+
+// Deny reasons travel to the phone in `welcome.policy` so it greys the control with a sentence instead of failing a call.
+const NEVER = {
+  signIn: "Sign in on your Mac. A sign-in has to finish in Anthropic's own flow, on the machine that owns the profile.",
+  credentials: 'Removing an account or its profile only happens at your Mac.',
+  onboarding: 'Setup reads every profile directory on the Mac, so it stays at the keyboard.',
+  shellAlias: 'Installing a shell alias writes your shell startup file, so it stays at the Mac.',
+  openExternal: 'Opening a link would navigate a browser on a Mac nobody is sitting at.',
+  clipboard: "Writing the Mac's clipboard would let a phone plant text you later paste into a shell.",
+  pickDirectory: 'Choosing a folder needs the file dialog on your Mac.',
+  reveal: 'Revealing a path opens a Finder window on your Mac.',
+  browserWindow: 'Opening a profile window would show a Chrome signed in to your sites.',
+  // Phase 3 adds the `remote` IPC group; every one of its channels is `never`, so a stolen phone can neither pair a second device
+  // nor grant itself a capability. The reason string is here already so the group's entries read like the rest.
+  remoteGroup: 'Pairing and device permissions are only ever changed at your Mac.',
+} as const;
+
+/**
+ * One rule per channel. `allow` is read-and-prompt: what a device is paired into. `cap` needs a capability armed at the Mac. `never`
+ * is unreachable at any capability.
+ *
+ * The shape is `as const satisfies Record<IpcChannel, RemoteRule>`, so both directions are checked: a value that is not a rule fails
+ * here, and a channel with no entry fails in the `Missing` check below.
+ */
+export const REMOTE_POLICY = {
+  // ---- app ---------------------------------------------------------------------------------------------------------------------
+  'app:getInfo': { mode: 'allow' },
+  'app:updateSettings': { mode: 'allow', guard: 'settingsPatch' },
+  'app:openExternal': { mode: 'never', reason: NEVER.openExternal },
+  'app:pickDirectory': { mode: 'never', reason: NEVER.pickDirectory },
+  'app:revealPath': { mode: 'never', reason: NEVER.reveal },
+  'app:copyText': { mode: 'never', reason: NEVER.clipboard },
+
+  // ---- setup -------------------------------------------------------------------------------------------------------------------
+  'setup:scan': { mode: 'never', reason: NEVER.onboarding },
+  'setup:importCandidates': { mode: 'never', reason: NEVER.onboarding },
+  'setup:completeOnboarding': { mode: 'never', reason: NEVER.onboarding },
+
+  // ---- accounts ----------------------------------------------------------------------------------------------------------------
+  'accounts:list': { mode: 'allow' },
+  'accounts:update': { mode: 'allow' },                                  // alias, colour, tier weight: cosmetic
+  'accounts:refresh': { mode: 'allow', timeoutMs: SLOW_TIMEOUT_MS },     // auth probe + identity/models
+  'accounts:forget': { mode: 'never', reason: NEVER.credentials },
+  'accounts:removeAppOwned': { mode: 'never', reason: NEVER.credentials },
+  'accounts:beginLogin': { mode: 'never', reason: NEVER.signIn },
+  'accounts:openLoginUrl': { mode: 'never', reason: NEVER.signIn },
+  'accounts:submitLoginCode': { mode: 'never', reason: NEVER.signIn },
+  'accounts:cancelLogin': { mode: 'never', reason: NEVER.signIn },
+  'accounts:setDefault': { mode: 'allow' },
+  'accounts:previewShellAlias': { mode: 'never', reason: NEVER.shellAlias },
+  'accounts:installShellAlias': { mode: 'never', reason: NEVER.shellAlias },
+  'accounts:mcpServers': { mode: 'allow' },
+  'accounts:confirmNaming': { mode: 'allow' },
+
+  // ---- usage -------------------------------------------------------------------------------------------------------------------
+  'usage:getAll': { mode: 'allow' },
+  'usage:refresh': { mode: 'allow', timeoutMs: SLOW_TIMEOUT_MS },
+  'usage:rankFor': { mode: 'allow' },
+
+  // ---- projects ----------------------------------------------------------------------------------------------------------------
+  'projects:list': { mode: 'allow' },
+  'projects:add': { mode: 'cap', cap: 'write' },
+  'projects:update': { mode: 'allow' },
+  'projects:remove': { mode: 'cap', cap: 'write' },
+  'projects:sessions': { mode: 'allow' },
+  'projects:recentRepos': { mode: 'allow' },
+  'projects:clone': { mode: 'cap', cap: 'write', timeoutMs: SLOW_TIMEOUT_MS },
+  'projects:summaries': { mode: 'allow' },
+
+  // ---- conversations -----------------------------------------------------------------------------------------------------------
+  // Creating, archiving, prompting, interrupting and answering an ordinary permission card are all `allow`: that is the read-and-
+  // prompt surface a device is paired into, and REMOTE.md §1.2 states plainly what it means for a stolen phone.
+  'conversations:create': { mode: 'allow' },
+  'conversations:importDiscovered': { mode: 'allow' },
+  'conversations:open': { mode: 'allow', guard: 'pageLimit', timeoutMs: SLOW_TIMEOUT_MS },
+  'conversations:loadEarlier': { mode: 'allow', guard: 'pageLimit' },
+  'conversations:rename': { mode: 'allow' },
+  'conversations:archive': { mode: 'allow' },
+  'conversations:remove': { mode: 'cap', cap: 'write' },                 // drops the app's record of a session
+  'conversations:send': { mode: 'allow' },
+  'conversations:dequeue': { mode: 'allow' },
+  'conversations:interrupt': { mode: 'allow' },
+  'conversations:stop': { mode: 'allow' },
+  'conversations:setModel': { mode: 'allow' },
+  'conversations:listModels': { mode: 'allow' },
+  'conversations:slashCommands': { mode: 'allow' },
+  'conversations:setEffort': { mode: 'allow' },
+  'conversations:setUltracode': { mode: 'allow' },
+  'conversations:setChrome': { mode: 'allow' },
+  'conversations:checkChrome': { mode: 'allow' },
+  'conversations:selectChromeBrowser': { mode: 'allow' },
+  'conversations:setBrowserProfile': { mode: 'allow' },
+  'conversations:setPermissionMode': { mode: 'allow', guard: 'permissionMode' },
+  'conversations:respondPermission': { mode: 'allow', guard: 'permissionAnswer' },
+  'conversations:previewSwitch': { mode: 'allow' },
+  'conversations:handoffPreview': { mode: 'allow' },
+  'conversations:regenerateHandoffSummary': { mode: 'allow', timeoutMs: SLOW_TIMEOUT_MS },
+  'conversations:continueOn': { mode: 'allow', timeoutMs: SLOW_TIMEOUT_MS },
+  'conversations:scheduleResumeAtReset': { mode: 'allow' },
+  'conversations:cancelScheduledResume': { mode: 'allow' },
+  'conversations:terminalCommand': { mode: 'allow' },
+  'conversations:tasks': { mode: 'allow' },
+  'conversations:backgroundTasks': { mode: 'allow' },
+  'conversations:stopBackgroundTask': { mode: 'allow' },
+  'conversations:agentTranscript': { mode: 'allow', guard: 'pageLimit' },
+
+  // ---- git ---------------------------------------------------------------------------------------------------------------------
+  'git:status': { mode: 'allow' },
+  'git:diff': { mode: 'allow' },
+  'git:commit': { mode: 'cap', cap: 'write' },
+  'git:branches': { mode: 'allow' },
+  'git:removeWorktree': { mode: 'cap', cap: 'write' },
+  'git:previewRemoveWorktree': { mode: 'allow' },
+  'git:watch': { mode: 'allow' },
+  'git:unwatch': { mode: 'allow' },
+
+  // ---- files -------------------------------------------------------------------------------------------------------------------
+  'files:list': { mode: 'allow' },
+  'files:read': { mode: 'allow' },
+  'files:search': { mode: 'allow' },
+  'files:open': { mode: 'allow' },
+  'files:write': { mode: 'cap', cap: 'write' },
+  'files:create': { mode: 'cap', cap: 'write' },
+  'files:rename': { mode: 'cap', cap: 'write' },
+  'files:remove': { mode: 'cap', cap: 'write' },
+  'files:versions': { mode: 'allow' },
+
+  // ---- activity, routines, browser, prompts ------------------------------------------------------------------------------------
+  'activity:list': { mode: 'allow' },
+
+  'routines:list': { mode: 'allow' },
+  'routines:create': { mode: 'allow' },
+  'routines:update': { mode: 'allow' },
+  'routines:remove': { mode: 'allow' },
+  'routines:runNow': { mode: 'allow' },
+
+  'browser:chrome': { mode: 'allow' },
+  'browser:profiles': { mode: 'allow' },
+  'browser:statuses': { mode: 'allow' },
+  'browser:createProfile': { mode: 'allow' },                            // an app-owned profile dir, like creating a session
+  'browser:updateProfile': { mode: 'allow' },
+  'browser:removeProfile': { mode: 'cap', cap: 'write' },                // stops its Chrome and deletes its folder
+  'browser:openProfile': { mode: 'never', reason: NEVER.browserWindow },
+  'browser:stopProfile': { mode: 'allow' },
+
+  'prompts:history': { mode: 'allow' },
+  'prompts:record': { mode: 'allow' },
+
+  // ---- terminal ----------------------------------------------------------------------------------------------------------------
+  // A remote shell is the most dangerous thing here. `terminalOwned` closes a real gap: only open/close touch scope.terminals today.
+  'terminal:open': { mode: 'cap', cap: 'shell' },
+  'terminal:write': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
+  'terminal:resize': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
+  'terminal:close': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
+} as const satisfies Record<IpcChannel, RemoteRule>;
+
+// Compile-time exhaustiveness, the repo's own idiom (shared/ipc.ts): fails `npm run typecheck` naming the channel nobody decided on.
+type MissingPolicy = Exclude<IpcChannel, keyof typeof REMOTE_POLICY>;
+const _allChannelsClassified: [MissingPolicy] extends [never] ? true : MissingPolicy = true;
+void _allChannelsClassified;
+
+/** Per-channel token buckets on the Mac, so a buggy phone cannot wedge the app (REMOTE.md §2.3). Phase 2 enforces them. */
+export const REMOTE_RATE_LIMITS: Readonly<Partial<Record<IpcChannel, { perSecond: number; burst: number }>>> = {
+  'conversations:send': { perSecond: 3, burst: 6 },
+  'files:search': { perSecond: 5, burst: 10 },
+  'git:diff': { perSecond: 10, burst: 20 },
+};
+
+/** At most this many requests from one device may be in flight. */
+export const MAX_INFLIGHT_REQUESTS = 8;
+
+/**
+ * The rule for a channel. `REMOTE_POLICY` is `as const`, so each entry's type is its own literal shape; widening to `RemoteRule` here
+ * is what lets the rest of the code narrow on `mode` instead of on 104 object types.
+ */
+export function ruleFor(ch: IpcChannel): RemoteRule {
+  return REMOTE_POLICY[ch];
+}
+
+/** The reason a channel is unreachable from a phone, or undefined when it is reachable. */
+export function denyReason(ch: IpcChannel): string | undefined {
+  const rule = ruleFor(ch);
+  return rule.mode === 'never' ? rule.reason : undefined;
+}
+
+/** The capability a channel needs, or undefined when it needs none. */
+export function capFor(ch: IpcChannel): RemoteCap | undefined {
+  const rule = ruleFor(ch);
+  return rule.mode === 'cap' ? rule.cap : undefined;
+}
+
+/** The guard a channel's arguments go through, or undefined. */
+export function guardFor(ch: IpcChannel): GuardId | undefined {
+  const rule = ruleFor(ch);
+  return rule.mode === 'never' ? undefined : rule.guard;
+}
+
+export function timeoutFor(ch: IpcChannel): number {
+  const rule = ruleFor(ch);
+  return (rule.mode === 'never' ? undefined : rule.timeoutMs) ?? DEFAULT_TIMEOUT_MS;
+}
+
+/** Every capability off: what a device is paired into, and the value to fall back on whenever caps are missing or unreadable. */
+export function noCaps(): RemoteCaps {
+  return { write: false, shell: false, bypass: false, rules: false };
+}
+
+/** Exactly the four known capabilities, from anything (a wire frame, a stored record). Unknown keys are dropped; missing ones are off. */
+export function normaliseCaps(v: unknown): RemoteCaps {
+  const src = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  return { write: src.write === true, shell: src.shell === true, bypass: src.bypass === true, rules: src.rules === true };
+}
+
+/** The part of a device record the policy needs. The full record (keys, push refs) never leaves devices.ts. */
+export interface RemoteCapHolder {
+  caps: RemoteCaps;
+  /** Epoch ms at which every armed capability expires. Absent counts as expired: an armed cap always carries its expiry. */
+  capsUntil?: number;
+  revokedAt?: number;
+}
+
+/**
+ * True when a capability is armed, unexpired and the device is not revoked.
+ *
+ * Fail closed on a missing `capsUntil`: a capability is armed at the Mac with a countdown (REMOTE.md §3.4), so a record with a cap on
+ * and no expiry is a record someone built by hand, and it must not be the one that opens a remote shell.
+ */
+export function capActive(d: RemoteCapHolder, cap: RemoteCap, now: number = Date.now()): boolean {
+  if (d.revokedAt !== undefined) return false;
+  if (d.caps[cap] !== true) return false;
+  return typeof d.capsUntil === 'number' && d.capsUntil > now;
+}
+
+/** The capability names as the UI says them, on both the Mac and the phone. */
+export const CAP_LABELS: Readonly<Record<RemoteCap, string>> = {
+  write: 'Files and Git',
+  shell: 'Terminals',
+  bypass: 'Bypass mode',
+  rules: 'Permission rules',
+};
+
+const CAP_MESSAGES: Readonly<Record<RemoteCap, string>> = {
+  write: 'Turn on "Files and Git" for this device on your Mac to change files, commit, or remove things.',
+  shell: 'Turn on "Terminals" for this device on your Mac to open a shell.',
+  bypass: 'Turn on "Bypass mode" for this device on your Mac to skip permission prompts.',
+  rules: 'Turn on "Permission rules" for this device on your Mac to write a lasting permission rule.',
+};
+
+/** What the phone shows when a call needs a capability that is not armed. */
+export function capMessage(cap: RemoteCap): string {
+  return CAP_MESSAGES[cap];
+}
+
+/**
+ * The policy as the phone needs it, sent once in `welcome`: it greys a control with its reason instead of making a round trip that
+ * fails. An older phone simply does not find its newer channels here, which is why every map is partial.
+ */
+export interface PolicyView {
+  /** The protocol version the host built this from. */
+  v: number;
+  never: Readonly<Partial<Record<IpcChannel, string>>>;
+  caps: Readonly<Partial<Record<IpcChannel, RemoteCap>>>;
+  guards: Readonly<Partial<Record<IpcChannel, GuardId>>>;
+}
+
+/** Builds the `welcome.policy` payload from REMOTE_POLICY. `v` is the negotiated protocol version. */
+export function buildPolicyView(v: number): PolicyView {
+  const never: Partial<Record<IpcChannel, string>> = {};
+  const caps: Partial<Record<IpcChannel, RemoteCap>> = {};
+  const guards: Partial<Record<IpcChannel, GuardId>> = {};
+  for (const ch of IPC_CHANNELS) {
+    const rule = ruleFor(ch);
+    if (rule.mode === 'never') {
+      never[ch] = rule.reason;
+      continue;
+    }
+    if (rule.mode === 'cap') caps[ch] = rule.cap;
+    if (rule.guard) guards[ch] = rule.guard;
+  }
+  return { v, never, caps, guards };
+}
+
+const CAP_SET: ReadonlySet<string> = new Set<string>(REMOTE_CAPS);
+const GUARD_SET: ReadonlySet<string> = new Set<string>(GUARD_IDS);
+
+function pickStrings(v: unknown, keep: (value: string) => boolean): Partial<Record<IpcChannel, string>> {
+  const out: Partial<Record<IpcChannel, string>> = {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
+  for (const [k, value] of Object.entries(v as Record<string, unknown>)) {
+    if (isIpcChannel(k) && typeof value === 'string' && keep(value)) out[k] = value;
+  }
+  return out;
+}
+
+/**
+ * A PolicyView off the wire, leniently: a channel this build does not know is dropped (it cannot be called from a UI that has no
+ * control for it), and so is an unknown capability or guard name.
+ */
+export function decodePolicyView(v: unknown, fallbackVersion = 0): PolicyView {
+  const o = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  const version = typeof o.v === 'number' && Number.isInteger(o.v) ? o.v : fallbackVersion;
+  return {
+    v: version,
+    never: pickStrings(o.never, (s) => s.length > 0),
+    caps: pickStrings(o.caps, (s) => CAP_SET.has(s)) as Partial<Record<IpcChannel, RemoteCap>>,
+    guards: pickStrings(o.guards, (s) => GUARD_SET.has(s)) as Partial<Record<IpcChannel, GuardId>>,
+  };
+}

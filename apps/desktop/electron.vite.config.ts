@@ -2,7 +2,12 @@ import { resolve } from 'node:path';
 import { defineConfig } from 'electron-vite';
 import { rendererAlias, rendererPlugins, rendererRoot } from './vite.renderer.config';
 
-const sharedAlias = { '@shared': resolve(__dirname, '../../packages/shared/src') };
+// @shared and @protocol are the two pure-TS workspaces (packages/shared, packages/protocol). Main, preload and the renderer
+// all resolve them from source, so there is no build step between a workspace edit and the app.
+const sharedAlias = {
+  '@shared': resolve(__dirname, '../../packages/shared/src'),
+  '@protocol': resolve(__dirname, '../../packages/protocol/src'),
+};
 
 export default defineConfig({
   main: {

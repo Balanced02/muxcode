@@ -7,6 +7,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@shared': resolve(__dirname, '../../packages/shared/src'),
+      '@protocol': resolve(__dirname, '../../packages/protocol/src'),
       '@renderer': resolve(__dirname, 'src/renderer/src'),
     },
   },

@@ -21,8 +21,14 @@
     "noEmit": true,
     "paths": {
       "@shared/*": ["../../packages/shared/src/*"],
+      "@protocol/*": ["../../packages/protocol/src/*"],
       "@renderer/*": ["./src/renderer/src/*"]
     }
   },
-  "include": ["src/renderer/src/**/*", "../../packages/shared/src/**/*", "tests/unit/renderer/**/*"]
+  "include": [
+    "src/renderer/src/**/*",
+    "../../packages/shared/src/**/*",
+    "../../packages/protocol/src/**/*",
+    "tests/unit/renderer/**/*"
+  ]
 }

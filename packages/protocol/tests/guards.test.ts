@@ -1,0 +1,177 @@
+// Every guard, with the bad argument it exists to refuse (docs/REMOTE.md §3.3).
+
+import { describe, expect, it } from 'vitest';
+import { canonicalJson } from '@shared/permissions';
+import { isRemoteError } from '@protocol/frames';
+import type { RemoteErrorCode } from '@protocol/frames';
+import { REMOTE_PAGE_LIMIT, SETTINGS_FREE, SETTINGS_NEEDS_RULES, SETTINGS_NEVER, applyGuard } from '@protocol/guards';
+import type { GuardEnv } from '@protocol/guards';
+import { type RemoteCap, type RemoteCapHolder, noCaps } from '@protocol/policy';
+
+const NOW = 1_700_000_000_000;
+const env: GuardEnv = { now: NOW };
+
+const device = (...caps: RemoteCap[]): RemoteCapHolder => ({
+  caps: { ...noCaps(), ...Object.fromEntries(caps.map((c) => [c, true])) },
+  capsUntil: NOW + 60_000,
+});
+
+/** The code of the refusal, so a test states which refusal it expects rather than matching a message. */
+function refusal(fn: () => unknown): RemoteErrorCode | 'no-throw' {
+  try {
+    fn();
+    return 'no-throw';
+  } catch (e: unknown) {
+    if (isRemoteError(e)) return e.code;
+    throw e;
+  }
+}
+
+describe('settingsPatch', () => {
+  const run = (patch: unknown, d = device()) => applyGuard('settingsPatch', 'app:updateSettings', [patch], d, env);
+
+  it('classifies every AppSettings key exactly once', () => {
+    const all = [...SETTINGS_FREE, ...SETTINGS_NEEDS_RULES, ...SETTINGS_NEVER];
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it('lets a preference through', () => {
+    expect(run({ theme: 'dark', warnThresholdPct: 90 })).toEqual([{ theme: 'dark', warnThresholdPct: 90 }]);
+  });
+
+  it('refuses the fields that decide which binary runs and where files land', () => {
+    for (const key of SETTINGS_NEVER) expect(refusal(() => run({ [key]: 'anything' })), key).toBe('REMOTE_DENIED');
+    expect(refusal(() => run({ claudeBinary: 'custom' }, device('rules', 'write', 'shell', 'bypass')))).toBe('REMOTE_DENIED');
+  });
+
+  it('needs `rules` for the permission fields, and nothing less', () => {
+    for (const key of SETTINGS_NEEDS_RULES) {
+      expect(refusal(() => run({ [key]: true })), key).toBe('NEEDS_CAP');
+      expect(run({ [key]: true }, device('rules'))).toEqual([{ [key]: true }]);
+    }
+    expect(refusal(() => run({ allowBypassPermissions: true }, device('write', 'shell', 'bypass')))).toBe('NEEDS_CAP');
+  });
+
+  it('refuses an unknown field and a patch that is not an object', () => {
+    expect(refusal(() => run({ rootMe: true }))).toBe('BAD_ARGS');
+    expect(refusal(() => run(undefined))).toBe('BAD_ARGS');
+    expect(refusal(() => run('theme'))).toBe('BAD_ARGS');
+  });
+
+  it('refuses a default permission mode new sessions may not have', () => {
+    expect(run({ defaultPermissionMode: 'acceptEdits' })).toEqual([{ defaultPermissionMode: 'acceptEdits' }]);
+    expect(refusal(() => run({ defaultPermissionMode: 'bypassPermissions' }, device('rules', 'bypass')))).toBe('BAD_ARGS');
+    expect(refusal(() => run({ defaultPermissionMode: 'dontAsk' }))).toBe('BAD_ARGS');
+  });
+});
+
+describe('permissionAnswer', () => {
+  const run = (decision: unknown, d = device()) =>
+    applyGuard('permissionAnswer', 'conversations:respondPermission', ['conv-1', 'req-1', decision], d, env);
+  const exitPlanMode = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
+  const profileRule = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'rm:*' }], behavior: 'allow', destination: 'userSettings' };
+
+  it('lets a deny and a plain allow through', () => {
+    expect(run({ behavior: 'deny', message: 'not now', interrupt: true })).toHaveLength(3);
+    expect(run({ behavior: 'allow' })).toHaveLength(3);
+    expect(run({ behavior: 'allow', updatedPermissions: [] })).toHaveLength(3);
+    expect(run({ behavior: 'allow', answers: { 'Which file?': 'the second one' } })).toHaveLength(3);
+  });
+
+  it('lets the session-scoped ExitPlanMode answers through, because they never write a rule', () => {
+    expect(run({ behavior: 'allow', updatedPermissions: [exitPlanMode] })).toHaveLength(3);
+    expect(run({ behavior: 'allow', updatedPermissions: [{ destination: 'session', mode: 'default', type: 'setMode' }] })).toHaveLength(3);
+  });
+
+  it('needs `rules` for anything that writes into the account\'s profile', () => {
+    expect(refusal(() => run({ behavior: 'allow', updatedPermissions: [profileRule] }))).toBe('NEEDS_CAP');
+    expect(run({ behavior: 'allow', updatedPermissions: [profileRule] }, device('rules'))).toHaveLength(3);
+    // One good entry does not carry a bad one: the whole answer needs `rules`.
+    expect(refusal(() => run({ behavior: 'allow', updatedPermissions: [exitPlanMode, profileRule] }))).toBe('NEEDS_CAP');
+  });
+
+  it('is not fooled by key order, because it compares canonical JSON', () => {
+    const reordered = { destination: 'session', type: 'setMode', mode: 'acceptEdits' };
+    expect(canonicalJson(reordered)).toBe(canonicalJson(exitPlanMode));
+    expect(run({ behavior: 'allow', updatedPermissions: [reordered] })).toHaveLength(3);
+  });
+
+  it('refuses a malformed decision', () => {
+    expect(refusal(() => run(undefined))).toBe('BAD_ARGS');
+    expect(refusal(() => run({ behavior: 'maybe' }))).toBe('BAD_ARGS');
+    expect(refusal(() => run({ behavior: 'allow', updatedPermissions: 'all' }))).toBe('BAD_ARGS');
+  });
+});
+
+describe('permissionMode', () => {
+  const run = (mode: unknown, d = device(), e: GuardEnv = env) =>
+    applyGuard('permissionMode', 'conversations:setPermissionMode', ['conv-1', mode], d, e);
+
+  it('lets the ordinary modes through, including dontAsk (which denies at runtime)', () => {
+    for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']) expect(run(mode), mode).toEqual(['conv-1', mode]);
+  });
+
+  it('needs both gates for bypassPermissions: the device capability and the Mac\'s own opt-in', () => {
+    expect(refusal(() => run('bypassPermissions'))).toBe('NEEDS_CAP');
+    expect(refusal(() => run('bypassPermissions', device('bypass'), { now: NOW }))).toBe('REMOTE_DENIED');
+    expect(refusal(() => run('bypassPermissions', device('write', 'rules', 'shell'), { now: NOW, allowBypassPermissions: true }))).toBe('NEEDS_CAP');
+    expect(run('bypassPermissions', device('bypass'), { now: NOW, allowBypassPermissions: true })).toEqual(['conv-1', 'bypassPermissions']);
+  });
+
+  it('refuses an expired capability', () => {
+    const expired: RemoteCapHolder = { caps: { ...noCaps(), bypass: true }, capsUntil: NOW - 1 };
+    expect(refusal(() => run('bypassPermissions', expired, { now: NOW, allowBypassPermissions: true }))).toBe('NEEDS_CAP');
+  });
+
+  it('refuses a mode that is not a mode', () => {
+    expect(refusal(() => run('yolo'))).toBe('BAD_ARGS');
+    expect(refusal(() => run(undefined))).toBe('BAD_ARGS');
+  });
+});
+
+describe('terminalOwned', () => {
+  const owns = (id: string) => id === 'term-mine';
+  const run = (id: unknown, e: GuardEnv = { now: NOW, ownsTerminal: owns }) =>
+    applyGuard('terminalOwned', 'terminal:write', [id, 'ls\r'], device('shell'), e);
+
+  it('lets this device\'s own terminal through', () => {
+    expect(run('term-mine')).toEqual(['term-mine', 'ls\r']);
+  });
+
+  it('refuses a terminal this owner does not hold', () => {
+    expect(refusal(() => run('term-someone-else'))).toBe('NOT_OWNER');
+  });
+
+  it('fails closed when the session passed no owner check at all', () => {
+    expect(refusal(() => run('term-mine', { now: NOW }))).toBe('NOT_OWNER');
+  });
+
+  it('refuses a missing id', () => {
+    expect(refusal(() => run(''))).toBe('BAD_ARGS');
+    expect(refusal(() => run(undefined))).toBe('BAD_ARGS');
+  });
+});
+
+describe('pageLimit', () => {
+  it('clamps conversations:open, and sets a page when the phone asked for everything', () => {
+    expect(applyGuard('pageLimit', 'conversations:open', ['conv-1'], device(), env)).toEqual(['conv-1', { limit: REMOTE_PAGE_LIMIT }]);
+    expect(applyGuard('pageLimit', 'conversations:open', ['conv-1', { limit: 5_000 }], device(), env))
+      .toEqual(['conv-1', { limit: REMOTE_PAGE_LIMIT }]);
+    expect(applyGuard('pageLimit', 'conversations:open', ['conv-1', { limit: 60 }], device(), env)).toEqual(['conv-1', { limit: 60 }]);
+  });
+
+  it('keeps the caller\'s other options and does not mutate them', () => {
+    const opts = { limit: 10_000, taskId: 'task-1' };
+    const out = applyGuard('pageLimit', 'conversations:agentTranscript', ['conv-1', opts], device(), env);
+    expect(out).toEqual(['conv-1', { limit: REMOTE_PAGE_LIMIT, taskId: 'task-1' }]);
+    expect(opts.limit).toBe(10_000);
+  });
+
+  it('clamps loadEarlier\'s positional limit and insists on the anchor item', () => {
+    expect(applyGuard('pageLimit', 'conversations:loadEarlier', ['conv-1', 'item-9', 9_000], device(), env))
+      .toEqual(['conv-1', 'item-9', REMOTE_PAGE_LIMIT]);
+    expect(applyGuard('pageLimit', 'conversations:loadEarlier', ['conv-1', 'item-9'], device(), env))
+      .toEqual(['conv-1', 'item-9', REMOTE_PAGE_LIMIT]);
+    expect(refusal(() => applyGuard('pageLimit', 'conversations:loadEarlier', ['conv-1'], device(), env))).toBe('BAD_ARGS');
+  });
+});

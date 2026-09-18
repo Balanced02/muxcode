@@ -1,0 +1,156 @@
+// The policy is the security boundary, so it is tested the way the desktop's handlers.test.ts tests the API: by walking
+// IPC_CHANNELS, not by spot-checking (docs/REMOTE.md §1.4, §3).
+
+import { describe, expect, it } from 'vitest';
+import { IPC_CHANNELS } from '@shared/ipc';
+import type { IpcChannel } from '@shared/ipc';
+import {
+  CAP_TTL_MS, DEFAULT_TIMEOUT_MS, GUARD_IDS, REMOTE_CAPS, REMOTE_POLICY, SLOW_TIMEOUT_MS,
+  buildPolicyView, capActive, capFor, capMessage, decodePolicyView, denyReason, guardFor, noCaps, normaliseCaps, ruleFor, timeoutFor,
+} from '@protocol/policy';
+
+const NOW = 1_700_000_000_000;
+
+describe('REMOTE_POLICY covers the whole IPC contract', () => {
+  it('has exactly one rule per channel, and no rule for anything else', () => {
+    const keys = Object.keys(REMOTE_POLICY).sort();
+    expect(keys).toEqual([...IPC_CHANNELS].sort());
+  });
+
+  it('gives every `never` channel a reason the phone can show', () => {
+    for (const ch of IPC_CHANNELS) {
+      const rule = ruleFor(ch);
+      if (rule.mode !== 'never') continue;
+      expect(rule.reason.length, ch).toBeGreaterThan(20);
+      expect(rule.reason.endsWith('.'), ch).toBe(true);
+    }
+  });
+
+  it('names a known capability and guard everywhere', () => {
+    for (const ch of IPC_CHANNELS) {
+      const cap = capFor(ch);
+      if (cap) expect(REMOTE_CAPS).toContain(cap);
+      const guard = guardFor(ch);
+      if (guard) expect(GUARD_IDS).toContain(guard);
+    }
+  });
+});
+
+describe('what a phone may never reach', () => {
+  const never = IPC_CHANNELS.filter((ch) => ruleFor(ch).mode === 'never');
+
+  it('locks out sign-in and account credentials at any capability', () => {
+    const signIn: IpcChannel[] = ['accounts:beginLogin', 'accounts:openLoginUrl', 'accounts:submitLoginCode', 'accounts:cancelLogin'];
+    const credentials: IpcChannel[] = ['accounts:forget', 'accounts:removeAppOwned'];
+    for (const ch of [...signIn, ...credentials]) {
+      expect(ruleFor(ch).mode, ch).toBe('never');
+      expect(denyReason(ch), ch).toBeTruthy();
+    }
+  });
+
+  it('locks out onboarding, shell aliases, the attack primitives and a browser window', () => {
+    const expected: IpcChannel[] = [
+      'setup:scan', 'setup:importCandidates', 'setup:completeOnboarding',
+      'accounts:previewShellAlias', 'accounts:installShellAlias',
+      'app:openExternal', 'app:copyText', 'app:pickDirectory', 'app:revealPath',
+      'browser:openProfile',
+    ];
+    for (const ch of expected) expect(ruleFor(ch).mode, ch).toBe('never');
+  });
+
+  it('is exactly the list REMOTE.md §1.4 states, so widening it takes a deliberate edit here', () => {
+    expect([...never].sort()).toEqual([
+      'accounts:beginLogin', 'accounts:cancelLogin', 'accounts:forget', 'accounts:installShellAlias', 'accounts:openLoginUrl',
+      'accounts:previewShellAlias', 'accounts:removeAppOwned', 'accounts:submitLoginCode',
+      'app:copyText', 'app:openExternal', 'app:pickDirectory', 'app:revealPath',
+      'browser:openProfile',
+      'setup:completeOnboarding', 'setup:importCandidates', 'setup:scan',
+    ]);
+  });
+});
+
+describe('capabilities', () => {
+  it('gates exactly the write channels REMOTE.md §3.2 lists', () => {
+    const write = IPC_CHANNELS.filter((ch) => capFor(ch) === 'write');
+    expect([...write].sort()).toEqual([
+      'browser:removeProfile', 'conversations:remove', 'files:create', 'files:remove', 'files:rename', 'files:write',
+      'git:commit', 'git:removeWorktree', 'projects:add', 'projects:clone', 'projects:remove',
+    ]);
+  });
+
+  it('gates every terminal channel behind `shell`, with the owner guard on the three that need it', () => {
+    const shell = IPC_CHANNELS.filter((ch) => capFor(ch) === 'shell');
+    expect([...shell].sort()).toEqual(['terminal:close', 'terminal:open', 'terminal:resize', 'terminal:write']);
+    expect(guardFor('terminal:open')).toBeUndefined();
+    for (const ch of ['terminal:write', 'terminal:resize', 'terminal:close'] as IpcChannel[]) {
+      expect(guardFor(ch), ch).toBe('terminalOwned');
+    }
+  });
+
+  it('reaches `bypass` and `rules` only through a guard, never through a channel', () => {
+    for (const ch of IPC_CHANNELS) {
+      expect(capFor(ch) === 'bypass' || capFor(ch) === 'rules', ch).toBe(false);
+    }
+    expect(guardFor('conversations:setPermissionMode')).toBe('permissionMode');
+    expect(guardFor('conversations:respondPermission')).toBe('permissionAnswer');
+    expect(guardFor('app:updateSettings')).toBe('settingsPatch');
+  });
+
+  it('is off by default, needs an expiry, and expires', () => {
+    const caps = noCaps();
+    expect(Object.values(caps).every((v) => v === false)).toBe(true);
+    expect(capActive({ caps }, 'write', NOW)).toBe(false);
+    // Armed but with no expiry at all: fail closed. An armed capability always carries its countdown.
+    expect(capActive({ caps: { ...caps, write: true } }, 'write', NOW)).toBe(false);
+    expect(capActive({ caps: { ...caps, write: true }, capsUntil: NOW + 1 }, 'write', NOW)).toBe(true);
+    expect(capActive({ caps: { ...caps, write: true }, capsUntil: NOW }, 'write', NOW)).toBe(false);
+    expect(capActive({ caps: { ...caps, write: true }, capsUntil: NOW + CAP_TTL_MS, revokedAt: NOW - 1 }, 'write', NOW)).toBe(false);
+    expect(capActive({ caps: { ...caps, shell: true }, capsUntil: NOW + 1 }, 'write', NOW)).toBe(false);
+  });
+
+  it('normalises caps from the wire, dropping anything unknown', () => {
+    expect(normaliseCaps({ write: true, shell: 'yes', root: true })).toEqual({ write: true, shell: false, bypass: false, rules: false });
+    expect(normaliseCaps(undefined)).toEqual(noCaps());
+    expect(normaliseCaps('caps')).toEqual(noCaps());
+  });
+
+  it('has a sentence for each capability that says where to turn it on', () => {
+    for (const cap of REMOTE_CAPS) expect(capMessage(cap)).toMatch(/Mac/);
+  });
+});
+
+describe('timeouts', () => {
+  it('gives the known-slow set the long timeout and everything else the default', () => {
+    const slow: IpcChannel[] = [
+      'accounts:refresh', 'usage:refresh', 'conversations:continueOn', 'conversations:regenerateHandoffSummary',
+      'projects:clone', 'conversations:open',
+    ];
+    for (const ch of slow) expect(timeoutFor(ch), ch).toBe(SLOW_TIMEOUT_MS);
+    expect(timeoutFor('accounts:list')).toBe(DEFAULT_TIMEOUT_MS);
+    for (const ch of IPC_CHANNELS) expect([DEFAULT_TIMEOUT_MS, SLOW_TIMEOUT_MS], ch).toContain(timeoutFor(ch));
+  });
+});
+
+describe('PolicyView', () => {
+  it('ships every refusal, capability and guard to the phone', () => {
+    const view = buildPolicyView(1);
+    expect(view.v).toBe(1);
+    expect(Object.keys(view.never).sort()).toEqual(IPC_CHANNELS.filter((ch) => ruleFor(ch).mode === 'never').sort());
+    expect(view.caps['files:write']).toBe('write');
+    expect(view.guards['conversations:open']).toBe('pageLimit');
+    expect(view.never['app:copyText']).toBe(denyReason('app:copyText'));
+  });
+
+  it('survives the wire, and drops a channel, capability or guard this build does not know', () => {
+    const view = buildPolicyView(1);
+    expect(decodePolicyView(JSON.parse(JSON.stringify(view)))).toEqual(view);
+    const decoded = decodePolicyView({
+      v: 2,
+      never: { 'future:method': 'not in this build', 'app:copyText': 'no' },
+      caps: { 'files:write': 'root', 'files:remove': 'write' },
+      guards: { 'conversations:open': 'teleport' },
+    });
+    expect(decoded).toEqual({ v: 2, never: { 'app:copyText': 'no' }, caps: { 'files:remove': 'write' }, guards: {} });
+    expect(decodePolicyView('nonsense', 1)).toEqual({ v: 1, never: {}, caps: {}, guards: {} });
+  });
+});

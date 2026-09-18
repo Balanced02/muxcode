@@ -62,7 +62,9 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     ipc.ts                    MuxApi interface, channel names, event payloads (§4)
     protocol.ts               wire frame types (subset) + GetUsageResponse (§4b)
     accounts.ts               accountMonogram, accountAvailability, crossesOrgBoundary, ALIAS_RE, ACCOUNT_COLORS (pure) (§2b)
+    diff.ts                   unified-patch parsing for a diff view (pure; the renderer's lib/diff.ts adds `diffStrings`)
     transcript/reducer.ts     stream frames / JSONL records -> ChatItem[] (pure)
+    transcript/items.ts       upsertItems / removeItems / applyItemsEvent: one conversation's item list (pure) (§4 session.items)
     transcript/tasks.ts       tasksFromItems: latest TodoWrite / Task* state (pure) (§3)
     transcript/mission.ts     missionStatus + missionActivity + lastTurnMadeEdits for SessionSummary (pure) (§3)
     transcript/background.ts  stream frames / transcript records -> BackgroundTask[] (sub-agents/workflows/tasks; pure) (§5.8 · TF 5.8)
@@ -72,13 +74,18 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     usage/format.ts           "resets in 2h 13m · 3:00 PM" etc. (pure)
     chrome.ts                 Claude in Chrome: tool names, connected-browser parsing (pure) (§5.8 · TF 5.13)
     browser.ts                agent browser: BrowserProfile, statuses, site of a URL, profile names, the site suggestion (pure) (§5.19 · TF 5.14)
+packages/protocol/            @muxcode/protocol — the remote-control wire contract, reached through the `@protocol` alias
+  src/                        pure TS, no node/electron/react-native (asserted by a test): frames, ArgsOf/ResultOf, REMOTE_POLICY,
+                              the argument guards, the event pipeline, the client proxy. Module list: docs/REMOTE.md §7
   main/                       (apps/desktop/src/main)
     index.ts                  app bootstrap: single instance, BrowserWindow (bounds persisted), menu, IPC registration, quit
     services.ts               createServices(): the service graph, event stream, per-window handlers (no electron import)
     menu.ts                   native application menu template (menu actions -> `menu` events)
     windowState.ts            window bounds restore helpers
     ipc/register.ts           registerIpc (one handle per channel, trusted-sender check), createEventSender
+    ipc/dispatch.ts           dispatchChannel: the one channel -> handler router, used by registerIpc and by remote/
     ipc/handlers.ts           MuxHandlers from the services (guards, per-window git watch refs / terminals)
+    remote/dispatch.ts        a paired device's { ch, args } -> REMOTE_POLICY + the guards -> dispatchChannel (docs/REMOTE.md)
     git/gitBinary.ts          resolve the git binary from the login-shell PATH (skip Apple's /usr/bin/git stub)
     paths.ts                  home/userData/probe/login dirs (honours MUXCODE_HOME, MUXCODE_USER_DATA)
     processGroup.ts           killProcessGroup(pid, signal): kill(-pid) for the CLI's and ptys' process groups
@@ -2261,8 +2268,13 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
 - **Fake:** `tests/fixtures/fake-claude-interactive.mjs` is the TUI stand-in (see its header). `scripts/check-terminal.cjs` runs it through
   the real node-pty under Electron's ABI: `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/check-terminal.cjs`.
 
-### 5.10 IPC glue (`ipc/register.ts`, `ipc/handlers.ts`), services (`services.ts`) and bootstrap (`index.ts`) (implemented)
+### 5.10 IPC glue (`ipc/register.ts`, `ipc/dispatch.ts`, `ipc/handlers.ts`), services (`services.ts`) and bootstrap (`index.ts`) (implemented)
 ```ts
+// ipc/dispatch.ts — the one channel -> handler router. registerIpc calls it for a window; src/main/remote/dispatch.ts calls it for a
+// paired phone after REMOTE_POLICY and the argument guards (docs/REMOTE.md §3, §7), so both callers run the identical handler.
+export function dispatchChannel(handlers: MuxHandlers, ch: IpcChannel, args: readonly unknown[]): Promise<unknown>;
+// throws synchronously when the channel has no handler; a handler's own failure comes back through the promise
+
 // ipc/register.ts
 export interface IpcMainLike { handle(channel: string, listener: (event: IpcMainInvokeEvent, ...args: any[]) => unknown): void; removeHandler(channel: string): void }
 export interface EventTarget { send(channel: string, ...args: unknown[]): void; isDestroyed(): boolean }   // WebContents subset
@@ -3008,7 +3020,7 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else family + `[1m]` suffix, else family), `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), `DEFAULT_MODEL_VALUE` |
 | `lib/back.ts` | R3: `goBack()` = `uiStore.back(routeUsable)`; `routeUsable(route)` (false for a session no longer in `summaries` or a removed project, once those lists loaded); `backTarget()` (the route goBack opens, undefined = home) |
 | `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)` |
-| `lib/format.ts`, `lib/diff.ts`, `lib/highlight.ts`, `lib/accountColor.ts`, `lib/cn.ts` | display formatters (`timeAgo`, `formatLineStats`, …; `formatResetTime` / `formatDuration` / `formatPct` delegate to `shared/usage/format`, `windowPct(w, now)` = `effectiveUsedPct`), patch/string diff rows (hunks read by their declared line counts), lazy shiki tokens (CodeBlock skips > `MAX_HIGHLIGHT_CHARS`), account tints, `cn` |
+| `lib/format.ts`, `lib/diff.ts`, `lib/highlight.ts`, `lib/accountColor.ts`, `lib/cn.ts` | display formatters (`timeAgo`, `formatLineStats`, …; `formatResetTime` / `formatDuration` / `formatPct` delegate to `shared/usage/format`, `windowPct(w, now)` = `effectiveUsedPct`), patch/string diff rows (hunks read by their declared line counts; the patch parser itself is `@shared/diff`, only `diffStrings` needs the `diff` package), lazy shiki tokens (CodeBlock skips > `MAX_HIGHLIGHT_CHARS`), account tints, `cn` |
 | `state/appStore.ts` | `appInfo`, `settings`, `updateSettings`, resolved `theme`, `toggleTheme`, `notices` / `pushNotice` / `dismissNotice` |
 | `state/accountsStore.ts` | `accounts`, `loginAttempts` (login.changed), `refresh(id?)`, `setDefault(id \| null)`, `update`; `useAccount(id)` |
 | `state/usageStore.ts` | `states` by account id (usage.changed), `refresh(id?)`, `rankFor(conversationId, { force? })` (30 s cache, cleared on usage.changed); `useUsage(id)` |
@@ -3065,10 +3077,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
 - **Session state (renderer-session, additive).**
   - `state/sessionStore.ts`: `useSessionStore` holds `sessions[conversationId] = { status, error?, conversation?, items, index, live?, earlier?, loadingEarlier?, answeredPermissions? }`, `drafts` and `sending`.
     - `open(id, { force? })` calls `conversations.open(id, { limit: HISTORY_PAGE_ITEMS })` and keeps `earlier`. A `session.items` `reset` replaces the items and sets `earlier` to the event's (none: everything was sent). `session.items` / `session.state` / `conversation.updated` that arrive while it is in flight are replayed on top of the snapshot.
-    - `session.items` `removedIds` are dropped first (`removeItems`, pure). While `earlier` is set, an update for an unknown id older than the first loaded item belongs to the unloaded part and is not appended.
+    - `session.items` `removedIds` are dropped first (`removeItems`, pure, `@shared/transcript/items` — the folding of `session.items` is shared with every other client). While `earlier` is set, an update for an unknown id older than the first loaded item belongs to the unloaded part and is not appended.
     - `loadEarlier(id)` (→ `Promise<boolean>`) prepends `conversations.loadEarlier(id, firstItemId)` (duplicates dropped) and replaces `earlier`; a failure pushes an error notice and reopens the newest page. `countMessages(items, earlier?)` and `sessionTasks(items, earlier)` include the unloaded part.
     - Events are subscribed once, by the first `open` (`ensureSessionEvents`). Updates for sessions that were never opened are dropped.
-    - `upsertItems(items, index, updates, reset?)` (pure) replaces an existing id in place and appends new ids; a batch never duplicates an id.
+    - `upsertItems(items, index, updates, reset?)` and `applyItemsEvent(entry, update)` (pure, `@shared/transcript/items`) replace an existing id in place and append new ids; a batch never duplicates an id.
     - Actions: `send` (trimmed, one at a time; the user item arrives through `session.items`, never optimistically), `interrupt`, `stop`, `setModel`, `setPermissionMode`.
     - `respondPermission` removes the request optimistically and restores it on failure; `rename` is optimistic and also patches `projectsStore`.
       A request id is answered at most once (`answeredPermissions`, the last 50 per session; resolves `false` for a repeat), and a later

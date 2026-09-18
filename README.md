@@ -95,6 +95,8 @@ Tests never touch real profiles — they use a fake CLI (`tests/fixtures/fake-cl
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — domain types, the IPC contract, module APIs.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — the UI spec (dark-first, Geist Sans / Geist Mono).
 - [`docs/technical-findings.md`](docs/technical-findings.md) — verified facts about the Claude Code CLI.
+- [`docs/REMOTE.md`](docs/REMOTE.md) — remote control from a phone: the wire protocol, the capability model, the threat model and the
+  phases. Planned, not built yet.
 - [`docs/BUILD-NOTES.md`](docs/BUILD-NOTES.md) — versions and build quirks.
 
 ## License

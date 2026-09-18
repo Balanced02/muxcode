@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { SessionChatProvider } from '../../../../src/renderer/src/components/session/chat/SessionContext';
 import { TRANSCRIPT_WINDOW, Transcript } from '../../../../src/renderer/src/components/session/chat/Transcript';
-import { upsertItems } from '../../../../src/renderer/src/state/sessionStore';
+import { upsertItems } from '@shared/transcript/items';
 import { HARBOR, installDomShims, result, seedAccounts, text, tool, user } from './fixtures';
 
 const renders = new Map<string, number>();

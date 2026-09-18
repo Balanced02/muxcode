@@ -1,0 +1,74 @@
+// The package must import nothing but @shared and its own modules: the identical code runs in Electron main, in Hermes on the phone
+// and in the relay's tests, so one `node:crypto` in here is a mobile app that crashes at start (docs/REMOTE.md §2.1).
+
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+
+function sources(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) return sources(full);
+    return name.endsWith('.ts') ? [full] : [];
+  });
+}
+
+/** Every module specifier in `from '…'`, `import('…')` and `require('…')`. */
+function specifiers(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/from\s+'([^']+)'/g)) out.push(m[1]!);
+  for (const m of text.matchAll(/import\s*\(\s*'([^']+)'\s*\)/g)) out.push(m[1]!);
+  for (const m of text.matchAll(/require\s*\(\s*'([^']+)'\s*\)/g)) out.push(m[1]!);
+  return out;
+}
+
+describe('packages/protocol purity', () => {
+  const files = sources(srcDir);
+
+  it('has sources to check', () => {
+    expect(files.length).toBeGreaterThan(5);
+  });
+
+  it('imports only @shared and its own relative modules', () => {
+    const offenders: string[] = [];
+    for (const file of files) {
+      for (const spec of specifiers(readFileSync(file, 'utf8'))) {
+        const ok = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('@shared/');
+        if (!ok) offenders.push(`${file.slice(srcDir.length + 1)} -> ${spec}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('names no node, electron or react-native module', () => {
+    const banned = /(?:^|\b)(?:node:[a-z_]+|electron|react|react-dom|react-native|fs|path|crypto|os|child_process|worker_threads)$/;
+    const offenders: string[] = [];
+    for (const file of files) {
+      for (const spec of specifiers(readFileSync(file, 'utf8'))) {
+        if (banned.test(spec)) offenders.push(`${file.slice(srcDir.length + 1)} -> ${spec}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('touches no runtime-specific global', () => {
+    // Not a lint rule, a smoke test: `types: []` in tsconfig.json already rejects node globals at typecheck time, and the DOM lib is
+    // only there for shared's own `URL`/`File` references. Comments and string literals are stripped first, because prose about a
+    // terminal "window" or a reference to `transcript/window.ts` is not a use of `window`.
+    const banned = /\b(?:process|Buffer|__dirname|__filename|window|document|localStorage|navigator)\s*(?:\.|\[)/;
+    const offenders: string[] = [];
+    for (const file of files) {
+      const code = readFileSync(file, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+        .replace(/\/\/[^\n]*/g, ' ')
+        .replace(/'(?:[^'\\]|\\.)*'/g, "''")
+        .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+        .replace(/`(?:[^`\\]|\\.)*`/g, '``');
+      if (banned.test(code)) offenders.push(file.slice(srcDir.length + 1));
+    }
+    expect(offenders).toEqual([]);
+  });
+});
