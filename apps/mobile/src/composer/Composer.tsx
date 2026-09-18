@@ -12,7 +12,10 @@
 //     beside it stops the turn and sends first. The desktop's modifier has no equivalent here.
 //   - **The history is a sheet**, not ↑ (see `history.ts`).
 //   - **"/" and "@" are buttons as well as characters.** Typing them still opens the lists — `activeSlash` and `activeMention`
-//     are the desktop's own matchers — but a keyboard that hides its symbols behind a shift layer needs a tap route too.
+//     are the desktop's own matchers — but a keyboard that hides its symbols behind a shift layer needs a tap route too. They
+//     live one tap in, behind the canvas's "+", because the row this composer draws holds exactly three things across a 393 pt
+//     phone: the "+", the field, and the send button. Nothing was removed — "+" opens the strip, and typing "@" or "/" still
+//     opens the lists without it.
 //
 // The draft itself lives on the screen above, not here: the approval card's "Keep planning" sends it as deny feedback, and two
 // components cannot own one string.
@@ -21,6 +24,7 @@ import ArrowUp from 'lucide-react-native/icons/arrow-up';
 import AtSign from 'lucide-react-native/icons/at-sign';
 import Clock3 from 'lucide-react-native/icons/clock-3';
 import CornerDownLeft from 'lucide-react-native/icons/corner-down-left';
+import Plus from 'lucide-react-native/icons/plus';
 import FileCode from 'lucide-react-native/icons/file-code';
 import Slash from 'lucide-react-native/icons/slash';
 import Square from 'lucide-react-native/icons/square';
@@ -93,6 +97,8 @@ export function Composer({
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [inputHeight, setInputHeight] = useState(0);
+  /** The canvas's "+": the three tool buttons are one tap in rather than gone. */
+  const [toolsOpen, setToolsOpen] = useState(false);
 
   const queued = live?.queuedMessages ?? NO_QUEUE;
   const conditions: ComposerConditions = {
@@ -330,7 +336,7 @@ export function Composer({
   const queueNote = queueLine(queued);
 
   return (
-    <View style={[styles.wrap, { backgroundColor: theme.colours.bg, borderTopColor: theme.colours.border, paddingHorizontal: theme.space['2xl'] }]}>
+    <View style={[styles.wrap, { backgroundColor: theme.colours.elevatedFooter, borderTopColor: theme.colours.borderSoft, paddingHorizontal: theme.layout.cardGutter }]}>
       {slash && slashOpen ? (
         <CommandSuggestions
           query={slash.query}
@@ -384,41 +390,34 @@ export function Composer({
           from being offline says so in the placeholder instead: it is temporary and needs no instruction. */}
       {!controls.send.enabled && controls.send.reason && connected ? <CapabilityNote reason={controls.send.reason} /> : null}
 
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: theme.colours.surface2, borderColor: theme.colours.borderStrong, borderRadius: theme.radii.modal },
-        ]}
-      >
-        <TextInput
-          ref={inputRef}
-          value={draft}
-          onChangeText={onChangeText}
-          onSelectionChange={(e) => {
-            setCaret(e.nativeEvent.selection.start);
-            setSelection(undefined);
-          }}
-          {...(selection ? { selection } : {})}
-          onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)}
-          multiline
-          editable={blocked === undefined}
-          accessibilityLabel="Message Claude"
-          placeholder={composerPlaceholder(conditions)}
-          placeholderTextColor={theme.colours.text3}
-          style={[
-            styles.input,
-            theme.type.transcript,
-            { color: theme.colours.text, height: Math.min(Math.max(inputHeight, 24), MAX_INPUT_HEIGHT) },
-          ]}
-        />
+      {/* What the composer is about to do, said before the row rather than inside it: a queue that is filling and, while a turn
+          runs, the one sentence that explains why Send says "queue". The canvas draws neither, because it draws an idle
+          session; both are load-bearing and neither may be inferred from a button. */}
+      {queueNote || running ? (
+        <View style={styles.notes}>
+          {queueNote ? (
+            <Text variant="meta" numberOfLines={1}>
+              {queueNote}
+            </Text>
+          ) : null}
+          {running ? (
+            <Text variant="meta" tone="text4">
+              Claude is working. Send queues your message; the arrow beside Stop interrupts and sends it first.
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
 
-        <View style={styles.toolbar}>
+      {/* The "+" strip. Disclosed, never removed: each button keeps its own label, its own disabled reason and its own route
+          into the draft (composer/parsing.ts). */}
+      {toolsOpen ? (
+        <View style={styles.tools}>
           <ToolButton
             label="Mention a file"
             disabled={!controls.mentions.enabled || blocked !== undefined}
             onPress={() => applyEdit(insertMentionTrigger(draft, caret))}
           >
-            <AtSign size={17} color={theme.colours.text3} />
+            <AtSign size={17} color={theme.colours.text2} />
           </ToolButton>
           <ToolButton
             label="Slash commands"
@@ -427,57 +426,94 @@ export function Composer({
             disabled={!slashButtonUsable || blocked !== undefined}
             onPress={() => applyEdit({ text: draft.startsWith('/') ? draft : `/${draft}`, caret: 1 })}
           >
-            <Slash size={17} color={theme.colours.text3} />
+            <Slash size={17} color={theme.colours.text2} />
           </ToolButton>
           <ToolButton label="Recent messages" disabled={!controls.history.enabled} onPress={openHistory}>
-            <Clock3 size={17} color={theme.colours.text3} />
+            <Clock3 size={17} color={theme.colours.text2} />
           </ToolButton>
+        </View>
+      ) : null}
 
-          <View style={styles.spacer}>
-            {queueNote ? (
-              <Text variant="meta" numberOfLines={1}>
-                {queueNote}
-              </Text>
-            ) : null}
-          </View>
+      <View style={styles.row}>
+        <Round
+          label={toolsOpen ? 'Hide the composer actions' : 'Composer actions'}
+          expanded={toolsOpen}
+          onPress={() => setToolsOpen((v) => !v)}
+        >
+          {/* The canvas's "+" is 12 points of arm at a 1.6 stroke, which in lucide's 24-unit box is a 20-point icon. */}
+          {toolsOpen ? <X size={18} strokeWidth={1.9} color={theme.colours.text2} /> : <Plus size={20} strokeWidth={1.9} color={theme.colours.text2} />}
+        </Round>
 
-          {canInterrupt(conditions) ? (
-            <ToolButton label="Stop this turn" onPress={() => void interrupt()} tone="surface3">
-              <Square size={12} color={theme.colours.text} fill={theme.colours.text} />
-            </ToolButton>
-          ) : null}
-
-          {canInterruptAndSend(conditions) ? (
-            <ToolButton label="Stop the turn and send this message first" onPress={() => void submit({ interrupt: true })} tone="surface3">
-              <CornerDownLeft size={16} color={theme.colours.text} />
-            </ToolButton>
-          ) : null}
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={action === 'queue' ? 'Queue this message' : 'Send'}
-            accessibilityState={{ disabled: !sendable }}
-            {...(blocked ? { accessibilityHint: blocked } : {})}
-            disabled={!sendable}
-            onPress={() => void submit()}
-            style={({ pressed }) => [
-              styles.send,
+        <View
+          style={[
+            styles.field,
+            { backgroundColor: theme.colours.surface, borderColor: theme.colours.border, borderRadius: FIELD_RADIUS },
+          ]}
+        >
+          <TextInput
+            ref={inputRef}
+            value={draft}
+            onChangeText={onChangeText}
+            onSelectionChange={(e) => {
+              setCaret(e.nativeEvent.selection.start);
+              setSelection(undefined);
+            }}
+            {...(selection ? { selection } : {})}
+            onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)}
+            multiline
+            editable={blocked === undefined}
+            accessibilityLabel="Message Claude"
+            placeholder={composerPlaceholder(conditions)}
+            placeholderTextColor={theme.colours.text4}
+            style={[
+              styles.input,
               {
-                backgroundColor: pressed ? theme.colours.primaryHover : theme.colours.primary,
-                borderRadius: theme.radii.control,
-                opacity: sendable ? 1 : 0.4,
+                fontFamily: theme.type.paragraph.fontFamily,
+                fontSize: theme.type.paragraph.fontSize,
+                lineHeight: theme.type.paragraph.lineHeight,
+                color: theme.colours.text,
+                height: Math.min(Math.max(inputHeight, 20), MAX_INPUT_HEIGHT),
               },
             ]}
-          >
-            {busy ? <ActivityIndicator size="small" color={theme.colours.onPrimary} /> : <ArrowUp size={18} color={theme.colours.onPrimary} />}
-          </Pressable>
+          />
         </View>
 
-        {running ? (
-          <Text variant="meta" style={styles.runningNote}>
-            Claude is working. Send queues your message; the arrow beside Stop interrupts and sends it first.
-          </Text>
+        {canInterrupt(conditions) ? (
+          <Round label="Stop this turn" onPress={() => void interrupt()}>
+            <Square size={11} color={theme.colours.text} fill={theme.colours.text} />
+          </Round>
         ) : null}
+
+        {canInterruptAndSend(conditions) ? (
+          <Round label="Stop the turn and send this message first" onPress={() => void submit({ interrupt: true })}>
+            <CornerDownLeft size={15} color={theme.colours.text} />
+          </Round>
+        ) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={action === 'queue' ? 'Queue this message' : 'Send'}
+          accessibilityState={{ disabled: !sendable }}
+          {...(blocked ? { accessibilityHint: blocked } : {})}
+          disabled={!sendable}
+          onPress={() => void submit()}
+          hitSlop={6}
+          style={({ pressed }) => [
+            styles.send,
+            {
+              backgroundColor: pressed ? theme.colours.primaryHover : theme.colours.primary,
+              // A disabled send keeps its shape and dims: a control that vanishes is a control the owner goes looking for.
+              opacity: sendable ? 1 : 0.4,
+            },
+          ]}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={theme.colours.onPrimaryLabel} />
+          ) : (
+            // 9 points of white arrow at a 1.8 stroke: lucide's arrow fills 14 of its 24 units, so that is a 16-point icon.
+            <ArrowUp size={16} strokeWidth={2.6} color={theme.colours.onPrimaryLabel} />
+          )}
+        </Pressable>
       </View>
 
       <HistorySheet
@@ -493,9 +529,8 @@ export function Composer({
   );
 }
 
-function ToolButton({
-  label, onPress, disabled, tone, children,
-}: { label: string; onPress(): void; disabled?: boolean; tone?: 'surface3'; children: React.ReactNode }) {
+/** One button in the "+" strip: square, quiet, and still 44 points to a thumb through `hitSlop`. */
+function ToolButton({ label, onPress, disabled, children }: { label: string; onPress(): void; disabled?: boolean; children: React.ReactNode }) {
   const theme = useTheme();
   return (
     <Pressable
@@ -509,8 +544,37 @@ function ToolButton({
         styles.tool,
         {
           borderRadius: theme.radii.control,
-          backgroundColor: pressed ? theme.colours.surfaceHover : tone ? theme.colours[tone] : 'transparent',
+          backgroundColor: pressed ? theme.colours.surfaceHover : theme.colours.surface,
+          borderColor: theme.colours.borderSoft,
           opacity: disabled ? 0.4 : 1,
+        },
+      ]}
+    >
+      {children}
+    </Pressable>
+  );
+}
+
+/**
+ * A 32 pt circle on the composer's row — the canvas's "+" and its two turn controls. 32 is what the design draws; `hitSlop`
+ * is what makes it the 44 points a thumb needs, which is the rule this app holds everywhere else too.
+ */
+function Round({
+  label, onPress, expanded, children,
+}: { label: string; onPress(): void; expanded?: boolean; children: React.ReactNode }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      {...(expanded === undefined ? {} : { accessibilityState: { expanded } })}
+      onPress={onPress}
+      hitSlop={6}
+      style={({ pressed }) => [
+        styles.round,
+        {
+          backgroundColor: pressed ? theme.colours.surfaceHover : theme.colours.surface3,
+          borderColor: theme.colours.borderStrong,
         },
       ]}
     >
@@ -523,16 +587,26 @@ function messageOf(e: unknown): string {
   return e instanceof Error && e.message ? e.message : 'Your Mac did not answer.';
 }
 
+const CIRCLE = 32;
+/**
+ * The field's own corner. The canvas draws 14 on a 40 pt field — softer than `radii.input` (9) and `radii.modal` (12), and not
+ * the capsule a `radii.pill` would give once the draft runs to three lines. There is no 14 in the scale; this is the one place
+ * that wants it.
+ */
+const FIELD_RADIUS = 14;
+
 const styles = StyleSheet.create({
-  wrap: { gap: 8, paddingTop: 8, paddingBottom: 8, borderTopWidth: StyleSheet.hairlineWidth },
-  card: { gap: 6, paddingHorizontal: 10, paddingTop: 8, paddingBottom: 6, borderWidth: StyleSheet.hairlineWidth },
+  wrap: { gap: 8, paddingTop: 10, paddingBottom: 10, borderTopWidth: StyleSheet.hairlineWidth },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  // The canvas's 40 pt field, which grows with the draft rather than scrolling a one-liner.
+  field: { flex: 1, minWidth: 0, minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 9, borderWidth: StyleSheet.hairlineWidth },
   // `textAlignVertical` is Android's; iOS needs the zero padding, or a multiline input sits one line low.
   input: { paddingTop: 0, paddingBottom: 0, textAlignVertical: 'top' },
-  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  spacer: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
-  tool: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
-  send: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
-  runningNote: { paddingBottom: 2 },
+  notes: { gap: 2 },
+  tools: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  tool: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
+  round: { width: CIRCLE, height: CIRCLE, borderRadius: CIRCLE / 2, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
+  send: { width: CIRCLE, height: CIRCLE, borderRadius: CIRCLE / 2, alignItems: 'center', justifyContent: 'center' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 220, paddingHorizontal: 8, height: 26, borderWidth: StyleSheet.hairlineWidth },
   chipText: { flexShrink: 1 },

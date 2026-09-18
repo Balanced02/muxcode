@@ -22,7 +22,7 @@ import { CONNECTION_TONE_COLOUR } from '../../src/components/tones';
 import { LiveRemote } from '../../src/session/live';
 import { useCatalogue, useRemoteStatus, useRemoteStore } from '../../src/session/remote';
 import { useNow } from '../../src/session/useNow';
-import { useTheme } from '../../src/theme';
+import { alpha, useTheme } from '../../src/theme';
 
 export default function ApprovalsScreen() {
   return (
@@ -47,6 +47,9 @@ function ApprovalsView() {
 
   const entries = useMemo(() => approvalInbox(catalogue.summaries, catalogue.projects), [catalogue.summaries, catalogue.projects]);
   const waiting = useMemo(() => entries.filter((entry) => !answered.has(entry.key)), [entries, answered]);
+  // The account behind each card's monogram. A map rather than a find per card: the inbox can hold a session's whole queue, and
+  // every one of those cards asks the same question of the same short list.
+  const accounts = useMemo(() => new Map((catalogue.accounts ?? []).map((a) => [a.id, a])), [catalogue.accounts]);
 
   const refresh = useCallback(() => {
     setRefreshing(true);
@@ -62,8 +65,26 @@ function ApprovalsView() {
 
   return (
     <Screen>
-      <View style={[styles.header, { paddingHorizontal: theme.space['3xl'] }]}>
-        <Text variant="pageTitle">Approvals</Text>
+      <View style={[styles.header, { paddingHorizontal: theme.layout.listGutter }]}>
+        <View style={styles.titleRow}>
+          <Text variant="pageTitle">Approvals</Text>
+          {/* The canvas's count pill: clay at 18 % inside a 45 % ring. It says the same number as the tab's badge, which is the
+              point — the badge that brought the owner here is still on screen beside the title that answers it. */}
+          {waiting.length > 0 ? (
+            <View
+              style={[
+                styles.pill,
+                { backgroundColor: alpha(theme.colours.primary, 18), borderColor: alpha(theme.colours.primary, 45), borderRadius: theme.radii.pill },
+              ]}
+            >
+              <Text variant="badge" tone="primaryText" accessibilityLabel={`${waiting.length} waiting`}>
+                {waiting.length}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {/* Not on the canvas, which draws a phone that is always connected. Kept, and kept here: a card that cannot be answered
+            has to say so before it is read, not after it is pressed (docs/REMOTE.md §9). */}
         <View style={styles.statusLine}>
           <StatusDot tone={connected ? 'running' : 'idle'} label={status.title} />
           <Text variant="meta" style={{ color: theme.colours[CONNECTION_TONE_COLOUR[status.tone]] }}>
@@ -74,7 +95,7 @@ function ApprovalsView() {
       </View>
 
       <ScrollView
-        contentContainerStyle={[styles.list, { paddingHorizontal: theme.space['2xl'], paddingBottom: tabBarHeight + theme.space['3xl'] }]}
+        contentContainerStyle={[styles.list, { paddingHorizontal: theme.layout.cardGutter, paddingBottom: tabBarHeight + theme.space['3xl'] }]}
         // A ScrollView rather than a FlashList: the inbox is a handful of tall cards, two of which hold a text field, and a
         // recycled cell that re-mounts a field under the keyboard loses what was typed into it.
         keyboardShouldPersistTaps="handled"
@@ -85,20 +106,24 @@ function ApprovalsView() {
         {waiting.length === 0 ? (
           <Empty connected={connected} status={status} syncedAt={catalogue.syncedAt} now={now} onRetry={refresh} />
         ) : (
-          waiting.map((entry) => (
-            <ApprovalCard
-              key={entry.key}
-              conversationId={entry.conversationId}
-              request={entry.request}
-              waiting={entry.waiting}
-              position={entry.position}
-              cwd={entry.cwd}
-              context={entry.projectName ? `${entry.projectName} · ${entry.sessionTitle}` : entry.sessionTitle}
-              waited={waitedLabel(entry, now)}
-              onOpenSession={() => router.push(`/session/${entry.conversationId}`)}
-              onAnswered={onAnswered}
-            />
-          ))
+          waiting.map((entry) => {
+            const account = entry.accountId === undefined ? undefined : accounts.get(entry.accountId);
+            return (
+              <ApprovalCard
+                key={entry.key}
+                conversationId={entry.conversationId}
+                request={entry.request}
+                waiting={entry.waiting}
+                position={entry.position}
+                cwd={entry.cwd}
+                context={entry.projectName ? `${entry.projectName} · ${entry.sessionTitle}` : entry.sessionTitle}
+                {...(account ? { account } : {})}
+                waited={waitedLabel(entry, now)}
+                onOpenSession={() => router.push(`/session/${entry.conversationId}`)}
+                onAnswered={onAnswered}
+              />
+            );
+          })
         )}
       </ScrollView>
     </Screen>
@@ -142,8 +167,10 @@ function Empty({
 }
 
 const styles = StyleSheet.create({
-  header: { paddingTop: 12, paddingBottom: 8, gap: 4 },
+  header: { paddingTop: 6, paddingBottom: 14, gap: 4 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pill: { minWidth: 20, height: 20, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
   statusLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  list: { paddingTop: 8, gap: 12 },
+  list: { gap: 12 },
   empty: { paddingTop: 16 },
 });

@@ -36,9 +36,14 @@ export function requestVerb(request: PermissionRequest): string {
   return request.displayName ?? toolVerb(asToolItem(request));
 }
 
-/** The card's heading: the CLI's own title when it sent one, else "Allow Claude to use Bash?". */
+/**
+ * The card's heading: the CLI's own title when it sent one, else the tool as the card names it — "Bash", "Edit", "Chrome".
+ *
+ * The bare name, not a sentence: the phone canvas heads the card with the tool and lets the two buttons under it ask the
+ * question, and "Allow Claude to use Bash?" over a row that already says Allow and Deny is the same question asked twice.
+ */
 export function requestTitle(request: PermissionRequest): string {
-  return request.title?.trim() || `Allow Claude to use ${requestVerb(request)}?`;
+  return request.title?.trim() || requestVerb(request);
 }
 
 /** The line under the heading: the CLI's description, its reason for asking, or the call's own `description` input. */

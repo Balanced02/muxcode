@@ -3,6 +3,10 @@
 // Every word in these rows comes from `@shared/transcript/tools` — `toolVerb`, `toolTarget`, `toolMeta`, `bashOutput`,
 // `toolErrorLine` — which is the renderer's own wording (docs/REMOTE.md §7). Nothing here decides what a tool *is*; it decides
 // only how the row looks on a 390 pt screen.
+//
+// The canvas's shapes: a tool call is one low `surface` strip — glyph, verb, argument in mono, then the meta and a chevron at
+// the right — and a diff wears its path *above* the block rather than inside it, so the hunk itself is an unbroken run of
+// mono on `terminal`.
 
 import { memo, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
@@ -30,6 +34,8 @@ import { Card } from '../Card';
 import { Text } from '../Text';
 import { BlobImage } from './BlobImage';
 import { useTranscriptContext } from './context';
+import ChevronRight from 'lucide-react-native/icons/chevron-right';
+
 import { Ban, Check, CircleX, toolIcon } from './icons';
 
 /** Diff and output blocks collapse past this many lines, with a tap to show the rest (DESIGN §6.1). */
@@ -47,7 +53,8 @@ export interface ToolCardProps {
 export const ToolCard = memo(function ToolCard({ tools, nested }: ToolCardProps) {
   const theme = useTheme();
   return (
-    <Card fill="toolCard" border="borderSoft" radius={theme.radii.input} style={styles.card}>
+    // The strip carries no hairline on the canvas — it is a fill and nothing else — so the border is the fill.
+    <Card fill="surface" border="surface" radius={theme.radii.chip} style={styles.card}>
       {tools.map((tool, i) => (
         <ToolRow key={tool.id} tool={tool} nested={nested[i] ?? EMPTY} depth={0} />
       ))}
@@ -71,13 +78,16 @@ function ToolRow({ tool, nested, depth }: { tool: ToolItem; nested: readonly Cha
   const row = (
     <View style={[styles.row, { paddingLeft: depth * 12 }]}>
       <StatusIcon tool={tool} theme={theme} />
-      <Text variant="ui" style={[styles.verb, { fontSize: 11.5, color: theme.colours.text2 }]} numberOfLines={1}>
+      <Text variant="ui" tone="text2" style={styles.verb} numberOfLines={1}>
         {toolVerb(tool)}
       </Text>
-      <Text variant="mono" tone="text3" style={styles.target} numberOfLines={1} ellipsizeMode="middle">
+      <Text variant="mono" tone="transcript" style={styles.target} numberOfLines={1} ellipsizeMode="middle">
         {target}
       </Text>
       <ToolMetaText tool={tool} meta={meta} theme={theme} />
+      {/* Only where there is something to open. A chevron on a row that does not move is a promise the row cannot keep.
+          The canvas's is 6 × 10 at a 1.6 stroke — half of a 20-point lucide box, with the stroke scaled back by 24/20. */}
+      {expandable ? <ChevronRight size={20} strokeWidth={1.9} color={theme.colours.text4} style={styles.rowChevron} /> : null}
     </View>
   );
 
@@ -115,8 +125,10 @@ function StatusIcon({ tool, theme }: { tool: ToolItem; theme: Theme }) {
   if (tool.status === 'error') return <CircleX size={12} strokeWidth={2.2} color={theme.colours.error} />;
   if (tool.status === 'denied') return <Ban size={12} strokeWidth={2.2} color={theme.colours.warning} />;
   if (EDIT_TOOLS.has(tool.name)) return <Check size={12} strokeWidth={2.4} color={theme.colours.success} />;
+  // The canvas's leading glyph: a 13 × 15 page outline in `text2`, drawn at a stroke a shade under its 1.3 — lucide's icons
+  // carry more inside the box than a bare page does, and 1.3 points of stroke closes them up at this size.
   const Icon = toolIcon(tool.name);
-  return <Icon size={12} strokeWidth={2} color={theme.colours.text3} />;
+  return <Icon size={14} strokeWidth={1.9} color={theme.colours.text2} />;
 }
 
 function ToolMetaText({ tool, meta, theme }: { tool: ToolItem; meta: ReturnType<typeof toolMeta>; theme: Theme }) {
@@ -124,16 +136,16 @@ function ToolMetaText({ tool, meta, theme }: { tool: ToolItem; meta: ReturnType<
     return (
       <View style={styles.stats}>
         {meta.additions > 0 || !meta.deletions ? (
-          <Text variant="mono" style={{ color: theme.colours.success, fontSize: 10.5 }}>{`+${meta.additions}`}</Text>
+          <Text variant="mono" tone="success" style={styles.count}>{`+${meta.additions}`}</Text>
         ) : null}
-        {meta.deletions ? <Text variant="mono" style={{ color: theme.colours.error, fontSize: 10.5 }}>{`−${meta.deletions}`}</Text> : null}
+        {meta.deletions ? <Text variant="mono" tone="error" style={styles.count}>{`-${meta.deletions}`}</Text> : null}
       </View>
     );
   }
   if (meta.text === undefined) return null;
-  const tone = tool.status === 'error' ? theme.colours.error : tool.status === 'denied' ? theme.colours.warning : theme.colours.text4;
+  const tone = tool.status === 'error' ? theme.colours.error : tool.status === 'denied' ? theme.colours.warning : theme.colours.text3;
   return (
-    <Text variant="mono" style={[styles.meta, { color: tone }]} numberOfLines={1}>
+    <Text variant="meta" style={[styles.meta, { color: tone }]} numberOfLines={1}>
       {meta.text}
     </Text>
   );
@@ -153,42 +165,54 @@ export const DiffCard = memo(function DiffCard({ tool }: { tool: ToolItem }) {
   const hidden = parsed.rows.length - rows.length;
 
   return (
-    <Card fill="terminal" border="borderSoft" radius={theme.radii.input}>
-      <View style={[styles.diffHeader, { borderBottomColor: theme.colours.borderSoft }]}>
+    <View>
+      {/* Above the block, not inside it: the path is a label on the change, and the hunk under it reads as one run of code. */}
+      <View style={styles.diffHeader}>
         <Text variant="mono" tone="text2" style={styles.diffPath} numberOfLines={1} ellipsizeMode="middle">
           {toolTarget(tool, cwd)}
         </Text>
-        <Text variant="mono" style={{ color: theme.colours.success, fontSize: 10.5 }}>{`+${parsed.additions}`}</Text>
-        <Text variant="mono" style={{ color: theme.colours.error, fontSize: 10.5 }}>{`−${parsed.deletions}`}</Text>
+        <Text variant="mono" tone="success" style={styles.count}>{`+${parsed.additions}`}</Text>
+        <Text variant="mono" tone="error" style={styles.count}>{`-${parsed.deletions}`}</Text>
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.diffScroll}>
-        <View>
-          {rows.map((row, i) => (
-            <DiffLine key={i} row={row} theme={theme} />
-          ))}
-        </View>
-      </ScrollView>
-      {hidden > 0 ? (
-        <Pressable accessibilityRole="button" onPress={() => setOpen(true)} style={[styles.more, { borderTopColor: theme.colours.borderSoft }]}>
-          <Text variant="meta" tone="text2">{`Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`}</Text>
-        </Pressable>
-      ) : null}
-    </Card>
+      {/* No hairline: the canvas's hunk is a block of `terminal` and the tinted rows run to its own edge. */}
+      <Card fill="terminal" border="terminal" radius={theme.radii.control} style={styles.diffBody}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.diffScroll}>
+          <View style={styles.diffLines}>
+            {rows.map((row, i) => (
+              <DiffLine key={i} row={row} theme={theme} />
+            ))}
+          </View>
+        </ScrollView>
+        {hidden > 0 ? (
+          <Pressable accessibilityRole="button" onPress={() => setOpen(true)} style={[styles.more, { borderTopColor: theme.colours.borderSoft }]}>
+            <Text variant="meta" tone="text2">{`Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`}</Text>
+          </Pressable>
+        ) : null}
+      </Card>
+    </View>
   );
 });
 
+/**
+ * One line of the hunk.
+ *
+ * The phone canvas colours a changed line in the status colour itself — #4E9F72 and #D65C5C, `success` and `error` — over the
+ * 14 % tint the `diffAdd` / `diffDel` tokens already carry, and sets an unchanged line in `text3`. That is a step brighter than
+ * the desktop's muted `diffAddText` / `diffDelText` ramp, which is what those tokens hold; on a phone, read at arm's length
+ * against #0A0B0D, it is the pair the design draws.
+ */
 function DiffLine({ row, theme }: { row: DiffRow; theme: Theme }) {
   const background =
     row.kind === 'add' ? theme.colours.diffAdd : row.kind === 'del' ? theme.colours.diffDel : 'transparent';
   const colour =
-    row.kind === 'add' ? theme.colours.diffAddText
-    : row.kind === 'del' ? theme.colours.diffDelText
+    row.kind === 'add' ? theme.colours.success
+    : row.kind === 'del' ? theme.colours.error
     : row.kind === 'hunk' ? theme.colours.text4
-    : theme.colours.diffContext;
-  const sign = row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : row.kind === 'context' ? ' ' : '';
+    : theme.colours.text3;
+  const sign = row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : row.kind === 'context' ? ' ' : '';
   return (
     <View style={[styles.diffRow, { backgroundColor: background }]}>
-      <Text variant="mono" style={{ color: colour, fontSize: 10.5 }}>
+      <Text variant="mono" style={{ color: colour }}>
         {`${sign}${row.text}`}
       </Text>
     </View>
@@ -205,9 +229,9 @@ export const BashBlock = memo(function BashBlock({ tool }: { tool: ToolItem }) {
   const shown = open ? lines : lines.slice(0, BASH_PREVIEW_LINES);
   const hidden = lines.length - shown.length;
   return (
-    <Card fill="terminal" border="borderSoft" radius={theme.radii.input}>
+    <Card fill="terminal" border="terminal" radius={theme.radii.control}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.bashScroll}>
-        <Text variant="mono" tone={output.stderr ? 'errorText' : 'text2'} selectable style={{ fontSize: 10.5 }}>
+        <Text variant="mono" tone={output.stderr ? 'errorText' : 'text2'} selectable>
           {shown.join('\n')}
         </Text>
       </ScrollView>
@@ -248,12 +272,12 @@ export const TaskChecklist = memo(function TaskChecklist({ tool }: { tool: ToolI
   if (tasks.length === 0) return null;
   const done = tasks.filter((t) => t.status === 'completed').length;
   return (
-    <Card fill="toolCard" border="borderSoft" radius={theme.radii.input} style={styles.card}>
+    <Card fill="surface" border="borderSoft" radius={theme.radii.chip} style={styles.card}>
       <View style={styles.row}>
-        <Text variant="ui" style={{ fontSize: 11.5, color: theme.colours.text2 }}>
+        <Text variant="ui" tone="text2">
           Tasks
         </Text>
-        <Text variant="mono" tone="text4" style={styles.meta}>{`${done}/${tasks.length}`}</Text>
+        <Text variant="meta" style={styles.meta}>{`${done}/${tasks.length}`}</Text>
       </View>
       {tasks.map((task) => (
         <View key={task.id} style={styles.task}>
@@ -277,18 +301,27 @@ export const TaskChecklist = memo(function TaskChecklist({ tool }: { tool: ToolI
 });
 
 const styles = StyleSheet.create({
-  card: { paddingVertical: 6, paddingHorizontal: 10 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 22 },
+  // The canvas's 8 × 10 strip. Vertical padding sits on the row rather than the card, so two tools stacked in one card keep
+  // the same rhythm as one tool alone.
+  card: { paddingVertical: 2, paddingHorizontal: 10 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 24, paddingVertical: 6 },
   verb: { flexShrink: 0 },
   target: { flex: 1, minWidth: 0 },
-  meta: { flexShrink: 0, fontSize: 10.5, marginLeft: 'auto' },
+  meta: { flexShrink: 0, marginLeft: 'auto' },
   stats: { flexDirection: 'row', gap: 6, flexShrink: 0 },
-  errorLine: { paddingLeft: 20, paddingBottom: 4 },
+  // A changed-line count is the one place the canvas sets mono at 11 rather than the scale's 11.5.
+  count: { fontSize: 11 },
+  // lucide's 20-point box around the canvas's 6 × 10 chevron, trimmed back to the glyph.
+  rowChevron: { marginHorizontal: -7 },
+  errorLine: { paddingLeft: 21, paddingBottom: 6 },
   spinner: { width: 11, height: 11, borderRadius: 6, borderWidth: 1.5 },
-  diffHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
-  diffPath: { flex: 1, minWidth: 0 },
-  diffScroll: { paddingVertical: 4, minWidth: '100%' },
-  diffRow: { paddingHorizontal: 10, minWidth: '100%' },
+  diffHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  diffPath: { flexShrink: 1, minWidth: 0 },
+  diffBody: { paddingVertical: 10 },
+  // Both minimums are what makes a short line's tint run the full width of the block rather than stopping at its last glyph.
+  diffScroll: { minWidth: '100%' },
+  diffLines: { minWidth: '100%' },
+  diffRow: { paddingHorizontal: 12, paddingVertical: 2, minWidth: '100%' },
   bashScroll: { padding: 10 },
   more: { paddingVertical: 8, alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth },
   images: { gap: 8 },

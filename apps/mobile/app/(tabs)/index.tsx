@@ -1,9 +1,14 @@
-// Sessions — every session on the paired Mac, grouped by project, newest first (docs/REMOTE.md phase 4, phase 5).
+// Sessions — every session on the paired Mac, the ones waiting on the owner first, the rest grouped by project (docs/REMOTE.md
+// phase 4, phase 5).
 //
-// This is the screen the app exists for: open it, and see what the Mac has been doing. Phase 5 adds one control to it — a +
-// that starts a session in a project — because a phone that can drive a session but not begin one sends the owner back to the
-// Mac for the cheapest step of all. `conversations:create` is an `allow` channel; a worktree, which is not offered here, is
-// the part of it that needs a capability (src/components/sessions/NewSessionSheet.tsx).
+// This is the screen the app exists for: open it, and see what the Mac has been doing. The block at the top is the sharpened
+// version of that — the sessions that need an answer, lifted out of their projects behind an amber rail, so the reason to pick
+// the phone up is the first thing on it. Everything below is the list: a project heading, then full-bleed 64 pt rows separated
+// by hairlines.
+//
+// Phase 5 adds one control — a + that starts a session in a project — because a phone that can drive a session but not begin
+// one sends the owner back to the Mac for the cheapest step of all. `conversations:create` is an `allow` channel; a worktree,
+// which is not offered here, is the part of it that needs a capability (src/components/sessions/NewSessionSheet.tsx).
 
 import { FlashList } from '@shopify/flash-list';
 import { useBottomTabBarHeight } from 'expo-router/js-tabs';
@@ -15,18 +20,18 @@ import { Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import type { CreateConversationOptions } from '@shared/ipc';
 import { timeAgo } from '@shared/format';
 
-import { Card, Notice, Screen, StatusDot, Text } from '../../src/components';
+import { Notice, Screen, StatusDot, Text } from '../../src/components';
 import { NewSessionSheet } from '../../src/components/sessions/NewSessionSheet';
 import { GroupHeader } from '../../src/components/sessions/GroupHeader';
 import { SessionRow } from '../../src/components/sessions/SessionRow';
 import { CONNECTION_TONE_COLOUR } from '../../src/components/tones';
 import { sessionControls, type ControlContext } from '../../src/session/controls';
-import { groupSessions, sessionListRows, sessionsLine, type SessionListRow } from '../../src/session/groups';
+import { AWAITING, awaitingGroup, groupSessions, sessionListRows, sessionsLine, type SessionListRow } from '../../src/session/groups';
 import { LiveRemote } from '../../src/session/live';
 import { useAccess, useCatalogue, useRemoteStatus, useRemoteStore } from '../../src/session/remote';
 import { accountOf, movedAt, sessionStatus } from '../../src/session/status';
 import { useNow } from '../../src/session/useNow';
-import { useTheme } from '../../src/theme';
+import { alpha, useTheme } from '../../src/theme';
 
 export default function SessionsScreen() {
   // The store is provided here rather than in the root layout: the layout belongs to the connection half of the app, and the
@@ -52,7 +57,8 @@ function SessionsView() {
   const [notice, setNotice] = useState<string | undefined>(undefined);
 
   const groups = useMemo(() => groupSessions(catalogue.summaries, catalogue.projects), [catalogue.summaries, catalogue.projects]);
-  const rows = useMemo(() => sessionListRows(groups), [groups]);
+  const awaiting = useMemo(() => awaitingGroup(catalogue.summaries), [catalogue.summaries]);
+  const rows = useMemo(() => sessionListRows(groups, awaiting), [groups, awaiting]);
 
   const refresh = useCallback(() => {
     setRefreshing(true);
@@ -84,52 +90,66 @@ function SessionsView() {
     [store, router],
   );
 
+  // The awaiting block's chrome: a 6 % warning wash behind a 2 px warning rail, inset from both edges. Drawn on the header and
+  // on each of its rows rather than on one wrapper, so the block is still a run of cells FlashList can recycle.
+  const awaitingChrome = useMemo(
+    () => ({
+      marginHorizontal: theme.layout.listGutter,
+      backgroundColor: alpha(theme.colours.warning, 6),
+      borderLeftColor: theme.colours.warning,
+    }),
+    [theme],
+  );
+
   const renderItem = useCallback(
     ({ item }: { item: SessionListRow }) => {
-      if (item.kind === 'group') return <GroupHeader group={item.group} />;
+      if (item.kind === 'group') return <GroupHeader group={item.group} first={item.first} />;
       const summary = item.summary;
-      // The group reads as one card, drawn a row at a time: the corners are rounded only where the card actually ends, and the
-      // hairline between rows is the row's own. A card per row would put two borders between every pair of sessions.
+      const inset = item.groupKey === AWAITING;
+      const row = (
+        <SessionRow
+          summary={summary}
+          status={sessionStatus(summary, { accounts: catalogue.accounts, usage: catalogue.usage, now })}
+          account={accountOf(summary, catalogue.accounts)}
+          movedAt={movedAt(summary)}
+          now={now}
+          onPress={open}
+          divider={!inset}
+          inset={inset}
+        />
+      );
+      if (!inset) return row;
       return (
-        <Card
-          radius={0}
+        <View
           style={[
-            styles.rowCard,
-            item.first && { borderTopLeftRadius: theme.radii.card, borderTopRightRadius: theme.radii.card, borderTopWidth: StyleSheet.hairlineWidth },
-            item.last && { borderBottomLeftRadius: theme.radii.card, borderBottomRightRadius: theme.radii.card, borderBottomWidth: StyleSheet.hairlineWidth },
+            styles.awaitingBody,
+            awaitingChrome,
+            // The block closes on its last waiting session: 8 pt of floor, the corner the rail does not round, and the gap
+            // before the first project heading.
+            item.last && { paddingBottom: 8, marginBottom: theme.space['2xl'], borderBottomRightRadius: theme.radii.control },
           ]}
         >
-          <SessionRow
-            summary={summary}
-            status={sessionStatus(summary, { accounts: catalogue.accounts, usage: catalogue.usage, now })}
-            account={accountOf(summary, catalogue.accounts)}
-            movedAt={movedAt(summary)}
-            now={now}
-            onPress={open}
-            divider={!item.last}
-          />
-        </Card>
+          {row}
+        </View>
       );
     },
-    [catalogue.accounts, catalogue.usage, now, open, theme.radii.card],
+    [awaitingChrome, catalogue.accounts, catalogue.usage, now, open, theme.radii.control, theme.space],
   );
 
   const stale = !connected && catalogue.syncedAt !== undefined;
 
   return (
     <Screen>
-      <View style={[styles.header, { paddingHorizontal: theme.space['3xl'] }]}>
+      <View style={[styles.header, { paddingHorizontal: theme.layout.listGutter }]}>
         <View style={styles.headerRow}>
-          <View style={styles.headerBody}>
-            <Text variant="pageTitle">Sessions</Text>
-            <View style={styles.statusLine}>
-              <StatusDot tone={connected ? 'running' : 'idle'} label={status.title} />
-              <Text variant="meta" style={{ color: theme.colours[CONNECTION_TONE_COLOUR[status.tone]] }}>
-                {status.title}
-              </Text>
-              {catalogue.summaries.length > 0 ? <Text variant="meta">{`· ${sessionsLine(catalogue.summaries, groups)}`}</Text> : null}
-            </View>
-          </View>
+          <Text
+            variant="pageTitle"
+            style={styles.title}
+            // The canvas has no room for a count under the title, so the count is what a screen reader hears instead.
+            {...(catalogue.summaries.length > 0 ? { accessibilityLabel: `Sessions. ${sessionsLine(catalogue.summaries, groups)}` } : {})}
+          >
+            Sessions
+          </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="New session"
@@ -150,6 +170,16 @@ function SessionsView() {
             <Plus size={18} color={theme.colours.text} />
           </Pressable>
         </View>
+        {/* The link, said out loud only when it has news. Connected and current is the state the whole screen already shows;
+            anything else — connecting, asleep, Local Network denied, unpaired — is a fact the list below cannot carry. */}
+        {connected ? null : (
+          <View style={styles.statusLine}>
+            <StatusDot tone="idle" size={6} label={status.title} />
+            <Text variant="meta" style={{ color: theme.colours[CONNECTION_TONE_COLOUR[status.tone]] }}>
+              {status.title}
+            </Text>
+          </View>
+        )}
         {notice ? (
           <Text variant="meta" tone="warningText">
             {notice}
@@ -162,11 +192,12 @@ function SessionsView() {
         renderItem={renderItem}
         keyExtractor={keyOf}
         getItemType={typeOf}
-        contentContainerStyle={{ paddingHorizontal: theme.space['2xl'], paddingBottom: tabBarHeight + theme.space['3xl'] }}
+        // No horizontal padding: a row's hairline runs the full width of the screen, and the rows hold their own gutter.
+        contentContainerStyle={{ paddingBottom: tabBarHeight + theme.space['3xl'] }}
         ListEmptyComponent={<EmptyList status={status} syncedAt={catalogue.syncedAt} now={now} onRetry={refresh} />}
         ListHeaderComponent={
           stale ? (
-            <View style={styles.staleBanner}>
+            <View style={[styles.banner, { paddingHorizontal: theme.layout.listGutter }]}>
               <Notice
                 title={status.title}
                 detail={status.detail}
@@ -196,7 +227,12 @@ function SessionsView() {
 }
 
 const keyOf = (row: SessionListRow) => row.key;
-const typeOf = (row: SessionListRow) => row.kind;
+/** A waiting row and a project row are the same component but not the same cell: one carries the block's rail, the other a
+ *  hairline, and the same is true of the two headings. Telling FlashList so keeps it from recycling one shape into the other. */
+const typeOf = (row: SessionListRow) => {
+  const awaiting = row.kind === 'group' ? row.group.key === AWAITING : row.groupKey === AWAITING;
+  return awaiting ? `awaiting-${row.kind}` : row.kind;
+};
 
 function EmptyList({
   status,
@@ -209,9 +245,11 @@ function EmptyList({
   now: number;
   onRetry(): void;
 }) {
+  const theme = useTheme();
+  const gutter = { paddingHorizontal: theme.layout.listGutter };
   if (status.phase === 'unpaired') {
     return (
-      <View style={styles.empty}>
+      <View style={[styles.empty, gutter]}>
         <Notice
           title="No Mac paired"
           detail="On your Mac, open Settings › Remote control, turn it on and press Pair a device. Scan the code it shows, then type the six digits it asks for — at the Mac, not here."
@@ -222,13 +260,13 @@ function EmptyList({
   }
   if (status.phase === 'connected') {
     return (
-      <View style={styles.empty}>
+      <View style={[styles.empty, gutter]}>
         <Notice title="No sessions yet" detail="Start one on your Mac and it appears here." />
       </View>
     );
   }
   return (
-    <View style={styles.empty}>
+    <View style={[styles.empty, gutter]}>
       <Notice
         title={status.title}
         detail={status.detail}
@@ -240,12 +278,13 @@ function EmptyList({
 }
 
 const styles = StyleSheet.create({
-  header: { paddingTop: 12, paddingBottom: 8, gap: 4 },
+  // 6 above the title and 14 below it: the canvas's top gutter, measured from the safe area rather than the status bar.
+  header: { paddingTop: 6, paddingBottom: 14, gap: 6 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  headerBody: { flex: 1, minWidth: 0, gap: 4 },
-  new: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
+  title: { flex: 1, minWidth: 0 },
+  new: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
   statusLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  rowCard: { borderTopWidth: 0, borderBottomWidth: 0 },
-  staleBanner: { paddingTop: 8, paddingBottom: 4 },
-  empty: { paddingTop: 16 },
+  awaitingBody: { borderLeftWidth: 2 },
+  banner: { paddingBottom: 12 },
+  empty: { paddingTop: 8 },
 });

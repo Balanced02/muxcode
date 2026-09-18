@@ -9,13 +9,17 @@ import type { ColourTokens } from '../theme/tokens';
 export interface CardProps extends ViewProps {
   /** `surface` for a list card, `toolCard` for a transcript card, `inset` for output. */
   fill?: keyof ColourTokens;
+  /**
+   * Defaults to `borderSoft` (#1F2126): on the phone canvas a card sitting on the page carries the quiet hairline, and the
+   * louder `border` (#27292E) is kept for chrome that has to separate two surfaces — a sheet, the tab bar, a field.
+   */
   border?: keyof ColourTokens;
   radius?: number;
   /** A coloured 2 px bar down the left edge (a limit card, a permission banner). */
   accent?: string;
 }
 
-export function Card({ fill = 'surface', border = 'border', radius, accent, style, children, ...rest }: CardProps) {
+export function Card({ fill = 'surface', border = 'borderSoft', radius, accent, style, children, ...rest }: CardProps) {
   const theme = useTheme();
   return (
     <View

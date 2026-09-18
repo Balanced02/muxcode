@@ -80,6 +80,8 @@ export function NewSessionSheet({
           <Button
             label="Start"
             variant="primary"
+            // Beside a 44 pt Cancel: a 50 pt CTA is for a screen's own single call to action, not for one end of a footer row.
+            size="regular"
             block
             busy={busy}
             disabled={!projectId || !accountId || !control.enabled}
@@ -121,7 +123,7 @@ export function NewSessionSheet({
           title={a.alias}
           description={accountAvailability(a, usage.find((u) => u.accountId === a.id), accountId, now).label}
           selected={a.id === accountId}
-          leading={<AccountBadge account={a} size={24} />}
+          leading={<AccountBadge account={a} size="md" />}
           onPress={() => setAccountId(a.id)}
         />
       ))}

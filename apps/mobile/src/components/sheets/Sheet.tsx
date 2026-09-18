@@ -6,18 +6,17 @@
 //
 // Three things worth stating:
 //   - **`presentationStyle="overFullScreen"` with a transparent modal**, so the transcript stays visible behind the scrim.
-//   - **The header is glass, the body is not.** Glass belongs to floating chrome; a list of options is content, and content
-//     stays on a solid surface where the type tokens' contrast was drawn (src/components/Glass.tsx).
+//   - **The chrome is the canvas's**, not glass: a grabber, then the title on the same solid surface as the rows under it
+//     (#1A1C20, radius 16 on the two top corners, a single hairline along the top edge). The canvas draws no close button, so
+//     the scrim is the dismiss target — and it is a labelled button, so VoiceOver has one too.
 //   - **The bottom inset is the sheet's own.** `Screen` deliberately excludes the bottom edge because the tab bar handles it;
 //     a sheet has no tab bar under it, so it insets itself or its last row sits on the home indicator.
 
-import X from 'lucide-react-native/icons/x';
 import type { ReactNode } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTheme } from '../../theme/ThemeProvider';
-import { Glass } from '../Glass';
 import { Text } from '../Text';
 
 export interface SheetProps {
@@ -50,35 +49,42 @@ export function Sheet({ open, onClose, title, subtitle, children, footer }: Shee
           style={[
             styles.sheet,
             {
-              backgroundColor: theme.colours.elevated,
-              borderColor: theme.colours.border,
-              borderTopLeftRadius: theme.radii.modal,
-              borderTopRightRadius: theme.radii.modal,
-              paddingBottom: insets.bottom + theme.space.lg,
+              backgroundColor: theme.colours.surface2,
+              borderTopColor: theme.colours.border,
+              borderTopLeftRadius: theme.radii.sheet,
+              borderTopRightRadius: theme.radii.sheet,
+              paddingBottom: insets.bottom + theme.space['3xl'],
             },
           ]}
         >
-          <Glass intensity="thick" style={[styles.header, { borderBottomColor: theme.colours.border }]}>
-            <View style={styles.headerBody}>
-              <Text variant="sessionTitle" numberOfLines={1}>
-                {title}
-              </Text>
-              {subtitle ? (
-                <Text variant="meta" numberOfLines={2}>
-                  {subtitle}
-                </Text>
-              ) : null}
-            </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} hitSlop={12} style={styles.close}>
-              <X size={18} color={theme.colours.text3} />
-            </Pressable>
-          </Glass>
+          {/* Decorative: RN's Modal has no drag-to-dismiss, so the grabber says "this came up from the bottom" and nothing
+              more. It is hidden from the accessibility tree rather than announced as an empty view. */}
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={[styles.grabber, { backgroundColor: theme.colours.text4 }]}
+          />
 
-          <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} keyboardShouldPersistTaps="handled">
+          <View style={[styles.heading, { paddingHorizontal: theme.layout.gutter }]}>
+            <Text variant="sheetTitle" numberOfLines={2}>
+              {title}
+            </Text>
+            {subtitle ? <Text variant="secondary">{subtitle}</Text> : null}
+          </View>
+
+          <ScrollView
+            style={styles.body}
+            contentContainerStyle={[styles.bodyContent, { paddingHorizontal: theme.layout.gutter }]}
+            keyboardShouldPersistTaps="handled"
+          >
             {children}
           </ScrollView>
 
-          {footer ? <View style={[styles.footer, { borderTopColor: theme.colours.border }]}>{footer}</View> : null}
+          {footer ? (
+            <View style={[styles.footer, { paddingHorizontal: theme.layout.gutter, borderTopColor: theme.colours.borderSoft }]}>
+              {footer}
+            </View>
+          ) : null}
         </View>
       </View>
     </Modal>
@@ -89,11 +95,10 @@ const styles = StyleSheet.create({
   fill: { flex: 1, justifyContent: 'flex-end' },
   scrim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   // 88 % rather than a fixed height: the tallest sheet here is a file search over a long list, and the shortest is three rows.
-  sheet: { maxHeight: '88%', borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth },
-  headerBody: { flex: 1, minWidth: 0, gap: 2 },
-  close: { padding: 2 },
+  sheet: { maxHeight: '88%', paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  grabber: { width: 36, height: 4, borderRadius: 2, alignSelf: 'center', marginTop: 2, marginBottom: 12 },
+  heading: { gap: 4, paddingBottom: 6 },
   body: { flexGrow: 0, flexShrink: 1 },
-  bodyContent: { paddingHorizontal: 20, paddingVertical: 14, gap: 10 },
-  footer: { flexDirection: 'row', gap: 10, paddingHorizontal: 20, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
+  bodyContent: { paddingTop: 6, paddingBottom: 8, gap: 10 },
+  footer: { flexDirection: 'row', gap: 10, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },
 });

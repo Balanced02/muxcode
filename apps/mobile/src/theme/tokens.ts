@@ -63,6 +63,12 @@ export interface ColourTokens {
   primaryText: string;
   onPrimary: string;
   onPrimary2: string;
+  /**
+   * The label of a filled primary button. The phone canvas sets it in white on the clay fill (3.1:1 at 14/600), which is the
+   * brand's own button and what every CTA in the design draws; the light theme keeps the near-black `onPrimary` instead,
+   * because a white label on the light primary is dimmer still and light is designed in its own right (DESIGN §2).
+   */
+  onPrimaryLabel: string;
   success: string;
   successSoft: string;
   successText: string;
@@ -137,6 +143,7 @@ const DARK: ColourTokens = {
   primaryText: '#E09878',
   onPrimary: '#1C0E07',
   onPrimary2: '#7A4A2E',
+  onPrimaryLabel: '#FFFFFF',
   success: '#4E9F72',
   successSoft: '#12241A',
   successText: '#7FC79B',
@@ -202,6 +209,7 @@ const LIGHT: ColourTokens = {
   primaryText: '#A54C2B',
   onPrimary: '#1C0E07',
   onPrimary2: '#5A2F18',
+  onPrimaryLabel: '#1C0E07',
   success: LIGHT_SUCCESS,
   successSoft: '#E4F2E9',
   successText: '#1C6A41',
@@ -244,6 +252,8 @@ export const radii = Object.freeze({
   input: 9,
   card: 10,
   modal: 12,
+  /** A bottom sheet's two top corners. Larger than `modal`, because a sheet is cut off by the screen edge and reads flatter. */
+  sheet: 16,
   pill: 999,
 });
 
@@ -286,11 +296,26 @@ export const shadows: Readonly<Record<ThemeName, { modal: ShadowToken; popover: 
   },
 });
 
-/** The height of the tab bar's content, before safe-area inset. Mirrors the desktop's 40 px chrome rows. */
+/**
+ * The frame's own measurements: the heights and the three horizontal gutters the phone canvas uses, named once so a screen
+ * does not re-measure them off a screenshot.
+ */
 export const layout = Object.freeze({
   tabBarHeight: 52,
   headerHeight: 52,
   rowHeight: 44,
+  /** A session row: a dot, two lines and a badge. */
+  sessionRowHeight: 64,
+  /** The standard screen gutter: titles, paragraphs, a screen's own call to action. */
+  gutter: 20,
+  /** A full-bleed list of rows sits 4 pt tighter than the gutter, so a row's hairline runs nearer the edges. */
+  listGutter: 16,
+  /** The transcript and the approvals list, whose cards carry their own padding on top. */
+  cardGutter: 14,
+  /** A button in a row of buttons, and Apple's minimum target. */
+  buttonHeight: 44,
+  /** A screen's single call to action, full width at the foot of it. */
+  buttonHeightLarge: 50,
   /** DESIGN §7: 2 px ring at a 1 px offset. */
   focusRingWidth: 2,
   focusRingOffset: 1,

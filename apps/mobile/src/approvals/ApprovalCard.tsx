@@ -8,16 +8,18 @@
 // disappears from `pendingPermissions`, the parent stops rendering this, and nothing has to be cleaned up. And **a failure says
 // what is still true** — whether the answer was sent, and whether the card is still waiting — because that is the owner's only
 // real question (errors.ts).
+//
+// The phone canvas gives it three lines and no ornament: "Harbor · Fix auth redirect loop" with the account's monogram and the
+// wait time on the right, the tool's name under it, then the body. A dangerous call is said with the card itself — a red
+// hairline and a red payload — rather than with an icon, because the thing that must be noticed is the whole card, not a glyph.
 
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
-import ClipboardList from 'lucide-react-native/icons/clipboard-list';
-import MessageCircleQuestionMark from 'lucide-react-native/icons/message-circle-question-mark';
-import ShieldAlert from 'lucide-react-native/icons/shield-alert';
 
-import type { PermissionRequest } from '@shared/models';
+import type { Account, PermissionRequest } from '@shared/models';
 
 import { gate } from '../auth';
+import { AccountBadge } from '../components/AccountBadge';
 import { Card } from '../components/Card';
 import { Text } from '../components/Text';
 import { TranscriptProvider } from '../components/transcript/context';
@@ -30,7 +32,7 @@ import { PlanApproval } from './PlanApproval';
 import { QuestionApproval } from './QuestionApproval';
 import { ToolApproval } from './ToolApproval';
 import { sendAnswer } from './answer';
-import { gatePrompt, type DangerKind } from './danger';
+import { dangerOf, gatePrompt, type DangerKind } from './danger';
 import { approvalKind, approvalQuestions, isSensitive, type PermissionDecision } from './decisions';
 import type { AnswerProblem } from './errors';
 import { requestDetail, requestTitle, requestVerb } from './present';
@@ -57,6 +59,8 @@ export interface ApprovalCardProps {
   planText?: string;
   /** A line above the heading — "Harbor · Carer home layout pass" in the inbox; the session screen already says it in its header. */
   context?: string;
+  /** The account the session runs on, drawn as the canvas's 18 pt monogram beside the wait time. The inbox passes it. */
+  account?: Account;
   /** How long it has waited, as the inbox words it ("Waiting 18m"). */
   waited?: string;
   /** Makes the context line a link to the session. The inbox sets it; the session screen is already there. */
@@ -81,11 +85,8 @@ interface Outcome {
   problem?: AnswerProblem;
 }
 
-const ACCENT = { tool: 'warning', plan: 'purple', question: 'primary' } as const;
-const ICON = { tool: ShieldAlert, plan: ClipboardList, question: MessageCircleQuestionMark };
-
 export function ApprovalCard(props: ApprovalCardProps) {
-  const { conversationId, request, waiting = 1, position = 1, cwd, planText, context, waited, onOpenSession, onAnswered, feedback } = props;
+  const { conversationId, request, waiting = 1, position = 1, cwd, planText, context, account, waited, onOpenSession, onAnswered, feedback } = props;
   const theme = useTheme();
   const store = useRemoteStore();
   const status = useRemoteStatus();
@@ -163,10 +164,15 @@ export function ApprovalCard(props: ApprovalCardProps) {
     [access, conversationId, feedback, kind, onAnswered, request, store],
   );
 
-  const accent = theme.colours[ACCENT[kind]];
-  const Icon = ICON[kind];
-  const title = kind === 'question' ? questionTitle(questions?.length ?? 1) : requestTitle(request);
+  // A single question heads its own card: the canvas puts the question itself where a tool's name goes, and the body draws it
+  // there already, so "Claude has a question" above it would be the same sentence twice. It comes back for a card that really
+  // does hold several — and for an answered card, whose body has been replaced by the outcome and has nothing left to name it.
+  const named = kind !== 'question' || (questions?.length ?? 1) > 1 || sent !== undefined;
+  const title = !named ? undefined : kind === 'question' ? questionTitle(questions?.length ?? 1) : requestTitle(request);
   const detail = kind === 'tool' ? requestDetail(request) : undefined;
+  // The same pure classification the tool body makes for its own buttons (danger.ts), read here for the card's outline: the ring
+  // and the held button have to be the same decision, and it is cheaper to ask twice than to thread it through the body props.
+  const danger = kind === 'tool' ? dangerOf(request) : undefined;
   const transcript = useMemo(() => ({ cwd: cwd ?? '', userInitial: 'Y', accountAlias: (id: string) => id }), [cwd]);
   const body = {
     request,
@@ -176,40 +182,60 @@ export function ApprovalCard(props: ApprovalCardProps) {
     answer,
     ...(planText !== undefined ? { planText } : {}),
     ...(feedback ? { feedback } : {}),
+    ...(onOpenSession ? { onOpenSession } : {}),
   };
+  const header = context !== undefined || account !== undefined || waited !== undefined || waiting > 1;
 
   return (
-    <Card accent={accent} fill="toolCard" style={styles.card}>
-      {context ? (
-        <Pressable
-          accessibilityRole={onOpenSession ? 'link' : 'text'}
-          accessibilityLabel={onOpenSession ? `Open ${context}` : context}
-          disabled={!onOpenSession}
-          onPress={onOpenSession}
-          hitSlop={6}
-        >
-          <Text variant="meta" numberOfLines={1}>
-            {onOpenSession ? `${context} ›` : context}
-          </Text>
-        </Pressable>
+    <Card
+      fill="surface"
+      style={[
+        styles.card,
+        // The dangerous card, in the canvas's own numbers: a 6 % red wash under a 40 % red hairline. Nothing else on the screen
+        // is tinted, so one card being red is the whole signal.
+        danger ? { backgroundColor: alpha(theme.colours.error, 6), borderColor: alpha(theme.colours.error, 40) } : null,
+      ]}
+    >
+      {header ? (
+        <View style={styles.header}>
+          {context ? (
+            <Pressable
+              accessibilityRole={onOpenSession ? 'link' : 'text'}
+              accessibilityLabel={onOpenSession ? `Open ${context}` : context}
+              disabled={!onOpenSession}
+              onPress={onOpenSession}
+              hitSlop={6}
+              style={styles.context}
+            >
+              <Text variant="secondary" numberOfLines={1}>
+                {onOpenSession ? `${context} ›` : context}
+              </Text>
+            </Pressable>
+          ) : (
+            <View style={styles.context} />
+          )}
+
+          <View style={styles.aside}>
+            {waiting > 1 ? (
+              <Text variant="meta" tone="text3" accessibilityLabel={`${waiting} requests waiting`}>
+                {`${position} of ${waiting}`}
+              </Text>
+            ) : null}
+            {account ? <AccountBadge account={account} size="sm" /> : null}
+            {waited ? (
+              <Text variant="meta" tone="text3">
+                {waited}
+              </Text>
+            ) : null}
+          </View>
+        </View>
       ) : null}
 
-      <View style={styles.head}>
-        <Icon size={14} strokeWidth={2} color={accent} />
-        <Text variant="ui" style={styles.title}>
+      {title ? (
+        <Text variant="ui" numberOfLines={2}>
           {title}
         </Text>
-        {waiting > 1 ? (
-          <Text variant="mono" tone="text3" accessibilityLabel={`${waiting} requests waiting`} style={styles.count}>
-            {`${position} of ${waiting}`}
-          </Text>
-        ) : null}
-        {waited ? (
-          <Text variant="meta" tone="text3">
-            {waited}
-          </Text>
-        ) : null}
-      </View>
+      ) : null}
 
       {detail ? <Text variant="secondary">{detail}</Text> : null}
 
@@ -229,7 +255,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
       )}
 
       {problem ? (
-        <View style={[styles.problem, { backgroundColor: alpha(theme.colours.warning, 8), borderRadius: theme.radii.input }]}>
+        <View style={[styles.problem, { backgroundColor: alpha(theme.colours.warning, 8), borderRadius: theme.radii.control }]}>
           <Text variant="ui" style={{ color: theme.colours.warningText }}>
             {problem.title}
           </Text>
@@ -248,10 +274,10 @@ function questionTitle(count: number): string {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: 12, gap: 10 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  title: { flex: 1, minWidth: 0 },
-  count: { fontSize: 10.5 },
+  card: { paddingVertical: 12, paddingHorizontal: 14, gap: 10 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  context: { flex: 1, minWidth: 0 },
+  aside: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   sent: { gap: 4 },
-  problem: { padding: 10, gap: 3 },
+  problem: { paddingVertical: 10, paddingHorizontal: 12, gap: 3 },
 });

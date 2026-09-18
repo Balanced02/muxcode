@@ -5,6 +5,9 @@
 // (decisions.ts), which is the same pair main runs, so an answer that reaches the CLI reads identically from either client.
 //
 // Nothing here is held or gated: a question answers a question. It writes no rule, runs no command and changes no mode.
+//
+// The canvas draws an option as a 36 pt row — a radio circle and the option in Geist Mono, the chosen one ringed in terracotta
+// over a 10 % clay wash with its circle filled. It is drawn here at 44 pt, the floor every target in this app keeps.
 
 import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -14,6 +17,7 @@ import { formatAnswer, type AskQuestion } from '@shared/askUserQuestion';
 import { Button } from '../components/Button';
 import { Text } from '../components/Text';
 import { Check } from '../components/transcript/icons';
+import { alpha } from '../theme/colour';
 import { useTheme } from '../theme/ThemeProvider';
 import { TextField } from './TextField';
 import { answersDecision, skipDecision } from './decisions';
@@ -60,17 +64,20 @@ export function QuestionApproval({ request, busy, answer, questions }: QuestionA
         <Question key={q.question} q={q} chosen={picked[q.question] ?? []} other={other[q.question] ?? ''} busy={busy} onChoose={choose} onType={type} />
       ))}
 
+      {/* The canvas's pair, in the canvas's order: the way out on the left, the answer on the right, each half the card wide. */}
       <View style={styles.actions}>
+        {/* Skip is an allow with no answers, which tells Claude the user did not answer — not a deny, which would reject the call. */}
+        <Button label="Skip" variant="secondary" size="regular" block busy={busy} onPress={() => answer(skipDecision())} />
         <Button
           label="Submit answers"
           variant="primary"
+          size="regular"
+          block
           disabled={!answered}
           disabledReason="Choose an option or type an answer first."
           busy={busy}
           onPress={() => answer(answersDecision(request, answers))}
         />
-        {/* Skip is an allow with no answers, which tells Claude the user did not answer — not a deny, which would reject the call. */}
-        <Button label="Skip" variant="ghost" busy={busy} onPress={() => answer(skipDecision())} />
       </View>
     </View>
   );
@@ -119,8 +126,8 @@ function Question({
               styles.option,
               {
                 borderColor: on ? theme.colours.primary : theme.colours.border,
-                backgroundColor: on ? theme.colours.primarySoft : 'transparent',
-                borderRadius: theme.radii.input,
+                backgroundColor: on ? alpha(theme.colours.primary, 10) : theme.colours.surface2,
+                borderRadius: theme.radii.control,
               },
             ]}
           >
@@ -129,15 +136,19 @@ function Question({
                 styles.mark,
                 {
                   borderRadius: q.multiSelect ? 4 : 999,
-                  borderColor: on ? theme.colours.primary : theme.colours.borderStrong,
+                  borderColor: on ? theme.colours.primary : theme.colours.inputBorder,
                   backgroundColor: on ? theme.colours.primary : 'transparent',
                 },
               ]}
             >
-              {on ? <Check size={10} strokeWidth={3} color={theme.colours.onPrimary} /> : null}
+              {/* A chosen radio is a solid clay disc, as the canvas draws it; a checkbox still carries its tick, because one of
+                  several chosen at once has to be countable at a glance. */}
+              {on && q.multiSelect ? <Check size={9} strokeWidth={3} color={theme.colours.onPrimary} /> : null}
             </View>
             <View style={styles.optionBody}>
-              <Text variant="ui">{option.label}</Text>
+              <Text variant="mono" tone={on ? 'text' : 'transcript'}>
+                {option.label}
+              </Text>
               {option.description ? (
                 <Text variant="secondary" tone="text3">
                   {option.description}
@@ -165,8 +176,9 @@ const styles = StyleSheet.create({
   questionHead: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   chip: { paddingHorizontal: 6, paddingVertical: 1, borderWidth: StyleSheet.hairlineWidth, fontSize: 10 },
   questionText: { flexShrink: 1 },
-  option: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 10, borderWidth: StyleSheet.hairlineWidth, minHeight: 44 },
-  mark: { width: 16, height: 16, marginTop: 2, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
+  option: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderWidth: StyleSheet.hairlineWidth, minHeight: 44 },
+  // 1.5, the canvas's ring: a hairline circle at 14 pt disappears on a dark fill.
+  mark: { width: 14, height: 14, marginTop: 1, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5 },
   optionBody: { flex: 1, minWidth: 0, gap: 2 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  actions: { flexDirection: 'row', gap: 10 },
 });

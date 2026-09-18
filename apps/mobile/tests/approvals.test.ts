@@ -192,9 +192,12 @@ describe('the card’s wording', () => {
     expect(requestVerb(request({ toolName: 'mcp__tracker__get_issue', displayName: 'Tracker' }))).toBe('Tracker');
   });
 
-  it('prefers the CLI’s own title, and asks plainly when there is none', () => {
+  it('prefers the CLI’s own title, and falls back to the tool’s name', () => {
     expect(requestTitle(request({ toolName: 'Bash', title: ' npm test ' }))).toBe('npm test');
-    expect(requestTitle(request({ toolName: 'Bash' }))).toBe('Allow Claude to use Bash?');
+    // Not "Allow Claude to use Bash?": the card's own Allow and Deny already ask that, and the canvas heads the card with the
+    // tool alone.
+    expect(requestTitle(request({ toolName: 'Bash' }))).toBe('Bash');
+    expect(requestTitle(request({ toolName: `${CHROME_TOOL_PREFIX}navigate` }))).toBe('Chrome');
   });
 
   it('shows the path relative to the session, the blocked path, or a count of files', () => {

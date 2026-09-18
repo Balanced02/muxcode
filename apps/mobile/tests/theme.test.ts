@@ -87,7 +87,7 @@ describe('type scale', () => {
     }
   });
 
-  it('asks for exactly the five faces fonts.ts loads', () => {
+  it('asks for exactly the six faces fonts.ts loads', () => {
     expect([...REQUIRED_FONT_FAMILIES].sort()).toEqual(
       [
         fontFamilies.sans.regular,
@@ -95,6 +95,7 @@ describe('type scale', () => {
         fontFamilies.sans.semibold,
         fontFamilies.mono.regular,
         fontFamilies.mono.medium,
+        fontFamilies.mono.semibold,
       ].sort(),
     );
   });

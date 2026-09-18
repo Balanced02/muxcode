@@ -20,7 +20,6 @@
 
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import ChevronLeft from 'lucide-react-native/icons/chevron-left';
-import Ellipsis from 'lucide-react-native/icons/ellipsis';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -29,7 +28,7 @@ import type { EffortLevel, PermissionMode } from '@shared/models';
 
 import { SessionApprovalCard } from '../../src/approvals';
 import { AccountBadge, Banner, Notice, Screen, StatusDot, Text, TranscriptList, TranscriptProvider } from '../../src/components';
-import { SESSION_TONE_TEXT } from '../../src/components/tones';
+import { SESSION_TONE_COLOUR } from '../../src/components/tones';
 import { EffortSheet } from '../../src/components/session/EffortSheet';
 import { ModeSheet } from '../../src/components/session/ModeSheet';
 import { ModelSheet } from '../../src/components/session/ModelSheet';
@@ -135,6 +134,8 @@ function SessionView() {
   const model = live?.model ?? conversation?.model;
   const permissionMode = live?.permissionMode ?? conversation?.permissionMode ?? 'default';
   const state = summary ? sessionStatus(summary, { accounts: catalogue.accounts, usage: catalogue.usage, now }) : undefined;
+  // The worktree's branch, else the cwd's — read exactly as the sessions list reads it, so the two screens never disagree.
+  const branch = summary?.branch ?? conversation?.worktree?.branch;
 
   const refresh = useCallback(() => {
     setRefreshing(true);
@@ -213,42 +214,65 @@ function SessionView() {
         // window itself (`adjustResize`), and `height` is the behaviour that cooperates with that rather than doubling it.
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        <View style={[styles.header, { borderBottomColor: theme.colours.border, paddingHorizontal: theme.space['2xl'] }]}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back to sessions" onPress={() => router.back()} hitSlop={10} style={styles.back}>
-            <ChevronLeft size={20} color={theme.colours.text2} />
-          </Pressable>
-          <View style={styles.headerBody}>
-            <Text variant="sessionTitle" numberOfLines={1}>
-              {conversation?.title ?? 'Session'}
-            </Text>
+        {/* Two lines, as the canvas draws them: what this session *is* (project over title, with the account and the menu at
+            the right), then what it is *doing* (the branch, then the live word and its dot). The second line is the one a
+            glance lands on, so it is the one that gets the colour. */}
+        <View style={[styles.header, { borderBottomColor: theme.colours.borderSoft, paddingHorizontal: theme.layout.cardGutter }]}>
+          <View style={styles.headerTop}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Back to sessions" onPress={() => router.back()} hitSlop={14} style={styles.back}>
+              {/* The canvas's chevron is 9 × 15 at a 1.8 stroke. lucide draws inside a 24-unit box and its chevron is half
+                  that box tall, so 15 points of glyph is `size={30}`, and the stroke scales back by the same 24/30. The
+                  negative margin trims the box's empty sides back to the 9 points the glyph actually occupies. */}
+              <ChevronLeft size={30} strokeWidth={1.45} color={theme.colours.text2} style={styles.chevron} />
+            </Pressable>
+            <View style={styles.headerBody}>
+              {project ? (
+                <Text variant="meta" numberOfLines={1}>
+                  {project.name}
+                </Text>
+              ) : null}
+              <Text variant="sessionTitle" numberOfLines={1}>
+                {conversation?.title ?? 'Session'}
+              </Text>
+            </View>
+            <AccountBadge account={account} size="md" />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Session actions"
+              onPress={() => setSheet('menu')}
+              hitSlop={10}
+              style={styles.more}
+            >
+              <MoreDots colour={theme.colours.text3} />
+            </Pressable>
+          </View>
+
+          {branch || state ? (
             <View style={styles.headerMeta}>
-              {state ? <StatusDot tone={state.tone} label={state.label} /> : null}
+              {branch ? (
+                <Text variant="mono" numberOfLines={1} style={styles.branch}>
+                  {branch}
+                </Text>
+              ) : null}
+              {branch && state ? <View style={[styles.metaDot, { backgroundColor: theme.colours.border }]} /> : null}
+              {state ? <StatusDot tone={state.tone} size={6} padded={false} label={state.label} /> : null}
+              {/* The word wears the dot's own colour, not the softer text tint: at 11 px on #0D0E10 the base status colour
+                  still clears 4.5:1, and the canvas draws the dot and the word as one mark. */}
               {state ? (
-                <Text variant="meta" tone={SESSION_TONE_TEXT[state.tone]}>
+                <Text variant="meta" tone={SESSION_TONE_COLOUR[state.tone]}>
                   {state.label}
                 </Text>
               ) : null}
-              {project ? <Text variant="meta" numberOfLines={1}>{`· ${project.name}`}</Text> : null}
             </View>
-          </View>
-          <AccountBadge account={account} size={24} />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Session actions"
-            onPress={() => setSheet('menu')}
-            hitSlop={10}
-            style={styles.more}
-          >
-            <Ellipsis size={20} color={theme.colours.text2} />
-          </Pressable>
+          ) : null}
         </View>
 
         {/* Pinned under the header, not scrolled with the transcript (DESIGN §6.1): what a session wants from the owner must
             not be something they have to scroll back up to find. */}
-        {banners.length > 0 ? <View style={[styles.banners, { paddingHorizontal: theme.space['2xl'] }]}>{banners}</View> : null}
+        {banners.length > 0 ? <View style={[styles.banners, { paddingHorizontal: theme.layout.cardGutter }]}>{banners}</View> : null}
 
         {rows.length === 0 && !view.loading ? (
-          <View style={[styles.empty, { paddingHorizontal: theme.space['2xl'] }]}>
+          <View style={[styles.empty, { paddingHorizontal: theme.layout.gutter }]}>
             <Notice
               title={connected ? 'Nothing here yet' : status.title}
               detail={connected ? 'Send the first message below.' : status.detail}
@@ -270,7 +294,7 @@ function SessionView() {
 
         <View style={{ paddingBottom: keyboardUp ? 0 : insets.bottom }}>
           {pending.length > 0 ? (
-            <View style={[styles.approval, { paddingHorizontal: theme.space['2xl'] }]}>
+            <View style={[styles.approval, { paddingHorizontal: theme.layout.cardGutter }]}>
               <SessionApprovalCard
                 conversationId={conversationId}
                 requests={pending}
@@ -377,13 +401,37 @@ function SessionView() {
   );
 }
 
+/**
+ * The header's "…" menu glyph: three 4 pt dots, 2.5 apart, as the canvas draws them.
+ *
+ * Drawn rather than imported. lucide's ellipsis is three 1-unit circles in a 24-unit box, so a dot of the canvas's 4 points
+ * would need `size={48}` — a 48 pt square in a 44 pt header row. Three views cost nothing and land on the measurement.
+ */
+function MoreDots({ colour }: { colour: string }) {
+  return (
+    <View style={styles.dots}>
+      <View style={[styles.dot, { backgroundColor: colour }]} />
+      <View style={[styles.dot, { backgroundColor: colour }]} />
+      <View style={[styles.dot, { backgroundColor: colour }]} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { marginLeft: -6 },
-  headerBody: { flex: 1, minWidth: 0, gap: 2 },
-  headerMeta: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  more: { marginRight: -4 },
+  header: { paddingTop: 4, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  headerTop: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingBottom: 10 },
+  back: { justifyContent: 'center' },
+  chevron: { marginHorizontal: -10.5 },
+  headerBody: { flex: 1, minWidth: 0 },
+  headerMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  branch: { flexShrink: 1 },
+  /** The 4 pt full stop between the branch and the live word. */
+  metaDot: { width: 4, height: 4, borderRadius: 2 },
+  /** The dots are drawn at their own size, so the row's right edge is the gutter itself. */
+  more: { justifyContent: 'center' },
+  dots: { flexDirection: 'row', alignItems: 'center', gap: 2.5 },
+  dot: { width: 4, height: 4, borderRadius: 2 },
   banners: { gap: 10, paddingTop: 10 },
   approval: { paddingBottom: 8 },
   empty: { paddingTop: 16 },

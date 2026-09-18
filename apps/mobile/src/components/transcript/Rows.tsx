@@ -2,8 +2,9 @@
 // streaming turn and the point of the flat row list is that only the row whose item changed re-renders
 // (apps/mobile/src/session/rows.ts).
 //
-// The gutter is the design's: a 20 px Claude mark opens an assistant turn, a monogram opens a user turn, and everything else
-// is indented to line up under them.
+// The rhythm is the design's, and it is carried entirely by fill: a user turn is a filled `surface-2` bubble, an assistant turn
+// is bare text on the page in `transcript`. No avatar, no monogram, no gutter — two turns are told apart by whether there is a
+// box around them, which is legible at arm's length in a way a 20 pt mark is not. The air between them is TranscriptList's.
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -14,7 +15,6 @@ import { formatResetTime } from '@shared/usage/format';
 import { parseMarkdown } from '../../session/markdown';
 import { streamingInterval, type TranscriptRow } from '../../session/rows';
 import { useTheme } from '../../theme/ThemeProvider';
-import type { Theme } from '../../theme/theme';
 import { Card } from '../Card';
 import { Text } from '../Text';
 import { useTranscriptContext } from './context';
@@ -22,9 +22,9 @@ import { Hourglass, NOTE_ICON } from './icons';
 import { Markdown } from './Markdown';
 import { BashBlock, DiffCard, TaskChecklist, ToolCard, ToolImages } from './ToolRows';
 
-/** The gutter that holds the Claude mark and the user monogram; everything else lines up after it. */
-const GUTTER = 24;
-const GAP = 10;
+/** A user bubble's own padding (the canvas's 12 × 14), and the inset a `Card` inside a turn carries. */
+const BUBBLE_Y = 12;
+const BUBBLE_X = 14;
 
 export const TranscriptRowView = memo(function TranscriptRowView({ row }: { row: TranscriptRow }) {
   switch (row.kind) {
@@ -34,49 +34,49 @@ export const TranscriptRowView = memo(function TranscriptRowView({ row }: { row:
       return <UserRow item={row.item} />;
     case 'text':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <AssistantText text={row.item.text} streaming={row.item.streaming === true} />
         </Body>
       );
     case 'thinking':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <ThinkingRow text={row.item.text} streaming={row.item.streaming === true} />
         </Body>
       );
     case 'tools':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <ToolCard tools={row.tools} nested={row.children} />
         </Body>
       );
     case 'diff':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <DiffCard tool={row.tool} />
         </Body>
       );
     case 'bash':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <BashBlock tool={row.tool} />
         </Body>
       );
     case 'images':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <ToolImages tool={row.tool} />
         </Body>
       );
     case 'tasks':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <TaskChecklist tool={row.tool} />
         </Body>
       );
     case 'note':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <NoteRow level={row.item.level} text={row.item.text} />
         </Body>
       );
@@ -86,7 +86,7 @@ export const TranscriptRowView = memo(function TranscriptRowView({ row }: { row:
       return <DividerRow label="Context compacted" />;
     case 'limit':
       return (
-        <Body lead={row.turnStart}>
+        <Body>
           <LimitRow kind={row.item.block.kind} resetsAt={row.item.block.resetsAt} cliText={row.cliText} />
         </Body>
       );
@@ -96,24 +96,18 @@ export const TranscriptRowView = memo(function TranscriptRowView({ row }: { row:
 });
 
 /**
- * One row of a turn: the 24 px gutter, then the body. `lead` draws the Claude mark, and only the first row of a turn has it
- * — so a turn opens with the mark exactly once and every row after it lines up under the same column.
+ * One row of a turn: full width, no gutter. The pieces of a single row — a bubble and the "2 images" under it — stack 6 apart
+ * inside it; the air between one row and the next is the list's separator, and the canvas sets that at one interval for the
+ * whole column (TranscriptList).
  */
-function Body({ lead, children }: { lead?: boolean; children: ReactNode }) {
-  const theme = useTheme();
-  return (
-    <View style={styles.turn}>
-      <View style={styles.gutter}>{lead ? <ClaudeMark theme={theme} /> : null}</View>
-      <View style={styles.turnBody}>{children}</View>
-    </View>
-  );
+function Body({ children }: { children: ReactNode }) {
+  return <View style={styles.turnBody}>{children}</View>;
 }
 
 // ---- turns ----------------------------------------------------------------------------------------------------------
 
 const UserRow = memo(function UserRow({ item }: { item: Extract<TranscriptRow, { kind: 'user' }>['item'] }) {
   const theme = useTheme();
-  const { userInitial } = useTranscriptContext();
   const images = item.imageCount ?? 0;
 
   if (item.synthetic) {
@@ -128,25 +122,21 @@ const UserRow = memo(function UserRow({ item }: { item: Extract<TranscriptRow, {
   }
 
   return (
-    <View style={styles.turn}>
-      <View style={[styles.mark, { backgroundColor: theme.colours.surface3, borderRadius: 7 }]}>
-        <Text variant="ui" tone="text2" style={styles.markText}>
-          {userInitial}
-        </Text>
-      </View>
-      <View style={styles.turnBody}>
-        {item.handoffSummary ? (
-          <Card fill="toolCard" border="borderSoft" radius={theme.radii.input} style={styles.handoff}>
-            <Text variant="ui">Handoff summary</Text>
-            <Text variant="meta">{`Context carried over from the previous account · ${plural(item.text.split(/\s+/).filter(Boolean).length, 'word')}`}</Text>
-          </Card>
-        ) : (
-          <Text variant="transcript" tone="text" selectable>
+    <View style={styles.turnBody}>
+      {item.handoffSummary ? (
+        <Card fill="toolCard" border="borderSoft" radius={theme.radii.control} style={styles.handoff}>
+          <Text variant="ui">Handoff summary</Text>
+          <Text variant="meta">{`Context carried over from the previous account · ${plural(item.text.split(/\s+/).filter(Boolean).length, 'word')}`}</Text>
+        </Card>
+      ) : (
+        // The bubble. Full width and filled, against the bare assistant text under it — the transcript's whole rhythm.
+        <View style={[styles.bubble, { backgroundColor: theme.colours.surface2, borderRadius: theme.radii.control }]}>
+          <Text variant="transcript" selectable>
             {item.text}
           </Text>
-        )}
-        {images > 0 ? <Text variant="meta">{plural(images, 'image')}</Text> : null}
-      </View>
+        </View>
+      )}
+      {images > 0 ? <Text variant="meta">{plural(images, 'image')}</Text> : null}
     </View>
   );
 });
@@ -223,21 +213,38 @@ const NoteRow = memo(function NoteRow({ level, text }: { level: 'info' | 'warn' 
   );
 });
 
-function DividerRow({ label }: { label: string }) {
+/**
+ * A seam in the transcript, not a message: a centred caption with the hairline running out past the list's gutter to both
+ * screen edges. The negative margin is that bleed — the list pads its rows by `layout.cardGutter`, and a seam that stopped at
+ * the same 14 points would read as one more card.
+ */
+function DividerRow({ label, accessibilityLabel }: { label: string; accessibilityLabel?: string }) {
   const theme = useTheme();
   return (
-    <View style={styles.divider}>
+    <View style={[styles.divider, { marginHorizontal: -theme.layout.cardGutter }]} accessible accessibilityLabel={accessibilityLabel ?? label}>
       <View style={[styles.rule, { backgroundColor: theme.colours.borderSoft }]} />
-      <Text variant="meta">{label}</Text>
+      <Text variant="meta" style={styles.dividerLabel}>
+        {label}
+      </Text>
       <View style={[styles.rule, { backgroundColor: theme.colours.borderSoft }]} />
     </View>
   );
 }
 
-/** The continuation divider: the session changed account here (ARCHITECTURE segments, DESIGN §6.1). */
+/**
+ * The continuation divider: the session changed account here (ARCHITECTURE segments, DESIGN §6.1).
+ *
+ * The caption names the account it carried on *with*, which is the fact the owner is looking for; where it came from is a step
+ * back in a transcript they are already reading, and it stays in the accessibility label rather than in a line of 11 px type.
+ */
 const SwitchRow = memo(function SwitchRow({ from, to }: { from: string; to: string }) {
   const { accountAlias } = useTranscriptContext();
-  return <DividerRow label={`Continued on ${accountAlias(to)}, from ${accountAlias(from)}`} />;
+  return (
+    <DividerRow
+      label={`Continued with ${accountAlias(to)}`}
+      accessibilityLabel={`Continued with ${accountAlias(to)}, from ${accountAlias(from)}`}
+    />
+  );
 });
 
 const LIMIT_LABEL: Readonly<Record<string, string>> = {
@@ -254,7 +261,7 @@ const LimitRow = memo(function LimitRow({ kind, resetsAt, cliText }: { kind: str
   // The reset is the Mac's epoch ms, shown in this phone's own zone: "3:45 PM" today, "Thu 9:00 PM" later in the week.
   const reset = resetsAt !== null && Number.isFinite(resetsAt) ? formatResetTime(resetsAt, Date.now()) : undefined;
   return (
-    <Card fill="warningSoft" border="warningBorder" radius={theme.radii.input} style={styles.limit}>
+    <Card fill="warningSoft" border="warningBorder" radius={theme.radii.control} style={styles.limit}>
       <Hourglass size={13} color={theme.colours.warning} />
       <View style={styles.limitBody}>
         <Text variant="ui" tone="warningText">{`Hit the ${label}`}</Text>
@@ -289,30 +296,17 @@ function EarlierRow({ count, messages }: { count: number; messages: number }) {
   );
 }
 
-/** The 20 px primary tile that opens an assistant turn (DESIGN §6.1 Claude mark). */
-export function ClaudeMark({ theme }: { theme: Theme }) {
-  return (
-    <View style={[styles.mark, { backgroundColor: theme.colours.primarySoft, borderRadius: 7 }]}>
-      <Text variant="ui" style={{ color: theme.colours.primary }}>
-        ✳
-      </Text>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  turn: { flexDirection: 'row', gap: GAP },
-  turnBody: { flex: 1, minWidth: 0, gap: 6 },
-  mark: { width: GUTTER, height: GUTTER, alignItems: 'center', justifyContent: 'center' },
-  markText: { fontSize: 11 },
-  gutter: { width: GUTTER },
+  turnBody: { width: '100%', minWidth: 0, gap: 6 },
+  bubble: { paddingVertical: BUBBLE_Y, paddingHorizontal: BUBBLE_X },
   handoff: { padding: 10, gap: 3 },
   thinkingRow: { paddingVertical: 2 },
   thinkingBody: { borderLeftWidth: 1, paddingLeft: 10, marginTop: 4, marginLeft: 2 },
   note: { flexDirection: 'row', gap: 8 },
   noteIcon: { marginTop: 2 },
   noteText: { flex: 1, minWidth: 0 },
-  divider: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 2 },
+  divider: { flexDirection: 'row', alignItems: 'center', paddingVertical: 2 },
+  dividerLabel: { paddingHorizontal: 10 },
   rule: { flex: 1, height: StyleSheet.hairlineWidth },
   limit: { flexDirection: 'row', gap: 10, padding: 10 },
   limitBody: { flex: 1, minWidth: 0, gap: 3 },

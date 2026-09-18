@@ -45,7 +45,7 @@ export function SessionControlsRow({
       horizontal
       showsHorizontalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[styles.row, { paddingHorizontal: theme.space['2xl'] }]}
+      contentContainerStyle={[styles.row, { paddingHorizontal: theme.layout.cardGutter }]}
     >
       <Chip label={modelName} control={controls.model} onPress={onOpenModel} icon={<Cpu size={13} color={theme.colours.text3} />} />
       <Chip label={thinking} control={controls.effort} onPress={onOpenEffort} icon={<Brain size={13} color={theme.colours.text3} />} />
@@ -71,8 +71,8 @@ function Chip({ label, control, onPress, icon }: { label: string; control: Contr
       style={({ pressed }) => [
         styles.chip,
         {
-          backgroundColor: pressed ? theme.colours.surfaceHover : theme.colours.surface2,
-          borderColor: theme.colours.border,
+          backgroundColor: pressed ? theme.colours.surfaceHover : theme.colours.surface,
+          borderColor: theme.colours.borderSoft,
           borderRadius: theme.radii.pill,
         },
       ]}
@@ -92,6 +92,6 @@ function Chip({ label, control, onPress, icon }: { label: string; control: Contr
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 6 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 30, paddingHorizontal: 11, borderWidth: StyleSheet.hairlineWidth },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 28, paddingHorizontal: 11, borderWidth: StyleSheet.hairlineWidth },
   lock: { marginLeft: -1 },
 });

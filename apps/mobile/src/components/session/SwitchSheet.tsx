@@ -5,13 +5,16 @@
 // what changes, what the Mac warns about, and, when the two accounts are in different organisations, a notice that has to be
 // acknowledged before `continueOn` will accept it.
 //
+// The canvas draws those steps as two surfaces, and this file is the seam between them: the switcher is a bottom sheet over the
+// transcript (s08, "Run this session with"), because picking an account is a passing choice; what follows is a screen of its
+// own (s09, `HandoffScreen`), because restarting a session on another account is not.
+//
 // Every judgement here is the Mac's. `usage.rankFor` ranks the candidates and says why; `handoffPreview` computes the warnings,
 // the organisation crossing and the recommended mode; `continueOn` refuses what should be refused. `src/session/switching.ts`
-// turns that into the sheet's four states, and this file renders them.
+// turns that into the sheet's states, and this file renders them.
 
-import Check from 'lucide-react-native/icons/check';
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import type { MuxHandlers } from '@protocol/channels';
 import { accountAvailability } from '@shared/accounts';
@@ -19,15 +22,14 @@ import type {
   Account, AccountUsageState, HandoffMode, HandoffPreview, RankedCandidate, SwitchPreview,
 } from '@shared/models';
 
-import { alpha } from '../../theme/colour';
 import { useTheme } from '../../theme';
-import { AccountBadge } from '../AccountBadge';
 import { Text } from '../Text';
-import { Button } from '../Button';
-import { CapabilityNote, OptionRow } from '../sheets/OptionRow';
+import { AccountRow } from '../account/AccountRow';
+import { HandoffScreen } from '../account/HandoffScreen';
+import { CapabilityNote } from '../sheets/OptionRow';
 import { Sheet } from '../sheets/Sheet';
 import type { ControlState } from '../../session/controls';
-import { continuedLine, isHandoffPreview, switchView, type SwitchStage } from '../../session/switching';
+import { continuedLine, isHandoffPreview, switchView, SWITCH_FOOTNOTE, type SwitchStage } from '../../session/switching';
 
 export interface SwitchSheetProps {
   open: boolean;
@@ -144,140 +146,81 @@ export function SwitchSheet({
   const candidates = accounts.filter((a) => a.id !== fromAccountId);
 
   return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title={stage.kind === 'idle' ? 'Continue on another account' : `Continue on ${target?.alias ?? 'another account'}`}
-      subtitle={
-        stage.kind === 'idle'
-          ? 'The session keeps its project and its working tree; only the account running it changes.'
-          : undefined
-      }
-      footer={
-        view ? (
-          <>
-            <Button label="Back" variant="ghost" onPress={() => setStage({ kind: 'idle' })} />
-            <Button
-              label="Continue"
-              variant="primary"
-              block
-              busy={stage.kind === 'continuing'}
-              disabled={view.blocker !== null || !control.enabled}
-              {...(view.blocker ? { disabledReason: view.blocker } : control.reason ? { disabledReason: control.reason } : {})}
-              onPress={() => void cont()}
-            />
-          </>
-        ) : undefined
-      }
-    >
-      {!control.enabled && control.reason ? <CapabilityNote reason={control.reason} /> : null}
+    <>
+      {/* s08. Every account is listed, the current one included: it is filled, ticked and not pressable, because a list that
+          hides the account you are on is a list you have to count your way through. */}
+      <Sheet open={open && stage.kind === 'idle'} onClose={onClose} title="Run this session with">
+        {!control.enabled && control.reason ? <CapabilityNote reason={control.reason} /> : null}
 
-      {stage.kind === 'idle' ? (
-        candidates.length === 0 ? (
-          <Text variant="secondary">There is only one account connected to MuxCode. Add another on your Mac.</Text>
-        ) : (
-          candidates.map((a) => {
+        <View style={styles.rows}>
+          {accounts.map((a) => {
             const availability = accountAvailability(a, usage.find((u) => u.accountId === a.id), fromAccountId, now);
             const rank = ranked.find((r) => r.accountId === a.id);
+            const current = a.id === fromAccountId;
             return (
-              <OptionRow
+              <AccountRow
                 key={a.id}
-                role="button"
-                title={a.alias}
-                description={rank?.reason ?? availability.label}
-                {...(rank?.eligible === false ? { badge: 'Not ready' } : {})}
-                leading={<AccountBadge account={a} size={24} />}
+                account={a}
+                status={availability.label}
+                current={current}
+                // Only a refusal is worth a line of its own; a good candidate's reason is the row's accessibility hint.
+                {...(!current && rank?.eligible === false && rank.reason ? { reason: rank.reason } : {})}
                 onPress={() => void choose(a.id)}
               />
             );
-          })
-        )
-      ) : stage.kind === 'loading' ? (
-        <Text variant="secondary">Working out what changes…</Text>
-      ) : stage.kind === 'failed' ? (
-        <>
-          <Text variant="secondary" tone="errorText">
-            {stage.message}
-          </Text>
-          <Button label="Back" variant="secondary" onPress={() => setStage({ kind: 'idle' })} />
-        </>
-      ) : preview && view ? (
-        <>
-          {view.modes.map((o) => (
-            <OptionRow
-              key={o.value}
-              title={o.title}
-              description={o.description}
-              selected={mode === o.value}
-              {...(o.recommended ? { badge: 'Recommended' } : {})}
-              onPress={() => {
-                setMode(o.value);
-                setModeTouched(true);
-              }}
-            />
-          ))}
+          })}
+        </View>
 
-          {preview.configDiffs.length > 0 ? (
-            <View style={styles.block}>
-              <Text variant="section">What changes</Text>
-              {preview.configDiffs.map((line) => (
-                <Text key={line} variant="secondary">
-                  {`· ${line}`}
-                </Text>
-              ))}
-            </View>
-          ) : null}
+        {candidates.length === 0 ? (
+          <Text variant="secondary">There is only one account connected to MuxCode. Add another on your Mac.</Text>
+        ) : null}
 
-          {view.warnings.length > 0 ? (
-            <View style={styles.block}>
-              <Text variant="section">Worth knowing</Text>
-              {view.warnings.map((line) => (
-                <Text key={line} variant="secondary" tone="warningText">
-                  {`· ${line}`}
-                </Text>
-              ))}
-            </View>
-          ) : null}
+        <View style={[styles.rule, { backgroundColor: theme.colours.border }]} />
+        <Text variant="secondary" tone="text3">
+          {SWITCH_FOOTNOTE}
+        </Text>
+      </Sheet>
 
-          {view.needsAck ? (
-            <Pressable
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: acknowledged }}
-              accessibilityLabel={view.ackLabel}
-              accessibilityHint={view.ackDetail}
-              onPress={() => setAcknowledged((v) => !v)}
-              style={[styles.ack, { backgroundColor: alpha(theme.colours.warning, 8), borderColor: alpha(theme.colours.warning, 30), borderRadius: theme.radii.control }]}
-            >
-              <View
-                style={[
-                  styles.box,
-                  {
-                    borderColor: acknowledged ? theme.colours.primary : theme.colours.borderStrong,
-                    backgroundColor: acknowledged ? theme.colours.primary : 'transparent',
-                    borderRadius: 4,
-                  },
-                ]}
-              >
-                {acknowledged ? <Check size={11} color={theme.colours.onPrimary} /> : null}
-              </View>
-              <View style={styles.ackBody}>
-                <Text variant="ui" tone="warningText">
-                  {view.ackLabel}
-                </Text>
-                <Text variant="meta">{view.ackDetail}</Text>
-              </View>
-            </Pressable>
-          ) : null}
-
-          {view.blocker ? (
-            <Text variant="meta" tone="warningText">
-              {view.blocker}
-            </Text>
-          ) : null}
-        </>
-      ) : null}
-    </Sheet>
+      {/* s09. The preview, the ways to continue and the organisation notice, on a screen of its own. */}
+      <HandoffScreen
+        open={open && stage.kind !== 'idle'}
+        onBack={() => setStage({ kind: 'idle' })}
+        {...(from ? { from } : {})}
+        {...(target ? { target } : {})}
+        state={stageState(stage)}
+        {...(stage.kind === 'failed' ? { failure: stage.message } : {})}
+        onRetry={() => {
+          if (toAccountId) void choose(toAccountId);
+        }}
+        {...(preview ? { preview } : {})}
+        {...(view ? { view } : {})}
+        mode={mode}
+        onModeChange={(next) => {
+          setMode(next);
+          setModeTouched(true);
+        }}
+        acknowledged={acknowledged}
+        onAcknowledge={setAcknowledged}
+        control={control}
+        onContinue={() => void cont()}
+      />
+    </>
   );
+}
+
+/** `done` is the blink between `continueOn` returning and the sheet closing; it must not look like a screen you can still use. */
+function stageState(stage: SwitchStage): 'loading' | 'failed' | 'ready' | 'continuing' {
+  switch (stage.kind) {
+    case 'failed':
+      return 'failed';
+    case 'ready':
+      return 'ready';
+    case 'continuing':
+    case 'done':
+      return 'continuing';
+    default:
+      return 'loading';
+  }
 }
 
 function messageOf(e: unknown): string {
@@ -285,8 +228,7 @@ function messageOf(e: unknown): string {
 }
 
 const styles = StyleSheet.create({
-  block: { gap: 4, paddingTop: 6 },
-  ack: { flexDirection: 'row', gap: 10, padding: 12, borderWidth: StyleSheet.hairlineWidth },
-  box: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, marginTop: 1 },
-  ackBody: { flex: 1, minWidth: 0, gap: 3 },
+  // 6, not the sheet's own 10: these rows are one list, and the canvas sets them nearly touching.
+  rows: { gap: 6 },
+  rule: { height: StyleSheet.hairlineWidth, marginTop: 2 },
 });

@@ -6,9 +6,12 @@
 
 import { describe, expect, it } from 'vitest';
 
-import type { Account, AccountUsageState, HandoffPreview, SwitchPreview } from '@shared/models';
+import type { Account, AccountUsageState, HandoffPackage, HandoffPreview, SwitchPreview } from '@shared/models';
 
-import { ackLabel, continueBlocker, modeOptions, requiresCrossOrgAck, switchView, visibleWarnings } from '@mobile/session/switching';
+import {
+  ackLabel, continueBlocker, handoffIntro, handoffTitle, modeOptions, requiresCrossOrgAck, summaryMeta, summaryPreview,
+  switchView, visibleWarnings,
+} from '@mobile/session/switching';
 
 import { CLAUDE, CLAUDE_WORK } from './fixtures';
 
@@ -153,5 +156,47 @@ describe('switchView', () => {
     expect(view.ackDetail).toBe('claude and claude-work belong to different organisations. Required before continuing.');
     expect(view.blocker).toBe('Confirm the organisation notice to continue.');
     expect(view.recommended).toBe('summary');
+  });
+});
+
+// The handoff screen's own strings. The summary box is the reason these are asserted: it shows what the *other* account will be
+// given, so a block the Mac switched off must not appear in it — a monospace paragraph nobody receives is still a lie.
+describe('the handoff screen', () => {
+  const pkg = (o: Partial<HandoffPackage> = {}): HandoffPackage => ({
+    ...handoff().package,
+    sections: {
+      project: 'harbor — Branch fix/auth-redirect, 2 files modified.',
+      objective: 'Fix the auth redirect loop on login.',
+      decisions: 'Guarded against slow cookie writes.',
+      next: 'Add a regression test.',
+    },
+    ...o,
+  });
+
+  it('names the account the new requests will run as', () => {
+    expect(handoffTitle('claude')).toBe('Continue with claude');
+    expect(handoffIntro('claude')).toContain('New requests will run as claude.');
+  });
+
+  it('falls back to a name rather than an empty title when the account record has gone', () => {
+    expect(handoffTitle(undefined)).toBe('Continue with another account');
+    expect(handoffIntro(undefined)).toContain('the other account');
+  });
+
+  it('shows the summary as four labelled blocks, and drops the empty ones', () => {
+    expect(summaryPreview(pkg({ sections: { project: 'harbor', objective: '', decisions: '', next: 'Add a test.' } }))).toBe(
+      'Project\nharbor\n\nNext steps\nAdd a test.',
+    );
+  });
+
+  it('drops a block whose context item the Mac switched off', () => {
+    const items: HandoffPackage['items'] = [{ key: 'decisions', label: 'Decisions', detail: '', included: false }];
+    expect(summaryPreview(pkg({ items }))).not.toContain('Guarded against slow cookie writes.');
+    expect(summaryPreview(pkg({ items }))).toContain('Fix the auth redirect loop on login.');
+  });
+
+  it('counts the summary and says who wrote it, rather than inventing a ceiling to count against', () => {
+    expect(summaryMeta(pkg())).toBe('140 words · built on your Mac');
+    expect(summaryMeta(pkg({ generatedBy: 'claude' }))).toBe('140 words · written by Claude');
   });
 });

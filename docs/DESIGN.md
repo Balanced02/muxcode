@@ -707,6 +707,28 @@ that never arrives is indistinguishable from a broken one, and the owner would b
   `default-src 'self'`, which blocks a `file:///System/Library/Sounds` source, and in `npm run dev:web` there is no such file at all. In the browser mock
   the whole section is usable and simply stays silent.
 
+### 6.17 The companion phone app (MuxCode addition; docs/REMOTE.md §7 · ARCHITECTURE §4c)
+The phone's ten screens come from their own canvas — "MuxCode Companion App", flat frames at 393×852 — rather than from the .pen file, which has no
+mobile artboards. It is the same system in a smaller room: the §2 tokens value for value, Geist Sans and Geist Mono, hairlines instead of shadows, one
+accent. Its ramp is a step down from the desktop's, because a phone is held closer: **page title 22/600** at 27.5 (Sessions, Approvals), **screen-header
+title 17/600** beside a back chevron (Enter address, Continue with <alias>), **row title 13.5/600** at 17.55 in a 64 pt row, body 13.5, secondary 12,
+mono 11.5, meta 11, and the uppercase section label 10.5/600 at 0.63 tracking. Screen gutter 20, list gutter 16, card gutter 14; buttons 50 pt for a
+full-width call to action and 44 pt in a row of them.
+- **Sessions.** The sessions waiting on the owner are lifted out of their project groups into one block at the top: a 2 px `warning` rail down the left,
+  a 6 % `warning` wash, rounded on the right only, under an uppercase amber "Awaiting you". It is the reason the app exists, so it is the first thing
+  under the title. Then the project groups, their rows separated by `border-soft` hairlines.
+- **Approvals.** A count pill beside the title — `primary` at 18 % under a 45 % hairline, the number in `primary-text`. A **dangerous** request inverts
+  the card: `error` at 6 % under a 40 % hairline, the payload's mono in `error`, and the affirmative becomes a **hold** rather than a tap.
+- **Transcript.** A user turn is a `surface-2` bubble; an assistant turn is bare `transcript` text on the background, and that contrast is the column's
+  whole rhythm. Rows sit a uniform 18 apart. An account handoff is a centred caption between two hairlines — a seam, not a message.
+- **Three deliberate departures from the canvas**, each because the canvas is a still and the app is not. The plan card shows the real
+  `ExitPlanMode` answer set (`matchingExitPlanModeSuggestions`) rather than the canvas's simplified Deny/Allow. The danger button is worded per tool
+  kind ("Hold to run it") rather than a flat "Hold to allow". And a diff's counts are computed from the patch, so the canvas's `+3 −1` renders as the
+  `+2 −1` its four lines actually describe.
+- **The canvas draws only happy paths.** Every state it does not — not connected, Mac asleep, Local Network denied, a capability not armed, an empty
+  list, a send that failed, the age of the last sync — stays, in the same language. They are what separates an honest client from a spinner, and
+  `REMOTE.md` §5.3 is why each one has to name itself rather than spin.
+
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
 - Streaming text appears without layout jumps. Tool rows show a small spinner while running.

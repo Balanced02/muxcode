@@ -1,11 +1,11 @@
-export { AccountBadge, type AccountBadgeProps } from './AccountBadge';
+export { AccountBadge, type AccountBadgeProps, type AccountBadgeSize } from './AccountBadge';
 export { Banner, type BannerProps } from './Banner';
-export { Button, TOUCH_TARGET, type ButtonProps, type ButtonVariant } from './Button';
+export { Button, TOUCH_TARGET, type ButtonProps, type ButtonSize, type ButtonVariant } from './Button';
 export { Card, type CardProps } from './Card';
 export { Glass, type GlassIntensity, type GlassProps } from './Glass';
 export { Notice, type NoticeProps } from './Notice';
 export { Screen, type ScreenProps } from './Screen';
-export { StatusDot } from './StatusDot';
+export { StatusDot, type StatusDotProps } from './StatusDot';
 export { Text, type TextProps } from './Text';
 export { CONNECTION_TONE_COLOUR, SESSION_TONE_COLOUR, SESSION_TONE_TEXT } from './tones';
 export { Sheet, type SheetProps } from './sheets/Sheet';

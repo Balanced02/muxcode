@@ -8,9 +8,9 @@
 // Pure TypeScript: no React, no React Native. The strings are what the tests assert.
 
 import { plural, timeAgo } from '@shared/format';
-import type { PermissionRequest, Project, SessionSummary } from '@shared/models';
+import type { AccountId, PermissionRequest, Project, SessionSummary } from '@shared/models';
 
-import { permissionLine } from '../session/status';
+import { permissionLine, sessionAccountId } from '../session/status';
 import { approvalKind, type ApprovalKind } from './decisions';
 
 export interface ApprovalEntry {
@@ -24,6 +24,8 @@ export interface ApprovalEntry {
   projectName?: string;
   /** The session's working directory, so a path in the card reads relative as it does in the transcript. */
   cwd: string;
+  /** The account the session is running on, so the card can wear its monogram as the canvas draws it. Absent until synced. */
+  accountId?: AccountId;
   /** "Bash · npm test -- CarerHome" — the transcript's own words for what is being asked. */
   line: string;
   /**
@@ -69,6 +71,7 @@ export function approvalInbox(summaries: readonly SessionSummary[], projects: re
   const out: ApprovalEntry[] = [];
   for (const { summary, requests, askedAt } of pending) {
     const project = byId.get(summary.conversation.projectId);
+    const accountId = sessionAccountId(summary);
     requests.forEach((request, i) => {
       out.push({
         key: `${summary.conversation.id}:${request.requestId}`,
@@ -78,6 +81,7 @@ export function approvalInbox(summaries: readonly SessionSummary[], projects: re
         sessionTitle: summary.conversation.title,
         ...(project ? { projectName: project.name } : {}),
         cwd: summary.conversation.cwd,
+        ...(accountId !== undefined ? { accountId } : {}),
         line: permissionLine(request),
         ...(i === 0 && askedAt !== undefined ? { askedAt } : {}),
         position: i + 1,

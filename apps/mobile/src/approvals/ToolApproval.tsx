@@ -4,6 +4,10 @@
 // when the CLI offered a rule — with two phone-shaped differences. A call that writes, deletes or runs a command is **held**
 // rather than tapped (docs/REMOTE.md §3.4), and the command it would run is shown **in full**, because a held button over an
 // elided command is a worse bargain than a tap over a whole one.
+//
+// The canvas gives the body one shape: the call's own words in a #0A0B0D inset box at radius 8, in Geist Mono, and under it a
+// single row of two equal 44 pt buttons — Deny on #1A1C20, the affirmative in clay, or ringed in red and held. The tool's name
+// is not repeated here; it is the card's title line (`requestTitle`), which is where the canvas puts it.
 
 import { useMemo } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
@@ -11,20 +15,17 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { EDIT_TOOLS } from '@shared/transcript/tools';
 
 import { Button } from '../components/Button';
-import { Card } from '../components/Card';
 import { Text } from '../components/Text';
 import { DiffCard } from '../components/transcript/ToolRows';
-import { toolIcon } from '../components/transcript/icons';
 import { useTheme } from '../theme/ThemeProvider';
 import { HoldToConfirm } from './HoldToConfirm';
 import { DANGER_NOTE, HOLD_LABEL, dangerOf } from './danger';
 import { allowDecision, alwaysAllow, denyDecision } from './decisions';
 import type { CardBodyProps } from './cardBody';
-import { asToolItem, requestCommand, requestPaths, requestTarget, requestVerb } from './present';
+import { asToolItem, requestCommand, requestPaths, requestTarget } from './present';
 
 export function ToolApproval({ request, cwd, busy, rules, answer }: CardBodyProps) {
   const theme = useTheme();
-  const Icon = toolIcon(request.toolName);
   const danger = dangerOf(request);
   // Same object while the request is the same one: `DiffCard` memoises on it, and re-parsing a patch per tick is the one
   // expensive thing on this card.
@@ -34,28 +35,23 @@ export function ToolApproval({ request, cwd, busy, rules, answer }: CardBodyProp
   const command = requestCommand(request);
   const always = alwaysAllow(request, rules);
 
+  // The canvas's payload box, and the one place the card says "dangerous" in words rather than in its border: a call that has to
+  // be held prints its command in red, so the thing being allowed and the ring around the card agree at a glance.
+  const inset = { backgroundColor: theme.colours.terminal, borderRadius: theme.radii.control };
+  const payload = danger ? 'error' : 'transcript';
+
   return (
     <View style={styles.body}>
-      <View style={styles.toolRow}>
-        <Icon size={12} strokeWidth={2} color={theme.colours.text3} />
-        <Text variant="ui" style={[styles.verb, { color: theme.colours.text2 }]} numberOfLines={1}>
-          {requestVerb(request)}
-        </Text>
-        <Text variant="mono" tone="text3" style={styles.target} numberOfLines={1} ellipsizeMode="middle">
-          {target}
-        </Text>
-      </View>
-
       {paths.length > 0 ? (
-        <Card fill="terminal" border="borderSoft" radius={theme.radii.input}>
+        <View style={[styles.payload, inset]}>
           <ScrollView style={styles.pathList} contentContainerStyle={styles.paths} nestedScrollEnabled>
             {paths.map((path, i) => (
-              <Text key={`${path}:${i}`} variant="mono" tone="text2" style={styles.pathLine}>
+              <Text key={`${path}:${i}`} variant="monoStrong" tone={payload}>
                 {path}
               </Text>
             ))}
           </ScrollView>
-        </Card>
+        </View>
       ) : null}
 
       {EDIT_TOOLS.has(request.toolName) ? <DiffCard tool={tool} /> : null}
@@ -63,51 +59,63 @@ export function ToolApproval({ request, cwd, busy, rules, answer }: CardBodyProp
       {/* Scrolls rather than clips: §3.4 asks for the whole command, and a command long enough to need the scroll is also long
           enough to push the answers off a phone screen if it is simply laid out. */}
       {command ? (
-        <Card fill="terminal" border="borderSoft" radius={theme.radii.input}>
-          <ScrollView style={styles.commandBox} contentContainerStyle={styles.command} nestedScrollEnabled>
-            <Text variant="mono" tone="text2" selectable style={styles.commandText}>
+        <View style={[styles.payload, inset]}>
+          <ScrollView style={styles.commandBox} nestedScrollEnabled>
+            <Text variant="monoStrong" tone={payload} selectable style={styles.commandText}>
               {command}
             </Text>
           </ScrollView>
-        </Card>
+        </View>
+      ) : null}
+
+      {/* Neither a command nor a list of files: the call's own target is the payload — "src/cache/store.ts" for an Edit, the URL
+          for a fetch. Never both, so the box always holds exactly what is being allowed. */}
+      {!command && paths.length === 0 && target ? (
+        <View style={[styles.payload, inset]}>
+          <Text variant="monoStrong" tone={payload} numberOfLines={2} ellipsizeMode="middle">
+            {target}
+          </Text>
+        </View>
       ) : null}
 
       {danger ? (
-        <Text variant="meta" tone="warningText">
+        <Text variant="meta" tone="errorText">
           {DANGER_NOTE[danger]}
         </Text>
       ) : null}
 
+      {/* Deny first and on the left, as the canvas draws it: the safe answer is the one the thumb reaches without crossing the
+          screen, and the two are the same width so neither reads as the default. */}
       <View style={styles.actions}>
+        <Button label="Deny" variant="secondary" size="regular" block busy={busy} onPress={() => answer(denyDecision())} />
         {danger ? (
-          <HoldToConfirm label={HOLD_LABEL[danger]} busy={busy} onConfirm={() => answer(allowDecision(), { danger })} />
+          <HoldToConfirm label={HOLD_LABEL[danger]} block busy={busy} onConfirm={() => answer(allowDecision(), { danger })} />
         ) : (
-          <Button label="Allow" variant="primary" busy={busy} onPress={() => answer(allowDecision())} />
+          <Button label="Allow" variant="primary" size="regular" block busy={busy} onPress={() => answer(allowDecision())} />
         )}
-
-        {always.state === 'offer' ? (
-          danger ? (
-            // Two holds side by side, and the second says so: a rule that outlives the card is the more consequential of the
-            // two, so it cannot be the one that looks like an ordinary button. The suggestion's own label follows the prefix
-            // because it may name a site ("Allow on example.com for this session").
-            <HoldToConfirm
-              label={`Hold: ${always.label}`}
-              busy={busy}
-              onConfirm={() => answer({ behavior: 'allow', updatedPermissions: always.updates }, { danger })}
-            />
-          ) : (
-            <Button label={always.label} busy={busy} onPress={() => answer({ behavior: 'allow', updatedPermissions: always.updates })} />
-          )
-        ) : null}
-
-        {/* A locked "Always allow" is still drawn, disabled, with the Mac's own sentence under the row — the same shape the mode
-            sheet uses for bypass. Hiding it would leave the owner guessing why the phone is missing something the Mac has. */}
-        {always.state === 'locked' ? (
-          <Button label={always.label} disabled disabledReason={always.message} onPress={NOTHING} />
-        ) : null}
-
-        <Button label="Deny" variant="ghost" busy={busy} onPress={() => answer(denyDecision())} />
       </View>
+
+      {/* A rule outlives the card, so it never shares the row with the answer that does not: it gets its own full-width line
+          under the pair, which is also the only way its own label ("Allow on example.com for this session") fits. */}
+      {always.state === 'offer' ? (
+        danger ? (
+          // A hold again, and the label says so: a rule that outlives the card is the more consequential of the two, so it
+          // cannot be the one that looks like an ordinary button.
+          <HoldToConfirm
+            label={`Hold: ${always.label}`}
+            busy={busy}
+            onConfirm={() => answer({ behavior: 'allow', updatedPermissions: always.updates }, { danger })}
+          />
+        ) : (
+          <Button label={always.label} busy={busy} onPress={() => answer({ behavior: 'allow', updatedPermissions: always.updates })} />
+        )
+      ) : null}
+
+      {/* A locked "Always allow" is still drawn, disabled, with the Mac's own sentence under the row — the same shape the mode
+          sheet uses for bypass. Hiding it would leave the owner guessing why the phone is missing something the Mac has. */}
+      {always.state === 'locked' ? (
+        <Button label={always.label} disabled disabledReason={always.message} onPress={NOTHING} />
+      ) : null}
 
       {always.state === 'locked' ? <Text variant="meta">{always.message}</Text> : null}
     </View>
@@ -119,14 +127,10 @@ const NOTHING = () => {};
 
 const styles = StyleSheet.create({
   body: { gap: 10 },
-  toolRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  verb: { fontSize: 11.5, flexShrink: 0 },
-  target: { flex: 1, minWidth: 0 },
+  payload: { paddingVertical: 10, paddingHorizontal: 12 },
   pathList: { maxHeight: 96 },
-  paths: { padding: 8, gap: 2 },
-  pathLine: { fontSize: 11 },
+  paths: { gap: 2 },
   commandBox: { maxHeight: 160 },
-  command: { padding: 10 },
-  commandText: { fontSize: 11.5, lineHeight: 18 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  commandText: { lineHeight: 18 },
+  actions: { flexDirection: 'row', gap: 10 },
 });

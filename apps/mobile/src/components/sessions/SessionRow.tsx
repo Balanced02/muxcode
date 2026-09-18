@@ -1,7 +1,13 @@
 // One session in the list (DESIGN §0 R1 session row, §6.8 Mission Control card).
 //
-// Four facts, in the order a phone is read: what it is doing (the dot and the word), what it is called, what it is doing
-// *now* (the detail line), and when it last moved. The account monogram closes the row, as it does in the Mac's sidebar.
+// A 64 pt row that says four things, in the order a phone is read: what it is doing (the dot), what it is called, where it is
+// and when it last moved, and which account is paying for it. The status *word* is not on the row — the dot carries the tone,
+// amber for anything waiting, and the sessions that are waiting are lifted into their own block at the top of the list, so
+// repeating "Needs you" on the row would be the third time the screen said it. It is still the first thing VoiceOver reads,
+// along with the detail (`accessibilityLabel` below), because a dot is not a word.
+//
+// The second line is the branch in mono and the age beside it. A session with no branch — a plain conversation, an imported
+// one — would leave that line empty, so it falls back to what the session is actually doing, in its own tone.
 
 import { memo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -23,11 +29,16 @@ export interface SessionRowProps {
   movedAt: number;
   now: number;
   onPress(conversationId: string): void;
-  /** Hairline under the row; the last row of a group has none. */
+  /** Hairline under the row. The awaiting block's rows have none: its rail already binds them. */
   divider: boolean;
+  /**
+   * The row sits inside the awaiting block, which carries its own 16 pt margin and a 2 px rail. Its padding is 2 pt tighter
+   * on each side so the dot still lands on the same centre line as every other dot in the list.
+   */
+  inset?: boolean;
 }
 
-export const SessionRow = memo(function SessionRow({ summary, status, account, movedAt, now, onPress, divider }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ summary, status, account, movedAt, now, onPress, divider, inset = false }: SessionRowProps) {
   const theme = useTheme();
   const { conversation } = summary;
   const branch = summary.branch ?? conversation.worktree?.branch;
@@ -40,48 +51,45 @@ export const SessionRow = memo(function SessionRow({ summary, status, account, m
       android_ripple={{ color: theme.colours.surface2 }}
       style={({ pressed }) => [
         styles.row,
-        { borderBottomColor: theme.colours.borderSoft, borderBottomWidth: divider ? StyleSheet.hairlineWidth : 0 },
+        {
+          height: theme.layout.sessionRowHeight,
+          paddingLeft: inset ? 10 : 14,
+          paddingRight: inset ? 12 : theme.layout.listGutter,
+          borderBottomColor: theme.colours.borderSoft,
+          borderBottomWidth: divider ? StyleSheet.hairlineWidth : 0,
+        },
         pressed && { backgroundColor: theme.colours.surface2 },
       ]}
     >
       <StatusDot tone={status.tone} label={status.label} />
       <View style={styles.body}>
-        <View style={styles.titleLine}>
-          <Text variant="sessionTitle" numberOfLines={1} style={styles.title}>
-            {conversation.title}
-          </Text>
-          <Text variant="meta" style={styles.time}>
+        <Text variant="sessionTitle" numberOfLines={1}>
+          {conversation.title}
+        </Text>
+        <View style={styles.metaLine}>
+          {branch ? (
+            <Text variant="mono" numberOfLines={1} style={styles.where}>
+              {branch}
+            </Text>
+          ) : (
+            <Text variant="meta" tone={SESSION_TONE_TEXT[status.tone]} numberOfLines={1} style={styles.where}>
+              {status.detail ?? status.label}
+            </Text>
+          )}
+          <Text variant="meta" style={styles.age}>
             {timeAgo(movedAt, now, 'short')}
           </Text>
         </View>
-        <View style={styles.detailLine}>
-          <Text variant="meta" tone={SESSION_TONE_TEXT[status.tone]} style={styles.statusWord}>
-            {status.label}
-          </Text>
-          {status.detail ? (
-            <Text variant="meta" numberOfLines={1} style={styles.detail} ellipsizeMode="tail">
-              {`· ${status.detail}`}
-            </Text>
-          ) : null}
-        </View>
-        {branch ? (
-          <Text variant="mono" tone="text4" numberOfLines={1}>
-            {`⎇ ${branch}`}
-          </Text>
-        ) : null}
       </View>
-      <AccountBadge account={account} size={22} />
+      <AccountBadge account={account} size="md" />
     </Pressable>
   );
 });
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 12 },
-  body: { flex: 1, minWidth: 0, gap: 2 },
-  titleLine: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
-  title: { flex: 1, minWidth: 0 },
-  time: { flexShrink: 0 },
-  detailLine: { flexDirection: 'row', alignItems: 'baseline', gap: 4 },
-  statusWord: { flexShrink: 0 },
-  detail: { flex: 1, minWidth: 0 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  body: { flex: 1, minWidth: 0 },
+  metaLine: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 3 },
+  where: { flexShrink: 1, minWidth: 0 },
+  age: { flexShrink: 0 },
 });

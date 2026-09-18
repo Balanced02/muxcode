@@ -15,7 +15,8 @@
 import { accountAvailability, orgLabel } from '@shared/accounts';
 import { plural } from '@shared/format';
 import type {
-  Account, AccountId, AccountUsageState, HandoffMode, HandoffPreview, SwitchPreview,
+  Account, AccountId, AccountUsageState, ContextItemKey, HandoffMode, HandoffPackage, HandoffPreview, HandoffSections,
+  SwitchPreview,
 } from '@shared/models';
 
 /** Where the switch flow is. One value, so a sheet cannot show a preview and a spinner at once. */
@@ -173,6 +174,58 @@ function contextLine(contextTokens: number | undefined): string {
 /** "Limited · resets 3:45 PM" reads wrongly mid-sentence; the Mac writes these labels for a column. */
 function lowerFirst(s: string): string {
   return s.charAt(0).toLowerCase() + s.slice(1);
+}
+
+/**
+ * The switcher sheet's closing line (canvas s08). The one sentence that answers what an owner is actually worried about when
+ * they move a session at nine in the evening: nothing on disk moves, and nothing already said is re-run.
+ */
+export const SWITCH_FOOTNOTE = 'Your project, files and local history stay where they are. Only new requests change account.';
+
+/** The handoff screen's own paragraph (canvas s09). Same promise, said where the account it will run as can be named. */
+export function handoffIntro(targetAlias: string | undefined): string {
+  return `Your project, working tree and this app's own transcript stay here. New requests will run as ${targetAlias ?? 'the other account'}.`;
+}
+
+/** The handoff screen's title. */
+export function handoffTitle(targetAlias: string | undefined): string {
+  return `Continue with ${targetAlias ?? 'another account'}`;
+}
+
+/**
+ * The summary, as the Mac will actually send it.
+ *
+ * The package is built on the Mac (`buildHandoffPackage`) and rendered there too (`renderHandoffSummary`), and the phone passes
+ * the very package it showed back to `continueOn` — so this reads the same two things that render does, and nothing more: the
+ * four sections, and the item flags that decide which of them survive. A block whose context item the Mac switched off is
+ * dropped here as well, because a summary box that shows a paragraph the other account never receives is a lie with a
+ * monospace font on it.
+ */
+const SUMMARY_BLOCKS: readonly { key: keyof HandoffSections; label: string; item?: ContextItemKey }[] = [
+  { key: 'project', label: 'Project' },
+  { key: 'objective', label: 'Objective', item: 'objective' },
+  { key: 'decisions', label: 'Decisions', item: 'decisions' },
+  { key: 'next', label: 'Next steps', item: 'tasks' },
+];
+
+export function summaryPreview(pkg: HandoffPackage): string {
+  return SUMMARY_BLOCKS.filter((b) => !b.item || includes(pkg, b.item))
+    .map((b) => [b.label, (pkg.sections[b.key] ?? '').trim()] as const)
+    .filter(([, text]) => text.length > 0)
+    .map(([label, text]) => `${label}\n${text}`)
+    .join('\n\n');
+}
+
+/** The caption under the summary box: how long it is, and who wrote it — the Mac's own deterministic build, or a model call. */
+export function summaryMeta(pkg: HandoffPackage): string {
+  return `${plural(pkg.wordCount, 'word')} · ${pkg.generatedBy === 'claude' ? 'written by Claude' : 'built on your Mac'}`;
+}
+
+function includes(pkg: HandoffPackage, key: ContextItemKey): boolean {
+  // Decoded leniently: a package that arrived without its item list counts as all-included, exactly as the desktop's own
+  // `included()` does, so a summary is shown rather than silently emptied by a missing field.
+  if (!Array.isArray(pkg.items)) return true;
+  return pkg.items.find((i) => !!i && i.key === key)?.included !== false;
 }
 
 /** What the transcript will say happened, so the sheet's own confirmation matches the row the Mac writes. */

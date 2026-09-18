@@ -4,12 +4,14 @@
 // One deliberate difference from the Mac. There, "Approve & auto-accept edits" is the primary button and ↵ presses it. Here it is
 // the one that is **held**, and "Approve & ask before edits" is the tap: auto-accept means the session stops asking before it
 // writes, and on a phone the safer of two approvals should be the easier one to reach.
+//
+// The canvas's plan card is the payload box with the plan in it and a terracotta "Read the full plan" under it. The three
+// answers are stacked full width rather than paired in a row, because they are three and their labels are sentences.
 
 import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { Button } from '../components/Button';
-import { Card } from '../components/Card';
 import { Text } from '../components/Text';
 import { Markdown } from '../components/transcript/Markdown';
 import { parseMarkdown } from '../session/markdown';
@@ -23,7 +25,7 @@ import type { CardBodyProps } from './cardBody';
 /** Tall enough to read a plan, short enough that the three answers stay on screen under it. */
 const PLAN_MAX_HEIGHT = 280;
 
-export function PlanApproval({ request, busy, answer, planText, feedback }: CardBodyProps) {
+export function PlanApproval({ request, busy, answer, planText, feedback, onOpenSession }: CardBodyProps) {
   const theme = useTheme();
   const [typed, setTyped] = useState('');
   const plan = planText?.trim() ?? '';
@@ -36,22 +38,26 @@ export function PlanApproval({ request, busy, answer, planText, feedback }: Card
   return (
     <View style={styles.body}>
       {plan ? (
-        <Card fill="surface" border="borderSoft" radius={theme.radii.input} style={styles.plan}>
+        <View style={[styles.payload, { backgroundColor: theme.colours.terminal, borderRadius: theme.radii.control }]}>
           <ScrollView style={{ maxHeight: PLAN_MAX_HEIGHT }} nestedScrollEnabled>
             <Markdown blocks={blocks} />
           </ScrollView>
-        </Card>
+        </View>
       ) : (
         // The inbox has no transcript to read the plan from, so it says so rather than showing an empty box.
         <Text variant="secondary">Claude is ready to start. Open the session to read the plan, or approve it from here.</Text>
       )}
 
-      <Text variant="meta" tone="warningText">
+      {/* The canvas's terracotta link, and on this card it is the honest one: the inbox never has the plan text, and even where
+          it does the whole of it is in the transcript the card is sitting over. */}
+      {onOpenSession ? <Button label="Read the full plan" variant="link" onPress={onOpenSession} style={styles.link} /> : null}
+
+      <Text variant="meta" tone="errorText">
         {DANGER_NOTE['auto-accept']}
       </Text>
 
       <View style={styles.actions}>
-        <Button label="Approve & ask before edits" variant="primary" busy={busy} onPress={() => answer(planDecision(request, 'ask'))} />
+        <Button label="Approve & ask before edits" variant="primary" size="regular" busy={busy} onPress={() => answer(planDecision(request, 'ask'))} />
         <HoldToConfirm
           label={`${HOLD_LABEL['auto-accept']} & auto-accept`}
           busy={busy}
@@ -72,7 +78,7 @@ export function PlanApproval({ request, busy, answer, planText, feedback }: Card
       )}
       <Button
         label="Keep planning"
-        variant="ghost"
+        variant="secondary"
         busy={busy}
         onPress={() => answer(keepPlanningDecision(text))}
       />
@@ -82,6 +88,9 @@ export function PlanApproval({ request, busy, answer, planText, feedback }: Card
 
 const styles = StyleSheet.create({
   body: { gap: 10 },
-  plan: { padding: 12 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  payload: { paddingVertical: 10, paddingHorizontal: 12 },
+  // The bare link hugs the card's left edge: its own 8 pt of padding is pulled back out, so the word starts where the box above
+  // it does rather than 8 pt in.
+  link: { alignSelf: 'flex-start', marginHorizontal: -8 },
+  actions: { gap: 10 },
 });

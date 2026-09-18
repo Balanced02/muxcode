@@ -12,6 +12,7 @@ import { useEffect } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { UnlockGate } from '../src/auth/UnlockGate';
 import { ThemeProvider, useMuxFonts, useTheme } from '../src/theme';
 
 // Not awaited: it returns a promise that rejects when the splash has already gone (a fast refresh, a second mount), and that
@@ -53,6 +54,9 @@ function Chrome() {
           contentStyle: { backgroundColor: theme.colours.bg },
         }}
       />
+      {/* Over the navigator, not inside it: a paired phone's key goes back behind the device lock after five minutes off screen
+          (src/remote/machine.ts `relock`), and that can land on any screen. It draws nothing at all until it does. */}
+      <UnlockGate />
     </>
   );
 }

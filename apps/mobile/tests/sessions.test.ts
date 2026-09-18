@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { SessionSummary } from '@shared/models';
 
-import { groupSessions, sessionListRows, sessionsLine } from '@mobile/session/groups';
+import { AWAITING, awaitingGroup, awaitsYou, groupSessions, sessionListRows, sessionsLine } from '@mobile/session/groups';
 import { accountOf, changesLine, limitLine, movedAt, movedAgo, permissionLine, sessionStatus } from '@mobile/session/status';
 
 import { CLAUDE, CLAUDE_WORK, HARBOR, TEMPO, conversation, live, resetIds, summary } from './fixtures';
@@ -165,5 +165,52 @@ describe('groupSessions', () => {
     const list: SessionSummary[] = [harbourOld, harbourNew, tempo];
     expect(sessionsLine(list, groupSessions(list, [HARBOR, TEMPO]))).toBe('3 sessions across 2 projects');
     expect(sessionsLine([tempo], groupSessions([tempo], [TEMPO]))).toBe('1 session across 1 project');
+  });
+});
+
+describe('the awaiting block', () => {
+  const waiting = summary({
+    conversation: conversation('c1', 'Fix auth redirect loop', HARBOR.id, 9_000),
+    status: 'awaiting',
+    live: live('c1', { phase: 'requires_action', pendingPermissions: [{ requestId: 'r1', toolName: 'Bash', input: {}, toolUseId: 'tu1' }] }),
+  });
+  const limited = summary({
+    conversation: conversation('c2', 'Migrate billing to Stripe v2', TEMPO.id, 4_000),
+    status: 'awaiting',
+    accountId: CLAUDE_WORK.id,
+    live: live('c2', { phase: 'limited', limit: { accountId: CLAUDE_WORK.id, kind: 'five_hour', scope: 'account', resetsAt: null, observedAt: 0 } }),
+  });
+  const quiet = summary({ conversation: conversation('c3', 'Refactor session cache layer', HARBOR.id, 7_000) });
+
+  it('counts a permission and a spent account as waiting, and nothing else', () => {
+    expect([waiting, limited, quiet].filter(awaitsYou).map((s) => s.conversation.id)).toEqual(['c1', 'c2']);
+    expect(awaitingGroup([quiet])).toBeUndefined();
+  });
+
+  it('gathers them newest first, whatever project they came from', () => {
+    const group = awaitingGroup([limited, quiet, waiting])!;
+    expect(group.key).toBe(AWAITING);
+    expect(group.name).toBe('Awaiting you');
+    expect(group.sessions.map((s) => s.conversation.id)).toEqual(['c1', 'c2']);
+    expect(group.movedAt).toBe(9_000);
+  });
+
+  it('lifts them out of their projects: the block leads, and no row is said twice', () => {
+    const all = [waiting, limited, quiet];
+    const rows = sessionListRows(groupSessions(all, [HARBOR, TEMPO]), awaitingGroup(all));
+    expect(rows.map((r) => r.key)).toEqual(['group:awaiting', 'c1', 'c2', `group:${HARBOR.id}`, 'c3']);
+    // Tempo's only session is waiting, so its heading goes with it rather than standing over nothing.
+    expect(rows.filter((r) => r.kind === 'group').map((r) => r.group.name)).toEqual(['Awaiting you', 'Harbor']);
+    // Neither of these headings adds space above itself: the first sits under the title gutter, and the one after it sits on
+    // the 16 pt the awaiting block already leaves below the block. A *second* project heading would.
+    expect(rows.filter((r) => r.kind === 'group').map((r) => r.first)).toEqual([true, true]);
+    // sessionsLine still counts the project a lifted session came from: the session is shown, not dropped.
+    expect(sessionsLine(all, groupSessions(all, [HARBOR, TEMPO]))).toBe('3 sessions across 2 projects');
+  });
+
+  it('draws no block at all on a quiet day', () => {
+    const rows = sessionListRows(groupSessions([quiet], [HARBOR]), awaitingGroup([quiet]));
+    expect(rows.map((r) => r.kind)).toEqual(['group', 'session']);
+    expect(rows[0]!.key).toBe(`group:${HARBOR.id}`);
   });
 });

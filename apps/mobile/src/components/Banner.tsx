@@ -28,7 +28,8 @@ export function Banner({ tone, title, detail, meta, icon }: BannerProps) {
     <Card
       accent={colour}
       fill="surface"
-      style={[styles.card, { backgroundColor: alpha(colour, 7), borderColor: alpha(colour, 28) }]}
+      // 6 % of the tone over the surface, 40 % in the hairline: the canvas's own tinted card (the danger approval).
+      style={[styles.card, { backgroundColor: alpha(colour, 6), borderColor: alpha(colour, 40) }]}
     >
       <View style={styles.row}>
         {icon ? <View style={styles.icon}>{icon}</View> : null}
@@ -53,7 +54,7 @@ export function Banner({ tone, title, detail, meta, icon }: BannerProps) {
 }
 
 const styles = StyleSheet.create({
-  card: { padding: 12 },
+  card: { paddingVertical: 12, paddingHorizontal: 14 },
   row: { flexDirection: 'row', gap: 10 },
   icon: { paddingTop: 1 },
   body: { flex: 1, minWidth: 0, gap: 3 },

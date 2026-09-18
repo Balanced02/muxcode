@@ -12,18 +12,19 @@
 
 // Per-weight subpaths, never the package barrel: `@expo-google-fonts/geist`'s index requires all eighteen faces, and Metro's
 // asset graph then ships every one of them. Measured with `expo export --platform ios`: the barrel adds ~3.3 MB of unused ttf
-// to the bundle, the five subpaths below add ~460 KB.
+// to the bundle, the six subpaths below add ~550 KB.
 import { Geist_400Regular } from '@expo-google-fonts/geist/400Regular';
 import { Geist_500Medium } from '@expo-google-fonts/geist/500Medium';
 import { Geist_600SemiBold } from '@expo-google-fonts/geist/600SemiBold';
 import { GeistMono_400Regular } from '@expo-google-fonts/geist-mono/400Regular';
 import { GeistMono_500Medium } from '@expo-google-fonts/geist-mono/500Medium';
+import { GeistMono_600SemiBold } from '@expo-google-fonts/geist-mono/600SemiBold';
 import { useFonts } from 'expo-font';
 
 import { fontFamilies } from './typography';
 
 /**
- * The five faces, keyed by the exact family names typeScale asks for. Keys and modules are paired here and nowhere else, so a
+ * The six faces, keyed by the exact family names typeScale asks for. Keys and modules are paired here and nowhere else, so a
  * role that names a face nobody loaded is a type error rather than a silent fallback to San Francisco.
  */
 export const FONT_MAP = {
@@ -32,6 +33,7 @@ export const FONT_MAP = {
   [fontFamilies.sans.semibold]: Geist_600SemiBold,
   [fontFamilies.mono.regular]: GeistMono_400Regular,
   [fontFamilies.mono.medium]: GeistMono_500Medium,
+  [fontFamilies.mono.semibold]: GeistMono_600SemiBold,
 } as const;
 
 /**

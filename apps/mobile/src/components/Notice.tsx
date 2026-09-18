@@ -4,9 +4,9 @@
 // network", "the Mac is not listening" and "the Mac is asleep" have three different answers and a spinner has none.
 
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
-import { useTheme } from '../theme/ThemeProvider';
+import { Button } from './Button';
 import { Card } from './Card';
 import { Text } from './Text';
 
@@ -20,24 +20,17 @@ export interface NoticeProps {
 }
 
 export function Notice({ title, detail, meta, action, children }: NoticeProps) {
-  const theme = useTheme();
   return (
     <Card style={styles.card}>
-      <Text variant="section">{title}</Text>
-      {detail ? <Text variant="secondary">{detail}</Text> : null}
+      {/* Said at a size worth reading. A situation the owner has to act on is not a 10 px section label. */}
+      <Text variant="sheetTitle">{title}</Text>
+      {detail ? <Text variant="paragraph">{detail}</Text> : null}
       {children}
       {meta ? <Text variant="meta">{meta}</Text> : null}
       {action ? (
-        <Pressable
-          accessibilityRole="button"
-          onPress={action.onPress}
-          style={({ pressed }) => [
-            styles.action,
-            { backgroundColor: pressed ? theme.colours.surface3 : theme.colours.surface2, borderColor: theme.colours.border, borderRadius: theme.radii.control },
-          ]}
-        >
-          <Text variant="ui">{action.label}</Text>
-        </Pressable>
+        <View style={styles.action}>
+          <Button label={action.label} variant="secondary" onPress={action.onPress} />
+        </View>
       ) : null}
     </Card>
   );
@@ -45,5 +38,6 @@ export function Notice({ title, detail, meta, action, children }: NoticeProps) {
 
 const styles = StyleSheet.create({
   card: { padding: 20, gap: 10 },
-  action: { alignSelf: 'flex-start', paddingVertical: 8, paddingHorizontal: 14, borderWidth: StyleSheet.hairlineWidth, marginTop: 2 },
+  // Hugging its own label rather than the card's width: a notice offers a way out, it does not demand one.
+  action: { alignSelf: 'flex-start', marginTop: 2 },
 });
