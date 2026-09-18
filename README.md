@@ -42,7 +42,7 @@ MuxCode speaks the Claude Code **stream-json control protocol** directly (it use
 
 ## A note on Anthropic's terms
 
-Anthropic's policies do not allow third-party apps to offer Claude.ai login, or to route requests through a user's subscription on their behalf. They **do** allow a user to sign in to the unmodified `claude` binary with their own subscription. MuxCode stays in that lane: it launches Claude's own CLI and its own OAuth sign-in, one account per config directory, and never touches your credentials. Using MuxCode with your accounts is your responsibility under Anthropic's terms.
+Anthropic's policies do not allow third-party apps to offer Claude.ai login, or to route requests through a user's subscription on their behalf. They **do** allow a user to sign in to the unmodified `claude` binary with their own subscription. MuxCode stays in that lane: it launches Claude's own CLI and its own OAuth sign-in, one account per config directory, and never touches your credentials. The same applies to remote control (planned, see [`docs/REMOTE.md`](docs/REMOTE.md)): it drives your own CLI on your own Mac from your own phone on your own network, and the consumer terms describe ordinary, individual use. Using MuxCode with your accounts is your responsibility under Anthropic's terms.
 
 ## Requirements
 
@@ -58,7 +58,7 @@ npm run dev       # runs the desktop app
 ```
 
 The repo is an npm-workspaces monorepo: `apps/desktop` is the Electron app, `packages/shared` is the pure-TypeScript domain layer it shares
-with the mobile app and the relay. Root scripts (`dev`, `build`, `test`, `dist`, `check:privacy`) delegate to the right workspace.
+with the mobile app, and `packages/protocol` is the remote-control wire contract. Root scripts (`dev`, `build`, `test`, `dist`, `check:privacy`) delegate to the right workspace.
 
 `npm run dev` launches the app with hot reload (good for UI work). For manual testing of real flows, prefer a production-style build, since hot reload resets renderer state.
 
@@ -95,8 +95,8 @@ Tests never touch real profiles — they use a fake CLI (`tests/fixtures/fake-cl
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — domain types, the IPC contract, module APIs.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — the UI spec (dark-first, Geist Sans / Geist Mono).
 - [`docs/technical-findings.md`](docs/technical-findings.md) — verified facts about the Claude Code CLI.
-- [`docs/REMOTE.md`](docs/REMOTE.md) — remote control from a phone: the wire protocol, the capability model, the threat model and the
-  phases. Planned, not built yet.
+- [`docs/REMOTE.md`](docs/REMOTE.md) — remote control from a phone over the local network: the wire protocol, the capability model, the
+  threat model and the phases. Planned, not built yet.
 - [`docs/BUILD-NOTES.md`](docs/BUILD-NOTES.md) — versions and build quirks.
 
 ## License

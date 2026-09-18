@@ -1,5 +1,6 @@
-// The package must import nothing but @shared and its own modules: the identical code runs in Electron main, in Hermes on the phone
-// and in the relay's tests, so one `node:crypto` in here is a mobile app that crashes at start (docs/REMOTE.md §2.1).
+// The package may import only @shared, its own modules and the pure-JS crypto libraries: the identical code runs in Electron main and in
+// Hermes on the phone, so one `node:crypto` in here is a mobile app that crashes at start (docs/REMOTE.md §2.1). @noble/* and fflate are
+// plain JavaScript with no native binding and no node built-in, which is why the crypto layer could be written against them at all.
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,11 +33,14 @@ describe('packages/protocol purity', () => {
     expect(files.length).toBeGreaterThan(5);
   });
 
-  it('imports only @shared and its own relative modules', () => {
+  it('imports only @shared, its own relative modules and the pure-JS crypto libraries', () => {
+    // Anything added here has to run in Hermes: no native binding, no node built-in, no bundler-only resolution.
+    const RUNTIME_SAFE = [/^@noble\/(?:ciphers|curves|hashes)\//, /^fflate$/];
     const offenders: string[] = [];
     for (const file of files) {
       for (const spec of specifiers(readFileSync(file, 'utf8'))) {
-        const ok = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('@shared/');
+        const ok = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('@shared/')
+          || RUNTIME_SAFE.some((re) => re.test(spec));
         if (!ok) offenders.push(`${file.slice(srcDir.length + 1)} -> ${spec}`);
       }
     }

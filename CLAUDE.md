@@ -5,7 +5,7 @@ MuxCode is an open-source macOS Electron + React + TypeScript app that runs Clau
 - `docs/ARCHITECTURE.md` holds the contracts: the module APIs, the IPC API, the domain types and the UI spec. Follow them exactly. If a contract has to change, update the doc in the same change.
 - `docs/DESIGN.md` is the UI spec: it is the source of truth for the UI, uses Geist Sans and Geist Mono, and is dark-first. It was drawn from a pencil.dev design file (`designs/designs.pen`, Variant A) that is not in the repo; where a local copy exists it may only be read through the pencil MCP tools, never edited.
 - `docs/technical-findings.md` holds the verified facts about CLI 2.1.273 behind every rule: keychain naming, the env recipe, resume/fork, rate-limit frames, the control protocol. Cite its section numbers (TF x.y) in code comments where a rule is non-obvious.
-- `docs/REMOTE.md` is the contract for remote control from a phone: the wire protocol, the policy table and the four capabilities, pairing, the relay on Heroku, and the threat model. Nothing of it is built yet; it lands in phases, and `ARCHITECTURE.md` gains §4c/§5.20 with the code.
+- `docs/REMOTE.md` is the contract for remote control from a phone: the wire protocol, the policy table and the four capabilities, pairing, the LAN-only WebSocket transport (no relay, no push), and the threat model. Nothing of it is built yet; it lands in phases, and `ARCHITECTURE.md` gains §4c/§5.20 with the code.
 
 ## Hard rules
 - This is a public repo. Never commit personal data: real names, emails, org names, UUIDs, `/Users/<real name>` paths, or real project names. Use placeholders (`alex@example.com`, `Acme Ltd`, `/Users/alex`, Harbor/Tempo). `npm run check:privacy` must pass.
@@ -25,7 +25,7 @@ MuxCode is an open-source macOS Electron + React + TypeScript app that runs Clau
 
 ## Conventions
 - Timestamps are epoch milliseconds everywhere in app code.
-- The repo is an npm-workspaces monorepo: `apps/desktop` (the Electron app), `packages/shared` (`@muxcode/shared`), and, as they land, `apps/mobile` and `apps/relay`. Run commands from the root; they delegate to the workspaces.
-- `packages/shared/src` is pure TS with no node or electron imports — the mobile app and the relay share it. Source files reach it through the `@shared` alias.
+- The repo is an npm-workspaces monorepo: `apps/desktop` (the Electron app), `packages/shared` (`@muxcode/shared`), `packages/protocol` (`@muxcode/protocol`), and `apps/mobile` as it lands. Run commands from the root; they delegate to the workspaces.
+- `packages/shared/src` is pure TS with no node or electron imports — the mobile app shares it. Source files reach it through the `@shared` alias.
 - The renderer only talks to main through `window.mux` (`apps/desktop/src/renderer/src/lib/api.ts`). When `window.mux` is absent it falls back to `apps/desktop/src/renderer/src/mock/mockMux.ts`.
 - Decode protocol frames leniently: ignore unknown frame types and fields.

@@ -1,8 +1,12 @@
 # MuxCode Remote — Contract & Threat Model
 
-Remote control lets the owner drive **their own** MuxCode from **their own** phone: watch a session stream, answer a permission
-request, send a prompt, switch accounts when one hits a limit. A phone becomes a second client of the same `MuxApi` the renderer
-uses (§4 of `ARCHITECTURE.md`), narrowed by a policy table and gated by per-device capabilities.
+Remote control lets the owner drive **their own** MuxCode from **their own** phone, on **their own** network: watch a session stream,
+answer a permission request, send a prompt, switch accounts when one hits a limit. A phone becomes a second client of the same
+`MuxApi` the renderer uses (§4 of `ARCHITECTURE.md`), narrowed by a policy table and gated by per-device capabilities.
+
+**Remote control is LAN-only.** The desktop app runs a WebSocket server on the local network and the phone connects straight to it,
+over the same Wi-Fi. There is no hosted relay, no server to deploy, no account anywhere and no monthly bill — and, as the honest
+price of that, no access away from home and no push notifications (§5, §6, §9).
 
 **This document is the contract until the code lands.** `ARCHITECTURE.md` gains §4c (the wire envelope), the `remote` IPC group in §4
 and §5.20 (`RemoteService`) in the same change as the desktop code, and `DESIGN.md` gains §6.15 for Settings › Remote. Section numbers
@@ -15,13 +19,19 @@ the design looks the way it does.
 
 ## 0. What this is, and what it is not
 
-**It is** a remote keyboard and screen for the owner's own Mac. The Mac keeps running every CLI process, owns every credential, and
-makes every decision. The phone sends `MuxApi` calls and renders `MuxEvent`s.
+**It is** a remote keyboard and screen for the owner's own Mac, reachable from the owner's own network. The Mac keeps running every
+CLI process, owns every credential, and makes every decision. The phone sends `MuxApi` calls and renders `MuxEvent`s.
 
 **It is not:**
 
-- **Not a cloud service.** There is no account on the relay, no sign-up, no multi-tenancy. One Mac, up to eight of its owner's
-  devices, one relay the owner pays for and can replace with a setting.
+- **Not a cloud service, and not a hosted one either.** There is no relay, no server to run, no sign-up, no multi-tenancy and no
+  bill. One Mac listening on one port, up to eight of its owner's devices, and no third party in the path — so no byte of remote
+  control leaves the network the Mac is on.
+- **Not remote access from anywhere.** Same network or nothing. Away from home the phone shows what it last saw and every control is
+  disabled; the Mac is simply unreachable. Tailscale or a future optional relay would restore it with no protocol change (§5.6), and
+  neither is built.
+- **Not a pager.** With no server there is no push, so alerts exist only while the app is open and connected (§6). A phone in a
+  pocket will not tell the owner that a session is waiting for an approval.
 - **Not a second implementation of anything.** The phone does not parse CLI frames, does not run `transcript/reducer.ts`, and has no
   bespoke handlers. The Mac reduces frames into `ChatItem`s once; the phone renders them. A remote-only handler "just for the phone"
   is the drift this whole design exists to prevent; §3.1 is the structural defence.
@@ -39,18 +49,42 @@ makes every decision. The phone sends `MuxApi` calls and renders `MuxEvent`s.
 Three actors can go bad. Each gets a plain paragraph, because a sentence a maintainer can repeat from memory is worth more than a
 matrix.
 
-### 1.1 A hostile relay
+### 1.1 A hostile local network
 
-The relay sees **metadata only**: which Mac (as an opaque room id), how many devices are attached, from which /24, at what minute,
-and how many bytes moved. That is roughly *when the owner works and how much output streams* — real, and accepted.
+Three shapes, one answer. **Another device on the same Wi-Fi** (a guest, a housemate, a compromised smart plug). **A hostile access
+point** — the café's, the hotel's, or an evil twin advertising the owner's own SSID. **An on-path attacker inside a legitimate
+network**, by ARP spoofing, a forged DHCP lease, or a poisoned answer for a `.local` name. All three end up with the same
+capability — full control of the bytes in flight — so they get the same reply, and it is Noise (§4.1).
 
-It can **drop, delay, reorder, truncate or refuse** frames. So it can withhold an approval until it is stale: the Mac already
-refuses a decision whose `requestId` no longer exists, so a late approval is **refused, not misapplied**. It can splice nothing: the
-handshake prologue binds the session to the relay-assigned connection id, so two sessions cannot be joined.
+What such an attacker **does** get is **metadata**: that a device is speaking WebSocket to the Mac's port, at what minute, and how
+many bytes moved. That is roughly *when the owner works and how much output streams* — real, and accepted. On a LAN this differs
+from the old relay design in both directions: an observer also sees MAC addresses and the cleartext upgrade request (§5.2), but there
+is no third party keeping any of it, and nothing is logged off the machine. The upgrade carries no identifier, which is the rule
+§5.1 keeps for this reason.
 
-It **cannot** read, forge, replay or inject a frame; cannot manufacture an approval; cannot pair a device (that needs the pairing
-pre-shared key *and* six digits typed on the Mac); and cannot learn a push notification's contents (§6). Every application frame is
-sealed end to end; the relay holds no key and has no code path that turns a frame into a string.
+It can **deny service**: drop, delay, reset the socket, or deauthenticate the phone. So it can withhold an approval until it is
+stale — and the Mac already refuses a decision whose `requestId` no longer exists, so a late approval is **refused, not
+misapplied**. It can also simply stop remote control working, which is indistinguishable from bad Wi-Fi; the app says that rather
+than spinning (§9).
+
+It can **take the Mac's address**, and this is the interesting one. ARP spoofing, a DNS answer for `mac.local`, or an evil twin
+handing out its own DHCP all let the attacker *be* `192.168.1.24:7845`. None of it helps. The phone pinned the Mac's static X25519
+public key when it paired, and `Noise_IK` cannot complete without the matching private key: the phone reports that this is not its
+Mac and sends no payload at all. **An address is not a trust anchor here; the key is.** That is also precisely why there is no TLS
+and no certificate for the owner to install (§5.2), and why a typed address, an mDNS name or a guessed IP are all equally safe to
+try.
+
+It **cannot** read, forge, replay or inject an application frame: every frame is sealed, and its counter is checked before any AEAD
+work (§2.2). It cannot manufacture an approval. It cannot pair a device — that needs the pairing pre-shared key from the QR *and* six
+digits typed on the Mac (§4.1). It cannot enumerate: an unknown static key and a revoked one fail identically, with close 4403 and no
+hint whether the Mac has ever heard of it, so a port scanner learns that a port is open and nothing else.
+
+Two things are worth stating plainly because they changed with the decision. **Worse than the relay design:** the listener is
+reachable by anything on the network, so the Mac's own pre-handshake code is now the attack surface that used to belong to a server —
+which is why §5.1 keeps it to an address check, a random connection id, one mode byte and a fixed-length handshake message, with no
+JSON parsed before the first sealed frame and the whole thing unbound when remote access is off. **Better than the relay design:**
+there is no third party, no token and nothing archived elsewhere, so collecting ciphertext to break later means being on the owner's
+own network while they work (§9's post-quantum note).
 
 ### 1.2 A stolen or lost phone
 
@@ -65,17 +99,23 @@ damage and it is the price of the feature. It cannot write a file directly, comm
 mode, write a permission rule into an account's profile, open a browser window, touch the clipboard, pair another device, or grant
 itself anything.
 
+**Being LAN-only is a speed bump, not a control.** A phone lost in a city cannot reach the Mac at all, which is genuine containment
+and worth saying. Do not lean on it: the same phone holds the Wi-Fi credential and rejoins the network automatically the moment it is
+back in range, so a thief who is in the house — or who returns to the street outside it — is on the network. The control is
+**Revoke** at the Mac (§4.3), which deletes the key and cannot be waited out.
+
 **The phone's biometrics are the convenience gate, not the control.** Face ID / Touch ID (`expo-local-authentication`) defends
 against a phone someone *found*, not against a phone someone owns and has rooted. The real control is the per-device capability bit
 held on the Mac (§3.4). Say it that way in code comments and in the UI.
 
 ### 1.3 A compromised Mac
 
-Out of scope, and nothing here makes it worse. Remote control adds one X25519 private key and a device registry to the Mac's
-`safeStorage` blob; an attacker already running as the Mac's user owns the CLI processes, the project files and the keychain items
-regardless. What remote control must not do is *widen* that surface, which is why the remote path never goes through `ipcMain`
-(`registerIpc`'s `isTrustedSender` check is untouched), and why the bridge reuses the handlers rather than reaching into the
-services.
+Out of scope, and nothing here makes it worse. Remote control adds one X25519 private key, a device registry in the Mac's
+`safeStorage` blob, and **one listening socket**; an attacker already running as the Mac's user owns the CLI processes, the project
+files and the keychain items regardless. What remote control must not do is *widen* that surface. That is why the remote path never
+goes through `ipcMain` (`registerIpc`'s `isTrustedSender` check is untouched), why the bridge reuses the handlers rather than reaching
+into the services, and why the one part a stranger on the network can reach — the listener before a handshake completes — is kept as
+small as §5.1 describes and is not bound at all unless remote access is on.
 
 ### 1.4 Never reachable from a phone, at any capability
 
@@ -97,14 +137,14 @@ failing a call:
 
 ## 2. Wire protocol
 
-**The relay carries `MuxApi` and `MuxEvent` verbatim inside a thin envelope, narrowed by a policy table.** `IPC_CHANNELS` already
+**The link carries `MuxApi` and `MuxEvent` verbatim inside a thin envelope, narrowed by a policy table.** `IPC_CHANNELS` already
 reduces the API to a list of `"<group>:<method>"` strings and `ipc/register.ts` is generic glue over it, so the phone becomes one
 more owner of `handlersFor()`. Adding a desktop method makes it remotely callable for free, and the repo's `Exclude<IpcChannel, …>`
 idiom turns "someone forgot the phone" into a `npm run typecheck` failure naming the channel.
 
 The contract lives in `packages/protocol` (`@muxcode/protocol`, reached through the `@protocol` alias). It is pure TS with no
-`node:*`, `electron` or `react-native` imports, asserted by a test, because the identical code runs in Electron main, in Hermes and
-in the relay's tests.
+`node:*`, `electron` or `react-native` imports, asserted by a test, because the identical code runs in Electron main, in Hermes and in
+the headless probe.
 
 ### 2.1 Frames
 
@@ -144,13 +184,48 @@ preload, so there is no per-method code on either side and mobile screens read l
 Decode leniently, per `CLAUDE.md`: an unknown `t`, an unknown `MuxEvent.type`, an unknown field is ignored, never fatal. The version
 is negotiated in `hello`; too old gets `bye{reason:'version'}` carrying text the app shows.
 
-### 2.2 Record layer and transport
+### 2.2 Transport and record layer
 
-`[1B version][1B flags: deflate | lane][8B BE counter][ciphertext‖tag]`, with the 10-byte header as AAD. The plaintext is
-`JSON.stringify` then `deflateRaw` (`fflate`, which runs in Node and Hermes) above 1 KB — compression has to happen before sealing,
-because the relay cannot compress ciphertext. The header counter must equal the expected cipher counter; a gap or a repeat tears the
-connection down before any AEAD work, which doubles as replay defence. Any decryption failure, counter gap or reorder is an immediate
-teardown with no detail on the wire.
+**The transport is a WebSocket server inside the desktop app** — `ws` on a `node:http` server in Electron main (§5.1). There is
+nothing else to run, and nothing to deploy.
+
+- **What it binds to.** One listener on all interfaces — `::` dual-stack, falling back to `0.0.0.0` where that is refused — so it
+  answers on loopback, which is what the tests and the headless probe use, and on every LAN interface. A connection is refused
+  **before** the handshake unless its remote address is loopback, an RFC1918 private address (`10/8`, `172.16/12`, `192.168/16`),
+  link-local (`169.254/16`), or an IPv6 unique-local or link-local address (`fc00::/7`, `fe80::/10`). That makes "LAN-only" true at
+  the socket rather than only in prose: if the Mac ever sits on a public IP, the port is not an internet service. The CGNAT range
+  `100.64.0.0/10` is refused by default and is exactly the one line a Tailscale mode would relax (§5.6).
+- **The port.** Default **7845**, a plain app setting. If it is already taken the app binds an ephemeral port instead and shows the
+  real one; Settings › Remote always displays `host:port` exactly as the phone will use it, and a pairing QR always carries whatever is
+  live. Never a privileged port, never UPnP or NAT-PMP, never a router change — a port opened to the internet by the app would quietly
+  undo the paragraph above.
+- **How the phone finds it.** The QR is the primary path and carries host and port (§4.1). After pairing the phone keeps the address
+  beside the pinned key and reconnects to it; a typed `host:port` is the fallback, offered whenever a connection fails on a network
+  where the Mac should be. A `_muxcode._tcp` mDNS advertisement would remove the typing and is a later convenience, not in the plan
+  (§11.1).
+- **When the Mac's address changes** — a new DHCP lease, a different network, Ethernet instead of Wi-Fi — the phone tries the
+  last-known address, then any other address it has seen for this Mac, then the Mac's mDNS host name if it recorded one
+  (`mac.local`), and only then asks for a fresh QR or a typed address. None of that is a security decision: every attempt fails
+  closed unless the peer holds the pinned static key (§1.1). The Mac watches for interface changes and re-renders the pairing QR while
+  it is on screen. The advice the UI gives the owner is one line: give the Mac a reserved DHCP lease and the address stops moving.
+- **Heartbeat and idle.** A WebSocket ping every 20 s, plus an **application-level `ping`/`pong` every 25 s inside the encrypted
+  channel**. The app-level one is not redundant: it is what detects a peer that holds the socket open while frames stop arriving — a
+  proxy on a hostile AP, or a wedged radio. The Mac closes an idle socket after 60 s of silence with 4408, so the close code is ours
+  and diagnosable. There is no 55-second router to design around; that constraint left with the relay.
+- **Close codes are the Mac's own**: 4401 handshake failed or pairing not open, 4403 unknown or revoked key, 4408 idle, 4413 frame too
+  large, 4429 rate-limited. There is deliberately no `4404 peer absent` and no `peer_online` hint, because there is no third party to
+  ask — and what replaces them is better: a refused TCP connect means the Mac is not listening (quit, or remote access off) and a
+  timeout means it is not on this network. §9 says how the UI words the three states.
+- **Limits at the listener**: a 160 KB frame cap (the largest legitimate frame is a 64 KB blob chunk), 8 paired devices, 2 sockets per
+  device so a reconnect may overlap a dying socket but a third is refused, 20 connections/min and 5 pairing attempts/min per source
+  address, plus the per-channel token buckets of §2.3.
+
+The record layer is unchanged: `[1B version][1B flags: deflate | lane][8B BE counter][ciphertext‖tag]`, with the 10-byte header as
+AAD. The plaintext is `JSON.stringify` then `deflateRaw` (`fflate`, which runs in Node and Hermes) above 1 KB — compression has to
+happen before sealing, because sealed bytes do not compress, so `permessage-deflate` is disabled on the socket and compression lives
+above the cipher. The header counter must equal the expected cipher counter; a gap or a repeat tears the connection down before any
+AEAD work, which doubles as replay defence. Any decryption failure, counter gap or reorder is an immediate teardown with no detail on
+the wire.
 
 Frames on the `ctrl`, `rpc` and `live` lanes are padded into 256-byte buckets, so an approve is not distinguishable from a deny by
 length. Length leakage on `bulk` and `blob` is accepted and stated.
@@ -166,7 +241,7 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
   renderer already solves it — a load buffer replayed onto the snapshot when `open()` resolves — not by a sequence number on the response.
 - **Idempotency.** Every mutating call carries a `msgId`, and the Mac keeps a 10-minute / 200-entry LRU of `msgId → result` per
   device, replaying the stored result instead of re-executing. This is decisive for `conversations:send`, `respondPermission`,
-  `continueOn`, `create`, `archive`, `git:commit` and `files:write`, because the socket dies exactly when the network flakes right
+  `continueOn`, `create`, `archive`, `git:commit` and `files:write`, because the socket dies exactly when the Wi-Fi flakes right
   after a send. Without it, a retry double-sends or double-answers a permission.
 - Limits on the Mac: 8 in-flight requests per device, and per-channel token buckets (`conversations:send` 3/s, `files:search` 5/s,
   `git:diff` 10/s) so a buggy phone cannot wedge the app.
@@ -185,11 +260,11 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
    `session.items` merges by item id, `removedIds` fold in first and never reorder, and a `reset` is a barrier that discards pending
    items.
 3. **Delta-encode, with a prefix guard.** A streaming `assistant_text` resends its whole text each flush, which is quadratic in bytes
-   on a phone link. Per connection, remember the last text sent per item and emit `{op:'append'}` **only when the previous text is a
-   `startsWith` prefix of the new one**; otherwise send the whole item. That guard is load-bearing, not caution: the reducer rewrites
-   item text wholesale in several places and `withoutStreaming` changes an item's shape. The transport re-expands deltas into an
-   ordinary `session.items` event **before app code sees it**, with a test that the expansion is byte-identical, so compression can
-   never leak upward into a second contract.
+   even on a fast link and quadratic in the phone's own JSON work. Per connection, remember the last text sent per item and emit
+   `{op:'append'}` **only when the previous text is a `startsWith` prefix of the new one**; otherwise send the whole item. That guard
+   is load-bearing, not caution: the reducer rewrites item text wholesale in several places and `withoutStreaming` changes an item's
+   shape. The transport re-expands deltas into an ordinary `session.items` event **before app code sees it**, with a test that the
+   expansion is byte-identical, so compression can never leak upward into a second contract.
 4. **Project.** An unprojected `conversations.open` really is megabytes (`MAX_TOOL_RESULT_CHARS` is 200 KB and
    `MAX_STRUCTURED_CHARS` 64 KB in `transcript/reducer.ts`, `HISTORY_PAGE_ITEMS` is 300). For the wire: trim `result.text` to 8 KB, drop `structured` above 4 KB, trim `thinking` to 8 KB,
    each with its `truncated` flag, keeping the full bytes behind a `muxblob://<sha256>` ref fetched on tap. Only touched items are
@@ -206,6 +281,8 @@ When it fills, lanes yield in order: **`blob`, then `term`** (which switches fro
 `ctrl`, `rpc` and `live` hold a 16 KB reserve and **never** yield, because a permission request and its answer queueing behind
 transcript bytes is exactly what makes approving a command feel unsafe. If a merged queue still exceeds its cap, or `bulk` stalls for
 more than 10 s, the Mac emits `{t:'resync', conversationId}` and the phone calls `conversations.open`, which is always authoritative.
+On a LAN the window rarely fills, so the machinery earns its place elsewhere: the phone's own decode, layout and battery are the
+binding constraint now, not bandwidth (§9), and Phase 2 measures which.
 
 **Resumption is resync-always: there is no replay buffer, on either side.** A ring buffer's only win is avoiding a refetch after a
 lock-screen blip, and it costs correctness, because append-deltas are per-connection state and replaying them into a fresh connection
@@ -254,8 +331,8 @@ in the handlers therefore applies to the phone for free: the cwd guard, `assertE
 `matchingPermissionSuggestions`, the single-writer `LiveLock`, a project's `allowedAccountIds`, the cross-org acknowledgement, the
 `FILE_CHANGED_MESSAGE` `expected` check, and the worktree-removal review. `handlersFor('remote:<id>')` already gives the device its
 own git-watch refs and terminal ids, and `releaseOwner` already unwatches and closes them, so there is no new lifecycle code.
-Exposing `MuxApi` this directly is safe for the reason §5.10 already gives: the renderer is treated as an untrusted input source, and
-the phone is the same class of caller with a *narrower* policy — not a new class of risk.
+Exposing `MuxApi` this directly is safe for the reason §5.10 of `ARCHITECTURE.md` already gives: the renderer is treated as an
+untrusted input source, and the phone is the same class of caller with a *narrower* policy — not a new class of risk.
 
 ### 3.2 The four capabilities
 
@@ -289,7 +366,8 @@ discriminate by argument:
   `defaultAccountId`. Needs `rules`: `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any
   capability**: `claudeBinary`, `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete` —
   those decide which binary runs and where files land. Those three lists cover every field of `AppSettings` as it stands, and a new
-  field has to be put in one of them; an unlisted field is refused.
+  field has to be put in one of them; an unlisted field is refused. The remote listener's own settings — the master switch and the
+  port — are `remote:*` channels, and §1.4 puts that whole group out of reach.
 - **`terminalOwned`** (`terminal:write`, `resize`, `close`) — the id must be in this device's scope. This closes a real gap: only
   `terminal:open` and `close` touch `scope.terminals` today. Ids are `term-<uuid>` so it is not practically exploitable from the
   renderer, but the remote path makes the check explicit.
@@ -317,192 +395,219 @@ UI or the docs imply otherwise.
 
 Crypto is named Noise patterns in pure TypeScript over `@noble/{curves,ciphers,hashes}` — X25519, ChaCha20-Poly1305, HKDF-SHA256 —
 with entropy as an injected seam (`node:crypto` on the Mac, `expo-crypto` on the phone) so the package stays node-free. Pinned
-against the published Noise test vectors as fixtures. No libsodium, no native module, and **no post-quantum layer in v1**: a relay
-archiving ciphertext today plus a future quantum attacker could read old transcripts. Mixing in an ML-KEM-768 pre-shared key is a
-small later change; it is a named risk, not a v1 requirement.
+against the published Noise test vectors as fixtures. No libsodium, no native module, and **no post-quantum layer in v1**: a recorder
+sitting on the network and archiving ciphertext today, plus a future quantum attacker, could read old transcripts. Mixing in an
+ML-KEM-768 pre-shared key is a small later change; it is a named risk, not a v1 requirement (§9).
 
-**Pair with `Noise_XXpsk0_25519_ChaChaPoly_SHA256`.** The Mac shows a QR of about 170 characters:
+**Pair with `Noise_XXpsk0_25519_ChaChaPoly_SHA256`.** The Mac shows a QR of about 150 characters:
 
 ```
-muxcode://pair?v=1&r=<relay host>&c=<pairCode>&s=<mac static X25519 pub>&k=<psk>
+muxcode://pair?v=1&h=<host>&p=<port>&s=<mac static X25519 pub>&k=<psk>
 ```
 
-`pairCode` is a relay rendezvous slot: **90 seconds, single use, one slot per Mac at a time**. The `psk` is fresh per attempt and
-destroyed when the attempt completes or expires — **it is never persisted and never reused**; reconnect authentication comes from
-the pinned static keys, not from a long-lived shared secret. The QR carries no private key, no token and no session data.
+`h` is the address the Mac is reachable at on this network — an IPv4 literal, or its mDNS name when it has one — and `p` is the live
+port, whatever §2.2 actually bound. `v` is the protocol version, so an old phone fails with a sentence rather than a handshake error.
+`s` is the Mac's **public** static key, which the phone pins forever and which every later connection is authenticated against; it is
+the reason the address in `h` need not be trusted (§1.1). `k` is the pairing pre-shared key.
 
-Scan → claim the slot → XXpsk0, with the psk mixed at message 0 so both sides are authenticated against a hostile relay from the
-first byte → the phone aborts if the Mac's static key differs from the scanned one → both derive
+A pairing attempt is **one at a time, 90 seconds, single use** — a window on the Mac's own listener, where the relay design had a
+rendezvous slot. A socket that asks to pair while no attempt is open is closed 4401, which also means the pairing path does not exist
+for a stranger unless the owner is standing at the Mac with the dialog open. The `psk` is fresh per attempt and destroyed when the
+attempt completes or expires — **it is never persisted and never reused**; reconnect authentication comes from the pinned static keys,
+not from a long-lived shared secret. The QR carries no private key, no token and no session data.
+
+Scan → connect to `h:p` → the first byte says `pair` → XXpsk0, with the psk mixed at message 0 so both sides are authenticated from
+the first byte even against an on-path attacker → the phone aborts if the Mac's static key differs from the scanned one → both derive
 `sas = decimal6(HKDF(handshakeHash, "muxcode/remote/sas/v1"))`. The phone **displays** six digits; the Mac shows the device name,
-platform and relay-observed region, and asks the owner to **type** them, then press Confirm. Typing beats compare-and-tap because it
-defeats confirming without looking. Only then is the device written to the registry, granted read and prompt with **no
-capabilities**, and handed its relay device token and `pushKey = HKDF(handshakeHash, "muxcode/push/v1", 32)` inside the encrypted
-channel. Pairing writes an `ActivityEntry` and raises a desktop notification. The sheet says: do not show this code on a screen share.
+platform and **the address it connected from** — which is what a LAN gives us in place of the relay's observed region — and asks the
+owner to **type** them, then press Confirm. Typing beats compare-and-tap because it defeats confirming without looking. Only then is
+the device written to the registry and granted read and prompt with **no capabilities**. Nothing is handed back but the `welcome`:
+there is no device token to mint and, because there is no push (§6), no `pushKey` to derive. Pairing writes an `ActivityEntry` and
+raises a desktop notification. The sheet says: do not show this code on a screen share, and do not pair on a network you do not
+control.
 
 **Reconnect with `Noise_IK_25519_ChaChaPoly_SHA256`, every time.** One round trip, mutually authenticated, forward secret through
-fresh ephemerals. IK rather than KK because the phone's static key travels *encrypted* inside message 1: one relay route serves any
-number of devices, there is no device lookup before authentication, and a passive relay cannot tell which device is calling. The
-prologue is `"muxcode/remote/v1" ‖ PROTOCOL_VERSION ‖ connId`, binding the session to the relay-assigned connection so a relay cannot
-splice two sessions. The Mac accepts only a static key that is in the registry and not revoked; unknown and revoked fail
+fresh ephemerals. IK rather than KK because the phone's static key travels *encrypted* inside message 1: there is no device lookup
+before authentication, and an observer on the network cannot tell which device is calling. The prologue is
+`"muxcode/remote/v1" ‖ PROTOCOL_VERSION ‖ connId`, where `connId` is 16 random bytes the **Mac** sends as the first thing on an
+accepted socket. It costs one short write and it binds the handshake to this connection, so handshake bytes captured on one socket
+cannot be replayed onto another. The Mac accepts only a static key that is in the registry and not revoked; unknown and revoked fail
 identically, with no distinguishing error, and close 4403. Message 1's payload carries only `{v, deviceId, appVersion}` and never a
 secret, since IK's first payload has weak forward secrecy. There is deliberately **no stored per-device handshake counter**:
-freshness comes from the connection's ephemerals, and a stored integer would brick a restored phone and race its own notification
-extension.
+freshness comes from the connection's ephemerals and from `connId`, and a stored integer would brick a restored phone.
 
 ### 4.2 If someone photographs the QR
 
-They get a single-use 90-second slot and a psk. They can reach the handshake, and then they stall, because the Mac will not enrol
-them until the owner types a SAS they cannot see. If they win the race, the Mac shows *their* six digits while the owner's phone
-shows different ones: the mismatch is visible, the owner rejects, the slot burns, the attacker's static key is discarded, and the
-owner has learned that someone is watching.
+On a LAN this is at once a **narrower** risk and a **closer** one, and both halves are worth saying. Narrower: the attacker must be on
+the same network to reach the listener at all, and within the same 90 seconds, where a relay slot was claimable from anywhere on the
+internet. Closer: the people who can photograph a screen in the owner's room are mostly the people already on the owner's Wi-Fi.
+
+What the photograph gives them is host, port, the Mac's public key and the psk. **The psk no longer buys much** — its job was to make
+the handshake unreachable by anyone who had not scanned, and "unreachable" now excludes only the rest of the internet. So the control
+is the SAS, and it is worth stating exactly what it buys: **it converts "whoever reached the listener first with the psk" into "the
+device the owner is holding".** Nothing else in the pairing flow distinguishes those two.
+
+In practice: they can drive XXpsk0 to completion, and then they stall, because the Mac enrols nobody until the owner types six digits
+the attacker cannot see. If they win the race, the Mac shows *their* six digits while the owner's phone shows different ones: the
+mismatch is visible, the owner rejects, the attempt burns, the attacker's static key is discarded, and the owner has learned that
+someone on their network is watching — which is worth knowing for reasons well beyond MuxCode. If they lose the race, the attempt was
+single use and is already spent.
 
 ### 4.3 Revocation
 
-Settings › Remote › device › **Revoke** deletes the static key from the registry, zeroises the `pushKey`, closes the live socket with
-`bye{reason:'revoked'}` (4403), tells the relay to drop the token (§5.3: in memory, best-effort), and writes an `ActivityEntry`. The next IK handshake fails because
-the key is gone — there is no certificate revocation list and no token expiry to wait out. The phone wipes its secure store and its
-cache on that close code. Also provided: "Revoke all", a master **Remote access off** switch, and an automatic revoke after 30 days
-with no handshake. **Enforcement is cryptographic at the Mac**; the relay's list is defence in depth so a revoked device cannot burn
-connections.
+Settings › Remote › device › **Revoke** deletes the static key from the registry, closes the live socket with `bye{reason:'revoked'}`
+(4403), and writes an `ActivityEntry`. There is no token to tell anyone to drop, no server-side list, no certificate revocation list
+and no expiry to wait out: the next IK handshake fails because the key is gone, at the Mac, which is where enforcement was always
+meant to live. The phone wipes its secure store and its cache on that close code. Also provided: "Revoke all", a master **Remote
+access off** switch — which unbinds the listening socket entirely, so the feature stops existing on the network rather than merely
+refusing — and an automatic revoke after 30 days with no handshake.
 
 ### 4.4 Key storage
 
-- **Mac.** The static private key, the device registry and the relay token go through `ElectronBindings.encryptSecret`
-  (`safeStorage`, login-keychain-backed) into `<userData>/remote/identity.enc` and `devices.enc`, mode 0600 inside a 0700 directory.
+- **Mac.** The static private key and the device registry go through `ElectronBindings.encryptSecret` (`safeStorage`,
+  login-keychain-backed) into `<userData>/remote/identity.enc` and `devices.enc`, mode 0600 inside a 0700 directory.
   **Deliberately no `security` CLI, no `-w`/`-g`, no keychain read**: `CLAUDE.md` keeps keychain access attribute-only, and macOS
   here protects only *our own* blob, never Claude's items. Losing that blob — a new Mac, a keychain reset, a Migration Assistant
   move — forces every device to re-pair with physical access to the Mac, and the UI has to say so rather than showing a mysterious
   authentication failure.
-- **Phone.** Static private key, the pinned Mac static key, the relay host and the `pushKey` in `expo-secure-store`
-  (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`, `requireAuthentication: true`). Never `AsyncStorage`. The offline cache is sealed with
-  XChaCha20-Poly1305 under a key held in the secure store, so a device backup or a filesystem extraction yields nothing.
+- **Phone.** Static private key, the pinned Mac static key, and the last-known host and port in `expo-secure-store`
+  (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`, `requireAuthentication: true`). Never `AsyncStorage`. The address is not a secret, but it is kept
+  beside the key so the two cannot be edited apart. The offline cache is sealed with XChaCha20-Poly1305 under a key held in the secure
+  store, so a device backup or a filesystem extraction yields nothing.
 
 ---
 
-## 5. The relay, on Heroku
+## 5. The LAN transport
 
-### 5.1 Shape and endpoints
+### 5.1 The listener
 
-`apps/relay` (`muxcode-relay`): Node 22 and TypeScript, `node:http` plus `ws`, no framework, no ORM, no Redis, on the order of 400
-lines. **A byte pipe that understands nothing**: it never holds a key and never sees plaintext. It imports `@muxcode/protocol` only
-in its tests, because the runtime never parses a frame.
+`apps/desktop/src/main/remote/server.ts`: `ws` on a `node:http` server inside Electron main, no framework, on the order of 200 lines.
+It is not bound at all unless remote access is on; it is bound and unbound with that switch, closed on `before-quit`, and closed with
+`bye{reason:'sleep'}` on `powerMonitor 'suspend'`.
 
-```
-POST /v1/register        { macPub, sig(challenge) }            -> { macToken }   # once per Mac
-POST /v1/pair/claim      { code, devPub? }                     -> { room, ttl }  # 90 s, single use
-POST /v1/devices/issue   (mac auth) { deviceRef }              -> { devToken }   # minted after the SAS is confirmed
-POST /v1/devices/revoke  (mac auth) { deviceRef }              -> 204
-POST /v1/push            (mac auth) { token, platform, k, s, n, b } -> 202
-WS   /v1/socket?room=<id>&as=mac|device     # bearer token in Sec-WebSocket-Protocol, never in the URL
-```
+The pre-handshake surface is deliberately tiny, because §1.1 and §1.3 put it in reach of anything on the network: check the remote
+address against the allowed ranges (§2.2) → write `connId` → read one byte of mode (`pair` or `reconnect`) → read one
+fixed-length handshake message → sealed frames only, from then on. No path routing, no query-string parsing, no JSON decoded before
+the first sealed frame, and nothing a stranger sent is ever logged (§5.5). The upgrade path is `/` and carries no identifier: the
+relay design had that rule because a platform router logs paths, and it survives here for a different reason — a LAN observer reads
+the upgrade in the clear.
 
-`roomId = base64url(SHA256("muxcode/room" ‖ macPub))` — derived, never stored. The Mac holds one socket as `as=mac`; a pairing claim
-is forwarded to it as a control frame carrying only a code and a public key; the Mac runs XXpsk0 end to end, the owner types the SAS,
-the Mac mints the device token, and everything after that is end to end. Up to 8 devices per room, fanned out by the Mac. Tokens are
-**stateless HMACs** over `(role ‖ roomId ‖ deviceRef ‖ exp)` under one `RELAY_SECRET` held only by the relay: the Mac never sees it,
-so it cannot mint a token for itself, and a token stays valid across a dyno restart with no store behind it. `RELAY_ALLOWED_MACS` pins the owner's own Mac public key, so nobody else
-can register on their relay; for a one-person service that is the entire abuse story.
+What that buys, negatively, is most of the old §5: **no server to run, nothing to deploy, no dyno to cycle, no registration
+endpoint, no token to mint or rotate, no per-token rate limiting, no idle router to dodge, no ephemeral filesystem to design around,
+no third party holding anything, and no monthly cost.** What is left is a socket and the crypto above it.
 
-Limits: 160 KB maximum frame (the largest legitimate frame is a 64 KB blob chunk); 200 frames/s and 2 MB/s sustained per token;
-20 connections/min; 2 sockets per side per room, so a reconnect may overlap a dying socket but a third is refused; 5 pair claims/min
-per IP and per code. Close codes: 4401 unauthenticated, 4403 revoked, 4404 peer absent, 4408 idle, 4413 too large, 4429
-rate-limited. One unencrypted, explicitly untrusted `peer_online` / `peer_offline` control byte lets the phone say "Your Mac is
-offline" instead of spinning; it is a hint, never state.
+### 5.2 Why plain `ws://` is the right answer
 
-### 5.2 Heroku's three facts, and what they force
+The question every reader asks, so it gets a direct answer: there is no TLS on this link, and there should not be.
 
-Hosting is **Heroku**, one **Eco** dyno, a `Procfile` (`web: node dist/index.js`), the port taken from `process.env.PORT`, the Node
-version pinned in `engines`, secrets in **config vars**, deployed by pushing to the Heroku remote. A `Dockerfile` is kept so a small
-VPS with Caddy is a drop-in, and the relay host is a plain app setting, so swapping providers takes minutes and no app update.
+- **A certificate is not obtainable for the thing we are connecting to.** No public CA will issue for `192.168.1.24`, and a `.local`
+  name is no better. The alternatives are a self-signed certificate the owner installs as a **trusted root on their phone** — a root
+  certificate on a phone, to protect one socket, is a straight downgrade in the owner's overall security — or an ACME DNS-01 dance for
+  a real name pointed at a private address, which means public DNS describing the owner's network, a renewal that can silently break
+  pairing a year later, and a private key on disk anyway.
+- **Noise already provides everything TLS would.** Confidentiality and integrity per frame; mutual authentication against keys
+  **pinned at pairing**, which is strictly stronger than a CA's name check; forward secrecy from fresh ephemerals on every connection;
+  replay defence in the counter (§2.2). TLS on top would be a second, weaker authentication layer wrapped around the first, and
+  `ws://` is fine *precisely because* Noise authenticates and encrypts above it.
+- **What `ws://` does leak** is the upgrade request and its headers — an observer learns that something speaks WebSocket to that port.
+  §5.1 keeps identifiers out of it, and §1.1 accepts the metadata.
 
-Three Heroku behaviours shape the design, and every one of them has to be handled on both sides:
+So: no certificate, nothing to install on the phone, nothing to renew, and no expiry to be surprised by.
 
-1. **The router closes an idle WebSocket after 55 seconds.** So the heartbeat lives well under that: a WebSocket ping every
-   20 seconds, plus an **application-level `ping`/`pong` every 25 seconds inside the encrypted channel**. The app-level one is not
-   redundant — it is what detects a relay that holds the socket open while silently dropping frames. The relay's own idle close fires
-   at 50 seconds so the close code is ours (4408) and diagnosable, rather than the router's opaque one.
-2. **Dynos cycle at least daily, and on every deploy and config-var change.** A socket close is therefore *routine*, not an
-   incident. On `SIGTERM` the relay has 30 seconds: it closes every socket with 4408 so clients reconnect immediately instead of
-   waiting out a timeout. The Mac reconnects with jittered backoff (1 s → 60 s); the phone re-handshakes on next use. Because
-   resumption is resync-always and the relay holds no session state, a cycle costs exactly one cold sync.
-3. **The filesystem is ephemeral.** So the relay keeps **no database at all** (§5.3). That is a constraint that improved the design.
+### 5.3 iOS: Local Network permission and ATS
 
-An Eco dyno also sleeps after 30 minutes with no traffic and pays a few seconds of cold start on the next request. A held-open socket
-counts as traffic, so the dyno is awake whenever the Mac is connected; it sleeps only when the Mac is quit or asleep, which is
-already a state where remote control does not work. The cost is a slightly slow first connection of the day.
+- **Local Network permission.** iOS requires the user's permission for any connection to a LAN address.
+  `NSLocalNetworkUsageDescription` carries the string the system shows ("MuxCode connects to your Mac on this Wi-Fi network"), and
+  `NSBonjourServices` would list `_muxcode._tcp` if mDNS is ever added. The prompt appears on the first connection attempt, and a
+  **denied** permission surfaces as an ordinary connection failure with no distinguishing error — so the app must treat "cannot reach
+  the Mac on a network where it should be reachable" as possibly a denial, say so, and deep-link into Settings. That belongs in
+  Phase 4 and on a real device; the simulator does not model it faithfully.
+- **App Transport Security.** ATS blocks cleartext by default. `NSAllowsLocalNetworking = true` permits it to private addresses and
+  `.local` names **without** `NSAllowsArbitraryLoads`, which is the narrow key for exactly this case and the one to use. Whether ATS
+  applies at all depends on which networking layer React Native's `WebSocket` sits on in the shipping Expo SDK, so the Info.plist
+  declaration goes in and is **verified on a device** rather than assumed.
+- Also verified on a device in Phase 4: that a locked phone drops the socket and reconnects on unlock (§9), and that iOS's Private
+  Wi-Fi Address makes no difference here, because nothing is keyed on a MAC address.
 
-### 5.3 What it stores
+### 5.4 Networks where this does not work
 
-**Nothing on disk.** In memory only: `rooms: roomId → { mac?, devices }`, `pairings: code → { macWs, expiresAt }`, the rate-limit
-buckets (a one-hour window keyed by a hashed /24), and the in-memory revoked-ref set. In config vars: `RELAY_SECRET`,
-`RELAY_ALLOWED_MACS`, the APNs key and its identifiers, the FCM service account, and the log level.
+State these in the UI, not only here — most of them look like a bug in MuxCode and none of them is.
 
-Two consequences worth stating plainly:
+- **Client isolation (AP isolation).** Many café, hotel, airport and enterprise access points forbid traffic between clients, and home
+  routers usually do the same on their *guest* network. The Mac and the phone are both online and cannot see each other at all.
+  Nothing in this design fixes it. The phone must say "Your Mac is not reachable on this network", not "offline".
+- **Captive portals.** Before the portal is satisfied, DNS and most traffic are intercepted; after it, client isolation usually applies
+  anyway. A portal can also answer a `.local` lookup with its own address, which is one more reason the pinned key and not the name is
+  the trust anchor (§1.1).
+- **Different networks.** The phone on cellular while the Mac is on Wi-Fi, two SSIDs that do not bridge, or a VLAN between them: no
+  connection, by design.
+- **A full-tunnel VPN on either side.** The phone routes the Mac's private address into the tunnel and it never arrives. Split
+  tunnelling, an exclusion, or turning the VPN off is the answer — and a VPN *mesh* is the interesting case, because Tailscale turns
+  this limitation into the feature in §5.6.
 
-- **The push token lives on the Mac, not on the relay.** The phone sends its current APNs/FCM token over the encrypted channel on
-  each connect; the Mac keeps it in the encrypted device registry and passes it with each `/v1/push` call. The relay signs the APNs
-  JWT with the key in its config vars and forwards. So there is no token table to lose on a dyno cycle, and no device token sitting
-  on a server.
-- **The relay's revocation list is best-effort.** It is rebuilt by the Mac after a restart, and it is defence in depth only. Real
-  enforcement is the deleted static key in the Mac's registry (§4.3). If a durable server-side list is ever wanted, that is a Heroku
-  Postgres plan and roughly doubles the monthly bill — named, not built.
+These are the cost of the LAN decision. §5.6 is what to do if the owner tires of paying it.
 
-There is also, on purpose, **zero buffering of application frames**: if the peer is absent the relay answers `4404 peer absent` and
-the client retries. That makes "the relay never holds your data" a structural property rather than a promise, and it is why
-resumption is resync-always.
+### 5.5 What it logs
 
-### 5.4 What it logs
-
-Structured JSON to stdout: a minute-bucketed timestamp, `sha256(roomId)[0..8]`, the role, the close code, frame and byte counts, and
-an error class. **Never** frame bodies (`forward()` takes an `ArrayBuffer` and has no stringify path), tokens, push tokens, device
-names, `Authorization` headers, query strings, or raw IP addresses — only a hashed /24, and only in the in-memory rate-limit window.
-A CI test replays a scripted session and asserts the captured log contains no substring of the payload, the psk or a token; a
+Structured JSON into the app's own log: a minute-bucketed timestamp, the device ref's short hash, the role, the close code, frame and
+byte counts, and an error class. **Never** frame bodies, the psk, device names, or a full address — an address is bucketed to its /24
+exactly as the relay's was, because a log on the owner's own Mac is still a log and MuxCode's logs are the thing people attach to a bug
+report. A CI test replays a scripted session and asserts the captured log contains no substring of the payload or the psk; a
 regression there is the whole design failing, so it gets a test.
 
-One thing the relay does not control: **Heroku's router logs every request with its path and the client IP**, and `heroku logs` keeps
-a rolling buffer. That is why no identifier ever appears in a path or a query string — the device ref travels in the body, and the
-WebSocket token travels in `Sec-WebSocket-Protocol`. Anyone adding an endpoint must keep it that way.
+### 5.6 If a relay, or Tailscale, is ever added
 
-### 5.5 Cost
+The door is deliberately left open, and it costs nothing today, because **the protocol does not know what it is running over**. Noise
+authenticates the Mac's static key rather than a name or an address; the record layer needs an ordered byte stream and nothing else;
+resumption is resync-always, so a transport that drops a connection is already the normal case, not an exception.
 
-The Eco plan is $5/month for 1000 dyno hours shared across the account's Eco dynos; one dyno running continuously uses about 720 of
-them, so a single relay fits with room to spare. Bandwidth is not metered separately at this size — roughly 200 MB/day is nothing.
-FCM is free; APNs needs the Apple Developer enrolment that TestFlight needs anyway. So: **about $5/month, plus a domain the owner may
-already have, plus the yearly Apple fee.**
+- **Tailscale, or any WireGuard mesh, is the zero-code option.** The Mac keeps the same listener and the phone connects to the Mac's
+  tailnet address instead of its LAN address. The only change inside MuxCode is allowing `100.64.0.0/10` in §2.2's address check,
+  behind a setting that says plainly what it does. That restores access away from home with no new protocol, no server of ours, and a
+  mesh the owner already trusts or would not have installed.
+- **An optional relay** would be a byte pipe that holds no key and understands nothing — the shape the previous version of this
+  document specified in detail, parked in §8.1 rather than deleted. The app-facing change is a second entry in a transport list ("on this
+  network" or "through `<host>`") and a QR that carries a relay host instead of an address. What comes back with it is the hostile-relay
+  column of §1.1, including the metadata it sees and its ability to delay an approval until the Mac refuses it as stale.
+- **Either one brings back push** (§6), because a push notification needs a server that holds an APNs key and that Apple's gateway
+  will talk to.
+
+Both are out of scope until the LAN version has been lived with. Adding either is a phase, not a redesign: no frame changes, no policy
+changes, one transport seam and one Settings row.
 
 ---
 
-## 6. Push notifications
+## 6. Alerts and notifications
 
-The Mac is the only thing that knows a session needs approval, so it is the source. When a device has no live socket, the Mac posts
-to `/v1/push` and the relay forwards to APNs (token auth) or FCM v1. Relay-mediated rather than Expo Push, because Expo would insert
-a fourth party holding a device token when the relay already routes to that device; Expo Push is the documented fallback if APNs JWT
-signing proves annoying.
+**There is no push. Alerts exist only while the app is open and connected.** That is the honest consequence of having no server: a
+push has to come from something holding an APNs key that Apple's gateway will accept, reachable from the internet — which is exactly
+the hosted service this design removed. And a notification the phone could not act on, because the phone is not on the Mac's network,
+would be a buzz and a dead end.
 
-**What the Mac sends:** `{ token, platform, k: 'approval'|'question'|'limit'|'finished'|'error'|'routine', s: sessionRef, n: <count>,
-b: <≤180 B sealed blob> }`. `sessionRef` is an opaque 8-byte HMAC of the conversation id under a per-device key — stable, so
-notifications collapse per session, and meaningless to the relay. `b` is `{ conversationId, requestId, sessionTitle, toolLine,
-sentAt }` sealed with XChaCha20-Poly1305 under the pairing-derived `pushKey`.
+What exists instead:
 
-**What may be in the payload in transit: nothing descriptive.** The relay maps `k` to one of six fixed strings ("A session needs your
-approval", "Claude has a question", "An account hit its usage limit", "A session finished its turn", "A session stopped with an
-error", "A routine failed") and sends it with `mutable-content: 1`, `thread-id = sessionRef` and a time-sensitive interruption level.
-An iOS **notification service extension** then decrypts `b` **locally, with no network**, and rewrites the body to
-"Harbor · Bash: rm -rf build — needs approval", dropping blobs older than five minutes or with a `requestId` it has already seen.
-Decrypting locally is strictly better than opening a relay connection inside the extension's budget, because it still works when the
-Mac is asleep. On Android a background handler decrypts a data-plus-notification message and posts a local notification, with the
-honest caveat that Doze can delay it; after two failed data deliveries the relay falls back to the canned string so something still
-arrives. A test asserts the outgoing APNs/FCM body contains no session title, project name, conversation id or prompt text.
+- **Local notifications while connected.** The Mac's event stream already tells the phone everything a push would have said, so the
+  phone posts a **local** notification (`expo-notifications`, scheduled on the device — no push token, no APNs entitlement, no server)
+  for the same six kinds: a session needs approval, Claude has a question, an account hit its usage limit, a turn finished, a session
+  stopped with an error, a routine failed. Because it is local, the body is simply the real one — "Harbor · Bash: rm -rf build — needs
+  approval" — with no sealed blob, no notification service extension and no canned string to degrade to, and nothing descriptive
+  crosses a network that was not already carrying the transcript.
+- **The same firing rules**, derived from the `MuxEvent` stream exactly as before: `pendingPermissions` becoming non-empty with a
+  1.5 s debounce and then at most one per session per 60 s, a limit block, a turn finishing after more than two minutes running,
+  `phase: 'error'`, a routine failure. `SessionManager` needs no change and `sessions/notifier.ts` stays a desktop concern.
+- **The Approvals inbox and its badge are the mechanism**, as they always were. Permission cards are driven **only** by
+  `LiveSessionState.pendingPermissions` and never by a notification payload, so nothing can go stale into a wrong state; a vanished
+  request resolves to "already answered on your Mac" by construction.
+- **Lock-screen Deny survives, in a reduced form.** The notification is local and the socket is live, so the deny action answers
+  directly. It works while the app holds the socket, which in practice means while it is foregrounded or very recently backgrounded
+  (§9). **Allow still opens the app** — deliberate friction, so a locked phone plus a shoulder-surfer cannot approve a tool call.
 
-**Actions.** **Deny** is actionable from the lock screen, because deny is the safe direction and a stale deny is harmless.
-**Allow always opens the app** — deliberate friction, so a locked phone plus a shoulder-surfer cannot approve a tool call.
-
-**When it fires.** `pendingPermissions` becoming non-empty (1.5 s debounce so a quickly auto-approved call does not buzz, then at
-most one per session per 60 s), a limit block, a turn finishing after more than two minutes running, `phase: 'error'`, a routine
-failure. All of it is derived from the `MuxEvent` stream the remote service already receives, so `SessionManager` needs no change and
-`sessions/notifier.ts` stays a desktop concern. Permission cards on the phone are driven **only** by
-`LiveSessionState.pendingPermissions` and never by a push payload, so a stale notification resolves to "already answered on your Mac"
-by construction.
+**What the owner sees when the app is closed: nothing.** No banner, no badge, no record of what they missed beyond the Approvals list
+waiting for them when they next open the app — and the Mac's own desktop notifications firing at the keyboard as they always did. A
+session waiting on an approval simply waits. Say this where the owner will read it once, in Settings › Remote beside the master
+switch, rather than leaving them to infer it from silence: this feature is "pick up the phone and look", not "the phone taps you on the
+shoulder". The machinery that would change that — a relay, an APNs key, a sealed push blob and a notification service extension — is
+specified and parked in §8.1.
 
 ---
 
@@ -518,25 +623,34 @@ packages/protocol/        @muxcode/protocol — pure TS, no node/electron/react-
   src/deltas.ts           DeltaEncoder (startsWith-guarded) and DeltaExpander
   src/project.ts          the mobile projection: trimming, muxblob:// rewriting
   src/noise/              CipherState, SymmetricState, HandshakeState, XXpsk0, IK
-  src/crypto.ts           the record layer, SAS and pushKey derivation, the sealed push blob; injected randomBytes
-  src/client.ts           createRelayMux({ send, msgId? }): a MuxHandlers object over IPC_CHANNELS, plus receive/failAll/inflight
+  src/crypto.ts           the record layer and SAS derivation; injected randomBytes
+  src/client.ts           a MuxHandlers object over IPC_CHANNELS, plus receive/failAll/inflight
 packages/shared/          two additions, both extracted from the renderer so the clients cannot diverge:
   src/transcript/items.ts upsertItems, removeItems, applyItemsEvent — keeping the earlier/firstTs filter
   src/diff.ts             the pure half of the renderer's lib/diff.ts, for the mobile diff view
 apps/desktop/src/main/remote/
-  RemoteService.ts        relay dialer, pairing state machine, device registry, one RemoteSession per device
+  server.ts               the ws listener: bind/unbind, the address check, connId, the pre-handshake state machine
+  RemoteService.ts        listener lifecycle, pairing state machine, device registry, one RemoteSession per device
   RemoteSession.ts        handshake, frame codec, event pipeline, acks and backpressure, the msgId LRU
   dispatch.ts             createRemoteDispatch: { ch, args } -> policy + guards -> handlersFor('remote:<deviceId>')
-  devices.ts identity.ts blobs.ts terminalBridge.ts push.ts
+  devices.ts identity.ts blobs.ts terminalBridge.ts
 apps/desktop/src/main/ipc/dispatch.ts    dispatchChannel, extracted from registerIpc, called by both clients
-apps/relay/               Node 22 + ws, the blind forward, stateless HMAC tokens, Procfile, Dockerfile,
-                          tools/probe.ts — the headless "fake phone" used from Phase 2 onwards
+apps/desktop/tools/remote-probe.ts       the headless "fake phone": pairs, reconnects, streams, measures. Phase 2 onwards
 apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-secure-store, expo-camera,
-                          expo-local-authentication, expo-notifications + a native NSE, fflate, @noble/*
+                          expo-local-authentication, expo-notifications (local only), fflate, @noble/*
 ```
+
+There is **no `apps/relay`**: the workspace stays `apps/desktop`, `apps/mobile`, `packages/shared` and `packages/protocol`. The
+headless probe, which the relay design kept beside the server, is a script in `apps/desktop` because the thing it talks to is the
+desktop app.
 
 `ElectronBindings` gains `encryptSecret`, `decryptSecret` and `imageThumbnail` rather than the service graph importing `electron`, so
 the integration tests keep building the whole graph in plain node.
+
+**One naming debt, stated so nobody reads the code as a contradiction of §5.** Phase 0 landed before the LAN decision, so
+`packages/protocol` still carries relay-shaped names: `RemoteState.relayHost`, the `r=<relay>` comment on `PairingInvite.url`, and
+`createRelayMux`. They become `host` / `port` and `createRemoteMux` when the transport lands (Phase 1–2), together with the frame-level
+comments that mention a relay. This document is the authority in the meantime.
 
 The mobile app follows `DESIGN.md`'s system — the same tokens, Geist Sans and Geist Mono, dark-first — ported into a React Native
 token module; the renderer's Tailwind, Radix and Monaco stack does not cross over. It may look **richer** than the desktop:
@@ -554,15 +668,45 @@ Each phase is shippable on its own and each ends with something the owner can tr
 | Phase | Delivers |
 |---|---|
 | **0** | `packages/protocol` (frames, derived arg/result types, `REMOTE_POLICY` with the exhaustiveness check, the five guards, the subscription filter, both coalescers, the delta codec, the projection, blob refs), `ipc/dispatch.ts` extracted, `remote/dispatch.ts` driven by an **in-process loopback transport**, and the two `packages/shared` extractions. No network, no crypto, no phone. Done when an integration test walks every `IPC_CHANNELS` entry: each allowed channel returns the same value through the remote dispatch as through `handlersFor` directly, each `never` refuses with its reason, each `cap` refuses without the bit, every guard refuses its bad argument, and a streaming turn's deltas re-expand byte-identically. |
-| **1** | Noise XXpsk0 and IK in pure TS, the record layer, SAS and `pushKey` derivation. Done when the published test vectors pass and property tests reject a tampered byte, a reorder, a replay, a stale counter, an unknown or revoked static key, a spliced `connId` and a wrong psk. Cost of sealing measured on a phone-class engine. |
-| **2** | The relay on Heroku, and `RemoteService`/`RemoteSession` end to end. Done when the owner pairs the headless probe, types the SAS, watches a fake-CLI turn stream, reconnects, cold-syncs and revokes — plus a dyno restart, `4404 peer absent`, the frame cap, the app-level ping catching a frame-dropping relay, and a log with no plaintext in it. **The number the whole mobile experience hangs on is measured here, not assumed**: bytes per second and round-trip time for a long streaming turn on a throttled 3G profile, with and without the pipeline. |
-| **3** | The `remote` IPC group (7 methods, all `never` remotely), the `remote.state` event, two new `ActivityKind`s, Settings › Remote, the two-step pairing dialog, the devices list with per-capability switches and countdowns, `powerMonitor` suspend/resume and `before-quit`. `ARCHITECTURE.md` §4/§4c/§5.10/§5.20 and `DESIGN.md` §6.15 land in this same change. |
-| **4** | `apps/mobile`, read-only: camera pairing, secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache, Sessions and the Session transcript. Done on a real phone over cellular, with time-to-first-token, bytes per minute and battery measured. |
-| **5** | The write path and the Approvals inbox: composer, send/interrupt/queue, permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher and the full continue-on flow. Adversarial tests over the wire. |
-| **6** | Push: `/v1/push`, the canned strings, the Mac-side derivation and sealed blob, the iOS extension's local rewrite, the Android handler, collapse ids, badges, lock-screen Deny, deep links. |
-| **7** | The remaining views: Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. |
-| **8** | Terminal behind `shell`: the headless-xterm bridge, the network-less xterm WebView, the accessory key bar, snapshot-on-reattach. |
-| **9** | Hardening: control-lane padding, the elevated-action counter and audit entries, the `powerSaveBlocker` with its honest closed-lid copy, the hostile-relay simulator, the lost-phone drill, the privacy decision about the Expo prebuild artefacts, TestFlight, and **this document revised against what actually shipped**. |
+| **1** | **Crypto.** Noise XXpsk0 and IK in pure TS, the record layer, SAS derivation. Done when the published test vectors pass and property tests reject a tampered byte, a reorder, a replay, a stale counter, an unknown or revoked static key, a spliced `connId` and a wrong psk. Cost of sealing measured on a phone-class engine. |
+| **2** | **The LAN server, and the headless probe.** `server.ts` (bind, the private-address check, `connId`, the pre-handshake state machine, close codes, the ws ping plus the app-level ping, the idle close) and `RemoteService` / `RemoteSession` end to end: both handshakes, the event pipeline, acks and backpressure, the `msgId` LRU, the 90 s owner grace. Done when the probe pairs against a SAS typed in the harness, watches a fake-CLI turn stream, reconnects after a forced close, cold-syncs, is revoked, and is **refused from a non-private address**; plus the frame cap, the connection caps, and a log with no plaintext in it. **The numbers the mobile experience hangs on are measured here, not assumed**: bytes and round-trip time for a long streaming turn over Wi-Fi, with and without the pipeline, and the phone-side decode cost that is now the binding constraint instead of bandwidth. |
+| **3** | **Pairing, and Settings › Remote.** The `remote` IPC group (all `never` remotely), the `remote.state` event, two new `ActivityKind`s, the master switch, the port setting, the address shown as the phone will use it, the QR with a live address, the two-step pairing dialog with the typed SAS, the devices list with per-capability switches and countdowns, manual-address help, `powerMonitor` suspend/resume, `before-quit`, and re-rendering the QR when an interface changes. `ARCHITECTURE.md` §4/§4c/§5.10/§5.20 and `DESIGN.md` §6.15 land in this same change. |
+| **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache, Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac not listening", "Mac asleep" and "permission denied" each shown correctly rather than as a spinner. |
+| **5** | **The write path and the Approvals inbox:** composer, send/interrupt/queue, permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6. Adversarial tests over the wire. |
+| **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. |
+| **7** | **Terminal behind `shell`:** the headless-xterm bridge, the network-less xterm WebView, the accessory key bar, snapshot-on-reattach. |
+| **8** | **Hardening and TestFlight:** control-lane padding, the elevated-action counter and audit entries, the `powerSaveBlocker` with its honest closed-lid copy, a **hostile-LAN simulator** (an on-path proxy, an ARP-spoofed address, a wrong static key, a replayed handshake, a peer that holds the socket open and drops frames), the lost-phone drill, the privacy decision about the Expo prebuild artefacts, TestFlight, and **this document revised against what actually shipped**. |
+
+### 8.1 Parked: if a relay is ever added
+
+Not in the plan, kept because it was designed in detail and because §5.6 says it slots in behind the same protocol. Two phases' worth
+of work, and it changes no frame and no policy entry.
+
+**The relay.** `apps/relay` (`muxcode-relay`): Node 22 and TypeScript, `node:http` plus `ws`, no framework, no ORM, no Redis, on the
+order of 400 lines. A byte pipe that understands nothing: it never holds a key and never sees plaintext, and it imports
+`@muxcode/protocol` only in its tests. `POST /v1/register`, `/v1/pair/claim`, `/v1/devices/issue`, `/v1/devices/revoke`, `/v1/push`,
+and `WS /v1/socket?room=<id>&as=mac|device` with the bearer token in `Sec-WebSocket-Protocol` and never in the URL.
+`roomId = base64url(SHA256("muxcode/room" ‖ macPub))` — derived, never stored. Tokens are **stateless HMACs** over
+`(role ‖ roomId ‖ deviceRef ‖ exp)` under one `RELAY_SECRET` the Mac never sees, so a restart needs no store; `RELAY_ALLOWED_MACS`
+pins the owner's own Mac, which for a one-person service is the entire abuse story. Nothing on disk: rooms, pairings, rate-limit
+buckets keyed by a hashed /24, and a best-effort revoked-ref set, all in memory. **Zero buffering of application frames** — an absent
+peer is `4404` and the client retries — which is what makes "the relay never holds your data" structural rather than a promise, and it
+is why resumption is resync-always. One unencrypted, explicitly untrusted `peer_online` / `peer_offline` control byte, a hint and never
+state. Logs with no bodies, no tokens and no identifiers in any path, because a platform router logs paths.
+A hosted relay also drags its host's behaviour into the design — on Heroku it was a 55-second idle router, dynos cycling daily, and an
+ephemeral filesystem, which between them produced the heartbeat, "a socket close is routine, not an incident", and the no-database
+rule. Only the heartbeat survived onto the LAN. And §1.1 grows its hostile-relay column back: metadata, denial of service, a delayed
+approval the Mac refuses as stale, and no ability to read, forge, replay or pair.
+
+**Push.** `POST /v1/push` with `{ token, platform, k, s, n, b }`, the relay mapping `k` to one of six fixed strings and forwarding to
+APNs (token auth) or FCM v1. `sessionRef` is an opaque per-device HMAC of the conversation id, so notifications collapse per session
+and mean nothing to the relay. `b` is a ≤180 B blob — `{ conversationId, requestId, sessionTitle, toolLine, sentAt }` — sealed with
+XChaCha20-Poly1305 under `pushKey = HKDF(handshakeHash, "muxcode/push/v1", 32)` derived at pairing (§4.1 would derive it again), which
+an iOS **notification service extension** decrypts **locally, with no network**, rewriting the body to the real one and dropping blobs
+older than five minutes or with a `requestId` it has already seen. On Android a background handler does the same, with Doze delay as a
+stated caveat and the canned string as the fallback. The push token lives on the Mac in the encrypted registry, never on the server. A
+test asserts the outgoing APNs/FCM body contains no session title, project name, conversation id or prompt text. This is the only part
+of §11 that would change: it needs the Apple Developer enrolment's APNs key.
 
 ---
 
@@ -570,31 +714,32 @@ Each phase is shippable on its own and each ends with something the owner can tr
 
 State these in the UI, not only here. A feature that looks broken is worse than a feature that explains itself.
 
-- **A sleeping Mac means no remote control, and no notifications either.** A closed lid sleeps the Mac and no `powerSaveBlocker`
-  changes that. A sleeping Mac also generates no push, and because the relay stores nothing, there is no store-and-forward: from the
-  phone's point of view the event simply has not happened yet. The Mac sends `bye{reason:'sleep'}` on `powerMonitor 'suspend'` so the
-  phone can say "Your Mac is asleep" with a last-connected time instead of spinning, and reconnects on `'resume'`. An optional "keep
-  the Mac awake while a phone is connected" setting helps only with the lid open, and must say so.
-- **iOS kills background sockets within seconds.** The phone is push-driven, not connection-driven. Push latency belongs to APNs and
-  FCM, and is worse on Android under Doze — expect "I approved it four minutes late" sometimes. This is why the Approvals inbox is
-  built around `pendingPermissions` rather than around notifications.
-- **A relay outage stops remote control, and its worst failure is confident staleness rather than a crash.** The desktop app is
-  entirely unaffected, which is the containment that matters. On the phone, mitigations are: "Last synced HH:MM" on every screen, no
-  optimistic write that cannot be replayed, the `peer_online`/`peer_offline` hint so "Mac asleep" and "relay unreachable" are
-  distinguishable, a relay of a few hundred lines with no database so it redeploys in minutes, and the relay host as a plain setting
-  so a spare swaps in with no app update. A same-LAN direct transport over the identical Noise channel is designed and deliberately
-  not in the plan.
-- **Streaming a transcript to a phone is expensive.** A naive full-item stream is on the order of megabytes per minute. The
-  coalescer, the guarded append deltas, the trimmed tool results and the downscaled blobs should land roughly an order of magnitude
-  lower — but that is a hypothesis measured in Phase 2 with the headless probe, not a claim. A low-data mode that streams only
-  `session.state` and the newest assistant text is the fallback.
+- **It only works on the same network.** The phone has to be on the same LAN as the Mac, with peer-to-peer traffic allowed (§5.4).
+  Away from home remote control is not degraded, it is **absent**. So the app never shows a bare spinner: it names which of the three
+  states it is in — not on this network, the Mac is not listening (quit, or remote access switched off), the Mac is asleep — because
+  each has a different answer and a refused connect, a timeout and a `bye{reason:'sleep'}` distinguish them cheaply. Tailscale restores
+  access with one setting and no protocol change, and is not built (§5.6).
+- **A sleeping Mac means no remote control.** A closed lid sleeps the Mac and no `powerSaveBlocker` changes that. The Mac sends
+  `bye{reason:'sleep'}` on `powerMonitor 'suspend'` so the phone can say "Your Mac is asleep" with a last-connected time, and
+  reconnects on `'resume'`. An optional "keep the Mac awake while a phone is connected" setting helps only with the lid open, and must
+  say so. Because there are no notifications (§6), a sleeping Mac is simply silent: the work waits.
+- **No notifications when the app is closed, and iOS closes it quickly.** iOS suspends background sockets within seconds, so
+  "connected" means "on screen, or very recently backgrounded", and there is no push to fill the gap (§6). A phone in a pocket will
+  not tell the owner that a session is waiting; the Approvals inbox on open is the mechanism. **This is the single biggest thing the
+  LAN decision costs**, and the one to say out loud before anyone builds a habit around it.
+- **A locked phone drops the socket, and reconnecting is cheap.** One IK round trip plus a cold sync, which on a LAN is fast enough to
+  feel instant, and the 90-second owner grace keeps the phone's pty and git watches alive across a lock-screen blip (§2.5).
+- **Streaming a transcript to a phone is not free, but the constraint moved.** On a LAN the bytes are cheap; what hurts is the phone's
+  own JSON decoding, layout and battery. The coalescer, the guarded append deltas, the trimmed tool results and the downscaled blobs
+  stay for that reason, and a low-data mode that streams only `session.state` and the newest assistant text stays as the fallback —
+  measured in Phase 2 with the headless probe, not claimed.
 - **Losing the Mac's `safeStorage` blob means re-pairing every device**, in person. A keychain reset, a restore or a Migration
   Assistant move does it. The UI must say that rather than showing an authentication error.
-- **Fragile by design, degrading on purpose.** The notification extension's body rewrite is exactly the kind of trick an OS update
-  breaks — which is why it degrades to the canned string. The weakest single component is xterm in a WebView, which is why the
-  terminal is last and capability-gated. And an App Store submission would have to explain a remote-shell app, so plan on a
-  TestFlight-only life.
-- **No post-quantum protection in v1.** A relay archiving ciphertext today plus a future quantum attacker could read old transcripts.
+- **Fragile by design, degrading on purpose.** The weakest single component is xterm in a WebView, which is why the terminal is last
+  and capability-gated. And an App Store submission would have to explain a remote-shell app, so plan on a TestFlight-only life.
+- **No post-quantum protection in v1.** Someone recording ciphertext today, plus a future quantum attacker, could read old transcripts.
+  Collecting it now takes being on the owner's own network while they work, which is a genuinely smaller exposure than a server that
+  kept everything — but it is the same named risk, and an ML-KEM-768 hybrid psk is the same small later change.
 
 ---
 
@@ -607,15 +752,16 @@ Claude subscriptions are prohibited. The same page also does not prevent an end 
 Code binary with their own subscription, which is the lane MuxCode already sits in.
 
 Remote control is designed to stay in that lane. It touches no credential: the unmodified binary owns every token, sign-in, sign-out
-and setup are permanently `never` (§1.4), nothing reads the keychain, no config directory ever leaves the Mac, and the relay carries
-only ciphertext it cannot read. The honest framing is *a remote keyboard and screen for the owner's own Mac*. The residual risk is
-real anyway, and worth naming: a remote link is trivially shareable, so handing someone the phone is handing them the subscription,
-which **would** be sharing; and pushing usage across accounts from a phone is the most exposed thing in the whole app. The
-guardrails that keep it defensible are therefore not optional — one owner, one Mac (`RELAY_ALLOWED_MACS` pinned), never a
-multi-tenant relay, no invite links and no transferable pairing, a visible device count, remote access off by default, no automatic
-failover, and never remotely-triggered unattended scheduling. Expect that consumer terms do not positively bless any of this. The
-worst case is account action rather than a technical failure, the decision is the owner's, and the README's note on Anthropic's terms
-needs a sentence about remote control before any of this reaches a phone.
+and setup are permanently `never` (§1.4), nothing reads the keychain, no config directory ever leaves the Mac, and with no relay in
+the path **no byte of remote control leaves the network the Mac is on**. The honest framing is *a remote keyboard and screen for the
+owner's own Mac*. The residual risk is real anyway, and worth naming: handing someone the phone — and the Wi-Fi password — is handing
+them the subscription, which **would** be sharing; and pushing usage across accounts from a phone is the most exposed thing in the
+whole app. The guardrails that keep it defensible are therefore not optional: one owner, one Mac, no server and no account anywhere,
+no invite link and no transferable pairing (a device has to be in the room, with six digits typed at the Mac), a visible device count,
+remote access off by default, no automatic failover, and never remotely-triggered unattended scheduling. Being LAN-only is itself a
+guardrail — there is no link to hand out — and that is a reason to think twice before §5.6 ever relaxes it. Expect that consumer terms
+do not positively bless any of this. The worst case is account action rather than a technical failure, the decision is the owner's, and
+the README's note on Anthropic's terms carries the sentence about remote control that this asked for.
 
 ---
 
@@ -623,27 +769,36 @@ needs a sentence about remote control before any of this reaches a phone.
 
 | # | What | Why, and when it is needed |
 |---|---|---|
-| 1 | **An Apple Developer Program enrolment** (the paid one, about $99/year) | TestFlight, APNs token authentication, and the notification service extension. A free account re-signs the app every seven days, which makes it unusable in practice. Nothing in Phase 6 or Phase 9 ships without it. |
-| 2 | **A Heroku app**, Eco dyno, region chosen nearest the Mac | The relay. Every frame round-trips through it, so the region is a latency decision. Secrets go in config vars; a config-var change restarts the dyno, which is by now a routine event (§5.2). |
-| 3 | **An APNs authentication key** (a `.p8`, with its key id and team id), and an FCM service account if Android is in scope | Held only by the relay, as config vars, so there is one place to rotate. |
-| 4 | **A hostname** — the Heroku app's default domain is fine, a custom domain is nicer | It is a plain app setting on the Mac, so it can change later without an app update. |
-| 5 | **A phone to pair, and physical access to the Mac** | Pairing needs six digits typed at the Mac, and so does arming any capability. |
+| 1 | **An Apple Developer Program enrolment** (the paid one, about $99/year) — the owner has one | TestFlight, and a build that does not re-sign itself every seven days, which is what makes a free account unusable in practice. No APNs key and no notification service extension are needed now (§6); they come back only with a relay (§5.6). |
+| 2 | **A phone to pair, and physical access to the Mac** | Pairing needs six digits typed at the Mac, and so does arming any capability. |
+| 3 | **A Wi-Fi network where the Mac and the phone can see each other** | Same LAN, peer traffic allowed, no full-tunnel VPN in the way (§5.4). In practice, the owner's home network. |
+| 4 | **Ideally, a reserved DHCP lease for the Mac** | Not required — the phone copes with a moving address (§2.2) — it just stops the address moving in the first place. |
+
+**No hosted service, no relay app, no region to choose, no domain and no monthly cost.** The running cost of remote control is the
+Apple enrolment and nothing else.
 
 ### 11.1 Decisions still open
 
-- **iOS only, or Android as well?** The design is written for both, but Android costs an FCM service account, a second background
-  push path with Doze latency to measure, and a second store of secrets. iOS-only for v1 is a defensible cut.
-- **May the Expo prebuild artefacts be committed?** `ios/`, `android/` and `eas.json` carry the Apple team id, bundle identifiers
-  and provisioning references. `check:privacy` already walks the whole tree, so extending the check is not the work — deciding what
-  may be published is. Options: commit them with placeholders and keep real values in EAS secrets; gitignore `ios/` and `android/`
-  and rely on `expo prebuild --clean`; or keep the mobile app in a private repo depending on the public packages. **Decide before
-  Phase 4.**
+- **iOS only, or Android as well?** The design is written for both. Android no longer costs an FCM service account (there is no push
+  at all), but it still costs a second secure store, a second local-notification path and a second build to keep signed. iOS-only for
+  v1 remains a defensible cut.
+- **May the Expo prebuild artefacts be committed?** `ios/`, `android/` and `eas.json` carry the Apple team id, bundle identifiers and
+  provisioning references — and now also the Local Network and ATS declarations, which are harmless. `check:privacy` already walks the
+  whole tree, so extending the check is not the work; deciding what may be published is. Options: commit them with placeholders and
+  keep real values in EAS secrets; gitignore `ios/` and `android/` and rely on `expo prebuild --clean`; or keep the mobile app in a
+  private repo depending on the public packages. **Decide before Phase 4.**
 - **Does the `shell` capability ship at all?** `shell` and `bypass` together turn a lost phone into arbitrary code execution as the
   Mac's user. They can be built and left off by default, which is the plan, or `shell` can be dropped from v1 entirely and the
   Terminal screen omitted. That is a personal risk call, not an engineering one.
+- **A fixed port, or a random one shown in the UI?** The plan is fixed 7845 with an ephemeral fallback when it is taken, because a
+  predictable address is easier to type and to support. An owner who would rather not advertise a known port can invert that default;
+  it buys obscurity and nothing more, since §1.1 does not rely on the port being secret.
+- **Advertise over mDNS?** A `_muxcode._tcp` record would remove the typed address and survive a DHCP change, at the cost of
+  announcing the Mac's name and the port to everything on the network. Convenience against quiet; it is a later phase either way.
 - **Eight paired devices, or fewer?** Multiple devices (a phone plus a tablet, or a spare) is the thing that most resembles account
-  sharing if a device ever leaves the owner's hands.
-- **A same-LAN direct transport as a later phase?** The identical Noise channel over mDNS discovery with no relay in the path, so a
-  relay outage at home is survivable. Designed, deliberately not in the plan.
+  sharing if a device ever leaves the owner's hands. Being LAN-only makes a stray device less *reachable*, not less trusted.
+- **Tailscale mode, or an optional relay, later?** §5.6 costs one address range behind a setting for the first and a phase for the
+  second. The question is whether access away from home is wanted enough to give up "it cannot be reached from outside this network" as
+  a property.
 - **Staying awake.** Is the owner willing to run a clamshell or caffeinated setup when they expect to use this, or does the app ship
   the "keep the Mac awake" setting and accept that it only helps with the lid open?
