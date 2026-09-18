@@ -22,9 +22,9 @@
 //    may legitimately end in a zero byte, so every plaintext carries a 2-byte pad length. Two bytes on every frame is the price of
 //    not having a second framing rule for compressed frames.
 //
-// LAN-only (no relay): the network attacker is someone on the same Wi-Fi rather than a hostile relay, and plain `ws://` is fine
-// precisely because this layer authenticates and encrypts above it. Nothing in the format changes; there is simply nobody in the
-// middle who was ever trusted with metadata.
+// LAN-only: the network attacker is someone on the same Wi-Fi, and plain `ws://` is fine precisely because this layer
+// authenticates and encrypts above it (docs/REMOTE.md §5.2). Nothing in the format depends on what carries it, which is also why
+// §5.6's door stays open at no cost.
 
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -296,8 +296,8 @@ export function deriveSas(handshakeHash: Uint8Array): string {
 /**
  * `muxcode://pair?v=1&h=<host>&p=<port>&s=<mac static pub>&k=<psk>` — about 130 characters, which scans instantly at 240 px.
  *
- * LAN-only: the Mac is the WebSocket server, so the invite carries **where to connect** (`h`, `p`) rather than a relay host and a
- * rendezvous slot. Everything else is unchanged: `s` is the Mac's *public* static key, which the phone pins for every later IK
+ * LAN-only: the Mac is the WebSocket server, so the invite carries **where to connect** — `h` is the address it is reachable at on
+ * this network and `p` the port it actually bound. `s` is the Mac's *public* static key, which the phone pins for every later IK
  * handshake, and `k` is a psk that is fresh per attempt, never persisted and never reused. No private key, no token, no session data.
  *
  * The invite is the primary discovery path; typing `host:port` (see `parseHostPort`) is the fallback for a camera that will not
@@ -317,10 +317,11 @@ export interface PairingInvite {
 export const PAIRING_URL_SCHEME = 'muxcode';
 export const PAIRING_URL_PREFIX = `${PAIRING_URL_SCHEME}://pair?`;
 /**
- * The port the Mac listens on by default. Nothing depends on it — the invite always states the port, and the Mac may have had to
- * take another — but a manual entry can default to it.
+ * The port the Mac listens on by default (docs/REMOTE.md §2.2, §11.1). Nothing depends on it — the invite always states the port,
+ * and the Mac may have had to take an ephemeral one instead — but a manual entry defaults to it, and a predictable address is
+ * easier to type and to support. Never privileged, and never opened to the internet by the app.
  */
-export const REMOTE_DEFAULT_PORT = 51789;
+export const REMOTE_DEFAULT_PORT = 7845;
 /** A QR longer than this stops scanning reliably at the size the pairing sheet shows it. */
 export const PAIRING_URL_MAX_CHARS = 200;
 
@@ -391,7 +392,7 @@ export function parsePairingInvite(text: string): InviteParse {
   return { ok: true, invite: { version, host, port, staticKey, psk } };
 }
 
-/** The manual fallback: `192.168.1.24:51789`, `tempo.local`, `[fe80::1%25en0]:51789`. Only useful once a device is already paired. */
+/** The manual fallback: `192.168.1.24:7845`, `tempo.local`, `[fe80::1%25en0]:7845`. Only useful once a device is already paired. */
 export function parseHostPort(text: string, defaultPort = REMOTE_DEFAULT_PORT): { host: string; port: number } | null {
   const trimmed = text.trim();
   if (trimmed === '') return null;

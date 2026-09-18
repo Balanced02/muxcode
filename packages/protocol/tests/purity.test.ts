@@ -52,6 +52,9 @@ describe('packages/protocol purity', () => {
     const offenders: string[] = [];
     for (const file of files) {
       for (const spec of specifiers(readFileSync(file, 'utf8'))) {
+        // Relative specifiers are this package's own modules and can never be a host builtin. Skipping them is not a loophole, it
+        // is the difference between `from 'crypto'` and `from './crypto'` — and this package owns a `crypto.ts`.
+        if (spec.startsWith('./') || spec.startsWith('../')) continue;
         if (banned.test(spec)) offenders.push(`${file.slice(srcDir.length + 1)} -> ${spec}`);
       }
     }

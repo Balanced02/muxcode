@@ -1,7 +1,7 @@
 // Byte helpers for the crypto layer. Pure TS, no host globals.
 //
 // Why hand-rolled UTF-8 and base64url instead of TextEncoder/atob: this file runs in Electron main, in Hermes on the phone and in
-// the relay's tests, and Hermes has historically shipped without TextEncoder and with a partial URL implementation. A record layer
+// the headless probe, and Hermes has historically shipped without TextEncoder and with a partial URL implementation. A record layer
 // that throws "TextEncoder is not defined" on a phone is a worse outcome than sixty lines of well-tested encoding, and the
 // alternative (a polyfill) would be one more thing the mobile build has to remember to load before the first frame is sealed.
 

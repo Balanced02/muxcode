@@ -27,6 +27,7 @@
   "include": [
     "src/main/**/*",
     "src/preload/**/*",
+    "tools/**/*",
     "../../packages/shared/src/**/*",
     "../../packages/protocol/src/**/*",
     "tests/unit/**/*",

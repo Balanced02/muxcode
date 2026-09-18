@@ -1,0 +1,181 @@
+// The event pipeline over the real socket (docs/REMOTE.md §2.4, §2.5): a fake-CLI turn streaming to the probe as it runs, the
+// append deltas rebuilding the transcript byte for byte, the subscription filter, and what happens when the phone stops acking.
+//
+// This is where Phase 2's numbers come from. Each test prints a `[measured]` line — time to the first streamed item, bytes for a
+// whole turn, frames per turn — because the mobile budget of §9 is supposed to be measured here rather than assumed, and because
+// the binding constraint on a LAN is the phone's own decoding rather than the bandwidth.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { WINDOW_BYTES } from '@protocol/frames';
+import type { ChatItem } from '@shared/chat';
+import { measured, startHarness, seedProject, waitFor, type RemoteHarness } from './harness';
+
+let h: RemoteHarness;
+
+beforeEach(async () => {
+  // A turn that really streams: the fake CLI's `slow` scenario replies word by word, which is what the delta encoder sees from a
+  // real one. The default reply arrives inside a single flush window and would only ever produce `put` deltas.
+  h = await startHarness({ claudeEnv: { FAKE_CLAUDE_SLOW_MS: '900', FAKE_CLAUDE_SLOW_TICK_MS: '60' } });
+});
+
+afterEach(async () => {
+  await h?.cleanup();
+});
+
+/** The items the phone holds for a conversation, by id, so they can be compared with the desktop's own. */
+function byId(items: readonly ChatItem[]): Map<string, ChatItem> {
+  return new Map(items.map((i) => [i.id, i]));
+}
+
+describe('streaming a turn', () => {
+  it('streams while the turn runs, and the deltas re-expand to the desktop\'s own items byte for byte', async () => {
+    await h.startRemote({ clock: 'real' });
+    const { conversationId } = await seedProject(h);
+    fs.writeFileSync(path.join(h.home.home, '.claude', '.fake-scenario'), 'slow');
+    const { probe } = await h.pair();
+
+    // The cold sync of §2.5: open the conversation, then subscribe. `conversations.open` is authoritative and the stream is applied
+    // on top of it, which is exactly the order the phone will use.
+    const opened = await probe.api.conversations.open(conversationId, { limit: 60 });
+    probe.seed(conversationId, { items: opened.items, earlier: opened.earlier });
+    probe.subscribe({ focus: conversationId });
+
+    const ops = { put: 0, append: 0 };
+    let itemFrames = 0;
+    probe.on((f) => {
+      if (f.t !== 'items') return;
+      itemFrames++;
+      for (const d of f.deltas) ops[d.op]++;
+    });
+
+    const before = probe.stats;
+    const startedAt = Date.now();
+    probe.markSent();
+    await probe.api.conversations.send(conversationId, 'Summarise the layout pass in a couple of sentences');
+
+    await waitFor(() => probe.items(conversationId).some((i) => i.kind === 'turn_result'), "the turn to finish on the phone", 30_000);
+    const turnMs = Date.now() - startedAt;
+    // The desktop keeps flushing for a beat after `turn_result`; give the last `items` frame time to land before comparing.
+    await new Promise((r) => setTimeout(r, 400));
+
+    // The guarded append is what makes a streaming reply cheap; a turn that produced none would mean the encoder never fired.
+    expect(ops.append).toBeGreaterThan(0);
+    expect(itemFrames).toBeGreaterThan(3);
+
+    const desktop = byId((await h.api.conversations.open(conversationId)).items);
+    const phone = byId(probe.items(conversationId));
+    let compared = 0;
+    for (const [id, item] of phone) {
+      const mine = desktop.get(id);
+      if (!mine) continue;
+      // Byte for byte, not merely deep-equal: the expander rebuilds an item by spreading the previous one, so even the key order
+      // survives — which is what keeps the delta codec from leaking upward into a second contract (§2.4 step 3).
+      expect(JSON.stringify(item), `item ${id} (${item.kind})`).toBe(JSON.stringify(mine));
+      compared++;
+    }
+    expect(compared).toBeGreaterThanOrEqual(3);
+    expect(phone.size).toBe(desktop.size);
+    const reply = [...phone.values()].find((i) => i.kind === 'assistant_text');
+    expect(reply && 'text' in reply ? reply.text.length : 0).toBeGreaterThan(20);
+
+    // `session.state` is never filtered out: it drives every badge and the Approvals inbox (§2.4 step 1).
+    expect(probe.events.some((e) => e.type === 'session.state' && e.state.conversationId === conversationId)).toBe(true);
+
+    const bytes = probe.stats.bytesIn - before.bytesIn;
+    const frames = probe.stats.framesIn - before.framesIn;
+    measured(
+      `one streaming turn: first item ${probe.firstStreamedItemMs} ms after send · ${turnMs} ms end to end · ` +
+        `${bytes} bytes in over ${frames} frames (${ops.put} put, ${ops.append} append deltas) · ${probe.stats.bytesOut - before.bytesOut} bytes out`,
+    );
+    expect(probe.firstStreamedItemMs).toBeLessThan(5_000);
+  }, 60_000);
+
+  it('sends nothing for a conversation the device is not watching, and still sends its state', async () => {
+    await h.startRemote({ clock: 'real' });
+    const { projectId, conversationId, accountId } = await seedProject(h);
+    const other = await h.api.conversations.create(projectId, { accountId });
+    const { probe } = await h.pair();
+    probe.subscribe({ focus: conversationId });
+
+    // A turn started at the Mac, in a conversation the phone is not looking at.
+    await h.api.conversations.send(other.id, 'Plan the layout pass');
+    await waitFor(
+      () => h.events.some((e) => e.type === 'session.items' && e.conversationId === other.id && e.items.some((i) => i.kind === 'turn_result')),
+      "the window's turn",
+      30_000,
+    );
+    await new Promise((r) => setTimeout(r, 300));
+
+    // Its transcript is scoped away before it ever reaches the socket, but its state is not: the phone still shows the session as
+    // busy, and the Approvals inbox still works for it (§2.4 step 1).
+    expect(probe.items(other.id)).toHaveLength(0);
+    expect(probe.events.some((e) => e.type === 'session.state' && e.state.conversationId === other.id)).toBe(true);
+  }, 60_000);
+});
+
+describe('backpressure', () => {
+  it('holds the yielding lanes when the phone stops acking, keeps answering on the reserved ones, and resumes on the next ack', async () => {
+    await h.startRemote({ clock: 'real' });
+    const { conversationId } = await seedProject(h);
+    const { probe, deviceId } = await h.pair();
+
+    // A terminal is the cheapest way to produce a few hundred kilobytes of `term`-lane traffic. `shell` is the capability §3.2 puts
+    // it behind, and the ownership the guard checks is the owner scope's, which the harness stands in for.
+    await h.arm(deviceId, { shell: true });
+    const { terminalId } = await probe.api.terminal.open(conversationId, { cols: 80, rows: 24, kind: 'shell' });
+    h.ownTerminal(terminalId);
+    probe.subscribe({ focus: conversationId, terminals: [terminalId] });
+
+    // Count what the shell produced and what actually reached the phone, so the assertion is "the Mac held output back" rather than
+    // a byte threshold that would only be true on one machine.
+    let produced = 0;
+    let arrived = 0;
+    h.services.onEvent((e) => {
+      if (e.type === 'terminal.data' && e.terminalId === terminalId) produced += e.data.length;
+    });
+    probe.on((f) => {
+      if (f.t === 'ev' && f.e.type === 'terminal.data') arrived += f.e.data.length;
+    });
+
+    probe.setAutoAck(false);                       // the phone stops acking: the Mac's 256 KB window fills and stays full
+    const before = probe.stats.bytesIn;
+    // Twelve 50 KB bursts of base64 — incompressible, so the record layer's DEFLATE cannot shrink them and 600 KB on the wire really
+    // is 600 KB. A quarter of a second apart, so the coalescer does not merge them into one frame above the 160 KB cap.
+    const total = 12 * 50_001;
+    await probe.api.terminal.write(terminalId, "i=0; while [ $i -lt 12 ]; do head -c 50000 /dev/urandom | base64 | tr -d '\\n' | head -c 50000; echo; sleep 0.3; i=$((i+1)); done\n");
+    await waitFor(() => produced >= total, 'the shell to produce its output', 40_000);
+
+    let last = -1;
+    let stable = 0;
+    await waitFor(() => {
+      const now = probe.stats.bytesIn;
+      stable = now === last ? stable + 1 : 0;
+      last = now;
+      return stable >= 25;                          // half a second with nothing arriving: the window is full, not the shell slow
+    }, 'the stream to stall against a full window', 30_000);
+
+    const stalled = probe.stats.bytesIn - before;
+    const arrivedAtStall = arrived;
+    expect(arrived).toBeGreaterThan(64 * 1024);     // it streamed…
+    expect(arrived).toBeLessThan(produced);         // …and then the `term` lane gave way, holding the rest (§2.5)
+    expect(stalled).toBeLessThan(WINDOW_BYTES * 1.6);
+
+    // `ctrl` and `rpc` hold a reserve and never yield: an approval and its answer must not queue behind transcript bytes (§2.5).
+    const answeredAt = Date.now();
+    expect((await probe.api.app.getInfo()).name).toBe('MuxCode');
+    const rpcMs = Date.now() - answeredAt;
+    expect(rpcMs).toBeLessThan(5_000);
+    expect(probe.closed).toBe(false);
+
+    // One ack is enough, because it is cumulative: the lanes come back in the reverse of the order they gave way in.
+    probe.setAutoAck(true);
+    await waitFor(() => arrived >= produced, 'the held lane to drain once the ack lands', 30_000);
+
+    measured(
+      `backpressure: ${stalled} sealed bytes reached the phone before the ${WINDOW_BYTES} B window filled ` +
+        `(${arrivedAtStall} of ${produced} raw bytes had arrived), rpc still answered in ${rpcMs} ms, and all ${produced} arrived after one ack`,
+    );
+    await probe.api.terminal.close(terminalId);
+  }, 60_000);
+});

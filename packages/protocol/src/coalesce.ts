@@ -1,5 +1,5 @@
 // The event pipeline's first two stages: which events a device gets, and how they merge while a flush is pending (docs/REMOTE.md §2.4).
-// Pure TS, no timers: the caller owns the clock, so the same code runs in main, in a test and in the relay's probe.
+// Pure TS, no timers: the caller owns the clock, so the same code runs in main, in a test and in the headless probe.
 //
 // `SessionManager` already coalesces `session.items` at STREAM_FLUSH_MS (33 ms) and that cadence is untouched. This is the second,
 // per-device stage: 125 ms on the focused conversation, 1 s elsewhere, nothing while the phone says it is backgrounded. A merged
@@ -43,6 +43,10 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
   switch (e.type) {
     case 'menu':
     case 'login.changed':
+      return undefined;
+    // The listener's own state — which devices are paired, what they may do, whether a pairing window is open. The whole `remote`
+    // group is `never` in the policy, so a phone can neither read nor change any of it (REMOTE.md §1.4).
+    case 'remote.state':
       return undefined;
 
     case 'session.items':

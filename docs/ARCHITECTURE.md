@@ -991,6 +991,15 @@ export interface MuxApi {
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
   };
+  remote: {                                                            // §5.20, docs/REMOTE.md — every channel is `never` remotely
+    getState(): Promise<RemoteState>;
+    setEnabled(on: boolean): Promise<RemoteState>;                     // the master switch: binds or unbinds the listening socket
+    beginPairing(): Promise<RemotePairingInvite>;                      // a single-use 90 s window; the renderer draws the QR from `url`
+    confirmPairing(attemptId: string, sas: string): Promise<RemoteState>;   // the six digits the owner TYPED; a mismatch burns the attempt
+    devices(): Promise<RemoteDeviceView[]>;
+    setCapabilities(deviceId: string, caps: Partial<RemoteCaps>): Promise<RemoteDeviceView>;   // arming restarts the 8 h expiry
+    revokeDevice(deviceId: string): Promise<void>;                     // deletes the pinned key and closes the live socket
+  };
   onEvent(cb: (e: MuxEvent) => void): () => void;
   /** Absolute path of a dropped File (Electron webUtils.getPathForFile, preload-local; '' when unknown). */
   pathForFile(file: File): string;
@@ -1015,6 +1024,7 @@ export type MuxEvent =
   | { type: 'routines.changed'; routines: RoutineView[] }             // after every change, run and skip (§5.17)
   | { type: 'browser.profiles'; profiles: BrowserProfile[] }           // §5.19: the profile list changed (not for lastUsedAt)
   | { type: 'browser.status'; status: BrowserProfileStatus }           // a profile's Chrome started, stopped, failed, or its tabs changed
+  | { type: 'remote.state'; state: RemoteState }                        // §5.20: the listener, the pairing window and the paired devices
   | { type: 'menu'; action: MenuAction };                                // native application menu item (§5.10)
 
 // native application menu (§5.10)
@@ -1038,7 +1048,7 @@ export function splitChannel(channel: IpcChannel): { group: MuxApiGroup; method:
 The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a method to a `MuxApi` group means adding its channel string
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
 (`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 27, git 8,
-files 3, activity 1, terminal 4. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`, §5.8, and `listModels`, §5.5/§5.8.)
+files 3, activity 1, terminal 4, remote 7. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`, §5.8, and `listModels`, §5.5/§5.8.)
 
 Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
 `files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
@@ -2286,7 +2296,10 @@ export function createEventSender(targets: () => EventTarget[]): (e: MuxEvent) =
 // services.ts (no electron import: index.ts passes the Electron pieces; tests build the whole graph in node)
 export interface ElectronBindings { appVersion: string; platform: string; openExternal(url: string): Promise<void>;
   pickDirectory(): Promise<string | null>; revealPath(path: string): void; copyText(text: string): void;
-  trashItem(path: string): Promise<void> /* shell.trashItem: files.remove */ }
+  trashItem(path: string): Promise<void> /* shell.trashItem: files.remove */;
+  // safeStorage, base64. The only way remote control puts a secret on disk (§5.20, docs/REMOTE.md §4.4); nothing else may call them,
+  // and neither ever touches a Claude keychain item (§0 rule 4 stays attribute-only).
+  encryptSecret(plain: string): string; decryptSecret(cipher: string): string }
 export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
@@ -2300,13 +2313,13 @@ export interface Services {
   home; userData; settingsStore: JsonStore<AppSettings>; settings(): AppSettings; updateSettings(patch): Promise<AppSettings>;
   baseEnv(): Env; binary(): BinaryInfo; gitBinary: string;
   git; files; repos; activity; login; accounts; usage; store; index; sessions; toolImages; browserProfiles; agentBrowser; terminals; routines;
-  prompts; electron;
+  prompts; remote /* RemoteService, §5.20 */; electron;
   onEvent(cb: (e: MuxEvent) => void): () => void;            // every MuxEvent for the renderer
   notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to each window load
   handlersFor(owner: string): MuxHandlers;                     // one handlers object per renderer webContents (owner = webContents id)
   releaseOwner(owner: string): Promise<void>;                  // unwatch its git refs, close its terminals (reload / crash / destroy); idempotent
-  start(): void;                                               // usage.start()
-  dispose(): Promise<void>;                                    // quit sequence, idempotent
+  start(): void;                                               // usage.start(), routines.start(), remote.start() (never awaited)
+  dispose(): Promise<void>;                                    // quit sequence (remote first, so every phone gets a `bye`), idempotent
 }
 export async function createServices(o: CreateServicesOptions): Promise<Services>;
 
@@ -2956,6 +2969,42 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
   reload action wins); `tabs`, `select_tab`, `close_tab`, `open_tab` without a URL → none; every page tool → the current tab's top-level site
   (none without a tab or on a non-web page, where the tool refuses to run). Approval is per top-level site, like Claude in Chrome: an approved
   page's cross-site iframes and the requests its scripts make are covered by that approval.
+
+---
+
+### 5.20 Remote control (`remote/*`, `@muxcode/protocol`)
+
+**`docs/REMOTE.md` is the contract.** Read §1 and §3 of it before touching anything here. What follows is only the module shape;
+every rule, threat and number lives there.
+
+Remote control is **LAN-only**: the desktop app runs a WebSocket listener on the local network and the owner's phone connects
+straight to it over `ws://`, with Noise authenticating and encrypting above the socket. There is no relay, no hosted service and no
+push. The listener is not bound at all unless `settings.remoteEnabled` is on.
+
+```ts
+// main/remote/ — the Mac's half. @muxcode/protocol holds everything both ends share (frames, policy, guards, Noise, the record
+// layer, the per-connection state machine); nothing below restates any of it.
+RemoteService          // §5.20's entry point: Services.remote, created by createServices, dispose() awaited in the quit sequence.
+                       //   owns the identity, the registry, the pairing window, the listener and one session per live connection;
+                       //   emits `remote.state`; start/stop with the master switch and with powerMonitor suspend/resume.
+server.ts              // the `ws` listener: bind (dual-stack `::`, ephemeral fallback), the private-address allowlist, the
+                       //   connection id, one mode byte and one Noise message, the 20 s WebSocket ping, the close codes.
+RemoteSession.ts       // one connection: the event pipeline (filter -> coalesce -> project -> delta), the request path with the
+                       //   per-channel token buckets and the msgId replay, blob chunks, and which lanes yield.
+dispatch.ts            // createRemoteDispatch: { ch, args } -> REMOTE_POLICY + the guards -> dispatchChannel(handlersFor('remote:<id>'))
+identity.ts devices.ts // the Mac's static key pair and the device registry, both through ElectronBindings.encryptSecret
+pairing.ts             // the 90-second single-use window, the claim, and the six digits the owner types
+addresses.ts blobs.ts  // the allowlist and the address the QR carries; muxblob:// refs served per connection
+secretFile.ts log.ts   // 0600-in-0700 encrypted files; the structured log (no bodies, no names, an address bucketed to its /24)
+```
+
+**The two rules the rest of the app depends on.** A phone's call never goes through `ipcMain`, so `registerIpc`'s `isTrustedSender`
+check is untouched; and it runs the *same* `dispatchChannel` and the *same* handlers a window does, so every guard in §5.10 applies
+to it for free. The `remote` IPC group itself is `never` in `REMOTE_POLICY`: a paired device can neither pair a second one nor arm
+its own capability (REMOTE.md §1.4).
+
+**Owner scopes.** A device's handlers are `handlersFor('remote:<deviceId>')`, so its git watches and terminals are its own and
+`releaseOwner` cleans them up — after a **90-second grace**, so a lock-screen blip does not kill a pty. Revocation releases at once.
 
 ---
 

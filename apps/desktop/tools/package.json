@@ -1,0 +1,6 @@
+{
+  "//": "tools/ is ESM, so `node tools/remote-probe.ts` parses as a module instead of being reparsed as one. Not a workspace: the root globs are apps/* and packages/*, and electron-builder ships only out/**.",
+  "name": "muxcode-tools",
+  "private": true,
+  "type": "module"
+}

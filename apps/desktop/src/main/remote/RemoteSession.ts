@@ -1,0 +1,576 @@
+// One live connection to one paired device, on the Mac's side (docs/REMOTE.md §2.1–§2.5).
+//
+// The handshake is done by the time this exists: it is handed a `RecordChannel` and a socket, and from here on every byte in either
+// direction is sealed. The parts of a connection that are the same at both ends — sealing and opening records, the window, the
+// heartbeat and the idle close — live in `@protocol/session` and are driven identically here and by the headless probe. What is
+// left in this file is the half that is genuinely the Mac's:
+//
+//   - the event pipeline (filter, coalesce, project, delta-encode) that turns `services.onEvent` into `ev` and `items` frames;
+//   - the request path: the policy dispatch, the per-channel token buckets and the `msgId` replay;
+//   - serving a blob ref;
+//   - which lanes hold off while the window is full, and when to give up and ask for a resync instead.
+//
+// It holds no keys, makes no policy decisions (remote/dispatch.ts does) and never touches a service directly (the handlers do).
+//
+// Two things are worth reading before changing them:
+//
+//  1. **A record failure is fatal and silent.** A bad tag, a counter gap, a reorder or a body that is not JSON tears the connection
+//     down with no detail on the wire (§2.2). There is nothing to negotiate: the peer either holds the keys or does not.
+//  2. **Resumption is resync-always.** There is no replay buffer on either side, because append-deltas are per-connection state and
+//     replaying them into a fresh connection corrupts the transcript. A device that reconnects cold-syncs through ordinary calls.
+
+import { BLOB_CHUNK_BYTES, chunkAt } from '@protocol/blobs';
+import { EventCoalescer, filterEvent, flushIntervalMs, type SessionItemsEvent, type Subscription } from '@protocol/coalesce';
+import { DeltaEncoder } from '@protocol/deltas';
+import {
+  REMOTE_CLOSE, RESERVED_LANES, WINDOW_BYTES, YIELD_ORDER, isRemoteError, laneForEvent, laneForHostFrame, RemoteError,
+  type ByeReason, type ClientFrame, type HostFrame, type Lane,
+} from '@protocol/frames';
+import {
+  TokenBucket, closeCodeForBye, isSessionError, type RemoteSession as HostSession, type SessionClose,
+} from '@protocol/session';
+import { DEFAULT_TIMEOUT_MS, MAX_INFLIGHT_REQUESTS, REMOTE_RATE_LIMITS, buildPolicyView, timeoutFor } from '@protocol/policy';
+import { projectItems } from '@protocol/project';
+import { PROTOCOL_SUPPORT, negotiateVersion } from '@protocol/version';
+import { isIpcChannel } from '@protocol/channels';
+import type { IpcChannel } from '@protocol/channels';
+import type { RecordChannel } from '@protocol/crypto';
+import type { MuxEvent } from '@shared/ipc';
+import type { RemoteCaps, RemoteDeviceInfo } from '@shared/models';
+import type { RemoteDispatch } from './dispatch';
+import type { RemoteBlobs } from './blobs';
+import type { RemoteConnection } from './server';
+import { deviceRef, errorClass, type RemoteLogger } from './log';
+
+/** A stored idempotency result is replayed for this long, and at most this many are kept per device (REMOTE.md §2.3). */
+export const MSGID_TTL_MS = 10 * 60_000;
+export const MSGID_MAX_ENTRIES = 200;
+
+/** How often the session's deadlines are checked. Nothing here needs to be precise; the deadlines are tens of seconds. */
+export const TICK_INTERVAL_MS = 1_000;
+
+/** Bytes the yielding lanes may hold between them before the Mac gives up and asks for a resync instead. */
+const YIELD_QUEUE_BYTES = 512 * 1024;
+/** A yielding lane stalled for longer than this is resynced rather than waited on (REMOTE.md §2.5). */
+const YIELD_STALL_MS = 10_000;
+
+/** The order lanes come back in once an ack frees the window: the reverse of the order they gave way in. */
+const RESUME_ORDER: readonly Lane[] = [...YIELD_ORDER].reverse();
+
+type Res = { ok: true; value: unknown } | { ok: false; error: { message: string; code?: RemoteError['code'] } };
+
+/**
+ * `msgId -> result`, per device, across connections — which is the whole point: the socket dies exactly when the Wi-Fi flakes right
+ * after a send, and without this a retry double-sends the message or double-answers a permission. The promise itself is cached, so
+ * two copies of the same call arriving together run the handler once.
+ */
+export class MsgIdCache {
+  private readonly entries = new Map<string, { at: number; result: Promise<Res> }>();
+
+  constructor(private readonly now: () => number = Date.now, private readonly ttlMs = MSGID_TTL_MS, private readonly max = MSGID_MAX_ENTRIES) {}
+
+  get(msgId: string): Promise<Res> | undefined {
+    const hit = this.entries.get(msgId);
+    if (!hit) return undefined;
+    if (this.now() - hit.at > this.ttlMs) {
+      this.entries.delete(msgId);
+      return undefined;
+    }
+    return hit.result;
+  }
+
+  set(msgId: string, result: Promise<Res>): void {
+    this.entries.set(msgId, { at: this.now(), result });
+    while (this.entries.size > this.max) {
+      const oldest = this.entries.keys().next();
+      if (oldest.done) break;
+      this.entries.delete(oldest.value);
+    }
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+/** What the policy needs to know about the device, read fresh on every frame. */
+export interface RemoteSessionDeviceView {
+  id: string;
+  caps: RemoteCaps;
+  capsUntil?: number;
+}
+
+export interface RemoteSessionOptions {
+  conn: RemoteConnection;
+  /** The transport pair from the finished handshake. */
+  channel: RecordChannel;
+  /** This connection's state machine, already through its prelude and handshake phases. */
+  session: HostSession<HostFrame, ClientFrame>;
+  appVersion: string;
+  /** Read per frame, never captured: a capability expires mid-connection and a revocation must land on the next call. */
+  device(): RemoteSessionDeviceView;
+  dispatch: RemoteDispatch;
+  /** `services.onEvent`. Returns an unsubscribe function. */
+  onEvent(cb: (e: MuxEvent) => void): () => void;
+  blobs: RemoteBlobs;
+  msgIds: MsgIdCache;
+  /** The phone introduced itself. The build string is worth recording; nothing else in the frame is trusted. */
+  onHello?(info: RemoteDeviceInfo): void;
+  /** Called once, when the socket has gone. The service starts the 90-second owner grace from here. */
+  onClosed(code: number): void;
+  log?: RemoteLogger;
+  now?: () => number;
+}
+
+export class RemoteSession {
+  private readonly o: RemoteSessionOptions;
+  private readonly conn: RemoteConnection;
+  private readonly session: HostSession<HostFrame, ClientFrame>;
+  private readonly now: () => number;
+  private readonly log: RemoteLogger;
+  private readonly coalescer = new EventCoalescer();
+  private readonly deltas = new DeltaEncoder();
+  private readonly buckets = new Map<string, TokenBucket>();
+  private readonly inflight = new Map<number, { cancelled: boolean }>();
+  /** What a yielding lane is holding, unsealed: a frame is sealed as it is written, so record counters stay in send order. */
+  private readonly queued = new Map<Lane, HostFrame[]>();
+
+  private unsubscribe: (() => void) | undefined;
+  private sub: Subscription = { focus: null };
+  private seq = 0;
+  private queuedBytes = 0;
+  private yieldingSince: number | undefined;
+  private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private tickTimer: ReturnType<typeof setInterval> | undefined;
+  private greeted = false;
+  private version: number = PROTOCOL_SUPPORT.version;
+  private done = false;
+  private backgrounded = false;
+
+  constructor(o: RemoteSessionOptions) {
+    this.o = o;
+    this.conn = o.conn;
+    this.session = o.session;
+    this.now = o.now ?? Date.now;
+    this.log = o.log ?? (() => undefined);
+
+    this.session.established(o.channel, this.now());
+    this.conn.onClose((code) => this.finish(code));
+    this.conn.onMessage((bytes) => this.receive(bytes));
+    this.tickTimer = setInterval(() => this.tick(), TICK_INTERVAL_MS);
+    this.tickTimer.unref?.();
+  }
+
+  get deviceId(): string {
+    return this.o.device().id;
+  }
+
+  get closed(): boolean {
+    return this.done;
+  }
+
+  /** Closes politely: a `bye` with a reason the phone shows, then the socket. Used by quit, sleep, revoke and the master switch. */
+  bye(reason: ByeReason, message?: string): void {
+    if (this.done) return;
+    this.send(message === undefined ? { t: 'bye', reason } : { t: 'bye', reason, message });
+    // Revocation is the one `bye` the phone must be able to tell apart, because it wipes its secure store and its cache on it (§4.3);
+    // quit, sleep, a policy change and a version mismatch are ordinary departures and the frame already said which.
+    this.shutdown({ code: closeCodeForBye(reason), reason: reason === 'revoked' ? 'unauthorised' : 'going-away' });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------
+  // Receiving
+  // ---------------------------------------------------------------------------------------------------------------------------
+
+  private receive(bytes: Uint8Array): void {
+    if (this.done) return;
+    let received;
+    try {
+      received = this.session.receive(bytes, this.now());
+    } catch (e) {
+      // A frame over the cap, a bad tag, a counter gap, a repeat, a rewind, a body that is not JSON: all of them mean this is not
+      // the peer we handshook with, or that something is rewriting bytes in flight. There is nothing to say back.
+      this.fail(e);
+      return;
+    }
+    // A `ping` is answered by the state machine itself; the reply only has to be put on the wire.
+    if (received.reply) this.send(received.reply as HostFrame);
+    // An unknown frame type or a malformed envelope is ignored, never fatal: a newer phone may send something this build has no
+    // opinion about (CLAUDE.md, lenient decoding).
+    if (!received.frame) return;
+    // An `ack` moved the window on inside the state machine: whatever a lane was holding may go now.
+    if (received.frame.t === 'ack') this.drain();
+    try {
+      this.handle(received.frame);
+    } catch (e) {
+      console.error('[muxcode:remote] handling a frame failed', errorClass(e));
+    }
+  }
+
+  private handle(frame: ClientFrame): void {
+    switch (frame.t) {
+      case 'hello':
+        this.hello(frame.v, frame.device);
+        return;
+      case 'sub':
+        this.sub = { focus: frame.focus, ...(frame.also ? { also: frame.also } : {}), ...(frame.cwds ? { cwds: frame.cwds } : {}),
+          ...(frame.terminals ? { terminals: frame.terminals } : {}), ...(frame.lowData !== undefined ? { lowData: frame.lowData } : {}) };
+        // `lowData` doubles as the phone saying it is in the background: bulk and term then stop flushing entirely.
+        this.backgrounded = frame.lowData === true;
+        return;
+      case 'termattach': {
+        // Streaming only. It does NOT grant ownership: the `terminalOwned` guard reads the handler scope, which only `terminal:open`
+        // writes, so a phone cannot attach its way into another window's pty.
+        const terminals = new Set(this.sub.terminals ?? []);
+        terminals.add(frame.terminalId);
+        this.sub = { ...this.sub, terminals: [...terminals] };
+        return;
+      }
+      case 'req':
+        void this.request(frame);
+        return;
+      case 'cancel': {
+        // `cancel` suppresses delivery on both sides and nothing more: the handlers have no cancellation today (§2.3).
+        const pending = this.inflight.get(frame.id);
+        if (pending) pending.cancelled = true;
+        return;
+      }
+      case 'blobreq':
+        void this.blob(frame.ref, frame.offset);
+        return;
+      case 'ack':
+      case 'ping':
+      case 'pong':
+        return;                                   // the state machine owns the window and the heartbeat
+      default: {
+        const never: never = frame;
+        void never;
+      }
+    }
+  }
+
+  private hello(v: number, info: RemoteDeviceInfo): void {
+    if (this.greeted) return;                     // a second `hello` is noise, not a renegotiation
+    const negotiated = negotiateVersion(v, PROTOCOL_SUPPORT, 'host');
+    if (!negotiated.ok) {
+      this.bye('version', negotiated.message);
+      return;
+    }
+    this.greeted = true;
+    this.version = negotiated.version;
+    // The name and platform come from the registry — what the owner confirmed at pairing — and never from this frame. Only the
+    // build string is taken from the phone, and only to show beside the device.
+    this.o.onHello?.(info);
+    const device = this.o.device();
+    const welcome: HostFrame = {
+      t: 'welcome', v: this.version, appVersion: this.o.appVersion, caps: device.caps, policy: buildPolicyView(this.version),
+    };
+    if (device.capsUntil !== undefined) welcome.capsUntil = device.capsUntil;
+    this.send(welcome);
+
+    // Events start only once the phone has been greeted: anything before that would be sent to a client that has not agreed a
+    // version, and a cold sync is the phone's own first move anyway (§2.5).
+    this.unsubscribe = this.o.onEvent((e) => this.event(e));
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------
+  // The request path
+  // ---------------------------------------------------------------------------------------------------------------------------
+
+  private async request(frame: Extract<ClientFrame, { t: 'req' }>): Promise<void> {
+    const entry = { cancelled: false };
+    if (this.inflight.size >= MAX_INFLIGHT_REQUESTS) {
+      this.refuse(frame.id, new RemoteError('TOO_BUSY', 'Your Mac is already working on several requests from this device.'));
+      return;
+    }
+    if (isIpcChannel(frame.ch) && !this.takeToken(frame.ch)) {
+      this.refuse(frame.id, new RemoteError('RATE_LIMITED', 'That is happening too often. Try again in a moment.'));
+      return;
+    }
+    this.inflight.set(frame.id, entry);
+
+    const run = async (): Promise<Res> => {
+      try {
+        return { ok: true, value: await this.o.dispatch({ ch: frame.ch, args: frame.a }) };
+      } catch (e) {
+        const error = isRemoteError(e) ? e : new RemoteError('HANDLER_ERROR', e instanceof Error ? e.message : String(e));
+        return { ok: false, error: error.toFrameError() };
+      }
+    };
+
+    // Idempotency: a repeated `msgId` replays the stored result instead of re-executing. Decisive for send, respondPermission,
+    // continueOn, create, archive, commit and write, because a retry after a flaky socket must not double-send (§2.3).
+    let work: Promise<Res>;
+    if (frame.msgId !== undefined) {
+      const stored = this.o.msgIds.get(frame.msgId);
+      work = stored ?? run();
+      if (!stored) this.o.msgIds.set(frame.msgId, work);
+    } else {
+      work = run();
+    }
+
+    const timeout = isIpcChannel(frame.ch) ? timeoutFor(frame.ch) : DEFAULT_TIMEOUT_MS;
+    let result: Res;
+    try {
+      result = await withTimeout(work, timeout);
+    } catch {
+      result = { ok: false, error: { message: 'Your Mac did not answer in time.', code: 'TIMEOUT' } };
+    }
+    this.inflight.delete(frame.id);
+    if (entry.cancelled || this.done) return;
+    if (result.ok) this.send({ t: 'res', id: frame.id, ok: true, v: result.value });
+    else this.send({ t: 'res', id: frame.id, ok: false, e: result.error });
+  }
+
+  private refuse(id: number, error: RemoteError): void {
+    this.send({ t: 'res', id, ok: false, e: error.toFrameError() });
+  }
+
+  /** The per-channel token buckets of §2.3, so a buggy phone cannot wedge the app. A channel with no limit is unmetered. */
+  private takeToken(ch: IpcChannel): boolean {
+    const limit = REMOTE_RATE_LIMITS[ch];
+    if (!limit) return true;
+    let bucket = this.buckets.get(ch);
+    if (!bucket) {
+      bucket = new TokenBucket({ perSecond: limit.perSecond, burst: limit.burst, now: this.now });
+      this.buckets.set(ch, bucket);
+    }
+    return bucket.take();
+  }
+
+  private async blob(ref: string, offset: number): Promise<void> {
+    const body = await this.o.blobs.read(ref);
+    if (this.done) return;
+    if (!body) return;                            // an unknown ref: the phone keeps the trimmed text it already has
+    const chunk = chunkAt(body.bytes.length, offset, BLOB_CHUNK_BYTES);
+    if (!chunk) return;
+    const slice = body.bytes.subarray(chunk.offset, chunk.offset + chunk.length);
+    this.send({
+      t: 'blob', ref, mediaType: body.mediaType, total: body.bytes.length, offset: chunk.offset,
+      bytes: base64(slice), done: chunk.done,
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------
+  // The event pipeline
+  // ---------------------------------------------------------------------------------------------------------------------------
+
+  private event(e: MuxEvent): void {
+    if (this.done || !this.greeted) return;
+    const kept = filterEvent(e, this.sub);
+    if (!kept) return;
+    this.coalescer.add(kept);
+    this.scheduleFlush();
+  }
+
+  /**
+   * One timer rather than one per conversation: it runs at the focused cadence while a conversation is on screen and at the slower
+   * one otherwise. Two timers would differ only for events about a conversation the phone is not looking at, which is exactly the
+   * traffic the slower cadence exists for.
+   */
+  private scheduleFlush(): void {
+    if (this.flushTimer || this.done) return;
+    const focused = this.sub.focus !== null;
+    const strained = this.session.unacked + this.queuedBytes > WINDOW_BYTES / 2;
+    // FLUSH_PAUSED_MS is 0 while the phone reports itself backgrounded; the timer still runs at the slow cadence and `flush` holds
+    // the bulk and term lanes back instead, which is what "only ctrl and live continue" means in practice.
+    const wait = flushIntervalMs({ focused, backgrounded: this.backgrounded, strained }) || flushIntervalMs({ focused: false });
+    this.flushTimer = setTimeout(() => this.flush(), wait);
+    this.flushTimer.unref?.();
+  }
+
+  private flush(): void {
+    this.flushTimer = undefined;
+    if (this.done) return;
+    for (const conversationId of this.coalescer.takeResyncs()) {
+      this.deltas.forget(conversationId);
+      this.send({ t: 'resync', conversationId });
+    }
+    let held = false;
+    for (const e of this.coalescer.flush()) {
+      // Backgrounded: bulk and term do not flush at all (§2.4 step 2). They go back into the coalescer, which merges them with
+      // whatever arrives next, so a phone that comes back gets one update rather than a minute of history.
+      if (this.backgrounded && laneForEvent(e) !== 'live') {
+        this.coalescer.add(e);
+        held = true;
+        continue;
+      }
+      if (e.type === 'session.items') this.sendItems(e);
+      else this.send({ t: 'ev', seq: this.seq++, e });
+    }
+    if (held) this.scheduleFlush();
+  }
+
+  private sendItems(e: SessionItemsEvent): void {
+    // Project first (trim tool results, rewrite images to refs), then delta-encode: the encoder must remember what was actually
+    // sent, not what the desktop holds, or an append would be computed against text the phone never saw.
+    const projected: SessionItemsEvent = {
+      ...e,
+      items: projectItems(e.items, { imageRef: this.o.blobs.imageRef, keep: (k) => void this.o.blobs.keep(k.value) }),
+    };
+    const body = this.deltas.encode(projected);
+    this.send({ t: 'items', seq: this.seq++, ...body });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------
+  // Sending and backpressure
+  // ---------------------------------------------------------------------------------------------------------------------------
+
+  /**
+   * `ctrl`, `rpc` and `live` may spend the reserve and therefore never yield — a permission request and its answer queueing behind
+   * transcript bytes is exactly what makes approving a command feel unsafe. The rest hold off while the window is full, in
+   * `YIELD_ORDER` (§2.5); `canSend` is what encodes that order, because the reserved lanes get a larger limit than the others.
+   */
+  private send(frame: HostFrame): void {
+    if (this.done) return;
+    const lane = laneForHostFrame(frame);
+    const holding = (this.queued.get(lane)?.length ?? 0) > 0;
+    if (!RESERVED_LANES.includes(lane) && (holding || !this.session.canSend(lane))) {
+      this.enqueue(lane, frame);
+      return;
+    }
+    this.write(lane, frame);
+  }
+
+  private write(lane: Lane, frame: HostFrame): void {
+    try {
+      this.conn.send(this.session.send(frame, lane));
+    } catch (e) {
+      // Our own frame over the cap, which only a pathological transcript can do: dropping it beats tearing the connection down, and
+      // a resync puts the phone right.
+      if (isSessionError(e) && e.close.reason === 'frame-too-large') {
+        if (frame.t === 'items') this.send({ t: 'resync', conversationId: frame.conversationId });
+        return;
+      }
+      this.fail(e);
+    }
+  }
+
+  private enqueue(lane: Lane, frame: HostFrame): void {
+    this.yieldingSince ??= this.now();
+    const list = this.queued.get(lane) ?? [];
+    list.push(frame);
+    this.queued.set(lane, list);
+    // An estimate, not the sealed size: the frame is not sealed until it is written. It only has to bound the queue.
+    this.queuedBytes += estimateBytes(frame);
+    const stalled = this.now() - (this.yieldingSince ?? this.now()) > YIELD_STALL_MS;
+    if (this.queuedBytes <= YIELD_QUEUE_BYTES && !stalled) return;
+    this.giveUp();
+  }
+
+  /**
+   * The queue is past its cap, or a lane has stalled: stop holding bytes and ask the phone to re-open, because
+   * `conversations.open` is always authoritative. Terminal and blob frames are simply dropped — a reattach sends a snapshot, and a
+   * blob is refetched by a ref that is a content hash.
+   */
+  private giveUp(): void {
+    const conversations = new Set<string>();
+    for (const list of this.queued.values()) {
+      for (const frame of list) if (frame.t === 'items') conversations.add(frame.conversationId);
+    }
+    this.queued.clear();
+    this.queuedBytes = 0;
+    this.yieldingSince = undefined;
+    for (const conversationId of conversations) {
+      this.deltas.forget(conversationId);
+      this.send({ t: 'resync', conversationId });
+    }
+  }
+
+  /** An ack freed some window: lanes come back in the reverse of the order they gave way in, so `bulk` resumes before `blob`. */
+  private drain(): void {
+    if (this.queuedBytes === 0) return;
+    for (const lane of RESUME_ORDER) {
+      const list = this.queued.get(lane);
+      while (list && list.length > 0 && this.session.canSend(lane)) {
+        const frame = list.shift()!;
+        this.queuedBytes = Math.max(0, this.queuedBytes - estimateBytes(frame));
+        this.write(lane, frame);
+      }
+      if (list && list.length === 0) this.queued.delete(lane);
+    }
+    if (this.queued.size === 0) {
+      this.queuedBytes = 0;
+      this.yieldingSince = undefined;
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------
+
+  /**
+   * The one place a deadline fires: the app-level ping inside the sealed channel, and the Mac's own idle close. The ping is not
+   * redundant with the WebSocket ping the listener sends — it is what detects a peer that holds the socket open while frames stop
+   * arriving, a proxy on a hostile access point or a wedged radio (§2.2).
+   */
+  private tick(): void {
+    if (this.done) return;
+    const action = this.session.tick(this.now());
+    if (action.ping) this.send({ t: 'ping', n: action.ping.n });
+    if (action.close) this.shutdown(action.close);
+  }
+
+  private fail(e: unknown): void {
+    const close: SessionClose = isSessionError(e) ? e.close : { code: REMOTE_CLOSE.HANDSHAKE, reason: 'channel' };
+    this.log({
+      at: this.now(), event: 'session-closed', device: deviceRef(this.deviceId), code: close.code, error: errorClass(e),
+      frames: this.session.stats.framesIn, bytes: this.session.stats.bytesOut,
+    });
+    this.shutdown(close);
+  }
+
+  private shutdown(close: SessionClose): void {
+    if (this.done) return;
+    this.session.close(close.code, close.reason);
+    this.conn.close(close.code);
+    this.finish(close.code);
+  }
+
+  private finish(code: number): void {
+    if (this.done) return;
+    this.done = true;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    if (this.tickTimer) clearInterval(this.tickTimer);
+    this.flushTimer = undefined;
+    this.tickTimer = undefined;
+    this.coalescer.clear();
+    this.deltas.clear();
+    this.queued.clear();
+    this.queuedBytes = 0;
+    this.o.blobs.clear();
+    this.o.onClosed(code);
+  }
+}
+
+/** The policy's per-channel timeout. The handlers have no cancellation, so the work continues; only the reply is dropped (§2.3). */
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    timer.unref?.();
+    work.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e: unknown) => {
+        clearTimeout(timer);
+        reject(e instanceof Error ? e : new Error(String(e)));
+      },
+    );
+  });
+}
+
+/** Roughly what a queued frame will cost on the wire. Only the queue's own cap depends on it, so JSON's length is close enough. */
+function estimateBytes(frame: HostFrame): number {
+  try {
+    return JSON.stringify(frame).length;
+  } catch {
+    return 1024;
+  }
+}
+
+/** Blob chunks travel as base64 inside a JSON frame; the record layer's DEFLATE takes most of that expansion back. */
+function base64(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString('base64');
+}

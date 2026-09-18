@@ -7,7 +7,7 @@ import type { BrowserProfiles } from '../browser/BrowserProfiles';
 import { findChrome, profileInUse } from '../browser/chrome';
 import path from 'node:path';
 import type { MuxHandlers } from '@shared/ipc';
-import type { AppSettings, BinaryInfo, DiscoveredSession } from '@shared/models';
+import type { AppSettings, BinaryInfo, DiscoveredSession, RemoteCaps } from '@shared/models';
 import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
 import type { ActivityLog } from '../activity/ActivityLog';
@@ -17,6 +17,7 @@ import type { RecentRepos } from '../repos/RecentRepos';
 import type { PromptHistory } from '../prompts/PromptHistory';
 import type { RoutineService } from '../routines/RoutineService';
 import type { ElectronBindings } from '../services';
+import type { RemoteService } from '../remote/RemoteService';
 import type { ConversationStore } from '../sessions/ConversationStore';
 import type { SessionManager } from '../sessions/SessionManager';
 import type { TranscriptIndex } from '../sessions/TranscriptIndex';
@@ -44,6 +45,8 @@ export interface HandlerDeps {
   prompts: PromptHistory;
   browserProfiles: BrowserProfiles;
   agentBrowser: AgentBrowser;
+  /** Remote control (docs/REMOTE.md). Every channel of the `remote` group is `never` for a phone, so these only ever run for a window. */
+  remote: RemoteService;
 }
 
 /** What one owner (window) holds. `released` is set when the owner went away; late results of its calls are undone. */
@@ -463,6 +466,18 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         owner?.scope.terminals.delete(terminalId);
         terminalOwners.delete(terminalId);
       },
+    },
+
+    // docs/REMOTE.md §1.4: the whole group is `never` in REMOTE_POLICY, so a paired phone is refused here before a handler is
+    // reached. Pairing a device and arming a capability happen at the Mac, behind the owner's own keyboard, and nowhere else.
+    remote: {
+      getState: async () => d.remote.state(),
+      setEnabled: (on) => d.remote.setEnabled(on === true),
+      beginPairing: async () => d.remote.beginPairing(),
+      confirmPairing: (attemptId, sas) => d.remote.confirmPairing(String(attemptId ?? ''), String(sas ?? '')),
+      devices: async () => d.remote.devices(),
+      setCapabilities: (deviceId, caps) => d.remote.setCapabilities(deviceId, isPlainPatch(caps) ? (caps as Partial<RemoteCaps>) : {}),
+      revokeDevice: (deviceId) => d.remote.revokeDevice(deviceId),
     },
   } satisfies MuxHandlers;
 

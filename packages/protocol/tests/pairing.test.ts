@@ -214,10 +214,10 @@ describe('pairing invite', () => {
 
 describe('manual host:port entry', () => {
   it('parses the forms someone would actually type', () => {
-    expect(parseHostPort('192.168.1.24:51789')).toEqual({ host: '192.168.1.24', port: 51789 });
+    expect(parseHostPort('192.168.1.24:7845')).toEqual({ host: '192.168.1.24', port: 7845 });
     expect(parseHostPort('tempo.local')).toEqual({ host: 'tempo.local', port: REMOTE_DEFAULT_PORT });
     expect(parseHostPort('  harbor:8080 ')).toEqual({ host: 'harbor', port: 8080 });
-    expect(parseHostPort('[fe80::1%25en0]:51789')).toEqual({ host: '[fe80::1%25en0]', port: 51789 });
+    expect(parseHostPort('[fe80::1%25en0]:7845')).toEqual({ host: '[fe80::1%25en0]', port: 7845 });
     expect(parseHostPort('[::1]')).toEqual({ host: '[::1]', port: REMOTE_DEFAULT_PORT });
   });
 

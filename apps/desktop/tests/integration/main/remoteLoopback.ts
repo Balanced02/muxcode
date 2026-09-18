@@ -8,7 +8,7 @@
 import {
   RemoteError, decodeClientFrame, decodeHostFrame, encodeFrame, isRemoteError, type ClientFrame, type HostFrame,
 } from '@protocol/frames';
-import { createRelayMux } from '@protocol/client';
+import { createRemoteMux } from '@protocol/client';
 import type { MuxHandlers } from '@shared/ipc';
 import type { RemoteDispatch } from '../../../src/main/remote/dispatch';
 
@@ -31,7 +31,7 @@ export function createLoopback(dispatch: RemoteDispatch): Loopback {
   const sent: ClientFrame[] = [];
   const received: HostFrame[] = [];
 
-  const mux = createRelayMux({
+  const mux = createRemoteMux({
     send(frame) {
       sent.push(frame);
       void host(frame);

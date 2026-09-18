@@ -1,4 +1,4 @@
-// The frames that cross the relay (docs/REMOTE.md §2.1), and their lenient codec. Pure TS.
+// The frames that cross the link (docs/REMOTE.md §2.1), and their lenient codec. Pure TS.
 //
 // Decoding is lenient, as everywhere else in this repo (CLAUDE.md, TF 5.3): an unknown frame type, an unknown MuxEvent type and an
 // unknown field are ignored, never fatal, so a newer peer can add a frame or a field without tearing the connection down. Two
@@ -12,10 +12,19 @@
 
 import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory, MuxEvent } from '@shared/ipc';
+import type {
+  RemoteDeviceInfo, RemoteDeviceView, RemotePairingInvite, RemotePairingState, RemoteState,
+} from '@shared/models';
 import type { IpcChannel } from './channels';
 import { type GuardId, type PolicyView, type RemoteCap, type RemoteCaps, decodePolicyView, normaliseCaps } from './policy';
 
 export type { GuardId, PolicyView, RemoteCap, RemoteCaps };
+/**
+ * The device and listener view types. They are declared in `@shared/models` because the desktop's own `remote` IPC group returns
+ * them too and `packages/shared` may not import this package; they are re-exported here because a view is part of the wire
+ * contract and the phone reaches everything else through `@protocol/frames`.
+ */
+export type { RemoteDeviceInfo, RemoteDeviceView, RemotePairingInvite, RemotePairingState, RemoteState };
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Lanes and the numbers the transport is built from
@@ -46,17 +55,52 @@ export const ACK_BYTES = 64 * 1024;
 export const ACK_INTERVAL_MS = 250;
 
 /**
- * The application-level ping inside the encrypted channel, so a relay that holds a socket open while silently dropping frames is
- * detected. It must also stay well under Heroku's router idle close (55 s), which is why this is 30 s and not a minute.
+ * The application-level ping inside the encrypted channel, so a peer that holds the socket open while frames stop arriving — a
+ * proxy on a hostile access point, or a wedged radio — is detected (docs/REMOTE.md §2.2). It sits inside the sealed channel, which
+ * is what makes it different from the WebSocket ping the listener also sends every WS_PING_INTERVAL_MS.
+ *
+ * Both sides may send it and both must answer: a wedged link is equally invisible from either end, and a host that could only
+ * answer would be relying on the phone noticing first.
  */
-export const PING_INTERVAL_MS = 30_000;
+export const PING_INTERVAL_MS = 25_000;
 /** No pong within this long after a ping means the connection is gone, whatever the socket says. */
 export const PING_TIMEOUT_MS = 15_000;
+/** The transport-level WebSocket ping. Cheaper than the app-level one and it also keeps a NAT entry warm. */
+export const WS_PING_INTERVAL_MS = 20_000;
+/** Silence for this long closes the socket with IDLE, so the close code is ours and diagnosable. */
+export const IDLE_TIMEOUT_MS = 60_000;
 
-/** The relay's frame cap. The largest legitimate frame is a blob chunk plus its envelope. */
+/** The listener's frame cap. The largest legitimate frame is a blob chunk plus its envelope. */
 export const MAX_FRAME_BYTES = 160 * 1024;
 /** No MuxApi method takes more arguments than this; a longer `a` is a malformed call. */
 export const MAX_REQ_ARGS = 6;
+
+/**
+ * The close codes the Mac uses (docs/REMOTE.md §2.2). They are in the application range (4000-4999) so they are all ours and all
+ * diagnosable: a phone can tell "the Mac does not know this key" from "the Mac went quiet" without a message body.
+ *
+ * There is deliberately no `4404 peer absent` and no `peer_online` hint: with no third party to ask, a refused TCP connect already
+ * means the Mac is not listening and a timeout already means it is not on this network.
+ *
+ * Note what is NOT distinguished: `UNAUTHORISED` covers an unknown static key and a revoked one alike, so a port scanner learns
+ * that a port is open and nothing else (§1.1).
+ */
+export const REMOTE_CLOSE = {
+  /** The handshake failed, or a socket asked to pair while no pairing window was open. */
+  HANDSHAKE: 4401,
+  /** An unknown or revoked static key — the same code for both, on purpose. Also the close on Revoke. */
+  UNAUTHORISED: 4403,
+  /** Nothing arrived for IDLE_TIMEOUT_MS. */
+  IDLE: 4408,
+  /** A frame above MAX_FRAME_BYTES, or a record this build could not open. */
+  TOO_LARGE: 4413,
+  /** Too many connections or pairing attempts from one source address. */
+  RATE_LIMITED: 4429,
+  /** The Mac is going away for an ordinary reason (quit, sleep, remote access switched off); a `bye` frame said which. */
+  GOING_AWAY: 4400,
+} as const;
+
+export type RemoteCloseCode = (typeof REMOTE_CLOSE)[keyof typeof REMOTE_CLOSE];
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Errors
@@ -104,7 +148,7 @@ export class RemoteError extends Error {
 }
 
 /**
- * True for a RemoteError, without `instanceof`: main, the phone and the relay's tests may each hold their own copy of this module,
+ * True for a RemoteError, without `instanceof`: main, the phone and the probe may each hold their own copy of this module,
  * and an error that crossed a bundle boundary is still a refusal the phone must render as one.
  */
 export function isRemoteError(e: unknown): e is RemoteError {
@@ -116,15 +160,6 @@ export function isRemoteError(e: unknown): e is RemoteError {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Frames
 // ---------------------------------------------------------------------------------------------------------------------------------
-
-/** The phone as it introduces itself. Never a key, never a token: those are in the handshake. */
-export interface RemoteDeviceInfo {
-  id: string;
-  name: string;
-  platform: 'ios' | 'android';
-  /** The phone build, e.g. "1.0.3 (42)", shown beside the device on the Mac. */
-  app: string;
-}
 
 /** What the phone wants streamed to it. Everything else is filtered out before it reaches the socket (coalesce.ts). */
 export interface SubscriptionFrame {
@@ -140,61 +175,6 @@ export interface SubscriptionFrame {
   lowData?: boolean;
 }
 
-/**
- * A paired device as the Mac's renderer and the phone see it: the view types of the `remote` IPC group Phase 3 adds (docs/REMOTE.md
- * §4). They live here because the phone needs them too, and a view is part of the wire contract. Never a key, a token or a push ref:
- * those stay inside the encrypted registry on the Mac.
- */
-export interface RemoteDeviceView {
-  id: string;
-  name: string;
-  platform: 'ios' | 'android';
-  /** The phone build it last connected with. */
-  app?: string;
-  pairedAt: number;
-  lastSeenAt?: number;
-  /** A socket is open right now. "Idle" and "asleep" are read off `lastSeenAt` on screen, not stored. */
-  connected: boolean;
-  caps: RemoteCaps;
-  /** Epoch ms at which the armed capabilities expire; the UI shows the countdown. */
-  capsUntil?: number;
-  notify: boolean;
-  revokedAt?: number;
-}
-
-/** The pairing attempt in flight. Step 2 of the Pair-a-device dialog renders from this. */
-export interface RemotePairingState {
-  attemptId: string;
-  expiresAt: number;
-  /**
-   * Set once a device has claimed the slot and the handshake produced a short authentication string. The SAS itself is deliberately
-   * NOT here: the phone displays the six digits and the owner types them at the Mac, which is what defeats confirming without
-   * looking (REMOTE.md §4.1). A Mac that could render them would turn this into compare-and-tap.
-   */
-  claim?: { device: RemoteDeviceInfo; region?: string };
-}
-
-/** What Settings > Remote renders, and what the `remote.state` event carries. */
-export interface RemoteState {
-  enabled: boolean;
-  relayHost: string;
-  phase: 'off' | 'connecting' | 'connected' | 'unreachable' | 'asleep';
-  devices: RemoteDeviceView[];
-  lastError?: string;
-  pairing?: RemotePairingState;
-}
-
-/** `remote.beginPairing`'s result: the renderer draws the QR from `url` itself, so no image ever crosses IPC. */
-export interface PairingInvite {
-  attemptId: string;
-  /**
-   * `muxcode://pair?v=1&r=<relay>&c=<pairCode>&s=<mac static pub>&k=<psk>`: a single-use 90 s rendezvous slot, a psk fresh per attempt
-   * and never persisted, and the Mac's *public* static key. No private key, no token, no session data.
-   */
-  url: string;
-  expiresAt: number;
-}
-
 export type ClientFrame =
   | { t: 'hello'; v: number; device: RemoteDeviceInfo }
   | { t: 'req'; id: number; ch: IpcChannel; a: unknown[]; msgId?: string }
@@ -203,7 +183,8 @@ export type ClientFrame =
   | { t: 'ack'; bytes: number }
   | { t: 'blobreq'; ref: string; offset: number; maxPx?: number }
   | { t: 'termattach'; terminalId: string }
-  | { t: 'ping'; n: number };
+  | { t: 'ping'; n: number }
+  | { t: 'pong'; n: number };
 
 /**
  * `append` is only ever emitted for an assistant_text/thinking item whose previously sent text is a `startsWith` prefix of the new
@@ -232,6 +213,7 @@ export type HostFrame =
   | { t: 'blob'; ref: string; mediaType: string; total: number; offset: number; bytes: string; done: boolean }
   | { t: 'term'; terminalId: string; snapshot?: string; data?: string }
   | { t: 'bye'; reason: ByeReason; message?: string }
+  | { t: 'ping'; n: number }
   | { t: 'pong'; n: number };
 
 /** The `items` frame without its envelope: what the delta codec produces and consumes. */
@@ -251,7 +233,7 @@ export const MUX_EVENT_TYPES = [
   'terminal.data', 'terminal.exit', 'terminal.limit',
   'notice', 'activity.added', 'routines.changed',
   'browser.profiles', 'browser.status',
-  'git.changed', 'summaries.changed', 'projects.changed', 'menu',
+  'git.changed', 'summaries.changed', 'projects.changed', 'remote.state', 'menu',
 ] as const satisfies readonly MuxEvent['type'][];
 
 type MissingEventTypes = Exclude<MuxEvent['type'], (typeof MUX_EVENT_TYPES)[number]>;
@@ -285,6 +267,7 @@ export function laneForHostFrame(f: HostFrame): Lane {
   switch (f.t) {
     case 'welcome':
     case 'bye':
+    case 'ping':
     case 'pong':
     case 'resync':
       return 'ctrl';
@@ -446,6 +429,10 @@ export function decodeClientFrame(input: unknown): ClientFrame | undefined {
       const n = uint(o.n);
       return n !== undefined ? { t: 'ping', n } : undefined;
     }
+    case 'pong': {
+      const n = uint(o.n);
+      return n !== undefined ? { t: 'pong', n } : undefined;
+    }
     default:
       return undefined;   // an unknown frame type: ignored, never fatal
   }
@@ -524,6 +511,10 @@ export function decodeHostFrame(input: unknown): HostFrame | undefined {
       const frame: Extract<HostFrame, { t: 'bye' }> = { t: 'bye', reason };
       put(frame, 'message', nonEmpty(o.message));
       return frame;
+    }
+    case 'ping': {
+      const n = uint(o.n);
+      return n !== undefined ? { t: 'ping', n } : undefined;
     }
     case 'pong': {
       const n = uint(o.n);

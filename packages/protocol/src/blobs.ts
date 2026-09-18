@@ -6,7 +6,7 @@
 
 export const BLOB_SCHEME = 'muxblob';
 
-/** One chunk of a blob. The relay's frame cap is 160 KB, so 64 KB of base64 plus an envelope fits with room to spare. */
+/** One chunk of a blob. The listener's frame cap is 160 KB, so 64 KB of base64 plus an envelope fits with room to spare. */
 export const BLOB_CHUNK_BYTES = 64 * 1024;
 
 /** Refuse above this: ToolImageStore's own TOOL_IMAGE_MAX_BYTES (apps/desktop/src/main/sessions/toolImages.ts). */

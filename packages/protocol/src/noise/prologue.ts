@@ -4,8 +4,8 @@
 // exact connection it was performed on: a message 1 captured off the Wi-Fi cannot be replayed into a fresh connection, because that
 // connection has a different id and the AEAD tag on message 1's payload will not verify.
 //
-// LAN-only note: with no relay in the path there is nobody to assign the id, so the **host** (the Mac, which is the WebSocket server)
-// generates it and sends it in the clear as the first thing on the socket; the phone echoes it into its prologue. That exchange is
+// The **host** — the Mac, which is the WebSocket server — generates the id and sends it in the clear as the first thing on an
+// accepted socket, and the phone echoes it into its prologue (session.ts frames that prelude). That exchange is
 // unauthenticated by construction — a Wi-Fi attacker can substitute an id of its choosing, and all that achieves is a handshake that
 // fails. The value of the binding is replay containment, not authentication, which comes from the static keys.
 

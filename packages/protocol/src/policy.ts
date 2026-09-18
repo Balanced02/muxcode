@@ -7,11 +7,13 @@
 // The rules are keyed by channel only. Anything that has to look at an argument is a `guard` (guards.ts), because a permission answer
 // that writes a lasting rule into an account's profile and one that just leaves plan mode are the same channel.
 
+import type { RemoteCap, RemoteCaps } from '@shared/models';
 import { IPC_CHANNELS, isIpcChannel } from './channels';
 import type { IpcChannel } from './channels';
 
-export type RemoteCap = 'write' | 'shell' | 'bypass' | 'rules';
-export type RemoteCaps = Readonly<Record<RemoteCap, boolean>>;
+// The capability names are declared in `@shared/models` (the desktop's Settings > Remote needs them too) and re-exported here,
+// where the rules that use them live.
+export type { RemoteCap, RemoteCaps };
 
 export const REMOTE_CAPS = ['write', 'shell', 'bypass', 'rules'] as const satisfies readonly RemoteCap[];
 
@@ -57,8 +59,8 @@ const NEVER = {
   pickDirectory: 'Choosing a folder needs the file dialog on your Mac.',
   reveal: 'Revealing a path opens a Finder window on your Mac.',
   browserWindow: 'Opening a profile window would show a Chrome signed in to your sites.',
-  // Phase 3 adds the `remote` IPC group; every one of its channels is `never`, so a stolen phone can neither pair a second device
-  // nor grant itself a capability. The reason string is here already so the group's entries read like the rest.
+  // Every channel of the `remote` group is `never`, so a stolen phone can neither pair a second device nor grant itself a
+  // capability — the one rule in REMOTE.md §1.4 that the whole design leans on.
   remoteGroup: 'Pairing and device permissions are only ever changed at your Mac.',
 } as const;
 
@@ -199,6 +201,17 @@ export const REMOTE_POLICY = {
   'terminal:write': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
   'terminal:resize': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
   'terminal:close': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
+
+  // ---- remote ------------------------------------------------------------------------------------------------------------------
+  // The whole group, at any capability. A device that could reach any of these could pair a second device or arm its own `shell`
+  // bit, which would make every other line of this table decorative (REMOTE.md §1.4).
+  'remote:getState': { mode: 'never', reason: NEVER.remoteGroup },
+  'remote:setEnabled': { mode: 'never', reason: NEVER.remoteGroup },
+  'remote:beginPairing': { mode: 'never', reason: NEVER.remoteGroup },
+  'remote:confirmPairing': { mode: 'never', reason: NEVER.remoteGroup },
+  'remote:devices': { mode: 'never', reason: NEVER.remoteGroup },
+  'remote:setCapabilities': { mode: 'never', reason: NEVER.remoteGroup },
+  'remote:revokeDevice': { mode: 'never', reason: NEVER.remoteGroup },
 } as const satisfies Record<IpcChannel, RemoteRule>;
 
 // Compile-time exhaustiveness, the repo's own idiom (shared/ipc.ts): fails `npm run typecheck` naming the channel nobody decided on.

@@ -8,7 +8,7 @@
     "moduleResolution": "bundler",
     "moduleDetection": "force",
     // No ambient types at all: the package must compile without node or DOM globals, because the identical code runs in
-    // Electron main, in Hermes on the phone and in the relay. A stray `Buffer`/`process`/`window` is a typecheck error here.
+    // Electron main, in Hermes on the phone and in the headless probe. A stray `Buffer`/`process`/`window` is a typecheck error here.
     "types": [],
     "strict": true,
     "noImplicitOverride": true,

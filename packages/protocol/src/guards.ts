@@ -42,9 +42,14 @@ export const SETTINGS_NEEDS_RULES = [
   'allowBypassPermissions', 'bypassConfirmed', 'confirmCrossOrgSwitch',
 ] as const satisfies readonly (keyof AppSettings)[];
 
-/** Never, at any capability: these decide which binary runs and where files land. */
+/**
+ * Never, at any capability: these decide which binary runs and where files land — plus the listener's own two settings, which are
+ * reached through the `remote` IPC group and are `never` for a phone there too (REMOTE.md §3.3, §1.4). A device that could patch
+ * `remotePort` could move the listener out from under the owner; one that could patch `remoteEnabled` could keep it bound.
+ */
 export const SETTINGS_NEVER = [
   'claudeBinary', 'customBinaryPath', 'newAccountDirPrefix', 'worktreesRoot', 'reposRoots', 'onboardingComplete',
+  'remoteEnabled', 'remotePort',
 ] as const satisfies readonly (keyof AppSettings)[];
 
 type ClassifiedSetting = (typeof SETTINGS_FREE)[number] | (typeof SETTINGS_NEEDS_RULES)[number] | (typeof SETTINGS_NEVER)[number];

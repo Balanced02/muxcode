@@ -463,6 +463,89 @@ export interface AppSettings {
   defaultEffort?: EffortLevel | null;   // default null = the model's default; new sessions clamp it to their model
   claudeInChrome?: boolean;        // default false: new sessions start with Claude in Chrome on (Conversation.chrome, TF 5.13)
   defaultBrowserProfileId?: string;   // new sessions drive this agent browser profile (Conversation.browserProfileId, §5.19); undefined: none
+  remoteEnabled?: boolean;         // default false: the remote listener is bound only while this is on (docs/REMOTE.md §4.3, §5.1)
+  remotePort?: number;             // default REMOTE_DEFAULT_PORT (7845); the app falls back to an ephemeral port when it is taken (§2.2)
+}
+
+// ---- remote control (docs/REMOTE.md) ----
+// These live here rather than in `packages/protocol` because both the wire contract and the desktop's own `remote` IPC group need
+// them, and `@muxcode/protocol` may import `@muxcode/shared` but never the other way round. `packages/protocol` re-exports them.
+
+/** The four capabilities a device may be granted, each armed separately at the Mac (docs/REMOTE.md §3.2). All default off. */
+export type RemoteCap = 'write' | 'shell' | 'bypass' | 'rules';
+export type RemoteCaps = Readonly<Record<RemoteCap, boolean>>;
+
+/** A phone as it introduces itself in `hello`. Never a key and never a token: those are in the handshake. */
+export interface RemoteDeviceInfo {
+  id: string;
+  name: string;
+  platform: 'ios' | 'android';
+  /** The phone build, e.g. "1.0.3 (42)", shown beside the device on the Mac. */
+  app: string;
+}
+
+/**
+ * A paired device as the Mac's renderer and the phone see it. Never a key, a token or a push ref: those stay inside the encrypted
+ * registry on the Mac (docs/REMOTE.md §4.4).
+ */
+export interface RemoteDeviceView {
+  id: string;
+  name: string;
+  platform: 'ios' | 'android';
+  /** The phone build it last connected with. */
+  app?: string;
+  pairedAt: number;
+  lastSeenAt?: number;
+  /** A socket is open right now. "Idle" and "asleep" are read off `lastSeenAt` on screen, not stored. */
+  connected: boolean;
+  caps: RemoteCaps;
+  /** Epoch ms at which the armed capabilities expire; the UI shows the countdown. */
+  capsUntil?: number;
+  notify: boolean;
+  revokedAt?: number;
+}
+
+/** The pairing attempt in flight. Step 2 of the Pair-a-device dialog renders from this. */
+export interface RemotePairingState {
+  attemptId: string;
+  expiresAt: number;
+  /**
+   * Set once a device has driven the pairing handshake to completion. The SAS itself is deliberately NOT here: the phone displays
+   * the six digits and the owner types them at the Mac, which is what defeats confirming without looking (docs/REMOTE.md §4.1). A
+   * Mac that could render them would turn this into compare-and-tap.
+   */
+  claim?: {
+    device: RemoteDeviceInfo;
+    /** The address the device connected from — what a LAN gives us in place of the relay design's observed region. */
+    from?: string;
+  };
+}
+
+/** What Settings › Remote renders, and what the `remote.state` event carries. */
+export interface RemoteState {
+  /** The master switch (`AppSettings.remoteEnabled`). Off means the socket is not bound at all. */
+  enabled: boolean;
+  /** The address to type on the phone, as the phone will use it: an IPv4 literal or an mDNS name. Empty while not listening. */
+  host: string;
+  /** The port actually bound, which may be the ephemeral fallback rather than `AppSettings.remotePort` (docs/REMOTE.md §2.2). */
+  port: number;
+  /** Every address the listener answers on, so the UI can offer the right one on a multi-homed Mac. */
+  addresses: string[];
+  phase: 'off' | 'starting' | 'listening' | 'error';
+  devices: RemoteDeviceView[];
+  lastError?: string;
+  pairing?: RemotePairingState;
+}
+
+/** `remote.beginPairing`'s result: the renderer draws the QR from `url` itself, so no image ever crosses IPC. */
+export interface RemotePairingInvite {
+  attemptId: string;
+  /**
+   * `muxcode://pair?v=1&h=<host>&p=<port>&s=<mac static pub>&k=<psk>`: where to connect, the Mac's *public* static key, and a psk
+   * that is fresh per attempt and never persisted. No private key, no token, no session data (docs/REMOTE.md §4.1).
+   */
+  url: string;
+  expiresAt: number;
 }
 
 export interface AppInfo {

@@ -11,6 +11,7 @@ import type { AccountUsageState, LiveSessionState } from '@shared/models';
 import { commandsProbeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
+import { fakeSecretCrypto } from '../../setup/fakeSecrets';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import {
   addProfile, aliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, readInvocationLog, writeDefaultProfile, writeRcFile,
@@ -55,6 +56,7 @@ function electron(): ElectronBindings {
       calls.trashed.push(p);
       fs.rmSync(p, { recursive: true, force: true });
     },
+    ...fakeSecretCrypto(),
   };
 }
 

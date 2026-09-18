@@ -4,8 +4,8 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell,
-  type IpcMainInvokeEvent, type OpenDialogOptions,
+  app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen,
+  session, shell, type IpcMainInvokeEvent, type OpenDialogOptions,
 } from 'electron';
 import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel, type MenuAction, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import { createJsonFileKeychain } from './claude/keychain';
@@ -127,6 +127,17 @@ async function startServices(): Promise<Services> {
       revealPath: (p) => shell.showItemInFolder(p),
       copyText: (text) => clipboard.writeText(text),
       trashItem: (p) => shell.trashItem(p),
+      // Remote control's only secrets on disk: the Mac's static private key and the device registry (docs/REMOTE.md §4.4). This is
+      // safeStorage, backed by the login keychain, protecting MuxCode's *own* blob — it never reads a Claude keychain item, and
+      // CLAUDE.md's attribute-only rule is untouched. Losing the blob forces every device to re-pair, which the UI says out loud.
+      encryptSecret(plain: string): string {
+        if (!safeStorage.isEncryptionAvailable()) throw new Error('This Mac cannot store remote-control keys securely yet.');
+        return safeStorage.encryptString(plain).toString('base64');
+      },
+      decryptSecret(cipher: string): string {
+        if (!safeStorage.isEncryptionAvailable()) throw new Error('This Mac cannot read its stored remote-control keys.');
+        return safeStorage.decryptString(Buffer.from(cipher, 'base64'));
+      },
     },
     ...(isolated ? { baseEnv: { ...process.env } } : {}),
     ...(keychainFile ? { keychain: createJsonFileKeychain(keychainFile) } : {}),
@@ -314,6 +325,12 @@ if (!app.requestSingleInstanceLock()) {
     powerMonitor.on('resume', () => {
       services?.usage.syncAccounts();
       void services?.routines.check();   // §5.17: a slot missed while asleep runs once now
+      void services?.remote.resume();    // REMOTE.md §5.1: the listener is bound again if remote access is still on
+    });
+    // A sleeping Mac means no remote control (REMOTE.md §9). Every phone is told `bye{reason:'sleep'}` so it can say "Your Mac is
+    // asleep" with a last-connected time, rather than showing a spinner that means nothing.
+    powerMonitor.on('suspend', () => {
+      void services?.remote.suspend();
     });
     // Clicking the Dock icon with no window open (macOS keeps the app running after the last window closes) opens a new one.
     app.on('activate', () => {

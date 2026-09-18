@@ -64,6 +64,9 @@ describe('what a phone may never reach', () => {
       'accounts:previewShellAlias', 'accounts:removeAppOwned', 'accounts:submitLoginCode',
       'app:copyText', 'app:openExternal', 'app:pickDirectory', 'app:revealPath',
       'browser:openProfile',
+      // The whole `remote` group: a stolen phone must never pair a second device or grant itself a capability (§1.4).
+      'remote:beginPairing', 'remote:confirmPairing', 'remote:devices', 'remote:getState', 'remote:revokeDevice',
+      'remote:setCapabilities', 'remote:setEnabled',
       'setup:completeOnboarding', 'setup:importCandidates', 'setup:scan',
     ]);
   });

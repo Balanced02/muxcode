@@ -17,6 +17,7 @@ import { decodeHostFrame, encodeFrame, isRemoteError, type ItemsBody, type Remot
 import { DeltaEncoder, DeltaExpander } from '@protocol/deltas';
 import type { SessionItemsEvent } from '@protocol/coalesce';
 import { CAP_TTL_MS, REMOTE_POLICY, capMessage, noCaps, type RemoteCap, type RemoteCaps } from '@protocol/policy';
+import { fakeSecretCrypto } from '../../setup/fakeSecrets';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createRemoteDispatch, remoteOwner, type RemoteDispatch, type RemoteDispatchDevice } from '../../../src/main/remote/dispatch';
@@ -71,6 +72,7 @@ function electron(): ElectronBindings {
       calls.trashed.push(p);
       fs.rmSync(p, { recursive: true, force: true });
     },
+    ...fakeSecretCrypto(),
   };
 }
 

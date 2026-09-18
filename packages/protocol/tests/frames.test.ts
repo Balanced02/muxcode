@@ -4,7 +4,7 @@ import {
   MAX_FRAME_BYTES, MUX_EVENT_TYPES, PING_INTERVAL_MS, RemoteError, RESERVED_LANES, WINDOW_BYTES,
   decodeClientFrame, decodeHostFrame, encodeFrame, isKnownEventType, isRemoteError, laneForClientFrame, laneForEvent, laneForHostFrame,
 } from '@protocol/frames';
-import type { ClientFrame, HostFrame, PairingInvite, RemoteState } from '@protocol/frames';
+import type { ClientFrame, HostFrame, RemotePairingInvite, RemoteState } from '@protocol/frames';
 import { buildPolicyView, noCaps } from '@protocol/policy';
 
 const device = { id: 'dev-1', name: 'Alex iPhone', platform: 'ios' as const, app: '1.0.0 (1)' };
@@ -141,16 +141,21 @@ describe('lanes and limits', () => {
 });
 
 describe('the remote view types', () => {
-  // The `remote` IPC group lands in Phase 3; these are its view types, so they are built here to keep them typechecked and to pin the
-  // one detail that matters: a pairing state carries the claiming device, never the six digits the owner types at the Mac.
+  // These are the `remote` IPC group's view types, declared in @shared/models and re-exported here. They are built in a test to keep
+  // them typechecked and to pin the one detail that matters: a pairing state carries the claiming device, never the six digits the
+  // owner types at the Mac.
   it('describes a paired device and a pairing attempt without carrying the SAS', () => {
-    const invite: PairingInvite = { attemptId: 'pair-1', url: 'muxcode://pair?v=1&r=relay.example.net&c=code&s=pub&k=psk', expiresAt: 1_700_000_090_000 };
+    const invite: RemotePairingInvite = {
+      attemptId: 'pair-1', url: 'muxcode://pair?v=1&h=192.168.1.24&p=7845&s=pub&k=psk', expiresAt: 1_700_000_090_000,
+    };
     const state: RemoteState = {
       enabled: true,
-      relayHost: 'relay.example.net',
-      phase: 'connected',
+      host: '192.168.1.24',
+      port: 7845,
+      addresses: ['192.168.1.24', 'tempo.local'],
+      phase: 'listening',
       devices: [{ id: 'dev-1', name: 'Alex iPhone', platform: 'ios', pairedAt: 1_700_000_000_000, connected: true, caps: noCaps(), notify: true }],
-      pairing: { attemptId: invite.attemptId, expiresAt: invite.expiresAt, claim: { device, region: 'eu-west' } },
+      pairing: { attemptId: invite.attemptId, expiresAt: invite.expiresAt, claim: { device, from: '192.168.1.31' } },
     };
     expect(state.devices[0]?.caps.shell).toBe(false);
     expect(Object.keys(state.pairing?.claim ?? {})).not.toContain('sas');

@@ -158,7 +158,7 @@ type ClientFrame =
   | { t: 'cancel'; id: number }
   | { t: 'sub'; focus: string | null; also?: string[]; cwds?: string[]; terminals?: string[]; lowData?: boolean }
   | { t: 'ack'; bytes: number } | { t: 'blobreq'; ref; offset; maxPx? }
-  | { t: 'termattach'; terminalId: string } | { t: 'ping'; n: number };
+  | { t: 'termattach'; terminalId: string } | { t: 'ping'; n: number } | { t: 'pong'; n: number };
 
 type HostFrame =
   | { t: 'welcome'; v; appVersion; caps: RemoteCaps; capsUntil?: number; policy: PolicyView }
@@ -169,7 +169,7 @@ type HostFrame =
   | { t: 'blob'; ref; mediaType; total; offset; bytes; done }
   | { t: 'term'; terminalId; snapshot?; data? }
   | { t: 'bye'; reason: 'quit' | 'sleep' | 'revoked' | 'policy' | 'version'; message? }
-  | { t: 'pong'; n: number };
+  | { t: 'ping'; n: number } | { t: 'pong'; n: number };   // the heartbeat is symmetric: either side may ping, both answer
 
 /** `append` is only ever emitted when the previously sent text is a prefix of the new text. */
 type ItemDelta = { op: 'put'; item: ChatItem } | { op: 'append'; id: string; add: string };
@@ -624,16 +624,20 @@ packages/protocol/        @muxcode/protocol — pure TS, no node/electron/react-
   src/project.ts          the mobile projection: trimming, muxblob:// rewriting
   src/noise/              CipherState, SymmetricState, HandshakeState, XXpsk0, IK
   src/crypto.ts           the record layer and SAS derivation; injected randomBytes
-  src/client.ts           a MuxHandlers object over IPC_CHANNELS, plus receive/failAll/inflight
+  src/client.ts           createRemoteMux: a MuxHandlers Proxy over IPC_CHANNELS, correlation, the in-flight cap, timeouts, cancel
+  src/session.ts          the per-connection state machine: the prelude and mode byte, close codes, heartbeat, acks, the window
 packages/shared/          two additions, both extracted from the renderer so the clients cannot diverge:
   src/transcript/items.ts upsertItems, removeItems, applyItemsEvent — keeping the earlier/firstTs filter
   src/diff.ts             the pure half of the renderer's lib/diff.ts, for the mobile diff view
 apps/desktop/src/main/remote/
-  server.ts               the ws listener: bind/unbind, the address check, connId, the pre-handshake state machine
-  RemoteService.ts        listener lifecycle, pairing state machine, device registry, one RemoteSession per device
-  RemoteSession.ts        handshake, frame codec, event pipeline, acks and backpressure, the msgId LRU
+  server.ts               the ws listener: bind/unbind, the address check, connId, the pre-handshake bytes, the WebSocket ping
+  RemoteService.ts        listener lifecycle, both handshakes, the pairing window, the device registry, one session per connection
+  RemoteSession.ts        the event pipeline, the request path with the token buckets and the msgId LRU, blobs, lane yielding
   dispatch.ts             createRemoteDispatch: { ch, args } -> policy + guards -> handlersFor('remote:<deviceId>')
-  devices.ts identity.ts blobs.ts terminalBridge.ts
+  identity.ts devices.ts  the Mac's static key pair and the pinned devices, through ElectronBindings.encryptSecret
+  pairing.ts addresses.ts the 90 s window and the typed SAS; the private-address allowlist and the address the QR carries
+  blobs.ts secretFile.ts  muxblob:// refs per connection; 0600-in-0700 encrypted files
+  log.ts                  the structured log of §5.5, and terminalBridge.ts when Phase 7 lands
 apps/desktop/src/main/ipc/dispatch.ts    dispatchChannel, extracted from registerIpc, called by both clients
 apps/desktop/tools/remote-probe.ts       the headless "fake phone": pairs, reconnects, streams, measures. Phase 2 onwards
 apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-secure-store, expo-camera,
@@ -642,15 +646,18 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
 
 There is **no `apps/relay`**: the workspace stays `apps/desktop`, `apps/mobile`, `packages/shared` and `packages/protocol`. The
 headless probe, which the relay design kept beside the server, is a script in `apps/desktop` because the thing it talks to is the
-desktop app.
+desktop app. It runs straight from source — `npm run probe -w apps/desktop -- pair "<what the QR encodes>"`, then `… -- connect` —
+with `tools/ts-aliases.mjs` teaching node the `@protocol` and `@shared` aliases, and its own state (the phone's key, the Mac's
+pinned key, the last address) in a scratch file. The Phase 2 socket tests drive the same `RemoteProbe` class, so the tool the owner
+runs is the one the suite exercises rather than a second client that can rot.
 
 `ElectronBindings` gains `encryptSecret`, `decryptSecret` and `imageThumbnail` rather than the service graph importing `electron`, so
 the integration tests keep building the whole graph in plain node.
 
-**One naming debt, stated so nobody reads the code as a contradiction of §5.** Phase 0 landed before the LAN decision, so
-`packages/protocol` still carries relay-shaped names: `RemoteState.relayHost`, the `r=<relay>` comment on `PairingInvite.url`, and
-`createRelayMux`. They become `host` / `port` and `createRemoteMux` when the transport lands (Phase 1–2), together with the frame-level
-comments that mention a relay. This document is the authority in the meantime.
+**The naming debt is cleared.** Phase 0 landed before the LAN decision and left relay-shaped names behind; Phase 2 renamed them,
+so `packages/protocol` now says `host` / `port`, `createRemoteMux` and `RemotePairingInvite.url`, and no identifier or comment in it
+mentions a relay except §8.1's parked design. `REMOTE_DEFAULT_PORT` is **7845**, the number §2.2 and §11.1 name; the 51789 that
+Phase 1 briefly carried is gone.
 
 The mobile app follows `DESIGN.md`'s system — the same tokens, Geist Sans and Geist Mono, dark-first — ported into a React Native
 token module; the renderer's Tailwind, Radix and Monaco stack does not cross over. It may look **richer** than the desktop:

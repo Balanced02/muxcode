@@ -38,7 +38,7 @@ describe('refs', () => {
 });
 
 describe('chunking', () => {
-  it('fits a chunk plus its envelope inside the relay frame cap', () => {
+  it('fits a chunk plus its envelope inside the listener frame cap', () => {
     expect(BLOB_CHUNK_BYTES).toBeLessThan(MAX_FRAME_BYTES);
   });
 

@@ -1074,7 +1074,9 @@ describe('TerminalManager adversarial: switchAccount and shutdown', () => {
       'setInterval(() => {}, 1000);',
       '',
     ].join('\n'), { mode: 0o755 });
-    const x = await setup({ tm: { binary: () => ({ path: file, version: null, source: 'custom' }) } });
+    // A generous kill grace: the child writes the transcript from its SIGHUP handler, and on a loaded machine the default 2 s can expire
+    // first, which is a real SIGKILL and so a legitimately clean start — not what this test is about.
+    const x = await setup({ tm: { binary: () => ({ path: file, version: null, source: 'custom' }), killGraceMs: 10_000 } });
     const { terminalId } = await x.tm.open(x.conv.id, claudeKind);
     await waitFor(() => dataOf(x, terminalId).includes('ready'), 'ready');
     expect(fs.existsSync(transcript)).toBe(false);

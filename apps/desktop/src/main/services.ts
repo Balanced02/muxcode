@@ -39,6 +39,7 @@ import { BROWSER_INSTRUCTIONS, browserToolList, browserToolSite, runBrowserTool 
 import { findChrome } from './browser/chrome';
 import { defaultSettings, migrateSettings } from './settings';
 import { JsonStore } from './store/jsonStore';
+import { RemoteService } from './remote/RemoteService';
 import { TerminalManager, type PtySpawn } from './terminal/TerminalManager';
 import { snapshotFromCachedUsage, UsageMonitor } from './usage/UsageMonitor';
 
@@ -56,6 +57,13 @@ export interface ElectronBindings {
   copyText(text: string): void;
   /** shell.trashItem: moves a file or folder to the Trash (files.remove). */
   trashItem(path: string): Promise<void>;
+  /**
+   * `safeStorage.encryptString`, base64. The ONLY way remote control puts a secret on disk (docs/REMOTE.md §4.4): the Mac's static
+   * private key and the device registry. Nothing else in the repo may call these two, and neither ever touches Claude's keychain
+   * items — CLAUDE.md keeps keychain access attribute-only.
+   */
+  encryptSecret(plain: string): string;
+  decryptSecret(cipher: string): string;
 }
 
 export interface CreateServicesOptions {
@@ -110,6 +118,8 @@ export interface Services {
   readonly terminals: TerminalManager;
   readonly routines: RoutineService;
   readonly prompts: PromptHistory;
+  /** Remote control (docs/REMOTE.md): the LAN listener, the device registry and the live phone sessions. */
+  readonly remote: RemoteService;
   readonly electron: ElectronBindings;
   /** Every MuxEvent for the renderer (index.ts forwards them with createEventSender). Returns an unsubscribe function. */
   onEvent(cb: (e: MuxEvent) => void): () => void;
@@ -373,11 +383,30 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   });
   await prompts.load();
 
-  // handlers (per owner = per webContents)
+  // 13. remote control (docs/REMOTE.md §5.1). Constructed always, bound only while settings.remoteEnabled is on: the socket does not
+  // exist on the network until the owner switches it on, and `start()` is what binds it. The three callbacks below close over
+  // `scopeFor` and `releaseOwner`, which are declared just after — they are only ever called once the graph is built.
+  const remote = new RemoteService({
+    userData, appVersion: o.electron.appVersion, settings, updateSettings,
+    crypto: { encryptSecret: (plain) => o.electron.encryptSecret(plain), decryptSecret: (cipher) => o.electron.decryptSecret(cipher) },
+    handlers: (owner) => scopeFor(owner).handlers!,
+    releaseOwner: (owner) => releaseOwner(owner),
+    scopeFor: (owner) => scopeFor(owner),
+    onEvent: (cb) => {
+      const listener = (e: MuxEvent) => cb(e);
+      bus.on('event', listener);
+      return () => bus.off('event', listener);
+    },
+    emit: (e) => send(e),
+    notice: (level, message) => notice(level, message),
+    toolImageFile: (url) => toolImages.fileFor(url),
+  });
+
+  // handlers (per owner = per webContents, or `remote:<deviceId>` for a paired phone)
   const scopes = new Map<string, HandlerScope>();
   const handlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index,
-    sessions, terminals, routines, prompts, browserProfiles, agentBrowser,
+    sessions, terminals, routines, prompts, browserProfiles, agentBrowser, remote,
   };
   const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
   terminals.on('event', (e: MuxEvent) => {
@@ -411,10 +440,12 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     await Promise.allSettled(ids.map((id) => terminals.close(id)));
   };
 
+
   let disposing: Promise<void> | undefined;
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
-    accounts, usage: monitor, store, index, sessions, toolImages, browserProfiles, agentBrowser, terminals, routines, prompts, electron: o.electron,
+    accounts, usage: monitor, store, index, sessions, toolImages, browserProfiles, agentBrowser, terminals, routines, prompts, remote,
+    electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
         try {
@@ -434,12 +465,17 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       if (disposed) return;
       monitor.start();
       routines.start();
+      // Last, and never awaited: a listener that cannot bind must not hold up the window (§5.1).
+      void remote.start().catch((err: unknown) => console.error('[muxcode] remote control could not start', err));
     },
     dispose() {
       disposing ??= (async () => {
         disposed = true;
         monitor.stop();
         routines.stop();
+        // Before the scopes are released: every phone gets `bye{reason:'quit'}` and the socket is unbound, rather than the owner's
+        // device watching a connection die without being told why (§9).
+        await remote.dispose().catch((err: unknown) => console.error('[muxcode] shutting down remote control failed', err));
         await Promise.allSettled([...scopes.keys()].map((owner) => releaseOwner(owner)));
         const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose()]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);

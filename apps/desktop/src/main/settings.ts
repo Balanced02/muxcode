@@ -2,6 +2,7 @@
 // (<userData>/settings.json).
 
 import type { AppSettings } from '@shared/models';
+import { REMOTE_DEFAULT_PORT } from '@protocol/crypto';
 import { isEffortLevel } from '@shared/effort';
 import { isDefaultableMode } from '@shared/permissionModes';
 import { defaultReposRoots } from './repos/RecentRepos';
@@ -26,6 +27,8 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     offerShellAliases: true,
     defaultEffort: null,
     claudeInChrome: false,           // new sessions start with Claude in Chrome off (Conversation.chrome, TF 5.13)
+    remoteEnabled: false,            // remote control is off until the owner turns it on; the socket is not bound at all (REMOTE.md §5.1)
+    remotePort: REMOTE_DEFAULT_PORT,
   };
 }
 
@@ -65,5 +68,8 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (r.defaultEffort === null || isEffortLevel(r.defaultEffort)) out.defaultEffort = r.defaultEffort;
   if (bool(r.claudeInChrome)) out.claudeInChrome = r.claudeInChrome;
   if (typeof r.defaultBrowserProfileId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(r.defaultBrowserProfileId)) out.defaultBrowserProfileId = r.defaultBrowserProfileId;
+  if (bool(r.remoteEnabled)) out.remoteEnabled = r.remoteEnabled;
+  // Never a privileged port: a listener below 1024 would need root, and REMOTE.md §2.2 rules the whole range out.
+  if (num(r.remotePort) && Number.isInteger(r.remotePort) && r.remotePort >= 1024 && r.remotePort <= 65535) out.remotePort = r.remotePort;
   return out;
 }

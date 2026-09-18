@@ -1,3 +1,4 @@
+import { REMOTE_DEFAULT_PORT } from '@protocol/crypto';
 import { describe, expect, it } from 'vitest';
 import { defaultSettings, migrateSettings } from '../../src/main/settings';
 import { defaultReposRoots } from '../../src/main/repos/RecentRepos';
@@ -14,6 +15,8 @@ describe('settings defaults (§5.1c)', () => {
       allowBypassPermissions: false, bypassConfirmed: false,
       worktreesRoot: `${HOME}/.muxcode/worktrees`, reposRoots: [`${HOME}/Projects`, `${HOME}/code`], rightPanelOpen: true, offerShellAliases: true,
       defaultEffort: null, claudeInChrome: false,
+      // Remote control is off and the socket is unbound until the owner turns it on (docs/REMOTE.md §5.1).
+      remoteEnabled: false, remotePort: REMOTE_DEFAULT_PORT,
     });
     expect('defaultAccountId' in d).toBe(false);
     expect('customBinaryPath' in d).toBe(false);

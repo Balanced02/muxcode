@@ -5,7 +5,8 @@
 import type {
   Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, ChromeSessionState, Conversation, DiscoveredSession, EditableFile, EffortLevel,
   FileEntry, FilePreview, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
-  LiveSessionState, McpServerInfo, PermissionMode, Project, PromptHistoryEntry, PromptHistoryInput, RankedCandidate, RecentRepo, ScanResult, SessionSummary,
+  LiveSessionState, McpServerInfo, PermissionMode, Project, PromptHistoryEntry, PromptHistoryInput, RankedCandidate, RecentRepo,
+  RemoteCaps, RemoteDeviceView, RemotePairingInvite, RemoteState, ScanResult, SessionSummary,
   ShellAliasInfo, SlashCommandInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
 } from './models';
 import type { ChatItem } from './chat';
@@ -191,6 +192,17 @@ export interface MuxApi {
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
   };
+  remote: {                                                            // docs/REMOTE.md: the LAN listener, pairing and paired devices
+    // Every channel of this group is `never` in REMOTE_POLICY (REMOTE.md §1.4): a stolen phone must never pair a second device or
+    // grant itself a capability, so this group only ever runs for a window on the Mac.
+    getState(): Promise<RemoteState>;
+    setEnabled(on: boolean): Promise<RemoteState>;                     // the master switch: binds or unbinds the socket (§4.3)
+    beginPairing(): Promise<RemotePairingInvite>;                      // opens a single-use 90 s window; replaces any open one
+    confirmPairing(attemptId: string, sas: string): Promise<RemoteState>;   // the six digits the owner TYPED; a mismatch burns the attempt (§4.2)
+    devices(): Promise<RemoteDeviceView[]>;
+    setCapabilities(deviceId: string, caps: Partial<RemoteCaps>): Promise<RemoteDeviceView>;   // arms/disarms; arming restarts the 8 h expiry (§3.4)
+    revokeDevice(deviceId: string): Promise<void>;                     // deletes the key and closes the live socket; cannot be waited out (§4.3)
+  };
   onEvent(cb: (e: MuxEvent) => void): () => void;
   /** Absolute path of a dropped File (Electron webUtils.getPathForFile, preload-local; '' when unknown). */
   pathForFile(file: File): string;
@@ -215,6 +227,7 @@ export type MuxEvent =
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
+  | { type: 'remote.state'; state: RemoteState }                        // docs/REMOTE.md: the listener, the pairing window and the paired devices
   | { type: 'menu'; action: MenuAction };                                // native application menu item (src/main/menu.ts)
 
 /**
@@ -387,6 +400,14 @@ export const IPC_CHANNELS = [
   'terminal:write',
   'terminal:resize',
   'terminal:close',
+
+  'remote:getState',
+  'remote:setEnabled',
+  'remote:beginPairing',
+  'remote:confirmPairing',
+  'remote:devices',
+  'remote:setCapabilities',
+  'remote:revokeDevice',
 ] as const satisfies readonly IpcChannel[];
 
 // Compile-time exhaustiveness: fails to typecheck if a MuxApi method has no channel above.
