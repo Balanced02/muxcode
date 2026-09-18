@@ -194,8 +194,8 @@ export function disposeWorld(w: World | undefined): void {
 /**
  * Launches the built app for the world. `env` adds fake CLI switches (FAKE_CLAUDE_DELAY_MS, FAKE_LOGIN_AUTO_COMPLETE_MS, …).
  * The main process gets stubs for the folder picker (see setPickDirectory), openExternal, showItemInFolder, the clipboard, the Trash
- * (trashItem deletes inside the world) and desktop notifications, so a journey never opens a browser, Finder or a notification, and never
- * changes the real clipboard or Trash.
+ * (trashItem deletes inside the world), desktop notifications and the dock badge/bounce, so a journey never opens a browser, Finder or
+ * a notification, and never changes the real clipboard, Trash or dock.
  */
 export async function launch(w: World, env: Record<string, string> = {}): Promise<Launched> {
   const app = await electron.launch({
@@ -217,7 +217,7 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
       ...env,
     },
   });
-  await app.evaluate(({ clipboard, dialog, Notification, shell }) => {
+  await app.evaluate(({ app: electronApp, clipboard, dialog, Notification, shell }) => {
     const g = globalThis as unknown as { __e2e: { pickDirectory: string | null; opened: string[]; revealed: string[]; clipboard: string[]; trashed: string[] } };
     g.__e2e = { pickDirectory: null, opened: [], revealed: [], clipboard: [], trashed: [] };
     dialog.showOpenDialog = (async () => ({ canceled: g.__e2e.pickDirectory === null, filePaths: g.__e2e.pickDirectory ? [g.__e2e.pickDirectory] : [] })) as typeof dialog.showOpenDialog;
@@ -236,6 +236,11 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
       proc.getBuiltinModule('node:fs').rmSync(p, { recursive: true, force: true });
     }) as typeof shell.trashItem;
     Notification.prototype.show = function show() {};
+    // The dock belongs to whoever is at the Mac: a journey must not badge or bounce the icon of the app under test (§5.8b).
+    if (electronApp.dock) {
+      electronApp.dock.setBadge = () => {};
+      electronApp.dock.bounce = () => -1;
+    }
   });
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');

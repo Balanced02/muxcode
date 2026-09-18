@@ -447,6 +447,23 @@ export interface EditableFile {
 export interface FileWriteOptions { expected?: FileVersion; bom?: boolean }
 export interface TaskItem { id: string; content: string; activeForm?: string; status: 'pending' | 'in_progress' | 'completed' }
 
+/**
+ * Settings › Notifications (docs/ARCHITECTURE.md §5.8b). Three switches for the three things worth telling the owner about, one for
+ * the dock badge, and a macOS system sound per family ("needs you" / "done"). `null` means silent; an unknown name falls back to the
+ * default, so a hand-edited settings.json can never leave a family mute by accident.
+ *
+ * Every field is optional so an older settings.json migrates without a version bump, but `app.updateSettings` merges a
+ * `notifications` patch field by field and stores the whole object, so what main reads is always complete.
+ */
+export interface NotificationSettings {
+  approvals?: boolean;             // default true: a permission card or a question is waiting
+  turns?: boolean;                 // default true: Claude stopped and the session is idle
+  limits?: boolean;                // default true: a usage limit, an error, or a routine that could not start
+  badge?: boolean;                 // default true: the dock badge (and the bounce that comes with it)
+  needsYouSound?: string | null;   // default 'Glass' (SYSTEM_SOUNDS); null = silent
+  doneSound?: string | null;       // default 'Tink' (SYSTEM_SOUNDS); null = silent
+}
+
 export interface AppSettings {
   onboardingComplete: boolean;
   claudeBinary: 'bundled' | 'system' | 'custom';
@@ -469,6 +486,7 @@ export interface AppSettings {
   defaultBrowserProfileId?: string;   // new sessions drive this agent browser profile (Conversation.browserProfileId, §5.19); undefined: none
   remoteEnabled?: boolean;         // default false: the remote listener is bound only while this is on (docs/REMOTE.md §4.3, §5.1)
   remotePort?: number;             // default REMOTE_DEFAULT_PORT (7845); the app falls back to an ephemeral port when it is taken (§2.2)
+  notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
 }
 
 // ---- remote control (docs/REMOTE.md) ----

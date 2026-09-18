@@ -19,6 +19,7 @@ import type { RoutineService } from '../routines/RoutineService';
 import type { ElectronBindings } from '../services';
 import type { RemoteService } from '../remote/RemoteService';
 import type { ConversationStore } from '../sessions/ConversationStore';
+import type { NotificationService } from '../sessions/notifier';
 import type { SessionManager } from '../sessions/SessionManager';
 import type { TranscriptIndex } from '../sessions/TranscriptIndex';
 import type { TerminalManager } from '../terminal/TerminalManager';
@@ -47,6 +48,8 @@ export interface HandlerDeps {
   agentBrowser: AgentBrowser;
   /** Remote control (docs/REMOTE.md). Every channel of the `remote` group is `never` for a phone, so these only ever run for a window. */
   remote: RemoteService;
+  /** Notifications (§5.8b): `app.testNotification` is the only handler that touches it. Absent in a headless graph. */
+  notifications?: NotificationService;
 }
 
 /** What one owner (window) holds. `released` is set when the owner went away; late results of its calls are undone. */
@@ -160,6 +163,13 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       },
       async copyText(text) {
         d.electron.copyText(String(text ?? ''));
+      },
+      // Settings › Notifications "Test". It goes down the same path a real approval takes, so what the owner sees and hears here is
+      // exactly what they will get at 11 p.m. (§5.8b). Without a notification service (headless, tests) it is a no-op.
+      async testNotification(opts) {
+        // `sound` in hand means Settings is previewing a pick: ring that one. A refusal from the OS comes back as a rejected call,
+        // so the section can say why rather than leaving the owner pressing a button that does nothing.
+        d.notifications?.test(opts && typeof opts.sound !== 'undefined' ? { sound: opts.sound } : {});
       },
     },
 

@@ -1,10 +1,11 @@
 // AppSettings defaults and tolerant load (docs/ARCHITECTURE.md §5.1c). Used as `defaults` / `migrate` of the settings JsonStore
 // (<userData>/settings.json).
 
-import type { AppSettings } from '@shared/models';
+import type { AppSettings, NotificationSettings } from '@shared/models';
 import { REMOTE_DEFAULT_PORT } from '@protocol/crypto';
 import { isEffortLevel } from '@shared/effort';
 import { isDefaultableMode } from '@shared/permissionModes';
+import { DEFAULT_DONE_SOUND, DEFAULT_NEEDS_YOU_SOUND, NOTIFICATION_DEFAULTS, isSystemSound } from '@shared/notifications';
 import { defaultReposRoots } from './repos/RecentRepos';
 
 /** Defaults for a home dir. `exists` decides which default repo roots are kept (inject for tests). */
@@ -29,7 +30,27 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     claudeInChrome: false,           // new sessions start with Claude in Chrome off (Conversation.chrome, TF 5.13)
     remoteEnabled: false,            // remote control is off until the owner turns it on; the socket is not bound at all (REMOTE.md §5.1)
     remotePort: REMOTE_DEFAULT_PORT,
+    notifications: { ...NOTIFICATION_DEFAULTS },   // all three events on, badge on, Glass / Tink (§5.8b)
   };
+}
+
+/**
+ * One Settings › Notifications group, field by field over `defaults`. A bad switch or an unknown sound name falls back rather than
+ * failing the whole settings file, and an unknown sound never becomes silence: `null` is the only way to silence a family.
+ */
+function migrateNotifications(raw: unknown, defaults: NotificationSettings): NotificationSettings {
+  const out: NotificationSettings = { ...NOTIFICATION_DEFAULTS, ...defaults };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.approvals === 'boolean') out.approvals = r.approvals;
+  if (typeof r.turns === 'boolean') out.turns = r.turns;
+  if (typeof r.limits === 'boolean') out.limits = r.limits;
+  if (typeof r.badge === 'boolean') out.badge = r.badge;
+  if (r.needsYouSound === null || isSystemSound(r.needsYouSound)) out.needsYouSound = r.needsYouSound;
+  else if ('needsYouSound' in r) out.needsYouSound = DEFAULT_NEEDS_YOU_SOUND;
+  if (r.doneSound === null || isSystemSound(r.doneSound)) out.doneSound = r.doneSound;
+  else if ('doneSound' in r) out.doneSound = DEFAULT_DONE_SOUND;
+  return out;
 }
 
 /**
@@ -38,7 +59,7 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
  * `migrateSettings({ ...current, ...patch }, defaults)` so a patch is validated the same way (a key set to undefined clears it).
  */
 export function migrateSettings(raw: unknown, defaults: AppSettings): AppSettings {
-  const out: AppSettings = { ...defaults, reposRoots: [...defaults.reposRoots] };
+  const out: AppSettings = { ...defaults, reposRoots: [...defaults.reposRoots], notifications: { ...NOTIFICATION_DEFAULTS, ...defaults.notifications } };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   const r = raw as Record<string, unknown>;
   const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v !== '';
@@ -71,5 +92,6 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (bool(r.remoteEnabled)) out.remoteEnabled = r.remoteEnabled;
   // Never a privileged port: a listener below 1024 would need root, and REMOTE.md §2.2 rules the whole range out.
   if (num(r.remotePort) && Number.isInteger(r.remotePort) && r.remotePort >= 1024 && r.remotePort <= 65535) out.remotePort = r.remotePort;
+  out.notifications = migrateNotifications(r.notifications, defaults.notifications ?? NOTIFICATION_DEFAULTS);
   return out;
 }

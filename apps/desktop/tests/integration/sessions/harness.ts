@@ -12,7 +12,7 @@ import { GitService } from '../../../src/main/git/GitService';
 import { ConversationStore } from '../../../src/main/sessions/ConversationStore';
 import { SessionManager, type SessionManagerOptions } from '../../../src/main/sessions/SessionManager';
 import { regenerateWithClaude } from '../../../src/main/sessions/handoff';
-import type { SessionNotification } from '../../../src/main/sessions/notifier';
+import { createNotificationService, type NotificationService, type ShownNotification } from '../../../src/main/sessions/notifier';
 import { TranscriptIndex } from '../../../src/main/sessions/TranscriptIndex';
 import { defaultSettings } from '../../../src/main/settings';
 import { JsonStore } from '../../../src/main/store/jsonStore';
@@ -64,7 +64,12 @@ export interface Harness {
   sm: SessionManager;
   project: Project;
   events: MuxEvent[];
-  notifications: SessionNotification[];
+  /** Notifications the real service decided to SHOW (§5.8b), not every event raised. */
+  notifications: ShownNotification[];
+  /** The dock badge text the service last set, and how many times it asked for a bounce. */
+  badge: { text: string; bounces: number };
+  /** Whether a MuxCode window is focused, as the service sees it. Default false, so an unattended Mac is the default case. */
+  focused: { value: boolean };
   /** Simulates an app restart: disposes the manager, flushes and reloads the stores, builds a new manager. */
   restart(): Promise<void>;
   log(): InvocationLogLine[];
@@ -136,7 +141,18 @@ export async function makeHarness(): Promise<Harness> {
   };
 
   const events: MuxEvent[] = [];
-  const notifications: SessionNotification[] = [];
+  // The real notification service, with the Electron side replaced by three recorders: the tests then cover the whole path
+  // (SessionManager raises an event → the service decides → this is what the owner would have seen).
+  const notifications: ShownNotification[] = [];
+  const badge = { text: '', bounces: 0 };
+  const focused = { value: false };
+  const notifier: NotificationService = createNotificationService({
+    settings: () => settings,
+    focused: () => focused.value,
+    show: (n) => void notifications.push(n),
+    badge: (text) => { badge.text = text; },
+    bounce: () => { badge.bounces += 1; },
+  });
   const harness = {} as Harness;
   const makeManager = (store: ConversationStore, activity: ActivityLog) => {
     const sm = new SessionManager({
@@ -156,7 +172,7 @@ export async function makeHarness(): Promise<Harness> {
       },
     });
     sm.on('event', (e: MuxEvent) => events.push(e));
-    sm.notifier = (n) => notifications.push(n);
+    sm.notifications = notifier;
     return sm;
   };
 
@@ -167,7 +183,7 @@ export async function makeHarness(): Promise<Harness> {
   Object.assign(harness, {
     h, home, userData, logFile, repo: project.path, gitFx, defaultProfile, workProfile, personal, work, accounts, settings, extraEnv, clock,
     binary: { path: FAKE_CLAUDE_BIN },
-    store, activity, usage, git, index, project, events, notifications, sm: makeManager(store, activity),
+    store, activity, usage, git, index, project, events, notifications, badge, focused, sm: makeManager(store, activity),
   });
 
   harness.restart = async () => {

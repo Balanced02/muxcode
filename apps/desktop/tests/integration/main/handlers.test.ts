@@ -13,6 +13,7 @@ import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
+import type { ShownNotification } from '../../../src/main/sessions/notifier';
 import {
   addProfile, aliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, readInvocationLog, writeDefaultProfile, writeRcFile,
   writeTranscript, type ProfileInfo, type TempHome,
@@ -41,6 +42,9 @@ let s: Services;
 let api: MuxHandlers;
 let events: MuxEvent[];
 let calls: { openExternal: string[]; revealed: string[]; copied: string[]; trashed: string[] };
+/** What the notification host would have shown, and what the dock badge would say (§5.8b). */
+let notified: ShownNotification[];
+let badge: { text: string; bounces: number };
 const savedMuxHome = process.env.MUXCODE_HOME;
 
 const keychain: KeychainProbe = { itemExists: async () => false, listServices: async () => [] };
@@ -115,6 +119,8 @@ beforeEach(async () => {
   pty = childPtyFactory();
   events = [];
   calls = { openExternal: [], revealed: [], copied: [], trashed: [] };
+  notified = [];
+  badge = { text: '', bounces: 0 };
 
   s = await createServices({
     home: h.home, userData, user: USER, electron: electron(), keychain,
@@ -126,6 +132,12 @@ beforeEach(async () => {
     gitBinaryDeps: { developerToolsInstalled: async () => true },
     probeDir: path.join(userData, 'probe'), loginDir: path.join(userData, 'login'),
     gitWatch: () => () => {}, ptySpawn: pty.spawn, storeDebounceMs: 5,
+    notificationHost: {
+      focused: () => false,
+      show: (n) => void notified.push(n),
+      badge: (text) => { badge.text = text; },
+      bounce: () => { badge.bounces += 1; },
+    },
   });
   fs.mkdirSync(path.join(userData, 'probe'), { recursive: true });
   s.onEvent((e) => events.push(e));
@@ -177,6 +189,25 @@ describe('handlers', () => {
     expect(next.worktreesRoot).toBe(`${h.home}/.muxcode/worktrees`);   // a relative path falls back to the default
     await s.dispose();
     expect(JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8')).idlePollMinutes).toBe(15);
+  });
+
+  it('app: a Notifications patch flips one switch without resetting the group, and Test fires the real path (§5.8b)', async () => {
+    expect((await api.app.getInfo()).settings.notifications)
+      .toEqual({ approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' });
+
+    const quieter = await api.app.updateSettings({ notifications: { doneSound: null } });
+    expect(quieter.notifications).toEqual({ approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: null });
+    const off = await api.app.updateSettings({ notifications: { turns: false } });
+    expect(off.notifications).toEqual({ approvals: true, turns: false, limits: true, badge: true, needsYouSound: 'Glass', doneSound: null });
+    // An unknown sound name never becomes silence: only null does.
+    expect((await api.app.updateSettings({ notifications: { needsYouSound: 'Nonesuch' } })).notifications!.needsYouSound).toBe('Glass');
+
+    await api.app.updateSettings({ notifications: { needsYouSound: 'Submarine' } });
+    await api.app.testNotification();
+    expect(notified).toEqual([{
+      kind: 'approval', conversationId: '', title: 'Harbor · Berth desk check', body: 'Needs your approval — Bash', sound: 'Submarine',
+    }]);
+    expect(badge).toEqual({ text: '', bounces: 0 });   // a sample is not a session waiting: the dock stays clean
   });
 
   it('app: openExternal only opens http/https/mailto, revealPath only absolute paths', async () => {

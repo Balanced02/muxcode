@@ -58,6 +58,9 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
           /* ignore in mock */
         }
       },
+      // Settings › Notifications (DESIGN §6.16): main owns every notification and every sound, so the mock only has to answer.
+      // A browser has neither a dock nor /System/Library/Sounds, so the section is fully usable here and simply stays quiet.
+      testNotification: () => ctx.reply(undefined),
     },
 
     setup: setupMock.setup,

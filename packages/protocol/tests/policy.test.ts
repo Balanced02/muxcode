@@ -62,7 +62,8 @@ describe('what a phone may never reach', () => {
     expect([...never].sort()).toEqual([
       'accounts:beginLogin', 'accounts:cancelLogin', 'accounts:forget', 'accounts:installShellAlias', 'accounts:openLoginUrl',
       'accounts:previewShellAlias', 'accounts:removeAppOwned', 'accounts:submitLoginCode',
-      'app:copyText', 'app:openExternal', 'app:pickDirectory', 'app:revealPath',
+      // A test notification rings on the Mac (§5.8b): firing one from a phone would make a room the device is not in chime.
+      'app:copyText', 'app:openExternal', 'app:pickDirectory', 'app:revealPath', 'app:testNotification',
       'browser:openProfile',
       // The whole `remote` group: a stolen phone must never pair a second device or grant itself a capability (§1.4).
       'remote:beginPairing', 'remote:confirmPairing', 'remote:devices', 'remote:getState', 'remote:revokeDevice',

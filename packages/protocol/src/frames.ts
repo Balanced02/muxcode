@@ -268,7 +268,7 @@ export const MUX_EVENT_TYPES = [
   'terminal.data', 'terminal.exit', 'terminal.limit',
   'notice', 'activity.added', 'routines.changed',
   'browser.profiles', 'browser.status',
-  'git.changed', 'summaries.changed', 'projects.changed', 'remote.state', 'menu',
+  'git.changed', 'summaries.changed', 'projects.changed', 'remote.state', 'menu', 'session.open',
 ] as const satisfies readonly MuxEvent['type'][];
 
 type MissingEventTypes = Exclude<MuxEvent['type'], (typeof MUX_EVENT_TYPES)[number]>;

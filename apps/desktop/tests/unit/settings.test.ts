@@ -1,5 +1,6 @@
 import { REMOTE_DEFAULT_PORT } from '@protocol/crypto';
 import { describe, expect, it } from 'vitest';
+import { NOTIFICATION_DEFAULTS } from '@shared/notifications';
 import { defaultSettings, migrateSettings } from '../../src/main/settings';
 import { defaultReposRoots } from '../../src/main/repos/RecentRepos';
 
@@ -17,7 +18,10 @@ describe('settings defaults (§5.1c)', () => {
       defaultEffort: null, claudeInChrome: false,
       // Remote control is off and the socket is unbound until the owner turns it on (docs/REMOTE.md §5.1).
       remoteEnabled: false, remotePort: REMOTE_DEFAULT_PORT,
+      // All three events on, badge on, Glass / Tink (§5.8b).
+      notifications: { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' },
     });
+    expect(d.notifications).toEqual(NOTIFICATION_DEFAULTS);
     expect('defaultAccountId' in d).toBe(false);
     expect('customBinaryPath' in d).toBe(false);
     expect('defaultBrowserProfileId' in d).toBe(false);
@@ -71,6 +75,26 @@ describe('settings defaults (§5.1c)', () => {
     const polluted = migrateSettings(JSON.parse('{"__proto__":{"theme":"dark"},"constructor":1}'), d);
     expect(polluted).toEqual(d);
     expect(({} as Record<string, unknown>).theme).toBeUndefined();
+  });
+
+  it('notifications: switches keep their type, a sound is a known name or null, and anything else falls back (§5.8b)', () => {
+    const d = defaultSettings(HOME, () => false);
+    expect(migrateSettings({}, d).notifications).toEqual(NOTIFICATION_DEFAULTS);
+    expect(migrateSettings({ notifications: { turns: false, badge: false } }, d).notifications)
+      .toEqual({ ...NOTIFICATION_DEFAULTS, turns: false, badge: false });
+    // null is the only way to silence a family; an unknown name is a macOS that dropped the sound, so it falls back rather than
+    // going quiet — a silent "needs you" is the one failure the owner would not notice.
+    expect(migrateSettings({ notifications: { needsYouSound: null, doneSound: 'Submarine' } }, d).notifications)
+      .toEqual({ ...NOTIFICATION_DEFAULTS, needsYouSound: null, doneSound: 'Submarine' });
+    expect(migrateSettings({ notifications: { needsYouSound: 'Nonesuch', doneSound: 7 } }, d).notifications).toEqual(NOTIFICATION_DEFAULTS);
+    for (const bad of [null, 'off', 3, [], { approvals: 'yes', turns: 0 }]) {
+      expect(migrateSettings({ notifications: bad }, d).notifications).toEqual(NOTIFICATION_DEFAULTS);
+    }
+    // A patch that names only one field resets the rest of the group: services.ts merges a Notifications patch over the current
+    // object before it gets here, which is what makes "flip one switch" safe (§5.1c).
+    const off = migrateSettings({ notifications: { approvals: false, turns: false } }, d);
+    expect(migrateSettings({ ...off, notifications: { badge: false } }, d).notifications)
+      .toEqual({ ...NOTIFICATION_DEFAULTS, badge: false });
   });
 
   it('defaultEffort: a known level or null (model default); anything else and a cleared key fall back to null', () => {

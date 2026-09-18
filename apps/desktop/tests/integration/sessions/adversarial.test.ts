@@ -76,7 +76,7 @@ describe('limit classification in a live session (TF 4.2, 4.5)', () => {
     expect(ofKind(H.items(conv.id), 'limit')).toEqual([]);
     expect(H.store.latestSegment(conv.id)!.endReason).toBeUndefined();
     expect(H.activity.list().some((e) => e.kind === 'limit_hit')).toBe(false);
-    expect(H.notifications).toEqual([]);
+    expect(H.notifications.filter((n) => n.kind === 'alert')).toEqual([]);   // not a limit: nothing to alert about (§5.8b)
     await H.sm.send(conv.id, 'Try again');
     await settled(conv.id, 2);
     expect(texts(H.items(conv.id), 'assistant_text')).toContain('Back again.');

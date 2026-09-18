@@ -192,7 +192,9 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
     const skip = this.skipReason(routine, trigger);
     if (skip) {
       const run = this.record(id, { ...base, status: 'skipped', reason: skip });
-      this.o.notifier?.({ conversationId: '', title: `Routine “${routine.name}” skipped`, body: skip });
+      // A routine notice rides the same switch as a limit or an error (§5.8b `limits`): it is the Mac reporting on work it did, or
+      // failed to do, while nobody was watching it.
+      this.o.notifier?.({ kind: 'alert', conversationId: '', title: `Routine “${routine.name}” skipped`, body: skip });
       return run;
     }
     let conversation: Conversation | undefined;
@@ -205,7 +207,7 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       const run = this.record(id, { ...base, status: 'failed', reason, ...(conversation ? { conversationId: conversation.id } : {}) });
-      this.o.notifier?.({ conversationId: conversation?.id ?? '', title: `Routine “${routine.name}” didn't start`, body: reason });
+      this.o.notifier?.({ kind: 'alert', conversationId: conversation?.id ?? '', title: `Routine “${routine.name}” didn't start`, body: reason });
       return run;
     }
     const run = this.record(id, { ...base, status: 'started', conversationId: conversation.id });
@@ -216,7 +218,7 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
       conversationId: conversation.id, accountId: routine.accountId,
     });
     this.o.notifier?.({
-      conversationId: conversation.id, title: `Routine “${routine.name}” started`,
+      kind: 'alert', conversationId: conversation.id, title: `Routine “${routine.name}” started`,
       body: [project?.name, account?.alias, trigger === 'catchup' ? 'catching up a missed run' : undefined].filter(Boolean).join(' · '),
     });
     return run;

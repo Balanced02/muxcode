@@ -8,6 +8,7 @@ import type { CreateConversationOptions } from '@shared/ipc';
 import type { Account, AccountUsageState, Conversation, LiveSessionState, Project } from '@shared/models';
 import type { RoutineInput, RoutineView } from '@shared/routines';
 import { RoutineService, type RoutinesFile } from '../../../../src/main/routines/RoutineService';
+import type { SessionNotification } from '../../../../src/main/sessions/notifier';
 import { JsonStore } from '../../../../src/main/store/jsonStore';
 import { makeTempDir } from '../../../fixtures/home.mjs';
 
@@ -32,7 +33,7 @@ let created: { projectId: string; opts: CreateConversationOptions }[];
 let sent: { id: string; text: string }[];
 let failSend: string | undefined;
 let activity: { kind: string; text: string }[];
-let notified: { title: string; body: string; conversationId: string }[];
+let notified: SessionNotification[];
 
 function service(o: { file?: string } = {}) {
   const store = new JsonStore<RoutinesFile>({ path: o.file ?? path.join(dir, 'routines.json'), defaults: () => ({ version: 1, routines: [] }), debounceMs: 5 });

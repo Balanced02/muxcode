@@ -28,6 +28,7 @@ import type { ChatItem } from '@shared/chat';
 import type { BrowserProfile, BrowserProfileStatus } from '@shared/browser';
 import { ACCOUNT_COLORS } from '@shared/accounts';
 import { EFFORT_LEVELS } from '@shared/effort';
+import { NOTIFICATION_DEFAULTS } from '@shared/notifications';
 import { MOCK_ACCOUNT_IDS, mockCarerHomeItems, mockShortItems } from './mockChat';
 
 export { MOCK_ACCOUNT_IDS };
@@ -126,6 +127,8 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     rightPanelOpen: true,
     offerShellAliases: true,
     defaultEffort: null,
+    // The shipped defaults, so Settings › Notifications shows what a new install looks like (DESIGN §6.16).
+    notifications: { ...NOTIFICATION_DEFAULTS },
   };
   const binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',

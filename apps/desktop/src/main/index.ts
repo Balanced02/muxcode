@@ -15,7 +15,7 @@ import { buildAppMenuTemplate } from './menu';
 import { trackPageLifecycle } from './pageLifecycle';
 import { homeDir, userDataDir } from './paths';
 import { createServices, type Services } from './services';
-import { createElectronNotifier } from './sessions/notifier';
+import { electronNotificationHost } from './sessions/notifier';
 import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
 import { JsonStore } from './store/jsonStore';
 import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, type WindowStateFile } from './windowState';
@@ -49,9 +49,10 @@ let services: Services | undefined;
 /** Set in whenReady: resolves with the services (undefined on the preview mock); rejects with a startup failure. */
 let servicesReady: Promise<Services | undefined> | undefined;
 let windowState: JsonStore<WindowStateFile> | undefined;
-/** webContents ids whose page finished loading (menu actions and startup notices can be delivered). */
+/** webContents ids whose page finished loading (menu actions, notification clicks and startup notices can be delivered). */
 const loadedContents = new Set<number>();
-const pendingMenuActions = new Map<number, MenuAction[]>();
+/** Events aimed at a window whose page has not loaded yet (a menu action, or the session a notification click asks for). */
+const pendingEvents = new Map<number, MuxEvent[]>();
 
 /** Renderer permissions (Electron session permission handlers) the app grants: everything else is denied. */
 const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set(['clipboard-sanitized-write']);
@@ -141,7 +142,12 @@ async function startServices(): Promise<Services> {
     },
     ...(isolated ? { baseEnv: { ...process.env } } : {}),
     ...(keychainFile ? { keychain: createJsonFileKeychain(keychainFile) } : {}),
-    notifier: createElectronNotifier({ Notification, BrowserWindow }),
+    // Notifications (§5.8b). Only the Electron pieces are passed in — Notification, the focused window, and the dock badge and bounce
+    // (macOS only: `app.dock` is undefined elsewhere) — so the decisions themselves stay free of electron and unit-testable.
+    // Clicking one shows the window and asks the renderer for that session.
+    notificationHost: electronNotificationHost({ Notification, BrowserWindow, dock: app.dock }, (conversationId) => {
+      deliver(showMainWindow(), { type: 'session.open', conversationId });
+    }),
     // Native UI (menus, dialogs, the traffic lights and the window background) follows the app theme setting.
     onSettingsChanged: (settings) => {
       nativeTheme.themeSource = settings.theme;
@@ -235,11 +241,11 @@ function createMainWindow(): BrowserWindow {
     onLoaded: () => {
       loadedContents.add(contentsId);
       if (services) sendStartupNotices(win, services);
-      const queued = pendingMenuActions.get(contentsId) ?? [];
-      pendingMenuActions.delete(contentsId);
-      for (const action of queued) sendEvent(win, { type: 'menu', action });
+      const queued = pendingEvents.get(contentsId) ?? [];
+      pendingEvents.delete(contentsId);
+      for (const queuedEvent of queued) sendEvent(win, queuedEvent);
     },
-    onDestroyed: () => pendingMenuActions.delete(contentsId),
+    onDestroyed: () => pendingEvents.delete(contentsId),
   });
 
   if (devUrl) {
@@ -265,13 +271,17 @@ function showMainWindow(): BrowserWindow {
   return mainWindow;
 }
 
+/** One event to a window, held until its page has loaded (a window re-created by a menu action or a notification click is empty). */
+function deliver(win: BrowserWindow, event: MuxEvent): void {
+  const id = win.webContents.id;
+  if (loadedContents.has(id)) sendEvent(win, event);
+  else pendingEvents.set(id, [...(pendingEvents.get(id) ?? []), event]);
+}
+
 /** One `menu` event to the focused window (or the main window, re-created when needed); delivered once the page has loaded. */
 function sendMenuAction(action: MenuAction): void {
   const focused = BrowserWindow.getFocusedWindow();
-  const win = focused && !focused.isDestroyed() ? focused : showMainWindow();
-  const id = win.webContents.id;
-  if (loadedContents.has(id)) sendEvent(win, { type: 'menu', action });
-  else pendingMenuActions.set(id, [...(pendingMenuActions.get(id) ?? []), action]);
+  deliver(focused && !focused.isDestroyed() ? focused : showMainWindow(), { type: 'menu', action });
 }
 
 function installMenu(): void {

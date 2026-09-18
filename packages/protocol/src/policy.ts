@@ -57,6 +57,7 @@ const NEVER = {
   shellAlias: 'Installing a shell alias writes your shell startup file, so it stays at the Mac.',
   openExternal: 'Opening a link would navigate a browser on a Mac nobody is sitting at.',
   clipboard: "Writing the Mac's clipboard would let a phone plant text you later paste into a shell.",
+  testNotification: 'A test notification rings on the Mac, so it is only ever fired from the Mac.',
   pickDirectory: 'Choosing a folder needs the file dialog on your Mac.',
   reveal: 'Revealing a path opens a Finder window on your Mac.',
   browserWindow: 'Opening a profile window would show a Chrome signed in to your sites.',
@@ -80,6 +81,7 @@ export const REMOTE_POLICY = {
   'app:pickDirectory': { mode: 'never', reason: NEVER.pickDirectory },
   'app:revealPath': { mode: 'never', reason: NEVER.reveal },
   'app:copyText': { mode: 'never', reason: NEVER.clipboard },
+  'app:testNotification': { mode: 'never', reason: NEVER.testNotification },
 
   // ---- setup -------------------------------------------------------------------------------------------------------------------
   'setup:scan': { mode: 'never', reason: NEVER.onboarding },

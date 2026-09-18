@@ -28,7 +28,7 @@ import { loginDir as defaultLoginDir, osUser, probeDir as defaultProbeDir } from
 import { RecentRepos } from './repos/RecentRepos';
 import { ConversationStore } from './sessions/ConversationStore';
 import { limitLabel } from './sessions/history';
-import type { SessionNotifier } from './sessions/notifier';
+import { createNotificationService, type NotificationHost, type NotificationService } from './sessions/notifier';
 import { SessionManager } from './sessions/SessionManager';
 import { TranscriptIndex } from './sessions/TranscriptIndex';
 import { ToolImageStore } from './sessions/toolImages';
@@ -77,7 +77,11 @@ export interface CreateServicesOptions {
   resolveBinary?: (settings: AppSettings) => Promise<BinaryInfo>;   // default resolveClaudeBinary
   /** Absolute git binary. Default: resolveGitBinary(baseEnv.PATH) (first git that is not Apple's /usr/bin/git stub). */
   gitBinary?: string;
-  notifier?: SessionNotifier;                          // limit notifications (createElectronNotifier)
+  /**
+   * The Electron side of notifications (§5.8b): whether a window is focused, how to show one, and the dock badge and bounce.
+   * index.ts passes `electronNotificationHost(...)`; without it the graph builds no notification service and says nothing.
+   */
+  notificationHost?: NotificationHost;
   /** Called with the stored settings after every app.updateSettings (index.ts: nativeTheme.themeSource). */
   onSettingsChanged?: (settings: AppSettings) => void;
   probeDir?: string;                                   // default paths.probeDir() (<userData>/probe)
@@ -120,6 +124,8 @@ export interface Services {
   readonly prompts: PromptHistory;
   /** Remote control (docs/REMOTE.md): the LAN listener, the device registry and the live phone sessions. */
   readonly remote: RemoteService;
+  /** Notifications and the dock badge (§5.8b); undefined when no `notificationHost` was given (tests, headless). */
+  readonly notifications?: NotificationService;
   readonly electron: ElectronBindings;
   /** Every MuxEvent for the renderer (index.ts forwards them with createEventSender). Returns an unsubscribe function. */
   onEvent(cb: (e: MuxEvent) => void): () => void;
@@ -213,11 +219,21 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   binaryNotice(binaryInfo);
 
   let usage: UsageMonitor | undefined;
+  // Notifications (§5.8b): built here so it reads the same `settings()` as everything else, and so `updateSettings` can nudge the
+  // dock badge the moment the owner turns it off.
+  const notifications = o.notificationHost ? createNotificationService({ settings, ...o.notificationHost }) : undefined;
   const updateSettings = async (patch: Partial<AppSettings>): Promise<AppSettings> => {
     const current = settingsStore.get();
     const input = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
-    const next = migrateSettings({ ...current, ...input }, defaults());
+    // A Notifications patch merges field by field: the renderer flips one switch at a time, and a plain `{ ...current, ...patch }`
+    // would reset the rest of the group to the defaults (§5.1c).
+    const group = input.notifications;
+    const merged = group && typeof group === 'object' && !Array.isArray(group)
+      ? { ...input, notifications: { ...current.notifications, ...group } }
+      : input;
+    const next = migrateSettings({ ...current, ...merged }, defaults());
     settingsStore.set(next);
+    notifications?.refresh();     // the badge switch takes effect now, not at the next card
     if (next.claudeBinary !== current.claudeBinary || next.customBinaryPath !== current.customBinaryPath) {
       binaryInfo = await resolveBinary(next);
       binaryNotice(binaryInfo);
@@ -332,7 +348,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       }
     },
   });
-  if (o.notifier) sessions.notifier = o.notifier;
+  if (notifications) sessions.notifications = notifications;
 
   // 12. terminals (the SAME lock as the chat sessions: one writer per Claude session id, §0 rule 6)
   const terminals = new TerminalManager({
@@ -370,7 +386,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const routines = new RoutineService({
     store: new JsonStore<RoutinesFile>({ path: path.join(userData, 'routines.json'), defaults: () => ({ version: 1, routines: [] }), debounceMs: o.storeDebounceMs }),
     sessions, accounts: () => accounts.list(), projects: () => store.listProjects(), usage: () => monitor.getAll(), activity,
-    ...(o.notifier ? { notifier: o.notifier } : {}),
+    ...(notifications ? { notifier: (n) => notifications.notify(n) } : {}),
   });
   await routines.load();
   routines.on('changed', (list) => send({ type: 'routines.changed', routines: list }));
@@ -407,7 +423,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const scopes = new Map<string, HandlerScope>();
   const handlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index,
-    sessions, terminals, routines, prompts, browserProfiles, agentBrowser, remote,
+    sessions, terminals, routines, prompts, browserProfiles, agentBrowser, remote, ...(notifications ? { notifications } : {}),
   };
   const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
   terminals.on('event', (e: MuxEvent) => {
@@ -446,6 +462,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
     accounts, usage: monitor, store, index, sessions, toolImages, browserProfiles, agentBrowser, terminals, routines, prompts, remote,
+    ...(notifications ? { notifications } : {}),
     electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
@@ -474,6 +491,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         disposed = true;
         monitor.stop();
         routines.stop();
+        notifications?.dispose();   // the dock badge does not outlive the app
         // Before the scopes are released: every phone gets `bye{reason:'quit'}` and the socket is unbound, rather than the owner's
         // device watching a connection die without being told why (§9).
         await remote.dispose().catch((err: unknown) => console.error('[muxcode] shutting down remote control failed', err));

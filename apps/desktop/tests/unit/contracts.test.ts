@@ -216,7 +216,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 6, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 33, git: 8, files: 9, activity: 1, routines: 5, browser: 8, prompts: 2, terminal: 4, remote: 7 });
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 33, git: 8, files: 9, activity: 1, routines: 5, browser: 8, prompts: 2, terminal: 4, remote: 7 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -996,7 +996,15 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('@shared/permissions'), ['matchingPermissionSuggestions', 'canonicalJson'])).toEqual([]);
     expect(fnNames(await import('../../src/main/pageLifecycle'), ['trackPageLifecycle'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/history'), ['loadConversationItems', 'crossesOrgBoundary'])).toEqual([]);
-    expect(fnNames(await import('../../src/main/sessions/notifier'), ['createElectronNotifier'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/sessions/notifier'), [
+      'createNotificationService', 'electronNotificationHost', 'notificationTitle', 'notificationSettings', 'kindEnabled',
+      'shouldNotify', 'soundFor', 'approvalBody', 'limitBody',
+    ])).toEqual([]);
+    expect((await import('../../src/main/sessions/notifier')).TURN_DONE_BODY).toBe('Claude finished this turn');
+    const sharedNotifications = await import('@shared/notifications');
+    expect(fnNames(sharedNotifications, ['isSystemSound', 'resolveSound'])).toEqual([]);
+    expect(sharedNotifications.SYSTEM_SOUNDS).toContain('Glass');
+    expect([sharedNotifications.DEFAULT_NEEDS_YOU_SOUND, sharedNotifications.DEFAULT_DONE_SOUND]).toEqual(['Glass', 'Tink']);
     expect(fnNames(await import('../../src/main/prompts/PromptHistory'), ['PromptHistory'])).toEqual([]);
     const sharedPrompts = await import('@shared/promptHistory');
     expect(fnNames(sharedPrompts, ['promptAttachments', 'isRepeatOf', 'historyOrder'])).toEqual([]);

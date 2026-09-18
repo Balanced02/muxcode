@@ -46,6 +46,11 @@ export function applyEventToStores(e: MuxEvent): void {
     case 'notice':
       void useAppStore.getState().pushNotice({ level: e.level, message: e.message });
       return;
+    case 'session.open':
+      // A clicked notification (§5.8b). Main has already focused the window; this is the half that puts the session on screen, which
+      // is the whole point of the click — a card waiting in a session the owner cannot see is what they were told about.
+      useUiStore.getState().navigate({ name: 'session', conversationId: e.conversationId, tab: 'chat' });
+      return;
     default:
       return;
   }

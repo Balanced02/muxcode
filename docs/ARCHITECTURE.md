@@ -128,7 +128,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     sessions/SessionManager.ts live chat sessions: create (+worktree), spawn, frames, permissions, limits, continueOn modes, summaries (TF 3.5)
     sessions/history.ts       per-segment history from transcripts (fork dedupe, dividers, limit items, subagent nesting), tail info, small helpers
     sessions/backgroundDisk.ts disk-sourced background tasks for a session: journals, run snapshots, script meta, agent metas + liveness (§5.8 · TF 5.8)
-    sessions/notifier.ts      limit notification when no window is focused (electron passed in by index.ts)
+    sessions/notifier.ts      the notifications service: what to say, when, which sound, and the dock badge (§5.8b; electron passed in by index.ts)
     terminal/TerminalManager.ts node-pty terminals: login shell (default) or interactive claude; transcript tail for limits
     git/GitService.ts         git via execFile: status/diff/commit/branches, worktrees, clone, watch (§5.11)
     files/FileService.ts      Files tab list/read/search and editing (open/write/create/rename/remove) inside a cwd (§5.12)
@@ -576,6 +576,17 @@ export interface AppSettings {
   offerShellAliases: boolean;      // default true
   remoteEnabled?: boolean;         // default false: the LAN listener is bound only while this is on (§5.20, docs/REMOTE.md §4.3)
   remotePort?: number;             // default 7845; an ephemeral port is used instead when that one is taken (docs/REMOTE.md §2.2)
+  notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
+}
+
+/** §5.8b. `null` silences a family; an unknown sound name falls back to the default, never to silence. */
+export interface NotificationSettings {
+  approvals?: boolean;             // default true: a permission card or a question is waiting
+  turns?: boolean;                 // default true: Claude stopped and the session is idle
+  limits?: boolean;                // default true: a usage limit, an error, or a routine that could not start
+  badge?: boolean;                 // default true: the dock badge (and the bounce that comes with it)
+  needsYouSound?: string | null;   // default 'Glass' (SYSTEM_SOUNDS)
+  doneSound?: string | null;       // default 'Tink'
 }
 
 export interface AppInfo {
@@ -884,6 +895,7 @@ export interface MuxApi {
     pickDirectory(): Promise<string | null>;
     revealPath(path: string): Promise<void>;
     copyText(text: string): Promise<void>;
+    testNotification(): Promise<void>;        // Settings › Notifications "Test": one sample notification down the real path (§5.8b)
   };
   setup: {
     scan(): Promise<ScanResult>;
@@ -1042,6 +1054,7 @@ export type MuxEvent =
   | { type: 'browser.profiles'; profiles: BrowserProfile[] }           // §5.19: the profile list changed (not for lastUsedAt)
   | { type: 'browser.status'; status: BrowserProfileStatus }           // a profile's Chrome started, stopped, failed, or its tabs changed
   | { type: 'remote.state'; state: RemoteState }                        // §5.20: the listener, the pairing window and the paired devices
+  | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
   | { type: 'menu'; action: MenuAction };                                // native application menu item (§5.10)
 
 // native application menu (§5.10)
@@ -1176,7 +1189,8 @@ export class JsonStore<T> {
 export function defaultSettings(home: string, exists: (p: string) => boolean): AppSettings;
 // onboardingComplete false, claudeBinary 'bundled', idlePollMinutes 10, warnThresholdPct 85, confirmCrossOrgSwitch true, theme 'system',
 // newAccountDirPrefix '<home>/.claude-', defaultPermissionMode 'default', worktreesRoot '<home>/.muxcode/worktrees',
-// reposRoots defaultReposRoots(home, exists), rightPanelOpen true, offerShellAliases true (defaultAccountId unset)
+// reposRoots defaultReposRoots(home, exists), rightPanelOpen true, offerShellAliases true (defaultAccountId unset),
+// notifications { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' } (§5.8b)
 export function migrateSettings(raw: unknown, defaults: AppSettings): AppSettings;
 // known keys with the right type override the defaults; unknown keys and bad values are dropped; non-objects -> defaults
 ```
@@ -1184,7 +1198,10 @@ The settings store is `new JsonStore<AppSettings>({ path: <userData>/settings.js
 migrate: (raw) => migrateSettings(raw, defaultSettings(home, existsSync)) })`. Path settings (`newAccountDirPrefix`, `worktreesRoot`,
 `reposRoots[]`, `customBinaryPath`) must be absolute (`/…`; `~`, `$HOME` and relative values fall back to the default).
 `app.updateSettings(patch)` stores `migrateSettings({ ...current, ...patch }, defaults)`, so a patch is validated the same way and a
-key set to `undefined` clears an optional setting.
+key set to `undefined` clears an optional setting. **`notifications` is the one exception:** `updateSettings` merges the patch's
+group over the current one first (`{ ...current.notifications, ...patch.notifications }`), so the renderer can flip one switch
+without restating the other five. Inside the group each switch must be a boolean and each sound must be `null` (silent) or one of
+`SYSTEM_SOUNDS`; anything else falls back to the default, never to silence.
 
 ### 5.2 `env/shellEnv.ts`, `env/childEnv.ts`
 ```ts
@@ -1829,7 +1846,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   dispose(): Promise<void>;
   // additive (implementation):
   readonly lock: LiveLock;                                             // the app's single-writer lock: pass it to TerminalManager (`lock`)
-  notifier?: SessionNotifier;                                          // sessions/notifier.ts createElectronNotifier({ Notification, BrowserWindow })
+  notifications?: SessionNotifications;                                // the notifications service (§5.8b); none = the app says nothing
   rename(conversationId: string, title: string): Promise<Conversation>;              // conversations.rename (§9.4)
   importDiscovered(projectId: string, session: DiscoveredSession): Promise<Conversation>;   // conversations.importDiscovered (§9.4 titles; re-scans, see below)
   remove(conversationId: string): Promise<void>;                     // conversations.remove: stop like `stop`, drop the live entry, store.removeConversation
@@ -1846,10 +1863,15 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 export function stderrForUi(tail: string, n: number, env?: Record<string, string | undefined>): string;   // re-export of claude/stderrForUi.ts: last n stderr lines, secrets redacted
 // shared/permissions.ts: matchingPermissionSuggestions(updates, suggestions) -> updates, or throws "Permission update does not match the CLI suggestions"
 // claude/stderrForUi.ts: stderrForUi (above), redactForUi(text, env?) for one CLI message
-// sessions/notifier.ts
-export interface SessionNotification { conversationId: string; title: string; body: string }
+// sessions/notifier.ts — see §5.8b
+export type NotifyKind = 'approval' | 'turn' | 'alert';
+export interface SessionNotification { kind: NotifyKind; conversationId: string; project?: string; session?: string; body: string; title?: string }
 export type SessionNotifier = (n: SessionNotification) => void;
-export function createElectronNotifier(electron: ElectronNotificationApi, onClick?: (conversationId: string) => void): SessionNotifier;
+export interface SessionNotifications {
+  notify(n: SessionNotification): void;                 // raise one event; the service decides whether it is shown
+  waiting(conversationId: string, count: number): void; // cards waiting in this session: the dock badge and the bounce
+  forget(conversationId: string): void;                 // the session is gone: it stops counting
+}
 ```
 **Session data (implemented).**
 - `readJsonlRecords` keeps only lines that parse to a JSON object (blank, invalid, partial lines skipped; a BOM is stripped).
@@ -1898,7 +1920,7 @@ inserting an `account_switch` item (with the segment's `handoffMode`) at each bo
 `handoffSummary: true`.
 
 **Limit handling.** On `rate_limit_event`, call `usage.ingestRateLimitEvent`. When a block is found for the active account, set phase `limited`,
-add a `limit` item, end the segment with `endReason`, log `limit_hit`, and show a desktop notification if the window is not focused.
+add a `limit` item, end the segment with `endReason`, log `limit_hit`, and raise an `alert` notification (§5.8b).
 Live `system/init.mcp_servers` are merged into `LiveSessionState.mcpServers` with `mergeLiveMcpStatus` (§5.14).
 
 **handoffPreview** = `previewSwitch` + `mcpBefore`/`mcpAfter` (server names for cwd on each account) + `recommendMode(contextTokens)` +
@@ -2160,7 +2182,7 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   warning sets `live.warning` and boosts the two best other ready accounts, as does `needsCandidateBoost`). `result` →
   `classifyResultFrame(…, lastEventBlock)`: a block sets phase `limited` + `live.limit`, adds one `limit` item (deduped by kind + resetsAt
   per segment), ends the segment (`limit_5h`/`limit_week`/`limit_model`), `usage.ingestBlock`, activity `limit_hit` ("claude-work reached
-  its session limit in Harbor") and `notifier` (once per limit). The process stays alive. `send` rejects ("claude-work isn't available for
+  its session limit in Harbor") and an `alert` notification (once per limit, §5.8b). The process stays alive. `send` rejects ("claude-work isn't available for
   new requests …") while the usage monitor still holds an unexpired block for the account that applies to the session's model (a
   model-scoped block such as `seven_day_opus` only while the session runs that model, `windowAppliesToModel`, TF 4.5), and clears the limit
   otherwise, and also when no process runs and the limit's account is no longer the session's current account (a Claude terminal continued
@@ -2248,6 +2270,82 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
 - **summaries()** sets `SessionSummary.backgroundTasks` from the same counts: the live count for a session with a process, else a **bounded**
   `backgroundDisk` check (newest few workflows/agents, gated on `parentAlive` from `findLiveHolders` / the pty pid) so an idle session with a
   running terminal workflow still reports it. The status is `running` while any background task runs (mission rule, §3).
+
+### 5.8b Notifications (`sessions/notifier.ts`)
+
+What MuxCode says out loud when the owner is not watching the window, so a session that needs them does not sit waiting. The module
+has no `electron` import (SessionManager and its tests load it in plain node): `index.ts` passes the Electron pieces in as
+`electronNotificationHost({ Notification, BrowserWindow, dock: app.dock })`, and `services.ts` builds the service with the same
+`settings()` everything else reads.
+
+```ts
+export const TURN_DONE_BODY: 'Claude finished this turn';
+export function approvalBody(p: { toolName: string; displayName?: string }): string;
+export function limitBody(alias: string, label: string, resets: string | undefined): string;
+export function notificationTitle(n: SessionNotification): string;          // "<project> · <session>", or n.title, or "MuxCode"
+export function notificationSettings(s: AppSettings): Required<NotificationSettings>;
+export function kindEnabled(kind: NotifyKind, s: AppSettings): boolean;
+export function shouldNotify(kind: NotifyKind, s: AppSettings, focused: boolean): boolean;
+export function soundFor(kind: NotifyKind, s: AppSettings): string | null;  // null = silent
+export interface ShownNotification { kind: NotifyKind; conversationId: string; title: string; body: string; sound: string | null }
+export type NotificationHost = Pick<NotificationServiceOptions, 'focused' | 'show' | 'badge' | 'bounce'>;
+export interface NotificationService extends SessionNotifications {
+  test(): void;            // Settings › Notifications "Test": the real path, ignoring the `approvals` switch alone
+  refresh(): void;         // re-read the settings and bring the dock badge in line
+  waitingCount(): number;
+  dispose(): void;         // clears the badge (the quit sequence)
+}
+export function createNotificationService(o: NotificationServiceOptions): NotificationService;
+export function electronNotificationHost(electron: ElectronNotificationApi, onClick?: (conversationId: string) => void): NotificationHost;
+// shared/notifications.ts (pure, the renderer's pickers read it too):
+export const SYSTEM_SOUNDS: readonly ['Basso','Blow','Bottle','Frog','Funk','Glass','Hero','Morse','Ping','Pop','Purr','Sosumi','Submarine','Tink'];
+export const DEFAULT_NEEDS_YOU_SOUND: 'Glass'; export const DEFAULT_DONE_SOUND: 'Tink';
+export const NOTIFICATION_DEFAULTS: Required<NotificationSettings>;
+export function isSystemSound(v: unknown): v is SystemSound;
+export function resolveSound(value: string | null | undefined, fallback: SystemSound): SystemSound | null;
+```
+
+**The three events.** Nothing else notifies — a background task or sub-agent finishing never does (§5.8 §B): it is not something the
+owner is asked to act on.
+
+| kind | raised where | copy (title / body) |
+| --- | --- | --- |
+| `approval` | `onControlRequest`, when the session's pending cards go 0 → 1 | `Harbor · Berth desk check` / `Needs your approval — Bash` (a question card: `Claude has a question`; `ExitPlanMode`: `Needs your approval — the plan`) |
+| `turn` | `maybeNotifyTurnEnd`, from `onResult` and `session_state_changed: idle` | `Harbor · Berth desk check` / `Claude finished this turn` |
+| `alert` | `onLimit`, `onAuthFailed`, an unclean `onExit`, and the three `RoutineService` notices | `Harbor · Berth desk check` / `claude-work reached its session limit · resets in 1h 12m · 3:45 PM`, `claude-work needs to sign in again`, `Claude Code stopped unexpectedly` |
+
+The headline is always **where** (project · session; a routine names itself instead), and the line under it always **what is wanted**.
+
+**When.** `shouldNotify`: every kind waits for no MuxCode window to be focused, **except `approval`, which fires focused too** — a card
+is easy to miss in a long transcript while the owner is reading elsewhere in the app, and the session is blocked until they answer.
+A turn that ends while the owner is in the app is therefore silent by construction, including a turn on the session they are looking at.
+
+**Only the first of a run.** The CLI can raise three cards in one breath. `onControlRequest` notifies only when the session had none
+waiting, so a burst is one interruption; once the owner has cleared them all, the next card starts a new run and pings again.
+
+**Exactly one per turn.** `Live.turnNotify` is armed by `writeUser` (a prompt went out) and spent by `maybeNotifyTurnEnd`, so a CLI
+that sends both a `result` and a `session_state_changed: idle` still pings once. It is *cleared without firing* by a limit, an auth
+failure, an unclean exit, `interrupt` and `stop` — each of those has its own story, and none of them is "Claude finished". It does not
+fire while switching, respawning, stopping, or with a message still queued; the phase must have settled on `idle`.
+
+**The dock badge** counts *sessions with a card waiting*, not notifications shown. `emitState` is the single choke point —
+`notifications.waiting(live.id, live.state.pendingPermissions.length)` — so every path that adds or clears a card (answered,
+cancelled, the turn ending, a limit, the process exiting) keeps it honest, and `remove` calls `forget`. The dock bounces once
+(`informational`) each time a session starts waiting, never per card; macOS ignores a bounce while the app is active. Badge and
+bounce are the same switch, and `dispose()` clears the badge.
+
+**Sounds** are macOS system sounds in `/System/Library/Sounds`, chosen by name and handed to Electron's `Notification({ sound })`;
+the app bundles no audio. `approval` and `alert` share the "needs you" sound, `turn` has the "done" one. `null` is the only way to
+silence a family — an unknown name (a hand-edited settings.json, a sound a later macOS dropped) falls back to the default, because a
+silent "needs you" is the one failure the owner would not notice.
+
+**Settings** live in `AppSettings.notifications` (§5.1c): `approvals`, `turns`, `limits`, `badge`, `needsYouSound`, `doneSound`, all
+defaulted on with Glass / Tink. `app.testNotification` fires `TEST_NOTIFICATION` (a placeholder approval, "Harbor · Berth desk check")
+down the real path with the real sound; it is `never` in the remote policy, as is the whole `notifications` settings group — a phone
+must not decide what a Mac it is not sitting at chimes about.
+
+**Clicking one** shows the window and sends `{ type: 'session.open', conversationId }` to it, queued by `index.ts` until the page has
+loaded (a window re-created by the click starts empty).
 
 ### 5.9 Terminal (`terminal/TerminalManager.ts`)
 ```ts
@@ -2363,7 +2461,7 @@ export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
   keychain?: KeychainProbe /* systemKeychain */; resolveBinary?: (s: AppSettings) => Promise<BinaryInfo> /* resolveClaudeBinary */;
-  gitBinary?: string /* resolveGitBinary(baseEnv.PATH) */; notifier?: SessionNotifier; probeDir?: string; loginDir?: string;
+  gitBinary?: string /* resolveGitBinary(baseEnv.PATH) */; notificationHost?: NotificationHost /* §5.8b */; probeDir?: string; loginDir?: string;
   // test seams, never passed by index.ts:
   captureShellEnv?: (o: { shell: string; timeoutMs?: number }) => Promise<ShellEnvCaptureResult>; gitBinaryDeps?: GitBinaryDeps;
   gitWatch?: GitServiceOptions['watch']; ptySpawn?: PtySpawn; storeDebounceMs?: number;
@@ -2372,13 +2470,13 @@ export interface Services {
   home; userData; settingsStore: JsonStore<AppSettings>; settings(): AppSettings; updateSettings(patch): Promise<AppSettings>;
   baseEnv(): Env; binary(): BinaryInfo; gitBinary: string;
   git; files; repos; activity; login; accounts; usage; store; index; sessions; toolImages; browserProfiles; agentBrowser; terminals; routines;
-  prompts; remote /* RemoteService, §5.20 */; electron;
+  prompts; remote /* RemoteService, §5.20 */; notifications? /* NotificationService, §5.8b */; electron;
   onEvent(cb: (e: MuxEvent) => void): () => void;            // every MuxEvent for the renderer
   notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to each window load
   handlersFor(owner: string): MuxHandlers;                     // one handlers object per renderer webContents (owner = webContents id)
   releaseOwner(owner: string): Promise<void>;                  // unwatch its git refs, close its terminals (reload / crash / destroy); idempotent
   start(): void;                                               // usage.start(), routines.start(), remote.start() (never awaited)
-  dispose(): Promise<void>;                                    // quit sequence (remote first, so every phone gets a `bye`), idempotent
+  dispose(): Promise<void>;                                    // quit sequence (remote first, so every phone gets a `bye`; the dock badge is cleared), idempotent
 }
 export async function createServices(o: CreateServicesOptions): Promise<Services>;
 
@@ -2416,11 +2514,11 @@ sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home,
                            browser: { hasProfile: browserProfiles.get, tools: browserToolList, instructions: BROWSER_INSTRUCTIONS,
                                       version: appVersion, call: runBrowserTool(agentBrowser.session(conv, profile), …),
                                       siteFor: browserToolSite(…, agentBrowser.session(conv, profile)),
-                                      release: agentBrowser.releaseConversation } } + notifier
+                                      release: agentBrowser.releaseConversation } } + notifications (§5.8b)
 terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: sessions.lock (the SAME lock), index, settings, usage,
                             onBlock: usage.ingestBlock + activity limit_hit }
 routines = RoutineService{ JsonStore routines.json, sessions (create / send / liveState), accounts.list, store.listProjects, usage.getAll,
-                           activity, notifier }   → load(); start() in Services.start(); stop() + flush() in dispose()
+                           activity, notifier: notifications.notify (kind 'alert') }   → load(); start() in Services.start(); stop() + flush() in dispose()
 prompts  = PromptHistory{ JsonStore prompt-history.json }   → load(); flush() in dispose(); projects.remove → forgetProject(id)
 remote   = RemoteService{ userData, appVersion, settings, updateSettings, crypto: electron.encryptSecret/decryptSecret, handlers:
                           handlersFor, releaseOwner, scopeFor, onEvent, emit: send, notice, activity, toolImageFile }   (§5.20)
@@ -3901,3 +3999,21 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   typed at the Mac, the capability switches, revoke), with journey `14-remote-pairing.spec.ts` driving the probe against the built app.
 - Not built yet: the mobile app (`apps/mobile`), and nothing about this reaches the phone while its app is closed — there is no push,
   by design (REMOTE.md §6).
+
+### 9.14 Notifications (knowing a session needs you without watching the window)
+- **§5.8b is the contract.** `sessions/notifier.ts` stops being "a limit notification" and becomes the notifications service: it
+  decides *whether* to notify, *what it says* and *which sound* it makes, and it owns the dock badge. It still has no `electron`
+  import — `index.ts` passes `electronNotificationHost({ Notification, BrowserWindow, dock: app.dock })` and `services.ts` builds the
+  service with the app's own `settings()`.
+- **Three events, and only three:** an approval waiting (a permission card or a question), a turn finishing, and a usage limit or an
+  error. Background tasks and sub-agents never notify. Everything waits for no window to be focused, except an approval, which fires
+  focused too. One notification per burst of cards, and exactly one per turn (`Live.turnNotify`, cleared without firing by a limit,
+  an auth failure, an unclean exit, `interrupt` and `stop`).
+- **§2** `AppSettings.notifications` + `NotificationSettings`; **§4** `app.testNotification` (app 6 → 7) and the `session.open` event;
+  **§5.1c** the defaults and the field-by-field merge `app.updateSettings` does for the group; **§5.8** `SessionManager.notifications`
+  replaces `notifier`, `emitState` feeds the badge; **§5.10** `CreateServicesOptions.notificationHost`, `Services.notifications`,
+  `index.ts`'s pending-event queue (a menu action or a notification click delivered once the page has loaded); **§5.17** routine
+  notices carry `kind: 'alert'`. New pure module `shared/notifications.ts` (`SYSTEM_SOUNDS`, the defaults, `resolveSound`), which the
+  renderer's two sound pickers read as well.
+- **Remote:** `app:testNotification` is `never` and the whole `notifications` settings group is in `SETTINGS_NEVER` — a phone must not
+  decide what a Mac it is not sitting at chimes about (REMOTE.md §3.3).

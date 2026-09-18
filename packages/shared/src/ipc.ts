@@ -68,6 +68,13 @@ export interface MuxApi {
     pickDirectory(): Promise<string | null>;
     revealPath(path: string): Promise<void>;
     copyText(text: string): Promise<void>;
+    /**
+     * Settings › Notifications "Test": fires one sample notification through the real path, so the owner hears the sound they picked.
+     * With `{ sound }` (a /System/Library/Sounds name) it plays that sound alone — no banner, no badge — which is what the two sound
+     * pickers' play buttons do: the renderer cannot play it itself, because index.html's CSP is `default-src 'self'` and blocks an
+     * `<audio>` pointed at `file://`. An unknown name is ignored, as everywhere else (shared/notifications.isSystemSound).
+     */
+    testNotification(opts?: { sound?: string | null }): Promise<void>;   // `sound`: ring this one (a Settings preview); null is silent
   };
   setup: {
     scan(): Promise<ScanResult>;
@@ -228,6 +235,7 @@ export type MuxEvent =
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
   | { type: 'remote.state'; state: RemoteState }                        // docs/REMOTE.md: the listener, the pairing window and the paired devices
+  | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
   | { type: 'menu'; action: MenuAction };                                // native application menu item (src/main/menu.ts)
 
 /**
@@ -293,6 +301,7 @@ export const IPC_CHANNELS = [
   'app:pickDirectory',
   'app:revealPath',
   'app:copyText',
+  'app:testNotification',
 
   'setup:scan',
   'setup:importCandidates',

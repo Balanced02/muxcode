@@ -498,8 +498,11 @@ describe('limits', () => {
     expect(usage.block).toMatchObject({ kind: 'five_hour', resetsAt: state.limit!.resetsAt });
     const hit = H.activity.list().find((e) => e.kind === 'limit_hit')!;
     expect(hit).toMatchObject({ accountId: H.work.id, conversationId: conv.id, text: 'claude-work reached its session limit in harbor' });
+    // One notification, and it says where and what (§5.8b): the headline is the session, the line under it the account and the reset.
+    // No "Claude finished this turn": the limit is what happened to this turn.
     expect(H.notifications).toHaveLength(1);
-    expect(H.notifications[0]!.title).toBe('claude-work reached its session limit');
+    expect(H.notifications[0]).toMatchObject({ kind: 'alert', conversationId: conv.id, title: 'harbor · Refactor the header', sound: 'Glass' });
+    expect(H.notifications[0]!.body).toMatch(/^claude-work reached its session limit · resets in /);
 
     await expect(H.sm.send(conv.id, 'Try again')).rejects.toThrow(/claude-work isn't available for new requests/);
     const summaries = await H.sm.summaries();

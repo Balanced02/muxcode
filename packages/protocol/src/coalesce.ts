@@ -35,13 +35,15 @@ function subscribed(sub: Subscription, conversationId: string): boolean {
  * The event this device should receive, or undefined when it should not. Scoping happens here rather than in the coalescer so that
  * nothing a device did not ask for ever occupies its queue.
  *
- * Two events are dropped for every device, always: `menu` (a native menu click means nothing remotely) and `login.changed` (it
- * carries a sign-in URL a phone may never act on — sign-in is `never` in the policy).
+ * Three events are dropped for every device, always: `menu` (a native menu click means nothing remotely), `session.open` (a
+ * notification clicked on the Mac is the Mac's own navigation — the phone shows what its owner is holding) and `login.changed`
+ * (it carries a sign-in URL a phone may never act on — sign-in is `never` in the policy).
  */
 export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefined {
   const low = sub.lowData === true;
   switch (e.type) {
     case 'menu':
+    case 'session.open':
     case 'login.changed':
       return undefined;
     // The listener's own state — which devices are paired, what they may do, whether a pairing window is open. The whole `remote`

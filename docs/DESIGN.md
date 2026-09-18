@@ -620,7 +620,7 @@ profile opens pages already signed in, in its own tabs, and asks once per site. 
     Select (None + profiles), disabled without profiles.
 
 ### 6.15 Settings › Remote control (MuxCode addition; docs/REMOTE.md §4 · §6, ARCHITECTURE §5.20)
-A section in Settings, in the design language (no .pen artboard), between Browser and Appearance: the LAN listener, pairing a phone, and what each
+A section in Settings, in the design language (no .pen artboard), between Notifications and Appearance: the LAN listener, pairing a phone, and what each
 paired device is allowed to do. `docs/REMOTE.md` is the contract and this is only how it looks — but three things in it are UI decisions, and the
 copy must never soften them: the six digits are **compared, not secret**; the capability armed here is the control and the phone's Face ID is not
 (§3.4); and while the app on the phone is closed, **nothing reaches it at all** (§6).
@@ -676,6 +676,36 @@ copy must never soften them: the six digits are **compared, not secret**; the ca
     convenience, not the control." **Allow it**. Turning one off never asks.
   - **Revoke** confirms in danger tone: "Revoke Alex's iPhone?" / "Its key is deleted here and now, and its connection closes. There is nothing to wait
     out: it can only come back by pairing again at this Mac. Your sessions, files and accounts are untouched." / **Revoke device**.
+
+### 6.16 Settings › Notifications (MuxCode addition; ARCHITECTURE §5.8b · §6)
+A section in Settings, in the design language (no .pen artboard), between Browser and Remote control — both are about a session reaching the owner
+when nobody is watching its window. Three events are worth interrupting for, and each line has to say when that event stays **quiet**: a notification
+that never arrives is indistinguishable from a broken one, and the owner would blame the app rather than the setting.
+- **Section** (`notifications-section`, label "Notifications" over a bordered card of rows). The renderer decides none of this — it writes
+  `settings.notifications` and nothing else — so every line describes what main does (ARCHITECTURE §5.8b), never what the window promises.
+- **The three events**, each a switch row with the name 13/500 and one plain line in 12 `text-2`:
+  - **When a session needs you** (`notify-approvals`): "A permission card or a question is waiting, and the session cannot go on until you answer. This
+    one also notifies while MuxCode is open, because a card is easy to miss in a long transcript while you are reading somewhere else." The exception
+    belongs in the line rather than in a footnote: it is the one event that fires with a window focused, and discovering that by surprise is worse than
+    reading it here.
+  - **When a turn finishes** (`notify-turns`): "Claude has stopped and the session is idle, with nothing left to answer."
+  - **When a session hits a limit or an error** (`notify-limits`): "An account has run into its 5-hour or weekly limit, or a session stopped with an error."
+- **What stays quiet**, 11.5 `text-3`, directly under the three switches and said once: "Apart from a session needing you, MuxCode stays quiet while one
+  of its windows is focused — you are already looking. Background tasks never notify: a sub-agent finishing is not something to come back for."
+- **Two sounds**, one row each: **Needs you** (`notify-sound-needsyou`, "Plays when a session is waiting for you.") and **Finished**
+  (`notify-sound-done`, "Plays when a turn finishes."). Each is a 180 px select listing **Silent** and the macOS system sounds by name
+  (`/System/Library/Sounds`, alphabetical: Basso … Tink — the app ships no audio of its own), then a 24 px outlined play button ("Play the Needs you
+  sound"), disabled on Silent. **Picking a sound plays it**, as macOS's own sound picker does: "Purr" and "Morse" mean nothing on paper. Defaults are
+  Glass for needs you and Tink for finished — Tink is the quieter of the two, so a finished turn never sounds more urgent than a card waiting. A stored
+  name this Mac has no file for falls back to the default rather than to silence, because a mute "needs you" is the failure nobody notices.
+- **Dock badge** (`notify-badge`): "The Dock icon carries the number of sessions waiting for you, and bounces once when a new one arrives." The number
+  counts sessions, not cards: five prompts in one session are one session to go back to.
+- **Test it** row: a secondary **Send a test notification** (`notify-test`, bell icon) with "Sends one the way a real notification goes out — its sound,
+  the Dock badge and all." It goes down the real path, so an OS that is refusing to show notifications for MuxCode refuses this one too — and that
+  refusal is an error notice, never a button that appears to do nothing.
+- **The previews go through main** (`app.testNotification({ sound })`, no banner and no badge) rather than an `<audio>` in the renderer: the app's CSP is
+  `default-src 'self'`, which blocks a `file:///System/Library/Sounds` source, and in `npm run dev:web` there is no such file at all. In the browser mock
+  the whole section is usable and simply stays silent.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

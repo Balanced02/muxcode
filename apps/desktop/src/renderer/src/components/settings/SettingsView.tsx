@@ -1,6 +1,7 @@
 // Settings (AppSettings via appStore.updateSettings, in the DESIGN §4 language: section labels over bordered cards of rows):
 // Claude Code binary (source, versions, warning) · usage polling + warning threshold · safety (cross-organisation confirmation) ·
 // defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · browser ·
+// notifications (DESIGN §6.16, settings.notifications) ·
 // remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance ·
 // about (version, data folder) + re-run setup.
 
@@ -26,6 +27,7 @@ import { Select } from '../ui/Select';
 import { Banner, EmptyState, Skeleton } from '../ui/Surfaces';
 import { BackButton } from '../layout/BackButton';
 import { BrowserProfilesSection } from './BrowserProfilesSection';
+import { NotificationsSection } from './NotificationsSection';
 import { RemoteSection } from './RemoteSection';
 
 const FIRST_AVAILABLE = '__first_available__';
@@ -149,6 +151,9 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
           </Row>
           <BrowserProfilesSection settings={settings} />
         </Section>
+
+        {/* Notifications sits next to Remote control: both are about a session reaching you when you are not looking at it. */}
+        <NotificationsSection settings={settings} />
 
         <RemoteSection />
 

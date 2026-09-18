@@ -53,7 +53,7 @@ import {
   contextTokensFromUsage, crossesOrgBoundary, endReasonForBlock, findTranscript, isLimitEndReason, limitItemId, limitLabel, loadConversationItems,
   profileDirFor, promptTitle, readTailInfo, realCwd, segmentItems, shellQuote, switchItemId, TAIL_BYTES, transcriptPathFor,
 } from './history';
-import type { SessionNotifier } from './notifier';
+import { approvalBody, limitBody, TURN_DONE_BODY, type NotifyKind, type SessionNotifications } from './notifier';
 import { needsCandidateBoost, type UsageMonitor } from '../usage/UsageMonitor';
 import type { GitService } from '../git/GitService';
 import type { ActivityLog } from '../activity/ActivityLog';
@@ -209,6 +209,8 @@ interface Live {
   switchAborted?: boolean;
   /** A turn is in progress (independent of the phase, which reads `switching`/`limited`/`error` while a turn may still run). */
   turnRunning: boolean;
+  /** A prompt of this turn went out and the owner has not been told how it ended: armed by writeUser, spent once (§5.8b). */
+  turnNotify?: boolean;
   authFailed: boolean;
   /** A rejected rate_limit_event of the current turn (TF 4.5: the turn's result decides). */
   lastEventBlock?: LimitBlock;
@@ -327,8 +329,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   // Additional events: 'auth-failed' ({ accountId, conversationId }) when a session gets authentication_failed.
   /** The app's single-writer lock (§0 rule 6). Pass this instance to TerminalManager (`lock`). */
   readonly lock = new LiveLock();
-  /** Desktop notification on a limit hit (index.ts sets createElectronNotifier(...)); none by default. */
-  notifier?: SessionNotifier;
+  /**
+   * The notifications service (§5.8b; index.ts builds it with createNotificationService). It decides whether an event is shown at
+   * all — this class only says what happened. None by default, so a headless graph is silent.
+   */
+  notifications?: SessionNotifications;
 
   private readonly o: SessionManagerOptions;
   private readonly now: () => number;
@@ -586,6 +591,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
     if (!live || !this.procAlive(live)) return;
+    live.turnNotify = false;   // the owner stopped this turn themselves: they do not need telling it stopped
     await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS);
     // The CLI withdraws its pending asks (control_cancel_request); drop them here as well.
     if (live.state.pendingPermissions.length) {
@@ -602,6 +608,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // A switch in flight is cancelled: continueOn checks this before it starts its target and before it records or uses one, so a
     // session archived or removed right after `stop` never runs on (or leaks a process for) the target account.
     if (live.switching) live.switchAborted = true;
+    live.turnNotify = false;   // as with interrupt: a stop the owner asked for is not news
     await this.waitStarting(live);
     await this.stopProcess(live, true, STOP_WAIT_MS);
   }
@@ -1705,6 +1712,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.lives.delete(conversationId);
     }
     this.bgCountsCache.delete(conversationId);
+    this.notifications?.forget(conversationId);
     this.o.store.removeConversation(conversationId);
     this.scheduleSummaries();
   }
@@ -2032,7 +2040,42 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
   private emitState(live: Live, o: { summaries?: boolean } = {}): void {
     this.emitEvent({ type: 'session.state', state: structuredClone(live.state) });
+    // The dock badge counts sessions waiting for the owner, and every path that adds or clears a card ends here (answered, cancelled,
+    // the turn ending, a limit, the process exiting). Hooking the one choke point is why no card can leave the badge stuck (§5.8b).
+    this.notifications?.waiting(live.id, live.state.pendingPermissions.length);
     if (o.summaries !== false) this.scheduleSummaries();
+  }
+
+  /** Where an event happened, for the notification headline: the project's name and the session's title. */
+  private where(conversationId: string): { project?: string; session?: string } {
+    const conv = this.o.store.getConversation(conversationId);
+    if (!conv) return {};
+    const project = this.o.store.getProject(conv.projectId);
+    return { ...(project ? { project: project.name } : {}), session: conv.title };
+  }
+
+  /**
+   * A turn ended: tell the owner, once. `turnNotify` is armed when the prompt goes out and spent here, so a CLI that sends both a
+   * `result` and a `session_state_changed: idle` still pings once. It only fires when the session really came to rest: a limit, an
+   * error, a switch, a respawn, a message still queued or an owner-pressed Stop each have their own story, and none of them is
+   * "Claude finished". A turn that ends while the owner is in the app is silent anyway — §5.8b only notifies turns while unfocused.
+   */
+  private maybeNotifyTurnEnd(live: Live): void {
+    if (!live.turnNotify || live.turnRunning) return;
+    if (live.switching || live.stopping || live.respawning || live.pendingRespawn) return;
+    if (live.queue.length || live.state.phase !== 'idle') return;
+    live.turnNotify = false;
+    this.notify('turn', live.id, TURN_DONE_BODY);
+  }
+
+  /** Raises one notification event. The service decides whether it is shown; a listener that throws never breaks a turn. */
+  private notify(kind: NotifyKind, conversationId: string, body: string): void {
+    if (!this.notifications) return;
+    try {
+      this.notifications.notify({ kind, conversationId, ...this.where(conversationId), body });
+    } catch (e) {
+      console.error('[SessionManager] notifications threw', e);
+    }
   }
 
   private later(fn: () => void, ms: number, unref = true): NodeJS.Timeout {
@@ -2727,6 +2770,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     this.queueItems(live, changed, true);
     live.turnRunning = true;
+    live.turnNotify = true;   // this turn owes the owner one "finished" (§5.8b); a limit, an error or a stop spends it instead
     if (live.segment?.endedAt !== undefined) {
       live.segment = this.o.store.updateSegment(live.id, live.segment.id, { endedAt: undefined, endReason: undefined });
     }
@@ -2818,6 +2862,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (live.state.phase !== 'limited') live.state.phase = 'error';
       const tail = stderrForUi(proc.stderrTail(), 5, env);
       live.state.lastError = `Claude Code exited unexpectedly (${signal ?? `code ${code}`})${tail ? `\n${tail}` : ''}`;
+      // A crash mid-turn is the other way a session stops needing the owner's attention quietly (§5.8b).
+      if (live.turnNotify && !live.authFailed) this.notify('alert', live.id, 'Claude Code stopped unexpectedly');
+      live.turnNotify = false;
     } else if (live.state.phase !== 'limited' && !(live.state.phase === 'error' && live.authFailed)) {
       live.state.phase = 'closed';
     }
@@ -2990,10 +3037,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         if (browserSite) p.suggestions = [{ type: BROWSER_SITE_SUGGESTION, site: browserSite, destination: 'session' }];
       }
     }
+    const wasWaiting = live.state.pendingPermissions.length > 0;
     live.state.pendingPermissions = [...live.state.pendingPermissions.filter((x) => x.requestId !== requestId), p];
     if (!live.switching && live.state.phase !== 'limited' && live.state.phase !== 'error') live.state.phase = 'requires_action';
     this.flushItems(live);
     this.emitState(live);
+    // Only the first card of a run (§5.8b): the CLI can ask for three tools in one breath, and three chimes is three interruptions
+    // for one decision. Once the owner has cleared them all, the next card starts a new run and pings again.
+    if (!wasWaiting) this.notify('approval', live.id, approvalBody(p));
   }
 
   private onControlCancel(live: Live, frame: Record<string, any>): void {
@@ -3118,6 +3169,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (state === 'idle') {
       this.maybeRunPendingRespawn(live);   // a deferred bypass respawn runs at the idle boundary
       this.flushQueue(live);
+      this.maybeNotifyTurnEnd(live);
     }
   }
 
@@ -3162,6 +3214,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.maybeRunPendingRespawn(live);   // a bypass switch deferred mid-turn respawns now that the turn ended (never mid-turn)
     this.refreshContextWindow(live);
     this.flushQueue(live);               // §5.8: messages queued during the turn go out now (after a respawn instead, when one started)
+    this.maybeNotifyTurnEnd(live);
     void this.afterTurn(live);
   }
 
@@ -3184,6 +3237,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (seg) live.segment = this.o.store.endSegment(live.id, seg.id, endReasonForBlock(block));
     this.o.usage.ingestBlock(block);
     this.emitState(live);
+    live.turnNotify = false;   // the turn ended, but "reached its session limit" is the thing to say, not "finished"
     if (duplicate || !conv) return;
     const alias = this.o.accounts().find((a) => a.id === block.accountId)?.alias ?? 'This account';
     const project = this.o.store.getProject(conv.projectId);
@@ -3192,14 +3246,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       kind: 'limit_hit', text: `${alias} reached its ${label} in ${project?.name ?? conv.title}`, projectId: conv.projectId,
       conversationId: conv.id, accountId: block.accountId,
     });
-    try {
-      this.notifier?.({
-        conversationId: conv.id, title: `${alias} reached its ${label}`,
-        body: `${conv.title} · ${block.resetsAt !== null ? formatResetsIn(block.resetsAt, now) : 'continue with another account'}`,
-      });
-    } catch (e) {
-      console.error('[SessionManager] notifier threw', e);
-    }
+    this.notify('alert', conv.id, limitBody(alias, label, block.resetsAt !== null ? formatResetsIn(block.resetsAt, now) : undefined));
   }
 
   private onAuthFailed(live: Live): void {
@@ -3212,6 +3259,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.state.pendingPermissions = [];
     if (live.segment) live.segment = this.o.store.endSegment(live.id, live.segment.id, 'auth');
     this.notice('warn', `${alias} needs to sign in again. Reconnect it in Accounts, or continue this session with another account.`);
+    live.turnNotify = false;
+    this.notify('alert', live.id, `${alias} needs to sign in again`);
     try {
       this.emit('auth-failed', { accountId, conversationId: live.id });
     } catch (e) {
