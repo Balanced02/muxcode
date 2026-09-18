@@ -51,6 +51,12 @@ const feed: SessionFeed = {
     return remoteStore.subscribe(listener);
   },
   api: () => remoteActions().api() ?? null,
+  access: () => {
+    const state = remoteStore.getState();
+    // Rebuilt per call, and that is fine: `useAccess` compares the four bits and the two references rather than the object,
+    // so a fresh wrapper around unchanged capabilities does not re-render a single control.
+    return { caps: state.caps, ...(state.capsUntil !== undefined ? { capsUntil: state.capsUntil } : {}), ...(state.policy ? { policy: state.policy } : {}) };
+  },
   focus(conversationId) {
     // One focused conversation, and the Mac keeps streaming the previous one too (docs/REMOTE.md §2.4). Nothing else is
     // subscribed in this phase: no terminals, and git watches belong to the Files and Git screens of phase 6.

@@ -1,0 +1,539 @@
+// The composer: the phone's half of driving a session (DESIGN §4, ARCHITECTURE §5.8, docs/REMOTE.md §8 phase 5).
+//
+// Everything it does is a call on the desktop's own `MuxApi` — `conversations.send`, `interrupt`, `dequeue`, `slashCommands`,
+// `files.search`, `prompts.history` / `record` — through the proxy the connection exposes. There is no phone-side wrapper and
+// no second contract; what differs from the renderer's composer is the input device, and that is exactly what this file is.
+//
+// The four differences, each because a phone is not a keyboard:
+//
+//   - **↵ inserts a newline.** A phone's return key is a return key. Sending is the button, always, which also means a message
+//     can never go out because the owner reached for a newline.
+//   - **"Interrupt and send" is a visible control**, not ⌘↵: while a turn runs the send button queues, and a second button
+//     beside it stops the turn and sends first. The desktop's modifier has no equivalent here.
+//   - **The history is a sheet**, not ↑ (see `history.ts`).
+//   - **"/" and "@" are buttons as well as characters.** Typing them still opens the lists — `activeSlash` and `activeMention`
+//     are the desktop's own matchers — but a keyboard that hides its symbols behind a shift layer needs a tap route too.
+//
+// The draft itself lives on the screen above, not here: the approval card's "Keep planning" sends it as deny feedback, and two
+// components cannot own one string.
+
+import ArrowUp from 'lucide-react-native/icons/arrow-up';
+import AtSign from 'lucide-react-native/icons/at-sign';
+import Clock3 from 'lucide-react-native/icons/clock-3';
+import CornerDownLeft from 'lucide-react-native/icons/corner-down-left';
+import FileCode from 'lucide-react-native/icons/file-code';
+import Slash from 'lucide-react-native/icons/slash';
+import Square from 'lucide-react-native/icons/square';
+import X from 'lucide-react-native/icons/x';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
+
+import type { MuxHandlers } from '@protocol/channels';
+import { basename, composePrompt } from '@shared/mentions';
+import { rankSlashCommands, type NativeSlash } from '@shared/slashCommands';
+import type { FileEntry, LiveSessionState, PromptAttachment, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
+import type { SendOptions } from '@shared/ipc';
+
+import { Text } from '../components';
+import { CapabilityNote } from '../components/sheets/OptionRow';
+import type { SessionControls } from '../session/controls';
+import { useTheme } from '../theme';
+import { HistorySheet } from './HistorySheet';
+import { historyDraft, historyRows, recordedPrompt, type HistoryRow } from './history';
+import {
+  activeMention, activeSlash, addAttachment, completeCommand, insertMentionTrigger,
+  phoneSlashAction, pickMention, removeAttachment,
+} from './parsing';
+import { QueuedMessages } from './QueuedMessages';
+import {
+  canInterrupt, canInterruptAndSend, canSend, composerPlaceholder, canSendQueuedNow,
+  isRunning, queueLine, sendAction, sendBlocker, takeBackDraft, type ComposerConditions,
+} from './queue';
+import { CommandSuggestions, FileSuggestions } from './Suggestions';
+
+/** The desktop's own page size for the "@" list. Eight rows is already more than a phone shows without scrolling. */
+const SEARCH_LIMIT = 8;
+/** Long enough that typing a path does not fire a search per character; short enough that a pause feels answered. */
+const SEARCH_DEBOUNCE_MS = 120;
+/** The input stops growing here and scrolls, so the transcript never disappears behind the composer. */
+const MAX_INPUT_HEIGHT = 160;
+
+/** A slash command MuxCode runs itself, minus the refusals — those are a notice, not an action. */
+export type NativeCommand = Exclude<NativeSlash, { kind: 'refuse' }>;
+
+/** One frozen empty array, so a session with nothing queued hands the memoised list the same props every render. */
+const NO_QUEUE: readonly QueuedMessage[] = Object.freeze([]);
+
+export interface ComposerProps {
+  conversationId: string;
+  cwd: string;
+  live?: LiveSessionState;
+  connected: boolean;
+  controls: SessionControls;
+  api: MuxHandlers | null;
+  draft: string;
+  onDraftChange(text: string): void;
+  /** A permission card is on screen; the placeholder says so rather than the composer pretending to be the answer. */
+  awaitingPermission?: boolean;
+  /** Something the owner must read: a refusal from the Mac, a slash command MuxCode will not run. */
+  onNotice(message: string): void;
+  /** `/model`, `/effort` and `/rename` go through MuxCode's own controls, which the screen owns. */
+  onNativeCommand(action: NativeCommand): Promise<void>;
+  now: number;
+}
+
+export function Composer({
+  conversationId, cwd, live, connected, controls, api, draft, onDraftChange, awaitingPermission, onNotice, onNativeCommand, now,
+}: ComposerProps) {
+  const theme = useTheme();
+  const inputRef = useRef<TextInput>(null);
+  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [caret, setCaret] = useState(0);
+  /** Set for exactly one render after a programmatic edit; RN moves the caret to the end otherwise. */
+  const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [inputHeight, setInputHeight] = useState(0);
+
+  const queued = live?.queuedMessages ?? NO_QUEUE;
+  const conditions: ComposerConditions = {
+    connected,
+    ...(live?.phase ? { phase: live.phase } : {}),
+    ...(awaitingPermission ? { awaitingPermission } : {}),
+    busy,
+    draft,
+    attachments,
+    queued,
+  };
+  const blocked = sendBlocker(conditions) ?? (controls.send.enabled ? undefined : controls.send.reason);
+
+  // ---- the two menus ----------------------------------------------------------------------------------------------------
+  const mention = useMemo(() => (controls.mentions.enabled ? activeMention(draft, caret) : null), [draft, caret, controls.mentions.enabled]);
+  const slash = useMemo(() => (controls.slashCommands.enabled ? activeSlash(draft, caret) : null), [draft, caret, controls.slashCommands.enabled]);
+
+  const [results, setResults] = useState<FileEntry[]>([]);
+  const [searching, setSearching] = useState(false);
+  const searchSeq = useRef(0);
+  const query = mention?.query ?? null;
+
+  useEffect(() => {
+    if (query === null || !api || !cwd) {
+      searchSeq.current += 1;                                  // an answer still in flight belongs to a mention that is gone
+      setResults([]);
+      setSearching(false);
+      return;
+    }
+    const seq = ++searchSeq.current;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      const request = query
+        ? api.files.search(cwd, query, SEARCH_LIMIT)
+        : api.files.list(cwd, '').then((entries) => entries.filter((e) => e.type === 'file').slice(0, SEARCH_LIMIT));
+      request.then(
+        (found) => {
+          if (seq !== searchSeq.current) return;
+          setResults(found);
+          setSearching(false);
+        },
+        () => {
+          if (seq !== searchSeq.current) return;
+          setResults([]);
+          setSearching(false);
+        },
+      );
+    }, query ? SEARCH_DEBOUNCE_MS : 0);
+    return () => clearTimeout(timer);
+  }, [query, api, cwd]);
+
+  const [commands, setCommands] = useState<SlashCommandInfo[] | null>(null);
+  const [commandsLoading, setCommandsLoading] = useState(false);
+  const slashOpen = slash !== null;
+
+  useEffect(() => {
+    if (!slashOpen || !api) return;
+    // Refetched each time the menu opens: the list follows the session's process (`commands_changed`), and a session that has
+    // just started has a different one from the account's probed fallback.
+    let current = true;
+    setCommandsLoading(true);
+    api.conversations.slashCommands(conversationId).then(
+      (list) => {
+        if (!current) return;
+        setCommands(list);
+        setCommandsLoading(false);
+      },
+      () => {
+        if (!current) return;
+        setCommands((c) => c ?? []);
+        setCommandsLoading(false);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [slashOpen, api, conversationId]);
+
+  const slashResults = useMemo(() => (slash ? rankSlashCommands(commands ?? [], slash.query) : []), [slash, commands]);
+
+  // ---- editing ----------------------------------------------------------------------------------------------------------
+  const applyEdit = useCallback(
+    (edit: { text: string; caret: number }) => {
+      onDraftChange(edit.text);
+      setCaret(edit.caret);
+      setSelection({ start: edit.caret, end: edit.caret });
+      inputRef.current?.focus();
+    },
+    [onDraftChange],
+  );
+
+  const onChangeText = useCallback(
+    (text: string) => {
+      onDraftChange(text);
+      setSelection(undefined);
+      // `onSelectionChange` follows a text change, but not in the same commit, and the "/" and "@" menus are derived from the
+      // draft *and* the caret. Typing at the end — which is nearly all typing — would otherwise match one render behind.
+      setCaret((c) => (c >= draft.length ? text.length : c));
+    },
+    [onDraftChange, draft.length],
+  );
+
+  // ---- prompt history ---------------------------------------------------------------------------------------------------
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<readonly PromptHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | undefined>(undefined);
+
+  const openHistory = useCallback(() => {
+    setHistoryOpen(true);
+    if (!api) return;
+    setHistoryLoading(true);
+    setHistoryError(undefined);
+    api.prompts.history(conversationId).then(
+      (list) => {
+        setHistory(list);
+        setHistoryLoading(false);
+      },
+      (e: unknown) => {
+        setHistoryError(messageOf(e));
+        setHistoryLoading(false);
+      },
+    );
+  }, [api, conversationId]);
+
+  const rows = useMemo(() => historyRows(history, conversationId), [history, conversationId]);
+  const pickHistory = useCallback(
+    (row: HistoryRow) => {
+      const restored = historyDraft(row);
+      setHistoryOpen(false);
+      setAttachments(restored.attachments);
+      applyEdit({ text: restored.text, caret: restored.text.length });
+    },
+    [applyEdit],
+  );
+
+  // ---- sending ----------------------------------------------------------------------------------------------------------
+  const record = useCallback(
+    (text: string, sent: readonly PromptAttachment[]) => {
+      // Best effort: a history entry that was not recorded is worth strictly less than the message that did go out, so a
+      // failure here is swallowed rather than shown.
+      api?.prompts.record(conversationId, recordedPrompt(text, sent)).catch(() => undefined);
+    },
+    [api, conversationId],
+  );
+
+  const submit = useCallback(
+    async (opts?: SendOptions) => {
+      if (!api || !canSend(conditions)) return;
+      const typed = draft;
+      const chips = attachments;
+      // MuxCode runs /model, /effort and /rename itself, so its record of the session agrees with the CLI's; /clear and /exit
+      // are refused with the phone's own wording (composer/parsing.ts).
+      const native = chips.length === 0 ? phoneSlashAction(typed) : undefined;
+      setBusy(true);
+      try {
+        if (native) {
+          if (native.kind === 'refuse') {
+            onNotice(native.message);
+            return;
+          }
+          await onNativeCommand(native);
+          onDraftChange('');
+          record(typed, []);
+          return;
+        }
+        await api.conversations.send(conversationId, composePrompt(typed, chips.map((a) => a.path)), opts);
+        onDraftChange('');
+        setAttachments([]);
+        record(typed, chips);
+      } catch (e) {
+        // The draft is deliberately left alone: a send that failed must not also lose what was typed.
+        onNotice(messageOf(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [api, conditions, draft, attachments, conversationId, onNativeCommand, onDraftChange, onNotice, record],
+  );
+
+  const interrupt = useCallback(async () => {
+    if (!api) return;
+    setBusy(true);
+    try {
+      await api.conversations.interrupt(conversationId);
+    } catch (e) {
+      onNotice(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [api, conversationId, onNotice]);
+
+  // ---- the queue --------------------------------------------------------------------------------------------------------
+  const dequeue = useCallback(
+    async (messageId?: string): Promise<string[]> => {
+      if (!api) return [];
+      try {
+        return await api.conversations.dequeue(conversationId, messageId);
+      } catch (e) {
+        onNotice(messageOf(e));
+        return [];
+      }
+    },
+    [api, conversationId, onNotice],
+  );
+
+  const editQueued = useCallback(
+    async (m: QueuedMessage) => {
+      const texts = await dequeue(m.id);
+      if (texts.length === 0) return;
+      const next = takeBackDraft(draft, texts);
+      applyEdit({ text: next, caret: next.length });
+    },
+    [dequeue, draft, applyEdit],
+  );
+
+  const sendQueuedNow = useCallback(
+    async (m: QueuedMessage) => {
+      const [text] = await dequeue(m.id);
+      if (text === undefined || !api) return;
+      try {
+        await api.conversations.send(conversationId, text, { interrupt: true });
+      } catch (e) {
+        onNotice(messageOf(e));
+      }
+    },
+    [dequeue, api, conversationId, onNotice],
+  );
+
+  // ---- render -----------------------------------------------------------------------------------------------------------
+  const slashButtonUsable = controls.slashCommands.enabled && (draft === '' || draft.startsWith('/'));
+  const action = sendAction(conditions);
+  const sendable = canSend(conditions);
+  const running = isRunning(conditions);
+  const queueNote = queueLine(queued);
+
+  return (
+    <View style={[styles.wrap, { backgroundColor: theme.colours.bg, borderTopColor: theme.colours.border, paddingHorizontal: theme.space['2xl'] }]}>
+      {slash && slashOpen ? (
+        <CommandSuggestions
+          query={slash.query}
+          results={slashResults}
+          loading={commandsLoading}
+          known={(commands?.length ?? 0) > 0}
+          onPick={(c) => applyEdit(completeCommand(draft, slash, c))}
+        />
+      ) : mention ? (
+        <FileSuggestions
+          query={mention.query}
+          results={results}
+          searching={searching}
+          onPick={(entry) => {
+            setAttachments((list) => addAttachment(list, { path: entry.path, kind: 'file' }));
+            applyEdit(pickMention(draft, caret, mention));
+          }}
+        />
+      ) : null}
+
+      <QueuedMessages
+        messages={queued}
+        canSendNow={queued.some((m) => canSendQueuedNow(conditions, m))}
+        onSendNow={(m) => void sendQueuedNow(m)}
+        onEdit={(m) => void editQueued(m)}
+        onRemove={(m) => void dequeue(m.id)}
+      />
+
+      {attachments.length > 0 ? (
+        <View accessibilityLabel="Attached files" style={styles.chips}>
+          {attachments.map((a) => (
+            <View key={a.path} style={[styles.chip, { backgroundColor: theme.colours.surface2, borderColor: theme.colours.border, borderRadius: theme.radii.chip }]}>
+              <FileCode size={11} color={theme.colours.text3} />
+              <Text variant="mono" numberOfLines={1} style={styles.chipText}>
+                {basename(a.path)}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${basename(a.path)}`}
+                hitSlop={10}
+                onPress={() => setAttachments((list) => removeAttachment(list, a.path))}
+              >
+                <X size={11} color={theme.colours.text3} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      {/* The Mac's own refusal, when the composer is off for a reason a capability or the policy decided. A blocked composer
+          from being offline says so in the placeholder instead: it is temporary and needs no instruction. */}
+      {!controls.send.enabled && controls.send.reason && connected ? <CapabilityNote reason={controls.send.reason} /> : null}
+
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: theme.colours.surface2, borderColor: theme.colours.borderStrong, borderRadius: theme.radii.modal },
+        ]}
+      >
+        <TextInput
+          ref={inputRef}
+          value={draft}
+          onChangeText={onChangeText}
+          onSelectionChange={(e) => {
+            setCaret(e.nativeEvent.selection.start);
+            setSelection(undefined);
+          }}
+          {...(selection ? { selection } : {})}
+          onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)}
+          multiline
+          editable={blocked === undefined}
+          accessibilityLabel="Message Claude"
+          placeholder={composerPlaceholder(conditions)}
+          placeholderTextColor={theme.colours.text3}
+          style={[
+            styles.input,
+            theme.type.transcript,
+            { color: theme.colours.text, height: Math.min(Math.max(inputHeight, 24), MAX_INPUT_HEIGHT) },
+          ]}
+        />
+
+        <View style={styles.toolbar}>
+          <ToolButton
+            label="Mention a file"
+            disabled={!controls.mentions.enabled || blocked !== undefined}
+            onPress={() => applyEdit(insertMentionTrigger(draft, caret))}
+          >
+            <AtSign size={17} color={theme.colours.text3} />
+          </ToolButton>
+          <ToolButton
+            label="Slash commands"
+            // A command is only a command at the start of a message (`activeSlash`), so the button is offered only where one
+            // could go. Prefixing "/" to a half-written sentence would produce a draft that is neither.
+            disabled={!slashButtonUsable || blocked !== undefined}
+            onPress={() => applyEdit({ text: draft.startsWith('/') ? draft : `/${draft}`, caret: 1 })}
+          >
+            <Slash size={17} color={theme.colours.text3} />
+          </ToolButton>
+          <ToolButton label="Recent messages" disabled={!controls.history.enabled} onPress={openHistory}>
+            <Clock3 size={17} color={theme.colours.text3} />
+          </ToolButton>
+
+          <View style={styles.spacer}>
+            {queueNote ? (
+              <Text variant="meta" numberOfLines={1}>
+                {queueNote}
+              </Text>
+            ) : null}
+          </View>
+
+          {canInterrupt(conditions) ? (
+            <ToolButton label="Stop this turn" onPress={() => void interrupt()} tone="surface3">
+              <Square size={12} color={theme.colours.text} fill={theme.colours.text} />
+            </ToolButton>
+          ) : null}
+
+          {canInterruptAndSend(conditions) ? (
+            <ToolButton label="Stop the turn and send this message first" onPress={() => void submit({ interrupt: true })} tone="surface3">
+              <CornerDownLeft size={16} color={theme.colours.text} />
+            </ToolButton>
+          ) : null}
+
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={action === 'queue' ? 'Queue this message' : 'Send'}
+            accessibilityState={{ disabled: !sendable }}
+            {...(blocked ? { accessibilityHint: blocked } : {})}
+            disabled={!sendable}
+            onPress={() => void submit()}
+            style={({ pressed }) => [
+              styles.send,
+              {
+                backgroundColor: pressed ? theme.colours.primaryHover : theme.colours.primary,
+                borderRadius: theme.radii.control,
+                opacity: sendable ? 1 : 0.4,
+              },
+            ]}
+          >
+            {busy ? <ActivityIndicator size="small" color={theme.colours.onPrimary} /> : <ArrowUp size={18} color={theme.colours.onPrimary} />}
+          </Pressable>
+        </View>
+
+        {running ? (
+          <Text variant="meta" style={styles.runningNote}>
+            Claude is working. Send queues your message; the arrow beside Stop interrupts and sends it first.
+          </Text>
+        ) : null}
+      </View>
+
+      <HistorySheet
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        rows={rows}
+        loading={historyLoading}
+        {...(historyError ? { error: historyError } : {})}
+        now={now}
+        onPick={pickHistory}
+      />
+    </View>
+  );
+}
+
+function ToolButton({
+  label, onPress, disabled, tone, children,
+}: { label: string; onPress(): void; disabled?: boolean; tone?: 'surface3'; children: React.ReactNode }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !!disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      hitSlop={8}
+      style={({ pressed }) => [
+        styles.tool,
+        {
+          borderRadius: theme.radii.control,
+          backgroundColor: pressed ? theme.colours.surfaceHover : tone ? theme.colours[tone] : 'transparent',
+          opacity: disabled ? 0.4 : 1,
+        },
+      ]}
+    >
+      {children}
+    </Pressable>
+  );
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof Error && e.message ? e.message : 'Your Mac did not answer.';
+}
+
+const styles = StyleSheet.create({
+  wrap: { gap: 8, paddingTop: 8, paddingBottom: 8, borderTopWidth: StyleSheet.hairlineWidth },
+  card: { gap: 6, paddingHorizontal: 10, paddingTop: 8, paddingBottom: 6, borderWidth: StyleSheet.hairlineWidth },
+  // `textAlignVertical` is Android's; iOS needs the zero padding, or a multiline input sits one line low.
+  input: { paddingTop: 0, paddingBottom: 0, textAlignVertical: 'top' },
+  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  spacer: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
+  tool: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
+  send: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
+  runningNote: { paddingBottom: 2 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 220, paddingHorizontal: 8, height: 26, borderWidth: StyleSheet.hairlineWidth },
+  chipText: { flexShrink: 1 },
+});

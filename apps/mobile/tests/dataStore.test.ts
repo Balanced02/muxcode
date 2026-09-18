@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MuxHandlers } from '@protocol/channels';
+import { noCaps } from '@protocol/policy';
 import type { ChatItem } from '@shared/chat';
 import type { MuxEvent } from '@shared/ipc';
 
@@ -31,6 +32,9 @@ function harness(o: { open?: (id: string) => Promise<unknown> } = {}) {
     accounts: { list: vi.fn(async () => [CLAUDE_WORK]) },
     usage: { getAll: vi.fn(async () => []) },
     projects: { list: vi.fn(async () => [HARBOR]), summaries: vi.fn(async () => [summary({ conversation: conv })]) },
+    // Part of the cold sync since phase 5: `settings.allowBypassPermissions` is the second of bypass's two gates, so the
+    // phone has to read it to grey that control with the right sentence (src/session/controls.ts).
+    app: { getInfo: vi.fn(async () => ({ settings: { allowBypassPermissions: false } })) },
     conversations: {
       open: vi.fn(async (id: string, opts?: { limit?: number }) => {
         calls.push(`open:${id}:${opts?.limit}`);
@@ -53,6 +57,7 @@ function harness(o: { open?: (id: string) => Promise<unknown> } = {}) {
     status: () => status,
     onStatusChange: () => () => {},
     api: () => api,
+    access: () => ({ caps: noCaps() }),
     focus: (id) => focus.push(id),
     now: () => 5_000,
   };

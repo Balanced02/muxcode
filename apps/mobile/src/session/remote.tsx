@@ -25,9 +25,10 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import type { MuxHandlers } from '@protocol/channels';
+import { noCaps, type PolicyView, type RemoteCaps } from '@protocol/policy';
 import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory } from '@shared/ipc';
-import type { Account, AccountUsageState, Conversation, LiveSessionState, Project, SessionSummary } from '@shared/models';
+import type { Account, AccountUsageState, AppSettings, Conversation, LiveSessionState, Project, SessionSummary } from '@shared/models';
 
 import type { LoadedBlob } from './blobs';
 
@@ -49,8 +50,25 @@ export interface RemoteCatalogue {
   projects: readonly Project[];
   accounts: readonly Account[];
   usage: readonly AccountUsageState[];
+  /**
+   * The Mac's own settings (`app.getInfo().settings`). Two fields decide what a control may do rather than how it looks —
+   * `allowBypassPermissions` is the second of bypass's two gates, and `confirmCrossOrgSwitch` says whether an organisation
+   * crossing still needs acknowledging — so they are part of the cold sync rather than fetched per sheet.
+   */
+  settings?: AppSettings;
   /** When the cold sync last completed. Undefined before the first one: the phone has never seen this Mac's sessions. */
   syncedAt?: number;
+}
+
+/**
+ * What this device is allowed to do, as the Mac stated it in `welcome` (docs/REMOTE.md §3). Read-only: capabilities are armed
+ * at the Mac, behind physical access, and nothing on the phone may change them. Screens pass this to `session/controls.ts`
+ * rather than reading `caps.write` themselves, so one place decides what a control says when it is off.
+ */
+export interface RemoteAccess {
+  caps: RemoteCaps;
+  capsUntil?: number;
+  policy?: PolicyView;
 }
 
 export interface ConversationView {
@@ -71,6 +89,8 @@ export interface RemoteStore {
   conversation(conversationId: string): ConversationView;
   /** Null until connected. */
   api(): MuxHandlers | null;
+  /** The capabilities and policy of this device. Same-object-until-changed, like the other getters. */
+  access(): RemoteAccess;
   /** Re-run the cold sync. Pull to refresh, and the "Try again" of an offline screen. */
   refresh(): Promise<void>;
   /** Follow a conversation's `items` frames. Returns a release; safe to call more than once for the same id. */
@@ -94,6 +114,8 @@ const UNPAIRED: RemoteStatus = Object.freeze({
 
 const EMPTY_CATALOGUE: RemoteCatalogue = Object.freeze({ summaries: NOTHING, projects: NOTHING, accounts: NOTHING, usage: NOTHING });
 const EMPTY_CONVERSATION: ConversationView = Object.freeze({ items: NOTHING, loading: false });
+/** Paired into read-and-prompt and nothing more: what a device has before any capability is armed (REMOTE.md §3.2). */
+const NO_ACCESS: RemoteAccess = Object.freeze({ caps: noCaps() });
 
 /**
  * The store a phone with no connection behaves like. It is the default of the context rather than an error, so every screen
@@ -105,6 +127,7 @@ export const disconnectedStore: RemoteStore = Object.freeze({
   catalogue: () => EMPTY_CATALOGUE,
   conversation: () => EMPTY_CONVERSATION,
   api: () => null,
+  access: () => NO_ACCESS,
   refresh: async () => {},
   watch: () => () => {},
   loadEarlier: async () => {},
@@ -143,13 +166,20 @@ function useStoreValue<T>(select: (store: RemoteStore) => T, isEqual: (a: T, b: 
 
 const selectStatus = (store: RemoteStore) => store.status();
 const selectCatalogue = (store: RemoteStore) => store.catalogue();
+const selectAccess = (store: RemoteStore) => store.access();
 
 function sameStatus(a: RemoteStatus, b: RemoteStatus): boolean {
   return a.phase === b.phase && a.title === b.title && a.detail === b.detail && a.tone === b.tone && a.retrying === b.retrying;
 }
 
 function sameCatalogue(a: RemoteCatalogue, b: RemoteCatalogue): boolean {
-  return a.summaries === b.summaries && a.projects === b.projects && a.accounts === b.accounts && a.usage === b.usage && a.syncedAt === b.syncedAt;
+  return a.summaries === b.summaries && a.projects === b.projects && a.accounts === b.accounts && a.usage === b.usage
+    && a.settings === b.settings && a.syncedAt === b.syncedAt;
+}
+
+function sameAccess(a: RemoteAccess, b: RemoteAccess): boolean {
+  return a.capsUntil === b.capsUntil && a.policy === b.policy
+    && a.caps.write === b.caps.write && a.caps.shell === b.caps.shell && a.caps.bypass === b.caps.bypass && a.caps.rules === b.caps.rules;
 }
 
 export function useRemoteStatus(): RemoteStatus {
@@ -158,6 +188,11 @@ export function useRemoteStatus(): RemoteStatus {
 
 export function useCatalogue(): RemoteCatalogue {
   return useStoreValue(selectCatalogue, sameCatalogue);
+}
+
+/** This device's capabilities and the Mac's policy. Feed it to `sessionControls()` rather than reading `caps` in a component. */
+export function useAccess(): RemoteAccess {
+  return useStoreValue(selectAccess, sameAccess);
 }
 
 /** A conversation's transcript, following it for as long as the screen is mounted. */

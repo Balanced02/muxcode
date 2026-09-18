@@ -18,11 +18,11 @@
 import type { MuxHandlers } from '@protocol/channels';
 import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory, MuxEvent, OpenConversationResult } from '@shared/ipc';
-import type { Account, AccountUsageState, Conversation, LiveSessionState, Project, SessionSummary } from '@shared/models';
+import type { Account, AccountUsageState, AppInfo, Conversation, LiveSessionState, Project, SessionSummary } from '@shared/models';
 import { applyItemsEvent, type ItemsEntry, type ItemsUpdate } from '@shared/transcript/items';
 
 import type { LoadedBlob } from './blobs';
-import type { ConversationView, RemoteCatalogue, RemoteStatus, RemoteStore } from './remote';
+import type { ConversationView, RemoteAccess, RemoteCatalogue, RemoteStatus, RemoteStore } from './remote';
 
 /** One thing the connection has to tell this store. A shape, not an import: `src/state` owns the union it actually emits. */
 export type SessionSignal =
@@ -40,6 +40,8 @@ export interface SessionFeed {
   onStatusChange(listener: () => void): () => void;
   /** The live `MuxApi`, or null while nothing is connected. */
   api(): MuxHandlers | null;
+  /** This device's capabilities and the Mac's policy table, from `welcome`. Same object until the Mac changes one. */
+  access(): RemoteAccess;
   /** What the Mac should stream: the focused conversation, or nothing (`sub` frame, §2.4). */
   focus(conversationId: string | null): void;
   /** Drop per-connection delta state for a conversation about to be re-opened. Optional: not every feed keeps any. */
@@ -186,17 +188,23 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
     if (!api || syncing) return;
     syncing = true;
     try {
-      const [accounts, usage, projects, summaries] = await Promise.all([
+      const [accounts, usage, projects, summaries, info] = await Promise.all([
         settle<Account[]>(api.accounts.list()),
         settle<AccountUsageState[]>(api.usage.getAll()),
         settle<Project[]>(api.projects.list()),
         settle<SessionSummary[]>(api.projects.summaries()),
+        // Two of its fields gate a control rather than decorate one (RemoteCatalogue.settings), so the phone would otherwise
+        // have to guess at bypass's second gate — and guessing wrong means a button that fails instead of one that explains.
+        // There is no `settings.changed` event in the IPC contract, so this is also the *only* way the phone learns that the
+        // owner has just turned bypass on at the Mac: the greyed control offers "Check again", which re-runs this sync.
+        settle<AppInfo>(api.app.getInfo()),
       ]);
       catalogue = {
         summaries: summaries ?? catalogue.summaries,
         projects: projects ?? catalogue.projects,
         accounts: accounts ?? catalogue.accounts,
         usage: usage ?? catalogue.usage,
+        ...(info?.settings ? { settings: info.settings } : catalogue.settings ? { settings: catalogue.settings } : {}),
         // Only a sync that actually brought something back counts as a sync; otherwise "last synced" would advance while the
         // screen showed nothing, which is the one lie this line exists to prevent.
         ...(summaries ? { syncedAt: now() } : catalogue.syncedAt !== undefined ? { syncedAt: catalogue.syncedAt } : {}),
@@ -299,6 +307,7 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
     catalogue: () => catalogue,
     conversation: (conversationId) => entries.get(conversationId)?.view ?? EMPTY_VIEW,
     api: () => feed.api(),
+    access: () => feed.access(),
     refresh: sync,
     watch(conversationId) {
       const entry = entryFor(conversationId);

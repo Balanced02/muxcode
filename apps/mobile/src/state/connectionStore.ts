@@ -10,7 +10,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 
 import { generateKeyPair, fromBase64Url, toBase64Url, type NoiseKeyPair, type RandomBytes } from '@protocol/noise/index';
-import { noCaps, normaliseCaps, type RemoteCaps } from '@protocol/policy';
+import { noCaps, normaliseCaps, type PolicyView, type RemoteCaps } from '@protocol/policy';
 import type { PairingInvite } from '@protocol/crypto';
 import type { RemoteDeviceInfo, SubscriptionFrame } from '@protocol/frames';
 import type { RemoteMux } from '@protocol/client';
@@ -75,6 +75,12 @@ export interface RemoteState {
    */
   caps: RemoteCaps;
   capsUntil?: number;
+  /**
+   * The Mac's own policy table, as `welcome` sends it. The phone greys a control with the Mac's reason instead of making a
+   * round trip that fails (docs/REMOTE.md §3.1), and it matters most when the two builds differ: a channel this phone thinks
+   * is free may have moved behind a capability on a newer Mac. Absent until the first `welcome`.
+   */
+  policy?: PolicyView;
   /** The six digits, while a pairing attempt is in flight. Shown, never sent. */
   sas?: string;
   pairing: boolean;
@@ -281,7 +287,7 @@ export function createConnectionStore(deps: ConnectionDeps): RemoteStore {
 
     async forget() {
       dispatch({ type: 'forget' });
-      set({ paired: false, mac: undefined, lastSyncedAt: undefined, protection: undefined, protectionNote: undefined, vaultProblem: undefined, caps: noCaps(), capsUntil: undefined });
+      set({ paired: false, mac: undefined, lastSyncedAt: undefined, protection: undefined, protectionNote: undefined, vaultProblem: undefined, caps: noCaps(), capsUntil: undefined, policy: undefined });
     },
 
     acknowledgeRevoked() {
@@ -471,6 +477,7 @@ export function createConnectionStore(deps: ConnectionDeps): RemoteStore {
     store.setState({
       caps: normaliseCaps(welcome.caps),
       capsUntil: welcome.capsUntil,
+      policy: welcome.policy,
       ...(mac ? { mac: { ...mac, appVersion: welcome.appVersion } } : {}),
     });
     // A subscription is per-connection state on the Mac, so it is re-sent on every connection rather than remembered there.
@@ -502,7 +509,7 @@ export function createConnectionStore(deps: ConnectionDeps): RemoteStore {
   function onSignal(live: RemoteConnection | undefined, signal: ConnectionSignal): void {
     if (live === undefined || live !== connection) return;
     if (signal.type === 'welcome') {
-      store.setState({ caps: normaliseCaps(signal.welcome.caps), capsUntil: signal.welcome.capsUntil });
+      store.setState({ caps: normaliseCaps(signal.welcome.caps), capsUntil: signal.welcome.capsUntil, policy: signal.welcome.policy });
     }
     if (signal.type === 'closed') {
       connection = undefined;

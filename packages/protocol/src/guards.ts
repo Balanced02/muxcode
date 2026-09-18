@@ -161,14 +161,19 @@ function permissionMode(ch: IpcChannel, args: readonly unknown[], device: Remote
   return [...args];
 }
 
+/**
+ * The second of bypass's two gates, refused in the Mac's own words. Exported because the phone greys the control with this
+ * sentence instead of making a call it knows will fail (docs/REMOTE.md §3.4, §9: explain, never a dead button), and one copy is
+ * what keeps the explanation and the refusal from drifting apart.
+ */
+export const BYPASS_OFF_MESSAGE = 'Bypass mode is off for this Mac. Turn it on in Settings on your Mac first.';
+
 /** dontAsk maps to *deny* at runtime (shared/permissionModes.ts), so it only ever increases safety: free, like the other modes. */
 function requireBypassGates(mode: PermissionMode, device: RemoteCapHolder, env: GuardEnv): void {
   if (mode !== 'bypassPermissions') return;
   requireCap(device, 'bypass', env);
   // Both gates, and no new AppSettings key: the device's `bypass` capability sits on top of the Mac's existing opt-in.
-  if (env.allowBypassPermissions !== true) {
-    throw new RemoteError('REMOTE_DENIED', 'Bypass mode is off for this Mac. Turn it on in Settings on your Mac first.');
-  }
+  if (env.allowBypassPermissions !== true) throw new RemoteError('REMOTE_DENIED', BYPASS_OFF_MESSAGE);
 }
 
 /**

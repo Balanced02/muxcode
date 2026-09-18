@@ -1,0 +1,257 @@
+// One pending request, answerable (DESIGN §6.1; docs/REMOTE.md §3.3, §3.4).
+//
+// The same component on both screens: the Approvals inbox mounts it in a list, and the session screen mounts it inline over the
+// transcript. It picks one of the three bodies — an ordinary tool card, a plan card, a question card — and owns everything the
+// three share: the two gates, the busy flag, and the sentence a failure leaves behind.
+//
+// Two rules it is built around. **The card is driven only by the request it is handed** (§6): a request answered at the Mac
+// disappears from `pendingPermissions`, the parent stops rendering this, and nothing has to be cleaned up. And **a failure says
+// what is still true** — whether the answer was sent, and whether the card is still waiting — because that is the owner's only
+// real question (errors.ts).
+
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
+import ClipboardList from 'lucide-react-native/icons/clipboard-list';
+import MessageCircleQuestionMark from 'lucide-react-native/icons/message-circle-question-mark';
+import ShieldAlert from 'lucide-react-native/icons/shield-alert';
+
+import type { PermissionRequest } from '@shared/models';
+
+import { gate } from '../auth';
+import { Card } from '../components/Card';
+import { Text } from '../components/Text';
+import { TranscriptProvider } from '../components/transcript/context';
+import { controlFor, guardedControl, type ControlContext } from '../session/controls';
+import { useAccess, useRemoteStatus, useRemoteStore, type RemoteAccess } from '../session/remote';
+import { useNow } from '../session/useNow';
+import { alpha } from '../theme/colour';
+import { useTheme } from '../theme/ThemeProvider';
+import { PlanApproval } from './PlanApproval';
+import { QuestionApproval } from './QuestionApproval';
+import { ToolApproval } from './ToolApproval';
+import { sendAnswer } from './answer';
+import { gatePrompt, type DangerKind } from './danger';
+import { approvalKind, approvalQuestions, isSensitive, type PermissionDecision } from './decisions';
+import type { AnswerProblem } from './errors';
+import { requestDetail, requestTitle, requestVerb } from './present';
+
+export interface AnsweredEvent {
+  conversationId: string;
+  requestId: string;
+  behavior: 'allow' | 'deny';
+  /** The request was already gone at the Mac: nothing was sent, and the row should go. */
+  gone?: boolean;
+}
+
+export interface ApprovalCardProps {
+  conversationId: string;
+  /** The request itself, straight from `LiveSessionState.pendingPermissions`. */
+  request: PermissionRequest;
+  /** How many requests that session has waiting; shows "1 of 3". Default 1. */
+  waiting?: number;
+  /** Which of them this card is. The inbox answers any of a session's queue, so the count has to say which one. Default 1. */
+  position?: number;
+  /** The session's working directory, so paths read relative as they do in the transcript. */
+  cwd?: string;
+  /** The plan Claude wrote, for an ExitPlanMode card: `latestPlanText(items)`. Absent in the inbox, which has no transcript. */
+  planText?: string;
+  /** A line above the heading — "Harbor · Carer home layout pass" in the inbox; the session screen already says it in its header. */
+  context?: string;
+  /** How long it has waited, as the inbox words it ("Waiting 18m"). */
+  waited?: string;
+  /** Makes the context line a link to the session. The inbox sets it; the session screen is already there. */
+  onOpenSession?(): void;
+  /**
+   * What the Mac said this device may do, and whether the socket is up. Both default to the live store, and both are props so a
+   * screen that has already read them (the session screen reads them for its whole toolbar) passes one snapshot down rather than
+   * letting two components disagree about the same clock.
+   */
+  access?: RemoteAccess;
+  connected?: boolean;
+  /** A text box elsewhere on the screen to use as "Keep planning" feedback — the session screen's composer draft. */
+  feedback?: { text: string; onConsumed(): void };
+  /** Fired once the Mac has taken the answer, or once the request turns out to be gone. */
+  onAnswered?(event: AnsweredEvent): void;
+}
+
+/** What the card is showing about the request it is showing it about. */
+interface Outcome {
+  requestId: string;
+  sent?: { behavior: 'allow' | 'deny'; note?: string };
+  problem?: AnswerProblem;
+}
+
+const ACCENT = { tool: 'warning', plan: 'purple', question: 'primary' } as const;
+const ICON = { tool: ShieldAlert, plan: ClipboardList, question: MessageCircleQuestionMark };
+
+export function ApprovalCard(props: ApprovalCardProps) {
+  const { conversationId, request, waiting = 1, position = 1, cwd, planText, context, waited, onOpenSession, onAnswered, feedback } = props;
+  const theme = useTheme();
+  const store = useRemoteStore();
+  const status = useRemoteStatus();
+  const liveAccess = useAccess();
+  const access = props.access ?? liveAccess;
+  const connected = props.connected ?? status.phase === 'connected';
+  // A capability lapses on a clock, so the card re-reads it as one ticks rather than only when something arrives from the Mac.
+  const now = useNow(30_000);
+
+  // Everything the card remembers is tagged with the request it belongs to, and read only while that is still the request on
+  // screen. The session screen hands this component the *head of the queue*, so answering the first of two swaps the request
+  // underneath a mounted card — and untagged state would show "Allowed" over the one that is still waiting.
+  const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
+  const [busyFor, setBusyFor] = useState<string | undefined>(undefined);
+  const current = outcome?.requestId === request.requestId ? outcome : undefined;
+  const sent = current?.sent;
+  const problem = current?.problem;
+  const busy = busyFor === request.requestId;
+  // A second tap while the first answer is in flight would answer the same request twice, and the second would come back as the
+  // "already answered" error. The ref is what a synchronous second press sees; `busyFor` is only what React draws.
+  const inFlight = useRef<string | undefined>(undefined);
+
+  const control = useMemo<ControlContext>(
+    () => ({
+      connected,
+      caps: access.caps,
+      ...(access.capsUntil !== undefined ? { capsUntil: access.capsUntil } : {}),
+      ...(access.policy ? { policy: access.policy } : {}),
+      now,
+    }),
+    [connected, access, now],
+  );
+  const respond = useMemo(() => controlFor('conversations:respondPermission', control), [control]);
+  const rules = useMemo(() => guardedControl('conversations:respondPermission', 'rules', control), [control]);
+
+  const kind = approvalKind(request);
+  const questions = kind === 'question' ? approvalQuestions(request) : undefined;
+
+  const answer = useCallback(
+    (decision: PermissionDecision, o?: { danger?: DangerKind }) => {
+      const requestId = request.requestId;
+      if (inFlight.current === requestId) return;
+      inFlight.current = requestId;
+      setBusyFor(requestId);
+      setOutcome(undefined);
+      // Every hold-to-confirm action and every answer carrying `updatedPermissions` passes the phone's gate; a plain allow, a
+      // deny and a question's answers do not (docs/REMOTE.md §3.4).
+      const danger = o?.danger;
+      const gated = danger !== undefined || isSensitive(decision);
+      const what = kind === 'plan' ? 'this session' : requestVerb(request);
+      void sendAnswer(
+        { api: () => store.api(), gate },
+        {
+          conversationId,
+          requestId,
+          decision,
+          device: access,
+          ...(gated ? { prompt: gatePrompt(danger, what) } : {}),
+        },
+      ).then((result) => {
+        if (inFlight.current === requestId) inFlight.current = undefined;
+        setBusyFor((id) => (id === requestId ? undefined : id));
+        if (result.ok) {
+          setOutcome({ requestId, sent: { behavior: decision.behavior, ...(result.note !== undefined ? { note: result.note } : {}) } });
+          // "Keep planning" consumed the screen's text box. Cleared only now: text cleared before the Mac took it would be text
+          // the owner has to type again.
+          if (kind === 'plan' && decision.behavior === 'deny') feedback?.onConsumed();
+          onAnswered?.({ conversationId, requestId, behavior: decision.behavior });
+          return;
+        }
+        setOutcome({ requestId, problem: result.problem });
+        if (result.problem.gone) onAnswered?.({ conversationId, requestId, behavior: decision.behavior, gone: true });
+      });
+    },
+    [access, conversationId, feedback, kind, onAnswered, request, store],
+  );
+
+  const accent = theme.colours[ACCENT[kind]];
+  const Icon = ICON[kind];
+  const title = kind === 'question' ? questionTitle(questions?.length ?? 1) : requestTitle(request);
+  const detail = kind === 'tool' ? requestDetail(request) : undefined;
+  const transcript = useMemo(() => ({ cwd: cwd ?? '', userInitial: 'Y', accountAlias: (id: string) => id }), [cwd]);
+  const body = {
+    request,
+    ...(cwd !== undefined ? { cwd } : {}),
+    busy,
+    rules,
+    answer,
+    ...(planText !== undefined ? { planText } : {}),
+    ...(feedback ? { feedback } : {}),
+  };
+
+  return (
+    <Card accent={accent} fill="toolCard" style={styles.card}>
+      {context ? (
+        <Pressable
+          accessibilityRole={onOpenSession ? 'link' : 'text'}
+          accessibilityLabel={onOpenSession ? `Open ${context}` : context}
+          disabled={!onOpenSession}
+          onPress={onOpenSession}
+          hitSlop={6}
+        >
+          <Text variant="meta" numberOfLines={1}>
+            {onOpenSession ? `${context} ›` : context}
+          </Text>
+        </Pressable>
+      ) : null}
+
+      <View style={styles.head}>
+        <Icon size={14} strokeWidth={2} color={accent} />
+        <Text variant="ui" style={styles.title}>
+          {title}
+        </Text>
+        {waiting > 1 ? (
+          <Text variant="mono" tone="text3" accessibilityLabel={`${waiting} requests waiting`} style={styles.count}>
+            {`${position} of ${waiting}`}
+          </Text>
+        ) : null}
+        {waited ? (
+          <Text variant="meta" tone="text3">
+            {waited}
+          </Text>
+        ) : null}
+      </View>
+
+      {detail ? <Text variant="secondary">{detail}</Text> : null}
+
+      {sent ? (
+        <View style={styles.sent}>
+          <Text variant="secondary" tone={sent.behavior === 'allow' ? 'successText' : 'text2'}>
+            {sent.behavior === 'allow' ? 'Allowed. Your Mac has it.' : 'Denied. Your Mac has it.'}
+          </Text>
+          {sent.note ? <Text variant="meta">{sent.note}</Text> : null}
+        </View>
+      ) : (
+        // The card's own transcript context: a diff inside it reads relative to the session, exactly as the row it is about to
+        // become will. The inbox has no surrounding provider at all, and the session screen's wraps only its list.
+        <TranscriptProvider value={transcript}>
+          {questions ? <QuestionApproval {...body} questions={questions} /> : kind === 'plan' ? <PlanApproval {...body} /> : <ToolApproval {...body} />}
+        </TranscriptProvider>
+      )}
+
+      {problem ? (
+        <View style={[styles.problem, { backgroundColor: alpha(theme.colours.warning, 8), borderRadius: theme.radii.input }]}>
+          <Text variant="ui" style={{ color: theme.colours.warningText }}>
+            {problem.title}
+          </Text>
+          <Text variant="secondary">{problem.detail}</Text>
+        </View>
+      ) : null}
+
+      {/* Not connected, or a Mac whose policy has moved: the card still draws, and says why pressing anything would fail. */}
+      {!respond.enabled && !sent ? <Text variant="meta">{respond.reason}</Text> : null}
+    </Card>
+  );
+}
+
+function questionTitle(count: number): string {
+  return count > 1 ? `Claude has ${count} questions` : 'Claude has a question';
+}
+
+const styles = StyleSheet.create({
+  card: { padding: 12, gap: 10 },
+  head: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  title: { flex: 1, minWidth: 0 },
+  count: { fontSize: 10.5 },
+  sent: { gap: 4 },
+  problem: { padding: 10, gap: 3 },
+});

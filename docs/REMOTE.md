@@ -658,6 +658,13 @@ packages/shared/          extractions from the renderer, so the clients cannot d
                           rather than regrouping, so a turn reads the same on both
   src/format.ts           timeAgo, formatClock, formatElapsed, formatTokens, formatLineStats, plural — relative and clock
                           times, beside a session and under a turn
+  src/mentions.ts         composePrompt, parsePrompt, findMentions, formatMention, activeMention, basename — the `@path`
+                          tokens a composer writes and a transcript reads back, including the half-typed mention a file
+                          picker opens on
+  src/slashCommands.ts    activeSlash, rankSlashCommands, startsCommand, namesCommand, nativeSlashAction — the "/" menu's
+                          matching, and the commands MuxCode runs itself or refuses. Only the *route out* of a refusal
+                          differs per client (a Mac names ⌘⇧N, a phone names its + button), so that is a
+                          `NativeSlashHints` parameter defaulting to the desktop's wording, not a second function
 apps/desktop/src/main/remote/
   server.ts               the ws listener: bind/unbind, the address check, connId, the pre-handshake bytes, the WebSocket ping
   RemoteService.ts        listener lifecycle, both handshakes, the pairing window, the device registry, one session per connection
@@ -679,7 +686,21 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           keeps a row's identity when its items are unchanged; `status.ts` and `groups.ts` are the Sessions
                           screen's wording and grouping; `blobs.ts` turns a muxblob:// ref into a data URI; `markdown.ts` is
                           the small block splitter an assistant turn is rendered through; `live.tsx` is the one file that
-                          imports both halves
+                          imports both halves. From phase 5: `controls.ts` decides which controls a capability set enables
+                          and what the rest say instead (`welcome.policy` first, this build's table as the fallback), and
+                          `switching.ts` turns a `SwitchPreview` / `HandoffPreview` into the account-switch sheet's states
+  src/approvals/          the answers: `decisions.ts` builds each of the three cards' answers by running the Mac's own
+                          validators (`matchingPermissionSuggestions`, `matchingExitPlanModeSuggestions`, `sanitizeAnswers`),
+                          `danger.ts` classifies a call as writing / deleting / running a command, `inbox.ts` folds every
+                          session's `pendingPermissions` into the Approvals list, `errors.ts` turns each `RemoteError` into a
+                          sentence that says whether the answer was sent, and `answer.ts` runs the `permissionAnswer` guard
+                          locally before the gate, beside the RN cards themselves
+  src/auth/               the phone's own gate: `gate.ts` is the five-minute re-auth window over an injected prompt, and
+                          `localAuth.ts` is the `expo-local-authentication` half no test loads
+  src/composer/           the write path's own pure half: `queue.ts` (send, queue, interrupt, take a queued message back),
+                          `parsing.ts` (the `TextInput` edits over `@shared/mentions` and `@shared/slashCommands`) and
+                          `history.ts` (prompt history as a list, because a phone has no ↑), beside the RN components that
+                          render them
 ```
 
 There is **no `apps/relay`**: the workspace stays `apps/desktop`, `apps/mobile`, `packages/shared` and `packages/protocol`. The

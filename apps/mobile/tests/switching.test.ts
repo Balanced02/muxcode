@@ -1,0 +1,157 @@
+// Continuing a session on another account: the states the sheet can be in, and what it refuses to do quietly (DESIGN §6.3).
+//
+// The sharpest assertion here is the organisation boundary. `continueOn` refuses without `acknowledgeCrossOrg`, so a phone
+// that offered Continue before the tick would be a button whose only outcome was an error — and the tick has to name the
+// organisation the conversation is about to be sent to, not merely admit that one exists.
+
+import { describe, expect, it } from 'vitest';
+
+import type { Account, AccountUsageState, HandoffPreview, SwitchPreview } from '@shared/models';
+
+import { ackLabel, continueBlocker, modeOptions, requiresCrossOrgAck, switchView, visibleWarnings } from '@mobile/session/switching';
+
+import { CLAUDE, CLAUDE_WORK } from './fixtures';
+
+const NOW = 2_000_000;
+
+const preview = (o: Partial<SwitchPreview> = {}): SwitchPreview => ({
+  fromAccountId: CLAUDE.id,
+  toAccountId: CLAUDE_WORK.id,
+  crossesOrgBoundary: false,
+  blockedByProjectPolicy: false,
+  modelAvailable: true,
+  configDiffs: [],
+  warnings: [],
+  ...o,
+});
+
+const handoff = (o: Partial<HandoffPreview> = {}): HandoffPreview => ({
+  ...preview(),
+  mcpBefore: [],
+  mcpAfter: [],
+  recommendedMode: 'summary',
+  package: {
+    items: [],
+    sections: { project: '', objective: '', decisions: '', next: '' },
+    wordCount: 140,
+    messageCount: 32,
+    generatedBy: 'local',
+    generatedAt: 1_000,
+  },
+  ...o,
+});
+
+const org = (a: Account, organizationName: string): Account => ({
+  ...a,
+  kind: 'organization',
+  identity: { ...a.identity, organizationName },
+});
+
+describe('continueBlocker', () => {
+  it('waits for the preview rather than offering Continue on nothing', () => {
+    expect(continueBlocker(undefined, { target: CLAUDE_WORK, now: NOW })).toBe('Working out what changes…');
+  });
+
+  it('refuses a target the catalogue no longer has', () => {
+    expect(continueBlocker(preview(), { now: NOW })).toBe('That account is no longer connected to MuxCode.');
+  });
+
+  it('refuses the account the session already runs on', () => {
+    const same = preview({ toAccountId: CLAUDE.id });
+    expect(continueBlocker(same, { target: CLAUDE, now: NOW })).toBe('This session already runs on claude.');
+  });
+
+  it("refuses an account the project's own policy excludes", () => {
+    expect(continueBlocker(preview({ blockedByProjectPolicy: true }), { target: CLAUDE_WORK, now: NOW })).toBe(
+      "claude-work isn't allowed in this project.",
+    );
+  });
+
+  it('refuses a target that is itself limited, in the words the Mac uses for it', () => {
+    const usage: AccountUsageState = {
+      accountId: CLAUDE_WORK.id,
+      probing: false,
+      block: { accountId: CLAUDE_WORK.id, kind: 'five_hour', scope: 'account', resetsAt: NOW + 3_600_000, observedAt: NOW },
+    };
+    expect(continueBlocker(preview(), { target: CLAUDE_WORK, targetUsage: usage, now: NOW })).toMatch(/^claude-work is limited/);
+  });
+
+  it('refuses a disconnected target, and points at the Mac for the fix', () => {
+    const disconnected: Account = { ...CLAUDE_WORK, status: 'needs_signin' };
+    expect(continueBlocker(preview(), { target: disconnected, now: NOW })).toBe(
+      'claude-work needs to be connected again, on your Mac.',
+    );
+  });
+
+  it('refuses an unacknowledged organisation crossing, and allows it once ticked', () => {
+    const crossing = preview({ crossesOrgBoundary: true });
+    expect(continueBlocker(crossing, { target: CLAUDE_WORK, now: NOW })).toBe('Confirm the organisation notice to continue.');
+    expect(continueBlocker(crossing, { target: CLAUDE_WORK, acknowledged: true, now: NOW })).toBeNull();
+  });
+
+  it('honours the Mac setting that turns the confirmation off entirely', () => {
+    const crossing = preview({ crossesOrgBoundary: true });
+    expect(requiresCrossOrgAck(crossing, { confirmCrossOrgSwitch: false })).toBe(false);
+    expect(continueBlocker(crossing, { target: CLAUDE_WORK, confirmCrossOrgSwitch: false, now: NOW })).toBeNull();
+  });
+
+  it('is null when nothing is in the way', () => {
+    expect(continueBlocker(preview(), { target: CLAUDE_WORK, now: NOW })).toBeNull();
+  });
+});
+
+describe('the organisation notice', () => {
+  it('names the target organisation and what each mode actually sends there', () => {
+    const acme = org(CLAUDE_WORK, 'Acme Ltd');
+    expect(ackLabel('full_history', acme)).toBe("I understand this conversation's history is sent to Acme Ltd");
+    expect(ackLabel('summary', acme)).toBe('I understand the handoff summary is sent to Acme Ltd');
+    expect(ackLabel('clean', acme)).toBe('I understand this session continues under Acme Ltd');
+  });
+
+  it('does not say the crossing twice: the warning row drops out while the tick box spells it out', () => {
+    const crossing = preview({
+      crossesOrgBoundary: true,
+      warnings: ['claude and claude-work are in different organisations', 'Opus is not available on claude-work'],
+      warningKinds: ['cross_org', 'model'],
+    });
+    expect(visibleWarnings(crossing, true)).toEqual(['Opus is not available on claude-work']);
+    expect(visibleWarnings(crossing, false)).toHaveLength(2);
+  });
+});
+
+describe('the ways to continue', () => {
+  it('offers a summary only when the preview carries one to show', () => {
+    expect(modeOptions(preview()).map((o) => o.value)).toEqual(['full_history', 'clean']);
+    expect(modeOptions(handoff()).map((o) => o.value)).toEqual(['full_history', 'summary', 'clean']);
+  });
+
+  it("marks the Mac's own recommendation, and defaults to full history when there is none", () => {
+    expect(modeOptions(handoff()).find((o) => o.recommended)?.value).toBe('summary');
+    expect(modeOptions(preview()).find((o) => o.recommended)?.value).toBe('full_history');
+  });
+
+  it('says how much a summary actually condenses, from the package the Mac built', () => {
+    expect(modeOptions(handoff()).find((o) => o.value === 'summary')?.description).toBe('32 messages condensed to 140 words.');
+  });
+
+  it('warns that a large context is rebuilt on the other account', () => {
+    const big = modeOptions(preview({ contextTokens: 180_000 })).find((o) => o.value === 'full_history');
+    expect(big?.description).toContain('large part of an allowance');
+  });
+});
+
+describe('switchView', () => {
+  it('assembles the four things the sheet needs from one preview', () => {
+    const view = switchView(
+      handoff({ crossesOrgBoundary: true, warnings: ['different organisations'], warningKinds: ['cross_org'] }),
+      { target: org(CLAUDE_WORK, 'Acme Ltd'), from: CLAUDE, now: NOW },
+      'summary',
+    );
+    expect(view.needsAck).toBe(true);
+    expect(view.warnings).toEqual([]);
+    expect(view.ackLabel).toContain('Acme Ltd');
+    expect(view.ackDetail).toBe('claude and claude-work belong to different organisations. Required before continuing.');
+    expect(view.blocker).toBe('Confirm the organisation notice to continue.');
+    expect(view.recommended).toBe('summary');
+  });
+});

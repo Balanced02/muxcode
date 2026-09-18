@@ -1,5 +1,6 @@
-// The tab bar. Phase 4 has two tabs and no more (docs/REMOTE.md §8): Sessions, which is what the app is for, and Settings,
-// which is where the paired Mac lives. Approvals and Accounts arrive with the write path in phase 5 — absent, not disabled.
+// The tab bar. Sessions, which is what the app is for; Approvals, which is what a notification opens; and Settings, where the
+// paired Mac lives. Approvals sits between them because that is the order of urgency, not the order they were built in
+// (docs/REMOTE.md §7: "the Approvals inbox — every `pendingPermissions` from every live session in one list").
 //
 // The bar is the one piece of chrome that earns glass: it floats over a scrolling list of sessions, and on iOS 26 the list
 // really does refract under it. `Glass` decides at runtime which of the three renderings that becomes; the transcript below it
@@ -8,6 +9,7 @@
 import { Tabs } from 'expo-router/js-tabs';
 import MessagesSquare from 'lucide-react-native/icons/messages-square';
 import Settings from 'lucide-react-native/icons/settings';
+import ShieldCheck from 'lucide-react-native/icons/shield-check';
 import { StyleSheet } from 'react-native';
 
 import { Glass } from '../../src/components';
@@ -45,6 +47,13 @@ export default function TabsLayout() {
         options={{
           title: 'Sessions',
           tabBarIcon: ({ color }) => <MessagesSquare color={color} size={ICON_SIZE} strokeWidth={1.75} />,
+        }}
+      />
+      <Tabs.Screen
+        name="approvals"
+        options={{
+          title: 'Approvals',
+          tabBarIcon: ({ color }) => <ShieldCheck color={color} size={ICON_SIZE} strokeWidth={1.75} />,
         }}
       />
       <Tabs.Screen

@@ -14,7 +14,7 @@ import { Spinner } from '../ui/Spinner';
 import { Tooltip } from '../ui/Tooltip';
 import { ModeChip, type ModeChipHandle } from './ModeChip';
 import { UsagePopover } from './UsagePopover';
-import { basename, composePrompt } from './chat/mentions';
+import { activeMention, basename, composePrompt } from './chat/mentions';
 import { isFileDrag } from '../home/projectActions';
 
 /** An attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
@@ -37,11 +37,9 @@ export interface ComposerProps {
   busy?: boolean;
 }
 
-/** Text before the caret ends in "@query": the mention being typed. */
-export function activeMention(text: string, caret: number): { start: number; query: string } | null {
-  const m = /(^|\s)@([^\s@"]*)$/.exec(text.slice(0, caret));
-  return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : null;
-}
+/** Text before the caret ends in "@query": the mention being typed. Lives with the other mention helpers now (@shared/mentions),
+ *  because the phone's composer opens the same picker on it; re-exported here so this module's callers and tests are unchanged. */
+export { activeMention };
 
 const SEARCH_LIMIT = 8;
 /** uiStore.focusComposer requests already served: each focuses one composer once. */

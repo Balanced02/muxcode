@@ -1,23 +1,29 @@
-// Sessions — every session on the paired Mac, grouped by project, newest first (docs/REMOTE.md phase 4).
+// Sessions — every session on the paired Mac, grouped by project, newest first (docs/REMOTE.md phase 4, phase 5).
 //
-// This is the screen the app exists for in this phase: open it, and see what the Mac has been doing. It is read-only and says
-// so — a session that needs an answer points at the Mac rather than offering a control that would refuse.
+// This is the screen the app exists for: open it, and see what the Mac has been doing. Phase 5 adds one control to it — a +
+// that starts a session in a project — because a phone that can drive a session but not begin one sends the owner back to the
+// Mac for the cheapest step of all. `conversations:create` is an `allow` channel; a worktree, which is not offered here, is
+// the part of it that needs a capability (src/components/sessions/NewSessionSheet.tsx).
 
 import { FlashList } from '@shopify/flash-list';
 import { useBottomTabBarHeight } from 'expo-router/js-tabs';
 import { useRouter } from 'expo-router';
+import Plus from 'lucide-react-native/icons/plus';
 import { useCallback, useMemo, useState } from 'react';
-import { RefreshControl, StyleSheet, View } from 'react-native';
+import { Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 
+import type { CreateConversationOptions } from '@shared/ipc';
 import { timeAgo } from '@shared/format';
 
 import { Card, Notice, Screen, StatusDot, Text } from '../../src/components';
+import { NewSessionSheet } from '../../src/components/sessions/NewSessionSheet';
 import { GroupHeader } from '../../src/components/sessions/GroupHeader';
 import { SessionRow } from '../../src/components/sessions/SessionRow';
 import { CONNECTION_TONE_COLOUR } from '../../src/components/tones';
+import { sessionControls, type ControlContext } from '../../src/session/controls';
 import { groupSessions, sessionListRows, sessionsLine, type SessionListRow } from '../../src/session/groups';
 import { LiveRemote } from '../../src/session/live';
-import { useCatalogue, useRemoteStatus, useRemoteStore } from '../../src/session/remote';
+import { useAccess, useCatalogue, useRemoteStatus, useRemoteStore } from '../../src/session/remote';
 import { accountOf, movedAt, sessionStatus } from '../../src/session/status';
 import { useNow } from '../../src/session/useNow';
 import { useTheme } from '../../src/theme';
@@ -39,8 +45,11 @@ function SessionsView() {
   const store = useRemoteStore();
   const status = useRemoteStatus();
   const catalogue = useCatalogue();
+  const access = useAccess();
   const now = useNow();
   const [refreshing, setRefreshing] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [notice, setNotice] = useState<string | undefined>(undefined);
 
   const groups = useMemo(() => groupSessions(catalogue.summaries, catalogue.projects), [catalogue.summaries, catalogue.projects]);
   const rows = useMemo(() => sessionListRows(groups), [groups]);
@@ -51,6 +60,29 @@ function SessionsView() {
   }, [store]);
 
   const open = useCallback((conversationId: string) => router.push(`/session/${conversationId}`), [router]);
+
+  const connected = status.phase === 'connected';
+  const controlContext: ControlContext = useMemo(
+    () => ({ connected, caps: access.caps, ...(access.capsUntil !== undefined ? { capsUntil: access.capsUntil } : {}), ...(access.policy ? { policy: access.policy } : {}), now }),
+    [connected, access, now],
+  );
+  const controls = useMemo(() => sessionControls(controlContext), [controlContext]);
+
+  /**
+   * A new session, then straight into it. The mode and the effort are deliberately absent from the options: leaving them out
+   * means the Mac's own `defaultPermissionMode` and `defaultEffort` apply, which is both what the owner already chose and the
+   * one shape of `conversations:create` that passes the `permissionMode` guard without a capability (REMOTE.md §3.3).
+   */
+  const create = useCallback(
+    async (projectId: string, accountId: string) => {
+      const api = store.api();
+      if (!api) return;
+      const opts: CreateConversationOptions = { accountId };
+      const conversation = await api.conversations.create(projectId, opts);
+      router.push(`/session/${conversation.id}`);
+    },
+    [store, router],
+  );
 
   const renderItem = useCallback(
     ({ item }: { item: SessionListRow }) => {
@@ -82,20 +114,47 @@ function SessionsView() {
     [catalogue.accounts, catalogue.usage, now, open, theme.radii.card],
   );
 
-  const connected = status.phase === 'connected';
   const stale = !connected && catalogue.syncedAt !== undefined;
 
   return (
     <Screen>
       <View style={[styles.header, { paddingHorizontal: theme.space['3xl'] }]}>
-        <Text variant="pageTitle">Sessions</Text>
-        <View style={styles.statusLine}>
-          <StatusDot tone={connected ? 'running' : 'idle'} label={status.title} />
-          <Text variant="meta" style={{ color: theme.colours[CONNECTION_TONE_COLOUR[status.tone]] }}>
-            {status.title}
-          </Text>
-          {catalogue.summaries.length > 0 ? <Text variant="meta">{`· ${sessionsLine(catalogue.summaries, groups)}`}</Text> : null}
+        <View style={styles.headerRow}>
+          <View style={styles.headerBody}>
+            <Text variant="pageTitle">Sessions</Text>
+            <View style={styles.statusLine}>
+              <StatusDot tone={connected ? 'running' : 'idle'} label={status.title} />
+              <Text variant="meta" style={{ color: theme.colours[CONNECTION_TONE_COLOUR[status.tone]] }}>
+                {status.title}
+              </Text>
+              {catalogue.summaries.length > 0 ? <Text variant="meta">{`· ${sessionsLine(catalogue.summaries, groups)}`}</Text> : null}
+            </View>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="New session"
+            accessibilityState={{ disabled: !controls.create.enabled }}
+            {...(controls.create.enabled ? {} : { accessibilityHint: controls.create.reason })}
+            onPress={() => setCreating(true)}
+            hitSlop={10}
+            style={({ pressed }) => [
+              styles.new,
+              {
+                backgroundColor: pressed ? theme.colours.surfaceHover : theme.colours.surface2,
+                borderColor: theme.colours.border,
+                borderRadius: theme.radii.control,
+                opacity: controls.create.enabled ? 1 : 0.5,
+              },
+            ]}
+          >
+            <Plus size={18} color={theme.colours.text} />
+          </Pressable>
         </View>
+        {notice ? (
+          <Text variant="meta" tone="warningText">
+            {notice}
+          </Text>
+        ) : null}
       </View>
 
       <FlashList
@@ -118,6 +177,19 @@ function SessionsView() {
           ) : null
         }
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={theme.colours.text3} colors={[theme.colours.primary]} />}
+      />
+
+      <NewSessionSheet
+        open={creating}
+        onClose={() => setCreating(false)}
+        projects={catalogue.projects}
+        accounts={catalogue.accounts}
+        usage={catalogue.usage}
+        {...(catalogue.settings?.defaultAccountId ? { defaultAccountId: catalogue.settings.defaultAccountId } : {})}
+        control={controls.create}
+        onCreate={create}
+        onNotice={setNotice}
+        now={now}
       />
     </Screen>
   );
@@ -169,6 +241,9 @@ function EmptyList({
 
 const styles = StyleSheet.create({
   header: { paddingTop: 12, paddingBottom: 8, gap: 4 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  headerBody: { flex: 1, minWidth: 0, gap: 4 },
+  new: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
   statusLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   rowCard: { borderTopWidth: 0, borderBottomWidth: 0 },
   staleBanner: { paddingTop: 8, paddingBottom: 4 },
