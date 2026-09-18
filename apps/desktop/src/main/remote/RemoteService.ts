@@ -469,7 +469,16 @@ export class RemoteService {
     this.attach(conn, RecordChannel.fromHandshake(hs.split()), session, record);
   }
 
-  /** Builds the session, its dispatch and its blob store, and cancels the owner grace the previous socket started. */
+  /**
+   * Builds the session, its dispatch and its blob store, and cancels the owner grace the previous socket started.
+   *
+   * **The socket may already be dead when this runs**, and that is the ordinary case rather than a corner: both call sites await an
+   * encrypted registry write first, which is milliseconds of file I/O, and the phone's Wi-Fi drops exactly as often there as
+   * anywhere else. `RemoteSession` registers its close handler in its constructor, and `SocketChannel.onClose` calls a handler
+   * straight away when the socket has already gone — so `onClosed` can fire *inside* `new RemoteSession(...)`, before the constructor
+   * has returned anything to assign. Nothing below may therefore read the session variable, and the close that arrived early is
+   * replayed after the session exists, so a socket that dies in this window detaches cleanly and still arms the owner grace.
+   */
   private attach(
     conn: RemoteConnection,
     channel: RecordChannel,
@@ -495,6 +504,11 @@ export class RemoteService {
       allowBypassPermissions: () => this.o.settings().allowBypassPermissions === true,
       now: this.now,
     });
+    // `attached` is what `onClosed` reads instead of the binding being declared below, which is still in its temporal dead zone
+    // while the constructor runs; `closedEarly` is the code a close that beat the assignment carried, replayed once there is a
+    // session to detach.
+    let attached: RemoteSession | undefined;
+    let closedEarly: number | undefined;
     const remoteSession = new RemoteSession({
       conn,
       channel,
@@ -506,16 +520,26 @@ export class RemoteService {
       },
       dispatch,
       onEvent: (cb) => this.o.onEvent(cb),
-      blobs: new RemoteBlobs({ toolImageFile: (url) => this.o.toolImageFile(url) }),
+      blobs: new RemoteBlobs({ toolImageFile: (url) => this.o.toolImageFile(url), now: this.now }),
       msgIds: live.msgIds,
       onHello: (hello) => void this.registry.touch(deviceId, { app: hello.app }).catch(() => undefined),
-      onClosed: (code) => this.detach(deviceId, remoteSession, code),
+      onClosed: (code) => {
+        if (attached) this.detach(deviceId, attached, code);
+        else closedEarly = code;
+      },
       log: this.log,
       now: this.now,
     });
     void info;   // the name and platform the owner confirmed at pairing are already in the registry record
+    attached = remoteSession;
     live.sessions.add(remoteSession);
     this.log({ at: this.now(), event: 'session', device: deviceRef(deviceId) });
+    // A session that was over before it began is still logged as one, then closed through the ordinary path: the owner scope is what
+    // matters here, and it must be released on the same 90-second grace as any other dropped socket rather than held forever.
+    if (closedEarly !== undefined) {
+      this.detach(deviceId, remoteSession, closedEarly);
+      return;
+    }
     this.emitState();
   }
 

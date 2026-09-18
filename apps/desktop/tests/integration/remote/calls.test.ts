@@ -161,3 +161,38 @@ describe('calls over the socket', () => {
     expect(unknown.message).toContain('app:definitelyNot');
   });
 });
+
+describe('what a capability stops mid-connection', () => {
+  it('stops streaming a terminal the moment `shell` is disarmed, not at the next connection', async () => {
+    await h.startRemote({ clock: 'real' });
+    const { conversationId } = await seedProject(h);
+    const { probe, deviceId } = await h.pair();
+    await h.arm(deviceId, { shell: true });
+
+    const { terminalId } = await probe.api.terminal.open(conversationId, { cols: 80, rows: 24, kind: 'shell' });
+    h.ownTerminal(terminalId);
+    probe.subscribe({ focus: conversationId, terminals: [terminalId] });
+    await probe.api.terminal.write(terminalId, 'echo armed\n');
+    const dataFor = (id: string): string =>
+      probe.events.filter((e) => e.type === 'terminal.data' && e.terminalId === id).map((e) => (e as { data: string }).data).join('');
+    await waitFor(() => dataFor(terminalId).includes('armed') || undefined, 'the terminal to echo while armed');
+
+    // Disarmed at the Mac. The pty is still alive — only `releaseOwner` kills it, 90 seconds after the socket drops — so what must
+    // stop is the *streaming*: a phone the owner has switched Terminals off for keeps receiving every byte otherwise.
+    await h.arm(deviceId, { shell: false });
+    const before = dataFor(terminalId).length;
+    const write = await probe.api.terminal.write(terminalId, 'echo disarmed\n').then(() => undefined, (e: unknown) => e as { code?: string });
+    expect(write?.code).toBe('NEEDS_CAP');
+    // Something the pty prints of its own accord: the harness writes it through the desktop's own handler, not the phone's.
+    await h.api.terminal.write(terminalId, 'echo after\n');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(dataFor(terminalId).length).toBe(before);
+    expect(dataFor(terminalId)).not.toContain('after');
+
+    // Armed again, the stream resumes on the same socket.
+    await h.arm(deviceId, { shell: true });
+    await h.api.terminal.write(terminalId, 'echo back\n');
+    await waitFor(() => dataFor(terminalId).includes('back') || undefined, 'the terminal to resume once it is armed again');
+    await h.api.terminal.close(terminalId);
+  });
+});

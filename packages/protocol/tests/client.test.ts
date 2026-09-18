@@ -77,15 +77,15 @@ describe('createRemoteMux', () => {
     expect(await second.then(() => undefined, (e: unknown) => (e as RemoteError).code)).toBe('HANDLER_ERROR');
   });
 
-  it('ignores a reply to nothing, and leaves a partial reply pending', async () => {
+  it('ignores a reply to nothing, and holds a call open until every slice of a chunked one has arrived', async () => {
     const { mux } = harness();
     const call = mux.api.accounts.list();
     mux.receive({ t: 'res', id: 99, ok: true, v: [] });               // a call that was already failed, or a duplicate
     mux.receive({ t: 'pong', n: 1 });                                  // not this module's business
-    mux.receive({ t: 'res', id: 1, ok: true, v: [], part: [0, 2] });    // half a value: the session reassembles chunks
+    mux.receive({ t: 'res', id: 1, ok: true, v: '[{"id":', part: [0, 2] });   // one slice of the reply's JSON: still pending
     expect(mux.inflight).toBe(1);
-    mux.receive({ t: 'res', id: 1, ok: true, v: [] });
-    expect(await call).toEqual([]);
+    mux.receive({ t: 'res', id: 1, ok: true, v: '"acc-1"}]', part: [1, 2] });
+    expect(await call).toEqual([{ id: 'acc-1' }]);
   });
 
   it('decodes whatever the transport hands it, leniently', async () => {
@@ -256,5 +256,31 @@ describe('cancellation and closing', () => {
     // Spent, not reusable: a call made afterwards is answered rather than queued into a socket that is gone.
     await expect(mux.api.projects.list()).rejects.toThrow(/asleep/);
     expect(mux.queued).toBe(0);
+  });
+});
+
+describe('a reply too large for one frame', () => {
+  it('joins the slices in order and parses the result once the last one lands', () => {
+    const sent: ClientFrame[] = [];
+    const mux = createRemoteMux({ send: (f) => void sent.push(f) });
+    const call = mux.request('conversations:open', ['conv-1']);
+    const page = { conversationId: 'conv-1', items: [{ kind: 'assistant_text', id: 'a1', text: 'x'.repeat(400) }] };
+    const json = JSON.stringify(page);
+    const parts = [json.slice(0, 120), json.slice(120, 300), json.slice(300)];
+    parts.forEach((v, index) => mux.receive({ t: 'res', id: call.id, ok: true, v, part: [index, parts.length] }));
+    return expect(call.result).resolves.toEqual(page);
+  });
+
+  it('fails the call rather than resolving half a page when a slice is missing or out of order', async () => {
+    const mux = createRemoteMux({ send: () => undefined });
+    const gap = mux.request('conversations:open', ['conv-1']);
+    mux.receive({ t: 'res', id: gap.id, ok: true, v: '{"a"', part: [0, 3] });
+    mux.receive({ t: 'res', id: gap.id, ok: true, v: ':1}', part: [2, 3] });          // index 1 never arrived
+    await expect(gap.result).rejects.toMatchObject({ code: 'BAD_ARGS' });
+
+    const broken = mux.request('conversations:open', ['conv-2']);
+    mux.receive({ t: 'res', id: broken.id, ok: true, v: '{"a":', part: [0, 2] });
+    mux.receive({ t: 'res', id: broken.id, ok: true, v: 'not json', part: [1, 2] });
+    await expect(broken.result).rejects.toMatchObject({ code: 'BAD_ARGS' });
   });
 });

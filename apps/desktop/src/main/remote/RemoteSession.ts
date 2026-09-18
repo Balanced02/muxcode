@@ -20,6 +20,7 @@
 //     replaying them into a fresh connection corrupts the transcript. A device that reconnects cold-syncs through ordinary calls.
 
 import { BLOB_CHUNK_BYTES, chunkAt } from '@protocol/blobs';
+import { MAX_RES_CHARS, RES_CHUNK_CHARS, TERM_CHUNK_CHARS, chunkString } from '@protocol/frames';
 import { EventCoalescer, filterEvent, flushIntervalMs, type SessionItemsEvent, type Subscription } from '@protocol/coalesce';
 import { DeltaEncoder } from '@protocol/deltas';
 import {
@@ -29,13 +30,14 @@ import {
 import {
   TokenBucket, closeCodeForBye, isSessionError, type RemoteSession as HostSession, type SessionClose,
 } from '@protocol/session';
-import { DEFAULT_TIMEOUT_MS, MAX_INFLIGHT_REQUESTS, REMOTE_RATE_LIMITS, buildPolicyView, timeoutFor } from '@protocol/policy';
+import { DEFAULT_TIMEOUT_MS, MAX_INFLIGHT_REQUESTS, REMOTE_RATE_LIMITS, buildPolicyView, capActive, timeoutFor } from '@protocol/policy';
 import { projectItems } from '@protocol/project';
 import { PROTOCOL_SUPPORT, negotiateVersion } from '@protocol/version';
 import { isIpcChannel } from '@protocol/channels';
 import type { IpcChannel } from '@protocol/channels';
 import type { RecordChannel } from '@protocol/crypto';
 import type { MuxEvent } from '@shared/ipc';
+import type { ChatItem } from '@shared/chat';
 import type { RemoteCaps, RemoteDeviceInfo } from '@shared/models';
 import type { RemoteDispatch } from './dispatch';
 import type { RemoteBlobs } from './blobs';
@@ -53,6 +55,10 @@ export const TICK_INTERVAL_MS = 1_000;
 const YIELD_QUEUE_BYTES = 512 * 1024;
 /** A yielding lane stalled for longer than this is resynced rather than waited on (REMOTE.md §2.5). */
 const YIELD_STALL_MS = 10_000;
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** A phone watches a handful of terminals, not a hundred: `termattach` names ids the Mac cannot check, so the list is bounded. */
+const MAX_ATTACHED_TERMINALS = 16;
 
 /** The order lanes come back in once an ack frees the window: the reverse of the order they gave way in. */
 const RESUME_ORDER: readonly Lane[] = [...YIELD_ORDER].reverse();
@@ -220,10 +226,11 @@ export class RemoteSession {
         return;
       case 'termattach': {
         // Streaming only. It does NOT grant ownership: the `terminalOwned` guard reads the handler scope, which only `terminal:open`
-        // writes, so a phone cannot attach its way into another window's pty.
+        // writes, so a phone cannot attach its way into another window's pty. Nothing streams at all without `shell` (`streamable`),
+        // and the list is bounded so a phone cannot grow it without limit by attaching ids that do not exist.
         const terminals = new Set(this.sub.terminals ?? []);
         terminals.add(frame.terminalId);
-        this.sub = { ...this.sub, terminals: [...terminals] };
+        this.sub = { ...this.sub, terminals: [...terminals].slice(-MAX_ATTACHED_TERMINALS) };
         return;
       }
       case 'req':
@@ -318,8 +325,57 @@ export class RemoteSession {
     }
     this.inflight.delete(frame.id);
     if (entry.cancelled || this.done) return;
-    if (result.ok) this.send({ t: 'res', id: frame.id, ok: true, v: result.value });
-    else this.send({ t: 'res', id: frame.id, ok: false, e: result.error });
+    if (!result.ok) {
+      this.send({ t: 'res', id: frame.id, ok: false, e: result.error });
+      return;
+    }
+    this.reply(frame, result.value);
+  }
+
+  /**
+   * A reply, projected and — when it is too big for one frame — cut into `part`s.
+   *
+   * Two things make this more than `send({t:'res'})`. A transcript page carries the same items an event does, so it gets the same
+   * trimming and the same `muxblob://` rewriting, or the phone would receive megabytes through the one path that never trimmed
+   * anything. And that page is the frame most likely to meet the cap, which is enforced *after* sealing — an oversized reply would
+   * be refused at the sender and leave the phone waiting for an answer that can never come, so it travels in slices instead.
+   */
+  private reply(frame: Extract<ClientFrame, { t: 'req' }>, value: unknown): void {
+    const projected = this.projectResult(frame.ch, value);
+    const json = JSON.stringify(projected.value);
+    // `undefined` has no JSON: it is a real result for a handler that returns nothing, and it travels as a `res` with no `v`.
+    if (json === undefined || json.length <= RES_CHUNK_CHARS) {
+      if (projected.conversationId) this.deltas.forget(projected.conversationId);
+      this.send({ t: 'res', id: frame.id, ok: true, ...(json === undefined ? {} : { v: projected.value }) });
+      return;
+    }
+    if (json.length > MAX_RES_CHARS) {
+      this.send({ t: 'res', id: frame.id, ok: false, e: { message: 'That answer was too large to send to a phone.', code: 'RESULT_TOO_LARGE' } });
+      return;
+    }
+    const parts = chunkString(json, RES_CHUNK_CHARS);
+    // The phone rebuilds this page from the slices, so whatever the encoder remembered about the old one is worthless: forget it,
+    // or the next append would be computed against text the phone has just replaced and the two transcripts would drift.
+    if (projected.conversationId) this.deltas.forget(projected.conversationId);
+    parts.forEach((part, index) => this.send({ t: 'res', id: frame.id, ok: true, v: part, part: [index, parts.length] }));
+  }
+
+  /**
+   * Transcript-bearing replies get the projection events get. The conversation id comes back with it because a fresh page also
+   * invalidates the delta memo for that conversation.
+   */
+  private projectResult(ch: string, value: unknown): { value: unknown; conversationId?: string } {
+    const project = (items: ChatItem[]): ChatItem[] =>
+      projectItems(items, { imageRef: this.o.blobs.imageRef, keep: (k) => void this.o.blobs.keep(k.value) });
+    const conversationId = typeof (value as { conversationId?: unknown })?.conversationId === 'string'
+      ? (value as { conversationId: string }).conversationId
+      : undefined;
+    if (!isRecord(value)) return { value };
+    if (ch === 'conversations:open' || ch === 'conversations:loadEarlier') {
+      const items = Array.isArray(value.items) ? project(value.items as ChatItem[]) : value.items;
+      return { value: { ...value, items }, ...(conversationId ? { conversationId } : {}) };
+    }
+    return { value };
   }
 
   private refuse(id: number, error: RemoteError): void {
@@ -357,10 +413,21 @@ export class RemoteSession {
 
   private event(e: MuxEvent): void {
     if (this.done || !this.greeted) return;
-    const kept = filterEvent(e, this.sub);
+    const kept = filterEvent(e, this.streamable());
     if (!kept) return;
     this.coalescer.add(kept);
     this.scheduleFlush();
+  }
+
+  /**
+   * The subscription as it stands *now*. A subscription is a request, not a grant: the phone names the terminals it wants and the
+   * capability decides whether any of them stream. `shell` is read per event rather than captured, so switching Terminals off in
+   * Settings — or the eight hours simply running out — stops the bytes on the next one, instead of leaving a pty talking to a phone
+   * the owner has already disarmed (docs/REMOTE.md §3.4).
+   */
+  private streamable(): Subscription {
+    if (!this.sub.terminals?.length) return this.sub;
+    return capActive(this.o.device(), 'shell', this.now()) ? this.sub : { ...this.sub, terminals: [] };
   }
 
   /**
@@ -396,9 +463,20 @@ export class RemoteSession {
         continue;
       }
       if (e.type === 'session.items') this.sendItems(e);
+      else if (e.type === 'terminal.data' && e.data.length > TERM_CHUNK_CHARS) this.sendTerminal(e);
       else this.send({ t: 'ev', seq: this.seq++, e });
     }
     if (held) this.scheduleFlush();
+  }
+
+  /**
+   * A coalesced terminal burst can outgrow a frame — `htop` on a wide window is tens of kilobytes a second, and the coalescer joins
+   * what arrives between flushes. Terminal output is a byte stream the phone feeds to its emulator as it lands, so a burst split at
+   * an arbitrary point renders exactly as an unsplit one; dropping it, which is what an over-cap frame would otherwise do, makes
+   * output vanish with nothing said (docs/REMOTE.md §2.4).
+   */
+  private sendTerminal(e: Extract<MuxEvent, { type: 'terminal.data' }>): void {
+    for (const data of chunkString(e.data, TERM_CHUNK_CHARS)) this.send({ t: 'ev', seq: this.seq++, e: { ...e, data } });
   }
 
   private sendItems(e: SessionItemsEvent): void {
@@ -439,7 +517,12 @@ export class RemoteSession {
       // Our own frame over the cap, which only a pathological transcript can do: dropping it beats tearing the connection down, and
       // a resync puts the phone right.
       if (isSessionError(e) && e.close.reason === 'frame-too-large') {
-        if (frame.t === 'items') this.send({ t: 'resync', conversationId: frame.conversationId });
+        if (frame.t === 'items') {
+          // The phone never saw these items, so what the encoder remembers about them is wrong: forget it before asking for a
+          // resync, or the appends that follow would be computed against text that was dropped on the floor.
+          this.deltas.forget(frame.conversationId);
+          this.send({ t: 'resync', conversationId: frame.conversationId });
+        }
         return;
       }
       this.fail(e);

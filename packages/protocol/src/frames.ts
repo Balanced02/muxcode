@@ -1,9 +1,11 @@
 // The frames that cross the link (docs/REMOTE.md §2.1), and their lenient codec. Pure TS.
 //
 // Decoding is lenient, as everywhere else in this repo (CLAUDE.md, TF 5.3): an unknown frame type, an unknown MuxEvent type and an
-// unknown field are ignored, never fatal, so a newer peer can add a frame or a field without tearing the connection down. Two
-// deliberate exceptions, both because silence would be worse than an error:
+// unknown field are ignored, never fatal, so a newer peer can add a frame or a field without tearing the connection down. Three
+// deliberate exceptions, all because silence would be worse than an error:
 //   - a `req` whose `a` is present but not an array is dropped rather than turned into a no-argument call;
+//   - a `res` whose `part` is present but malformed is dropped rather than read as a whole reply, because half a transcript page
+//     accepted as the whole one is a corrupt transcript rather than a failed call;
 //   - `req.ch` is NOT validated here, so an unknown channel reaches the dispatch and is answered with UNKNOWN_CHANNEL instead of
 //     leaving the phone waiting for a reply that will never come.
 // Envelope fields are rebuilt from known keys, so an unknown field cannot ride along into a handler argument. Payload bodies
@@ -76,6 +78,33 @@ export const MAX_FRAME_BYTES = 160 * 1024;
 export const MAX_REQ_ARGS = 6;
 
 /**
+ * A `res` whose result is longer than this travels as several frames, each carrying one slice of the result's JSON in `v` and its
+ * position in `part` (docs/REMOTE.md §2.3). The cold sync's `conversations.open` returns a whole transcript page, so `res` is the
+ * frame most likely to meet the cap — and the cap is enforced *after* sealing, so an oversized reply would otherwise be refused at
+ * the sender and leave the phone waiting for an answer that can never arrive. A blob chunk's 64 KB, which leaves the cap room for
+ * JSON's own escaping on top.
+ */
+export const RES_CHUNK_CHARS = 64 * 1024;
+
+/**
+ * The ceiling on one reply, whole: what the Mac refuses to chunk and what the phone refuses to reassemble. A projected page of 300
+ * items is a couple of megabytes at the very worst (project.ts caps every item it sends), so past this is a bug at one end or the
+ * other — and it is refused in the open rather than buffered into a phone's memory.
+ */
+export const MAX_RES_CHARS = 8 * 1024 * 1024;
+
+/**
+ * A merged terminal burst is cut into pieces this long rather than built into one frame over the cap. Terminal output is a byte
+ * stream and the phone feeds each `terminal.data` to its emulator as it arrives, so a stream split at an arbitrary point renders
+ * exactly as an unsplit one does; dropping the frame instead makes the output vanish with nothing said, which is the one thing a
+ * terminal must not do (docs/REMOTE.md §2.4).
+ *
+ * A quarter of a `res` chunk, because JSON writes a control byte as `` — six characters for one — and escape-dense output is
+ * precisely what a terminal produces.
+ */
+export const TERM_CHUNK_CHARS = 16 * 1024;
+
+/**
  * The close codes the Mac uses (docs/REMOTE.md §2.2). They are in the application range (4000-4999) so they are all ours and all
  * diagnosable: a phone can tell "the Mac does not know this key" from "the Mac went quiet" without a message body.
  *
@@ -118,11 +147,12 @@ export type RemoteErrorCode =
   | 'CANCELLED'
   | 'UNKNOWN_BLOB'
   | 'BLOB_TOO_LARGE'
+  | 'RESULT_TOO_LARGE'  // a reply past MAX_RES_CHARS: past chunking, and a bug at one end rather than a page to buffer
   | 'HANDLER_ERROR';    // the handler itself threw; its message is passed through as the desktop shows it
 
 export const REMOTE_ERROR_CODES = [
   'UNKNOWN_CHANNEL', 'BAD_ARGS', 'REMOTE_DENIED', 'NEEDS_CAP', 'NOT_OWNER', 'RATE_LIMITED', 'TOO_BUSY',
-  'TIMEOUT', 'CANCELLED', 'UNKNOWN_BLOB', 'BLOB_TOO_LARGE', 'HANDLER_ERROR',
+  'TIMEOUT', 'CANCELLED', 'UNKNOWN_BLOB', 'BLOB_TOO_LARGE', 'RESULT_TOO_LARGE', 'HANDLER_ERROR',
 ] as const satisfies readonly RemoteErrorCode[];
 
 type MissingErrorCodes = Exclude<RemoteErrorCode, (typeof REMOTE_ERROR_CODES)[number]>;
@@ -203,6 +233,11 @@ type MissingByeReasons = Exclude<ByeReason, (typeof BYE_REASONS)[number]>;
 const _allByeReasonsListed: [MissingByeReasons] extends [never] ? true : MissingByeReasons = true;
 void _allByeReasonsListed;
 
+/**
+ * `part` is `[index, total]` on a reply too large for one frame: `v` is then the `index`-th slice of the result's JSON **as a
+ * string**, the slices arrive in order on the one ordered channel, and the caller joins them and parses the result when the last
+ * one lands (client.ts). A reply that fits carries its value in `v` as it always did and no `part` at all.
+ */
 export type HostFrame =
   | { t: 'welcome'; v: number; appVersion: string; caps: RemoteCaps; capsUntil?: number; policy: PolicyView }
   | { t: 'res'; id: number; ok: true; v?: unknown; part?: [number, number] }
@@ -308,6 +343,29 @@ export function laneForClientFrame(f: ClientFrame): Lane {
 /** One frame as JSON. The record layer (Phase 1) compresses and seals this; nothing above it ever sees bytes. */
 export function encodeFrame(f: ClientFrame | HostFrame): string {
   return JSON.stringify(f);
+}
+
+/**
+ * `text` in pieces of at most `maxChars`, joined back by simple concatenation. Both things that outgrow a frame use it: a chunked
+ * `res` (RES_CHUNK_CHARS) and a terminal burst (TERM_CHUNK_CHARS).
+ *
+ * The one subtlety is the surrogate pair. Splitting between the two halves of one would put a lone surrogate in a frame, and a lone
+ * surrogate does not survive UTF-8 encoding — half an emoji would arrive as a replacement character instead of being joined back up
+ * — so a split that would land inside a pair moves back by one.
+ */
+export function chunkString(text: string, maxChars: number): string[] {
+  const size = Math.max(1, Math.floor(maxChars));
+  if (text.length <= size) return [text];
+  const out: string[] = [];
+  for (let at = 0; at < text.length; ) {
+    let end = Math.min(at + size, text.length);
+    const last = text.charCodeAt(end - 1);
+    // A high surrogate at the end of a piece: keep it with the low one that follows, unless moving back would make no progress.
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff && end - 1 > at) end -= 1;
+    out.push(text.slice(at, end));
+    at = end;
+  }
+  return out;
 }
 
 /** A JSON object, not an array and not null. Exported because the guards need exactly this test on handler arguments. */

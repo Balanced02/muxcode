@@ -122,6 +122,8 @@ interface Pending {
   timer: unknown | null;
   /** True once the frame is on the wire. A queued call has nothing to cancel remotely. */
   sent: boolean;
+  /** Slices of a chunked reply, in arrival order, with the total the first one claimed. Absent until one arrives. */
+  parts?: string[] & { total?: number };
 }
 
 export function createRemoteMux(o: RemoteMuxOptions): RemoteMux {
@@ -251,9 +253,30 @@ export function createRemoteMux(o: RemoteMuxOptions): RemoteMux {
     if (!frame || frame.t !== 'res') return;
     const p = pending.get(frame.id);
     if (!p || !p.sent) return;              // a reply to a call already failed, a duplicate, or an id nobody asked about
-    // `part` is a chunked result: until the session reassembles the chunks, a partial reply leaves the call pending rather than
-    // resolving it with half a value.
-    if (frame.ok && frame.part !== undefined) return;
+    // A reply too large for one frame arrives as slices of its JSON, in order, on the one ordered channel (frames.ts `part`). They
+    // are joined and parsed when the last one lands; anything unexpected — a slice out of order, a total that changed, a body that
+    // is not a string — fails the call rather than resolving it with half a value.
+    if (frame.ok && frame.part !== undefined) {
+      const [index, total] = frame.part;
+      const parts = p.parts ?? (p.parts = []);
+      if (typeof frame.v !== 'string' || index !== parts.length || total < 1 || (parts.total !== undefined && parts.total !== total)) {
+        finish(p);
+        p.reject(new RemoteError('BAD_ARGS', 'Your Mac sent an answer this app could not put back together.'));
+        pump();
+        return;
+      }
+      parts.total = total;
+      parts.push(frame.v);
+      if (parts.length < total) return;                        // still collecting: the call stays pending
+      finish(p);
+      try {
+        p.resolve(JSON.parse(parts.join('')));
+      } catch {
+        p.reject(new RemoteError('BAD_ARGS', 'Your Mac sent an answer this app could not read.'));
+      }
+      pump();
+      return;
+    }
     finish(p);
     if (frame.ok) p.resolve(frame.v);
     else p.reject(new RemoteError(frame.e.code ?? 'HANDLER_ERROR', frame.e.message));

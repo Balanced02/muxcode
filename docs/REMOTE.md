@@ -191,11 +191,17 @@ is negotiated in `hello`; too old gets `bye{reason:'version'}` carrying text the
 nothing else to run, and nothing to deploy.
 
 - **What it binds to.** One listener on all interfaces — `::` dual-stack, falling back to `0.0.0.0` where that is refused — so it
-  answers on loopback, which is what the tests and the headless probe use, and on every LAN interface. A connection is refused
-  **before** the handshake unless its remote address is loopback, an RFC1918 private address (`10/8`, `172.16/12`, `192.168/16`),
-  link-local (`169.254/16`), or an IPv6 unique-local or link-local address (`fc00::/7`, `fe80::/10`). That makes "LAN-only" true at
-  the socket rather than only in prose: if the Mac ever sits on a public IP, the port is not an internet service. The CGNAT range
-  `100.64.0.0/10` is refused by default and is exactly the one line a Tailscale mode would relax (§5.6).
+  answers on loopback, which is what the tests and the headless probe use, and on every LAN interface. A connection is refused **on
+  the TCP accept** — before the HTTP parser reads a byte of it, and so before any handshake — unless its remote address is loopback,
+  an RFC1918 private address (`10/8`, `172.16/12`, `192.168/16`), link-local (`169.254/16`), or an IPv6 unique-local or link-local
+  address (`fc00::/7`, `fe80::/10`); the same check runs again at the upgrade as a backstop. Nothing a refused peer sent is parsed or
+  answered, not even a 404. That makes "LAN-only" true at the socket rather than only in prose: if the Mac ever sits on a public IP,
+  the port is not an internet service. The CGNAT range `100.64.0.0/10` is refused by default and is exactly the one line a Tailscale
+  mode would relax (§5.6).
+- **Refused browsers.** A WebSocket is exempt from the same-origin policy, so a page the owner opens could otherwise dial the port
+  and read the connection-id prelude — a fingerprint that would let a drive-by page sweep the LAN for MuxCode. An upgrade carrying
+  `Sec-Fetch-*` (forbidden headers, so script can neither forge nor remove them) is dropped. `Origin` is deliberately not the key:
+  React Native's WebSocket sets one, and keying on it would refuse the phone.
 - **The port.** Default **7845**, a plain app setting. If it is already taken the app binds an ephemeral port instead and shows the
   real one; Settings › Remote always displays `host:port` exactly as the phone will use it, and a pairing QR always carries whatever is
   live. Never a privileged port, never UPnP or NAT-PMP, never a router change — a port opened to the internet by the app would quietly
@@ -219,7 +225,14 @@ nothing else to run, and nothing to deploy.
   timeout means it is not on this network. §9 says how the UI words the three states.
 - **Limits at the listener**: a 160 KB frame cap (the largest legitimate frame is a 64 KB blob chunk), 8 paired devices, 2 sockets per
   device so a reconnect may overlap a dying socket but a third is refused, 20 connections/min and 5 pairing attempts/min per source
-  address, plus the per-channel token buckets of §2.3.
+  address, plus the per-channel token buckets of §2.3. Before any of those can be spent there is the socket itself: at most **32**
+  open at once (twice the 16 that 8 devices x 2 sockets allows) and **5 s** to produce an upgrade request, checked every second, so a
+  peer that connects and says nothing cannot hold file descriptors in Electron main. A peer filling those 32 is denial of service,
+  which §1.1 already accepts; what the cap removes is the unbounded case.
+- **Limits on serving a blob**: a `blobreq` is a few dozen bytes and turns into a file read of up to 8 MB, and one image is fetched
+  64 KB at a time, so the bytes behind a ref are cached for the life of the connection (one read per image, not one per chunk), at
+  most two reads run at once, and cache misses come out of a token bucket. Over budget is served as "cannot serve this ref" — what an
+  unknown ref already is on the wire — so there is no new frame and no new close code for it.
 
 The record layer is unchanged: `[1B version][1B flags: deflate | lane][8B BE counter][ciphertext‖tag]`, with the 10-byte header as
 AAD. The plaintext is `JSON.stringify` then `deflateRaw` (`fflate`, which runs in Node and Hermes) above 1 KB — compression has to
@@ -373,6 +386,12 @@ discriminate by argument:
   `terminal:open` and `close` touch `scope.terminals` today. Ids are `term-<uuid>` so it is not practically exploitable from the
   renderer, but the remote path makes the check explicit.
 - **`pageLimit`** (`conversations:open`, `loadEarlier`, `agentTranscript`) — clamp `limit` to 300 for remote callers.
+
+**A capability gates what streams, not only what is called.** A subscription names terminals; it does not grant them. Terminal frames
+reach a device only while its `shell` capability is armed, read per event rather than captured at subscribe time — so switching
+Terminals off in Settings, or the eight hours simply lapsing, stops the bytes on the next one. Without it the pty stays alive (only
+the owner grace kills it) and keeps printing to a phone the owner has already disarmed. The attached list is bounded for the same
+reason a subscription is not a grant: the ids in it are the device's wish, not the Mac's record.
 
 ### 3.4 Arming, expiry, and the two gates
 

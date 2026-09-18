@@ -1,14 +1,18 @@
 // The pre-handshake address check, and the addresses the pairing QR offers (docs/REMOTE.md §2.2).
 //
-// "LAN-only" is made true at the socket rather than only in prose: a connection is refused **before** any handshake unless its
-// remote address is loopback, an RFC1918 private address, link-local, or an IPv6 unique-local or link-local address. If the Mac ever
-// sits on a public IP — a hotel that hands out routable addresses, a co-located machine — the port is simply not an internet service.
+// "LAN-only" is made true at the socket rather than only in prose: a connection is refused unless its remote address is loopback, an
+// RFC1918 private address, link-local, or an IPv6 unique-local or link-local address. If the Mac ever sits on a public IP — a hotel
+// that hands out routable addresses, a co-located machine — the port is simply not an internet service.
+//
+// **Where the refusal happens** matters as much as the list, so it is stated exactly: `server.ts` asks this on the TCP accept
+// (`connection`), so nothing a refused peer sent is read, parsed or answered — not the HTTP request line, not a header, not the 404.
+// It asks again at the WebSocket upgrade, as the backstop. Both are before any handshake byte.
 //
 // The CGNAT range `100.64.0.0/10` is refused by default and is exactly the one line a Tailscale mode would relax (§5.6), which is why
 // it is a flag here rather than a missing branch.
 //
-// This is deliberately string work over the address `ws` already parsed for us: nothing a stranger sent is decoded before this check
-// passes, and nothing it sent is ever logged (§5.5).
+// This is deliberately string work over the address the accepted socket reports — the kernel's, not the peer's — so nothing a
+// stranger sent is decoded before the check passes, and nothing it sent is ever logged (§5.5).
 
 import { networkInterfaces } from 'node:os';
 

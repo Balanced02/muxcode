@@ -5,11 +5,12 @@
 // stage's to test with a real peer; what is pinned here is that the socket exists, behaves and disappears. Every server started here
 // is stopped in afterEach, and every port is ephemeral.
 import { afterEach, describe, expect, it } from 'vitest';
+import { createConnection, type Socket } from 'node:net';
 import { WebSocket } from 'ws';
 import { REMOTE_CLOSE } from '@protocol/frames';
 import { CONNECTION_ID_BYTES } from '@protocol/noise/prologue';
 import { HANDSHAKE_MODE_CODES, decodeConnectionPrelude } from '@protocol/session';
-import { RemoteServer, type HandshakeOffer, type RemoteConnection } from '../../../../src/main/remote/server';
+import { PRE_HANDSHAKE_LIMITS, RemoteServer, type HandshakeOffer, type RemoteConnection } from '../../../../src/main/remote/server';
 
 const started: RemoteServer[] = [];
 const opened: WebSocket[] = [];
@@ -111,5 +112,63 @@ describe('the pre-handshake surface', () => {
     await expect.poll(() => offers.length).toBe(1);
     expect(offers[0]?.mode).toBe('reconnect');
     expect([...(offers[0]?.message ?? [])]).toEqual([...message]);
+  });
+});
+
+describe('what the listener refuses before the handshake', () => {
+  it('drops a peer from a public address on the accept, before the HTTP parser sees anything it sent', async () => {
+    // The allowlist has to be injected: loopback is always private (the probe and these tests need it), so this is the only way to
+    // watch a refusal happen over a real socket. What is pinned is *when* it happens — addresses.test.ts owns which ranges count.
+    const seen: string[] = [];
+    const server = new RemoteServer({
+      port: 0,
+      randomBytes: (n) => new Uint8Array(n).fill(4),
+      onHandshake: () => undefined,
+      allowAddress: (address) => {
+        seen.push(address);
+        return false;
+      },
+    });
+    started.push(server);
+    const { port } = await server.start();
+
+    // A plain HTTP request, not an upgrade: before the fix this was answered with a 404 by anything that could reach the port.
+    const answered = await new Promise<string>((resolve) => {
+      const socket = createConnection({ host: '127.0.0.1', port }, () => socket.write('GET / HTTP/1.1\r\nHost: x\r\n\r\n'));
+      let out = '';
+      socket.on('data', (chunk: Buffer) => { out += chunk.toString(); });
+      socket.on('close', () => resolve(out));
+      socket.on('error', () => resolve(out));
+    });
+    expect(answered).toBe('');                       // no status line, no headers, nothing
+    expect(seen.length).toBeGreaterThan(0);          // and the check ran on the accept, not on the upgrade
+  });
+
+  it('refuses an upgrade a browser built, so a page the owner opens cannot fingerprint the Mac', async () => {
+    const server = serve();
+    const { port } = await server.start();
+    // `Sec-Fetch-*` is a forbidden header: a browser always sends it and page script can neither remove nor forge it. Node's `ws`
+    // and React Native's WebSocket send none, so this refuses the tab without refusing the phone.
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`, { headers: { 'sec-fetch-mode': 'websocket', 'sec-fetch-site': 'cross-site' } });
+    opened.push(ws);
+    await expect(nextMessage(ws)).rejects.toThrow();  // no prelude: the socket is destroyed instead
+  });
+
+  it('holds no more than its share of silent sockets', async () => {
+    const server = serve();
+    const { port } = await server.start();
+    // Sockets that connect and say nothing reach no rate limit, no session and no handshake timeout, so the cap is the http
+    // server's own. Past it node destroys the accept without emitting anything.
+    const sockets = await Promise.all(Array.from({ length: PRE_HANDSHAKE_LIMITS.maxSockets + 8 }, () => new Promise<Socket>((resolve) => {
+      const socket = createConnection({ host: '127.0.0.1', port }, () => resolve(socket));
+      socket.on('error', () => resolve(socket));
+    })));
+    const dropped = await Promise.all(sockets.map((socket) => new Promise<boolean>((resolve) => {
+      if (socket.closed || socket.destroyed) return resolve(true);
+      socket.once('close', () => resolve(true));
+      setTimeout(() => resolve(false), 250);
+    })));
+    for (const socket of sockets) socket.destroy();
+    expect(dropped.filter(Boolean).length).toBeGreaterThanOrEqual(8);
   });
 });

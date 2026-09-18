@@ -6,8 +6,12 @@
 //
 // So the pre-handshake surface is deliberately tiny, and this file is where that promise is kept:
 //
-//   check the remote address against the allowed ranges  ->  write connId  ->  read ONE message: one mode byte and one handshake
-//   message, both length-checked  ->  hand it to RemoteService  ->  sealed frames only, from then on.
+//   check the remote address against the allowed ranges, on the TCP accept  ->  write connId  ->  read ONE message: one mode byte
+//   and one handshake message, both length-checked  ->  hand it to RemoteService  ->  sealed frames only, from then on.
+//
+// The address check is on `connection` rather than only on `upgrade` because node emits `upgrade` only once it has read and parsed a
+// request line and a set of headers: checking there would leave the HTTP parser, and the 404 responder below it, reachable by
+// anything that can open a TCP socket to the port. `upgrade` keeps the same check as its backstop.
 //
 // No path routing (the upgrade path is `/` and carries no identifier), no query string parsed, no JSON decoded before the first
 // sealed frame, nothing a stranger sent ever logged, and `permessage-deflate` disabled because compression happens above the cipher
@@ -18,8 +22,9 @@ import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { MAX_FRAME_BYTES, REMOTE_CLOSE, WS_PING_INTERVAL_MS } from '@protocol/frames';
 import {
-  HANDSHAKE_TIMEOUT_MS, MAX_CONNECTIONS_PER_MINUTE, MAX_PAIRING_ATTEMPTS_PER_MINUTE, TokenBucket, createHostSession,
-  decodeHandshakeEnvelope, type HandshakeMode, type RemoteSession as HostSession,
+  HANDSHAKE_TIMEOUT_MS, MAX_CONNECTIONS_PER_MINUTE, MAX_PAIRED_DEVICES, MAX_PAIRING_ATTEMPTS_PER_MINUTE,
+  MAX_SOCKETS_PER_DEVICE, TokenBucket, createHostSession, decodeHandshakeEnvelope, type HandshakeMode,
+  type RemoteSession as HostSession,
 } from '@protocol/session';
 import type { ClientFrame, HostFrame } from '@protocol/frames';
 import type { RandomBytes } from '@protocol/noise/handshake';
@@ -61,10 +66,45 @@ export interface RemoteConnection {
 /** How far above the frame cap `ws` will still deliver a message, so the close code the phone sees is ours and not the library's. */
 const FRAME_CAP_HEADROOM = 4 * 1024;
 
+/**
+ * What the listener will hold open before the handshake has anything to say about it, sized against the legitimate ceiling §2.2
+ * states. A socket that connects and sends nothing is otherwise free: it reaches no rate limit (those are spent at the upgrade,
+ * which never arrives), no session and no timeout, and it holds a file descriptor in the Electron main process for as long as it
+ * likes. These four numbers are the answer, and each is what it is for its own reason.
+ */
+export const PRE_HANDSHAKE_LIMITS = {
+  /**
+   * 8 paired devices x 2 sockets each is 32 — twice §2.2's legitimate maximum of 16, which leaves room for a pairing socket, for a
+   * reconnect overlapping a socket the Mac has not finished tearing down, and for the headless probe. Above it node destroys the
+   * accept without emitting anything at all. A local attacker can still fill those 32 and deny service to the phone; §1.1 already
+   * accepts that it can deny service, and what this stops is the unbounded case, where it costs the Mac descriptors instead.
+   */
+  maxSockets: 2 * MAX_PAIRED_DEVICES * MAX_SOCKETS_PER_DEVICE,
+  /**
+   * A client writes its upgrade request in the same breath as it connects, so five seconds is already many round trips on a bad
+   * Wi-Fi; node's own default of 60 s is sized for browsers on the internet, which is not what this port is for.
+   */
+  headersTimeoutMs: 5_000,
+  /** The whole request, headers included. There is no body and no second request: the socket either upgrades or it is over. */
+  requestTimeoutMs: 10_000,
+  /**
+   * How often those two deadlines are checked. Node's default is 30 s, which would let a silent socket live for 35; one second
+   * costs a single timer over at most `maxSockets` entries and makes the deadline mean roughly what it says.
+   */
+  checkIntervalMs: 1_000,
+} as const;
+
 export interface RemoteServerOptions {
   /** The configured port. When it is taken the listener binds an ephemeral one instead and reports it (REMOTE.md §2.2). */
   port: number;
   address?: AddressPolicy;
+  /**
+   * The allowlist itself, `isPrivateAddress` with `address` above unless it is given. Injectable for one reason: loopback is always
+   * allowed — it has to be, for the probe and the tests — so a test dialling 127.0.0.1 has no other way to watch a refusal happen
+   * over a real socket, and what is worth pinning here is *when* a peer is refused rather than which ranges are private
+   * (addresses.ts owns those, and addresses.test.ts spells them out).
+   */
+  allowAddress?(address: string): boolean;
   randomBytes: RandomBytes;
   /** Called once a socket has produced its mode byte and first handshake message, and nothing sooner. */
   onHandshake(conn: RemoteConnection, offer: HandshakeOffer): void;
@@ -112,10 +152,28 @@ export class RemoteServer {
    */
   async start(): Promise<ListenResult> {
     if (this.bound) return this.bound;
-    const http = createServer((_req, res) => {
-      // There is no HTTP surface. Anything that is not the WebSocket upgrade gets four bytes and a closed socket.
-      res.writeHead(404, { 'content-length': '0', connection: 'close' });
-      res.end();
+    const http = createServer(
+      {
+        headersTimeout: PRE_HANDSHAKE_LIMITS.headersTimeoutMs,
+        requestTimeout: PRE_HANDSHAKE_LIMITS.requestTimeoutMs,
+        connectionsCheckingInterval: PRE_HANDSHAKE_LIMITS.checkIntervalMs,
+      },
+      (_req, res) => {
+        // There is no HTTP surface. Anything that is not the WebSocket upgrade gets four bytes and a closed socket.
+        res.writeHead(404, { 'content-length': '0', connection: 'close' });
+        res.end();
+      },
+    );
+    // Not a `createServer` option: it belongs to `net.Server`, which destroys an accept above it without emitting anything at all.
+    http.maxConnections = PRE_HANDSHAKE_LIMITS.maxSockets;
+    // The address check, on the accept: node parses a request line and headers before it emits `upgrade`, so this is the only place
+    // where "refused before anything it sent is parsed" (§2.2) is literally true — the HTTP parser and the 404 responder are behind
+    // it, not in front of it. The same check runs again in `upgrade()` as the backstop.
+    http.on('connection', (socket) => {
+      const address = socket.remoteAddress ?? '';
+      if (this.allowed(address)) return;
+      this.log({ at: this.now(), event: 'refused', net: bucketAddress(address), error: 'NotPrivate' });
+      socket.destroy();
     });
     // `noServer` keeps the address check in front of the WebSocket handshake rather than inside it. `maxPayload` sits a little
     // ABOVE the frame cap on purpose: `ws` answers its own limit with a 1009, which tells the phone nothing, whereas one byte over
@@ -189,14 +247,25 @@ export class RemoteServer {
   }
 
   /**
-   * The whole pre-handshake HTTP surface. The address check happens here, before the WebSocket handshake, so a peer from a public
-   * address never even completes an upgrade — and a refusal is a destroyed socket with no body, which tells it nothing.
+   * The whole pre-handshake HTTP surface. A peer from a public address is gone before this runs (`connection`, above); the check is
+   * repeated here as the backstop, and every refusal is a destroyed socket with no body, which tells it nothing.
    */
   private upgrade(wss: WebSocketServer, req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const address = req.socket.remoteAddress ?? '';
     const at = this.now();
-    if (!isPrivateAddress(address, this.o.address ?? {})) {
+    if (!this.allowed(address)) {
       this.log({ at, event: 'refused', net: bucketAddress(address), error: 'NotPrivate' });
+      socket.destroy();
+      return;
+    }
+    // A WebSocket is exempt from the same-origin policy, so any page the owner happens to open can dial this port from their own
+    // network and read the 16-byte prelude the Mac writes first — which is a fingerprint, and enough to sweep a LAN for MuxCode from
+    // a tab. A browser stamps every request it makes with `Sec-Fetch-*`; those are forbidden header names, so script can neither
+    // remove nor forge them, and a request carrying one is not our client. `Origin` is deliberately NOT the key: React Native's
+    // WebSocket sets one, and keying on it would refuse the phone (§5.3). A browser too old to send fetch metadata is not caught —
+    // this bounds what a drive-by page can learn, and the handshake, not this line, is what authenticates (§4.1).
+    if (hasFetchMetadata(req.headers)) {
+      this.log({ at, event: 'refused', net: bucketAddress(address), error: 'BrowserOrigin' });
       socket.destroy();
       return;
     }
@@ -242,6 +311,11 @@ export class RemoteServer {
         this.o.onHandshake(channel, offer);
       })
       .catch(() => channel.close(REMOTE_CLOSE.HANDSHAKE));
+  }
+
+  /** The one allowlist, asked in two places: on the accept, and again at the upgrade. */
+  private allowed(address: string): boolean {
+    return this.o.allowAddress ? this.o.allowAddress(address) : isPrivateAddress(address, this.o.address ?? {});
   }
 
   /**
@@ -392,6 +466,18 @@ class SocketChannel implements RemoteConnection {
     this.closeCbs.length = 0;
     for (const cb of cbs) cb(code);
   }
+}
+
+/**
+ * True when the request carries fetch metadata, which means a browser engine built it: `Sec-Fetch-Site` and friends are added by the
+ * user agent itself and cannot be set, changed or removed from script. Node's `ws` sends none of them, and neither does React
+ * Native's WebSocket.
+ */
+function hasFetchMetadata(headers: IncomingMessage['headers']): boolean {
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase().startsWith('sec-fetch-')) return true;
+  }
+  return false;
 }
 
 function toBytes(data: unknown): Uint8Array | undefined {
