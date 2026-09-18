@@ -1,0 +1,175 @@
+// What the screens need from the connection, stated as a contract rather than imported from one.
+//
+// The socket, the handshake, the cold sync and the secure store are a sibling's work (apps/mobile/src/remote, src/state). This
+// module is the seam between that and the screens: a plain external store — `subscribe` plus getters — that the connection
+// mounts through `RemoteProvider`, and four hooks the screens read. Nothing here opens a socket or holds a key.
+//
+// Assumptions, stated because they are the contract (and because a screen that assumes wrongly is better found here than on a
+// device):
+//
+//   1. `api` is the `MuxHandlers` proxy from `@protocol/client` — the desktop's own methods, argument for argument — or null
+//      while there is no connection. Screens call it directly; there is no per-method wrapper.
+//   2. Status is `MachineState.phase` plus `describeConnection(state)` from src/remote/machine.ts, which is structurally what
+//      `RemoteStatus` is. It is restated rather than imported so this half compiles on its own and the two can be finished in
+//      either order.
+//   3. `catalogue` is the cold sync's result, kept current by `summaries.changed`, `projects.changed`, `accounts.changed` and
+//      `usage.changed` (docs/REMOTE.md §2.5). `syncedAt` is when it last completed — which is what an offline screen shows
+//      instead of a spinner.
+//   4. `conversation(id)` is the `conversations.open` result folded with `@shared/transcript/items` as `items` frames arrive,
+//      and it returns **the same object** until something in it changes. A getter that allocates would spin
+//      `useSyncExternalStore`.
+//   5. `watch(id)` sends the `sub` frame for that conversation, opens it if it is not loaded, and returns a release. Calling it
+//      twice for the same id is safe; the store reference-counts.
+//   6. Blobs are requested with `requestBlob(ref)` and appear later in `blob(ref)`; the store caches by digest for ever,
+//      because a ref is a content hash (docs/REMOTE.md §2.4 step 5).
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import type { MuxHandlers } from '@protocol/channels';
+import type { ChatItem } from '@shared/chat';
+import type { EarlierHistory } from '@shared/ipc';
+import type { Account, AccountUsageState, Conversation, LiveSessionState, Project, SessionSummary } from '@shared/models';
+
+import type { LoadedBlob } from './blobs';
+
+/** The eight states src/remote/machine.ts distinguishes. */
+export type RemotePhase = 'starting' | 'unpaired' | 'locked' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'revoked';
+export type RemoteTone = 'neutral' | 'live' | 'working' | 'warning' | 'error';
+
+export interface RemoteStatus {
+  phase: RemotePhase;
+  title: string;
+  detail?: string;
+  tone: RemoteTone;
+  /** True while the phone will try again by itself, so a "Try again" button is offered only when it would mean something. */
+  retrying: boolean;
+}
+
+export interface RemoteCatalogue {
+  summaries: readonly SessionSummary[];
+  projects: readonly Project[];
+  accounts: readonly Account[];
+  usage: readonly AccountUsageState[];
+  /** When the cold sync last completed. Undefined before the first one: the phone has never seen this Mac's sessions. */
+  syncedAt?: number;
+}
+
+export interface ConversationView {
+  conversation?: Conversation;
+  live?: LiveSessionState;
+  items: readonly ChatItem[];
+  earlier?: EarlierHistory;
+  /** A `conversations.open` (or `loadEarlier`) is in flight. */
+  loading: boolean;
+  /** Why the open failed, in the Mac's own words. */
+  error?: string;
+}
+
+export interface RemoteStore {
+  subscribe(listener: () => void): () => void;
+  status(): RemoteStatus;
+  catalogue(): RemoteCatalogue;
+  conversation(conversationId: string): ConversationView;
+  /** Null until connected. */
+  api(): MuxHandlers | null;
+  /** Re-run the cold sync. Pull to refresh, and the "Try again" of an offline screen. */
+  refresh(): Promise<void>;
+  /** Follow a conversation's `items` frames. Returns a release; safe to call more than once for the same id. */
+  watch(conversationId: string): () => void;
+  /** Fetch the page before the window. No-op when there is nothing earlier. */
+  loadEarlier(conversationId: string): Promise<void>;
+  blob(ref: string): LoadedBlob | undefined;
+  /** Asks for a blob's bytes. False when this build cannot fetch one, so a row can say so instead of spinning. */
+  requestBlob(ref: string): boolean;
+}
+
+const NOTHING = Object.freeze([]) as readonly never[];
+
+const UNPAIRED: RemoteStatus = Object.freeze({
+  phase: 'unpaired',
+  title: 'No Mac paired',
+  detail: 'On your Mac, open Settings › Remote control, turn it on and press Pair a device.',
+  tone: 'neutral',
+  retrying: false,
+});
+
+const EMPTY_CATALOGUE: RemoteCatalogue = Object.freeze({ summaries: NOTHING, projects: NOTHING, accounts: NOTHING, usage: NOTHING });
+const EMPTY_CONVERSATION: ConversationView = Object.freeze({ items: NOTHING, loading: false });
+
+/**
+ * The store a phone with no connection behaves like. It is the default of the context rather than an error, so every screen
+ * renders — and says what it is missing — before the connection exists, which is also how they are read during development.
+ */
+export const disconnectedStore: RemoteStore = Object.freeze({
+  subscribe: () => () => {},
+  status: () => UNPAIRED,
+  catalogue: () => EMPTY_CATALOGUE,
+  conversation: () => EMPTY_CONVERSATION,
+  api: () => null,
+  refresh: async () => {},
+  watch: () => () => {},
+  loadEarlier: async () => {},
+  blob: () => undefined,
+  requestBlob: () => false,
+});
+
+const RemoteContext = createContext<RemoteStore>(disconnectedStore);
+
+export function RemoteProvider({ store, children }: { store: RemoteStore; children: ReactNode }) {
+  return <RemoteContext.Provider value={store}>{children}</RemoteContext.Provider>;
+}
+
+export function useRemoteStore(): RemoteStore {
+  return useContext(RemoteContext);
+}
+
+/**
+ * One value out of the store, re-rendering only when it actually changes.
+ *
+ * `useSyncExternalStore` compares snapshots with `Object.is`, so the cache below is what lets a getter that returns a fresh
+ * object for an unchanged value (a `catalogue()` rebuilt on a `usage.changed` that touched nothing this screen shows) stop at
+ * one render instead of looping.
+ */
+function useStoreValue<T>(select: (store: RemoteStore) => T, isEqual: (a: T, b: T) => boolean = Object.is): T {
+  const store = useRemoteStore();
+  const cache = useRef<{ value: T } | null>(null);
+  const getSnapshot = useCallback(() => {
+    const next = select(store);
+    if (cache.current !== null && isEqual(cache.current.value, next)) return cache.current.value;
+    cache.current = { value: next };
+    return next;
+  }, [store, select, isEqual]);
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
+const selectStatus = (store: RemoteStore) => store.status();
+const selectCatalogue = (store: RemoteStore) => store.catalogue();
+
+function sameStatus(a: RemoteStatus, b: RemoteStatus): boolean {
+  return a.phase === b.phase && a.title === b.title && a.detail === b.detail && a.tone === b.tone && a.retrying === b.retrying;
+}
+
+function sameCatalogue(a: RemoteCatalogue, b: RemoteCatalogue): boolean {
+  return a.summaries === b.summaries && a.projects === b.projects && a.accounts === b.accounts && a.usage === b.usage && a.syncedAt === b.syncedAt;
+}
+
+export function useRemoteStatus(): RemoteStatus {
+  return useStoreValue(selectStatus, sameStatus);
+}
+
+export function useCatalogue(): RemoteCatalogue {
+  return useStoreValue(selectCatalogue, sameCatalogue);
+}
+
+/** A conversation's transcript, following it for as long as the screen is mounted. */
+export function useConversation(conversationId: string): ConversationView {
+  const store = useRemoteStore();
+  useEffect(() => store.watch(conversationId), [store, conversationId]);
+  const select = useCallback((s: RemoteStore) => s.conversation(conversationId), [conversationId]);
+  return useStoreValue(select);
+}
+
+/** One summary out of the catalogue, for a screen that shows a single session. */
+export function useSummary(conversationId: string): SessionSummary | undefined {
+  const { summaries } = useCatalogue();
+  return useMemo(() => summaries.find((s) => s.conversation.id === conversationId), [summaries, conversationId]);
+}

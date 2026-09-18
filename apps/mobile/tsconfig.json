@@ -1,0 +1,35 @@
+{
+  // expo/tsconfig.base brings jsx: react-jsx, moduleResolution: bundler and the react-native export condition. The strictness
+  // below matches packages/protocol and apps/desktop, so a file that compiles for the renderer compiles here.
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "useUnknownInCatchVariables": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    // Deliberately not noUnusedLocals/noUnusedParameters: this project compiles packages/shared and packages/protocol through
+    // `include`, and neither package's own tsconfig sets them. Turning them on here would fail the build on other people's
+    // code rather than on the phone's.
+    "noEmit": true,
+    // The same two aliases metro.aliases.cjs and vitest.config.ts use. `@mobile/*` is this app's own src, matching the
+    // renderer's `@renderer/*`.
+    "paths": {
+      "@shared/*": ["../../packages/shared/src/*"],
+      "@protocol/*": ["../../packages/protocol/src/*"],
+      "@mobile/*": ["./src/*"]
+    }
+  },
+  "include": [
+    "app/**/*",
+    "src/**/*",
+    "tests/**/*",
+    "expo-env.d.ts",
+    "app.config.ts",
+    "vitest.config.ts",
+    "../../packages/shared/src/**/*",
+    "../../packages/protocol/src/**/*"
+  ],
+  "exclude": ["node_modules", "ios", "android", ".expo"]
+}

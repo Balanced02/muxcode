@@ -20,6 +20,9 @@ const REPO_PATHS = [
   'apps/desktop/dist',
   'apps/desktop/test-results',
   'apps/desktop/playwright-report',
+  'apps/mobile/.expo',                     // Metro's cache and expo-router's generated types
+  'apps/mobile/ios',                       // `expo prebuild --clean` regenerates both from app.config.ts; neither is committed
+  'apps/mobile/android',
   'out',                                   // pre-monorepo layout, in case an old checkout is being cleaned
   'dist',
   'test-results',

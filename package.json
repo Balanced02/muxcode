@@ -15,6 +15,8 @@
     "test:e2e": "npm run test:e2e -w apps/desktop",
     "test:live": "npm run test:live -w apps/desktop",
     "dist": "npm run dist -w apps/desktop",
+    "mobile": "npm run start -w apps/mobile",
+    "mobile:prebuild": "npm run prebuild -w apps/mobile",
     "dev:web": "npm run dev:web -w apps/desktop",
     "build:web": "npm run build:web -w apps/desktop",
     "check:native": "npm run check:native -w apps/desktop",

@@ -646,9 +646,18 @@ packages/protocol/        @muxcode/protocol — pure TS, no node/electron/react-
   src/crypto.ts           the record layer and SAS derivation; injected randomBytes
   src/client.ts           createRemoteMux: a MuxHandlers Proxy over IPC_CHANNELS, correlation, the in-flight cap, timeouts, cancel
   src/session.ts          the per-connection state machine: the prelude and mode byte, close codes, heartbeat, acks, the window
-packages/shared/          two additions, both extracted from the renderer so the clients cannot diverge:
+packages/shared/          extractions from the renderer, so the clients cannot diverge. Each one is pure TS, and the renderer
+                          re-exports every name, so its own call sites are unchanged:
   src/transcript/items.ts upsertItems, removeItems, applyItemsEvent — keeping the earlier/firstTs filter
   src/diff.ts             the pure half of the renderer's lib/diff.ts, for the mobile diff view
+  src/transcript/tools.ts toolVerb, toolTarget, toolMeta, editHunks, bashOutput, toolErrorLine — the tool row's own wording.
+                          `editHunks` takes a `StringDiff`: the desktop injects the npm `diff` package's Myers line diff and
+                          caches per item, and a client without that dependency gets `replacementDiff`, the whole-block
+                          fallback the renderer already showed for a change too large to diff
+  src/transcript/blocks.ts buildTranscript — the turn grouping (DESIGN §6.1). The phone flattens these blocks into list rows
+                          rather than regrouping, so a turn reads the same on both
+  src/format.ts           timeAgo, formatClock, formatElapsed, formatTokens, formatLineStats, plural — relative and clock
+                          times, beside a session and under a turn
 apps/desktop/src/main/remote/
   server.ts               the ws listener: bind/unbind, the address check, connId, the pre-handshake bytes, the WebSocket ping
   RemoteService.ts        listener lifecycle, both handshakes, the pairing window, the device registry, one session per connection
@@ -662,6 +671,15 @@ apps/desktop/src/main/ipc/dispatch.ts    dispatchChannel, extracted from registe
 apps/desktop/tools/remote-probe.ts       the headless "fake phone": pairs, reconnects, streams, measures. Phase 2 onwards
 apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-secure-store, expo-camera,
                           expo-local-authentication, expo-notifications (local only), fflate, @noble/*
+  src/theme/              the DESIGN token system in React Native units: colour arithmetic for color-mix, points for line
+                          heights and tracking, a family per weight because Geist ships as static ttf
+  src/remote/ src/state/  the connection: the invite, the backoff, the state machine, the vault, the socket, the store
+  src/session/            the half above it. `dataStore.ts` folds the cold sync, the events and the load buffer with
+                          `@shared/transcript/items`; `rows.ts` flattens `buildTranscript`'s blocks into FlashList rows and
+                          keeps a row's identity when its items are unchanged; `status.ts` and `groups.ts` are the Sessions
+                          screen's wording and grouping; `blobs.ts` turns a muxblob:// ref into a data URI; `markdown.ts` is
+                          the small block splitter an assistant turn is rendered through; `live.tsx` is the one file that
+                          imports both halves
 ```
 
 There is **no `apps/relay`**: the workspace stays `apps/desktop`, `apps/mobile`, `packages/shared` and `packages/protocol`. The

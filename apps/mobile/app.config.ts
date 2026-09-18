@@ -1,0 +1,69 @@
+import type { ExpoConfig } from 'expo/config';
+
+// TypeScript rather than app.json so the Info.plist keys can carry the reason they exist. Every one of them below is load-bearing
+// for docs/REMOTE.md §5.3, and a future reader deleting one would only find out on a device.
+//
+// ios/ and android/ are NOT committed (see .gitignore): `expo prebuild --clean` regenerates them from this file. The repo is
+// public, and prebuild output carries the Apple Team ID, the bundle identifier's provisioning and a pile of machine-shaped paths
+// in the .xcodeproj — none of which belongs in a public tree, and all of which is derivable from here. The cost is that a native
+// edit has to become a config plugin instead of a checked-in patch, which is the right pressure anyway.
+
+/** Shown by iOS in the Local Network prompt, and by the app when a connection fails and a denial is one of the explanations. */
+const LOCAL_NETWORK_REASON = 'MuxCode connects to your Mac on this Wi-Fi network. Nothing leaves your network.';
+const CAMERA_REASON = 'MuxCode uses the camera once, to scan the pairing code your Mac shows.';
+const FACE_ID_REASON = 'MuxCode unlocks the key that identifies this phone to your Mac.';
+
+const config: ExpoConfig = {
+  name: 'MuxCode',
+  slug: 'muxcode-remote',
+  version: '0.1.0',
+  // The pairing invite is a `muxcode://pair?v=1&h=…` URL (docs/REMOTE.md §4.1), so the scheme is also the app's deep link.
+  scheme: 'muxcode',
+  orientation: 'portrait',
+  // Dark-first (docs/DESIGN.md §2), but light is a first-class theme: 'automatic' lets iOS report the system scheme and the
+  // ThemeProvider follows it, falling back to dark when there is no preference.
+  userInterfaceStyle: 'automatic',
+  backgroundColor: '#0D0E10',
+  // No `newArchEnabled`: SDK 57 has no old architecture to opt out of, and the key is gone from the config type.
+  ios: {
+    bundleIdentifier: 'com.muxcode.remote',
+    // A one-handed phone client, not a Mac replacement (docs/REMOTE.md §7: a deliberate subset).
+    supportsTablet: false,
+    infoPlist: {
+      // iOS asks the owner before any connection to a LAN address; without this string the prompt cannot be shown and the
+      // connection simply fails (§5.3). A denial is indistinguishable from an unreachable Mac, so the app has to name it as one
+      // of the possibilities rather than spin.
+      NSLocalNetworkUsageDescription: LOCAL_NETWORK_REASON,
+      // NSBonjourServices is deliberately absent: there is no mDNS discovery. The address comes from the QR or is typed in
+      // (§4.1, §5.3). Adding `_muxcode._tcp` here without shipping discovery would only widen the permission for nothing.
+      NSAppTransportSecurity: {
+        // The link is plain ws:// with Noise above it, on purpose (§5.2). NSAllowsLocalNetworking permits cleartext to private
+        // addresses and .local names only — it is the narrow key for exactly this case, and NOT NSAllowsArbitraryLoads.
+        NSAllowsLocalNetworking: true,
+      },
+    },
+  },
+  android: {
+    package: 'com.muxcode.remote',
+    // iOS-first; Android is built because Expo builds it, and the glass surfaces fall back to solid colour there (src/theme).
+    adaptiveIcon: { backgroundColor: '#0D0E10' },
+  },
+  plugins: [
+    'expo-router',
+    // These three own their own usage strings: their config plugins write the Info.plist key themselves and run after the
+    // `infoPlist` block above, so the value has to be given here or the plugin's generic default would overwrite it.
+    ['expo-camera', { cameraPermission: CAMERA_REASON, recordAudioAndroid: false }],
+    ['expo-local-authentication', { faceIDPermission: FACE_ID_REASON }],
+    ['expo-secure-store', { faceIDPermission: FACE_ID_REASON, configureAndroidBackup: false }],
+    // No image: a dark plate that matches `bg` is enough, and it means no binary asset in a public repo for a splash that the
+    // font load hides within a frame or two anyway.
+    ['expo-splash-screen', { backgroundColor: '#0D0E10', dark: { backgroundColor: '#0D0E10' } }],
+  ],
+  experiments: {
+    // Off deliberately: typed routes are generated into .expo/types by `expo start`, and `npm run typecheck` must pass on a
+    // clean checkout where nobody has started the bundler.
+    typedRoutes: false,
+  },
+};
+
+export default config;
