@@ -12,6 +12,7 @@ import type { MuxApi } from '@shared/ipc';
 import type { RemoteCap, RemoteCaps, RemoteDeviceView, RemotePairingState } from '@shared/models';
 import { CAP_TTL_MS, REMOTE_CAPS, normaliseCaps } from '@protocol/policy';
 import type { MockContext } from './context';
+import { MOCK_REMOTE_PORT } from './data';
 
 /** The six digits the mock's fake phone displays. Anything else mismatches, so the §4.2 ending can be walked through too. */
 export const MOCK_REMOTE_SAS = '418250';
@@ -82,7 +83,7 @@ export function createRemoteMock(ctx: MockContext): MuxApi['remote'] {
         claimTimer = undefined;
         const live = attempt();
         if (!live || live.attemptId !== attemptId) return;
-        live.claim = { device: { id: 'dev-mock-phone', name: "Alex's iPhone", platform: 'ios', app: '1.0.3 (42)' }, from: MOCK_REMOTE_CLAIM_FROM };
+        live.claim = { device: { id: 'dev-mock-phone', name: "Alex's iPad", platform: 'ios', app: '1.0.3 (42)' }, from: MOCK_REMOTE_CLAIM_FROM };
         emit();
         ctx.emit({ type: 'notice', level: 'info', message: `Mock phone: the six digits on its screen are ${MOCK_REMOTE_SAS}` });
       }, MOCK_CLAIM_DELAY_MS);
@@ -120,7 +121,8 @@ export function createRemoteMock(ctx: MockContext): MuxApi['remote'] {
         },
       ];
       emit();
-      ctx.logActivity({ kind: 'remote_paired', text: `${claim.device.name} can now control MuxCode` });
+      // The `ActivityKind`s for pairing and revoking land with the main-process half of this phase; the notice is what main raises
+      // today, so the mock raises the same one.
       ctx.emit({ type: 'notice', level: 'info', message: `${claim.device.name} can now control MuxCode from your network.` });
       return ctx.reply(data.remote);
     },
@@ -150,10 +152,7 @@ export function createRemoteMock(ctx: MockContext): MuxApi['remote'] {
       const device = find(deviceId);
       data.remote.devices = data.remote.devices.filter((d) => d.id !== deviceId);
       emit();
-      if (device) {
-        ctx.logActivity({ kind: 'remote_revoked', text: `${device.name} can no longer control MuxCode` });
-        ctx.emit({ type: 'notice', level: 'info', message: `${device.name} can no longer control MuxCode.` });
-      }
+      if (device) ctx.emit({ type: 'notice', level: 'info', message: `${device.name} can no longer control MuxCode.` });
       return ctx.reply(undefined);
     },
   };
@@ -166,4 +165,4 @@ const noCaps = (): RemoteCaps => ({ write: false, shell: false, bypass: false, r
  * be a QR someone tried to scan.
  */
 const pairingUrl = (attemptId: string) =>
-  `muxcode://pair?v=1&h=${MOCK_REMOTE_HOST}&p=7845&s=mock-static-key&k=mock-psk-${attemptId}`;
+  `muxcode://pair?v=1&h=${MOCK_REMOTE_HOST}&p=${MOCK_REMOTE_PORT}&s=mock-static-key&k=mock-psk-${attemptId}`;

@@ -131,6 +131,7 @@ failing a call:
 | `app:openExternal`, `app:copyText` | Attack primitives: navigating an unattended signed-in browser, or poisoning the clipboard so the owner pastes `curl … \| sh` themselves. |
 | `app:pickDirectory`, `app:revealPath` | Native dialogs and Finder windows on a Mac nobody is sitting at. |
 | `browser:openProfile` | Opens a Chrome window signed into the owner's sites. |
+| `routines:create`, `routines:update` | A routine is the Mac's own timer (§0). One created from a phone would keep firing after that device was revoked, with whatever permission mode it was given. |
 | the whole `remote:*` group | **A stolen phone must never pair a second device or grant itself a capability.** |
 
 ---

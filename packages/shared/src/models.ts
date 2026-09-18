@@ -377,7 +377,11 @@ export interface SessionSummary {
 
 export type ActivityKind =
   | 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created'
-  | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran';
+  | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran'
+  // Remote control (docs/REMOTE.md §4). These three are the owner's record of what a phone was granted: pairing, arming a
+  // capability and revoking all happen at the Mac, but often while the owner is not at it later on, and a toast that has gone is
+  // no record at all.
+  | 'device_paired' | 'device_allowed' | 'device_revoked';
 export interface ActivityEntry {
   id: string; ts: number;
   kind: ActivityKind;

@@ -25,11 +25,12 @@ export type GuardId =
   | 'settingsPatch'      // app:updateSettings — a field allowlist
   | 'permissionAnswer'   // conversations:respondPermission — classify updatedPermissions
   | 'permissionMode'     // conversations:setPermissionMode — bypassPermissions needs the `bypass` cap
+  | 'accountPatch'       // accounts:update — an alias change rewrites a shell rc file, so it stays local
   | 'terminalOwned'      // terminal:write|resize|close — the id must be in this device's scope
   | 'pageLimit';         // conversations:open|loadEarlier|agentTranscript — clamp the page size for remote callers
 
 export const GUARD_IDS = [
-  'settingsPatch', 'permissionAnswer', 'permissionMode', 'terminalOwned', 'pageLimit',
+  'settingsPatch', 'permissionAnswer', 'permissionMode', 'accountPatch', 'terminalOwned', 'pageLimit',
 ] as const satisfies readonly GuardId[];
 
 type MissingGuards = Exclude<GuardId, (typeof GUARD_IDS)[number]>;
@@ -87,7 +88,7 @@ export const REMOTE_POLICY = {
 
   // ---- accounts ----------------------------------------------------------------------------------------------------------------
   'accounts:list': { mode: 'allow' },
-  'accounts:update': { mode: 'allow' },                                  // alias, colour, tier weight: cosmetic
+  'accounts:update': { mode: 'allow', guard: 'accountPatch' },           // colour and weight are cosmetic; an alias rewrites a shell rc file
   'accounts:refresh': { mode: 'allow', timeoutMs: SLOW_TIMEOUT_MS },     // auth probe + identity/models
   'accounts:forget': { mode: 'never', reason: NEVER.credentials },
   'accounts:removeAppOwned': { mode: 'never', reason: NEVER.credentials },
@@ -109,7 +110,7 @@ export const REMOTE_POLICY = {
   // ---- projects ----------------------------------------------------------------------------------------------------------------
   'projects:list': { mode: 'allow' },
   'projects:add': { mode: 'cap', cap: 'write' },
-  'projects:update': { mode: 'allow' },
+  'projects:update': { mode: 'cap', cap: 'write' },
   'projects:remove': { mode: 'cap', cap: 'write' },
   'projects:sessions': { mode: 'allow' },
   'projects:recentRepos': { mode: 'allow' },
@@ -119,7 +120,7 @@ export const REMOTE_POLICY = {
   // ---- conversations -----------------------------------------------------------------------------------------------------------
   // Creating, archiving, prompting, interrupting and answering an ordinary permission card are all `allow`: that is the read-and-
   // prompt surface a device is paired into, and REMOTE.md §1.2 states plainly what it means for a stolen phone.
-  'conversations:create': { mode: 'allow' },
+  'conversations:create': { mode: 'allow', guard: 'permissionMode' },
   'conversations:importDiscovered': { mode: 'allow' },
   'conversations:open': { mode: 'allow', guard: 'pageLimit', timeoutMs: SLOW_TIMEOUT_MS },
   'conversations:loadEarlier': { mode: 'allow', guard: 'pageLimit' },
@@ -178,10 +179,12 @@ export const REMOTE_POLICY = {
   'activity:list': { mode: 'allow' },
 
   'routines:list': { mode: 'allow' },
-  'routines:create': { mode: 'allow' },
-  'routines:update': { mode: 'allow' },
-  'routines:remove': { mode: 'allow' },
-  'routines:runNow': { mode: 'allow' },
+  // "Nothing schedules work because a phone asked it to" (REMOTE.md §0): a routine is the Mac's own timer, and one created remotely would
+  // keep firing after the device was revoked — with whatever permission mode it was given.
+  'routines:create': { mode: 'never', reason: 'Routines are set up on your Mac.' },
+  'routines:update': { mode: 'never', reason: 'Routines are changed on your Mac.' },
+  'routines:remove': { mode: 'cap', cap: 'write' },
+  'routines:runNow': { mode: 'cap', cap: 'write' },   // a run the owner asked for, with the phone in hand
 
   'browser:chrome': { mode: 'allow' },
   'browser:profiles': { mode: 'allow' },

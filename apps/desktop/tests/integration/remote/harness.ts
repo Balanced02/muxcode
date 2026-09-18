@@ -204,6 +204,8 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
               onEvent: (cb) => services.onEvent(cb),
               emit: (e) => events.push(e),
               notice: (level, message) => notices.push({ level, message }),
+              // The graph's own feed, so a hand-built service writes where `services.remote` writes (ARCHITECTURE §5.15).
+              activity: services.activity,
               toolImageFile: async () => undefined,
               now: () => Date.now() + offset,
               log: (line) => log.push(line),

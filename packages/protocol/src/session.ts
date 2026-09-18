@@ -434,10 +434,11 @@ export class RemoteSession<Own extends SessionFrame = SessionFrame, Peer extends
   /** Seal one frame. The lane comes from the frame itself unless the caller overrides it (a `res` carrying a blob chunk, say). */
   send(frame: Own, lane: Lane = this.laneOfOwn(frame)): Uint8Array {
     const channel = this.requireOpen();
-    const record = channel.sealJson(lane, frame);
     // Refuse our own oversized frame rather than watching the peer close on it: the peer's cap is ours, and 4413 at the far end
-    // would cost the whole connection for one frame that should have been chunked (blobs.ts).
-    if (record.length > this.timings.maxFrameBytes) throw new SessionError(REMOTE_CLOSE.TOO_LARGE, 'frame-too-large');
+    // would cost the whole connection for one frame that should have been chunked (blobs.ts). The refusal must not spend a counter —
+    // the peer would read the next record as a gap and close — so this seals into a rewindable nonce (crypto.ts trySealJson).
+    const record = channel.trySealJson(lane, frame, this.timings.maxFrameBytes);
+    if (!record) throw new SessionError(REMOTE_CLOSE.TOO_LARGE, 'frame-too-large');
     this.sentBytes += record.length;
     this.framesOut++;
     return record;

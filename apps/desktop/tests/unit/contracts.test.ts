@@ -176,7 +176,8 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
       changes?: { files: number; additions: number; deletions: number } }>();
     expectTypeOf<ActivityEntry>().toEqualTypeOf<{
       id: string; ts: number;
-      kind: 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created' | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran';
+      kind: 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created' | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran'
+        | 'device_paired' | 'device_allowed' | 'device_revoked';
       text: string; projectId?: string; conversationId?: string; accountId?: string }>();
     expectTypeOf<GitStatus>().toEqualTypeOf<{ isRepo: boolean; root?: string; branch?: string; head?: string; upstream?: string; ahead: number; behind: number;
       files: { path: string; oldPath?: string; status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?'; staged: boolean; unstaged: boolean; additions: number; deletions: number; binary?: boolean }[];

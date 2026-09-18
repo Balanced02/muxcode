@@ -399,6 +399,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     },
     emit: (e) => send(e),
     notice: (level, message) => notice(level, message),
+    activity,
     toolImageFile: (url) => toolImages.fileFor(url),
   });
 

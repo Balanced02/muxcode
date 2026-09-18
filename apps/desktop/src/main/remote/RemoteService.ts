@@ -18,6 +18,7 @@ import path from 'node:path';
 import type { AppSettings, RemoteCaps, RemoteDeviceInfo, RemoteDeviceView, RemotePairingInvite, RemoteState } from '@shared/models';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
 import { REMOTE_CLOSE, type ClientFrame, type HostFrame } from '@protocol/frames';
+import { CAP_LABELS, CAP_TTL_MS, REMOTE_CAPS } from '@protocol/policy';
 import {
   MAX_SOCKETS_PER_DEVICE, OWNER_GRACE_MS, closeCodeForHandshakeFailure, type RemoteSession as HostSession,
 } from '@protocol/session';
@@ -37,6 +38,7 @@ import { RemoteServer, type HandshakeOffer, type RemoteConnection } from './serv
 import { localAddresses, preferredAddress } from './addresses';
 import { consoleRemoteLogger, deviceRef, errorClass, type RemoteLogger } from './log';
 import { ensureSecretDir, type SecretCrypto } from './secretFile';
+import type { NewActivityEntry } from '../activity/ActivityLog';
 
 // The grace and the socket limit are `@protocol/session`'s, so the Mac and the phone cannot disagree about how long a lock-screen
 // blip may last or how many sockets a reconnect may overlap.
@@ -61,6 +63,12 @@ export interface RemoteServiceOptions {
   /** Publishes the `remote.state` MuxEvent. */
   emit(e: MuxEvent): void;
   notice(level: 'info' | 'warn' | 'error', message: string): void;
+  /**
+   * `Services.activity`. A notice is what the owner sees while they are looking; the feed is what tells them, tomorrow, that a
+   * phone was paired or allowed a terminal while they were away from the desk (ARCHITECTURE §5.15). Optional so a fixture can
+   * leave it out, never omitted in the app.
+   */
+  activity?: { add(entry: NewActivityEntry): unknown };
   /** `services.toolImages.fileFor`, for blob refs. */
   toolImageFile(url: string): Promise<string | undefined>;
   randomBytes?: RandomBytes;
@@ -124,6 +132,11 @@ export class RemoteService {
     const stale = await this.registry.pruneStale(this.now()).catch(() => []);
     if (stale.length > 0) {
       this.o.notice('info', `${stale.length === 1 ? 'A device' : `${stale.length} devices`} had not connected for 30 days, so remote access was revoked.`);
+      // One entry each, and they say why: this is the one revocation the owner did not ask for, so the feed is where they find out
+      // that a phone stopped working rather than guessing at it (§4.3).
+      for (const record of stale) {
+        this.o.activity?.add({ kind: 'device_revoked', text: `Revoked remote access for ${deviceLabel(record.name)} after 30 days without a connection` });
+      }
     }
     if (this.o.settings().remoteEnabled === true) await this.bind();
     else this.emitState();
@@ -296,8 +309,8 @@ export class RemoteService {
       platform: result.claim.device.platform, app: result.claim.device.app,
     });
     this.log({ at: this.now(), event: 'paired', device: deviceRef(record.id), role: 'pair' });
-    // Phase 3 adds the two `ActivityKind`s this also wants; a notice is what the owner sees until then.
     this.o.notice('info', `${record.name || 'A device'} can now control MuxCode from your network.`);
+    this.o.activity?.add({ kind: 'device_paired', text: `Paired ${deviceLabel(record.name)} for remote control` });
     this.attach(pending.conn, pending.channel, pending.session, record, result.claim.device);
     this.emitState();
     return this.state();
@@ -308,7 +321,17 @@ export class RemoteService {
    * that is a security boundary — the phone's biometric prompt is convenience and a speed bump, and the UI must not imply otherwise.
    */
   async setCapabilities(deviceId: string, caps: Partial<RemoteCaps>): Promise<RemoteDeviceView> {
+    const before = this.registry.get(deviceId);
     const record = await this.registry.setCapabilities(deviceId, caps);
+    // Only the bits that went **on**, one entry each, because each one is a separate grant and reads as a sentence on its own.
+    // Turning one off is not logged: a de-escalation the owner made at this keyboard is not something they need reminding of.
+    for (const cap of REMOTE_CAPS) {
+      if (!record.caps[cap] || before?.caps[cap] === true) continue;
+      this.o.activity?.add({
+        kind: 'device_allowed',
+        text: `Allowed “${CAP_LABELS[cap]}” on ${deviceLabel(record.name)} for ${CAP_TTL_HOURS} hours`,
+      });
+    }
     this.emitState();
     const view = this.state().devices.find((d) => d.id === record.id);
     if (!view) throw new Error('That device is not paired with this Mac.');
@@ -328,6 +351,7 @@ export class RemoteService {
     if (record) {
       this.log({ at: this.now(), event: 'revoked', device: deviceRef(deviceId) });
       this.o.notice('info', `${record.name || 'That device'} can no longer control MuxCode.`);
+      this.o.activity?.add({ kind: 'device_revoked', text: `Revoked remote access for ${deviceLabel(record.name)}` });
     }
     this.emitState();
   }
@@ -565,6 +589,17 @@ function deviceInfo(payload: Uint8Array): RemoteDeviceInfo | undefined {
     platform,
     app: typeof o.app === 'string' ? o.app.slice(0, 32) : '',
   };
+}
+
+/** "8 hours" in the activity feed, from the constant the Mac actually arms against, so the sentence cannot drift from the rule. */
+const CAP_TTL_HOURS = Math.round(CAP_TTL_MS / 3_600_000);
+
+/**
+ * What to call a device mid-sentence. The name came from the phone, so it may be empty (`deviceInfo` keeps it bounded and never
+ * lets it be a key); "a device" is what the notices already say in that case.
+ */
+function deviceLabel(name: string): string {
+  return name.trim() === '' ? 'a device' : name.trim();
 }
 
 function pairingMessage(reason: string): string {

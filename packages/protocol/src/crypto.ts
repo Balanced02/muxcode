@@ -240,6 +240,19 @@ export class RecordChannel {
   }
 
   /**
+   * Seal, but only keep it if it fits. A sealed record spends a counter, and the peer refuses the next record as a gap — so a frame the
+   * sender then refuses for being too large would silently desynchronise the channel and surface on the phone as "pair this device again".
+   * Sealing is the only way to know the compressed, padded size, so the nonce is rewound when the answer is "too large".
+   */
+  trySealJson(lane: Lane, value: unknown, maxBytes: number): Uint8Array | undefined {
+    const before = this.sendState.nonce;
+    const record = this.sealJson(lane, value);
+    if (record.length <= maxBytes) return record;
+    this.sendState.setNonce(before);
+    return undefined;
+  }
+
+  /**
    * Open and `JSON.parse`. Throws `NoiseError('malformed')` on a body that is not JSON. That is not a lenient-decoding failure —
    * unknown frame types and unknown fields are absorbed by frames.ts, one layer up — it is a peer that sealed something it should
    * not have, and the caller may drop the frame or close, as it prefers.

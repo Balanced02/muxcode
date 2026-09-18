@@ -6,6 +6,7 @@ import { useAccountsStore } from '../state/accountsStore';
 import { useAppStore } from '../state/appStore';
 import { useBrowserStore } from '../state/browserStore';
 import { useProjectsStore } from '../state/projectsStore';
+import { useRemoteStore } from '../state/remoteStore';
 import { useRoutinesStore } from '../state/routinesStore';
 import { useUiStore } from '../state/uiStore';
 import { useUsageStore } from '../state/usageStore';
@@ -37,6 +38,9 @@ export function applyEventToStores(e: MuxEvent): void {
       return useBrowserStore.getState().applyProfiles(e.profiles);
     case 'browser.status':
       return useBrowserStore.getState().applyStatus(e.status);
+    case 'remote.state':
+      // docs/REMOTE.md §4: the event is Settings › Remote's only source of truth, so an action never writes the state itself.
+      return useRemoteStore.getState().apply(e.state);
     case 'conversation.updated':
       return useProjectsStore.getState().applyConversation(e.conversation);
     case 'notice':
@@ -61,6 +65,7 @@ export async function loadInitialData(): Promise<void> {
     useProjectsStore.getState().load(),
     useRoutinesStore.getState().load(),
     useBrowserStore.getState().load(),
+    useRemoteStore.getState().load(),
   ]);
   const settings = useAppStore.getState().settings;
   if (settings) useUiStore.setState({ rightPanelOpen: settings.rightPanelOpen });

@@ -127,6 +127,47 @@ describe('permissionMode', () => {
     expect(refusal(() => run('yolo'))).toBe('BAD_ARGS');
     expect(refusal(() => run(undefined))).toBe('BAD_ARGS');
   });
+
+  // Creating a session carries a mode too: without this, a device with no capabilities reached bypass by starting a new session in it.
+  describe('conversations:create', () => {
+    const create = (opts: unknown, d = device(), e: GuardEnv = env) =>
+      applyGuard('permissionMode', 'conversations:create', ['proj-1', opts], d, e);
+
+    it('needs the same two gates for bypass as setting the mode does', () => {
+      expect(refusal(() => create({ accountId: 'acc-1', permissionMode: 'bypassPermissions' }))).toBe('NEEDS_CAP');
+      expect(refusal(() => create({ permissionMode: 'bypassPermissions' }, device('bypass'), { now: NOW }))).toBe('REMOTE_DENIED');
+      expect(create({ permissionMode: 'bypassPermissions' }, device('bypass'), { now: NOW, allowBypassPermissions: true }))
+        .toEqual(['proj-1', { permissionMode: 'bypassPermissions' }]);
+    });
+
+    it('lets the ordinary modes and no mode at all through', () => {
+      expect(create({ accountId: 'acc-1' })).toEqual(['proj-1', { accountId: 'acc-1' }]);
+      expect(create(undefined)).toEqual(['proj-1', undefined]);
+      for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']) {
+        expect(create({ permissionMode: mode }), mode).toEqual(['proj-1', { permissionMode: mode }]);
+      }
+      expect(refusal(() => create({ permissionMode: 'yolo' }))).toBe('BAD_ARGS');
+      expect(refusal(() => create('nope'))).toBe('BAD_ARGS');
+    });
+
+    it('needs `write` for a worktree, which creates a branch and a checked-out tree', () => {
+      expect(refusal(() => create({ worktree: { branch: 'feature/berths' } }))).toBe('NEEDS_CAP');
+      expect(create({ worktree: { branch: 'feature/berths' } }, device('write'), { now: NOW }))
+        .toEqual(['proj-1', { worktree: { branch: 'feature/berths' } }]);
+    });
+  });
+});
+
+describe('accountPatch', () => {
+  const run = (patch: unknown) => applyGuard('accountPatch', 'accounts:update', ['acc-1', patch], device(), env);
+
+  it('refuses the fields that write outside the app, and passes the cosmetic ones', () => {
+    // An alias is written into the owner's shell rc file — the write accounts:installShellAlias is `never` for.
+    expect(refusal(() => run({ alias: 'work' }))).toBe('REMOTE_DENIED');
+    expect(refusal(() => run({ configDir: '/Users/alex/.claude-work' }))).toBe('REMOTE_DENIED');
+    expect(run({ color: '#6A9BCC' })).toEqual(['acc-1', { color: '#6A9BCC' }]);
+    expect(refusal(() => run('nope'))).toBe('BAD_ARGS');
+  });
 });
 
 describe('terminalOwned', () => {

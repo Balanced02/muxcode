@@ -2,8 +2,8 @@
 // "+ Connect another account"; B NR8vN "No additional accounts" when there is only one) and Recent activity (icon, text, time).
 
 import {
-  ArrowLeftRight, CalendarClock, CircleAlert, FileText, FolderPlus, GitCommitHorizontal, Hourglass, Plus, SquarePlus, UserCheck, UserMinus, UserPlus,
-  type LucideProps,
+  ArrowLeftRight, CalendarClock, CircleAlert, FileText, FolderPlus, GitCommitHorizontal, Hourglass, MonitorSmartphone, Plus, ShieldCheck, ShieldOff,
+  SquarePlus, UserCheck, UserMinus, UserPlus, type LucideProps,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 import type { ActivityEntry, ActivityKind } from '@shared/models';
@@ -30,6 +30,11 @@ export const ACTIVITY_ICONS: Readonly<Record<ActivityKind, { icon: ComponentType
   limit_hit: { icon: Hourglass, className: 'text-warning' },
   routine_ran: { icon: CalendarClock, className: 'text-primary' },
   account_disconnected: { icon: UserMinus, className: 'text-text-3' },
+  // Remote control (docs/REMOTE.md §4). Arming carries the warning tone the capability switch does: it is the line that lets a
+  // phone write, open a terminal or skip a prompt, and it should read differently from pairing one.
+  device_paired: { icon: MonitorSmartphone, className: 'text-text-3' },
+  device_allowed: { icon: ShieldCheck, className: 'text-warning' },
+  device_revoked: { icon: ShieldOff, className: 'text-text-3' },
 };
 
 const DOT_TONE = {

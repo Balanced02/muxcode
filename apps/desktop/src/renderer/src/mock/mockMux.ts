@@ -5,11 +5,12 @@
 //   gitMock.ts      git.*                                          (renderer-panels)
 //   terminalMock.ts terminal.*                                     (renderer-panels)
 //   handoffMock.ts  previewSwitch/handoffPreview/regenerate/continueOn, usage.rankFor (renderer-switching)
+//   remoteMock.ts   remote.*                                       (renderer-settings)
 //   mockMux.ts      app.*, accounts list/update/refresh/forget/default/mcp, usage.getAll/refresh, projects.*, activity.*, events
 // Scenarios (`?mock=` in the URL, see lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running.
 // Browser-only code: no node/electron imports. It never calls unimplemented shared stubs.
 
-import type { Project, RemoteState } from '@shared/models';
+import type { Project } from '@shared/models';
 import type { MuxApi } from '@shared/ipc';
 import { accountMonogram } from '@shared/accounts';
 import { createMockContext, type MockMuxOptions } from './context';
@@ -21,6 +22,7 @@ import { createTerminalMock } from './terminalMock';
 import { createPromptsMock } from './promptsMock';
 import { createRoutinesMock } from './routinesMock';
 import { createBrowserMock } from './browserMock';
+import { createRemoteMock } from './remoteMock';
 
 export type { MockMuxOptions } from './context';
 export { MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID, MOCK_PROJECT_IDS, MOCK_SCENARIOS, isMockScenario, type MockScenario } from './data';
@@ -28,8 +30,6 @@ export { MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID, MOCK_PROJECT_IDS, MOCK_SCE
 export function createMockMux(o: MockMuxOptions = {}): MuxApi {
   const ctx = createMockContext(o);
   const { data } = ctx;
-
-  let remoteState: RemoteState = { enabled: false, host: '', port: 7845, addresses: [], phase: 'off', devices: [] };
 
   const setupMock = createSetupMock(ctx);
   const sessionMock = createSessionMock(ctx);
@@ -171,20 +171,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
     prompts: createPromptsMock(ctx),
     browser: createBrowserMock(ctx),
     terminal: createTerminalMock(ctx),
-    // Remote control (docs/REMOTE.md): there is no listener in a browser, so the mock is the off state and a pairing flow that
-    // never claims. Settings > Remote lands in Phase 3 and brings the mock it needs with it.
-    remote: {
-      getState: () => ctx.reply(remoteState),
-      setEnabled: (on) => {
-        remoteState = { ...remoteState, enabled: on, phase: on ? 'listening' : 'off', host: on ? '192.168.1.24' : '', port: 7845 };
-        return ctx.reply(remoteState);
-      },
-      beginPairing: () => ctx.reply({ attemptId: 'pair-mock', url: 'muxcode://pair?v=1&h=192.168.1.24&p=7845&s=mock&k=mock', expiresAt: ctx.now() + 90_000 }),
-      confirmPairing: () => ctx.reply(remoteState),
-      devices: () => ctx.reply(remoteState.devices),
-      setCapabilities: () => Promise.reject(new Error('Pair a device on your Mac first')),
-      revokeDevice: () => ctx.reply(undefined),
-    },
+    remote: createRemoteMock(ctx),
 
     onEvent: (cb) => ctx.addListener(cb),
     pathForFile: (file) => (file as File & { path?: string }).path ?? '',

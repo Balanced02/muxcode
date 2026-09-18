@@ -11,6 +11,7 @@
 import type { AppSettings } from '@shared/models';
 import { EXIT_PLAN_MODE_ANSWERS, canonicalJson } from '@shared/permissions';
 import { isDefaultableMode, isPermissionMode } from '@shared/permissionModes';
+import type { PermissionMode } from '@shared/models';
 import type { IpcChannel } from './channels';
 import { RemoteError, isPlainObject } from './frames';
 import { type GuardId, type RemoteCap, type RemoteCapHolder, capActive, capMessage } from './policy';
@@ -82,7 +83,9 @@ export function applyGuard(
     case 'permissionAnswer':
       return permissionAnswer(args, device, env);
     case 'permissionMode':
-      return permissionMode(args, device, env);
+      return permissionMode(ch, args, device, env);
+    case 'accountPatch':
+      return accountPatch(args);
     case 'terminalOwned':
       return terminalOwned(args, env);
     case 'pageLimit':
@@ -132,15 +135,49 @@ function permissionAnswer(args: readonly unknown[], device: RemoteCapHolder, env
   return [...args];
 }
 
-function permissionMode(args: readonly unknown[], device: RemoteCapHolder, env: GuardEnv): unknown[] {
+/**
+ * Every channel that can carry a permission mode, not only the one that sets it: creating a session takes a mode too, and that path would
+ * otherwise reach bypass without the capability the guard exists to require. A session created remotely may also ask for a worktree, which
+ * writes branches and a checked-out tree, so that needs `write`.
+ */
+function permissionMode(ch: IpcChannel, args: readonly unknown[], device: RemoteCapHolder, env: GuardEnv): unknown[] {
+  if (ch === 'conversations:create') {
+    const opts = args[1];
+    if (opts !== undefined && !isPlainObject(opts)) throw new RemoteError('BAD_ARGS', 'That call needs an options object.');
+    if (isPlainObject(opts) && opts.worktree !== undefined && opts.worktree !== null) requireCap(device, 'write', env);
+    const asked = isPlainObject(opts) ? opts.permissionMode : undefined;
+    // No mode named: the Mac's own default applies, which is the same as asking from the app.
+    if (asked === undefined) return [...args];
+    if (!isPermissionMode(asked)) throw new RemoteError('BAD_ARGS', 'That is not a permission mode.');
+    requireBypassGates(asked, device, env);
+    return [...args];
+  }
   const mode = args[1];
   if (!isPermissionMode(mode)) throw new RemoteError('BAD_ARGS', 'That is not a permission mode.');
-  // dontAsk maps to *deny* at runtime (shared/permissionModes.ts), so it only ever increases safety: free, like the other modes.
-  if (mode !== 'bypassPermissions') return [...args];
+  requireBypassGates(mode, device, env);
+  return [...args];
+}
+
+/** dontAsk maps to *deny* at runtime (shared/permissionModes.ts), so it only ever increases safety: free, like the other modes. */
+function requireBypassGates(mode: PermissionMode, device: RemoteCapHolder, env: GuardEnv): void {
+  if (mode !== 'bypassPermissions') return;
   requireCap(device, 'bypass', env);
   // Both gates, and no new AppSettings key: the device's `bypass` capability sits on top of the Mac's existing opt-in.
   if (env.allowBypassPermissions !== true) {
     throw new RemoteError('REMOTE_DENIED', 'Bypass mode is off for this Mac. Turn it on in Settings on your Mac first.');
+  }
+}
+
+/**
+ * An account's colour and tier weight are cosmetic, but its alias is written into the owner's shell rc file — the very write
+ * `accounts:installShellAlias` is `never` for. Nothing else about an account may be changed from a phone either.
+ */
+function accountPatch(args: readonly unknown[]): unknown[] {
+  const patch = args[1];
+  if (!isPlainObject(patch)) throw new RemoteError('BAD_ARGS', 'That call needs a patch object.');
+  const LOCAL_ONLY = new Set(['alias', 'configDir', 'label']);
+  for (const key of Object.keys(patch)) {
+    if (LOCAL_ONLY.has(key)) throw new RemoteError('REMOTE_DENIED', `"${key}" can only be changed on your Mac.`);
   }
   return [...args];
 }

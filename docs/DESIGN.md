@@ -619,6 +619,64 @@ profile opens pages already signed in, in its own tabs, and asks once per site. 
   - Row "Agent browser for new sessions" / "New sessions start with this profile. None starts them without the agent browser." with a 240
     Select (None + profiles), disabled without profiles.
 
+### 6.15 Settings › Remote control (MuxCode addition; docs/REMOTE.md §4 · §6, ARCHITECTURE §5.20)
+A section in Settings, in the design language (no .pen artboard), between Browser and Appearance: the LAN listener, pairing a phone, and what each
+paired device is allowed to do. `docs/REMOTE.md` is the contract and this is only how it looks — but three things in it are UI decisions, and the
+copy must never soften them: the six digits are **compared, not secret**; the capability armed here is the control and the phone's Face ID is not
+(§3.4); and while the app on the phone is closed, **nothing reaches it at all** (§6).
+- **Section** (`remote-section`, label "Remote control" over a bordered card of rows):
+  - **Master switch** (`remote-switch`): "Remote control" 13/500 with "Your phone can control MuxCode over this Wi-Fi network. Nothing leaves your
+    network." It follows `remote.state` and never the click: disabled while the call is in flight, and a refusal is an error notice that leaves it
+    where it was. Off unbinds the socket, so the row below it goes quiet rather than saying "refusing".
+  - **State line** (`remote-address`), one of four: a `text-3` dot and "Off. Nothing is listening, so no phone can reach this Mac."; a 13 px spinner
+    and "Starting…"; a `success` dot, "Listening on" and the mono `192.168.1.24:7845`; or the reason in `error` ("The remote listener could not
+    start.") over "Nothing is listening, so no phone can reach this Mac. Another app may already be using port `7845`; turning remote control off
+    and on again tries once more." A multi-homed Mac adds 11.5 `text-3`: "Also reachable at `10.0.0.8:7845`. Give this Mac a fixed address on your
+    router and it stops moving."
+  - **What it is and is not**, 11.5 `text-3`, directly under the state and shown once: "Only devices on this Wi-Fi network can reach this Mac, and
+    alerts reach your phone only while its app is open and connected — there is no push notification, so a session waiting for you simply waits."
+  - **Pair a device** row: a secondary **Pair a device** (`remote-pair`, QR icon) with "Show a code for 90 seconds, scan it with MuxCode on your
+    phone, then type the six digits it shows. A new device can read your sessions and send prompts, and nothing more until you allow it below."
+    Disabled unless the listener is listening, where the line reads "Turn remote control on first: there is nothing for a phone to connect to yet."
+  - **Paired devices** (`remote-devices`): "Paired devices" with "N of 8" in 11.5 `text-3` beside it, then "Each device reads your sessions and sends
+    prompts. Everything below that is off until you allow it, and turns itself off again after 8 hours." Empty: "No devices yet."
+- **Pair a device dialog** (`remote-pair-dialog`; form Dialog, 480, centred, "Pair a device"). It opens first and asks for a code second, so a refusal
+  lands where the owner is looking. Four states, because all four happen:
+  - **Waiting:** the QR (`remote-qr`) at 240 px with the 4-module quiet zone, **always dark-on-white in both themes** (a QR inverted for dark mode is
+    one a camera struggles with), drawn in the renderer from `RemotePairingInvite.url` — no image crosses IPC. Under it "Scan it with MuxCode on your
+    phone. This code works for **1:24**.", then "Or type `192.168.1.24:7845` into the app on your phone." in 11.5 `text-3`, then a `surface-2` note:
+    "Don't show this code on a screen share, and don't pair on a network you don't control. It only works on this network, and only for the next
+    minute and a half." The QR re-renders on the live address if the Mac's address changes mid-window (§2.2); the key and the psk in it never change.
+  - **A device has scanned it:** a `surface-2` card with the device name 13/500 over "iOS · MuxCode 1.0.3 (42) · connected from `192.168.1.31`" —
+    the address is what a LAN gives us in place of the relay's observed region. Then the six-digit field (`remote-sas`): mono 22/0.34em, 190 × 46,
+    digits only, **never masked and never called a password**, labelled "Your phone is showing six digits. Type them here. They aren't a password and
+    nothing about them is secret — they only have to match, which is what proves this is the device in your hand." Under it: "If that name or address
+    isn't your phone, choose **Don't pair**: someone else on this network scanned the code. Digits that don't match end this attempt, which is the
+    right ending." Actions: ghost **Don't pair** and primary **Confirm** (`remote-confirm`, disabled under six digits). The countdown keeps running in
+    11.5 `text-4`. **The Mac never renders the digits**: showing them would make this compare-and-tap, which is the thing people confirm without looking.
+  - **Ended** — expired, mismatched, or refused: a `warning` triangle (`error` shield for a mismatch) over main's own sentence in `role="alert"`, then
+    either "A code lasts 90 seconds and can be used once. Show a new one when your phone is ready to scan." or, for a mismatch, "Nothing was paired and
+    the code is spent. If your phone was showing different digits, something else on this network scanned the code — worth knowing, and worth pairing
+    again only once you trust the network." Actions: **Close** and primary **Show a new code**.
+  - **Closing it ends the window.** §4.1 only allows a pairing window while the owner is at the Mac with this dialog open, so Cancel, Don't pair and
+    Esc all spend the attempt rather than leaving 90 unattended seconds of it running.
+- **Device row** (`remote-device`, rows of the `remote-devices` list): a 14 px phone icon, the name 13/500, then either a `success` **Connected** badge
+  or "Last seen 18 min ago" / "Not connected yet" in 11.5 `text-3`, and a small danger **Revoke** (`remote-revoke`) on the right. Meta line, 11.5
+  `text-3`: "iOS · MuxCode 1.0.3 (42) · paired Tuesday". An arming that ran out adds a `warning` line: "What you allowed has run out, so this device is
+  back to reading sessions and sending prompts."
+  - **The four capabilities**, in an inset box, each a switch (`remote-cap-write` · `-shell` · `-bypass` · `-rules`) with its name 12.5/500 and one
+    honest line: Files and Git "Write and delete files, commit, remove worktrees, and add or remove projects."; Terminals "Open a terminal on this Mac
+    and type into it. The most dangerous one: leave it off unless you are using it."; Bypass mode "Let a session skip every permission prompt. It also
+    needs bypass mode allowed in Settings › Permissions."; Permission rules "Answer “Always allow”, which writes a lasting permission rule into that
+    account's profile." An armed one shows "Turns off in 5h 58m" beside its name; a bit whose shared countdown has passed reads **off**, because that
+    is what the policy gate says.
+  - **Arming asks first** (§3.4's gate, and the whole of it here — there is no local unlock to ask for): a confirmation "Allow “Terminals” on Alex's
+    iPhone?" with the capability's line plus "It turns itself off 8 hours from now, and anyone holding that phone can use it until then.", danger-toned
+    for Terminals and Bypass mode, which add "A phone that is lost or stolen with this on is a shell on this Mac: the phone's own Face ID is
+    convenience, not the control." **Allow it**. Turning one off never asks.
+  - **Revoke** confirms in danger tone: "Revoke Alex's iPhone?" / "Its key is deleted here and now, and its connection closes. There is nothing to wait
+    out: it can only come back by pairing again at this Mac. Your sessions, files and accounts are untouched." / **Revoke device**.
+
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
 - Streaming text appears without layout jumps. Tool rows show a small spinner while running.

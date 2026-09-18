@@ -19,6 +19,7 @@ import type {
   McpServerInfo,
   Project,
   RecentRepo,
+  RemoteState,
   Segment,
   UsageSnapshot,
   WorktreeInfo,
@@ -52,6 +53,10 @@ export const MOCK_CHROME_CONVERSATION_ID = 'conv-onboarding-copy';
 /** Agent browser profiles (§5.19): conv-calendar-import drives "Harbor tools". */
 export const MOCK_BROWSER_PROFILE_IDS = { harborTools: 'bprof-harbor-tools', clientPortal: 'bprof-client-portal' } as const;
 export const MOCK_BROWSER_CONVERSATION_ID = 'conv-calendar-import';
+/** Paired remote devices (remoteMock, docs/REMOTE.md §4.3). Placeholder names, like every other name in here. */
+export const MOCK_REMOTE_DEVICE_IDS = { phone: 'dev-alex-iphone', tablet: 'dev-alex-pixel' } as const;
+/** REMOTE_DEFAULT_PORT, restated rather than imported so the mock stays free of the crypto package. */
+export const MOCK_REMOTE_PORT = 7845;
 
 export interface MockData {
   scenario: MockScenario;
@@ -78,6 +83,8 @@ export interface MockData {
   /** Agent browser profiles and their Chrome state (browserMock, §5.19). */
   browserProfiles: BrowserProfile[];
   browserStatuses: Map<string, BrowserProfileStatus>;
+  /** Remote control as Settings › Remote renders it (remoteMock, docs/REMOTE.md §4): the listener, the attempt and the devices. */
+  remote: RemoteState;
 }
 
 export const mcp = (source: McpServerInfo['source'], ...names: string[]): McpServerInfo[] => names.map((name) => ({ name, source }));
@@ -475,8 +482,27 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     }));
   }
 
+  // Remote control starts off, because that is how the app ships: the listener is not bound until the owner turns it on
+  // (REMOTE.md §4.3). The two devices stay listed either way — they live in the registry, not in the socket.
+  const remote: RemoteState = {
+    enabled: false, host: '', port: MOCK_REMOTE_PORT, addresses: [], phase: 'off',
+    devices: [
+      {
+        id: MOCK_REMOTE_DEVICE_IDS.phone, name: "Alex's iPhone", platform: 'ios', app: '1.0.3 (42)',
+        pairedAt: t0 - 9 * DAY, lastSeenAt: t0 - 40_000, connected: true, notify: true,
+        // One device with a capability armed, so the countdown and the honest warning are visible in the mock (§3.4).
+        caps: { write: true, shell: false, bypass: false, rules: false }, capsUntil: t0 + 6 * HOUR,
+      },
+      {
+        id: MOCK_REMOTE_DEVICE_IDS.tablet, name: "Alex's Pixel", platform: 'android', app: '1.0.3 (42)',
+        pairedAt: t0 - 21 * DAY, lastSeenAt: t0 - 2 * DAY, connected: false, notify: true,
+        caps: { write: false, shell: false, bypass: false, rules: false },
+      },
+    ],
+  };
+
   return {
     scenario, settings, binary, git, models, accounts, machineProfiles, usage, projects, conversations, items, discovered, live,
-    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts: new Map(), browserProfiles, browserStatuses,
+    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts: new Map(), browserProfiles, browserStatuses, remote,
   };
 }

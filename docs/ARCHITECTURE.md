@@ -85,7 +85,18 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     ipc/register.ts           registerIpc (one handle per channel, trusted-sender check), createEventSender
     ipc/dispatch.ts           dispatchChannel: the one channel -> handler router, used by registerIpc and by remote/
     ipc/handlers.ts           MuxHandlers from the services (guards, per-window git watch refs / terminals)
+    remote/RemoteService.ts   Services.remote: the identity, the registry, the pairing window, the listener, one session per
+                              connection, and the `remote.state` event (§5.20, docs/REMOTE.md §5.1)
+    remote/server.ts          the `ws` listener: the dual-stack bind and its ephemeral fallback, the private-address allowlist,
+                              the connection id and the close codes
+    remote/RemoteSession.ts   one connection: the event pipeline, the request path, blob chunks, which lanes yield
     remote/dispatch.ts        a paired device's { ch, args } -> REMOTE_POLICY + the guards -> dispatchChannel (docs/REMOTE.md)
+    remote/identity.ts        the Mac's Noise static key pair, encrypted through ElectronBindings.encryptSecret
+    remote/devices.ts         the paired devices: the pinned key, the four capabilities and the expiry they share (devices.enc)
+    remote/pairing.ts         the 90-second single-use window, the claim, and the six digits the owner types
+    remote/addresses.ts       the private-address allowlist, and the address the pairing QR carries
+    remote/blobs.ts           muxblob:// refs (tool images) served per connection
+    remote/secretFile.ts      0600-in-0700 encrypted files; remote/log.ts the structured log (no bodies, no names)
     git/gitBinary.ts          resolve the git binary from the login-shell PATH (skip Apple's /usr/bin/git stub)
     paths.ts                  home/userData/probe/login dirs (honours MUXCODE_HOME, MUXCODE_USER_DATA)
     processGroup.ts           killProcessGroup(pid, signal): kill(-pid) for the CLI's and ptys' process groups
@@ -137,6 +148,8 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     src/mock/mockChat.ts      scripted conversation frames for the mock
     src/state/*.ts            zustand stores
     src/components/…          UI (§6)
+tools/remote-probe.ts         the headless phone: pairs, prints the six digits, reconnects, streams a transcript (docs/REMOTE.md
+                              §7). Run with `npm run probe -w apps/desktop`; tools/ts-aliases.mjs lets node run it from source
 tests/                        (apps/desktop/tests)
   fixtures/fake-claude.mjs    protocol-speaking fake CLI (§7)
   fixtures/fake-claude.smoke.mjs  plain-node self-test of the fake: `node tests/fixtures/fake-claude.smoke.mjs [filter]`
@@ -146,6 +159,7 @@ tests/                        (apps/desktop/tests)
   unit/shared/*.test.ts       pure shared helpers (accounts.ts, …)
   unit/**/*.test.ts           typechecked by tsconfig.node.json
   unit/renderer/**/*.test.ts  renderer-side unit tests, typechecked by tsconfig.web.json (DOM lib)
+  integration/remote/*.test.ts remote control over a real socket, with tools/remote-probe.ts as the phone (§5.20)
   e2e/*.spec.ts
   live/*.test.ts              opt-in real-account tests
 scripts/check-native.cjs      node-pty load + spawn check under Electron's ABI
@@ -156,7 +170,7 @@ vite.renderer.config.ts       standalone renderer (plain browser + mock): `npm r
 See `docs/BUILD-NOTES.md` for pinned versions, native-module and binary-resolution notes.
 
 App data dir: `~/Library/Application Support/MuxCode/` (`app.setName('MuxCode')`), holding `accounts.json`, `projects.json`,
-`conversations.json`, `settings.json`, `activity.json`, `browser-profiles.json`, `browser-profiles/<id>/` (agent browser Chrome folders, §5.19), `cache/tool-images/`, `login/` (per-attempt BROWSER helper scripts + url files), `probe/` (fixed probe cwd), and `logs/`.
+`conversations.json`, `settings.json`, `activity.json`, `browser-profiles.json`, `browser-profiles/<id>/` (agent browser Chrome folders, §5.19), `cache/tool-images/`, `login/` (per-attempt BROWSER helper scripts + url files), `probe/` (fixed probe cwd), `remote/` (0700; `identity.enc` and `devices.enc`, both encrypted with `safeStorage`, §5.20), and `logs/`.
 Worktrees the app creates live under `settings.worktreesRoot` (default `~/.muxcode/worktrees/<repo>/<branch-slug>`), outside the data dir.
 
 **Naming.** "Project" in the UI (DESIGN §0 R1; earlier designs said "Workspace") is `Project` in code (the route is still `#/w/<projectId>`,
@@ -493,7 +507,8 @@ export interface SessionSummary {
 
 export type ActivityKind =
   | 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created'
-  | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran';   // routine_ran: a routine started a session (§5.17)
+  | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran'   // routine_ran: a routine started a session (§5.17)
+  | 'device_paired' | 'device_allowed' | 'device_revoked';   // remote control: what a phone was granted, and when (§5.20)
 export interface ActivityEntry {
   id: string; ts: number;
   kind: ActivityKind;
@@ -559,6 +574,8 @@ export interface AppSettings {
   reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
   rightPanelOpen: boolean;         // default true
   offerShellAliases: boolean;      // default true
+  remoteEnabled?: boolean;         // default false: the LAN listener is bound only while this is on (§5.20, docs/REMOTE.md §4.3)
+  remotePort?: number;             // default 7845; an ephemeral port is used instead when that one is taken (docs/REMOTE.md §2.2)
 }
 
 export interface AppInfo {
@@ -1076,6 +1093,48 @@ Types only (`import type` from the SDK, nothing bundled). Decode leniently: ever
   set_permission_mode, set_model, get_usage, get_context_usage, rename_session `{title, source?, session_id?}`, mcp_status), `InitializeResponse`,
   `CanUseToolRequest`, `CanUseToolResponse`, `RateLimitInfoWire` (`SDKRateLimitInfo` + `unifiedWindows`, `rateLimitGraceActive`), `RateLimitEventFrame`,
   `SystemInitFrame` (`session_id`, `cwd`, `model?`, `permissionMode?`, `mcp_servers?: {name, status}[]`, `claude_code_version?`, `apiKeySource?`, `memory_paths?`; TF 5.3).
+
+### 4c. Remote control over IPC (`shared/models.ts`, the `remote` group)
+
+**`docs/REMOTE.md` is the contract for the wire itself** — the frames, the policy entry every IPC channel has, the guards, the two Noise
+handshakes, the record layer and the six digits. None of that appears here: a phone never touches `window.mux`, and this section is
+only what *the Mac's own renderer* asks about the feature (§5.20 is the main-process half, §6.15 of DESIGN is the UI).
+
+```ts
+export type RemoteCap = 'write' | 'shell' | 'bypass' | 'rules';       // armed per device at the Mac; all four default off
+export type RemoteCaps = Readonly<Record<RemoteCap, boolean>>;
+export interface RemoteDeviceInfo { id: string; name: string; platform: 'ios' | 'android'; app: string }   // how a phone introduces itself
+export interface RemoteDeviceView {                                   // a paired device; never a key, a token or a push ref
+  id; name; platform: 'ios' | 'android'; app?: string;                // app: the phone build it last connected with
+  pairedAt: number; lastSeenAt?: number; connected: boolean;          // connected = a socket is open right now
+  caps: RemoteCaps; capsUntil?: number;                               // the single expiry every armed capability shares (8 h)
+  notify: boolean; revokedAt?: number;
+}
+export interface RemotePairingState {                                 // the attempt in flight; step 2 of the dialog renders from it
+  attemptId: string; expiresAt: number;
+  claim?: { device: RemoteDeviceInfo; from?: string };                // set once a device has driven the pairing handshake to the end
+}
+export interface RemoteState {                                        // what Settings renders and what `remote.state` carries
+  enabled: boolean;                                                   // AppSettings.remoteEnabled: off means the socket is not bound
+  host: string; port: number; addresses: string[];                    // '' / [] while not listening; port may be the ephemeral fallback
+  phase: 'off' | 'starting' | 'listening' | 'error';
+  devices: RemoteDeviceView[]; lastError?: string; pairing?: RemotePairingState;
+}
+export interface RemotePairingInvite { attemptId: string; url: string; expiresAt: number }   // `muxcode://pair?v=1&h=&p=&s=&k=`
+```
+
+- **The seven channels** are listed in §4 above, and **every one of them is `never` in `REMOTE_POLICY`**: a stolen phone can neither
+  pair a second device nor arm its own capability (REMOTE.md §1.4). They only ever run for a window on the Mac.
+- **`remote.state` is the truth.** Main emits one on every change — binding, a device connecting or going, a claim arriving, a
+  capability armed or expired, a revocation — and the renderer's store applies it rather than predicting it (§6.15). The two
+  expiries are applied **lazily**, so no event announces the moment a pairing window or an 8-hour countdown runs out; a countdown on
+  screen ticks on the renderer's own clock.
+- **The six digits are never in any of this.** They live in `main/remote/pairing.ts` and go nowhere: not into `RemotePairingState`,
+  not into a reply, not into a log. The Mac shows a *field*, the phone shows the digits, and the owner types them (REMOTE.md §4.2).
+- **The QR is drawn in the renderer** from `RemotePairingInvite.url`, so no image crosses IPC. The URL carries the Mac's *public*
+  static key and a psk that is fresh per attempt and never persisted.
+- **Activity.** Pairing, arming and revoking each add an `ActivityEntry` (`device_paired`, `device_allowed`, `device_revoked`; §2,
+  §5.15), so the feed answers "what did I let that phone do, and when" after the notice has gone.
 
 ---
 
@@ -2363,6 +2422,10 @@ terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: se
 routines = RoutineService{ JsonStore routines.json, sessions (create / send / liveState), accounts.list, store.listProjects, usage.getAll,
                            activity, notifier }   → load(); start() in Services.start(); stop() + flush() in dispose()
 prompts  = PromptHistory{ JsonStore prompt-history.json }   → load(); flush() in dispose(); projects.remove → forgetProject(id)
+remote   = RemoteService{ userData, appVersion, settings, updateSettings, crypto: electron.encryptSecret/decryptSecret, handlers:
+                          handlersFor, releaseOwner, scopeFor, onEvent, emit: send, notice, activity, toolImageFile }   (§5.20)
+                          → start() in Services.start() (never awaited: a listener that cannot bind must not hold up the window);
+                          dispose() FIRST in dispose(), so every phone is told why before its socket goes
 ```
 
 **Events** (all into one stream; `index.ts` forwards it with `createEventSender(() => every window's webContents)`): AccountService
@@ -2371,7 +2434,10 @@ ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → 
 is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.refresh(accountId)`; GitService
 `'changed'` → `git.changed`; ActivityLog `'added'` → `activity.added`; startup conditions → `notice` (a missing claude binary: `error`; git
 missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent on every window load). RoutineService `'changed'` →
-`routines.changed`. BrowserProfiles `'changed'` → `browser.profiles`; AgentBrowser `'status'` → `browser.status`. `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a slot missed while asleep runs once). Native menu → `menu` (§4).
+`routines.changed`. BrowserProfiles `'changed'` → `browser.profiles`; AgentBrowser `'status'` → `browser.status`. RemoteService → `remote.state`
+on every change of the listener, the pairing window or a device (§4c). `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a
+slot missed while asleep runs once); `powerMonitor 'suspend'`/`'resume'` also stop and restart the remote listener, each phone told which it was.
+Native menu → `menu` (§4).
 
 **Guards** (`ipc/handlers.ts`): cwd guard for `git.status/diff/commit/branches/watch`, `files.*` and `accounts.mcpServers(…, cwd)`: the cwd
 must equal a `Project.path` or a `Conversation.cwd` (archived included), else "Not a MuxCode project or session folder: <cwd>";
@@ -2688,8 +2754,9 @@ export class ActivityLog extends EventEmitter {   // emits 'added' (ActivityEntr
 }
 ```
 Who logs: SessionManager (`session_created`, `account_switched`, `handoff_summarised`, `limit_hit`), AccountService (`account_connected`,
-`account_disconnected`), the IPC glue (`workspace_created` on projects.add/clone, `committed` on a successful git.commit). Texts follow
-DESIGN §6.4 ("Switched Harbor to claude-work", "Connected claude-client", "Created workspace Lumen Studio").
+`account_disconnected`), the IPC glue (`workspace_created` on projects.add/clone, `committed` on a successful git.commit), RemoteService
+(`device_paired`, `device_allowed`, `device_revoked`; §5.20). Texts follow DESIGN §6.4 ("Switched Harbor to claude-work", "Connected
+claude-client", "Created workspace Lumen Studio", "Paired Alex's iPhone for remote control").
 
 ### 5.16 Handoff (`sessions/handoff.ts`)
 ```ts
@@ -3005,6 +3072,52 @@ its own capability (REMOTE.md §1.4).
 
 **Owner scopes.** A device's handlers are `handlersFor('remote:<deviceId>')`, so its git watches and terminals are its own and
 `releaseOwner` cleans them up — after a **90-second grace**, so a lock-screen blip does not kill a pty. Revocation releases at once.
+
+```ts
+// RemoteService — the surface the rest of the app sees. Everything else in remote/ is reached through it.
+export class RemoteService {
+  constructor(o: RemoteServiceOptions);   // settings/updateSettings, crypto (safeStorage), handlers, releaseOwner, scopeFor,
+                                          // onEvent, emit, notice, activity, toolImageFile; randomBytes/now/log are test seams
+  start(): Promise<void>;                 // load the registry, expire capabilities, revoke the 30-days-idle, bind when enabled
+  setEnabled(on: boolean): Promise<RemoteState>;   // the master switch; off says `bye` to every phone, then unbinds
+  suspend(): Promise<void>; resume(): Promise<void>;   // powerMonitor: "Your Mac went to sleep" rather than a dropped socket
+  state(): RemoteState; devices(): RemoteDeviceView[];
+  beginPairing(): RemotePairingInvite;    // opens the 90 s window, replacing any open one; throws when not listening
+  confirmPairing(attemptId: string, sas: string): Promise<RemoteState>;   // enrols on a match; spends the attempt either way
+  setCapabilities(deviceId: string, caps: Partial<RemoteCaps>): Promise<RemoteDeviceView>;
+  revokeDevice(deviceId: string): Promise<void>;
+  dispose(): Promise<void>;               // `bye{quit}` to every phone, unbind, release every remote owner scope
+}
+```
+
+**The pieces, and the one rule each carries.**
+- **`identity.ts`** — the Mac's X25519 static key pair, generated once and stored encrypted. A *new* identity with devices still in
+  the registry means the blob was lost, so every pin is stale: the owner is told to pair again rather than left reading an
+  authentication failure.
+- **`devices.ts`** — one record per device: the pinned public key, the name the phone gave, the four capabilities and the single
+  expiry they share. Encrypted, never plaintext. `findByStaticKey` returns nothing for a **revoked** key exactly as for an unknown
+  one, so the handshake dies at the same byte and a scanner learns nothing. A record with a capability set and no expiry reads as
+  no capabilities at all: it fails closed.
+- **`pairing.ts`** — one attempt at a time, 90 seconds, single use, and it exists only while the owner has the dialog open. The psk
+  is fresh per attempt, lives in memory, and is wiped when the attempt ends. The six digits stay in this module.
+- **`server.ts`** — binds `::` with an ephemeral fallback when the port is taken, refuses any peer that is not on a private address
+  **before** the handshake, writes the connection id that both prologues bind to, and closes with the codes of REMOTE.md §2.2.
+- **`RemoteSession.ts`** — one live connection: `hello`/`welcome`, the subscription, the event pipeline, the request path with its
+  token buckets and `msgId` replay, blob chunks, and `bye`.
+- **`RemoteService`** — the only place policy meets crypto: which psk is live, which static keys are enrolled, and what an unknown
+  key is told (nothing).
+
+**Phases and the state event.** `phase` runs `off -> starting -> listening`, or `error` with a sentence the section shows; every
+transition, connection, claim, arming and revocation emits `remote.state` (§4c). Both expiries are applied lazily — on read — so
+nothing depends on a timer having fired, and no event marks the moment either runs out.
+
+**What the owner sees.** A `notice` for what is happening now (a device paired, a device revoked, the port fallback, an identity
+that was lost, the 30-days-idle sweep) **and** an activity entry for the three that are grants: `device_paired`, `device_allowed`,
+`device_revoked` (§5.15). The notice is for the person at the desk; the feed is for the person who was not.
+
+**How it is tested.** `tests/integration/remote/*` drives the real service over a real socket with `tools/remote-probe.ts` — the
+headless phone the owner can run — as the device, on an injectable clock where a deadline is tens of seconds; the E2E journey
+`14-remote-pairing.spec.ts` pairs that same probe against the built app through the UI.
 
 ---
 
@@ -3770,3 +3883,21 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   MCP server and the tools; §6 the Browser chip (replacing the Chrome chip: `BrowserIndicator`), Settings › Browser profiles, agent browser
   tool rows, the mock; §7 the fake CLI's SDK MCP servers, `browser` scenario and permission log. TF 5.14: SDK MCP servers on CLI 2.1.273 and
   launching Chrome for agents. DESIGN §5 and §6.14.
+
+### 9.13 Remote control from a phone, phases 0–3 (LAN-only)
+- **`docs/REMOTE.md` is the contract** and the only place the wire is specified: the frames, the policy entry every IPC channel has, the
+  argument guards, coalescing, deltas, projection, blobs, both Noise handshakes (XXpsk0 to pair, IK to reconnect), the record layer,
+  the six-digit SAS and the pairing invite. It is **LAN-only**: `ws://` on the local network, Noise above it, no relay, no hosted
+  service, no push.
+- §1 `packages/protocol` (`@muxcode/protocol`), `main/remote/*`, `tools/remote-probe.ts` + `tools/ts-aliases.mjs`,
+  `tests/integration/remote/*`, the `remote/` data dir (`identity.enc`, `devices.enc`); §2 `RemoteCap(s)`, `RemoteDeviceInfo`,
+  `RemoteDeviceView`, `RemotePairingState`, `RemoteState`, `RemotePairingInvite`, `AppSettings.remoteEnabled` / `remotePort`, and the
+  `ActivityKind`s `device_paired` / `device_allowed` / `device_revoked`; §4 the `remote` group (7 channels) and the `remote.state`
+  event; **§4c** what the Mac's own renderer sees; §5.10 `ElectronBindings.encryptSecret` / `decryptSecret`, `Services.remote`, the
+  service graph, the events and the quit sequence (remote first, so every phone gets a `bye`); §5.15 RemoteService as a writer of the
+  feed; **§5.20** the main-process modules; §6 Settings › Remote control and the mock. DESIGN §6.15.
+- Phases: **0** the wire contract and a loopback bridge · **1** the LAN transport and the Noise layer · **2** the Mac listens, and the
+  headless probe proves it over a real socket · **3** the owner pairs a device from the real app (the section, the QR, the six digits
+  typed at the Mac, the capability switches, revoke), with journey `14-remote-pairing.spec.ts` driving the probe against the built app.
+- Not built yet: the mobile app (`apps/mobile`), and nothing about this reaches the phone while its app is closed — there is no push,
+  by design (REMOTE.md §6).

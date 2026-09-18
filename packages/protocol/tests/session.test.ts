@@ -218,6 +218,24 @@ describe('frames', () => {
       .toEqual({ code: REMOTE_CLOSE.TOO_LARGE, reason: 'frame-too-large' });
     expect(caught(() => phone.receive(new Uint8Array(101))).code).toBe(REMOTE_CLOSE.TOO_LARGE);
   });
+
+  it('spends no counter on the frame it refused, so the channel survives it', () => {
+    const clock = fakeClock();
+    // Records pad to a 256-byte bucket, so the cap has to leave room for a small frame while still refusing the big one.
+    const { mac, phone } = openPair(clock, { maxFrameBytes: 600 });
+    phone.receive(mac.send({ t: 'pong', n: 1 }));
+    // The Mac tries to send something too large. Sealing consumes a nonce; if it were not rewound, the peer would read the NEXT record
+    // as a gap and close the connection with "pair this device again" — a refused frame must cost only that frame.
+    // Pseudo-random text (a plain LCG, so the test stays deterministic): a repeating pattern would deflate back under the cap.
+    let seed = 1;
+    const bulky = Array.from({ length: 4_000 }, () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return String.fromCharCode(33 + (seed % 90));
+    }).join('');
+    expect(caught(() => mac.send({ t: 'term', terminalId: 'term-1', data: bulky })).close)
+      .toEqual({ code: REMOTE_CLOSE.TOO_LARGE, reason: 'frame-too-large' });
+    expect(phone.receive(mac.send({ t: 'pong', n: 2 })).frame).toEqual({ t: 'pong', n: 2 });
+  });
 });
 
 describe('the heartbeat', () => {

@@ -1,6 +1,7 @@
 // Settings (AppSettings via appStore.updateSettings, in the DESIGN §4 language: section labels over bordered cards of rows):
 // Claude Code binary (source, versions, warning) · usage polling + warning threshold · safety (cross-organisation confirmation) ·
-// defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · appearance ·
+// defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · browser ·
+// remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance ·
 // about (version, data folder) + re-run setup.
 
 import { FolderOpen, FolderPlus, RefreshCw, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
@@ -25,6 +26,7 @@ import { Select } from '../ui/Select';
 import { Banner, EmptyState, Skeleton } from '../ui/Surfaces';
 import { BackButton } from '../layout/BackButton';
 import { BrowserProfilesSection } from './BrowserProfilesSection';
+import { RemoteSection } from './RemoteSection';
 
 const FIRST_AVAILABLE = '__first_available__';
 
@@ -147,6 +149,8 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
           </Row>
           <BrowserProfilesSection settings={settings} />
         </Section>
+
+        <RemoteSection />
 
         <Section title="Appearance">
           <Row label="Theme" description="System follows the macOS appearance. Light and Dark keep MuxCode in one theme.">

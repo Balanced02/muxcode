@@ -313,7 +313,8 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
 
   // ---- accounts ----------------------------------------------------------------------------------------------------------------
   'accounts:list': { mode: 'equal' },
-  'accounts:update': { mode: 'equal', a: () => [f.personalId, { alias: 'personal' }] },
+  // An alias rewrites the owner's shell rc file, so the accountPatch guard refuses it remotely; the cosmetic fields pass.
+  'accounts:update': { mode: 'equal', a: () => [f.personalId, { color: '#6A9BCC' }] },
   'accounts:refresh': { mode: 'ok', a: () => [f.personalId] },
   'accounts:setDefault': { mode: 'equal', a: () => [f.personalId] },
   'accounts:mcpServers': { mode: 'equal', a: () => [f.personalId, f.projectPath] },
@@ -402,14 +403,7 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
   'activity:list': { mode: 'equal', a: () => [5] },
 
   'routines:list': { mode: 'equal' },
-  'routines:create': {
-    mode: 'ok',
-    a: () => [{
-      name: 'Evening digest', prompt: 'Summarise what changed today', projectId: f.projectId, accountId: f.personalId,
-      permissionMode: 'acceptEdits', schedule: { kind: 'weekdays', time: '18:00' }, enabled: false,
-    }],
-  },
-  'routines:update': { mode: 'ok', a: () => [f.routineId, { name: 'Morning PR summary' }] },
+  // routines:create and routines:update are `never`: a routine is the Mac's own timer and would outlive the device that asked for it.
   'routines:remove': { mode: 'ok', a: () => [f.routineId] },
   'routines:runNow': { mode: 'handler', a: () => [f.goneRoutineId] },             // a real run: handlers.test.ts
 
