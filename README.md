@@ -79,6 +79,7 @@ npm run test:e2e        # Playwright journeys against a real build (fake CLI, te
 npm run check:native    # node-pty loads under Electron
 npm run check:terminal  # the terminal fork/resume path
 npm run check:privacy   # scans for personal data (must pass)
+npm run clean           # removes build output, packaged apps and leftover test temp dirs
 npm run build           # electron-vite build
 ```
 
