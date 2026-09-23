@@ -279,8 +279,9 @@ export const BROWSER_TOOLS: ToolDef[] = [
     annotations: { title: 'Switch tab' },
     siteFor: () => undefined,
     async run(session, args) {
+      // Deliberately no `bringToFront()`: this makes the tab current for the SESSION, and every tool works on a tab that is neither
+      // Chrome's active one nor in a visible window. Raising it would take the owner's focus mid-turn (§5.19).
       const page = session.selectTab(num(args.index) ?? -1);
-      await page.bringToFront().catch(() => undefined);
       return ok(await pageLine(session, page));
     },
   },

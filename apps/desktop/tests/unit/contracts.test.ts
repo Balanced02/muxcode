@@ -12,7 +12,9 @@ import type {
   GitInstallInfo, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, HandoffSections, LimitBlock, LimitWarning,
   LiveSessionState, McpServerInfo, MissionStatus, PermissionMode, Project, RankedCandidate, RecentRepo, ScanResult, Segment,
   SegmentEndReason, SessionActivity, SessionSummary, ShellAliasInfo, SwitchPreview, TaskItem, UsageSnapshot, UsageWindow,
+  RemovalObstacle, RemoveConversationOptions, RemoveConversationPreview, RemoveConversationResult, ReviewedWorktreeLists,
   WorktreeInfo, WorktreeRemovalPreview,
+  ArchivedSession, RemoveStaleResult, ReviewedStaleSessions, StalePath, StaleReason, StaleScan,
 } from '@shared/models';
 import type {
   AccountModel, ChromeBrowser, ChromeSessionState, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
@@ -22,7 +24,9 @@ import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-s
 import type * as Effort from '@shared/effort';
 import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
-import type { BrowserProfile, BrowserProfilePatch, BrowserProfileState, BrowserProfileStatus, BrowserSiteSuggestion, ChromeInstall } from '@shared/browser';
+import type {
+  BrowserFrame, BrowserProfile, BrowserProfilePatch, BrowserProfileState, BrowserProfileStatus, BrowserSiteSuggestion, BrowserView, ChromeInstall,
+} from '@shared/browser';
 import type {
   ContinueOnOptions, CreateConversationOptions, EarlierHistory, IpcChannel, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
   OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, SendOptions, ShellAliasPreview, TerminalOpenOptions,
@@ -67,6 +71,7 @@ import type * as Accounts from '../../src/main/accounts/AccountService';
 import type * as Usage from '../../src/main/usage/UsageMonitor';
 import type * as Jsonl from '../../src/main/sessions/jsonl';
 import type * as Index from '../../src/main/sessions/TranscriptIndex';
+import type * as Stale from '../../src/main/sessions/StaleSessions';
 import type * as Conversations from '../../src/main/sessions/ConversationStore';
 import type * as ConfigDiff from '../../src/main/sessions/configDiff';
 import type * as Lock from '../../src/main/sessions/liveLock';
@@ -159,6 +164,16 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<typeof Effort.supportedLevels>().toEqualTypeOf<(model: Pick<AccountModel, 'supportsEffort' | 'supportedEffortLevels'> | undefined) => EffortLevel[]>();
     expectTypeOf<typeof Effort.clampEffort>().toEqualTypeOf<(level: EffortLevel | null | undefined, supported: readonly EffortLevel[]) => EffortLevel | null>();
     expectTypeOf<typeof Effort.effortLabel>().toEqualTypeOf<(level: EffortLevel) => string>();
+    // effort choices (§5.8 · DESIGN §6.1): what the effort control offers. 'ultracode' is a UI-side value — never an EffortLevel on the
+    // wire — that maps to the pair the app already stores (Conversation.effort + Conversation.ultracode).
+    expectTypeOf<Effort.EffortChoice>().toEqualTypeOf<EffortLevel | 'ultracode' | null>();
+    expectTypeOf<typeof Effort.ULTRACODE_CHOICE>().toEqualTypeOf<'ultracode'>();
+    expectTypeOf<typeof Effort.isUltracodeChoice>().toEqualTypeOf<(v: unknown) => v is 'ultracode'>();
+    expectTypeOf<typeof Effort.effortChoiceLabel>().toEqualTypeOf<(choice: Effort.EffortChoice) => string>();
+    expectTypeOf<typeof Effort.effortChoiceDescription>().toEqualTypeOf<(choice: Effort.EffortChoice) => string>();
+    expectTypeOf<typeof Effort.effortChoiceState>().toEqualTypeOf<(choice: Effort.EffortChoice) => { effort: EffortLevel | null; ultracode: boolean }>();
+    expectTypeOf<typeof Effort.effortChoiceOf>().toEqualTypeOf<
+      (o: { effort: EffortLevel | null; ultracode: boolean; supported: readonly EffortLevel[] }) => Effort.EffortChoice>();
     expectTypeOf<typeof Effort.effortForModel>().toEqualTypeOf<
       (requested: EffortLevel | null | undefined, models: readonly AccountModel[] | undefined, model: string | undefined) => EffortLevel | null>();
     expectTypeOf<HandoffPackage>().toEqualTypeOf<{
@@ -216,7 +231,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 33, git: 8, files: 9, activity: 1, routines: 5, browser: 8, prompts: 2, terminal: 4, remote: 7 });
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 36, git: 8, files: 9, activity: 1, routines: 5, browser: 11, prompts: 2, terminal: 4, storage: 3, remote: 7 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -268,7 +283,32 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<C['agentTranscript']>().toEqualTypeOf<(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }) => Promise<ChatItem[]>>();
     expectTypeOf<Extract<MuxEvent, { type: 'session.background' }>>().toEqualTypeOf<
       { type: 'session.background'; conversationId: string; tasks: BackgroundTask[] }>();
-    expectTypeOf<C['remove']>().toEqualTypeOf<(id: string) => Promise<void>>();
+    // "Delete session and transcripts…" can now really delete it: the options are what the confirmation offered, previewRemove is what it
+    // listed, and the result is what really happened — there is no `worktree: true`, the reviewed lists travel with the request.
+    expectTypeOf<RemoveConversationOptions>().toEqualTypeOf<{ transcripts?: boolean; worktree?: { expected: ReviewedWorktreeLists } }>();
+    expectTypeOf<ReviewedWorktreeLists>().toEqualTypeOf<{ changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated?: boolean }>();
+    expectTypeOf<RemovalObstacle>().toEqualTypeOf<{ what: string; reason: string; kind: 'transcript' | 'file-history' | 'worktree' | 'other' }>();
+    expectTypeOf<RemoveConversationPreview>().toEqualTypeOf<{
+      transcripts: { path: string; accountAlias: string; sizeBytes: number }[];
+      fileHistory: { path: string; fileCount: number }[];
+      otherPaths: string[];
+      worktree?: WorktreeRemovalPreview;
+      blocked: RemovalObstacle[] }>();
+    expectTypeOf<RemoveConversationResult>().toEqualTypeOf<{
+      removed: boolean; deleted: string[]; worktreeRemoved: boolean; blocked: RemovalObstacle[] }>();
+    expectTypeOf<C['unarchive']>().toEqualTypeOf<(id: string) => Promise<void>>();
+    expectTypeOf<C['clearContext']>().toEqualTypeOf<(id: string, opts?: { message?: string }) => Promise<void>>();
+    type St = MuxApi['storage'];
+    expectTypeOf<St['archived']>().toEqualTypeOf<() => Promise<ArchivedSession[]>>();
+    expectTypeOf<St['scan']>().toEqualTypeOf<() => Promise<StaleScan>>();
+    expectTypeOf<St['remove']>().toEqualTypeOf<(reviewed: ReviewedStaleSessions) => Promise<RemoveStaleResult>>();
+    expectTypeOf<ArchivedSession>().toEqualTypeOf<{ conversation: Conversation; projectName: string; accountAlias?: string; transcriptBytes: number; transcriptsGone: boolean }>();
+    expectTypeOf<StaleReason>().toEqualTypeOf<'no-record' | 'sidecar-only'>();
+    expectTypeOf<StalePath>().toEqualTypeOf<{ path: string; kind: 'transcript' | 'file-history' | 'other'; dir: boolean; sizeBytes: number; fileCount?: number }>();
+    expectTypeOf<ReviewedStaleSessions>().toEqualTypeOf<{ scannedAt: number; sessions: { sessionId: string; configDir: string | null; paths: string[]; lastModified: number }[] }>();
+    expectTypeOf<RemoveStaleResult>().toEqualTypeOf<{ deleted: string[]; freedBytes: number; removedSessions: number; blocked: RemovalObstacle[] }>();
+    expectTypeOf<C['previewRemove']>().toEqualTypeOf<(id: string) => Promise<RemoveConversationPreview>>();
+    expectTypeOf<C['remove']>().toEqualTypeOf<(id: string, opts?: RemoveConversationOptions) => Promise<RemoveConversationResult>>();
     expectTypeOf<MuxApi['git']>().toEqualTypeOf<{
       status(cwd: string): Promise<GitStatus>;
       diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<GitDiff>;
@@ -333,9 +373,14 @@ describe('ARCHITECTURE §4 IPC', () => {
       updateProfile(id: string, patch: BrowserProfilePatch): Promise<BrowserProfile>;
       removeProfile(id: string): Promise<void>;
       openProfile(id: string, url?: string): Promise<void>;
-      stopProfile(id: string): Promise<void> }>();
+      stopProfile(id: string): Promise<void>;
+      setWindowVisible(id: string, visible: boolean): Promise<void>;
+      watch(conversationId: string): Promise<BrowserView>;
+      unwatch(conversationId: string): Promise<void> }>();
     expectTypeOf<Extract<MuxEvent, { type: 'browser.profiles' }>>().toEqualTypeOf<{ type: 'browser.profiles'; profiles: BrowserProfile[] }>();
     expectTypeOf<Extract<MuxEvent, { type: 'browser.status' }>>().toEqualTypeOf<{ type: 'browser.status'; status: BrowserProfileStatus }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'browser.view' }>>().toEqualTypeOf<{ type: 'browser.view'; view: BrowserView }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'browser.frame' }>>().toEqualTypeOf<{ type: 'browser.frame'; frame: BrowserFrame }>();
     expectTypeOf<RoutineSchedule>().toEqualTypeOf<
       | { kind: 'manual' } | { kind: 'hourly'; minute: number } | { kind: 'daily'; time: string } | { kind: 'weekdays'; time: string }
       | { kind: 'weekly'; time: string; weekday: number } | { kind: 'cron'; expression: string }>();
@@ -369,7 +414,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<Extract<MuxEvent, { type: 'menu' }>>().toEqualTypeOf<{ type: 'menu'; action: MenuAction }>();
     expectTypeOf<MenuAction>().toEqualTypeOf<
       'settings' | 'newSession' | 'newProject' | 'addProject' | 'closeTab' | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl'
-      | 'commandPalette' | 'toggleTheme' | 'switchAccount' | 'interruptSession' | 'renameSession'>();
+      | 'commandPalette' | 'toggleTheme' | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'switchAccount' | 'interruptSession' | 'renameSession'>();
   });
 });
 
@@ -613,15 +658,21 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<ConstructorParameters<typeof Index.TranscriptIndex>>().toEqualTypeOf<[o: { home: string; accounts: () => Account[] }]>();
     expectTypeOf<Index.TranscriptIndex['scanProject']>().toEqualTypeOf<(projectPath: string) => Promise<DiscoveredSession[]>>();
     expectTypeOf<Index.TranscriptIndex['findLiveHolders']>().toEqualTypeOf<(sessionId: string) => Promise<{ configDir: string | null; pid: number }[]>>();
+    // §5.8c: the ONE correct profile enumeration, and the whole-disk scan the storage census needs.
+    expectTypeOf<Index.TranscriptIndex['profileRoots']>().toEqualTypeOf<() => Index.Profile[]>();
+    expectTypeOf<Index.Profile>().toEqualTypeOf<{ configDir: string | null; accountId: string; dir: string }>();
+    expectTypeOf<Index.TranscriptIndex['scanAll']>().toEqualTypeOf<
+      (o: { keep(sessionId: string, file: string): boolean; limit?: number }) =>
+        Promise<{ sessions: DiscoveredSession[]; onDisk: number; truncated: boolean; unreadable: { path: string; reason: string }[] }>>();
 
     expectTypeOf<Conversations.ProjectsFile>().toEqualTypeOf<{ version: 1; projects: Project[] }>();
     expectTypeOf<Conversations.ConversationsFile>().toEqualTypeOf<{ version: 1; conversations: Conversation[] }>();
     expectTypeOf<Conversations.ProjectPatch>().toEqualTypeOf<ProjectPatch>();
     expectTypeOf<Conversations.ConversationPatch>().toEqualTypeOf<
-      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId'>>>();
+      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId'>>>();
     expectTypeOf<Conversations.NewConversationInput>().toEqualTypeOf<{ projectId: string; cwd?: string; title?: string;
       model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
-      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean; browserProfileId?: string }>();
+      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean; browserProfileId?: string; routineId?: string }>();
     expectTypeOf<Conversations.NewSegmentInput>().toEqualTypeOf<Omit<Segment, 'id' | 'index'>>();
     expectTypeOf<Conversations.ConversationStoreOptions>().toEqualTypeOf<{ dir: string; debounceMs?: number; now?: () => number; newId?: () => string;
       realpath?: (p: string) => Promise<string> }>();
@@ -640,9 +691,13 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<C['listAllConversations']>().toEqualTypeOf<(o?: { includeArchived?: boolean }) => Conversation[]>();
     expectTypeOf<C['getConversation']>().toEqualTypeOf<(id: string) => Conversation | undefined>();
     expectTypeOf<C['createConversation']>().toEqualTypeOf<(input: Conversations.NewConversationInput) => Conversation>();
+    // §5.17: the startup backfill tags the sessions routine runs started before Conversation.routineId existed.
+    expectTypeOf<C['tagRoutineRuns']>().toEqualTypeOf<(pairs: ReadonlyArray<{ conversationId: string; routineId: string }>) => number>();
     expectTypeOf<C['updateConversation']>().toEqualTypeOf<(id: string, patch: Conversations.ConversationPatch) => Conversation>();
     expectTypeOf<C['renameConversation']>().toEqualTypeOf<(id: string, title: string) => Conversation>();
     expectTypeOf<C['archiveConversation']>().toEqualTypeOf<(id: string) => Conversation>();
+    expectTypeOf<C['unarchiveConversation']>().toEqualTypeOf<(id: string) => Conversation>();
+    expectTypeOf<C['listArchivedConversations']>().toEqualTypeOf<() => Conversation[]>();
     expectTypeOf<C['removeConversation']>().toEqualTypeOf<(id: string) => void>();
     expectTypeOf<C['findBySessionId']>().toEqualTypeOf<(claudeSessionId: string) => { conversation: Conversation; segment: Segment } | undefined>();
     expectTypeOf<C['appendSegment']>().toEqualTypeOf<(conversationId: string, segment: Conversations.NewSegmentInput) => Segment>();
@@ -682,7 +737,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       siteFor(conversationId: string, profileId: string, tool: string, args: Record<string, unknown>): string | undefined;
       release(conversationId: string): Promise<void> }>();
     expectTypeOf<ConstructorParameters<typeof Sessions.SessionManager>>().toEqualTypeOf<[o: Sessions.SessionManagerOptions]>();
-    expectTypeOf<M['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions) => Promise<Conversation>>();
+    expectTypeOf<M['create']>().toEqualTypeOf<(projectId: string, opts: CreateConversationOptions, internal?: { routineId?: string }) => Promise<Conversation>>();
     expectTypeOf<M['open']>().toEqualTypeOf<(conversationId: string, opts?: { limit?: number }) => Promise<Open>>();
     expectTypeOf<M['loadEarlier']>().toEqualTypeOf<(conversationId: string, beforeItemId: string, limit?: number) => Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>>();
     expectTypeOf<M['previewRemoveWorktree']>().toEqualTypeOf<(conversationId: string) => Promise<WorktreeRemovalPreview>>();
@@ -724,7 +779,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['lock']>().toEqualTypeOf<Lock.LiveLock>();
     expectTypeOf<M['rename']>().toEqualTypeOf<(conversationId: string, title: string) => Promise<Conversation>>();
     expectTypeOf<M['importDiscovered']>().toEqualTypeOf<(projectId: string, session: DiscoveredSession) => Promise<Conversation>>();
-    expectTypeOf<M['remove']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
+    expectTypeOf<M['remove']>().toEqualTypeOf<(conversationId: string, opts?: RemoveConversationOptions) => Promise<RemoveConversationResult>>();
+    expectTypeOf<M['previewRemove']>().toEqualTypeOf<(conversationId: string) => Promise<RemoveConversationPreview>>();
     expectTypeOf<M['liveState']>().toEqualTypeOf<(conversationId: string) => LiveSessionState | undefined>();
     expectTypeOf<M['refreshHistory']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
   });
@@ -866,9 +922,9 @@ describe('ARCHITECTURE §5.14 shell alias + MCP / §5.15 activity / §5.16 hando
 
 describe('ARCHITECTURE §5.17 routines', () => {
   it('matches', () => {
-    expectTypeOf<Routines.RoutinesFile>().toEqualTypeOf<{ version: 1; routines: Routine[] }>();
+    expectTypeOf<Routines.RoutinesFile>().toEqualTypeOf<{ version: 1; routines: Routine[]; taggedSince?: number }>();
     expectTypeOf<Routines.RoutineSessions>().toEqualTypeOf<{
-      create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;
+      create(projectId: string, opts: CreateConversationOptions, internal: { routineId: string }): Promise<Conversation>;
       send(conversationId: string, text: string): Promise<void>;
       liveState(conversationId: string): LiveSessionState | undefined }>();
     expectTypeOf<Routines.RoutineServiceOptions>().toEqualTypeOf<{
@@ -888,6 +944,7 @@ describe('ARCHITECTURE §5.17 routines', () => {
     expectTypeOf<R['remove']>().toEqualTypeOf<(id: string) => Promise<void>>();
     expectTypeOf<R['runNow']>().toEqualTypeOf<(id: string) => Promise<RoutineRun>>();
     expectTypeOf<R['check']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<R['taggedSince']>().toEqualTypeOf<() => number>();
     expectTypeOf<typeof Routines.ROUTINE_CHECK_MS>().toEqualTypeOf<30_000>();
   });
 });
@@ -903,6 +960,7 @@ describe('ARCHITECTURE §5.18 prompt history', () => {
     expectTypeOf<H['record']>().toEqualTypeOf<(entry: { projectId: string; conversationId: string; text: unknown; attachments?: unknown }) => void>();
     expectTypeOf<H['list']>().toEqualTypeOf<(projectId: string, conversationId: string) => PromptHistoryEntry[]>();
     expectTypeOf<H['forgetProject']>().toEqualTypeOf<(projectId: string) => void>();
+    expectTypeOf<H['forgetConversation']>().toEqualTypeOf<(projectId: string, conversationId: string) => void>();
   });
 });
 
@@ -912,7 +970,10 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
     expectTypeOf<BrowserProfilePatch>().toEqualTypeOf<Partial<Pick<BrowserProfile, 'name' | 'color' | 'showWindow'>>>();
     expectTypeOf<ChromeInstall>().toEqualTypeOf<{ found: boolean; appPath?: string; executablePath?: string; version?: string; tooOld?: boolean }>();
     expectTypeOf<BrowserProfileState>().toEqualTypeOf<'stopped' | 'starting' | 'running' | 'signing_in' | 'error'>();
-    expectTypeOf<BrowserProfileStatus>().toEqualTypeOf<{ profileId: string; state: BrowserProfileState; tabs: number; error?: string }>();
+    expectTypeOf<BrowserProfileStatus>().toEqualTypeOf<{ profileId: string; state: BrowserProfileState; tabs: number; error?: string; windowVisible?: boolean }>();
+    // §5.19a the mirror
+    expectTypeOf<BrowserView>().toEqualTypeOf<{ conversationId: string; streaming: boolean; url?: string; title?: string; tabs: number; tabIndex?: number }>();
+    expectTypeOf<BrowserFrame>().toEqualTypeOf<{ conversationId: string; width: number; height: number; data: Uint8Array }>();
     expectTypeOf<BrowserSiteSuggestion>().toEqualTypeOf<{ type: 'muxcodeBrowserSite'; site: string; destination: 'session' }>();
     expectTypeOf<typeof SharedBrowser.BROWSER_MCP_SERVER>().toEqualTypeOf<'muxcode-browser'>();
     expectTypeOf<typeof SharedBrowser.BROWSER_SITE_SUGGESTION>().toEqualTypeOf<'muxcodeBrowserSite'>();
@@ -996,6 +1057,17 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('@shared/permissions'), ['matchingPermissionSuggestions', 'canonicalJson'])).toEqual([]);
     expect(fnNames(await import('../../src/main/pageLifecycle'), ['trackPageLifecycle'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/history'), ['loadConversationItems', 'crossesOrgBoundary'])).toEqual([]);
+    // §5.8c: the sid-keyed footprint (what the CLI's own sweep leaves when the transcript is gone), the one deleter both removal paths
+    // share, and the storage census itself.
+    const history = await import('../../src/main/sessions/history');
+    expect(typeof history.sessionFootprint).toBe('function');
+    expect(typeof history.orphanFootprint).toBe('function');
+    expect(fnNames(await import('../../src/main/sessions/footprintDelete'), ['deleteFootprintEntries'])).toEqual([]);
+    const staleMod = await import('../../src/main/sessions/StaleSessions');
+    expect(fnNames(staleMod, ['StaleSessions'])).toEqual([]);
+    expect([staleMod.STALE_MAX_SESSIONS, staleMod.STALE_AFTER_MS]).toEqual([300, 30 * 24 * 60 * 60 * 1000]);
+    expectTypeOf<Stale.StaleSessions['scan']>().toEqualTypeOf<() => Promise<StaleScan>>();
+    expectTypeOf<Stale.StaleSessions['remove']>().toEqualTypeOf<(reviewed: ReviewedStaleSessions) => Promise<RemoveStaleResult>>();
     expect(fnNames(await import('../../src/main/sessions/notifier'), [
       'createNotificationService', 'electronNotificationHost', 'notificationTitle', 'notificationSettings', 'kindEnabled',
       'shouldNotify', 'soundFor', 'approvalBody', 'limitBody',
@@ -1024,7 +1096,7 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/browser/chrome'), ['findChrome', 'agentChromeArgs', 'signInChromeArgs', 'profileInUse'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/mcpServer'), ['McpServerSession'])).toEqual([]);
     // integration (§5.10): the service graph, the handlers and the menu load without electron
-    expect(fnNames(await import('../../src/main/services'), ['createServices'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/services'), ['createServices', 'backfillRoutineRuns'])).toEqual([]);
     const handlers = await import('../../src/main/ipc/handlers');
     expect(fnNames(handlers, ['createHandlers', 'assertExternalUrl', 'assertAbsolutePath'])).toEqual([]);
     expect(handlers.EXTERNAL_URL_PROTOCOLS).toEqual(['https:', 'http:', 'mailto:']);

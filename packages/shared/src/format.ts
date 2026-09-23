@@ -72,3 +72,18 @@ export function formatElapsed(ms: number): string {
   const m = Math.floor(s / 60);
   return s % 60 ? `${m}m ${s % 60}s` : `${m}m`;
 }
+
+/**
+ * "812 B", "9.4 KB", "184 KB", "1.2 MB" — file and transcript sizes, wherever a surface says what is on disk: the Mac's removal
+ * dialogs and editor status bar, the phone's Archived list. One definition because the two devices must not disagree about the size
+ * of the same file.
+ *
+ * Not to be confused with the private one in `transcript/tools.ts`: that one has its own rounding for a tool's right-aligned meta
+ * column and no guard for a negative or non-finite size, which is correct there and wrong here.
+ */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10_240 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}

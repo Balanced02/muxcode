@@ -6,12 +6,13 @@ import type {
   Account, AccountId, AccountModel, AccountUsageState, ActivityEntry, AppInfo, AppSettings, ChromeSessionState, Conversation, DiscoveredSession, EditableFile, EffortLevel,
   FileEntry, FilePreview, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, GitBranches, GitCommitResult, GitDiff, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, Project, PromptHistoryEntry, PromptHistoryInput, RankedCandidate, RecentRepo,
-  RemoteCaps, RemoteDeviceView, RemotePairingInvite, RemoteState, ScanResult, SessionSummary,
+  RemoteCaps, RemoteDeviceView, RemotePairingInvite, RemoteState, RemoveConversationOptions, RemoveConversationPreview, RemoveConversationResult, ReviewedWorktreeLists, ScanResult, SessionSummary,
   ShellAliasInfo, SlashCommandInfo, SwitchPreview, TaskItem, TerminalKind, WorktreeRemovalPreview,
+  ArchivedSession, RemoveStaleResult, ReviewedStaleSessions, StaleScan,
 } from './models';
 import type { ChatItem } from './chat';
 import type { RoutineInput, RoutineRun, RoutineView } from './routines';
-import type { BrowserProfile, BrowserProfilePatch, BrowserProfileStatus, ChromeInstall } from './browser';
+import type { BrowserFrame, BrowserProfile, BrowserProfilePatch, BrowserProfileStatus, BrowserView, ChromeInstall } from './browser';
 import type { BackgroundTask } from './transcript/background';
 
 export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
@@ -42,7 +43,7 @@ export interface SendOptions { interrupt?: boolean }
  */
 export interface RemoveWorktreeOptions {
   force?: boolean;
-  expected?: { changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated?: boolean };
+  expected?: ReviewedWorktreeLists;
 }
 
 export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */ }
@@ -119,7 +120,10 @@ export interface MuxApi {
     loadEarlier(id: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>;   // the window before an item
     rename(id: string, title: string): Promise<Conversation>;
     archive(id: string): Promise<void>;
-    remove(id: string): Promise<void>;                                   // app record only: stops the session; transcripts/worktrees stay
+    unarchive(id: string): Promise<void>;                               // the inverse of archive: clears `archived`/`archivedAt` and nothing else. No process, terminal or agent browser is started, no scheduled resume re-armed, and the messages dropped at archive time do not come back (§5.8)
+    clearContext(id: string, opts?: { message?: string }): Promise<void>;   // /clear: a fresh Claude context in the SAME session on the SAME account (§5.8d). Stops the process, spawns a new session id with no --resume, appends a `cleared` segment and sends NO first message — the session lands idle with an empty context — unless `opts.message` is given (what the owner typed after `/clear`), which is sent as the first message of the fresh one. Nothing is deleted: the previous segment and its transcript stay
+    previewRemove(id: string): Promise<RemoveConversationPreview>;       // what a full removal would destroy (transcripts, the app-created worktree) and what it would leave behind
+    remove(id: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult>;  // no opts: app record only (transcripts/worktrees stay). opts: also the worktree, then the session's files, then the record. The result says what was really deleted and what was left behind
     send(id: string, text: string, opts?: SendOptions): Promise<void>;  // queued while a turn runs (LiveSessionState.queuedMessages); opts.interrupt interrupts it and sends first
     dequeue(id: string, messageId?: string): Promise<string[]>;        // takes one queued message (all when omitted) back out; returns the texts, oldest first
     interrupt(id: string): Promise<void>;
@@ -188,6 +192,9 @@ export interface MuxApi {
     removeProfile(id: string): Promise<void>;                          // stops its Chrome, deletes its folder, clears it from sessions and settings
     openProfile(id: string, url?: string): Promise<void>;              // a normal Chrome window of the profile, to sign in to sites (its agent Chrome closes)
     stopProfile(id: string): Promise<void>;                            // closes the profile's agent Chrome
+    setWindowVisible(id: string, visible: boolean): Promise<void>;     // minimises or restores the running Chrome's window; no window (stopped or headless) is a no-op
+    watch(conversationId: string): Promise<BrowserView>;               // §5.19a: start mirroring the session's current tab into the Browser panel; repeating it is a no-op
+    unwatch(conversationId: string): Promise<void>;                    // stop mirroring; the screencast really stops, so a hidden panel costs nothing
   };
   prompts: {                                                           // §5.18: the composer's ↑ / ↓ history
     history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, at most 100
@@ -199,6 +206,16 @@ export interface MuxApi {
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
   };
+  /**
+   * What MuxCode still holds on disk (§5.8c). Archiving keeps everything and shows nothing, so this is where an archived session is
+   * found again — and where the Claude sessions on disk that no MuxCode record claims are reviewed.
+   */
+  storage: {
+    archived(): Promise<ArchivedSession[]>;                             // every archived session, newest archivedAt first: the only list an archived session appears in, and so the only way back to one
+    scan(): Promise<StaleScan>;                                          // read-only: every Claude session on disk that no MuxCode record claims and nothing is writing, with exactly what deleting each would unlink. Counts the claimed and the live ones too, so an empty list is never mistaken for an empty disk
+    remove(reviewed: ReviewedStaleSessions): Promise<RemoveStaleResult>;  // deletes exactly the paths of the scan the owner ticked; refuses the WHOLE call when a row moved since ("This session changed on disk since you reviewed it")
+  };
+
   remote: {                                                            // docs/REMOTE.md: the LAN listener, pairing and paired devices
     // Every channel of this group is `never` in REMOTE_POLICY (REMOTE.md §1.4): a stolen phone must never pair a second device or
     // grant itself a capability, so this group only ever runs for a window on the Mac.
@@ -231,11 +248,14 @@ export type MuxEvent =
   | { type: 'routines.changed'; routines: RoutineView[] }
   | { type: 'browser.profiles'; profiles: BrowserProfile[] }             // §5.19: the profile list changed
   | { type: 'browser.status'; status: BrowserProfileStatus }             // a profile's Chrome started, stopped, or its tabs changed
+  | { type: 'browser.view'; view: BrowserView }                          // §5.19a: what the mirror is showing changed (a tab, a navigation, streaming stopping)
+  | { type: 'browser.frame'; frame: BrowserFrame }                       // one mirrored frame, at most MIRROR_FPS a second; never sent to a paired device
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
   | { type: 'remote.state'; state: RemoteState }                        // docs/REMOTE.md: the listener, the pairing window and the paired devices
   | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
+  | { type: 'routines.open'; routineId?: string }                      // a routine's notification with no session was clicked: show Routines › Runs, that routine's runs (§5.8b)
   | { type: 'menu'; action: MenuAction };                                // native application menu item (src/main/menu.ts)
 
 /**
@@ -246,11 +266,13 @@ export type MuxEvent =
 export type MenuAction =
   | 'settings' | 'newSession' | 'newProject' | 'addProject' | 'closeTab'
   | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl' | 'commandPalette' | 'toggleTheme'
+  | 'zoomIn' | 'zoomOut' | 'zoomReset'
   | 'switchAccount' | 'interruptSession' | 'renameSession';
 
 export const MENU_ACTIONS = [
   'settings', 'newSession', 'newProject', 'addProject', 'closeTab',
   'toggleSidebar', 'toggleRightPanel', 'toggleTerminal', 'missionControl', 'commandPalette', 'toggleTheme',
+  'zoomIn', 'zoomOut', 'zoomReset',
   'switchAccount', 'interruptSession', 'renameSession',
 ] as const satisfies readonly MenuAction[];
 /**
@@ -266,7 +288,23 @@ export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>> = 
   toggleTerminal: 'CmdOrCtrl+J',
   missionControl: 'CmdOrCtrl+O',
   commandPalette: 'CmdOrCtrl+K',
+  // The same three strings Electron's own zoomIn / zoomOut / resetZoom roles register (verified in the shipped framework); the
+  // roles themselves are not used because they are unbounded, never touch AppSettings, and cannot move the traffic lights.
+  zoomIn: 'CmdOrCtrl+Plus',
+  zoomOut: 'CmdOrCtrl+-',
+  zoomReset: 'CmdOrCtrl+0',
   switchAccount: 'CmdOrCtrl+Shift+A',
+};
+
+/**
+ * Second accelerators for the same action, carried by hidden companion menu items (src/main/menu.ts). Electron's `Plus` token is
+ * the shifted form of the `=` key, so `CmdOrCtrl+Plus` alone would miss a plain ⌘= — which is how most people actually press
+ * "zoom in". The numpad keys are a separate physical key again. Chrome and Safari ship the same hidden companions.
+ */
+export const MENU_ALT_ACCELERATORS: Readonly<Partial<Record<MenuAction, readonly string[]>>> = {
+  zoomIn: ['CmdOrCtrl+=', 'CmdOrCtrl+numadd'],
+  zoomOut: ['CmdOrCtrl+numsub'],
+  zoomReset: ['CmdOrCtrl+num0'],
 };
 
 type MissingMenuActions = Exclude<MenuAction, (typeof MENU_ACTIONS)[number]>;
@@ -341,6 +379,9 @@ export const IPC_CHANNELS = [
   'conversations:loadEarlier',
   'conversations:rename',
   'conversations:archive',
+  'conversations:unarchive',
+  'conversations:clearContext',
+  'conversations:previewRemove',
   'conversations:remove',
   'conversations:send',
   'conversations:dequeue',
@@ -402,6 +443,9 @@ export const IPC_CHANNELS = [
   'browser:removeProfile',
   'browser:openProfile',
   'browser:stopProfile',
+  'browser:setWindowVisible',
+  'browser:watch',
+  'browser:unwatch',
   'prompts:history',
   'prompts:record',
 
@@ -409,6 +453,10 @@ export const IPC_CHANNELS = [
   'terminal:write',
   'terminal:resize',
   'terminal:close',
+
+  'storage:archived',
+  'storage:scan',
+  'storage:remove',
 
   'remote:getState',
   'remote:setEnabled',

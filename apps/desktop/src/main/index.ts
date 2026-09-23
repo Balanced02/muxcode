@@ -1,6 +1,7 @@
 // MuxCode main process bootstrap (docs/ARCHITECTURE.md §1, §5.10): single instance, the window (bounds persisted), the
 // application menu, the service graph (src/main/services.ts) behind IPC, and the quit sequence.
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -8,6 +9,7 @@ import {
   session, shell, type IpcMainInvokeEvent, type OpenDialogOptions,
 } from 'electron';
 import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel, type MenuAction, type MuxEvent, type MuxHandlers } from '@shared/ipc';
+import { DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, nearestZoomStep } from '@shared/zoom';
 import { createJsonFileKeychain } from './claude/keychain';
 import { assertExternalUrl } from './ipc/handlers';
 import { createEventSender, registerIpc } from './ipc/register';
@@ -15,7 +17,7 @@ import { buildAppMenuTemplate } from './menu';
 import { trackPageLifecycle } from './pageLifecycle';
 import { homeDir, userDataDir } from './paths';
 import { createServices, type Services } from './services';
-import { electronNotificationHost } from './sessions/notifier';
+import { electronNotificationHost, launchNotificationTarget, type NotificationTarget } from './sessions/notifier';
 import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
 import { JsonStore } from './store/jsonStore';
 import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, type WindowStateFile } from './windowState';
@@ -39,12 +41,23 @@ const devUrl = DEV ? process.env.ELECTRON_RENDERER_URL || undefined : undefined;
 const rendererIndex = path.join(__dirname, '../renderer/index.html');
 
 // DESIGN §2 `bg` tokens (globals.css --mux-bg), so the window never flashes a different colour before the renderer paints.
-const DARK_BG = '#0D0E10';
+const DARK_BG = '#16181C';
 const LIGHT_BG = '#FAFAF9';
 /** The quit sequence gets this long before the app exits anyway (a hung CLI or git must not keep MuxCode open). */
 const QUIT_TIMEOUT_MS = 10_000;
 
+// UI scale (AppSettings.uiScale, ⌘+/⌘−/⌘0). Main owns it: the renderer only writes the setting, main turns it into the window's
+// page-zoom factor, so one value drives the shortcut, the menu, Settings and a paired phone alike (ARCHITECTURE §5.10).
+/** Native traffic-light height in DIP. Page zoom scales the page, never the window's own native chrome, so this stays fixed. */
+const TRAFFIC_LIGHT_HEIGHT = 14;
+/** Their inset from the window's left edge at 100 % (DESIGN §0 R1); it scales with the bar so the gap stays proportional. */
+const TRAFFIC_LIGHT_INSET = 14;
+/** globals.css --mux-titlebar-height, in CSS px — so the bar paints TITLEBAR_HEIGHT * scale DIP tall once zoomed. */
+const TITLEBAR_HEIGHT = 40;
+
 let mainWindow: BrowserWindow | null = null;
+/** The notification whose click launched the app, until the main window exists (app 'ready' launchInfo, §5.8b). */
+let launchTarget: NotificationTarget | undefined;
 let services: Services | undefined;
 /** Set in whenReady: resolves with the services (undefined on the preview mock); rejects with a startup failure. */
 let servicesReady: Promise<Services | undefined> | undefined;
@@ -63,6 +76,44 @@ function isAllowedPermission(permission: string): boolean {
 
 function windowBackground(): string {
   return nativeTheme.shouldUseDarkColors ? DARK_BG : LIGHT_BG;
+}
+
+function applyUiScale(win: BrowserWindow, scale: number): void {
+  if (win.isDestroyed()) return;
+  win.webContents.setZoomFactor(scale);
+  // The title bar is part of the page and grows with the zoom; the traffic lights are native and do not, so re-centre them on it
+  // (DESIGN §0 R1 fixes them to a 40 px bar). setTrafficLightPosition is gone in Electron 44; setWindowButtonPosition replaces it.
+  if (process.platform === 'darwin') {
+    const y = Math.round((TITLEBAR_HEIGHT * scale - TRAFFIC_LIGHT_HEIGHT) / 2);
+    win.setWindowButtonPosition({ x: Math.round(TRAFFIC_LIGHT_INSET * scale), y });
+  }
+}
+
+/** Apply a scale to every window and grey out the menu item that has nowhere left to go. */
+function applyUiScaleEverywhere(raw: number | undefined): void {
+  // Always snap before applying: setZoomFactor takes whatever it is given, so an unsnapped value would leave the window and
+  // AppSettings disagreeing about what the scale is.
+  const scale = nearestZoomStep(raw ?? DEFAULT_UI_SCALE);
+  for (const win of BrowserWindow.getAllWindows()) applyUiScale(win, scale);
+  const menu = Menu.getApplicationMenu();
+  const zoomIn = menu?.getMenuItemById('zoomIn');
+  if (zoomIn) zoomIn.enabled = scale < MAX_UI_SCALE;
+  const zoomOut = menu?.getMenuItemById('zoomOut');
+  if (zoomOut) zoomOut.enabled = scale > MIN_UI_SCALE;
+}
+
+/**
+ * The saved scale, read straight off disk before the window exists. `startServices()` probes the CLI binary before it resolves, so
+ * waiting for it would paint the first frame at 100 % and then visibly jump on every launch. windowState is loaded here for the
+ * same reason. Any failure just means the default; startServices applies the real value a moment later either way.
+ */
+function savedUiScale(): number {
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(path.join(userDataDir(), 'settings.json'), 'utf8'));
+    return nearestZoomStep(raw && typeof raw === 'object' ? (raw as { uiScale?: unknown }).uiScale : undefined);
+  } catch {
+    return DEFAULT_UI_SCALE;
+  }
 }
 
 /** The renderer page this app loads (dev server origin, or out/renderer/index.html); anything else is not trusted. */
@@ -113,6 +164,9 @@ async function startServices(): Promise<Services> {
   const isolated = !!process.env.MUXCODE_HOME;
   const keychainFile = DEV ? process.env.MUXCODE_KEYCHAIN_FILE || undefined : undefined;
   const pickOptions: OpenDialogOptions = { properties: ['openDirectory', 'createDirectory'] };
+  // Notifications (§5.8b). Only the Electron pieces are passed in — Notification, the focused window, and the dock badge and bounce
+  // (macOS only: `app.dock` is undefined elsewhere) — so the decisions themselves stay free of electron and unit-testable.
+  const notificationHost = electronNotificationHost({ Notification, BrowserWindow, dock: app.dock }, openNotificationTarget);
   const s = await createServices({
     home,
     userData: userDataDir(),
@@ -142,25 +196,35 @@ async function startServices(): Promise<Services> {
     },
     ...(isolated ? { baseEnv: { ...process.env } } : {}),
     ...(keychainFile ? { keychain: createJsonFileKeychain(keychainFile) } : {}),
-    // Notifications (§5.8b). Only the Electron pieces are passed in — Notification, the focused window, and the dock badge and bounce
-    // (macOS only: `app.dock` is undefined elsewhere) — so the decisions themselves stay free of electron and unit-testable.
-    // Clicking one shows the window and asks the renderer for that session.
-    notificationHost: electronNotificationHost({ Notification, BrowserWindow, dock: app.dock }, (conversationId) => {
-      deliver(showMainWindow(), { type: 'session.open', conversationId });
-    }),
+    notificationHost,
     // Native UI (menus, dialogs, the traffic lights and the window background) follows the app theme setting.
     onSettingsChanged: (settings) => {
       nativeTheme.themeSource = settings.theme;
+      applyUiScaleEverywhere(settings.uiScale);
     },
   });
   nativeTheme.themeSource = s.settings().theme;
+  applyUiScaleEverywhere(s.settings().uiScale);
   services = s;
   s.onEvent(createEventSender(() => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) => w.webContents)));
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed() && loadedContents.has(win.webContents.id)) sendStartupNotices(win, s);
   }
+  // Notifications Notification Center still shows from before this launch open their sessions too. Only once onboarding is done:
+  // reading them is what first asks macOS for notification permission, which must not interrupt setup (§5.8b).
+  if (s.settings().onboardingComplete) notificationHost.restore();
   s.start();
   return s;
+}
+
+/**
+ * A clicked notification (§5.8b): the main window, shown, then its session — or Routines › Runs for a routine's notice — once the
+ * page has loaded (a window re-created by the click starts empty).
+ */
+function openNotificationTarget(target: NotificationTarget): void {
+  deliver(showMainWindow(), target.kind === 'session'
+    ? { type: 'session.open', conversationId: target.conversationId }
+    : { type: 'routines.open', ...(target.routineId ? { routineId: target.routineId } : {}) });
 }
 
 function sendStartupNotices(win: BrowserWindow, s: Services): void {
@@ -192,7 +256,8 @@ function createMainWindow(): BrowserWindow {
     show: false,
     titleBarStyle: 'hiddenInset',
     // Native buttons are ~14 px tall: y = (40 px title bar - 14) / 2 centres them on the title-bar controls (DESIGN §0 R1).
-    trafficLightPosition: { x: 14, y: 13 },
+    // applyUiScale() below recomputes exactly this at scale 1, and re-centres them whenever the zoomed title bar changes height.
+    trafficLightPosition: { x: TRAFFIC_LIGHT_INSET, y: (TITLEBAR_HEIGHT - TRAFFIC_LIGHT_HEIGHT) / 2 },
     backgroundColor: windowBackground(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -202,6 +267,8 @@ function createMainWindow(): BrowserWindow {
       spellcheck: false,
     },
   });
+
+  applyUiScale(win, services ? nearestZoomStep(services.settings().uiScale) : savedUiScale());
 
   win.once('ready-to-show', () => {
     if (saved?.maximized) win.maximize();
@@ -305,6 +372,15 @@ if (!app.requestSingleInstanceLock()) {
     if (app.isReady()) showMainWindow();
   });
 
+  // A click on one of MuxCode's notifications that LAUNCHED the app: Electron hands it over only here, as 'ready's launchInfo, not as a
+  // click (§5.8b). Delivered once the main window exists — whichever of this and the whenReady callback runs first.
+  app.once('ready', (_event, launchInfo) => {
+    const target = launchNotificationTarget(launchInfo);
+    if (!target) return;
+    if (mainWindow) openNotificationTarget(target);
+    else launchTarget = target;
+  });
+
   app.whenReady().then(async () => {
     app.setAboutPanelOptions({ applicationName: 'MuxCode', applicationVersion: app.getVersion() });
     // Electron grants renderer permission requests by default. The app needs none (clipboard and notifications go through main), except
@@ -331,6 +407,10 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     mainWindow = createMainWindow();
+    if (launchTarget) {
+      openNotificationTarget(launchTarget);
+      launchTarget = undefined;
+    }
 
     powerMonitor.on('resume', () => {
       services?.usage.syncAccounts();

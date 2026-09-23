@@ -5,7 +5,7 @@
 // QA knob `changes=many` (read once at load): the main session's status also lists a staged rename with spaces in its path and
 // 3 000 untracked files (the virtualised Changes list); those extras are for looking at, commits ignore them.
 
-import type { GitFileChange, GitStatus } from '@shared/models';
+import type { Conversation, GitFileChange, GitStatus, WorktreeRemovalPreview } from '@shared/models';
 import type { MuxApi } from '@shared/ipc';
 import { parseHash } from '../lib/router';
 import type { MockContext } from './context';
@@ -14,6 +14,19 @@ import { MOCK_MAIN_CONVERSATION_ID } from './data';
 const MAX_DIFF_LINES = 60;
 /** Ignored entries every mock worktree holds (build output and dependencies, which `git worktree remove` deletes). */
 const MOCK_IGNORED_WORKTREE_FILES = ['.env.local', 'dist/', 'node_modules/'];
+
+/**
+ * What removing this session's app-created worktree would delete; undefined when there is none the app may remove.
+ * Shared with the conversations mock, whose previewRemove embeds the same lists.
+ */
+export function mockWorktreePreview(ctx: MockContext, c: Conversation): WorktreeRemovalPreview | undefined {
+  if (!c.worktree?.createdByApp) return undefined;
+  return {
+    path: c.worktree.path, branch: c.worktree.branch,
+    changedFiles: (ctx.data.changesByCwd.get(c.cwd) ?? []).map((f) => f.path),
+    ignoredFiles: [...MOCK_IGNORED_WORKTREE_FILES], ignoredTruncated: false,
+  };
+}
 
 /** The A SrMh4 diff card lines, reused for the first lines of any .tsx change. */
 const TSX_REMOVED = ['    <View style={styles.header}>', '      <Text style={styles.greeting}>Good morning</Text>', '      <Text style={styles.subtitle}>{shiftCount} shifts today</Text>', '    </View>'];
@@ -158,12 +171,9 @@ export function createGitMock(ctx: MockContext, knobs: GitMockKnobs = readKnobs(
       return ctx.reply(undefined);
     },
     previewRemoveWorktree: (conversationId) => {
-      const c = ctx.findConversation(conversationId);
-      if (!c.worktree?.createdByApp) return ctx.fail('Only worktrees created by MuxCode can be removed');
-      return ctx.reply({
-        path: c.worktree.path, branch: c.worktree.branch, changedFiles: (data.changesByCwd.get(c.cwd) ?? []).map((f) => f.path),
-        ignoredFiles: [...MOCK_IGNORED_WORKTREE_FILES], ignoredTruncated: false,
-      });
+      const preview = mockWorktreePreview(ctx, ctx.findConversation(conversationId));
+      if (!preview) return ctx.fail('Only worktrees created by MuxCode can be removed');
+      return ctx.reply(preview);
     },
     watch: () => ctx.reply(undefined),
     unwatch: () => ctx.reply(undefined),

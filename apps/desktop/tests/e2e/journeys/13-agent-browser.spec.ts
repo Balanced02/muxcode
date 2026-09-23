@@ -78,6 +78,71 @@ test('the session drives the profile: the first action on the site asks once, an
   await shoot(page, w, '02-screenshot');
 });
 
+test('the Browser tab mirrors the page the agent is on, and stops casting when it is left', async () => {
+  const { page } = s;
+  // §5.19a: a picture of the real Chrome, because an embedded Electron view would have none of the profile's sign-ins.
+  await gotoHash(page, `#/s/${session.id}/browser`);
+  const canvas = page.getByTestId('browser-canvas');
+  await expect(canvas).toBeVisible({ timeout: 20_000 });
+  // A real frame arrived and painted: the canvas sizes itself to the JPEG, so a non-zero size is the frame.
+  type Canvas = { width: number; height: number; getContext(k: '2d'): { getImageData(x: number, y: number, w: number, h: number): { data: number[] } } | null };
+  await expect
+    .poll(() => canvas.evaluate((el) => (el as unknown as Canvas).width), { timeout: 20_000 })
+    .toBeGreaterThan(100);
+  // Polled, not asserted once: Chrome's first screencast frame of a page it has not painted yet is all black, and on a temp HOME it is
+  // slow enough to get there first. What is being waited for is a frame with the page in it.
+  await expect
+    .poll(() => canvas.evaluate((el) => {
+      const c = el as unknown as Canvas;
+      const data = c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data;
+      return data ? [...data].some((v, i) => i % 4 !== 3 && v !== 0) : false;
+    }), { timeout: 20_000 })
+    .toBe(true);   // Chrome's own pixels, not a blank canvas
+  const line = page.getByTestId('browser-page-line');
+  await expect(line).toContainText('Berth desk');
+  await expect(line).toContainText(base);
+  await shoot(page, w, '03-browser-tab');
+
+  // Leaving the tab unwatches, so nothing is being cast at a panel nobody is looking at.
+  await gotoHash(page, `#/s/${session.id}/chat`);
+  await expect(page.getByTestId('browser-canvas')).toHaveCount(0);
+});
+
+test('the right-panel dock shows the same page beside the chat, and gives way on the Browser tab', async () => {
+  const { page } = s;
+  await gotoHash(page, `#/s/${session.id}/chat`);
+  // Collapsed by default: a session without a browser profile would otherwise carry an empty dock.
+  const collapsed = page.getByTestId('browser-dock-collapsed');
+  await expect(collapsed).toBeVisible();
+  await collapsed.click();
+
+  const dock = page.getByTestId('browser-dock');
+  await expect(dock).toBeVisible({ timeout: 20_000 });
+  type Canvas = { width: number; height: number; getContext(k: '2d'): { getImageData(x: number, y: number, w: number, h: number): { data: number[] } } | null };
+  const canvas = dock.getByTestId('browser-canvas');
+  await expect
+    .poll(() => canvas.evaluate((el) => {
+      const c = el as unknown as Canvas;
+      const data = c.getContext('2d')?.getImageData(0, 0, c.width, c.height).data;
+      return data ? [...data].some((v, i) => i % 4 !== 3 && v !== 0) : false;
+    }), { timeout: 20_000 })
+    .toBe(true);
+  await expect(dock).toContainText(base);
+  // The chat is still there: watching the browser does not cost the conversation its column.
+  await expect(page.getByTestId('session-view')).toBeVisible();
+  await shoot(page, w, '04-browser-dock');
+
+  // On the Browser tab the dock steps aside rather than casting the same page twice.
+  await gotoHash(page, `#/s/${session.id}/browser`);
+  await expect(page.getByTestId('browser-dock')).toHaveCount(0);
+  await expect(page.getByTestId('browser-dock-collapsed')).toContainText('In the Browser tab');
+  // ...and the tab's own mirror still runs, because the watch is reference counted rather than owned by whichever surface mounted last.
+  await expect(page.getByTestId('browser-tab').getByTestId('browser-canvas')).toBeVisible({ timeout: 20_000 });
+
+  await gotoHash(page, `#/s/${session.id}/chat`);
+  await expect(page.getByTestId('browser-dock')).toBeVisible({ timeout: 20_000 });
+});
+
 test('Settings › Browser lists the profile open with the tab; Close closes its Chrome', async () => {
   const { page } = s;
   await gotoHash(page, '#/settings');

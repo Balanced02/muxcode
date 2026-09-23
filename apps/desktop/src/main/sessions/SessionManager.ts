@@ -9,11 +9,14 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { existsSync, promises as fsp, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { ARCHIVED_MESSAGE } from '@shared/models';
 import type {
-  Account, AccountModel, AccountUsageState, AppSettings, BinaryInfo, ChromeSessionState, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
-  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, Segment, SessionActivity, SessionSummary, SlashCommandInfo,
-  SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
+  Account, AccountModel, AccountUsageState, AppSettings, ArchivedSession, BinaryInfo, ChromeSessionState, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
+  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, RemovalObstacle, RemoveConversationOptions,
+  RemoveConversationPreview, RemoveConversationResult, Segment,
+  SessionActivity, SessionSummary, SlashCommandInfo, SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
 import type { ChatItem } from '@shared/chat';
 import type { EffortLevel } from '@shared/models';
@@ -35,6 +38,7 @@ import {
   uploadPaths,
 } from '@shared/browser';
 import { McpServerSession, type McpTool, type McpToolResult } from '../browser/mcpServer';
+import { deleteFootprintEntries } from './footprintDelete';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
@@ -50,8 +54,9 @@ import { extractTitle, readHeadTail, readJsonlRecords } from './jsonl';
 import { backgroundDisk, mergeBackgroundTasks } from './backgroundDisk';
 import { buildHandoffPackage, recommendMode, regenerateWithClaude, renderHandoffSummary, transcriptExcerpt } from './handoff';
 import {
-  contextTokensFromUsage, crossesOrgBoundary, endReasonForBlock, findTranscript, isLimitEndReason, limitItemId, limitLabel, loadConversationItems,
-  profileDirFor, promptTitle, readTailInfo, realCwd, segmentItems, shellQuote, switchItemId, TAIL_BYTES, transcriptPathFor,
+  contextTokensFromUsage, crossesOrgBoundary, endReasonForBlock, findTranscript, isLimitEndReason, limitItemId, limitLabel,
+  loadConversationItems, profileDirFor, promptTitle, readTailInfo, realCwd, segmentItems, sessionFootprint, shellQuote, switchItemId,
+  TAIL_BYTES, tmpMirrorRoot, transcriptPathFor, type FootprintEntry,
 } from './history';
 import { approvalBody, limitBody, TURN_DONE_BODY, type NotifyKind, type SessionNotifications } from './notifier';
 import { needsCandidateBoost, type UsageMonitor } from '../usage/UsageMonitor';
@@ -119,11 +124,16 @@ export const SUMMARIES_DEBOUNCE_MS = 500;
 export const BG_THROTTLE_MS = 250;
 /** summaries()'s bounded disk-background check is cached this long per session (parent-liveness can change without a dir mtime change). */
 const BG_COUNTS_TTL_MS = 10_000;
-/** First user message of a `clean` continuation when the user wrote none. */
-export const CLEAN_START_PROMPT = "Let's continue working on this project.";
 /** The CLI's own rejection text: the reducer recognises it as a denial (§3). */
 /** Why a continueOn stopped by `stop` (archive, project removal, Stop) rejects. */
 export const SWITCH_CANCELLED_MESSAGE = 'The account switch was cancelled because the session was stopped';
+/** An archived session is put away: MuxCode will not start it again until it is restored (§5.8). Re-exported so main's own callers and
+ *  its tests keep one import site; the sentence itself is shared with the phone (`@shared/models`). */
+export { ARCHIVED_MESSAGE };
+/** /clear while a turn runs: the clear would interrupt it, and the turn's own result would land in a context that no longer holds it. */
+export const CLEAR_BUSY_MESSAGE = 'Wait for this turn to finish, or press esc to stop it, before clearing the context.';
+/** /clear with messages waiting: they were written for what is on screen now, so they must land or be taken back first (§5.8d). */
+export const CLEAR_QUEUED_MESSAGE = 'Send or take back the queued messages before clearing the context.';
 export const DENY_MESSAGE = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
 const INIT_TIMEOUT_MS = 60_000;
 const CONTROL_TIMEOUT_MS = 10_000;
@@ -159,6 +169,15 @@ export const BROWSER_OFF_NOTE = 'Restarting session to disconnect the agent brow
 export const BROWSER_PENDING_NOTE = 'The agent browser changes when the current task finishes.';
 /** The answer to a browser tool request from a process that still has the tools after the session's profile was cleared (§5.19). */
 export const BROWSER_DISCONNECTED_MESSAGE = 'The agent browser was disconnected for this session.';
+/**
+ * The answer to a call under MuxCode's browser prefix that is not one of MuxCode's browser tools (§5.19).
+ *
+ * `mcp__muxcode-browser__` is a NAME, not a proof of origin: the CLI namespaces every MCP server's tools that way, so a server the
+ * project supplies could be called `muxcode-browser` too. Everything below this point treats a browser call as MuxCode's own and
+ * answers it without the CLI's card, so a tool this app does not recognise must never reach that code — before this check an unknown
+ * name fell through `siteFor`'s "no page content" branch and was answered `allow`, with no card shown at all.
+ */
+export const BROWSER_UNKNOWN_TOOL_MESSAGE = 'That is not one of MuxCode\'s agent browser tools.';
 /** A browser tool call's limit (sdkMcpServerConfigs timeout; the CLI's own default is about 27 hours, TF 5.14). */
 const BROWSER_TOOL_TIMEOUT_MS = 120_000;
 /** list_connected_browsers opens the bridge and waits up to 10 s for an extension (TF 5.13). */
@@ -288,6 +307,27 @@ const isInsideDir = (base: string, p: string): boolean => {
 const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const ownerOf = (conversationId: string): string => `chat:${conversationId}`;
 
+/** One path a removal may delete, with the account whose profile holds it (the confirmation groups transcripts by alias). */
+type DoomedPath = FootprintEntry & { accountAlias: string };
+
+/** What removing one conversation would touch: everything deletable, and everything that stays with the reason why. */
+interface RemovalPlan { entries: DoomedPath[]; blocked: RemovalObstacle[] }
+
+/**
+ * Identity of a file for the "is this the same file?" question, which a path string cannot answer: two profiles can reach one
+ * transcript through a shared or symlinked `projects/` (TF 3.7). `dev:ino` of the stat'd file (symlinks followed), the same key
+ * TranscriptIndex dedupes candidates by; the realpath, then the resolved path, when the filesystem reports no inode.
+ */
+async function fileIdentity(p: string): Promise<{ key: string; sizeBytes: number; exists: boolean }> {
+  try {
+    const st = await fsp.stat(p);
+    const key = st.ino ? `${st.dev}:${st.ino}` : await fsp.realpath(p).catch(() => path.resolve(p));
+    return { key, sizeBytes: st.size, exists: st.isFile() };
+  } catch {
+    return { key: path.resolve(p), sizeBytes: 0, exists: false };
+  }
+}
+
 /** The reviewed lists of RemoveWorktreeOptions.expected (renderer input): string arrays, else undefined. */
 function reviewedWorktreeLists(v: unknown): { changedFiles: Set<string>; ignoredFiles: Set<string>; ignoredTruncated: boolean } | undefined {
   if (!isObject(v)) return undefined;
@@ -349,6 +389,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /** transcriptPath -> the importDiscovered call importing it (one conversation per Claude session, even for concurrent calls). */
   private readonly importsInFlight = new Map<string, Promise<Conversation>>();
   private summariesTimer?: NodeJS.Timeout;
+  /** When the last recompute started, for the leading edge, and the payload it produced, so an identical array is not sent again. */
+  private lastSummariesAt = 0;
+  private lastSummariesJson: string | undefined;
+  /** Only the newest recompute may emit: an older in-flight summaries() resolving late would roll a phone's whole list back. */
+  private summariesSeq = 0;
   private disposed = false;
   private disposing?: Promise<void>;
 
@@ -384,8 +429,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * conversations.create: permissionMode defaults to settings.defaultPermissionMode. With `worktree`, GitService.addWorktree
    * (root = settings.worktreesRoot, base = baseBranch ?? current branch) runs first; cwd = worktree path. Stores
    * initialAccountId = opts.accountId. Logs activity session_created. No process is spawned until the first send.
+   * `internal` is for main-process callers only: RoutineService passes `{ routineId }` so the session is its run (§5.17). The IPC handler
+   * passes two arguments, and nothing inside `opts` is read for it, so the renderer (or a phone) can never tag a session.
    */
-  async create(projectId: string, opts: CreateConversationOptions): Promise<Conversation> {
+  async create(projectId: string, opts: CreateConversationOptions, internal: { routineId?: string } = {}): Promise<Conversation> {
     this.assertNotDisposed();
     const project = this.o.store.getProject(projectId);
     if (!project) throw new Error(`Unknown project: ${projectId}`);
@@ -411,6 +458,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       chrome: settings.claudeInChrome === true,   // Claude in Chrome for new sessions (TF 5.13)
       // The default agent browser profile, while it exists (§5.19).
       browserProfileId: settings.defaultBrowserProfileId && this.o.browser?.hasProfile(settings.defaultBrowserProfileId) ? settings.defaultBrowserProfileId : undefined,
+      routineId: internal?.routineId,
     });
     if (typeof opts.title === 'string' && opts.title.trim()) conversation = this.o.store.renameConversation(conversation.id, opts.title);
     this.o.activity.add({
@@ -540,7 +588,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   async send(conversationId: string, text: string, opts: SendOptions = {}): Promise<void> {   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
     if (typeof text !== 'string' || !text.trim()) throw new Error('A message is required');
     this.assertNotDisposed();
-    this.conv(conversationId);
+    this.assertNotArchived(conversationId);
     const live = this.getLive(conversationId);
     await this.ensureLoaded(live);
     await this.waitStarting(live);
@@ -679,6 +727,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * `apply_flag_settings { settings: { effortLevel } }` with the level clamped to its model (null resets it; a rejected request stores
    * nothing), then `get_settings` reads back `applied.effort` into live.effort.applied (org caps, model downgrades), and session.state
    * is emitted.
+   *
+   * A level other than 'xhigh' also turns session ultracode off in the CLI (TF 5.10), so syncEffort clears Conversation.ultracode with
+   * it: a caller that sets only the effort (this channel, or the phone through it) cannot leave a stored ultracode the CLI has dropped.
    */
   async setEffort(conversationId: string, effort: EffortLevel | null): Promise<void> {
     if (effort !== null && !isEffortLevel(effort)) throw new Error(`Unknown effort level: ${String(effort)}`);
@@ -1344,7 +1395,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     await this.waitStarting(live);
     // Checked again after the awaits (a switch or a limit may have started meanwhile, or the session was archived / removed).
     const { mode, to, fromId } = this.assertCanContinueOn(conversationId, toAccountId, o);
-    if (this.conv(conversationId).archived) throw new Error('This session is archived');
+    if (this.conv(conversationId).archived) throw new Error(ARCHIVED_MESSAGE);
     const project = this.o.store.getProject(conv.projectId);
     // Renderer input: a message that is not a string is ignored.
     const message = typeof o.message === 'string' && o.message.trim() ? o.message.trim() : undefined;
@@ -1377,17 +1428,20 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       // The requested effort, clamped to what the model accepts on the TARGET (SwitchPreview.effort warns when that lowers it). The
       // conversation keeps its request, so a later switch back to a model that has the level uses it again.
       const effort = effortForModel(conv.effort, to.models, model);
-      // Everything that can fail on input is prepared before the source is stopped.
-      let firstText: string;
+      // Everything that can fail on input is prepared before the source is stopped. A clean continuation with nothing typed sends
+      // nothing at all: §5.8d rule 6 holds across accounts too — a prompt MuxCode wrote would be the first thing inside a context the
+      // owner asked to be empty. What that trades away is TF 3.5 step 5's incidental proof that the target account still works, which
+      // arrived as the first assistant frame; `assertCanContinueOn` has already refused a target that is disconnected or limited.
+      let firstText: string | undefined;
       if (effective === 'summary') {
         const pkg = isHandoffPackage(o.package)
           ? o.package
           : buildHandoffPackage(conv, live.tx.items, await this.o.git.status(conv.cwd).catch(() => undefined), tasksFromItems(live.tx.items), now);
         firstText = renderHandoffSummary(pkg, message);
       } else if (effective === 'full_history') {
-        firstText = message ?? CONTINUE_PROMPT;
+        firstText = message ?? CONTINUE_PROMPT;   // a fork resumes mid-conversation: something has to tell the target to pick it up
       } else {
-        firstText = message ?? CLEAN_START_PROMPT;
+        firstText = message;
       }
       // The stored mode rides along to the target; the bypass gate flag too when in bypass (dropped to Ask if the Settings gate is off).
       const { permissionMode, allowBypass } = this.spawnPermissionMode(live);
@@ -1436,18 +1490,155 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.switching = false;
       live.switchAborted = false;
       live.state.phase = 'idle';
-      // Only a message the user wrote may name an unnamed session (§9.4): never the summary or a default prompt.
-      this.writeUser(live, firstText, { handoffSummary: effective === 'summary', autoTitle: effective !== 'summary' && message !== undefined });
-      // TF 3.5 step 6: a fork does not copy custom titles; re-apply a user title.
+      // Emitted here rather than left to `writeUser`: a clean continuation may send nothing, and the renderer would otherwise hold
+      // `phase: 'switching'` until the owner typed.
+      this.emitState(live);
+      // TF 3.5 step 6: a fork does not copy custom titles; re-apply a user title — before the message below, so a turn that starts at
+      // once cannot race the rename.
       const current = this.conv(conversationId);
       if (current.titleSource === 'user' && this.procAlive(live)) {
         live.proc!.request('rename_session', { title: current.title }, CONTROL_TIMEOUT_MS).catch(() => undefined);
       }
+      // Only a message the user wrote may name an unnamed session (§9.4): never the summary or the fork's resume prompt.
+      if (firstText !== undefined) {
+        this.writeUser(live, firstText, { handoffSummary: effective === 'summary', autoTitle: effective !== 'summary' && message !== undefined });
+      }
+      this.scheduleSummaries();   // a clean continuation that sends nothing has no turn to schedule them
     } catch (e) {
       live.switching = false;
       live.switchAborted = false;
       if (live.state.phase === 'switching') {
         // A failure before the source was stopped leaves it running: restore what it was doing.
+        const alive = this.procAlive(live);
+        live.state.phase = alive && live.state.pendingPermissions.length ? 'requires_action'
+          : alive && live.turnRunning ? 'running'
+            : live.state.limit ? 'limited'
+              : alive && live.authFailed ? 'error'
+                : alive ? 'idle' : 'closed';
+        live.state.lastError = errorMessage(e);
+      }
+      this.emitState(live);
+      throw e;
+    }
+  }
+
+  /**
+   * Every check `clearContext` makes before it stops anything, without side effects. Deliberately NOT `assertCanContinueOn`: that one
+   * refuses the same account, which is the whole point here, and weighs an org boundary and a sign-in that a clear never crosses.
+   *
+   * A limited account is deliberately NOT refused: clearing makes no API call, and an owner waiting out a limit is exactly who wants
+   * to start the next turn from an empty context.
+   */
+  private assertCanClearContext(conversationId: string): void {
+    this.assertNotDisposed();
+    this.assertNotArchived(conversationId);
+    const live = this.lives.get(conversationId);
+    if (live?.switching) throw new Error('This session is switching accounts');
+    // A clear would interrupt the turn and then hand the queue an emptied context: the messages were written for what is on screen
+    // now, so the owner is asked to land them first rather than have them arrive somewhere they were not meant for.
+    if (live && this.isTurnActive(live)) throw new Error(CLEAR_BUSY_MESSAGE);
+    if (live && (live.state.queuedMessages?.length ?? 0) > 0) throw new Error(CLEAR_QUEUED_MESSAGE);
+  }
+
+  /**
+   * conversations.clearContext (§5.8d): a fresh Claude context in the SAME session, on the SAME account — what `/clear` does.
+   *
+   * It is `continueOn`'s clean handoff minus every account-change step: the process stops, no process anywhere still holds the old
+   * session id (§0 rule 6), and a new one spawns with `--session-id <uuid>` and NO `--resume`, so the CLI's context really is empty.
+   * Everything the conversation owns is re-passed from the record rather than inherited from the dying process — cwd, model, effort,
+   * permission mode, Chrome — so the new segment agrees with what the header shows.
+   *
+   * Nothing is deleted. The previous segment, its transcript on disk and every item above the seam stay, and the reload path already
+   * concatenates them: `history.ts` emits a divider for any segment carrying a `handoffMode`, and already exempts `'clean'` from fork
+   * dedupe.
+   *
+   * MuxCode invents no first message — a prompt it wrote would be the first thing inside a context the owner asked to empty. But
+   * `o.message` is not invented: it is the rest of the line they typed after `/clear`, and it is sent into the fresh context so the
+   * clear does not cost them what they had already written.
+   */
+  async clearContext(conversationId: string, o: { message?: string } = {}): Promise<void> {
+    this.assertCanClearContext(conversationId);   // fail fast, before the history loads
+    const conv = this.conv(conversationId);
+    // Renderer input: a message that is not a string is ignored, like continueOn's.
+    const message = typeof o.message === 'string' && o.message.trim() ? o.message.trim() : undefined;
+    const live = this.getLive(conversationId);
+    await this.ensureLoaded(live);
+    await this.waitStarting(live);
+    this.assertCanClearContext(conversationId);   // again after the awaits: a turn or a switch may have started meanwhile
+
+    live.switching = true;
+    live.switchAborted = false;
+    // A resume scheduled for a limit reset would send "Continue from where you left off." into the context just emptied.
+    this.cancel(live.resumeTimer);
+    live.resumeTimer = undefined;
+    delete live.state.scheduledResumeAt;
+    live.state.phase = 'switching';
+    live.state.lastError = undefined;
+    this.emitState(live);
+    try {
+      await this.waitStarting(live);
+      const source = this.o.store.latestSegment(conversationId);
+      const now = this.now();
+      const newSid = this.newId();
+      const real = await realCwd(conv.cwd);
+      const account = this.requireAccount(this.accountIdFor(conv) ?? live.state.accountId);
+      const model = conv.model ?? live.state.model;
+      const effort = effortForModel(conv.effort, account.models, model);
+      const { permissionMode, allowBypass } = this.spawnPermissionMode(live);
+      const args = sessionArgs({
+        permissionMode, allowBypass, model, effort, sessionId: newSid, includePartialMessages: true, chrome: this.chromeFor(live),
+      });
+      const newSegment: NewSegmentInput = {
+        accountId: account.id, configDir: account.configDir, claudeSessionId: newSid,
+        transcriptPath: transcriptPathFor(account.configDir, this.o.home, real, newSid),
+        startedAt: now, handoffMode: 'clean', cleared: true,
+      };
+
+      await this.stopProcess(live, true, STOP_WAIT_MS);
+      if (source) await this.assertNoHolders(live, [source.claudeSessionId]);
+      this.assertSwitchGoesOn(live);   // `stop` (archive, project removal) ran meanwhile
+
+      await this.spawnProcess(live, {
+        account, configDir: account.configDir, cwd: conv.cwd, args, sessionId: newSid,
+        holderIds: source ? [source.claudeSessionId, newSid] : [newSid], newSegment, effort,
+      });
+      const segment = live.segment!;
+      // Only after the spawn resolved: a clear that failed leaves the old segment open and resumable.
+      if (source) this.o.store.endSegment(conversationId, source.id, 'manual');
+
+      // Both accounts are the same one, which no handoff can produce; `cleared` is what every renderer reads, so none of them has to
+      // infer it from that coincidence.
+      const divider: SwitchItem = {
+        kind: 'account_switch', id: switchItemId(segment.id), fromAccountId: account.id, toAccountId: account.id,
+        ts: now, segmentIndex: segment.index, handoffMode: 'clean', cleared: true,
+      };
+      this.putItem(live, divider);
+      this.queueItems(live, [divider], true);
+
+      // A fresh context really is zero. The account's limit and the model's context window are not facts about the context, so they
+      // stay; `pendingCost` is deliberately not armed, since re-caching an empty context is not a switch cost worth naming.
+      live.state.contextTokens = undefined;
+      live.state.autoCompactPct = undefined;
+      live.state.costUsd = undefined;
+      live.state.warning = undefined;
+      live.switching = false;
+      live.switchAborted = false;
+      live.state.phase = 'idle';
+      this.emitState(live);
+      // TF 3.5 step 6: a new CLI session has no custom title, so a user title is re-applied — before the message below, so a turn
+      // that starts at once cannot race the rename.
+      const current = this.conv(conversationId);
+      if (current.titleSource === 'user' && this.procAlive(live)) {
+        live.proc!.request('rename_session', { title: current.title }, CONTROL_TIMEOUT_MS).catch(() => undefined);
+      }
+      // What the owner typed after `/clear`. Sent here rather than by the caller so the fresh context cannot be written to by anything
+      // else in between, and `autoTitle` is true because these are the owner's own words (§9.4) — unlike the prompt a handoff invents.
+      if (message) this.writeUser(live, message, { autoTitle: true });
+      this.scheduleSummaries();
+    } catch (e) {
+      live.switching = false;
+      live.switchAborted = false;
+      if (live.state.phase === 'switching') {
         const alive = this.procAlive(live);
         live.state.phase = alive && live.state.pendingPermissions.length ? 'requires_action'
           : alive && live.turnRunning ? 'running'
@@ -1467,7 +1658,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /** Resumes the session on the same account shortly after its limit resets (sends "Continue from where you left off."). */
   scheduleResumeAtReset(conversationId: string): void {
     this.assertNotDisposed();
-    this.conv(conversationId);
+    this.assertNotArchived(conversationId);
     const live = this.getLive(conversationId);
     if (live.switching) throw new Error('This session is switching accounts');
     const accountId = live.state.limit?.accountId ?? live.state.accountId;
@@ -1615,6 +1806,43 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * storage.archived (§5.8c): every archived session, newest `archivedAt` first. Archiving hides a session from `summaries`,
+   * `projects.sessions` and the sidebar, so this is the only list one appears in — and therefore the only route back to it.
+   *
+   * Cheap on purpose: the records, their project names, and one `stat` per segment transcript. The full footprint is a directory walk
+   * and belongs to `previewRemove`, which the delete dialog already asks for.
+   */
+  async archivedSessions(): Promise<ArchivedSession[]> {
+    const accounts = this.o.accounts();
+    return Promise.all(this.o.store.listArchivedConversations().map(async (conversation): Promise<ArchivedSession> => {
+      const project = this.o.store.getProject(conversation.projectId);
+      let transcriptBytes = 0;
+      let found = 0;
+      // Every segment, because each account handoff wrote its own transcript under its own profile (TF 3.1).
+      await Promise.all(conversation.segments.map(async (seg) => {
+        try {
+          const st = await fsp.stat(seg.transcriptPath);
+          if (!st.isFile()) return;
+          transcriptBytes += st.size;
+          found += 1;
+        } catch {
+          // Gone, unreadable, or never written: counted as absent rather than as zero bytes.
+        }
+      }));
+      const newest = conversation.segments[conversation.segments.length - 1];
+      const alias = newest ? accounts.find((a) => a.id === newest.accountId)?.alias : undefined;
+      const out: ArchivedSession = {
+        conversation,
+        projectName: project?.name ?? 'Unknown project',
+        transcriptBytes,
+        transcriptsGone: found === 0,
+      };
+      if (alias) out.accountAlias = alias;
+      return out;
+    }));
+  }
+
+  /**
    * Additive (§5.10 `usage.rankFor`): a copy of the live state of a conversation MuxCode has opened or started in this run
    * (its model is the running process's `system/init` model, or the one set with setModel); undefined otherwise. Cheap: no I/O.
    */
@@ -1692,12 +1920,84 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
-   * conversations.remove (additive): stops the chat process like `stop` (a scheduled resume is cancelled), forgets the live entry
-   * and removes the app record (ConversationStore.removeConversation). Transcripts and an app-created worktree stay on disk.
-   * Rejects while a switch is in flight. Claude terminals of the conversation are closed by the IPC glue first (TerminalManager).
+   * The one place that decides what a removal may do about this conversation's worktree, so `previewRemove` and `remove` can never
+   * disagree: the preview says it stays and the removal then destroys it anyway (the old behaviour) is the worst possible pair.
+   * `undefined` = no worktree. A worktree the app did not create, or one git cannot inspect right now (a stale `index.lock`, a damaged
+   * `.git`), is an obstacle in both: MuxCode will not force-remove a worktree whose contents it could not show the owner first.
    */
-  async remove(conversationId: string): Promise<void> {
-    this.conv(conversationId);
+  private async worktreeDecision(conv: Conversation, conversationId: string):
+  Promise<{ removable: WorktreeRemovalPreview } | { blocked: RemovalObstacle } | undefined> {
+    if (!conv.worktree) return undefined;
+    // §0: never delete something the app did not create. Said out loud in `blocked` rather than skipped quietly.
+    if (conv.worktree.createdByApp !== true) {
+      return { blocked: { what: conv.worktree.path, kind: 'worktree', reason: 'MuxCode did not create this worktree, so it is left exactly where it is.' } };
+    }
+    try {
+      return { removable: await this.previewRemoveWorktree(conversationId) };
+    } catch (e) {
+      return { blocked: { what: conv.worktree.path, kind: 'worktree', reason: `Its worktree cannot be inspected right now (${errorMessage(e)}), so it stays.` } };
+    }
+  }
+
+  /**
+   * conversations.previewRemove (additive, §5.8 "Removing a session"): what removing this conversation would destroy, so the
+   * confirmation can name it before the owner agrees. The transcripts (each segment's `.jsonl` and every `.jsonl.superseded-*` beside
+   * it, which is a verbatim copy of the same text), `file-history/<sid>/` on its own because it holds pre-edit copies of the owner's own
+   * source files rather than conversation, the rest of the per-session footprint, the app-created worktree's own removal preview, and
+   * everything that will survive in `blocked` with a reason a person can read. Read-only: nothing here writes or deletes.
+   */
+  async previewRemove(conversationId: string): Promise<RemoveConversationPreview> {
+    const conv = this.conv(conversationId);
+    const out: RemoveConversationPreview = { transcripts: [], fileHistory: [], otherPaths: [], blocked: [] };
+    const decision = await this.worktreeDecision(conv, conversationId);
+    if (decision && 'removable' in decision) out.worktree = decision.removable;
+    if (decision && 'blocked' in decision) out.blocked.push(decision.blocked);
+    const plan = await this.removalPlan(conv);
+    for (const e of plan.entries) {
+      if (e.kind === 'transcript') out.transcripts.push({ path: e.path, accountAlias: e.accountAlias, sizeBytes: e.sizeBytes });
+      else if (e.kind === 'file-history') out.fileHistory.push({ path: e.path, fileCount: e.fileCount ?? 0 });
+      else out.otherPaths.push(e.path);
+    }
+    out.blocked.push(...plan.blocked);
+    return out;
+  }
+
+  /**
+   * conversations.remove (additive): stops the chat process like `stop` (a scheduled resume is cancelled), forgets the live entry
+   * and removes the app record (ConversationStore.removeConversation). Rejects while a switch is in flight. Claude terminals of the
+   * conversation are closed by the IPC glue first (TerminalManager).
+   *
+   * Without `opts` nothing on disk is touched: transcripts and an app-created worktree stay, exactly as before. With `opts` the removal
+   * goes further, in this order and no other — the worktree, then the session's files, then the record — so a failure part-way never
+   * leaves a record pointing at files that are already gone.
+   *
+   * Two properties this method has to keep:
+   * - **A refusal changes nothing.** The worktree's reviewed lists are compared before anything stops, so "the worktree changed since
+   *   you reviewed it" leaves the session running and every file where it was; the dialog re-reads the preview and asks again.
+   * - **The plan is made after the stop.** A segment is only appended to the store once `initialize` has returned, so a plan frozen
+   *   before `waitStarting` missed the transcript a starting spawn was about to write, and `claude --resume <newsid>` still opened it.
+   *
+   * The result says what really happened: `Promise<void>` cannot tell the owner that an immutable file or a read-only volume left the
+   * conversation on disk, and a dialog that quietly does less than it says is worse than one that does nothing (DESIGN §0 R1).
+   */
+  async remove(conversationId: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult> {
+    const before = this.conv(conversationId);
+    const wantsFiles = opts?.transcripts === true;
+    const wantsWorktree = !!opts?.worktree;
+    const blocked: RemovalObstacle[] = [];
+    const deleted: string[] = [];
+
+    // The lists the OWNER reviewed, not ones this method generated for itself a line earlier: that is the whole point of the check.
+    const expected = wantsWorktree ? opts!.worktree!.expected : undefined;
+    if (wantsWorktree && !reviewedWorktreeLists(expected)) {
+      throw new Error('Removing this session’s worktree needs the lists you reviewed. Review the list again before removing it.');
+    }
+    const decision = wantsWorktree ? await this.worktreeDecision(before, conversationId) : undefined;
+    if (decision && 'blocked' in decision) blocked.push(decision.blocked);
+    const removingWorktree = !!decision && 'removable' in decision;
+    // Refuse before anything stops, exactly as the "Remove worktree…" dialog does.
+    if (removingWorktree) await this.assertWorktreeRemovable(conversationId, { force: true, expected });
+
     const live = this.lives.get(conversationId);
     if (live) {
       if (live.switching) throw new Error('This session is switching accounts. Try again when the switch has finished.');
@@ -1711,10 +2011,122 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.bgTimer = undefined;
       this.lives.delete(conversationId);
     }
+
+    // Only now, with the process stopped and the live entry gone, can the store's segment list be complete.
+    const conv = this.o.store.getConversation(conversationId) ?? before;
+    const plan = wantsFiles ? await this.removalPlan(conv) : { entries: [], blocked: [] };
+    blocked.push(...plan.blocked);
+
+    let worktreeRemoved = false;
+    if (removingWorktree) {
+      // The option means "including uncommitted changes and ignored files", which is what the confirmation listed, so this is forced —
+      // and `expected` is that list, so removeWorktree's second check (after the stop) really does compare against what was reviewed.
+      await this.removeWorktree(conversationId, { force: true, expected });
+      worktreeRemoved = true;
+      if (before.worktree) deleted.push(before.worktree.path);
+    }
+    if (wantsFiles) {
+      const done = await this.deleteFootprint(plan.entries);
+      deleted.push(...done.deleted);
+      blocked.push(...done.blocked);
+    }
+
+    // The record goes even when a file could not be deleted, and that is a decision, not an oversight. Keeping it would mean the owner's
+    // "delete" did nothing at all for one locked file, would put the session back in the sidebar they just removed it from, and would make
+    // every retry hit the same file. Instead the record goes and the result names every path that survived, so the notice can say so, the
+    // owner can deal with them in Finder, and MuxCode's own scan (conversations.importDiscovered) can still find the session if they want
+    // it back. What must never happen is the silent version: dropping the record AND reporting success over a transcript still on disk.
     this.bgCountsCache.delete(conversationId);
     this.notifications?.forget(conversationId);
     this.o.store.removeConversation(conversationId);
     this.scheduleSummaries();
+    return { removed: true, deleted, worktreeRemoved, blocked };
+  }
+
+  /**
+   * Everything removing `conv` may really delete, and everything that has to stay with the reason why. Ordered by segment index.
+   *
+   * Per segment it takes the transcript's whole per-session footprint (`sessionFootprint`, TF 3.1 read with TF 3.7's description of the
+   * CLI's own retention sweep): the `.jsonl`, every `.jsonl.superseded-*` verbatim copy of it, the `<sid>/` sidecar, the small `<sid>.*`
+   * sidecar files, `file-history/<sid>/`, `tasks/<sid>/`, `session-env/<sid>/`, `debug/<sid>.txt` and the tmp mirror.
+   *
+   * Deletion is refused for: a path outside every profile MuxCode manages (it was not this app's session that wrote it), a transcript
+   * ANOTHER conversation in the store still lists, and any symlinked entry (`sessionFootprint` never follows one out). The sharing check
+   * is why identity is `dev:ino` of the stat'd file rather than the string (the same idea as TranscriptIndex's `fileKey`): two profiles
+   * can reach one transcript through a shared or symlinked `projects/` (TF 3.7), and unlinking it would silently destroy an unrelated
+   * session. A session id another conversation lists counts too, because the rest of the footprint is keyed by that id and not by path.
+   * Two segments of THIS conversation that reach the same file are planned once.
+   */
+  private async removalPlan(conv: Conversation): Promise<RemovalPlan> {
+    const accounts = this.o.accounts();
+    const profiles = accounts.map((a) => ({ id: a.id, alias: a.alias, root: profileDirFor(a.configDir, this.o.home) }));
+    const tmpRoot = tmpMirrorRoot(os.tmpdir(), process.getuid?.());
+    const others = await this.transcriptsOfOtherConversations(conv.id);
+    const out: RemovalPlan = { entries: [], blocked: [] };
+    const plannedSessions = new Set<string>();
+    const plannedPaths = new Set<string>();
+    for (const seg of [...conv.segments].sort((a, b) => a.index - b.index)) {
+      const p = seg.transcriptPath;
+      if (!p) continue;
+      const profile = profiles.find((r) => isInsideDir(path.join(r.root, 'projects'), p));
+      if (!profile) {
+        out.blocked.push({ what: p, kind: 'transcript', reason: 'Outside every profile MuxCode manages, so MuxCode does not delete it.' });
+        continue;
+      }
+      const id = await fileIdentity(p);
+      const owner = others.get(id.key) ?? others.get(path.resolve(p)) ?? others.get(`sid:${seg.claudeSessionId}`);
+      if (owner !== undefined) {
+        out.blocked.push({ what: p, kind: 'transcript', reason: `Another session (“${owner}”) uses the same transcript file, so it stays.` });
+        continue;
+      }
+      if (plannedSessions.has(id.key)) continue;                   // two segments of this conversation, one file on disk
+      plannedSessions.add(id.key);
+      const footprint = await sessionFootprint(p, profile.root, tmpRoot);
+      out.blocked.push(...footprint.blocked);
+      const alias = accounts.find((a) => a.id === seg.accountId)?.alias ?? seg.accountId;
+      for (const e of footprint.entries) {
+        if (plannedPaths.has(e.path)) continue;
+        plannedPaths.add(e.path);
+        out.entries.push({ ...e, accountAlias: alias });
+      }
+      // The `.jsonl` itself being gone is worth saying: the rest of the footprint may still be there and is planned above.
+      if (!footprint.entries.some((e) => e.path === p)) out.blocked.push({ what: p, kind: 'transcript', reason: 'Already gone from disk.' });
+    }
+    return out;
+  }
+
+  /**
+   * Every transcript every OTHER conversation on record lists, by `dev:ino`, by absolute path and by Claude session id, mapped to that
+   * session's title. `everyConversation` and not `listAllConversations`: the latter hides a conversation whose project row is missing
+   * (the crash window in removeProject), and a check whose job is to stop a deletion must not be narrower than the records the app can
+   * still act on — `getConversation` does not filter, so such a session can still be opened, resumed and removed.
+   */
+  private async transcriptsOfOtherConversations(exceptId: string): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (const c of this.o.store.everyConversation()) {
+      if (c.id === exceptId) continue;
+      for (const seg of c.segments) {
+        if (!seg.transcriptPath) continue;
+        const id = await fileIdentity(seg.transcriptPath);
+        if (!out.has(id.key)) out.set(id.key, c.title);
+        const abs = path.resolve(seg.transcriptPath);
+        if (!out.has(abs)) out.set(abs, c.title);
+        const sid = `sid:${seg.claudeSessionId}`;
+        if (seg.claudeSessionId && !out.has(sid)) out.set(sid, c.title);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Deletes each planned path and reports, per path, which of the two happened. Transcripts first, so the conversation text goes even if
+   * something later fails. `rm` is given the entry's own kind (`recursive` only for a directory) and never follows a symlink, and the
+   * path is checked again afterwards: a swallowed error over a file still on disk is exactly the failure this returns instead.
+   */
+  private async deleteFootprint(entries: readonly DoomedPath[]): Promise<{ deleted: string[]; blocked: RemovalObstacle[] }> {
+    // One deleter for both callers (footprintDelete.ts): a session removal and a storage cleanup must not verify differently.
+    const { deleted, blocked } = await deleteFootprintEntries(entries);
+    return { deleted, blocked };
   }
 
   async releaseForTerminal(conversationId: string): Promise<void> {          // stop chat process so the terminal becomes the single writer
@@ -1794,6 +2206,17 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private conv(id: string): Conversation {
     const c = this.o.store.getConversation(id);
     if (!c) throw new Error(`Unknown conversation: ${id}`);
+    return c;
+  }
+
+  /**
+   * Archived means read-only, not merely hidden: nothing may start or queue work on a session that is in no list until it is restored.
+   * `open`, `rename`, `tasks`, `previewRemove` and `remove` deliberately do NOT use this — an archived session must stay readable and
+   * deletable, which is the whole point of the Archived list (§5.8).
+   */
+  private assertNotArchived(id: string): Conversation {
+    const c = this.conv(id);
+    if (c.archived) throw new Error(ARCHIVED_MESSAGE);
     return c;
   }
 
@@ -2094,14 +2517,39 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.timers.delete(t);
   }
 
+  /**
+   * `summaries.changed`, throttled to one recompute per SUMMARIES_DEBOUNCE_MS — **with a leading edge**. Without one the typical case
+   * was the worst case: the first change in a quiet window armed a fresh 500 ms timer, so a phone parked on the Sessions list always
+   * paid the full half second for a lone status change, which is the only case that matters on that screen. The window still exists
+   * for the reason it was added — it stops a full N-session recompute per streaming frame — it just no longer delays the first one.
+   * A 0 ms timer rather than a synchronous emit, so the several callers that fire in one tick (emitState, the store's 'conversation'
+   * event, a git change) still collapse into one recompute, and the dock badge's own synchronous path off emitState is left alone.
+   *
+   * Two guards on the way out. Only the newest recompute may emit: two windows can have two summaries() in flight, they await a real
+   * `git status`, and the slower one resolving last would silently roll a phone's list back, because `summaries.changed` is a full
+   * replace. And an array byte-identical to the last one is not emitted at all, so a trigger that moved nothing a summary carries —
+   * a project opened, a `git.changed` whose counts did not move — no longer costs a phone a frame. It does NOT suppress an
+   * `updatedAt` bump: that is in the payload and really did change. Note this makes the event conditional for the RENDERER too:
+   * nothing treats it as a liveness poke today (every consumer patches from the payload), but it is a behaviour change outside the
+   * remote path.
+   */
   private scheduleSummaries(): void {
     if (this.disposed || this.summariesTimer) return;
+    const wait = Math.max(0, Math.min(SUMMARIES_DEBOUNCE_MS, this.lastSummariesAt + SUMMARIES_DEBOUNCE_MS - this.now()));
     this.summariesTimer = this.later(() => {
       this.summariesTimer = undefined;
+      // The window paces the recompute, not the emit: stamped here rather than after the emit, so a suppressed identical array cannot
+      // re-open it and let a burst of no-op triggers run summaries() — and a cold `git status` per cwd — on every one of them.
+      this.lastSummariesAt = this.now();
+      const seq = ++this.summariesSeq;
       this.summaries().then((summaries) => {
-        if (!this.disposed) this.emitEvent({ type: 'summaries.changed', summaries });
+        if (this.disposed || seq !== this.summariesSeq) return;
+        const json = JSON.stringify(summaries);
+        if (json === this.lastSummariesJson) return;   // nothing visible changed: no event, no frame, no radio
+        this.lastSummariesJson = json;
+        this.emitEvent({ type: 'summaries.changed', summaries });
       }, (err) => console.error('[SessionManager] summaries failed', err));
-    }, SUMMARIES_DEBOUNCE_MS);
+    }, wait);
   }
 
   private gitStatusCached(cwd: string): Promise<GitStatus | undefined> {
@@ -2594,6 +3042,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * to what the model accepts (shared/effort.ts). A live process gets `apply_flag_settings { settings: { effortLevel } }` when that level
    * differs from what it was sent (`force`: always; a rejection propagates), then get_settings reads back live.effort.applied. Without a
    * process only `requested` changes (applied is unknown until the next start). Does not emit.
+   *
+   * The CLI couples the two flags (TF 5.10): an applied `effortLevel` other than 'xhigh' — `null`, the model's default, included — turns
+   * session ultracode OFF. Both pickers send ultracode off first (the ordered pick, §5.8), but `conversations:setEffort` is a channel of
+   * its own (and a REMOTE.md `allow` entry), so a bare call has to let the CLI's truth win here: the applied flag is read back beside the
+   * applied level, and an explicit pick (`force`) also clears the stored preference, or the next spawn would quietly bring ultracode back.
+   * A level re-clamped by `setModel` leaves that preference alone (it is the model that cannot run it, not a choice the owner made).
    */
   private async syncEffort(live: Live, requested: EffortLevel | null | undefined, o: { force?: boolean } = {}): Promise<void> {
     const conv = this.o.store.getConversation(live.id);
@@ -2605,23 +3059,45 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.state.effort = { requested: level };
       return;
     }
+    // Only a request that was actually sent while ultracode was on can have turned it off: otherwise the readback below stays a plain
+    // applied-level read and costs nothing extra.
+    let ultracode = false;
     if (o.force || level !== (live.state.effort?.requested ?? null)) {
+      ultracode = (live.state.ultracode?.requested ?? false) || conv?.ultracode === true;
       await proc.request('apply_flag_settings', { settings: { effortLevel: level } }, CONTROL_TIMEOUT_MS);
       if (live.proc !== proc) return;
       live.state.effort = { requested: level };   // the applied level is read again below
+      if (ultracode && level !== 'xhigh') {
+        live.state.ultracode = { ...live.state.ultracode, requested: false };   // the applied flag is read again below
+        // Only an explicit effort pick (`force`) replaces the session's standing ultracode preference. A level re-clamped because the
+        // MODEL changed keeps it: the CLI has turned ultracode off for this process and the readback says so, while the preference
+        // waits for the next start — the same rule a spawn onto an account that cannot run ultracode already follows (§5.8).
+        if (o.force && conv?.ultracode) this.o.store.updateConversation(live.id, { ultracode: false });
+      }
     }
-    await this.readAppliedEffort(live, proc);
+    await this.readAppliedEffort(live, proc, { ultracode });
   }
 
-  /** get_settings `applied.effort` (2.1.273) into live.effort.applied; true when it changed. A CLI without it leaves applied unknown. */
-  private async readAppliedEffort(live: Live, proc: ClaudeProcess): Promise<boolean> {
+  /**
+   * get_settings `applied.effort` (2.1.273) into live.effort.applied; true when it changed. A CLI without it leaves applied unknown.
+   * `o.ultracode`: read `applied.ultracode` out of the same response too (after an effortLevel request, which the CLI couples to it),
+   * so the pair costs one round-trip and not two.
+   */
+  private async readAppliedEffort(live: Live, proc: ClaudeProcess, o: { ultracode?: boolean } = {}): Promise<boolean> {
     let r: GetSettingsResponse | undefined;
     try {
       r = await proc.request<GetSettingsResponse>('get_settings', {}, CONTROL_TIMEOUT_MS);
     } catch {
       return false;
     }
-    if (live.proc !== proc || !isObject(r) || !isObject(r.applied) || !('effort' in r.applied)) return false;
+    if (live.proc !== proc || !isObject(r)) return false;
+    const changed = o.ultracode ? this.setAppliedUltracode(live, r) : false;
+    return this.setAppliedEffort(live, r) || changed;
+  }
+
+  /** The `applied.effort` half of a get_settings response; true when it changed. A CLI without the field leaves applied unknown. */
+  private setAppliedEffort(live: Live, r: GetSettingsResponse): boolean {
+    if (!isObject(r.applied) || !('effort' in r.applied)) return false;
     const applied = isEffortLevel(r.applied.effort) ? r.applied.effort : null;
     if (live.state.effort && 'applied' in live.state.effort && live.state.effort.applied === applied) return false;
     live.state.effort = { ...live.state.effort, applied };
@@ -2632,8 +3108,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * Brings a live entry's session ultracode in line with `requested` (Conversation.ultracode). A live process gets
    * `apply_flag_settings { settings: { ultracode } }` (true = on; null = off keeping the current effort, per the SDK) when the state
    * changes (`force`: always). A control_response "ultracode is not available" rejection reverts the stored + live requested to the
-   * previous value and warns (needs workflows + an xhigh-capable model); any other error propagates. get_settings then reads back
-   * live.ultracode.applied. Without a process only `requested` changes (applied is unknown until the next start). Does not emit.
+   * previous value and warns (needs workflows + an xhigh-capable model); any other error propagates. Turning it ON also moves the stored
+   * level to 'xhigh', which is what the CLI then runs (TF 5.10). get_settings then reads back live.ultracode.applied and that level. Without a process only `requested` changes (applied is unknown until the next start). Does not emit.
    */
   private async syncUltracode(live: Live, requested: boolean | undefined, o: { force?: boolean } = {}): Promise<void> {
     const on = requested === true;
@@ -2666,12 +3142,24 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
       if (live.proc !== proc) return;
       live.state.ultracode = { ...live.state.ultracode, requested: on };   // the applied state is read again below
+      if (on) {
+        // The other half of the CLI's coupling (TF 5.10): ultracode runs the session at xhigh whatever the level said. `conversations:
+        // setUltracode` is a channel of its own (and a REMOTE.md `allow` entry), so a bare call must not leave the store naming a level
+        // the session is not running; the applied level is read back below in the same get_settings.
+        const conv = this.o.store.getConversation(live.id);
+        if (conv && conv.effort !== 'xhigh') this.o.store.updateConversation(live.id, { effort: 'xhigh' });
+        live.state.effort = { ...live.state.effort, requested: 'xhigh' };
+      }
     }
-    await this.readAppliedUltracode(live, proc);
+    await this.readAppliedUltracode(live, proc, { effort: on });
   }
 
-  /** get_settings `applied.ultracode` into live.ultracode.applied; true when it changed. get_settings omitting it = applied is `requested`. */
-  private async readAppliedUltracode(live: Live, proc: ClaudeProcess): Promise<boolean> {
+  /**
+   * get_settings `applied.ultracode` into live.ultracode.applied; true when it changed. get_settings omitting it = applied is
+   * `requested`. `o.effort`: read `applied.effort` out of the same response too (after turning ultracode ON, which the CLI couples to
+   * xhigh), so the pair costs one round-trip and not two.
+   */
+  private async readAppliedUltracode(live: Live, proc: ClaudeProcess, o: { effort?: boolean } = {}): Promise<boolean> {
     let r: GetSettingsResponse | undefined;
     try {
       r = await proc.request<GetSettingsResponse>('get_settings', {}, CONTROL_TIMEOUT_MS);
@@ -2679,6 +3167,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return false;
     }
     if (live.proc !== proc || !isObject(r)) return false;
+    const changed = o.effort ? this.setAppliedEffort(live, r) : false;
+    return this.setAppliedUltracode(live, r) || changed;
+  }
+
+  /** The `applied.ultracode` half of a get_settings response (above, and the one readAppliedEffort already made); true when it changed. */
+  private setAppliedUltracode(live: Live, r: GetSettingsResponse): boolean {
     const requested = live.state.ultracode?.requested ?? false;
     const applied = isObject(r.applied) && 'ultracode' in r.applied ? r.applied.ultracode === true : requested;
     if (live.state.ultracode && 'applied' in live.state.ultracode && live.state.ultracode.applied === applied) return false;
@@ -2983,6 +3477,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const browserTool = isAgentBrowserTool(toolName) ? toolName.slice(BROWSER_TOOL_PREFIX.length) : undefined;
     let browserSite: string | undefined;
     if (browserTool !== undefined && this.o.browser) {
+      // The prefix names a server; it does not prove the tool is ours. Checked FIRST, and against the real tool list, because every
+      // branch below answers without the CLI's card — and the "no page content" branch answers `allow`.
+      if (!this.o.browser.tools().some((t) => t.name === browserTool)) {
+        proc.respond(requestId, { behavior: 'deny', message: BROWSER_UNKNOWN_TOOL_MESSAGE, toolUseID: toolUseId });
+        return;
+      }
       // MuxCode answers every agent browser request itself (§5.19): the CLI's own card would offer "Always allow", a lasting rule for the
       // tool that skips every later site check. A process that still has the tools after the profile was cleared is refused at once.
       if (!live.state.browser) {

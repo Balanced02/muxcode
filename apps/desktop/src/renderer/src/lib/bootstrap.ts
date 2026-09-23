@@ -10,11 +10,12 @@ import { useRemoteStore } from '../state/remoteStore';
 import { useRoutinesStore } from '../state/routinesStore';
 import { useUiStore } from '../state/uiStore';
 import { useUsageStore } from '../state/usageStore';
+import { pushBrowserFrame } from './browserFrames';
 import { onMuxEvent } from './events';
 import { hasBridge } from './api';
 import { installDropGuard } from './dropGuard';
 import { connectMenuActions } from './menuActions';
-import { routeConversationId, routeProjectId, subscribeLocation } from './router';
+import { routeConversationId, routeProjectId, subscribeLocation, type Route } from './router';
 import { installGlobalShortcuts, setNativeMenuShortcuts } from './shortcuts';
 
 /** Apply one MuxEvent to the foundation stores. Session/git/terminal events are handled by their own views/stores. */
@@ -38,6 +39,11 @@ export function applyEventToStores(e: MuxEvent): void {
       return useBrowserStore.getState().applyProfiles(e.profiles);
     case 'browser.status':
       return useBrowserStore.getState().applyStatus(e.status);
+    case 'browser.view':
+      return useBrowserStore.getState().applyView(e.view);
+    case 'browser.frame':
+      // Straight past the stores (§5.19a): 15 a second through zustand would re-render the session on every frame.
+      return pushBrowserFrame(e.frame);
     case 'remote.state':
       // docs/REMOTE.md §4: the event is Settings › Remote's only source of truth, so an action never writes the state itself.
       return useRemoteStore.getState().apply(e.state);
@@ -46,14 +52,43 @@ export function applyEventToStores(e: MuxEvent): void {
     case 'notice':
       void useAppStore.getState().pushNotice({ level: e.level, message: e.message });
       return;
-    case 'session.open':
+    case 'session.open': {
       // A clicked notification (§5.8b). Main has already focused the window; this is the half that puts the session on screen, which
       // is the whole point of the click — a card waiting in a session the owner cannot see is what they were told about.
-      useUiStore.getState().navigate({ name: 'session', conversationId: e.conversationId, tab: 'chat' });
+      // The summaries list every session that isn't archived. Once they have loaded, one missing from them was archived or deleted
+      // after the notification was shown (main clears those from Notification Center, but a notification can outlive that): say so
+      // rather than open a session that is in no list. Before they have loaded (a click that launched the app), just open it.
+      const projects = useProjectsStore.getState();
+      if (projects.status.summaries === 'ready' && !projects.summaries.some((s) => s.conversation.id === e.conversationId)) {
+        void useAppStore.getState().pushNotice({
+          level: 'info', message: 'That session is no longer open in MuxCode', detail: 'It was archived or deleted. Archived sessions are in Settings › Storage.',
+        });
+        return;
+      }
+      openFromNotification({ name: 'session', conversationId: e.conversationId, tab: 'chat' });
+      return;
+    }
+    case 'routines.open':
+      // A routine's notification with no session (it was skipped, or didn't start): the Runs tab, showing that routine's runs — the
+      // run is there with its reason, and a filter left over from earlier must not hide it.
+      useRoutinesStore.getState().setRunsFilter(e.routineId);
+      openFromNotification({ name: 'routines', tab: 'runs' });
       return;
     default:
       return;
   }
+}
+
+/**
+ * Where a clicked notification sends the owner. The palette, the account switcher and the New session popover close first: each is a
+ * passing picker that would otherwise cover what the click asked for. Sign-in and New project stay (they hold work in progress).
+ */
+function openFromNotification(route: Route): void {
+  const ui = useUiStore.getState();
+  if (ui.paletteOpen) ui.setPaletteOpen(false);
+  if (ui.switcher) ui.closeSwitcher();
+  if (ui.newSession) ui.closeNewSession();
+  ui.navigate(route);
 }
 
 /** Subscribe the foundation stores to MuxEvents. Returns an unsubscribe function. */

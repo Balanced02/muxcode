@@ -2,6 +2,7 @@
 
 import { create } from 'zustand';
 import type { AppInfo, AppSettings } from '@shared/models';
+import { DEFAULT_UI_SCALE, nearestZoomStep, stepZoom } from '@shared/zoom';
 import { api, errorMessage } from '../lib/api';
 
 export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -43,6 +44,10 @@ export interface AppState {
   load(): Promise<void>;
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings | undefined>;
   setThemePreference(pref: ThemePreference): Promise<void>;
+  /** App-wide UI scale. Only the setting is written here; main turns it into the window's page-zoom factor (§5.10). */
+  setUiScale(scale: number): Promise<void>;
+  /** ⌘+ / ⌘−. A no-op at either end of the ladder, so holding the key cannot walk off it. */
+  stepUiScale(delta: 1 | -1): Promise<void>;
   /** Palette "Toggle theme": flips between dark and light (persisted). */
   toggleTheme(): Promise<void>;
   setThemeOverride(theme: ResolvedTheme | undefined): void;
@@ -102,6 +107,16 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     async setThemePreference(pref) {
       await get().updateSettings({ theme: pref });
+    },
+
+    async setUiScale(scale) {
+      await get().updateSettings({ uiScale: nearestZoomStep(scale) });
+    },
+
+    async stepUiScale(delta) {
+      const current = nearestZoomStep(get().settings?.uiScale ?? DEFAULT_UI_SCALE);
+      const next = stepZoom(current, delta);
+      if (next !== current) await get().updateSettings({ uiScale: next });   // at the end of the ladder: no write, no round trip
     },
 
     async toggleTheme() {

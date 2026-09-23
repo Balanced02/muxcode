@@ -200,7 +200,8 @@ describe('permission mode set by an Always allow suggestion', () => {
     await H.sendAndWait(conv.id, 'Hello again');
     expect(argAfter(H.log()[1]!.argv, '--permission-mode')).toBe('acceptEdits');
     await H.sm.continueOn(conv.id, H.work.id, { mode: 'clean', acknowledgeCrossOrg: true });
-    await H.waitFor(() => H.log().length === 3 && H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length >= 3, 'the continuation');
+    // A clean continuation sends nothing (§5.16): the target spawns and settles without a turn, and the mode is already in its argv.
+    await H.waitFor(() => H.log().length === 3 && H.state(conv.id)?.phase === 'idle', 'the continuation');
     expect(argAfter(H.log()[2]!.argv, '--permission-mode')).toBe('acceptEdits');
   });
 });

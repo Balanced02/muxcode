@@ -64,6 +64,8 @@ function Block({ block, theme }: { block: MarkdownBlock; theme: Theme }) {
       );
     case 'code':
       return <CodeBlock block={block} theme={theme} />;
+    case 'table':
+      return <TableBlock block={block} theme={theme} />;
     case 'rule':
       return <View style={[styles.rule, { backgroundColor: theme.colours.borderSoft }]} />;
   }
@@ -82,6 +84,49 @@ function CodeBlock({ block, theme }: { block: Extract<MarkdownBlock, { kind: 'co
           {block.text}
         </Text>
       </ScrollView>
+    </View>
+  );
+}
+
+/**
+ * A table, laid out as a grid that FITS the screen rather than one that scrolls.
+ *
+ * This is the opposite choice from the code block above, on purpose. A wrapped shell command is a different command, so code
+ * scrolls sideways; a table's meaning is the pairing of a cell with its column heading, and a column pushed off the right edge
+ * loses exactly that — you would be scrolling to find out what the number you are looking at means. So the columns share the
+ * width and long cells wrap. Assistant tables are typically two to four short columns, which this fits comfortably; a genuinely
+ * wide one gets narrow and tall, which is readable, where a horizontally scrolled one would not be.
+ */
+function TableBlock({ block, theme }: { block: Extract<MarkdownBlock, { kind: 'table' }>; theme: Theme }) {
+  return (
+    <View style={[styles.table, { borderColor: theme.colours.borderSoft, borderRadius: theme.radii.input }]}>
+      <View style={[styles.tableRow, { borderBottomColor: theme.colours.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
+        {block.header.map((cell, c) => (
+          <View key={c} style={styles.tableCell}>
+            <Text
+              variant="transcript"
+              tone="text"
+              style={{ fontFamily: theme.fonts.sans.semibold, textAlign: block.align[c] ?? 'left' }}
+            >
+              <Spans spans={cell} theme={theme} />
+            </Text>
+          </View>
+        ))}
+      </View>
+      {block.rows.map((row, r) => (
+        <View
+          key={r}
+          style={[styles.tableRow, r > 0 ? { borderTopColor: theme.colours.borderSoft, borderTopWidth: StyleSheet.hairlineWidth } : null]}
+        >
+          {row.map((cell, c) => (
+            <View key={c} style={styles.tableCell}>
+              <Text variant="transcript" style={{ textAlign: block.align[c] ?? 'left' }}>
+                <Spans spans={cell} theme={theme} />
+              </Text>
+            </View>
+          ))}
+        </View>
+      ))}
     </View>
   );
 }
@@ -141,5 +186,9 @@ const styles = StyleSheet.create({
   code: { borderWidth: StyleSheet.hairlineWidth, paddingVertical: 8 },
   language: { paddingHorizontal: 10, paddingBottom: 4 },
   codeScroll: { paddingHorizontal: 10 },
+  table: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  tableRow: { flexDirection: 'row' },
+  // `minWidth: 0` matters: without it a long unbroken cell makes the row wider than the screen instead of wrapping.
+  tableCell: { flex: 1, minWidth: 0, paddingHorizontal: 8, paddingVertical: 6 },
   italic: { fontStyle: 'italic' },
 });

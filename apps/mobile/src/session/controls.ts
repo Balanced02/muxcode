@@ -11,6 +11,9 @@
 // capability since — in which case the Mac's copy is the true one, and the phone should grey the control with the Mac's reason
 // rather than its own guess.
 //
+// The second half of the file is the one control whose choices are not simply a channel: the Thinking list, where a level and
+// ultracode are the same question and a row can be refused by either of two channels.
+//
 // Pure TypeScript: no React, no React Native.
 
 import type { IpcChannel } from '@protocol/channels';
@@ -19,8 +22,12 @@ import {
   CAP_LABELS, capActive, capFor, capMessage, denyReason,
   type PolicyView, type RemoteCap, type RemoteCaps,
 } from '@protocol/policy';
+import {
+  effortChoiceDescription, effortChoiceLabel, effortChoiceOf, effortChoiceState, supportedLevelsFor,
+  ULTRACODE_CHOICE, type EffortChoice,
+} from '@shared/effort';
 import { formatClock } from '@shared/format';
-import type { PermissionMode } from '@shared/models';
+import type { AccountModel, EffortLevel, PermissionMode } from '@shared/models';
 
 /** One control's answer: usable, or not usable and why. */
 export interface ControlState {
@@ -107,8 +114,9 @@ export function permissionModeControl(mode: PermissionMode, ctx: ControlContext,
 }
 
 /**
- * Every control the session screen draws, decided once. A component reads a field; it never re-derives a rule, which is what
- * keeps the composer's Send and the toolbar's Model from disagreeing about whether this phone is connected.
+ * Every control the phone's screens draw, decided once — mostly the session's, but `create` belongs to Sessions and the two
+ * archive fields to Settings › Archived sessions. A component reads a field; it never re-derives a rule, which is what keeps the
+ * composer's Send and the toolbar's Model from disagreeing about whether this phone is connected.
  */
 export interface SessionControls {
   send: ControlState;
@@ -119,7 +127,17 @@ export interface SessionControls {
   ultracode: ControlState;
   permissionMode: ControlState;
   rename: ControlState;
+  /** `/clear` — a fresh Claude context in the same session (§5.8d). `allow`, like the handoff it is a narrower form of. */
+  clearContext: ControlState;
   archive: ControlState;
+  /** `conversations:unarchive` — the way back. `allow`, like archive itself: it clears two keys on a record and starts nothing. */
+  unarchive: ControlState;
+  /**
+   * `storage:archived` — the list an archived session appears in and no other. It travels with the two above for a reason that is
+   * about this phone rather than about the read: a device that can archive a session and cannot list the archived ones owns a
+   * one-way door (REMOTE.md §3.3).
+   */
+  archivedList: ControlState;
   create: ControlState;
   /** `conversations:remove` — dropping the app's record of a session. Behind `write`. */
   remove: ControlState;
@@ -145,7 +163,10 @@ export function sessionControls(ctx: ControlContext): SessionControls {
     ultracode: controlFor('conversations:setUltracode', ctx),
     permissionMode: controlFor('conversations:setPermissionMode', ctx),
     rename: controlFor('conversations:rename', ctx),
+    clearContext: controlFor('conversations:clearContext', ctx),
     archive: controlFor('conversations:archive', ctx),
+    unarchive: controlFor('conversations:unarchive', ctx),
+    archivedList: controlFor('storage:archived', ctx),
     create: controlFor('conversations:create', ctx),
     remove: controlFor('conversations:remove', ctx),
     worktree: hasCap('write', ctx) ? OK : { enabled: false, reason: capMessage('write'), cap: 'write' },
@@ -166,4 +187,114 @@ export function sessionControls(ctx: ControlContext): SessionControls {
 export function capNote(cap: RemoteCap, ctx: ControlContext): string | undefined {
   if (!hasCap(cap, ctx) || ctx.capsUntil === undefined) return undefined;
   return `${CAP_LABELS[cap]} is on until ${formatClock(ctx.capsUntil)}.`;
+}
+
+// ---- the Thinking control's choices ------------------------------------------------------------------------------------
+//
+// Effort and ultracode are **one** control, here as on the Mac (DESIGN §6.1): ultracode *is* xhigh effort plus standing workflow
+// orchestration, so it is one more choice in the same list as the levels rather than a switch underneath them. Nothing below
+// changes: two values are stored (`Conversation.effort` + `Conversation.ultracode`, ARCHITECTURE §5.8) and two channels carry
+// them (`conversations:setEffort`, `conversations:setUltracode`, REMOTE.md §3) — `'ultracode'` is a UI-side choice and is never
+// sent as an effort level. This is the list, the reason a row cannot be picked, and the calls one pick makes; the sheet draws it
+// and the tests read it, which is the only way a React Native screen's rules get asserted in this runner.
+
+/** What the current value is read from: the session's model, what it is set to, and what the CLI says it actually applied. */
+export interface EffortChoiceState {
+  /** The account's model list, for the levels this session's model accepts. */
+  models?: readonly AccountModel[];
+  /** The session's model (`live.model ?? conversation.model`); undefined = the account's default entry. */
+  model?: string;
+  /** `Conversation.effort`: the level the owner asked for. null/undefined = the model's default. */
+  effort?: EffortLevel | null;
+  /** `LiveSessionState.effort.applied`: what the CLI says it sends, after model downgrades and organisation caps. Wins when known. */
+  applied?: EffortLevel | null;
+  /** `Conversation.ultracode`: the ultracode the owner asked for. */
+  ultracode?: boolean;
+  /** `LiveSessionState.ultracode.applied`: what the CLI reports. Wins when known. */
+  appliedUltracode?: boolean;
+}
+
+/** The above, plus the two channels the sheet's rows are judged against. */
+export interface EffortChoiceContext extends EffortChoiceState {
+  effortControl: ControlState;
+  ultracodeControl: ControlState;
+}
+
+/** One row of the Thinking sheet, and of the chip that opens it. */
+export interface EffortOption {
+  choice: EffortChoice;
+  label: string;
+  description: string;
+  /** The current value: `currentEffortChoice`, so the list and the chip never disagree. */
+  selected: boolean;
+  /** Why it cannot be picked, in the Mac's own words. Present means the row explains rather than disappears (REMOTE.md §9). */
+  unavailable?: string;
+}
+
+const NOT_AVAILABLE = 'Not available from this phone.';
+
+/** The model cannot run ultracode, which no capability at the Mac would change. Said in full, as the sheet's other refusals are. */
+const NO_XHIGH = "This session's model cannot do extra-high effort, so ultracode is not available for it.";
+
+/**
+ * What the control shows as chosen. Reality beats the request: the CLI's applied state when the Mac reports one (a level the org
+ * caps or the model lowered, an ultracode the account could not run), else what was asked for. A stored ultracode preference on a
+ * model that cannot do xhigh is not the answer either — `effortChoiceOf` renders it as the plain level it really is.
+ */
+export function currentEffortChoice(o: EffortChoiceState): EffortChoice {
+  const levels = supportedLevelsFor(o.models, o.model);
+  return effortChoiceOf({
+    effort: o.applied !== undefined ? o.applied : o.effort ?? null,
+    ultracode: o.appliedUltracode !== undefined ? o.appliedUltracode : o.ultracode === true,
+    supported: levels,
+  });
+}
+
+/** The Thinking sheet's rows: the model's default, the levels that model accepts, then ultracode. */
+export function effortOptions(ctx: EffortChoiceContext): EffortOption[] {
+  const levels = supportedLevelsFor(ctx.models, ctx.model);
+  // Ultracode iff xhigh (`supportsUltracode`), read off the same list the level rows come from: a phone that has not seen the
+  // account's models yet offers every level, and an Ultracode row greyed out beside an Extra high row that is not would be a
+  // rule the owner cannot see. The Mac refuses what the account cannot run, and the refusal comes back as a notice.
+  const capable = levels.includes('xhigh');
+  const current = currentEffortChoice(ctx);
+  // A pick that *changes* ultracode needs both channels: picking Ultracode turns it on, and picking a level while it is on turns
+  // it off. A level picked with ultracode already off is the single call it has always been, so it is judged on effort alone.
+  // "Already on" is the stored request, because that is what the calls below are planned against.
+  const on = ctx.ultracode === true;
+  const blocked = (touchesUltracode: boolean): string | undefined => {
+    if (!ctx.effortControl.enabled) return ctx.effortControl.reason ?? NOT_AVAILABLE;
+    if (touchesUltracode && !ctx.ultracodeControl.enabled) return ctx.ultracodeControl.reason ?? NOT_AVAILABLE;
+    return undefined;
+  };
+  const row = (choice: EffortChoice, unavailable: string | undefined): EffortOption => ({
+    choice,
+    label: effortChoiceLabel(choice),
+    description: effortChoiceDescription(choice),
+    selected: current === choice,
+    ...(unavailable !== undefined ? { unavailable } : {}),
+  });
+
+  return [
+    row(null, blocked(on)),
+    ...levels.map((level) => row(level, blocked(on))),
+    row(ULTRACODE_CHOICE, blocked(true) ?? (capable ? undefined : NO_XHIGH)),
+  ];
+}
+
+/** One control call a pick makes. The wire is unchanged: still `setEffort` and `setUltracode`, never an 'ultracode' level. */
+export type EffortPickStep = { kind: 'effort'; level: EffortLevel | null } | { kind: 'ultracode'; on: boolean };
+
+/**
+ * The calls one pick makes, in the order they are sent. A level picked while ultracode is off is one `setEffort`, exactly as
+ * before; a pick that changes ultracode is two, and the order is the one whose half-done state is the harmless one: ultracode
+ * goes **off before** a lower level lands, and the level goes to xhigh **before** ultracode goes on. A pick interrupted between
+ * the two therefore leaves the weaker setting, never a session claiming ultracode while it thinks at low.
+ */
+export function effortPickSteps(choice: EffortChoice, current: { ultracode?: boolean }): EffortPickStep[] {
+  const next = effortChoiceState(choice);
+  const on = current.ultracode === true;
+  const effort: EffortPickStep = { kind: 'effort', level: next.effort };
+  if (next.ultracode === on) return [effort];
+  return next.ultracode ? [effort, { kind: 'ultracode', on: true }] : [{ kind: 'ultracode', on: false }, effort];
 }

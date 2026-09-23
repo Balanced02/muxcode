@@ -8,7 +8,8 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
-import type { AppSettings, BinaryInfo } from '@shared/models';
+import type { ActivityEntry, AppSettings, BinaryInfo } from '@shared/models';
+import type { Routine } from '@shared/routines';
 import { AccountService, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
@@ -31,6 +32,7 @@ import { limitLabel } from './sessions/history';
 import { createNotificationService, type NotificationHost, type NotificationService } from './sessions/notifier';
 import { SessionManager } from './sessions/SessionManager';
 import { TranscriptIndex } from './sessions/TranscriptIndex';
+import { StaleSessions } from './sessions/StaleSessions';
 import { ToolImageStore } from './sessions/toolImages';
 import { buildChildEnv } from './env/childEnv';
 import { AgentBrowser } from './browser/AgentBrowser';
@@ -113,6 +115,8 @@ export interface Services {
   readonly usage: UsageMonitor;
   readonly store: ConversationStore;
   readonly index: TranscriptIndex;
+  /** Settings › Storage (§5.8c): the Claude sessions on disk that no record claims, and their reviewed deletion. */
+  readonly stale: StaleSessions;
   readonly sessions: SessionManager;
   /** Tool-result images (screenshots) served as muxcode-image:// URLs (index.ts registers the protocol). */
   readonly toolImages: ToolImageStore;
@@ -153,6 +157,93 @@ function userShell(): string | undefined {
 
 /** A retry of a capture that fell back gets more time: a slow rc file (nvm, conda) is the usual cause. */
 export const SHELL_ENV_RETRY_TIMEOUT_MS = 20_000;
+
+/** A routine as the startup backfill reads it (a RoutineView is one). */
+export type BackfillRoutine = Pick<Routine, 'id' | 'name' | 'projectId' | 'createdAt' | 'runs'>;
+/** An activity entry as the startup backfill reads it (an ActivityEntry is one). */
+export type BackfillActivityEntry = Pick<ActivityEntry, 'kind' | 'ts' | 'text' | 'projectId' | 'conversationId'>;
+
+/**
+ * The routine id a run's session gets when no routine of its name is left in its project (deleted, or renamed since): `removed:<name>`.
+ * RoutineService ids are random UUIDs, which never hold a colon, so it can never name a real routine; the Runs tab lists the session
+ * under "Deleted routine" like any id it doesn't know.
+ */
+const REMOVED_ROUTINE_ID_PREFIX = 'removed:';
+/** RoutineService's 'routine_ran' text: `Ran routine “<name>”`, then ` in <project>` while the project existed. */
+const RAN_ROUTINE_TEXT = /^Ran routine “(.*?)”(?: in .*)?$/s;
+const ranRoutine = (text: string, name: string): boolean => text === `Ran routine “${name}”` || text.startsWith(`Ran routine “${name}” in `);
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * RoutineService.title(): `<name> · <Mon D>` (toLocaleDateString en-US, month short), as ConversationStore stores a title (whitespace
+ * collapsed to one space).
+ */
+const runTitle = (name: string): RegExp => new RegExp(`^${escapeRegExp(name.replace(/\s+/g, ' ').trim())} · [A-Z][a-z]{2} \\d{1,2}$`);
+/** Of several routines that fit, the most specific name, then the newest. */
+const bestFit = (a: BackfillRoutine, b: BackfillRoutine): number => b.name.length - a.name.length || b.createdAt - a.createdAt;
+
+/**
+ * Startup backfill (§5.17): the sessions routine runs started before `Conversation.routineId` existed are tagged with their routine, so
+ * they move from their project's groups to the Routines page's Runs tab. Three sources, the first that names a session wins:
+ *   1. the run records (every run with a session, a failed one included: its session was still the routine's) — at most 20 a routine;
+ *   2. the 'routine_ran' activity entries (as many as the log still keeps): the routine of that exact name in that project, created
+ *      before the run, else `removed:<name>` (a deleted or renamed routine);
+ *   3. for a routine that still exists, its title: a session MuxCode created (origin 'app') in the routine's project since the routine
+ *      was, titled by the run (titleSource 'user') exactly `<name> · <Mon D>` — and created before `titlesBefore` (RoutineService
+ *      taggedSince: runs since are tagged at creation, so a later session with such a title is the user's own).
+ * Idempotent (a tagged session is left alone, `updatedAt` untouched) and never fatal: a throw is logged and startup goes on — a broken
+ * activity source only loses its own share, while routines that can't be read tag nothing (no session may be called a deleted
+ * routine's for it). Returns how many sessions it tagged.
+ */
+export function backfillRoutineRuns(
+  store: Pick<ConversationStore, 'tagRoutineRuns' | 'everyConversation'>,
+  routines: () => ReadonlyArray<BackfillRoutine>,
+  activity?: () => ReadonlyArray<BackfillActivityEntry>,
+  titlesBefore = Number.POSITIVE_INFINITY,
+): number {
+  const fail = (what: string, err: unknown) => console.error(`[muxcode] tagging the sessions of earlier routine runs failed (${what})`, err);
+  const pairs = new Map<string, string>();   // conversationId → routineId, the first source to name a session wins
+  const claim = (conversationId: string | undefined, routineId: string) => {
+    if (conversationId && !pairs.has(conversationId)) pairs.set(conversationId, routineId);
+  };
+  let list: ReadonlyArray<BackfillRoutine>;
+  try {
+    list = routines();
+    for (const r of list) for (const run of r.runs) claim(run.conversationId, r.id);
+  } catch (err) {
+    fail('routines', err);
+    return 0;
+  }
+  if (activity) {
+    try {
+      for (const e of activity()) {
+        if (e.kind !== 'routine_ran' || !e.conversationId || pairs.has(e.conversationId)) continue;
+        const owner = list.filter((r) => r.projectId === e.projectId && r.createdAt <= e.ts && ranRoutine(e.text, r.name)).sort(bestFit)[0];
+        claim(e.conversationId, owner?.id ?? `${REMOVED_ROUTINE_ID_PREFIX}${RAN_ROUTINE_TEXT.exec(e.text)?.[1] ?? ''}`);
+      }
+    } catch (err) {
+      fail('activity', err);
+    }
+  }
+  if (list.length) {
+    try {
+      const titled = list.map((r) => ({ r, title: runTitle(r.name) }));
+      for (const c of store.everyConversation()) {
+        if (c.routineId || pairs.has(c.id) || c.origin !== 'app' || c.titleSource !== 'user' || c.createdAt >= titlesBefore) continue;
+        const fits = titled.filter(({ r, title }) => r.projectId === c.projectId && c.createdAt >= r.createdAt && title.test(c.title));
+        if (fits.length) claim(c.id, fits.map(({ r }) => r).sort(bestFit)[0]!.id);
+      }
+    } catch (err) {
+      fail('titles', err);
+    }
+  }
+  if (!pairs.size) return 0;
+  try {
+    return store.tagRoutineRuns([...pairs].map(([conversationId, routineId]) => ({ conversationId, routineId })));
+  } catch (err) {
+    fail('store', err);
+    return 0;
+  }
+}
 
 export async function createServices(o: CreateServicesOptions): Promise<Services> {
   const home = o.home;
@@ -301,6 +392,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const store = new ConversationStore({ dir: userData, debounceMs: o.storeDebounceMs });
   await store.load();
   const index = new TranscriptIndex({ home, accounts: () => accounts.list() });
+  const stale = new StaleSessions({ home, accounts: () => accounts.list(), store, index });
 
   // 11. sessions (the "/" menu lists a project's commands before its session process runs: a commands probe per profile and project, §5.5)
   const projectCommands = new ProjectCommands({
@@ -389,9 +481,14 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     ...(notifications ? { notifier: (n) => notifications.notify(n) } : {}),
   });
   await routines.load();
+  // Sessions of runs from before Conversation.routineId move to the Runs tab: every activity entry the log keeps (at most ACTIVITY_MAX).
+  backfillRoutineRuns(store, () => routines.list(), () => activity.list(Number.MAX_SAFE_INTEGER), routines.taggedSince());
   routines.on('changed', (list) => send({ type: 'routines.changed', routines: list }));
   browserProfiles.on('changed', (profiles) => send({ type: 'browser.profiles', profiles }));
   agentBrowser.on('status', (status) => send({ type: 'browser.status', status }));
+  // §5.19a: only while a Browser panel is watching, and never onto a paired device — coalesce.ts drops both before the socket.
+  agentBrowser.on('view', (view) => send({ type: 'browser.view', view }));
+  agentBrowser.on('frame', (frame) => send({ type: 'browser.frame', frame }));
 
   // prompt history (§5.18): what the composer's ↑ recalls
   const prompts = new PromptHistory({
@@ -422,7 +519,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // handlers (per owner = per webContents, or `remote:<deviceId>` for a paired phone)
   const scopes = new Map<string, HandlerScope>();
   const handlerDeps = {
-    home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index,
+    home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
     sessions, terminals, routines, prompts, browserProfiles, agentBrowser, remote, ...(notifications ? { notifications } : {}),
   };
   const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
@@ -461,7 +558,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   let disposing: Promise<void> | undefined;
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
-    accounts, usage: monitor, store, index, sessions, toolImages, browserProfiles, agentBrowser, terminals, routines, prompts, remote,
+    accounts, usage: monitor, store, index, stale, sessions, toolImages, browserProfiles, agentBrowser, terminals, routines, prompts, remote,
     ...(notifications ? { notifications } : {}),
     electron: o.electron,
     onEvent(cb) {

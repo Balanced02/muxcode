@@ -4,6 +4,7 @@ import {
   currentStickyQuery, formatQuery, formatRoute, navigate, parseHash, readLocation, routeConversationId, routeProjectId, subscribeLocation,
   type Route,
 } from '../../../../src/renderer/src/lib/router';
+import { BACK_ROUTES, useUiStore } from '../../../../src/renderer/src/state/uiStore';
 
 describe('router: parseHash / formatRoute (ARCHITECTURE §6 route table)', () => {
   const cases: [string, Route][] = [
@@ -16,6 +17,8 @@ describe('router: parseHash / formatRoute (ARCHITECTURE §6 route table)', () =>
     ['#/s/conv-carer-home/handoff/acc-claude', { name: 'handoff', conversationId: 'conv-carer-home', toAccountId: 'acc-claude' }],
     ['#/mission', { name: 'mission' }],
     ['#/accounts', { name: 'accounts' }],
+    ['#/routines', { name: 'routines' }],
+    ['#/routines/runs', { name: 'routines', tab: 'runs' }],
     ['#/settings', { name: 'settings' }],
     ['#/gallery', { name: 'gallery' }],
   ];
@@ -38,6 +41,8 @@ describe('router: parseHash / formatRoute (ARCHITECTURE §6 route table)', () =>
     expect(parseHash('#/w/p1/extra').route.name).toBe('notFound');
     expect(parseHash('#/s/c1/handoff').route.name).toBe('notFound');
     expect(parseHash('#/mission/x').route.name).toBe('notFound');
+    expect(parseHash('#/routines/history').route.name).toBe('notFound');
+    expect(parseHash('#/routines/runs/x').route.name).toBe('notFound');
   });
 
   it('encodes and decodes ids', () => {
@@ -84,5 +89,37 @@ describe('router: navigate + location (jsdom)', () => {
     off();
     expect(seen).toContain('session:limited:light:undefined');
     expect(seen.at(-1)).toBe('mission:limited:undefined:undefined');
+  });
+});
+
+describe('router: the Routines tabs and Back (uiStore)', () => {
+  const initialUi = useUiStore.getState();
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    useUiStore.setState(initialUi, true);
+  });
+  /** Navigate like the app: hash change -> subscribeLocation -> setLocation (bootstrap is not running here). */
+  const go = (route: Route) => {
+    useUiStore.getState().navigate(route);
+    useUiStore.getState().setLocation(readLocation());
+  };
+
+  it('a tab change is a history entry but not a Back target; Back from a run\'s session returns to #/routines/runs', () => {
+    window.history.replaceState(null, '', '/#/home');
+    useUiStore.setState({ ...initialUi, route: { name: 'home' }, query: {}, backStack: [], canGoBack: false }, true);
+    go({ name: 'routines' });
+    go({ name: 'routines', tab: 'runs' });
+    expect(window.location.hash).toBe('#/routines/runs');
+    expect(useUiStore.getState().backStack).toEqual([{ name: 'home' }]);   // the Routines tab is not recorded
+    go({ name: 'session', conversationId: 'conv-routine-pr-summary', tab: 'chat' });
+
+    useUiStore.getState().back();
+    useUiStore.getState().setLocation(readLocation());
+    expect(window.location.hash).toBe('#/routines/runs');
+    expect(useUiStore.getState().route).toEqual({ name: 'routines', tab: 'runs' });
+    useUiStore.getState().back();
+    useUiStore.getState().setLocation(readLocation());
+    expect(useUiStore.getState().route).toEqual({ name: 'home' });
+    expect(BACK_ROUTES.has('routines')).toBe(true);   // Esc goes back on both tabs
   });
 });

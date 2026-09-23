@@ -147,7 +147,7 @@ describe('ConversationStore conversations and segments', () => {
     store.renameConversation(a.id, 'Availability sync');
     expect(store.listAllConversations().map((c) => c.id)).toEqual([a.id, b.id]);
     clock = 5_000;
-    expect(store.archiveConversation(b.id)).toMatchObject({ archived: true, updatedAt: 5_000 });
+    expect(store.archiveConversation(b.id)).toMatchObject({ archived: true, archivedAt: 5_000, updatedAt: 5_000 });
     expect(store.listConversations(harbor.id).map((c) => c.id)).toEqual([a.id]);
     expect(store.listConversations(harbor.id, { includeArchived: true }).map((c) => c.id)).toEqual([b.id, a.id]);
     expect(store.listAllConversations({ includeArchived: true })).toHaveLength(2);
@@ -156,6 +156,54 @@ describe('ConversationStore conversations and segments', () => {
     expect(() => store.createConversation({ projectId: 'nope', permissionMode: 'default', origin: 'app' })).toThrow(/Unknown project/);
     expect(() => store.renameConversation(a.id, ' \n ')).toThrow();
     expect(() => store.renameConversation('nope', 'x')).toThrow(/Unknown conversation/);
+  });
+
+  it('archive and unarchive: the way back, and "not archived" is the key absent', () => {
+    clock = 1_000;
+    const a = store.createConversation({ projectId: harbor.id, permissionMode: 'default', origin: 'app', title: 'Availability sync' });
+    const b = store.createConversation({ projectId: harbor.id, permissionMode: 'default', origin: 'app', title: 'Carer home' });
+
+    clock = 2_000;
+    store.archiveConversation(a.id);
+    clock = 3_000;
+    store.archiveConversation(b.id);
+    // Newest archivedAt first, which is not the same order as updatedAt once a restored session is used again.
+    expect(store.listArchivedConversations().map((c) => c.title)).toEqual(['Carer home', 'Availability sync']);
+    expect(store.listConversations(harbor.id)).toEqual([]);
+
+    clock = 4_000;
+    const back = store.unarchiveConversation(a.id);
+    // Both keys are gone, not set to false: a restored record must be byte-identical to one that was never archived.
+    expect('archived' in back).toBe(false);
+    expect('archivedAt' in back).toBe(false);
+    expect(store.listConversations(harbor.id).map((c) => c.id)).toEqual([a.id]);
+    expect(store.listArchivedConversations().map((c) => c.title)).toEqual(['Carer home']);
+
+    expect(() => store.unarchiveConversation('nope')).toThrow(/Unknown conversation/);
+  });
+
+  it('archivedAt survives a reload, and a legacy record is normalised on load', async () => {
+    clock = 1_000;
+    const c = store.createConversation({ projectId: harbor.id, permissionMode: 'default', origin: 'app', title: 'Carer home' });
+    clock = 7_000;
+    store.archiveConversation(c.id);
+    await store.flush();
+
+    // A file written before archivedAt existed: `archived: true` with no instant, and a `false` that must not survive as a hiding flag.
+    const file = path.join(userData, 'conversations.json');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete raw.conversations[0].archivedAt;
+    raw.conversations.push({ ...raw.conversations[0], id: 'legacy-false', title: 'Never archived', archived: false, archivedAt: 12 });
+    fs.writeFileSync(file, JSON.stringify(raw));
+
+    const reloaded = makeStore();
+    await reloaded.load();
+    const archived = reloaded.listArchivedConversations();
+    expect(archived.map((x) => x.title)).toEqual(['Carer home']);
+    expect(archived[0].archivedAt).toBe(archived[0].updatedAt);   // backfilled from the last write, never left as 1970
+    const legacy = reloaded.getConversation('legacy-false')!;
+    expect('archived' in legacy).toBe(false);
+    expect('archivedAt' in legacy).toBe(false);                   // an archivedAt with no `archived: true` beside it goes too
   });
 
   it('worktree: cwd follows the worktree on create, set and clear', () => {

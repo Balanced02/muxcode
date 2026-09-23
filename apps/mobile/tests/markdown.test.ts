@@ -9,6 +9,64 @@ const BREAK = '\n';
 
 const lines = (...parts: string[]) => parts.join(BREAK);
 
+describe('tables', () => {
+  const text = (block: unknown) =>
+    (block as { header: { text?: string }[][]; rows: { text?: string }[][][] });
+
+  it('reads a GFM table instead of leaving the pipes and dashes on screen', () => {
+    // The bug this fixes: with no table branch these six lines fell through to the paragraph fallback and rendered literally.
+    const blocks = parseMarkdown(
+      lines('| Item | Count |', '|------|-------|', '| Apples | 3 |', '| Pears | 12 |', '', 'After.'),
+    );
+    expect(blocks.map((b) => b.kind)).toEqual(['table', 'paragraph']);
+    const t = text(blocks[0]);
+    expect(t.header.map((cell) => cell[0]!.text)).toEqual(['Item', 'Count']);
+    expect(t.rows.map((row) => row.map((cell) => cell[0]!.text))).toEqual([['Apples', '3'], ['Pears', '12']]);
+  });
+
+  it('takes the alignment from the colons', () => {
+    const blocks = parseMarkdown(lines('| L | C | R |', '|:--|:-:|--:|', '| a | b | c |'));
+    expect(blocks[0]).toMatchObject({ kind: 'table', align: ['left', 'center', 'right'] });
+  });
+
+  it('works without the outer pipes, and keeps an escaped pipe inside a cell', () => {
+    const blocks = parseMarkdown(lines('a | b', '--- | ---', 'x \\| y | z'));
+    expect(blocks[0]!.kind).toBe('table');
+    expect(text(blocks[0]).rows[0]!.map((cell) => cell[0]!.text)).toEqual(['x | y', 'z']);
+  });
+
+  it('pads a short row and truncates a long one, so the grid stays rectangular', () => {
+    const blocks = parseMarkdown(lines('| a | b |', '|---|---|', '| only |', '| 1 | 2 | 3 |'));
+    const t = text(blocks[0]);
+    expect(t.rows[0]!.map((cell) => cell[0]!.text)).toEqual(['only', '']);
+    expect(t.rows[1]!.map((cell) => cell[0]!.text)).toEqual(['1', '2']);
+  });
+
+  it('parses inline markup inside cells', () => {
+    const blocks = parseMarkdown(lines('| what | how |', '|---|---|', '| **bold** | `code` |'));
+    const t = text(blocks[0]);
+    expect(t.rows[0]![0]).toEqual([{ kind: 'strong', text: 'bold' }]);
+    expect(t.rows[0]![1]).toEqual([{ kind: 'code', text: 'code' }]);
+  });
+
+  it('leaves a sentence with pipes in it alone: it takes a delimiter row to make a table', () => {
+    const blocks = parseMarkdown(lines('use a | b in the shell', 'and it pipes through'));
+    expect(blocks.map((b) => b.kind)).toEqual(['paragraph']);
+  });
+
+  it('will not call a mismatched delimiter row a table', () => {
+    // Three headings, two delimiter cells: GFM says that is not a table, and guessing would misalign every row under it.
+    const blocks = parseMarkdown(lines('| a | b | c |', '|---|---|', '| 1 | 2 | 3 |'));
+    expect(blocks.map((b) => b.kind)).toEqual(['paragraph']);
+  });
+
+  it('ends the table at a blank line', () => {
+    const blocks = parseMarkdown(lines('| a |', '|---|', '| 1 |', '', '| not | a table |'));
+    expect(blocks.map((b) => b.kind)).toEqual(['table', 'paragraph']);
+    expect(text(blocks[0]).rows).toHaveLength(1);
+  });
+});
+
 describe('blocks', () => {
   it('reads headings, paragraphs, bullets, numbers, quotes and rules', () => {
     const blocks = parseMarkdown(

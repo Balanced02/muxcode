@@ -342,6 +342,11 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
   'conversations:loadEarlier': { mode: 'reach', a: () => [f.convId, f.itemId] },
   'conversations:rename': { mode: 'equal', volatile: ['updatedAt'], a: () => [f.convId, 'Renamed from the phone'] },
   'conversations:archive': { mode: 'ok', a: () => [f.spareConvId] },
+  'conversations:unarchive': { mode: 'ok', a: () => [f.spareConvId] },
+  // A clear stops the session's process and spawns another on the same account, so it runs against the spare fixture rather than the
+  // conversation the later probes read.
+  'conversations:clearContext': { mode: 'ok', a: () => [f.spareConvId] },
+  'conversations:previewRemove': { mode: 'ok', a: () => [f.removableConvId] },
   'conversations:remove': { mode: 'ok', a: () => [f.removableConvId] },
   'conversations:send': {
     mode: 'ok',
@@ -414,6 +419,8 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
   'browser:updateProfile': { mode: 'equal', a: () => [f.profileId, { name: 'Harbor tools' }] },
   'browser:removeProfile': { mode: 'ok', a: () => [f.removableProfileId] },
   'browser:stopProfile': { mode: 'reach', a: () => [f.profileId] },
+  // No window on a stopped profile, so this reaches main and does nothing — which is the documented no-op.
+  'browser:setWindowVisible': { mode: 'reach', a: () => [f.profileId, false] },
 
   'prompts:history': { mode: 'equal', a: () => [f.convId] },
   'prompts:record': { mode: 'ok', a: () => [f.convId, { text: 'Hello from my phone' }] },
@@ -432,6 +439,9 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
   'terminal:write': { mode: 'ok', a: () => [f.phoneTerminalId, 'echo muxcode-phone-ok\n'] },
   'terminal:resize': { mode: 'ok', a: () => [f.phoneTerminalId, 100, 30] },
   'terminal:close': { mode: 'ok', a: () => [f.phoneTerminalId] },
+
+  // A record read: the phone must be able to find a session it archived, or it owns a one-way door (REMOTE.md §3.3).
+  'storage:archived': { mode: 'equal' },
 };
 
 describe('remote dispatch: every channel', () => {
@@ -599,6 +609,33 @@ describe('remote dispatch: the guards, wired to the real handlers', () => {
     expect((await refuse('conversations:loadEarlier', [f.convId])).code).toBe('BAD_ARGS');
     // The clamp itself is unit-tested (packages/protocol/tests/guards.test.ts); here it must not change what a small page returns.
     expect(await viaPhone('conversations:open', [f.convId, { limit: 10_000 }])).toEqual(jsonSafe(await api.conversations.open(f.convId)));
+  });
+
+  it('removeOptions: the phone\'s remove still only drops the record, and cannot ask for a deletion', async () => {
+    await seed();
+    arm('write');
+    const conv = await api.conversations.create(f.projectId, { accountId: f.personalId });
+    await api.conversations.send(conv.id, 'Remember the codeword PAPAYA-42');
+    await waitFor(() => lastState(conv.id)?.phase === 'idle', 'the seeded turn');
+    const transcript = s.store.latestSegment(conv.id)!.transcriptPath;
+
+    const worktree = { expected: { changedFiles: [], ignoredFiles: [], ignoredTruncated: false } };
+    for (const opts of [{ transcripts: true }, { worktree }, {}]) {
+      const denied = await refuse('conversations:remove', [conv.id, opts]);
+      expect([JSON.stringify(opts), denied.code]).toEqual([JSON.stringify(opts), 'REMOTE_DENIED']);
+      expect(denied.message).toMatch(/only be done on your Mac/);
+    }
+    expect(s.store.getConversation(conv.id)).toBeTruthy();
+    expect(fs.existsSync(transcript)).toBe(true);
+
+    // The removal a paired phone has always had: the record goes, the transcript stays exactly where it was.
+    await viaPhone('conversations:remove', [conv.id]);
+    expect(s.store.getConversation(conv.id)).toBeUndefined();
+    expect(fs.existsSync(transcript)).toBe(true);
+    // Reading what a full removal would destroy is free; it deletes nothing.
+    const preview = await viaPhone('conversations:previewRemove', [f.convId]) as { transcripts: { path: string }[] };
+    expect(preview.transcripts.length).toBeGreaterThan(0);
+    expect(fs.existsSync(preview.transcripts[0]!.path)).toBe(true);
   });
 
   it('terminalOwned: the phone may drive its own terminal, never a window\'s', async () => {

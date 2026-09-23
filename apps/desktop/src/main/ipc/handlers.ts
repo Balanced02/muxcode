@@ -22,6 +22,7 @@ import type { ConversationStore } from '../sessions/ConversationStore';
 import type { NotificationService } from '../sessions/notifier';
 import type { SessionManager } from '../sessions/SessionManager';
 import type { TranscriptIndex } from '../sessions/TranscriptIndex';
+import type { StaleSessions } from '../sessions/StaleSessions';
 import type { TerminalManager } from '../terminal/TerminalManager';
 import type { UsageMonitor } from '../usage/UsageMonitor';
 
@@ -40,6 +41,8 @@ export interface HandlerDeps {
   usage: UsageMonitor;
   store: ConversationStore;
   index: TranscriptIndex;
+  /** Settings › Storage (§5.8c). A filesystem sweep lives behind a service, never inline in a handler. */
+  stale: StaleSessions;
   sessions: SessionManager;
   terminals: TerminalManager;
   routines: RoutineService;
@@ -274,14 +277,35 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         conversationOrThrow(id);
         await closeTerminalsOf(id);
         await sessions.stop(id);
-        await sessions.releaseBrowser(id);   // its agent browser tabs close (§5.19)
+        // Messages held for a turn that will not run now: they were typed for a session the owner is putting away, and `send` would
+        // flush them on the first prompt after a restore — a turn nobody asked for, from a context that has moved on.
+        await sessions.dequeue(id);
+        await sessions.releaseBrowser(id);   // after the stop: a tool call of a still-running process could open a tab again (§5.19)
+        d.notifications?.forget(id);         // the badge, which archive has always been documented to clear (sessions/notifier.ts)
         store.archiveConversation(id);
       },
-      async remove(id) {
+      async unarchive(id) {
         conversationOrThrow(id);
+        store.unarchiveConversation(id);   // the record only: nothing was deleted, so nothing has to be rebuilt, and nothing is restarted (§5.8)
+      },
+      clearContext: (id, opts) => {
+        conversationOrThrow(id);
+        return sessions.clearContext(id, opts ?? {});
+      },
+      previewRemove: (id) => {
+        conversationOrThrow(id);
+        return sessions.previewRemove(id);
+      },
+      async remove(id, opts) {
+        const conversation = conversationOrThrow(id);
         await closeTerminalsOf(id);
-        await sessions.remove(id);
+        const result = await sessions.remove(id, opts);
         await sessions.releaseBrowser(id);   // once the process has stopped, like archive
+        // The messages sent from this session's composer are its content too, so they go with its transcripts. Nothing else the app
+        // holds is the session's alone: an agent browser profile is the owner's and is shared between sessions (§5.19), a routine's
+        // run history is the routine's record of what it did, and the tool-image cache is content-addressed and shared (§5.8).
+        if (opts?.transcripts === true) prompts.forgetConversation(conversation.projectId, id);
+        return result;
       },
       send: (id, text, opts) => sessions.send(id, text, { interrupt: opts?.interrupt === true }),
       dequeue: (id, messageId) => sessions.dequeue(id, typeof messageId === 'string' ? messageId : undefined),
@@ -437,6 +461,9 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       },
       openProfile: (id, url) => agentBrowser.openForSignIn(id, typeof url === 'string' ? url : undefined),
       stopProfile: (id) => agentBrowser.stop(id),
+      setWindowVisible: (id, visible) => agentBrowser.setWindowVisible(id, visible === true),
+      watch: (conversationId) => agentBrowser.watch(conversationOrThrow(conversationId).id),
+      unwatch: (conversationId) => agentBrowser.unwatch(conversationId),
     },
     prompts: {   // §5.18: the session's project decides the history; PromptHistory validates the entry
       history: async (conversationId) => {
@@ -480,6 +507,13 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
 
     // docs/REMOTE.md §1.4: the whole group is `never` in REMOTE_POLICY, so a paired phone is refused here before a handler is
     // reached. Pairing a device and arming a capability happen at the Mac, behind the owner's own keyboard, and nowhere else.
+    // §5.8c: the only list an archived session appears in. A record read plus one stat per transcript — no directory walk.
+    storage: {
+      archived: () => sessions.archivedSessions(),
+      scan: () => d.stale.scan(),
+      remove: (reviewed) => d.stale.remove(reviewed),
+    },
+
     remote: {
       getState: async () => d.remote.state(),
       setEnabled: (on) => d.remote.setEnabled(on === true),

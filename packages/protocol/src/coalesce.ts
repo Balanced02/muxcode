@@ -10,11 +10,23 @@ import type { ChatItem } from '@shared/chat';
 import type { MuxEvent } from '@shared/ipc';
 import { type Lane, type SubscriptionFrame, LANES, laneForEvent } from './frames';
 
-/** 8 fps on the conversation the phone is looking at. */
+/** 8 fps on the transcript of the conversation the phone is looking at. */
 export const FLUSH_FOCUSED_MS = 125;
-/** Everything else: once a second is enough for badges and lists. */
+/** Transcript and terminal bytes for a conversation the phone is NOT looking at: once a second is enough. */
 export const FLUSH_OTHER_MS = 1_000;
-/** Backs off to this as round-trip time or queue depth grows. */
+/**
+ * The `live` lane's own cadence, whatever the phone has on screen. It is deliberately NOT paced by the focus: the screen where the
+ * owner watches status — the Sessions list, the Approvals inbox — is precisely the screen with no conversation focused, so pacing
+ * the whole device off the focus gave the badges and the lists the slowest cadence in the pipeline, at exactly the wrong moment.
+ *
+ * 125 ms and not more, because a longer window would merge nothing: every event on this lane is already rate-limited where it is
+ * produced — `summaries.changed` by SUMMARIES_DEBOUNCE_MS (500 ms), `usage.changed` by its own emit throttle on top of a
+ * three-minute probe spacing, `session.state` at lifecycle boundaries only — so no window below 500 ms can coalesce two of
+ * anything, and every millisecond of it is latency bought for nothing. An event that is not throttled at its source does not
+ * belong on this lane.
+ */
+export const FLUSH_LIVE_MS = 125;
+/** Queue depth backs a lane off to AT LEAST this. A floor on the interval, never a speed-up (see `flushIntervalFor`). */
 export const FLUSH_BACKOFF_MS = 500;
 /** While the phone reports itself backgrounded only the ctrl and live lanes continue; bulk and term do not flush at all. */
 export const FLUSH_PAUSED_MS = 0;
@@ -35,15 +47,16 @@ function subscribed(sub: Subscription, conversationId: string): boolean {
  * The event this device should receive, or undefined when it should not. Scoping happens here rather than in the coalescer so that
  * nothing a device did not ask for ever occupies its queue.
  *
- * Three events are dropped for every device, always: `menu` (a native menu click means nothing remotely), `session.open` (a
- * notification clicked on the Mac is the Mac's own navigation — the phone shows what its owner is holding) and `login.changed`
- * (it carries a sign-in URL a phone may never act on — sign-in is `never` in the policy).
+ * Four events are dropped for every device, always: `menu` (a native menu click means nothing remotely), `session.open` and
+ * `routines.open` (a notification clicked on the Mac is the Mac's own navigation — the phone shows what its owner is holding) and
+ * `login.changed` (it carries a sign-in URL a phone may never act on — sign-in is `never` in the policy).
  */
 export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefined {
   const low = sub.lowData === true;
   switch (e.type) {
     case 'menu':
     case 'session.open':
+    case 'routines.open':
     case 'login.changed':
       return undefined;
     // The listener's own state — which devices are paired, what they may do, whether a pairing window is open. The whole `remote`
@@ -69,6 +82,14 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
     case 'activity.added':
     case 'browser.status':
       return low ? undefined : e;
+
+    // The browser mirror stays on the Mac (§5.19a). `browser:openProfile` is already `never` because showing a profile window would show
+    // a Chrome signed in to the owner's sites; these frames ARE that window, as pixels, and a phone asked for none of it. Sending them
+    // would also put a megabyte a minute of JPEG on a link sized for transcripts. If the phone ever wants a browser view it is its own
+    // decision, in REMOTE.md, with its own capability — not a side effect of the desktop panel.
+    case 'browser.view':
+    case 'browser.frame':
+      return undefined;
 
     // Always sent: small, and they drive every badge, the Approvals inbox and the session lists.
     case 'session.state':
@@ -208,6 +229,11 @@ export class EventCoalescer {
     return this.keyed.size + this.items.size;
   }
 
+  /** Whether a conversation is owed a `resync`, so a caller that owns the clock knows the live lane has work without walking a map. */
+  get resyncsPending(): boolean {
+    return this.resyncs.size > 0;
+  }
+
   add(e: MuxEvent): void {
     const key = coalesceKey(e, this.seq++);
     if (!this.arrival.has(key)) this.arrival.set(key, this.seq);
@@ -247,17 +273,31 @@ export class EventCoalescer {
     return out;
   }
 
-  /** Everything pending, in lane order (ctrl, rpc, live, bulk, term, blob), stable within a lane. Clears the pending state. */
-  flush(): MuxEvent[] {
+  /**
+   * Everything pending for `lanes` (all of them when omitted), in lane order (ctrl, rpc, live, bulk, term, blob), stable within a
+   * lane. Clears only what it returned: the two clocks of REMOTE.md §2.4 step 2 drain different lanes, and a live flush must leave a
+   * pending transcript exactly where it is — taking it out and putting it back would re-run `ItemsCoalescer`'s MAX_PENDING_ITEMS test
+   * against the merged set and ask for a resync nothing needed.
+   */
+  flush(lanes?: readonly Lane[]): MuxEvent[] {
+    const wanted = lanes === undefined ? undefined : new Set<Lane>(lanes);
     const out: { e: MuxEvent; rank: number; at: number }[] = [];
-    for (const [key, e] of this.keyed) out.push({ e, rank: LANE_RANK[laneForEvent(e)], at: this.arrival.get(key) ?? 0 });
-    for (const [conversationId, c] of this.items) {
-      const merged = c.flush();
-      if (merged) out.push({ e: merged, rank: LANE_RANK[laneForEvent(merged)], at: this.arrival.get(`session.items:${conversationId}`) ?? 0 });
+    for (const [key, e] of this.keyed) {
+      const lane = laneForEvent(e);
+      if (wanted && !wanted.has(lane)) continue;
+      out.push({ e, rank: LANE_RANK[lane], at: this.arrival.get(key) ?? 0 });
+      this.keyed.delete(key);          // deleting while iterating a Map is defined, and insertion order is kept
+      this.arrival.delete(key);
     }
-    this.keyed.clear();
-    this.items.clear();
-    this.arrival.clear();
+    if (!wanted || wanted.has('bulk')) {
+      for (const [conversationId, c] of this.items) {
+        const key = `session.items:${conversationId}`;
+        const merged = c.flush();
+        if (merged) out.push({ e: merged, rank: LANE_RANK[laneForEvent(merged)], at: this.arrival.get(key) ?? 0 });
+        this.arrival.delete(key);
+      }
+      this.items.clear();
+    }
     out.sort((a, b) => (a.rank === b.rank ? a.at - b.at : a.rank - b.rank));
     return out.map((o) => o.e);
   }
@@ -270,9 +310,27 @@ export class EventCoalescer {
   }
 }
 
-/** The flush interval for a conversation, given what the device is doing. */
-export function flushIntervalMs(o: { focused: boolean; backgrounded?: boolean; strained?: boolean }): number {
-  if (o.backgrounded === true) return FLUSH_PAUSED_MS;
-  if (o.strained === true) return FLUSH_BACKOFF_MS;
-  return o.focused ? FLUSH_FOCUSED_MS : FLUSH_OTHER_MS;
+/**
+ * The flush interval for one lane, given what the device is doing — or FLUSH_PAUSED_MS (0) for a lane that must not flush at all.
+ *
+ * `ctrl` and `rpc` ride the live clock: a `resync` says "what you hold is wrong, re-open it", which must not wait behind the
+ * transcript it invalidates.
+ *
+ * `strained` is a FLOOR rather than an override. Applied as a replacement it was a speed-up for the one screen that mattered: 500 ms
+ * is a back-off from FLUSH_FOCUSED_MS (125), but against the 1 s a list-watching phone used to get it made a congested link update
+ * the Sessions list twice as fast as an idle one — the branch named "backoff" was the fastest cadence such a phone could obtain.
+ */
+export function flushIntervalFor(lane: Lane, o: { focused: boolean; backgrounded?: boolean; strained?: boolean }): number {
+  let base: number;
+  switch (lane) {
+    case 'ctrl':
+    case 'rpc':
+    case 'live':
+      base = FLUSH_LIVE_MS;
+      break;
+    default:
+      if (o.backgrounded === true) return FLUSH_PAUSED_MS;
+      base = o.focused ? FLUSH_FOCUSED_MS : FLUSH_OTHER_MS;
+  }
+  return o.strained === true ? Math.max(base, FLUSH_BACKOFF_MS) : base;
 }

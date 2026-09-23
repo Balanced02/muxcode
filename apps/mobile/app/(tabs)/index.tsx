@@ -259,6 +259,20 @@ function EmptyList({
     );
   }
   if (status.phase === 'connected') {
+    // Connected is not the same as synced. The cold sync is one round trip plus whatever `summaries()` costs the Mac — a git
+    // status and a transcript tail per session — so there is a real window where the socket is up and this phone has been told
+    // nothing yet. Saying "no sessions yet" in that window is a confident lie about the owner's own Mac, and it is the one the
+    // owner reads first after pairing.
+    if (syncedAt === undefined) {
+      return (
+        <View style={[styles.empty, gutter]}>
+          <Notice
+            title="Getting your sessions…"
+            detail="Your Mac is gathering them. It looks at every session's branch and what it last did, so the first list after pairing is the slowest one."
+          />
+        </View>
+      );
+    }
     return (
       <View style={[styles.empty, gutter]}>
         <Notice title="No sessions yet" detail="Start one on your Mac and it appears here." />

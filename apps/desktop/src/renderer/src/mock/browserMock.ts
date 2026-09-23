@@ -89,5 +89,19 @@ export function createBrowserMock(ctx: MockContext): MuxApi['browser'] {
       setStatus({ profileId: id, state: 'stopped', tabs: 0 });
       return ctx.reply(undefined);
     },
+    // Like AgentBrowser: only a running, non-headless Chrome has a window, and the flag is not stored on the profile.
+    setWindowVisible: (id, visible) => {
+      const status = statusOf(id);
+      if (status.state === 'running' && status.windowVisible !== undefined) setStatus({ ...status, windowVisible: visible });
+      return ctx.reply(undefined);
+    },
+    // §5.19a: the browser-only dev mode has no Chrome to cast, so the mirror reports itself as not streaming and the panel says so.
+    // Frames are deliberately not faked — a made-up picture of a page is worse than an honest empty state.
+    watch: (conversationId) => {
+      const view = { conversationId, streaming: false, tabs: 0 };
+      ctx.emit({ type: 'browser.view', view });
+      return ctx.reply(view);
+    },
+    unwatch: () => ctx.reply(undefined),
   };
 }

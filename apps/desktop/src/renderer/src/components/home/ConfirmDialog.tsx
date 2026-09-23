@@ -7,6 +7,18 @@ import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import { InputField } from '../ui/InputField';
 
+/**
+ * A preparatory course of action, left of Cancel. It shares the run-once ref, the busy state and the inline error with the confirm
+ * action, and — unlike it — does NOT close the dialog on success: it exists for the step that has to happen before the owner can
+ * decide, like committing a worktree and then reading the lists again. Without it a dialog with more than one honest answer has to
+ * drop to the raw Dialog and re-implement all four.
+ */
+export interface DialogChoice {
+  label: string;
+  disabled?: boolean;
+  run(): Promise<void> | void;
+}
+
 export interface ConfirmDialogProps {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -21,9 +33,11 @@ export interface ConfirmDialogProps {
   onConfirm(): Promise<void> | void;
   /** Keeps the action disabled, e.g. while the dialog still loads what it asks about. */
   confirmDisabled?: boolean;
+  /** Preparatory actions, left of Cancel. They keep the dialog open on success (see DialogChoice). */
+  choices?: DialogChoice[];
 }
 
-export function ConfirmDialog({ open, onOpenChange, title, children, confirmLabel, tone = 'primary', typedConfirmation, onConfirm, confirmDisabled }: ConfirmDialogProps) {
+export function ConfirmDialog({ open, onOpenChange, title, children, confirmLabel, tone = 'primary', typedConfirmation, onConfirm, confirmDisabled, choices }: ConfirmDialogProps) {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -55,6 +69,23 @@ export function ConfirmDialog({ open, onOpenChange, title, children, confirmLabe
     }
   };
 
+  // A choice runs under the same single-flight guard and shows its failure in the same place; it just does not close the dialog,
+  // because the owner still has the decision the dialog was opened for.
+  const runChoice = async (choice: DialogChoice) => {
+    if (choice.disabled || running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await choice.run();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
+
   return (
     <Dialog
       open={open}
@@ -65,10 +96,16 @@ export function ConfirmDialog({ open, onOpenChange, title, children, confirmLabe
       placement="center"
       actions={
         <>
+          {choices?.map((choice) => (
+            <Button key={choice.label} variant="secondary" onClick={() => void runChoice(choice)} disabled={busy || choice.disabled}>
+              {choice.label}
+            </Button>
+          ))}
+          {choices && choices.length > 0 && <span className="flex-1" />}
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
-          <Button variant={tone === 'danger' ? 'danger' : 'primary'} onClick={() => void run()} disabled={blocked} loading={busy}>
+          <Button variant={tone === 'danger' ? 'danger' : 'primary'} onClick={() => void run()} disabled={blocked || busy} loading={busy}>
             {confirmLabel}
           </Button>
         </>

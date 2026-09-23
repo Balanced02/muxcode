@@ -667,6 +667,40 @@ await test('unknown control subtype -> error response, process keeps running; ke
   assert.equal((await p.closeAndWait()).code, 0);
 });
 
+await test('apply_flag_settings: effortLevel and ultracode are coupled the way CLI 2.1.280 couples them', async () => {
+  const home = tempHome();
+  writeDefaultProfile(home);
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd });
+  assert.equal((await p.request('initialize')).subtype, 'success');
+  /** get_settings applied, narrowed to the two coupled flags. */
+  const applied = async () => {
+    const a = (await p.request('get_settings')).response.applied;
+    return { effort: a.effort, ultracode: a.ultracode };
+  };
+  const set = async (settings) => {
+    assert.equal((await p.request('apply_flag_settings', { settings })).subtype, 'success');
+    return applied();
+  };
+
+  // Enabling ultracode raises the session level to xhigh, whatever it was (ultracode IS xhigh plus orchestration).
+  assert.deepEqual(await set({ effortLevel: 'low' }), { effort: 'low', ultracode: false });
+  assert.deepEqual(await set({ ultracode: true }), { effort: 'xhigh', ultracode: true });
+  // Turning it off keeps the level; 'xhigh' leaves it on; an unknown level changes neither.
+  assert.deepEqual(await set({ ultracode: null }), { effort: 'xhigh', ultracode: false });
+  assert.deepEqual(await set({ ultracode: true }), { effort: 'xhigh', ultracode: true });
+  assert.deepEqual(await set({ effortLevel: 'xhigh' }), { effort: 'xhigh', ultracode: true });
+  assert.deepEqual(await set({ effortLevel: 'nonsense' }), { effort: 'xhigh', ultracode: true });
+  // Any other valid level — including null, the model's default — turns ultracode off.
+  assert.deepEqual(await set({ effortLevel: 'high' }), { effort: 'high', ultracode: false });
+  assert.deepEqual(await set({ ultracode: true }), { effort: 'xhigh', ultracode: true });
+  assert.deepEqual(await set({ effortLevel: null }), { effort: 'high', ultracode: false });
+  // Both keys in one request: ultracode wins over the effortLevel beside it.
+  assert.deepEqual(await set({ ultracode: true, effortLevel: 'low' }), { effort: 'xhigh', ultracode: true });
+  assert.deepEqual(await set({ ultracode: null, effortLevel: 'low' }), { effort: 'low', ultracode: false });
+  assert.equal((await p.closeAndWait()).code, 0);
+});
+
 await test('not-found resume: stderr + stream-json error_during_execution result, exit 1', async () => {
   const home = tempHome();
   writeDefaultProfile(home);

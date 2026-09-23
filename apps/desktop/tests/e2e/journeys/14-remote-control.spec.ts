@@ -105,8 +105,19 @@ test('Pair a device opens a code with a running countdown, and closing it ends t
   }
 
   await expect(dialog.getByTestId('remote-qr').locator('svg')).toBeVisible();
-  await expect(dialog).toContainText(`${before.host}:${before.port}`);
+  // The fallback under the QR is the invite **link**, never a bare address: an address alone cannot pair, and the phone refuses
+  // one (REMOTE.md §4.1). It must point at the address this listener says it is on, and carry the key and the psk.
+  const link = (await dialog.getByTestId('remote-pair-url').textContent()) ?? '';
+  const q = new URLSearchParams(link.slice(link.indexOf('?') + 1));
+  expect(link.startsWith('muxcode://pair?')).toBe(true);
+  expect(q.get('h')).toBe(before.host);
+  expect(Number(q.get('p'))).toBe(before.port);
+  expect(q.get('s')).toBeTruthy();
+  expect(q.get('k')).toBeTruthy();
+  await expect(dialog.getByTestId('remote-copy-link')).toBeVisible();
   await expect(dialog).toContainText("don't pair on a network you don't control");
+  // Copying is a second home for the key and the psk, and the note says so rather than leaving the owner to guess.
+  await expect(dialog).toContainText('every app on this Mac can read them');
   await expect(dialog).toContainText(/This code works for [01]:\d\d/);
   // The six digits are the phone's to show; this Mac only ever has a field for them, and not before a device has scanned.
   await expect(dialog.getByTestId('remote-sas')).toHaveCount(0);

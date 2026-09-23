@@ -23,7 +23,12 @@ const config: ExpoConfig = {
   // Dark-first (docs/DESIGN.md §2), but light is a first-class theme: 'automatic' lets iOS report the system scheme and the
   // ThemeProvider follows it, falling back to dark when there is no preference.
   userInterfaceStyle: 'automatic',
-  backgroundColor: '#0D0E10',
+  backgroundColor: '#16181C',
+  // The mark is a spliced cord: three strands — one per account colour — plaited into one and cut square at both ends, which is
+  // what a multiplexer does to a conversation. Source of truth is assets/icon.svg; both PNGs are exported from it (the opaque
+  // one for iOS, the transparent one for Android's adaptive foreground). The strands are re-valued from the DESIGN §2 palette
+  // into a light/mid/dark ladder on purpose: at 48 px the hues are unreadable and only lightness keeps three strands apart.
+  icon: './assets/icon.png',
   // No `newArchEnabled`: SDK 57 has no old architecture to opt out of, and the key is gone from the config type.
   ios: {
     bundleIdentifier: 'com.muxcode.remote',
@@ -46,10 +51,19 @@ const config: ExpoConfig = {
   android: {
     package: 'com.muxcode.remote',
     // iOS-first; Android is built because Expo builds it, and the glass surfaces fall back to solid colour there (src/theme).
-    adaptiveIcon: { backgroundColor: '#0D0E10' },
+    // foregroundImage is transparent outside the art, and its subject sits inside the centred 66 % circle: Android crops every
+    // adaptive icon to its own mask and anything outside that is simply gone.
+    adaptiveIcon: { foregroundImage: './assets/adaptive-icon.png', backgroundColor: '#16181C' },
+    // The cleartext declaration that matches NSAllowsLocalNetworking above is NOT here: `usesCleartextTraffic` is not a key of
+    // ExpoConfig, so it is the local plugin below (§5.3).
   },
   plugins: [
     'expo-router',
+    // Android's answer to the ATS block above. Without it a **release** APK cannot open the ws:// socket at all — the platform
+    // kills the connect inside the process, so it fails instantly on every network, while a debug build keeps working because
+    // Expo's debug manifest allows cleartext for Metro. The plugin file carries the full reasoning and the scope it can and
+    // cannot express (docs/REMOTE.md §5.3).
+    './plugins/withAndroidLanCleartext',
     // These three own their own usage strings: their config plugins write the Info.plist key themselves and run after the
     // `infoPlist` block above, so the value has to be given here or the plugin's generic default would overwrite it.
     ['expo-camera', { cameraPermission: CAMERA_REASON, recordAudioAndroid: false }],
@@ -59,8 +73,8 @@ const config: ExpoConfig = {
     // worth drawing. The image is a 96-byte transparent PNG rather than nothing, because the plugin's generated Android theme
     // references `drawable/splashscreen_logo` whether or not the config asked for a logo, and the build fails without it.
     ['expo-splash-screen', {
-      backgroundColor: '#0D0E10', image: './assets/splash-icon.png', imageWidth: 64,
-      dark: { backgroundColor: '#0D0E10', image: './assets/splash-icon.png' },
+      backgroundColor: '#16181C', image: './assets/splash-icon.png', imageWidth: 64,
+      dark: { backgroundColor: '#16181C', image: './assets/splash-icon.png' },
     }],
   ],
   experiments: {

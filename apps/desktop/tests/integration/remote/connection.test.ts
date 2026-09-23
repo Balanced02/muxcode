@@ -12,7 +12,7 @@ import { MAX_SOCKETS_PER_DEVICE } from '@protocol/session';
 import { generateKeyPair } from '@protocol/noise/handshake';
 import { closeCodeMessage } from '@protocol/session';
 import { remoteOwner } from '../../../src/main/remote/dispatch';
-import { measured, startHarness, waitFor, type RemoteHarness } from './harness';
+import { measured, seedProject, startHarness, waitFor, type RemoteHarness } from './harness';
 
 let h: RemoteHarness;
 
@@ -22,6 +22,39 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await h?.cleanup();
+});
+
+describe('the greeting snapshot', () => {
+  it('sends a reading of the four lists after `welcome`, so a phone that never cold-syncs still has a Sessions list', async () => {
+    await h.startRemote({ clock: 'real' });
+    await seedProject(h);
+    const { probe } = await h.pair();
+
+    // No calls at all from this device. Every list screen on the phone is a projection of *change* events, so without this a phone
+    // whose cold sync did not run shows nothing against a Mac that is merely quiet — which is exactly what the shipped build does,
+    // because it drops its own `welcome` signal before the cold sync can be started from it.
+    await waitFor(
+      () => ['summaries.changed', 'projects.changed', 'accounts.changed', 'usage.changed'].every((t) => probe.events.some((e) => e.type === t)),
+      'the greeting snapshot',
+      8_000,
+    );
+  });
+
+  it('never lets the snapshot overwrite a newer reading the Mac already sent', async () => {
+    await h.startRemote({ clock: 'real' });
+    const { conversationId } = await seedProject(h);
+    const { probe } = await h.pair();
+    await waitFor(() => probe.events.some((e) => e.type === 'summaries.changed'), 'the greeting snapshot', 8_000);
+
+    // `projects:summaries` awaits a real `git status`, so a snapshot can resolve after a change that happened while it ran; the live
+    // lane replaces by type, so an unguarded one would roll the phone back to the pre-change reading.
+    const titles = () => probe.events.filter((e) => e.type === 'summaries.changed').at(-1);
+    await probe.api.conversations.rename(conversationId, 'Renamed while greeting');
+    await waitFor(() => {
+      const last = titles();
+      return last?.type === 'summaries.changed' && last.summaries.some((x) => x.conversation.title === 'Renamed while greeting');
+    }, 'the rename to be the newest reading the phone holds', 8_000);
+  });
 });
 
 describe('reconnecting', () => {

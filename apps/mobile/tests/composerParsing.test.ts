@@ -35,25 +35,31 @@ describe("the matchers are the desktop composer's", () => {
     expect(activeSlash('/Users/alex/notes.md is wrong', 12)).toBeNull();
   });
 
-  it('hides /clear from the menu, exactly as the Mac does', () => {
-    expect(rankSlashCommands(COMMANDS, '').map((c) => c.name)).toEqual(['compact', 'context']);
+  it('offers /clear in the menu, exactly as the Mac does', () => {
+    // It was hidden on both clients while MuxCode refused it; it runs on both now (§5.8d), so both offer it.
+    expect(rankSlashCommands(COMMANDS, '').map((c) => c.name)).toEqual(['clear', 'compact', 'context']);
   });
 });
 
 describe('phoneSlashAction', () => {
   it("runs MuxCode's own controls for /model, /effort and /rename", () => {
     expect(phoneSlashAction('/model claude-opus-4-8')).toEqual({ kind: 'model', model: 'claude-opus-4-8' });
-    expect(phoneSlashAction('/effort HIGH')).toEqual({ kind: 'effort', effort: 'high' });
-    expect(phoneSlashAction('/effort default')).toEqual({ kind: 'effort', effort: null });
+    // A *choice*, which the session screen runs through effortPickSteps: the same two calls the sheet makes, in the same order.
+    expect(phoneSlashAction('/effort HIGH')).toEqual({ kind: 'effort', choice: 'high' });
+    expect(phoneSlashAction('/effort default')).toEqual({ kind: 'effort', choice: null });
+    expect(phoneSlashAction('/effort ultracode')).toEqual({ kind: 'effort', choice: 'ultracode' });
     expect(phoneSlashAction('/rename Berth planner pass')).toEqual({ kind: 'rename', title: 'Berth planner pass' });
     expect(phoneSlashAction('/compact keep the API notes')).toBeUndefined();
   });
 
-  it("refuses /clear and /exit with a route this app actually has — never the Mac's keystrokes", () => {
-    const cleared = phoneSlashAction('/clear');
-    expect(cleared).toMatchObject({ kind: 'refuse' });
-    expect(cleared && 'message' in cleared ? cleared.message : '').toContain(PHONE_SLASH_HINTS.newSession);
-    expect(cleared && 'message' in cleared ? cleared.message : '').not.toContain('⌘⇧N');
+  it('runs /clear on the phone too, and refuses /exit with a route this app actually has', () => {
+    // /clear used to be refused here, because MuxCode's record did not follow a CLI-side clear. It implements the clear itself now
+    // (§5.8d), and the phone reaches the same endpoint the Mac does — the aliases come with it.
+    for (const typed of ['/clear', '/reset', '/new']) {
+      expect(phoneSlashAction(typed)).toEqual({ kind: 'clear' });
+    }
+    // Anything after the command is the next message, carried through the clear rather than swallowed by it (§5.8d).
+    expect(phoneSlashAction('/clear now fix the header')).toEqual({ kind: 'clear', message: 'now fix the header' });
 
     const exited = phoneSlashAction('/exit');
     expect(exited && 'message' in exited ? exited.message : '').toContain(PHONE_SLASH_HINTS.stopTurn);

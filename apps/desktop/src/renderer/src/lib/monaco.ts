@@ -73,8 +73,8 @@ export function applyMonacoTheme(mode: 'dark' | 'light'): string {
   const c = (token: string, fallback: string) => resolveColor(`var(${token})`, fallback);
   const t = TOKENS[mode];
   const name = MONACO_THEMES[mode];
-  const background = c('--mux-terminal', mode === 'dark' ? '#0a0b0d' : '#fbfbfa');
-  const text = c('--mux-text', mode === 'dark' ? '#e6e6e6' : '#1f1f1e');
+  const background = c('--mux-terminal', mode === 'dark' ? '#101216' : '#fbfbfa');
+  const text = c('--mux-text', mode === 'dark' ? '#e3e3e2' : '#1f1f1e');
   const primary = c('--mux-primary', '#d97757');
   monaco.editor.defineTheme(name, {
     base: mode === 'dark' ? 'vs-dark' : 'vs',
@@ -99,18 +99,18 @@ export function applyMonacoTheme(mode: 'dark' | 'light'): string {
     colors: {
       'editor.background': background,
       'editor.foreground': text,
-      'editorLineNumber.foreground': c('--mux-diff-gutter', mode === 'dark' ? '#44474d' : '#a9aaa6'),
-      'editorLineNumber.activeForeground': c('--mux-text-2', mode === 'dark' ? '#b4b5b8' : '#4b4b48'),
+      'editorLineNumber.foreground': c('--mux-diff-gutter', mode === 'dark' ? '#7b7e84' : '#a9aaa6'),
+      'editorLineNumber.activeForeground': c('--mux-text-2', mode === 'dark' ? '#afb1b6' : '#4b4b48'),
       'editorCursor.foreground': primary,
-      'editor.lineHighlightBackground': c('--mux-surface-2', mode === 'dark' ? '#16171a' : '#f2f2f0'),
+      'editor.lineHighlightBackground': c('--mux-surface-2', mode === 'dark' ? '#26282d' : '#f2f2f0'),
       'editor.lineHighlightBorder': '#00000000',
       'editor.selectionBackground': resolveColor(`color-mix(in srgb, var(--mux-primary) 28%, transparent)`, '#d9775747'),
       'editor.inactiveSelectionBackground': resolveColor(`color-mix(in srgb, var(--mux-primary) 16%, transparent)`, '#d9775729'),
-      'editorWidget.background': c('--mux-elevated', mode === 'dark' ? '#1b1c1f' : '#ffffff'),
-      'editorWidget.border': c('--mux-border-strong', mode === 'dark' ? '#2e3035' : '#dcdcd8'),
-      'editorSuggestWidget.background': c('--mux-elevated', mode === 'dark' ? '#1b1c1f' : '#ffffff'),
-      'editorSuggestWidget.selectedBackground': c('--mux-surface-hover', mode === 'dark' ? '#23252a' : '#ececea'),
-      'input.background': c('--mux-surface-2', mode === 'dark' ? '#16171a' : '#f2f2f0'),
+      'editorWidget.background': c('--mux-elevated', mode === 'dark' ? '#24262b' : '#ffffff'),
+      'editorWidget.border': c('--mux-border-strong', mode === 'dark' ? '#64676d' : '#dcdcd8'),
+      'editorSuggestWidget.background': c('--mux-elevated', mode === 'dark' ? '#24262b' : '#ffffff'),
+      'editorSuggestWidget.selectedBackground': c('--mux-surface-hover', mode === 'dark' ? '#2e3036' : '#ececea'),
+      'input.background': c('--mux-surface-2', mode === 'dark' ? '#26282d' : '#f2f2f0'),
       'focusBorder': primary,
       'scrollbarSlider.background': resolveColor('color-mix(in srgb, var(--mux-text-3) 22%, transparent)', '#80808038'),
       'scrollbarSlider.hoverBackground': resolveColor('color-mix(in srgb, var(--mux-text-3) 34%, transparent)', '#80808057'),

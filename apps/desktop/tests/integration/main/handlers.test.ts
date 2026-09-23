@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IPC_CHANNELS, splitChannel, type MuxEvent, type MuxHandlers } from '@shared/ipc';
+import { IPC_CHANNELS, splitChannel, type CreateConversationOptions, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { AccountUsageState, LiveSessionState } from '@shared/models';
 import { commandsProbeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
@@ -435,6 +435,20 @@ describe('handlers', () => {
 
     await api.conversations.archive(conv.id);
     expect((await api.projects.sessions(project.id)).conversations).toEqual([]);
+    expect(await api.projects.summaries()).toEqual([]);
+    // Archived is read-only, not merely hidden: nothing may queue work on a session that is in no list (§5.8).
+    await expect(api.conversations.send(conv.id, 'Are you there?')).rejects.toThrow(/archived/i);
+    // ...and it is the only list it is in, so it is also the only way back.
+    expect((await api.storage.archived()).map((a) => a.conversation.id)).toEqual([conv.id]);
+
+    await api.conversations.unarchive(conv.id);
+    expect((await api.projects.sessions(project.id)).conversations.map((c) => c.id)).toEqual([conv.id]);
+    expect((await api.projects.summaries()).map((x) => x.conversation.id)).toEqual([conv.id]);
+    expect(await api.storage.archived()).toEqual([]);
+    // Restoring starts nothing: no process came back with the record.
+    expect(lastState(conv.id)?.phase === 'running').toBe(false);
+    expect(await api.conversations.open(conv.id)).toBeTruthy();   // still readable, still resumable by hand
+
     await api.projects.remove(project.id);
     expect(await api.projects.list()).toEqual([]);
   });
@@ -458,8 +472,12 @@ describe('handlers', () => {
     await waitFor(() => lastState(conversationId)?.phase === 'idle' && events.some((e) => e.type === 'session.items' && e.conversationId === conversationId
       && e.items.some((i) => i.kind === 'assistant_text' && i.text === 'Echo: Summarise the pull requests opened since yesterday')), 'the routine turn');
     const { conversation } = await api.conversations.open(conversationId);
-    expect(conversation).toMatchObject({ projectId: project.id, permissionMode: 'acceptEdits' });
+    // The run's session is tagged with its routine (the Runs tab lists it, not the project); conversations.create can never tag one.
+    expect(conversation).toMatchObject({ projectId: project.id, permissionMode: 'acceptEdits', routineId: routine.id });
     expect(conversation.title).toMatch(/^Morning PR summary · [A-Z][a-z]{2} \d{1,2}$/);
+    const forged = await api.conversations.create(project.id, { accountId: personal.id, routineId: routine.id } as CreateConversationOptions);
+    expect(forged).not.toHaveProperty('routineId');
+    expect(s.store.getConversation(forged.id)).not.toHaveProperty('routineId');
     expect((await api.routines.list())[0]!.runs).toEqual([run]);
     expect((await api.activity.list()).find((e) => e.kind === 'routine_ran')).toMatchObject({ text: 'Ran routine “Morning PR summary” in harbor', conversationId });
 
@@ -471,6 +489,7 @@ describe('handlers', () => {
     await api.routines.remove(routine.id);
     expect(await api.routines.list()).toEqual([]);
     await expect(api.routines.runNow(routine.id)).rejects.toThrow('That routine no longer exists');
+    expect(s.store.getConversation(conversationId)?.routineId).toBe(routine.id);   // sessions from earlier runs stay, still tagged
   });
 
   it('prompts: recorded per project, this session first; unknown sessions rejected; persisted; forgotten with the project', async () => {
@@ -491,6 +510,14 @@ describe('handlers', () => {
 
     await s.prompts.flush();
     expect(JSON.parse(fs.readFileSync(path.join(userData, 'prompt-history.json'), 'utf8')).entries).toHaveLength(3);
+
+    // A record-only removal keeps them (nothing on disk is touched); removing the session's content takes its messages with it,
+    // and leaves the other session's alone.
+    await api.conversations.remove(a.id);
+    expect((await api.prompts.history(b.id)).map((e) => e.conversationId).sort()).toEqual([a.id, a.id, b.id].sort());
+    await api.conversations.remove(b.id, { transcripts: true });
+    expect(s.prompts.list(project.id, a.id).map((e) => e.conversationId)).toEqual([a.id, a.id]);
+
     await api.projects.remove(project.id);
     await s.prompts.flush();
     expect(JSON.parse(fs.readFileSync(path.join(userData, 'prompt-history.json'), 'utf8')).entries).toEqual([]);
@@ -819,6 +846,76 @@ describe('createServices', () => {
         await waitFor(() => x.baseEnv().MUXCODE_TEST_MARK === 'login-shell', 'the retried env');
       } finally {
         await x.dispose();
+      }
+    } finally {
+      home.cleanup();
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  });
+
+  it('tags the sessions of routine runs from before Conversation.routineId at startup (run records, activity, titles), without reordering them (§5.17)', async () => {
+    const home = makeTempHome({ prefix: 'muxcode-handlers-backfill-' });
+    const data = makeTempDir('muxcode-handlers-backfill-data-');
+    const harbor = path.join(data, 'Projects', 'harbor');
+    fs.mkdirSync(harbor, { recursive: true });
+    const record = (id: string, updatedAt: number, o: Record<string, unknown> = {}) => ({
+      id, projectId: 'proj-harbor', cwd: harbor, title: 'Morning PR summary · Sep 16', createdAt: updatedAt, updatedAt, permissionMode: 'default',
+      segments: [], origin: 'app', ...o,
+    });
+    const write = (file: string, value: unknown) => fs.writeFileSync(path.join(data, file), JSON.stringify(value));
+    write('projects.json', { version: 1, projects: [{ id: 'proj-harbor', path: harbor, name: 'harbor', addedAt: 1_000 }] });
+    write('conversations.json', { version: 1, conversations: [
+      record('conv-run', 2_000), record('conv-failed', 3_000), record('conv-mine', 4_000, { title: 'Berth planner' }),
+      record('conv-other', 5_000, { routineId: 'routine-triage' }),
+      // Older than the 20 kept run records: found by the activity log (a deleted routine's) and by the run's title.
+      record('conv-deleted', 1_500, { title: 'Nightly deps check · Sep 1', titleSource: 'user' }),
+      record('conv-titled', 1_800, { title: 'Morning PR summary · Sep 2', titleSource: 'user' }),
+    ] });
+    write('activity.json', { version: 1, entries: [
+      { id: 'act-1', ts: 1_500, kind: 'routine_ran', text: 'Ran routine “Nightly deps check” in harbor', projectId: 'proj-harbor',
+        conversationId: 'conv-deleted', accountId: 'acc-work' },
+    ] });
+    const run = (id: string, o: Record<string, unknown>) => ({ id, at: 2_000, trigger: 'schedule', status: 'started', ...o });
+    write('routines.json', { version: 1, routines: [{
+      id: 'routine-pr-summary', name: 'Morning PR summary', prompt: 'Summarise the pull requests opened since yesterday.', projectId: 'proj-harbor',
+      accountId: 'acc-work', schedule: { kind: 'manual' }, permissionMode: 'default', enabled: true, createdAt: 1_000, updatedAt: 1_000,
+      runs: [
+        run('run-3', { conversationId: 'conv-other' }),   // tagged with another routine already: left alone
+        run('run-2', { status: 'failed', reason: 'The account is limited', conversationId: 'conv-failed' }),
+        run('run-1', { conversationId: 'conv-run' }),
+      ],
+    }] });
+    const start = () => createServices({
+      home: home.home, userData: data, user: USER, electron: electron(), keychain,
+      baseEnv: { PATH: '/usr/bin:/bin', HOME: home.home },
+      resolveBinary: async () => ({ path: FAKE_CLAUDE_BIN, version: '2.1.273', source: 'env' }),
+      gitBinary: '/usr/bin/git',
+      probeDir: path.join(data, 'probe'), loginDir: path.join(data, 'login'), gitWatch: () => () => {}, storeDebounceMs: 5,
+    });
+    try {
+      const x = await start();
+      try {
+        expect(x.store.getConversation('conv-run')).toMatchObject({ routineId: 'routine-pr-summary', updatedAt: 2_000 });
+        expect(x.store.getConversation('conv-failed')).toMatchObject({ routineId: 'routine-pr-summary', updatedAt: 3_000 });
+        expect(x.store.getConversation('conv-other')?.routineId).toBe('routine-triage');
+        expect(x.store.getConversation('conv-mine')).not.toHaveProperty('routineId');
+        expect(x.store.getConversation('conv-deleted')).toMatchObject({ routineId: 'removed:Nightly deps check', updatedAt: 1_500 });
+        expect(x.store.getConversation('conv-titled')).toMatchObject({ routineId: 'routine-pr-summary', updatedAt: 1_800 });
+        expect(x.store.listAllConversations().map((c) => c.id)).toEqual(['conv-other', 'conv-mine', 'conv-failed', 'conv-run', 'conv-titled', 'conv-deleted']);
+      } finally {
+        await x.dispose();
+      }
+      const saved = JSON.parse(fs.readFileSync(path.join(data, 'conversations.json'), 'utf8')) as { conversations: { id: string; routineId?: string }[] };
+      expect(Object.fromEntries(saved.conversations.map((c) => [c.id, c.routineId ?? null]))).toEqual({
+        'conv-run': 'routine-pr-summary', 'conv-failed': 'routine-pr-summary', 'conv-mine': null, 'conv-other': 'routine-triage',
+        'conv-deleted': 'removed:Nightly deps check', 'conv-titled': 'routine-pr-summary',
+      });
+      const again = await start();   // the next start finds nothing left to tag
+      try {
+        expect(again.store.getConversation('conv-run')?.routineId).toBe('routine-pr-summary');
+        expect(again.store.getConversation('conv-mine')).not.toHaveProperty('routineId');
+      } finally {
+        await again.dispose();
       }
     } finally {
       home.cleanup();

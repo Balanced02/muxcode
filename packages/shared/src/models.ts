@@ -193,6 +193,173 @@ export interface WorktreeRemovalPreview {
   ignoredTruncated: boolean;       // more ignored entries than listed
 }
 
+/** The changed/ignored lists a confirmation showed, handed back with the request so main can refuse when the worktree has moved on. */
+export interface ReviewedWorktreeLists {
+  changedFiles: string[];
+  ignoredFiles: string[];
+  ignoredTruncated?: boolean;      // the reviewed ignored list ended in "…and more", so any ignored entry is covered
+}
+
+/**
+ * What removing a conversation should destroy beyond the app's own record (conversations.remove). Absent, or every field absent, is the
+ * old record-only behaviour: the session stops, MuxCode forgets it, and nothing on disk is touched.
+ *
+ * These options never travel: `conversations:remove` carries the `removeOptions` guard, so a remote caller that sends any of them is
+ * refused (docs/REMOTE.md §3.3). Deleting a transcript or a worktree is decided at the Mac.
+ */
+export interface RemoveConversationOptions {
+  /** The session's whole footprint under every managed profile: the transcripts, `file-history/<sid>/` and the rest (TF 3.1). */
+  transcripts?: boolean;
+  /**
+   * The app-created worktree, including the uncommitted changes and ignored files the owner reviewed. A worktree MuxCode did not
+   * create is never touched. There is deliberately no `worktree: true`: `expected` is the `RemoveConversationPreview.worktree` the
+   * confirmation listed, and it is required for the same reason `RemoveWorktreeOptions.expected` is. Main refuses ("The worktree
+   * changed since you reviewed it") when git now reports a changed or ignored path that is not in it, so a file an agent wrote after
+   * the dialog was read is never deleted unseen. Pass `preview.worktree` straight through.
+   */
+  worktree?: { expected: ReviewedWorktreeLists };
+}
+
+/**
+ * Why one thing a removal was asked to destroy is still on disk. `kind` is what lets the confirmation and the notice weigh it: only a
+ * surviving `transcript` means the session can still be resumed, and `file-history` is copies of the owner's own source files, not chat.
+ */
+export interface RemovalObstacle {
+  what: string;                    // absolute path (the worktree's path for kind 'worktree')
+  reason: string;                  // one sentence, written for a person
+  kind: 'transcript' | 'file-history' | 'worktree' | 'other';
+}
+
+/** What a full removal would destroy, so the dialog can name it before the owner agrees (conversations.previewRemove). Read-only. */
+export interface RemoveConversationPreview {
+  /**
+   * Every file holding this session's conversation text that would really be deleted, oldest segment first: each segment's
+   * `<sid>.jsonl` and each `<sid>.jsonl.superseded-*` beside it, which is a verbatim copy of the same transcript (TF 3.1).
+   */
+  transcripts: { path: string; accountAlias: string; sizeBytes: number }[];
+  /** `file-history/<sid>/` directories that would be deleted: the CLI's pre-edit copies of the owner's OWN source files (TF 3.1). Named apart from the transcripts because they are the owner's code, not the conversation. */
+  fileHistory: { path: string; fileCount: number }[];
+  /** The rest of the per-session footprint that goes with them: the `<sid>/` sidecar, `<sid>.{desktop-released,ccr-tip,precompact,dir-sync}.json`, `<sid>.cast`, `<sid>.jsonl.compact.tmp.*`, `tasks/<sid>/`, `session-env/<sid>/`, `debug/<sid>.txt` and the tmp mirror (TF 3.1, TF 3.7). Absolute paths. */
+  otherPaths: string[];
+  /** The app-created worktree's removal preview (git.previewRemoveWorktree); absent when the session has none the app may remove — then it is in `blocked`. */
+  worktree?: WorktreeRemovalPreview;
+  /** Everything that will be left behind, each with a reason a person can read. Never silently skipped. */
+  blocked: RemovalObstacle[];
+}
+
+/**
+ * What `conversations.remove` really did. A removal that deleted nothing must not read as a success (DESIGN §0 R1), and `Promise<void>`
+ * cannot carry that: `deleted` is every path that is actually gone and `blocked` is everything still on disk with the reason why, so
+ * the notice can say which of the two happened instead of one fixed sentence.
+ */
+export interface RemoveConversationResult {
+  /** The app's record was dropped and MuxCode has forgotten the session. Always true when `remove` resolves: a file MuxCode cannot delete must not bring a removed session back (ARCHITECTURE §5.8). */
+  removed: boolean;
+  /** Every path really deleted: the transcripts, `file-history/<sid>/`, the rest of the footprint, and the worktree. Empty when `remove` was called without options. */
+  deleted: string[];
+  /** True when the app-created worktree is gone from disk. */
+  worktreeRemoved: boolean;
+  /** Everything left behind, same shape and same reasons as `RemoveConversationPreview.blocked`. Empty = the removal did everything it said. */
+  blocked: RemovalObstacle[];
+}
+
+/**
+ * What every surface says when something is asked of an archived session. Lives here, beside `Conversation.archived`, because the Mac
+ * throws it and the phone's composer says it *before* the round trip — two copies of one sentence would drift the moment one is reworded.
+ */
+export const ARCHIVED_MESSAGE = 'This session is archived. Restore it before using it again.';
+
+// ---- storage: what MuxCode still holds on disk, and the way back from an archive (storage.archived / storage.scan) ----
+
+/**
+ * One archived session, for Settings › Storage › Archived (`storage.archived`). Archiving hides a session from every other list, so
+ * this is the only route back to it: without it, Archive is a trapdoor that keeps every byte and shows nothing.
+ *
+ * Deliberately cheap: the record, its project's name, and one `stat` per segment transcript. The exact footprint — `file-history/`,
+ * the sidecars, the worktree — costs a directory walk and is what `conversations.previewRemove` is for, so the delete dialog asks for
+ * it and this list does not.
+ */
+export interface ArchivedSession {
+  conversation: Conversation;
+  projectName: string;
+  /** The account of its newest segment, for the row's meta line; absent for a session archived before it ever ran. */
+  accountAlias?: string;
+  /** Sum of the segment transcripts that could be stat'd. 0 with `transcriptsGone` true means nothing of the conversation is left. */
+  transcriptBytes: number;
+  /** No segment transcript is on disk any more: it cannot be resumed, only forgotten. The row says so instead of showing "0 B". */
+  transcriptsGone: boolean;
+}
+
+/**
+ * Why nothing in MuxCode claims a Claude session on disk (`storage.scan`). Never a judgement about age: `lastModified` is shown and
+ * sortable, and the review's "older than" control is a FILTER, never a criterion for what may be deleted.
+ */
+export type StaleReason =
+  | 'no-record'      // the transcript is there and no conversation on record lists it (by path, by dev:ino or by session id)
+  | 'sidecar-only';  // the transcript is already gone and the files keyed to its id are not: what the CLI's own uneven sweep left (TF 3.7)
+
+/** One path a stale removal would unlink, weighted by the same `kind` the removal dialogs read. */
+export interface StalePath {
+  path: string;
+  kind: 'transcript' | 'file-history' | 'other';
+  dir: boolean;
+  sizeBytes: number;
+  fileCount?: number;
+}
+
+/** One unclaimed session, with exactly what deleting it would unlink. Read-only: `storage.scan` never changes anything. */
+export interface StaleSession {
+  sessionId: string;
+  configDir: string | null;
+  accountAlias: string;
+  reason: StaleReason;
+  transcriptPath?: string;         // absent for 'sidecar-only'
+  cwd?: string;                    // the folder the session ran in, as the transcript recorded it
+  title: string;
+  firstPrompt?: string;
+  lastModified: number;            // epoch ms
+  sizeBytes: number;
+  fileCount: number;
+  paths: StalePath[];
+  blocked: RemovalObstacle[];      // what would be left behind, each with a reason
+  deletable: boolean;              // false when `blocked` covers everything: the row's tick is disabled with the reason
+}
+
+/**
+ * What `storage.scan` found. `truncated` and `unreadable` are the point of this shape: the scanner swallows every filesystem error, so
+ * an empty answer must never read as "there is nothing there".
+ */
+export interface StaleScan {
+  scannedAt: number;               // epoch ms
+  profiles: number;                // managed profiles scanned
+  onDisk: number;                  // transcripts seen across them all
+  claimed: number;                 // of those, how many a MuxCode record claims (an archived session is a record, so it is claimed)
+  liveSkipped: number;             // held by a running Claude Code right now, so never offered
+  sessions: StaleSession[];
+  totalBytes: number;
+  truncated: boolean;              // more unclaimed sessions than the cap: the list is the newest of them
+  unreadable: { path: string; reason: string }[];
+}
+
+/**
+ * The rows the owner ticked, handed back with the request for the same reason `ReviewedWorktreeLists` is. Main re-derives each row and
+ * deletes ONLY paths present here (it intersects its fresh footprint with this list; it never iterates this list and unlinks), and
+ * refuses the whole call when a reviewed row gained a path, became claimed by a record, or now has a live holder. There is deliberately
+ * no "delete everything stale": a removal that generated its own `expected` would be comparing a list against itself.
+ */
+export interface ReviewedStaleSessions {
+  scannedAt: number;
+  sessions: { sessionId: string; configDir: string | null; paths: string[]; lastModified: number }[];
+}
+
+/** What `storage.remove` really did. Same contract as RemoveConversationResult: a removal that deleted nothing must not read as a success (DESIGN §0 R1). */
+export interface RemoveStaleResult {
+  deleted: string[];
+  freedBytes: number;
+  removedSessions: number;
+  blocked: RemovalObstacle[];
+}
+
 /** How a segment was started from the previous one (DESIGN §6.3). */
 export type HandoffMode = 'full_history' | 'summary' | 'clean';
 
@@ -206,6 +373,13 @@ export interface Segment {
   forkedFromSegmentId?: string;
   firstTurnCacheCreationTokens?: number;
   handoffMode?: HandoffMode;       // undefined for the first segment (and v1 data = full_history)
+  /**
+   * This segment began because the owner cleared the context (§5.8d), not because the account changed. It carries
+   * `handoffMode: 'clean'` — the spawn is the same one, a new session id with no `--resume` — and `accountId` is the SAME as the
+   * segment before it, which no handoff can produce. Kept as its own flag rather than a new `HandoffMode` value: a new value would be
+   * a mode `continueOn` can never be passed, and would fall out of the no-dedupe set in `history.ts` that `'clean'` already sits in.
+   */
+  cleared?: true;
 }
 
 export interface Conversation {
@@ -215,7 +389,8 @@ export interface Conversation {
   model?: string; permissionMode: PermissionMode;
   segments: Segment[];
   origin: 'app' | 'imported';
-  archived?: boolean;
+  archived?: boolean;             // read-only until restored; the refusal both surfaces say is ARCHIVED_MESSAGE below
+  archivedAt?: number;            // epoch ms, when it was archived; cleared with `archived` by conversations.unarchive. `updatedAt` cannot stand in for it: archiving bumps that too, and so does browser.removeProfile's sweep
   initialAccountId?: AccountId;    // account picked at creation; used until the first segment exists
   worktree?: WorktreeInfo;
   titleSource?: 'auto' | 'user';   // §9.4: undefined = 'auto' (SessionManager may update the title); 'user' = renamed, never auto-titled
@@ -223,6 +398,7 @@ export interface Conversation {
   ultracode?: boolean;             // requested session ultracode (xhigh effort + workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode)
   chrome?: boolean;                // Claude in Chrome: every spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome
   browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId
+  routineId?: string;              // the routine whose run created it (§5.17); set only in main (RoutineService, and the startup backfill, which gives a gone routine's runs `removed:<name>`). Listed on the Routines page's Runs tab, not in its project's groups
 }
 
 export interface DiscoveredSession {
@@ -472,6 +648,8 @@ export interface AppSettings {
   warnThresholdPct: number;        // default 85
   confirmCrossOrgSwitch: boolean;  // default true
   theme: 'system' | 'light' | 'dark';
+  uiScale?: number;                // default 1: app-wide UI scale, snapped to ZOOM_STEPS (0.9-1.5, shared/zoom.ts). The window's
+                                   // Chromium page-zoom factor, applied by main (ARCHITECTURE §5.10) - never a CSS transform.
   newAccountDirPrefix: string;     // default "<home>/.claude-" (absolute, resolved at use)
   defaultPermissionMode: PermissionMode;  // default 'default' (only default|acceptEdits|plan|auto are valid; see permissionModes.isDefaultableMode)
   allowBypassPermissions?: boolean;       // opt-in launch gate for bypassPermissions mode; undefined = false (off). See docs/ARCHITECTURE.md §5.3 / §5.8

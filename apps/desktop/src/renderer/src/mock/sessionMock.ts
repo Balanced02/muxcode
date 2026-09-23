@@ -10,7 +10,8 @@
 
 import type { ChatItem } from '@shared/chat';
 import type {
-  Conversation, EditableFile, FileEntry, FilePreview, FileStamp, FileVersion, LiveSessionState, PermissionMode, PermissionRequest, SlashCommandInfo,
+  Conversation, EditableFile, FileEntry, FilePreview, FileStamp, FileVersion, LiveSessionState, PermissionMode, PermissionRequest,
+  RemovalObstacle, SlashCommandInfo,
 } from '@shared/models';
 import { FILE_CHANGED_MESSAGE, newPathError } from '@shared/files';
 import type { MuxApi } from '@shared/ipc';
@@ -19,6 +20,7 @@ import { effortForModel, findModelInfo, isEffortLevel, supportsUltracode } from 
 import { historyWindow } from '@shared/transcript/window';
 import type { MockContext } from './context';
 import { createBackgroundMock } from './backgroundMock';
+import { mockWorktreePreview } from './gitMock';
 import {
   HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_BROWSER_CONVERSATION_ID, MOCK_CHROME_BROWSERS, MOCK_CHROME_CONVERSATION_ID, MOCK_MAIN_CONVERSATION_ID,
 } from './data';
@@ -413,18 +415,80 @@ export function createSessionMock(ctx: MockContext): SessionMock {
     archive: (id) => {
       const c = ctx.findConversation(id);
       c.archived = true;
+      c.archivedAt = ctx.now();
       ctx.touch(c);
       ctx.emitSummaries();
       return ctx.reply(undefined);
     },
-    remove: (id) => {
-      // App record only (SessionManager.remove): the live state and items go, transcripts would stay on disk.
+    clearContext: (id, opts) => {
+      // The mock's version of a fresh context: the seam item, and everything above it left exactly where it is.
       const c = ctx.findConversation(id);
+      const items = ctx.data.items.get(id) ?? [];
+      const segmentIndex = (items.at(-1)?.segmentIndex ?? 0) + 1;
+      const accountId = ctx.data.live.get(id)?.accountId ?? c.initialAccountId ?? '';
+      ctx.pushItems(id, [{
+        kind: 'account_switch', id: `switch:mock-clear-${segmentIndex}`, fromAccountId: accountId, toAccountId: accountId,
+        ts: ctx.now(), segmentIndex, handoffMode: 'clean', cleared: true,
+      }]);
+      // Whatever followed `/clear` on the line: it lands in the fresh context as the owner's own first message.
+      const rest = typeof opts?.message === 'string' ? opts.message.trim() : '';
+      if (rest) {
+        ctx.pushItems(id, [{ kind: 'user', id: `user:mock-clear-${segmentIndex}`, text: rest, ts: ctx.now(), segmentIndex }]);
+      }
+      return ctx.reply(undefined);
+    },
+    unarchive: (id) => {
+      // Both keys go, like the store: "not archived" is the key absent, never `archived: false`.
+      const c = ctx.findConversation(id);
+      delete c.archived;
+      delete c.archivedAt;
+      ctx.touch(c);
+      ctx.emitSummaries();
+      return ctx.reply(undefined);
+    },
+    previewRemove: (id) => {
+      // What a full removal destroys (SessionManager.previewRemove): one entry per segment, since every account handoff writes its
+      // own transcript under its own profile (TF 3.1). `file-history/<sid>/` is listed apart from the transcripts — those are copies
+      // of the owner's own source files. Sizes and counts are placeholders.
+      const c = ctx.findConversation(id);
+      const transcripts = c.segments.map((seg) => ({
+        path: seg.transcriptPath,
+        accountAlias: ctx.accountById(seg.accountId)?.alias ?? 'account',
+        sizeBytes: 184_311 + seg.index * 96_400,
+      }));
+      const profileOf = (transcriptPath: string) => transcriptPath.replace(/\/projects\/.*$/, '');
+      const fileHistory = c.segments.map((seg) => ({
+        path: `${profileOf(seg.transcriptPath)}/file-history/${seg.claudeSessionId}`,
+        fileCount: 3 + seg.index,
+      }));
+      const otherPaths = c.segments.flatMap((seg) => [
+        seg.transcriptPath.replace(/\.jsonl$/, ''),                       // the <sid>/ subagent sidecar
+        seg.transcriptPath.replace(/\.jsonl$/, '.desktop-released.json'),
+        `${profileOf(seg.transcriptPath)}/tasks/${seg.claudeSessionId}`,
+      ]);
+      const worktree = mockWorktreePreview(ctx, c);
+      // A worktree the app did not create is never removed; the dialog says so instead of silently skipping it.
+      const blocked: RemovalObstacle[] = c.worktree && !c.worktree.createdByApp
+        ? [{ what: c.worktree.path, reason: "MuxCode didn't create this worktree, so it stays.", kind: 'worktree' }]
+        : [];
+      const out = { transcripts, fileHistory, otherPaths, blocked };
+      return ctx.reply(worktree ? { ...out, worktree } : out);
+    },
+    remove: (id, opts) => {
+      // In the mock nothing is on disk, so the result reports what the options asked for: the paths previewRemove listed as the
+      // ones that go, and the same `blocked` entries it listed as the ones that stay. The notice is built from this, not from `opts`.
+      const c = ctx.findConversation(id);
+      const deleted = opts?.transcripts ? c.segments.map((seg) => seg.transcriptPath).filter((p): p is string => !!p) : [];
+      const worktreeRemoved = !!opts?.worktree && !!c.worktree?.createdByApp;
+      if (worktreeRemoved && c.worktree) deleted.push(c.worktree.path);
+      const blocked: RemovalObstacle[] = opts?.worktree && c.worktree && !c.worktree.createdByApp
+        ? [{ what: c.worktree.path, reason: "MuxCode didn't create this worktree, so it stays.", kind: 'worktree' }]
+        : [];
       data.conversations.splice(data.conversations.indexOf(c), 1);
       data.live.delete(id);
       data.items.delete(id);
       ctx.emitSummaries();
-      return ctx.reply(undefined);
+      return ctx.reply({ removed: true, deleted, worktreeRemoved, blocked });
     },
     send: (id, text, opts) => {
       const c = ctx.findConversation(id);

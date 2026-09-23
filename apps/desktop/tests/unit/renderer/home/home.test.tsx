@@ -7,10 +7,12 @@ import type { Project } from '@shared/models';
 import { HomeView } from '../../../../src/renderer/src/components/home/HomeView';
 import { NewWorkspaceDialog } from '../../../../src/renderer/src/components/home/NewWorkspaceDialog';
 import { WorkspaceView } from '../../../../src/renderer/src/components/home/WorkspaceView';
-import { countPhrase, greetingFor, homeSubline, relativeLong } from '../../../../src/renderer/src/components/home/homeModel';
+import { countPhrase, greetingFor, homeSubline, latestOwnSession, projectActivities, relativeLong } from '../../../../src/renderer/src/components/home/homeModel';
 import { useNewProjectDraft } from '../../../../src/renderer/src/components/home/projectActions';
 import { clearGitSummaryCache } from '../../../../src/renderer/src/components/home/useGitSummary';
 import { api } from '../../../../src/renderer/src/lib/api';
+import { createMockContext } from '../../../../src/renderer/src/mock/context';
+import { MOCK_ROUTINE_CONVERSATION_ID } from '../../../../src/renderer/src/mock/data';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
@@ -36,6 +38,36 @@ describe('homeModel', () => {
     expect(countPhrase(14, 'project')).toBe('14 projects');
     expect(relativeLong(now - 60_000, now)).toBe('1 minute ago');
     expect(relativeLong(now - 26 * 3_600_000, now)).toBe('yesterday');
+  });
+
+  it("the subline's last session is the newest one the owner works in: not archived, not a routine's run", () => {
+    const summary = (id: string, updatedAt: number, extra: { archived?: boolean; routineId?: string } = {}) =>
+      ({ conversation: { id, updatedAt, ...extra } }) as Parameters<typeof homeSubline>[1] & object;
+    const own = summary('own', 100);
+    const older = summary('older', 50);
+    expect(latestOwnSession([older, own, summary('run', 300, { routineId: 'routine-1' }), summary('gone', 400, { archived: true })])).toBe(own);
+    expect(latestOwnSession([summary('run', 300, { routineId: 'routine-1' })])).toBeUndefined();
+    expect(latestOwnSession([])).toBeUndefined();
+  });
+
+  it("project activity leaves out a routine's runs: not in its sessions, counts or last activity", () => {
+    const ctx = createMockContext();
+    const summaries = ctx.summaries();
+    const harbor = projectActivities(ctx.data.projects, summaries).find((a) => a.project.id === 'proj-harbor')!;
+    expect(harbor.sessions.map((s) => s.conversation.id)).not.toContain(MOCK_ROUTINE_CONVERSATION_ID);
+    expect(harbor.sessions).toHaveLength(4);
+
+    // A routine running right now, newer than anything else: Nimbus stays last and its counts stay 0.
+    const now = Date.now();
+    const nimbusRun = structuredClone(summaries.find((s) => s.conversation.projectId === 'proj-nimbus')!);
+    nimbusRun.conversation = { ...nimbusRun.conversation, id: 'conv-nimbus-run', routineId: 'routine-hourly', updatedAt: now + 60_000 };
+    nimbusRun.status = 'running';
+    const activities = projectActivities(ctx.data.projects, [...summaries, nimbusRun]);
+    const nimbus = activities.find((a) => a.project.id === 'proj-nimbus')!;
+    expect(nimbus.sessions.map((s) => s.conversation.id)).toEqual(['conv-household-split']);
+    expect(nimbus.running).toBe(0);
+    expect(nimbus.lastActivity).toBeLessThan(now);
+    expect(activities.at(-1)?.project.id).toBe('proj-nimbus');
   });
 });
 
@@ -189,7 +221,10 @@ describe('WorkspaceView', () => {
     await act(tick);
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Harbor');
     expect(screen.getByText('9 uncommitted')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: 'Sessions' })).getAllByRole('listitem')).toHaveLength(4);
+    const sessions = within(screen.getByRole('region', { name: 'Sessions' }));
+    expect(sessions.getAllByRole('listitem')).toHaveLength(4);
+    // The sample routine's run in Harbor is listed on the Routines page's Runs tab, not here.
+    expect(sessions.queryByText(/^Morning PR summary · /)).toBeNull();
     cleanup();
     render(<WorkspaceView projectId="proj-gone" />);
     expect(screen.getByText('Project not found')).toBeTruthy();

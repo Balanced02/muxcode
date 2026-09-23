@@ -9,8 +9,9 @@ import { tildify } from '../../lib/format';
 import { useAppStore } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useTerminalStore } from '../../state/terminalStore';
-import { ConfirmDialog } from '../home/ConfirmDialog';
+import { ConfirmDialog, type DialogChoice } from '../home/ConfirmDialog';
 import { Skeleton } from '../ui/Surfaces';
+import { WorktreeLosses, worktreeLoses } from './RemovalLists';
 
 export interface RemoveWorktreeDialogProps {
   /** The session whose worktree goes; keep it set while the dialog animates out. */
@@ -20,9 +21,6 @@ export interface RemoveWorktreeDialogProps {
 }
 
 type PreviewState = { status: 'loading' } | { status: 'ready'; preview: WorktreeRemovalPreview } | { status: 'error'; error: string };
-
-/** Paths shown per list; the rest is counted. */
-const LIST_MAX = 50;
 
 export function RemoveWorktreeDialog({ conversation, open, onOpenChange }: RemoveWorktreeDialogProps) {
   const home = useAppStore((s) => s.appInfo?.home);
@@ -45,7 +43,24 @@ export function RemoveWorktreeDialog({ conversation, open, onOpenChange }: Remov
   }, [open, id, reviewRound]);
 
   const preview = state.status === 'ready' ? state.preview : undefined;
-  const losing = !!preview && (preview.changedFiles.length > 0 || preview.ignoredFiles.length > 0);
+  const losing = worktreeLoses(preview);
+  const worktreePath = conversation?.worktree?.path;
+
+  /**
+   * The way out that is not "lose the work": commit what is uncommitted, then read the lists again. It deliberately does NOT remove
+   * anything — the owner still decides — and it cannot promise to save the ignored files, because git does not track them, so the copy
+   * beside it says so. `git.commit` reports failure as `{ ok: false, error }` instead of throwing, so the result has to be checked.
+   */
+  const choices: DialogChoice[] = preview && worktreePath && preview.changedFiles.length > 0
+    ? [{
+        label: 'Commit changes first',
+        run: async () => {
+          const result = await api.git.commit(worktreePath, `Work in progress on ${preview.branch}`);
+          if (!result.ok) throw new Error(result.error ?? "The commit didn't go through");
+          setReviewRound((n) => n + 1);
+        },
+      }]
+    : [];
 
   return (
     <ConfirmDialog
@@ -55,6 +70,7 @@ export function RemoveWorktreeDialog({ conversation, open, onOpenChange }: Remov
       confirmLabel={losing ? 'Delete files and remove' : 'Remove worktree'}
       tone="danger"
       confirmDisabled={state.status !== 'ready'}
+      choices={choices}
       onConfirm={async () => {
         if (!conversation || !preview) return;
         // force only for what the user saw listed: main deletes nothing outside `expected` and refuses when the worktree changed since;
@@ -88,33 +104,15 @@ export function RemoveWorktreeDialog({ conversation, open, onOpenChange }: Remov
             Couldn't check the worktree: {state.error}
           </p>
         )}
-        {preview && !losing && <p>It has no changed or ignored files.</p>}
-        {preview && preview.changedFiles.length > 0 && (
-          <FileList title="Uncommitted changes that are lost" paths={preview.changedFiles} />
-        )}
-        {preview && preview.ignoredFiles.length > 0 && (
-          <FileList title="Ignored files that are deleted too" paths={preview.ignoredFiles} more={preview.ignoredTruncated} />
+        {preview && <WorktreeLosses preview={preview} />}
+        {choices.length > 0 && (
+          <p className="text-[12px] text-text-2">
+            “Commit changes first” commits the uncommitted files onto{' '}
+            <span className="font-mono text-[12px] text-text">{preview?.branch}</span> and checks again, so the branch keeps them. Ignored
+            files are not tracked by git, so a commit cannot save those.
+          </p>
         )}
       </div>
     </ConfirmDialog>
-  );
-}
-
-function FileList({ title, paths, more }: { title: string; paths: string[]; more?: boolean }) {
-  const shown = paths.slice(0, LIST_MAX);
-  const rest = paths.length - shown.length;
-  const count = `${paths.length}${more ? '+' : ''}`;
-  return (
-    <section aria-label={title} className="flex flex-col gap-1">
-      <h3 className="text-[12px] font-semibold text-text">
-        {title} <span className="font-mono text-[11px] font-normal text-text-3">{count}</span>
-      </h3>
-      <ul className="selectable max-h-40 overflow-y-auto rounded-input border border-border bg-surface-2 px-2.5 py-1.5 font-mono text-[11.5px] leading-[18px] text-text-2">
-        {shown.map((p) => (
-          <li key={p} className="truncate" title={p}>{p}</li>
-        ))}
-        {(rest > 0 || more) && <li className="text-text-3">…and more</li>}
-      </ul>
-    </section>
   );
 }

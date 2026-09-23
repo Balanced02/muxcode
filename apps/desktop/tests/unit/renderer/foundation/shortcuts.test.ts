@@ -26,9 +26,38 @@ describe('shortcut matching (DESIGN §7)', () => {
     expect(Object.fromEntries(Object.values(SHORTCUTS).map((s) => [s.id, s.glyph]))).toEqual({
       palette: '⌘K', switcher: '⌘⇧A', newSession: '⌘⇧N', newWorkspace: '⌘N', search: '⌘F', terminal: '⌘J', rightPanel: '⌘⇧C',
       mission: '⌘O', settings: '⌘,', back: '⌘[', tabChat: '⌘1', tabFiles: '⌘2', tabGit: '⌘3', tabTasks: '⌘4', tabTerminal: '⌘5',
-      tabAgents: '⌘6',
+      tabAgents: '⌘6', tabBrowser: '⌘7', browserDock: '⌘⇧J', zoomIn: '⌘+', zoomOut: '⌘−', zoomReset: '⌘0',
     });
     expect(shortcutGlyph('switcher')).toBe('⌘⇧A');
+  });
+
+  // ⌘+ is the one combo nobody types the way it is written: on a US layout "+" is shift-=, and the numpad has its own keys.
+  it('zoom answers to every way the key is actually pressed, and to nothing else', () => {
+    const at = (k: string, o: Partial<KeyboardEventInit> = {}) => matchShortcut(key(k, o), true);
+    expect(at('=', { code: 'Equal' })).toBe('zoomIn');                                  // ⌘=
+    expect(at('+', { code: 'Equal', shiftKey: true })).toBe('zoomIn');                  // ⌘⇧= , which is how ⌘+ is typed
+    expect(at('+', { code: 'NumpadAdd' })).toBe('zoomIn');                              // numpad
+    expect(at('-', { code: 'Minus' })).toBe('zoomOut');
+    expect(at('_', { code: 'Minus', shiftKey: true })).toBe('zoomOut');
+    expect(at('-', { code: 'NumpadSubtract' })).toBe('zoomOut');
+    expect(at('0', { code: 'Digit0' })).toBe('zoomReset');
+    // A non-Latin layout has no "=" character to match, so it falls through to the physical key.
+    expect(at('ц', { code: 'Equal' })).toBe('zoomIn');
+    // ⌥ is a different combo, and no layout-guessed code may false-match: ⌘] and ⌘/ are not zoom.
+    expect(at('=', { code: 'Equal', altKey: true })).toBeUndefined();
+    expect(at(']', { code: 'BracketRight' })).toBeUndefined();
+    expect(at('/', { code: 'Slash' })).toBeUndefined();
+    // Shift is tolerated only where a combo asks for it; the rest of the registry still distinguishes it.
+    expect(at('n', { code: 'KeyN' })).toBe('newWorkspace');
+    expect(at('N', { code: 'KeyN', shiftKey: true })).toBe('newSession');
+  });
+
+  it('holding zoom keeps stepping; every other shortcut swallows its repeats', () => {
+    // ⌘− is the one combo where holding the key is the point. It still cannot run away: the ladder clamps.
+    expect(handleShortcutEvent(key('-', { code: 'Minus', repeat: true }), true)).toBe(true);
+    const held = key('k', { repeat: true });
+    expect(handleShortcutEvent(held, true)).toBe(true);
+    expect(useUiStore.getState().paletteOpen).toBe(false);   // swallowed, not toggled over and over
   });
 
   it('distinguishes shift and requires the platform modifier', () => {

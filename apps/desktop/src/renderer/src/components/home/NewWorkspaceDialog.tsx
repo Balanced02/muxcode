@@ -1,9 +1,11 @@
 // New project (⌘N; DESIGN §0 R1 wording, §6.4): add a folder that is already on this Mac (app.pickDirectory → projects.add) or clone
 // a Git URL into a chosen parent folder (projects.clone). "Paste a Git URL with ⌘V" on home opens it pre-filled (projectActions).
-// Mounted by App from uiStore.newWorkspaceOpen.
+// Mounted by App from uiStore.newWorkspaceOpen; the routine dialog (DESIGN §6.11) stacks its own locked to cloning (`lockMode`: a folder
+// is only added when the routine is saved) and takes the new project through `onCreated` instead of the navigation to it.
 
 import { FolderOpen, GitBranch, Link } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import type { Project } from '@shared/models';
 import { api, errorMessage } from '../../lib/api';
 import { tildify } from '../../lib/format';
 import { useAppStore } from '../../state/appStore';
@@ -14,14 +16,28 @@ import { Dialog } from '../ui/Dialog';
 import { InputField } from '../ui/InputField';
 import { isCloneUrl, repoNameFromUrl, upsertProject, useNewProjectDraft } from './projectActions';
 
+type Mode = 'folder' | 'clone';
+
 export interface NewWorkspaceDialogProps {
   open: boolean;
   onOpenChange(open: boolean): void;
+  /** The tab it opens on (default 'folder'); a pasted Git URL draft still opens the clone tab. */
+  initialMode?: Mode;
+  /** Called with the added or cloned project (already in the projects store) instead of navigating to its overview. */
+  onCreated?(project: Project): void;
+  /** Only `initialMode`: no Add a folder / Clone switch, and the description speaks of that mode alone. */
+  lockMode?: boolean;
+  /** Dialog pass-through: where focus goes when it closes (a dialog under this one gives it to one of its controls). */
+  onCloseAutoFocus?(e: Event): void;
 }
 
-type Mode = 'folder' | 'clone';
+const DESCRIPTION: Record<Mode | 'both', string> = {
+  both: "Add a folder that's already on this Mac, or clone a repository.",
+  folder: "Add a folder that's already on this Mac.",
+  clone: 'Clone a repository to this Mac.',
+};
 
-export function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogProps) {
+export function NewWorkspaceDialog({ open, onOpenChange, initialMode = 'folder', onCreated, lockMode = false, onCloseAutoFocus }: NewWorkspaceDialogProps) {
   const appInfo = useAppStore((s) => s.appInfo);
   const settings = useAppStore((s) => s.settings);
   const navigate = useUiStore((s) => s.navigate);
@@ -39,9 +55,10 @@ export function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogPro
   // consumed here).
   useEffect(() => {
     if (!open) return;
-    const draft = useNewProjectDraft.getState().url;
-    useNewProjectDraft.getState().setUrl(undefined);
-    setMode(draft ? 'clone' : 'folder');
+    // A pasted-URL draft switches to clone, unless the mode is locked to adding a folder (then it waits for the next New project).
+    const draft = lockMode && initialMode === 'folder' ? undefined : useNewProjectDraft.getState().url;
+    if (draft) useNewProjectDraft.getState().setUrl(undefined);
+    setMode(draft ? 'clone' : initialMode);
     setUrl(draft ?? '');
     setFolder('');
     const app = useAppStore.getState();
@@ -49,6 +66,7 @@ export function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogPro
     setParent(app.settings?.reposRoots[0] ?? (appHome ? `${appHome}/Projects` : ''));
     setBusy(false);
     setError(undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per open (above); `initialMode` / `lockMode` are read then
   }, [open]);
 
   // Settings/appInfo that load after opening fill an empty "Clone into" without touching anything the user chose.
@@ -80,7 +98,8 @@ export function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogPro
       const project = mode === 'folder' ? await api.projects.add(folder) : await api.projects.clone(trimmedUrl, parent);
       upsertProject(project);
       onOpenChange(false);
-      navigate({ name: 'workspace', projectId: project.id });
+      if (onCreated) onCreated(project);
+      else navigate({ name: 'workspace', projectId: project.id });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -94,10 +113,11 @@ export function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogPro
       open={open}
       onOpenChange={(o) => !busy && onOpenChange(o)}
       title="New project"
-      description="Add a folder that's already on this Mac, or clone a repository."
+      description={DESCRIPTION[lockMode ? initialMode : 'both']}
       showTitle
       width={480}
       placement="center"
+      onCloseAutoFocus={onCloseAutoFocus}
       actions={
         <>
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
@@ -116,19 +136,21 @@ export function NewWorkspaceDialog({ open, onOpenChange }: NewWorkspaceDialogPro
           void submit();
         }}
       >
-        <SegmentedControl<Mode>
-          aria-label="How to add the project"
-          value={mode}
-          onValueChange={(m) => {
-            setMode(m);
-            setError(undefined);
-          }}
-          options={[
-            { value: 'folder', label: 'Add a folder' },
-            { value: 'clone', label: 'Clone from Git URL' },
-          ]}
-          className="self-start"
-        />
+        {!lockMode && (
+          <SegmentedControl<Mode>
+            aria-label="How to add the project"
+            value={mode}
+            onValueChange={(m) => {
+              setMode(m);
+              setError(undefined);
+            }}
+            options={[
+              { value: 'folder', label: 'Add a folder' },
+              { value: 'clone', label: 'Clone from Git URL' },
+            ]}
+            className="self-start"
+          />
+        )}
 
         {mode === 'folder' ? (
           <div className="flex flex-col gap-1.5">

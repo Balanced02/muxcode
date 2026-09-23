@@ -4,7 +4,7 @@
 import { existsSync, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { ChatItem } from '@shared/chat';
-import type { Account, LimitBlock, Segment, SegmentEndReason, WindowKey } from '@shared/models';
+import type { Account, LimitBlock, RemovalObstacle, Segment, SegmentEndReason, WindowKey } from '@shared/models';
 import { itemsFromRecords, recordUuid, type ToolImageSink } from '@shared/transcript/reducer';
 import { classifyTranscriptRecord } from '@shared/usage/classify';
 import { projectSlug, readHeadTail, readJsonlRecords } from './jsonl';
@@ -33,6 +33,168 @@ export async function realCwd(cwd: string): Promise<string> {
 /** `<profile>/projects/<slug(realCwd)>/<sid>.jsonl`: where the CLI writes a session started in that cwd (TF 3.1, 3.2). */
 export function transcriptPathFor(configDir: string | null, home: string, realPath: string, sessionId: string): string {
   return path.join(profileDirFor(configDir, home), 'projects', projectSlug(realPath), `${sessionId}.jsonl`);
+}
+
+/**
+ * The sidecar directory of a transcript: `<dirname>/<sid>/`, which holds `subagents/agent-*.jsonl` and their `.meta.json` (TF 3.1).
+ * undefined when the path has no usable `<sid>` basename, so a caller that deletes never builds a path from an empty or relative name.
+ */
+export function sidecarDirFor(transcriptPath: string): string | undefined {
+  if (!transcriptPath) return undefined;
+  const sid = path.basename(transcriptPath, '.jsonl');
+  if (!sid || sid === '.' || sid === '..' || sid.includes(path.sep) || sid === path.basename(transcriptPath)) return undefined;
+  return path.join(path.dirname(transcriptPath), sid);
+}
+
+// ---- the per-session footprint a removal deletes (TF 3.1 storage inventory, TF 3.7 the CLI's own retention sweep) ----
+
+/** One path of a session's footprint. `kind` is what the confirmation and the notice weigh it by (RemovalObstacle.kind). */
+export interface FootprintEntry {
+  path: string;
+  kind: 'transcript' | 'file-history' | 'other';
+  dir: boolean;
+  sizeBytes: number;               // 0 for a directory
+  fileCount?: number;              // entries directly inside, for `file-history/<sid>/`
+}
+
+/** What `sessionFootprint` found, and what it refuses to touch with the reason why. */
+export interface Footprint {
+  entries: FootprintEntry[];
+  /** `RemovalObstacle` rather than a structural twin of it: the two are identical today and free to drift apart tomorrow. */
+  blocked: RemovalObstacle[];
+}
+
+/** True when `p` resolves strictly inside `base`. Compares the paths as given, so a profile whose `projects/` is a symlink (TF 3.7 option A) still contains its own transcripts. */
+const insideDir = (base: string, p: string): boolean => {
+  const rel = path.relative(base, p);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
+
+/** lstat that never throws, and never follows the link: a symlink is reported as a symlink. */
+async function peek(p: string): Promise<{ dir: boolean; link: boolean; sizeBytes: number } | undefined> {
+  try {
+    const st = await fsp.lstat(p);
+    return { dir: st.isDirectory(), link: st.isSymbolicLink(), sizeBytes: st.size };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The tmp mirror's root, `<tmpdir>/claude-<uid>` (TF 3.7); undefined where the platform has no uid to key it by. */
+export function tmpMirrorRoot(tmpdir: string, uid: number | undefined): string | undefined {
+  return typeof uid === 'number' && Number.isInteger(uid) && uid >= 0 ? path.join(tmpdir, `claude-${uid}`) : undefined;
+}
+
+/**
+ * Everything one Claude session keys to its own id inside one config dir, so retiring a session really retires it. The list is TF 3.1's
+ * storage inventory read together with TF 3.7's description of the CLI's own retention sweep, which is the reference for what belongs to
+ * a session: beside `<sid>.jsonl` the sweep also drops `<sid>/`, the sidecars, `.cast`, `.dir-sync.json`, `.jsonl.superseded-*` and the
+ * tmp mirror. So:
+ *
+ *   projects/<slug>/<sid>.jsonl                                  the transcript
+ *   projects/<slug>/<sid>.jsonl.superseded-*                     a VERBATIM COPY of the same transcript — leaving it behind leaves the conversation on disk
+ *   projects/<slug>/<sid>/                                       subagent transcripts, tool-results, workflow snapshots, custom-title
+ *   projects/<slug>/<sid>.{desktop-released,ccr-tip,precompact,dir-sync}.json, <sid>.cast, <sid>.jsonl.compact.tmp.*
+ *   file-history/<sid>/                                          pre-edit copies of the OWNER'S OWN source files (named apart: not conversation)
+ *   tasks/<sid>/ , session-env/<sid>/ , debug/<sid>.txt
+ *   <tmpdir>/claude-<uid>/<slug>/<sid>                           the tmp mirror
+ *
+ * Deliberately NOT here, because they are not the session's alone: `projects/<slug>/memory/` (the project's auto memory), `history.jsonl`
+ * (global prompt history), `.claude.json`, `sessions/<pid>.json` (a live-process registry the CLI prunes itself).
+ *
+ * Safety, applied to every path: it must sit inside `profileRoot` (or the tmp mirror root), the session id must be a usable single path
+ * segment, and a symlinked entry is never followed or deleted — it is reported in `blocked`, which is also what the CLI's sweep does with
+ * symlinks under `projects/`. Read-only: this function only stats and lists.
+ */
+export async function sessionFootprint(
+  transcriptPath: string,
+  profileRoot: string,
+  tmpRoot?: string,
+): Promise<Footprint> {
+  const out: Footprint = { entries: [], blocked: [] };
+  const sidecar = sidecarDirFor(transcriptPath);
+  const projectsRoot = path.join(profileRoot, 'projects');
+  if (!sidecar || !insideDir(projectsRoot, transcriptPath)) return out;   // the caller has already said why in `blocked`
+  const sid = path.basename(sidecar);
+  const slugDir = path.dirname(transcriptPath);
+  const slug = path.basename(slugDir);
+
+  const add = async (p: string, kind: FootprintEntry['kind'], root: string, opts?: { count?: boolean }): Promise<void> => {
+    if (!insideDir(root, p)) return;
+    const st = await peek(p);
+    if (!st) return;                                                      // not on disk: nothing to delete and nothing to report
+    if (st.link) {
+      out.blocked.push({ what: p, kind, reason: 'It is a symbolic link, and MuxCode never follows one out of the profile to delete what it points at.' });
+      return;
+    }
+    const entry: FootprintEntry = { path: p, kind, dir: st.dir, sizeBytes: st.dir ? 0 : st.sizeBytes };
+    if (opts?.count && st.dir) entry.fileCount = await fsp.readdir(p).then((n) => n.length, () => 0);
+    out.entries.push(entry);
+  };
+
+  // `projects/<slug>/`: the transcript, its verbatim copies and its sidecars, found by reading the directory rather than by guessing
+  // suffixes, so `.jsonl.compact.tmp.<n>` and `.jsonl.superseded-<ts>` are covered whatever the CLI appends to them.
+  let names: string[] = [];
+  try {
+    names = await fsp.readdir(slugDir);
+  } catch {
+    names = [];
+  }
+  const transcripts: string[] = [];
+  const others: string[] = [];
+  for (const name of names.sort()) {
+    if (name === `${sid}.jsonl` || name.startsWith(`${sid}.jsonl.superseded-`)) transcripts.push(name);
+    else if (name === sid || name.startsWith(`${sid}.`)) others.push(name);
+  }
+  for (const name of transcripts) await add(path.join(slugDir, name), 'transcript', projectsRoot);
+  for (const name of others) await add(path.join(slugDir, name), 'other', projectsRoot);
+
+  await add(path.join(profileRoot, 'file-history', sid), 'file-history', profileRoot, { count: true });
+  await add(path.join(profileRoot, 'tasks', sid), 'other', profileRoot);
+  await add(path.join(profileRoot, 'session-env', sid), 'other', profileRoot);
+  await add(path.join(profileRoot, 'debug', `${sid}.txt`), 'other', profileRoot);
+  if (tmpRoot && slug && slug !== '.' && slug !== '..') await add(path.join(tmpRoot, slug, sid), 'other', tmpRoot);
+  return out;
+}
+
+/**
+ * The footprint keyed by SESSION ID instead of by a transcript path: what the CLI's own uneven sweep leaves behind when the `.jsonl` is
+ * already gone (TF 3.7) — `file-history/<sid>/`, `tasks/<sid>/`, `session-env/<sid>/`, `debug/<sid>.txt` and the tmp mirror's `<slug>/<sid>`.
+ *
+ * Nothing under `projects/` is listed: a session that still has a transcript belongs to `sessionFootprint`, which finds its sidecars by
+ * reading the slug directory. The same safety applies — every path must sit inside its root, a symlink is reported and never followed, and
+ * an unusable id gives nothing. Read-only.
+ */
+export async function orphanFootprint(sessionId: string, profileRoot: string, tmpRoot?: string): Promise<Footprint> {
+  const out: Footprint = { entries: [], blocked: [] };
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid || sid === '.' || sid === '..' || sid.includes(path.sep)) return out;
+
+  const add = async (p: string, kind: FootprintEntry['kind'], root: string, opts?: { count?: boolean }): Promise<void> => {
+    if (!insideDir(root, p)) return;
+    const st = await peek(p);
+    if (!st) return;
+    if (st.link) {
+      out.blocked.push({ what: p, kind, reason: 'It is a symbolic link, and MuxCode never follows one out of the profile to delete what it points at.' });
+      return;
+    }
+    const entry: FootprintEntry = { path: p, kind, dir: st.dir, sizeBytes: st.dir ? 0 : st.sizeBytes };
+    if (opts?.count && st.dir) entry.fileCount = await fsp.readdir(p).then((n) => n.length, () => 0);
+    out.entries.push(entry);
+  };
+
+  await add(path.join(profileRoot, 'file-history', sid), 'file-history', profileRoot, { count: true });
+  await add(path.join(profileRoot, 'tasks', sid), 'other', profileRoot);
+  await add(path.join(profileRoot, 'session-env', sid), 'other', profileRoot);
+  await add(path.join(profileRoot, 'debug', `${sid}.txt`), 'other', profileRoot);
+  // The tmp mirror is keyed by slug as well as id, and with the transcript gone the slug is unknown: every slug dir is checked for it.
+  if (tmpRoot) {
+    for (const slug of await fsp.readdir(tmpRoot).catch(() => [] as string[])) {
+      if (slug === '.' || slug === '..') continue;
+      await add(path.join(tmpRoot, slug, sid), 'other', tmpRoot);
+    }
+  }
+  return out;
 }
 
 /** §0 rule 7 org-boundary rule, shared with the renderer (src/shared/accounts.ts); re-exported for existing importers. */
@@ -87,7 +249,9 @@ function recordTs(record: any, fallback: number): number {
  * `.meta.json` `toolUseId`, so the reducer nests them under their Task/Agent tool card (§3). Files without that id are skipped.
  */
 export async function readSubagentRecords(transcriptPath: string): Promise<any[]> {
-  const dir = path.join(path.dirname(transcriptPath), path.basename(transcriptPath, '.jsonl'), 'subagents');
+  const sidecar = sidecarDirFor(transcriptPath);
+  if (!sidecar) return [];
+  const dir = path.join(sidecar, 'subagents');
   let names: string[];
   try {
     names = (await fsp.readdir(dir)).filter((n) => n.startsWith('agent-') && n.endsWith('.jsonl')).sort();
@@ -188,6 +352,9 @@ export function switchItem(prev: Segment, segment: Segment): SwitchItem {
   };
   if (segment.firstTurnCacheCreationTokens !== undefined) item.cacheCreationTokens = segment.firstTurnCacheCreationTokens;
   item.handoffMode = segment.handoffMode ?? 'full_history';
+  // The seam of a context clear (§5.8d), kept in step with the live builder in SessionManager.clearContext. Without it a reload turns
+  // "Context cleared" into "Continued with <the alias it was already on>" — the same seam, worded as a switch that never happened.
+  if (segment.cleared) item.cleared = true;
   return item;
 }
 

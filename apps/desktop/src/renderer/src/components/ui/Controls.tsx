@@ -31,7 +31,7 @@ export function Switch({ checked, onCheckedChange, label, description, disabled,
       aria-label={aria['aria-label']}
       className={cn(
         'relative inline-flex h-[18px] w-[30px] shrink-0 items-center rounded-full border transition-colors duration-150 disabled:opacity-50',
-        checked ? 'border-primary bg-primary' : 'border-input-border bg-surface-3 light:border-border-strong light:bg-border-strong',
+        checked ? 'border-primary bg-primary' : 'border-input-border bg-surface-3 light:bg-border-strong',
       )}
     >
       <RadixSwitch.Thumb

@@ -232,8 +232,9 @@ export class RemoteProbe {
       const fail = (e: unknown): void => reject(e instanceof Error ? e : new Error(String(e)));
       ws.once('open', () => resolve());
       ws.once('error', fail);
-      // A refused connect means the Mac is not listening — it quit, or remote access is off; a timeout means it is not on this
-      // network (§9). Both surface here as the connect failing, which is what the phone's three states are read from.
+      // This is node, so ECONNREFUSED really is distinguishable here and a refused connect really does mean nothing is listening.
+      // The PHONE cannot do this: React Native hands it one opaque error, so it sorts failures by shape and names possibilities
+      // rather than causes (`causeFromConnectFailure`). Do not carry this certainty across to the app.
       ws.once('close', () => fail(new Error(`${url} closed before it opened`)));
     });
     probe.timings.connectMs = (o.now ?? Date.now)() - started;

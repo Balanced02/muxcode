@@ -5,9 +5,9 @@
 // The Edit menu uses Electron roles: text inputs need them for undo/redo/cut/copy/paste/select all on macOS.
 
 import type { MenuItemConstructorOptions } from 'electron';
-import { MENU_ACCELERATORS, type MenuAction } from '@shared/ipc';
+import { MENU_ACCELERATORS, MENU_ALT_ACCELERATORS, type MenuAction } from '@shared/ipc';
 
-export { MENU_ACCELERATORS };
+export { MENU_ACCELERATORS, MENU_ALT_ACCELERATORS };
 
 export const HELP_URL = 'https://docs.claude.com/en/docs/claude-code/overview';
 
@@ -22,8 +22,14 @@ export interface AppMenuOptions {
 export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOptions[] {
   const item = (label: string, action: MenuAction): MenuItemConstructorOptions => {
     const accelerator = MENU_ACCELERATORS[action];
-    return { label, ...(accelerator ? { accelerator } : {}), click: () => o.send(action) };
+    // `id` lets index.ts grey Zoom In / Zoom Out out at the ends of the ladder.
+    return { id: action, label, ...(accelerator ? { accelerator } : {}), click: () => o.send(action) };
   };
+  // A second accelerator for the same action needs a second item, and it must not appear in the menu (MENU_ALT_ACCELERATORS).
+  const altItems = (action: MenuAction): MenuItemConstructorOptions[] =>
+    (MENU_ALT_ACCELERATORS[action] ?? []).map((accelerator, i) => ({
+      id: `${action}:alt${i}`, label: '', accelerator, visible: false, acceleratorWorksWhenHidden: true, click: () => o.send(action),
+    }));
   const sep: MenuItemConstructorOptions = { type: 'separator' };
 
   return [
@@ -80,6 +86,13 @@ export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOpti
         item('Command Palette…', 'commandPalette'),
         sep,
         item('Toggle Theme', 'toggleTheme'),
+        sep,
+        item('Zoom In', 'zoomIn'),
+        item('Zoom Out', 'zoomOut'),
+        item('Actual Size', 'zoomReset'),
+        ...altItems('zoomIn'),
+        ...altItems('zoomOut'),
+        ...altItems('zoomReset'),
         ...(o.dev ? [sep, { role: 'reload' } as const, { role: 'forceReload' } as const, { role: 'toggleDevTools' } as const] : []),
         sep,
         { role: 'togglefullscreen' },

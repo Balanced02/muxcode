@@ -9,7 +9,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ChromeInstall } from '@shared/browser';
 import { AgentBrowser } from '../../../src/main/browser/AgentBrowser';
 import { BrowserProfiles, type BrowserProfilesFile } from '../../../src/main/browser/BrowserProfiles';
@@ -271,6 +271,54 @@ describe.skipIf(process.env.MUXCODE_SKIP_CHROME === '1')('agent browser on the i
       expect(textOf(await upload([path.join(root, 'tempo-link', 'crew.txt')], { uploadRoots: [path.join(root, 'tempo-link')] }))).toMatch(/^Chose crew\.txt/);
     } finally {
       await guarded.dispose();
+    }
+  }, 120_000);
+
+  it('mirrors the session\'s page into the Browser panel: real frames, following the current tab, stopping on unwatch', async (ctx) => {
+    if (!chrome.found || chrome.tooOld) ctx.skip();
+    const profile = await profiles.create({ name: 'Mirror tools', showWindow: false });
+    const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === 'string' && !/^(CLAUDE|ANTHROPIC)/.test(e[0])));
+    const mirrored = new AgentBrowser({ profiles, chrome: async () => chrome, env: () => env, mockKeychain: true });
+    try {
+      const frames: { conversationId: string; width: number; height: number; data: Uint8Array }[] = [];
+      const views: { url?: string; streaming: boolean; tabs: number; tabIndex?: number }[] = [];
+      mirrored.on('frame', (f) => frames.push(f));
+      mirrored.on('view', (v) => views.push(v));
+      const session = mirrored.session('conv-mirror', profile.id);
+      const run = (tool: string, args: Record<string, unknown> = {}) => runBrowserTool(session, tool, args);
+
+      // Nothing to mirror before the session has a page: the panel says so rather than waiting on a frame that never comes.
+      expect(await mirrored.watch('conv-mirror')).toMatchObject({ conversationId: 'conv-mirror', streaming: false, tabs: 0 });
+
+      await run('navigate', { url: `${base}/` });
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), { timeout: 15_000 });
+      // Real JPEGs, with the size the panel draws them at (a max box with the page's aspect kept, not the viewport's size).
+      const first = frames[0]!;
+      expect(first.conversationId).toBe('conv-mirror');
+      expect(Buffer.from(first.data).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+      expect(first.width).toBeGreaterThan(0);
+      expect(first.height).toBeGreaterThan(0);
+      expect(first.width).toBeLessThanOrEqual(1000);
+      expect(views.at(-1)).toMatchObject({ streaming: true, tabs: 1, tabIndex: 0 });
+      await vi.waitFor(() => expect(views.some((v) => v.url === `${base}/`)).toBe(true), { timeout: 15_000 });
+
+      // The mirror follows whatever tab is current, without anyone telling it to.
+      await run('open_tab', { url: `${base}/moorings` });
+      await vi.waitFor(() => expect(views.at(-1)).toMatchObject({ streaming: true, tabs: 2, tabIndex: 1 }), { timeout: 15_000 });
+      await vi.waitFor(() => expect(views.some((v) => v.url === `${base}/moorings`)).toBe(true), { timeout: 15_000 });
+
+      // Unwatching really stops the screencast: a closed panel costs nothing on the Chrome side either.
+      await mirrored.unwatch('conv-mirror');
+      const settled = frames.length;
+      await run('navigate', { url: `${base}/`, action: 'reload' });
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(frames.length).toBe(settled);
+
+      // ...and watching again works: moving the mirror between the Browser tab and the right-panel dock does exactly this.
+      expect(await mirrored.watch('conv-mirror')).toMatchObject({ streaming: true });
+      await vi.waitFor(() => expect(frames.length).toBeGreaterThan(settled), { timeout: 15_000 });
+    } finally {
+      await mirrored.dispose();
     }
   }, 120_000);
 });

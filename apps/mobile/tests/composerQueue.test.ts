@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { QueuedMessage } from '@shared/models';
 
 import {
-  canInterrupt, canInterruptAndSend, canSend, canSendQueuedNow, composerPlaceholder, hasContent,
+  ARCHIVED_MESSAGE, canInterrupt, canInterruptAndSend, canSend, canSendQueuedNow, composerPlaceholder, hasContent,
   isRunning, queueLine, queuedLabel, sendAction, sendBlocker, takeBackDraft, type ComposerConditions,
 } from '@mobile/composer/queue';
 
@@ -29,6 +29,15 @@ describe('sendBlocker', () => {
     expect(sendBlocker({ ...base, phase: 'requires_action' })).toBeUndefined();
     // A session with no process at all: sending is what starts one.
     expect(sendBlocker({ connected: true, draft: 'x' })).toBeUndefined();
+  });
+
+  it('refuses an archived session in the Mac\'s own words, before any round trip', () => {
+    expect(sendBlocker({ ...base, archived: true })).toBe(ARCHIVED_MESSAGE);
+    expect(ARCHIVED_MESSAGE).toBe('This session is archived. Restore it before using it again.');
+  });
+
+  it('puts the archive before the phase: a limited archived session must not be pointed at a switch that refuses too', () => {
+    expect(sendBlocker({ ...base, archived: true, phase: 'limited' })).toBe(ARCHIVED_MESSAGE);
   });
 });
 
@@ -50,6 +59,7 @@ describe('sendAction and canSend', () => {
     expect(canSend({ ...base, draft: 'x', busy: true })).toBe(false);
     expect(canSend({ ...base, draft: 'x', phase: 'limited' })).toBe(false);
     expect(canSend({ ...base, draft: 'x', connected: false })).toBe(false);
+    expect(canSend({ ...base, draft: 'hi', archived: true })).toBe(false);
   });
 
   it('offers "interrupt and send" only with a running turn and something to send', () => {
@@ -104,5 +114,11 @@ describe('composerPlaceholder', () => {
 
   it('puts the block before the permission: a limited session cannot send either answer', () => {
     expect(composerPlaceholder({ ...base, phase: 'limited', awaitingPermission: true })).toContain('hit its limit');
+  });
+
+  // The whole point of the gate: the field is read-only and already says why, rather than taking a whole message and losing it
+  // to a refusal on the round trip (docs/REMOTE.md §3.3).
+  it('tells an archived session what to do about it instead of taking a message', () => {
+    expect(composerPlaceholder({ ...base, archived: true })).toBe(ARCHIVED_MESSAGE);
   });
 });

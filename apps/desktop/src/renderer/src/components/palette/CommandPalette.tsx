@@ -37,6 +37,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
   const accounts = useAccountsStore((s) => s.accounts);
   const usage = useUsageStore((s) => s.states);
   const theme = useAppStore((s) => s.theme);
+  const uiScale = useAppStore((s) => s.settings?.uiScale);
   const home = useAppStore((s) => s.appInfo?.home);
   const session = useSessionStore((s) => (conversationId ? s.sessions[conversationId] : undefined));
 
@@ -47,7 +48,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
     const projectId = paletteProjectId(route, summary, selectedProjectId);
     const project = projects.find((p) => p.id === projectId);
     const messageCount = session?.status === 'ready' ? countMessages(session.items, session.earlier) : undefined;
-    const commands = buildCommands({ route, summary, project, projects, accounts, usage, home, theme, messageCount });
+    const commands = buildCommands({ route, summary, project, projects, accounts, usage, home, theme, uiScale, messageCount });
     const account = accounts.find((a) => a.id === sessionAccountId(summary));
     const chip = summary
       ? { title: summary.conversation.title, alias: account?.alias, color: account?.color }
@@ -56,7 +57,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
         : undefined;
     last.current = { commands, chip };
     return last.current;
-  }, [open, route, conversationId, summaries, projects, selectedProjectId, accounts, usage, theme, home, session]);
+  }, [open, route, conversationId, summaries, projects, selectedProjectId, accounts, usage, theme, uiScale, home, session]);
 }
 
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {

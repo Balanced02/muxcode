@@ -71,7 +71,7 @@ export function ScrollArea({ children, className, viewportClassName, viewportRef
       orientation={o}
       className={cn('flex touch-none p-[2px] transition-opacity duration-150 select-none', o === 'vertical' ? 'w-2' : 'h-2 flex-col')}
     >
-      <RadixScroll.Thumb className="relative flex-1 rounded-full bg-text-3/35 hover:bg-text-3/60" />
+      <RadixScroll.Thumb className="relative flex-1 rounded-full bg-text-3/50 hover:bg-text-3/75" />
     </RadixScroll.Scrollbar>
   );
   return (

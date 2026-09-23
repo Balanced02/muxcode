@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
-import { CLEAN_START_PROMPT, SUMMARIES_DEBOUNCE_MS } from '../../../src/main/sessions/SessionManager';
+import { CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE, SUMMARIES_DEBOUNCE_MS } from '../../../src/main/sessions/SessionManager';
 import { listTranscripts, projectSlug, readJsonl, setScenario, writeLiveSession } from '../../fixtures/home.mjs';
 import { alive, makeHarness, type Harness } from './harness';
 
@@ -274,9 +274,140 @@ describe('listModels + context window (EXTRAS_SPEC Features 1-2)', () => {
     await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the source window');
     const mark = H.events.length;
     await H.sm.continueOn(conv.id, H.personal.id, { mode: 'clean', acknowledgeCrossOrg: true });
-    await H.waitFor(() => H.state(conv.id)?.accountId === H.personal.id && H.state(conv.id)?.contextWindow === 200_000, "the target's window");
+    // A clean continuation sends nothing (§5.16), so there is no turn on the target yet: the window stays unknown rather than keeping
+    // the source account's answer.
+    await H.waitFor(() => (H.state(conv.id)?.accountId === H.personal.id && H.state(conv.id)?.contextWindow === undefined ? true : undefined), 'the target without a window');
+    await H.sendAndWait(conv.id, 'Fix the header overlap');
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, "the target's window");
     const onTarget = H.events.slice(mark).flatMap((e) => (e.type === 'session.state' && e.state.conversationId === conv.id && e.state.accountId === H.personal.id ? [e.state] : []));
     expect(onTarget.some((s) => s.contextWindow === undefined && s.autoCompactPct === undefined)).toBe(true);
+  });
+});
+
+describe('clearContext (/clear, §5.8d)', () => {
+  it('starts a fresh CLI session in the same conversation on the same account, keeping every setting, and sends nothing', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, title: 'Berth planner' });
+    await H.sm.rename(conv.id, 'Berth planner');                 // a user title: the new session has to be told it again
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    const before = H.store.getConversation(conv.id)!;
+    expect(before.segments).toHaveLength(1);
+
+    await H.sm.clearContext(conv.id);
+
+    const after = H.store.getConversation(conv.id)!;
+    // ONE conversation, TWO segments: the record follows the CLI, which is the whole reason /clear used to be refused.
+    expect(after.id).toBe(before.id);
+    expect(after.segments).toHaveLength(2);
+    const [first, second] = after.segments;
+    expect(second!.cleared).toBe(true);
+    expect(second!.handoffMode).toBe('clean');
+    expect(second!.accountId).toBe(first!.accountId);            // the same account — no handoff can produce that
+    expect(second!.claudeSessionId).not.toBe(first!.claudeSessionId);
+    expect(first!.endedAt).toBeGreaterThan(0);
+    expect(first!.endReason).toBe('manual');
+    // Everything the conversation owns is untouched: it is the same session by every name the user knows it by.
+    expect(after.title).toBe('Berth planner');
+    expect(after.cwd).toBe(before.cwd);
+    expect(after.archived).toBeUndefined();
+
+    // The new process runs with a NEW session id and no --resume, which is what makes the context actually empty.
+    const spawn = H.log().at(-1)!;
+    expect(argAfter(spawn.argv, '--session-id')).toBe(second!.claudeSessionId);
+    expect(spawn.argv).not.toContain('--resume');
+    expect(spawn.argv).toContain('--permission-mode');
+
+    // No first message: the owner asked for an empty context, so nothing of MuxCode's is put in it.
+    const items = H.items(conv.id);
+    expect(texts(items, 'user')).toEqual(['Remember the codeword PAPAYA-42']);
+    expect(H.state(conv.id)?.phase).toBe('idle');
+    expect(H.state(conv.id)?.contextTokens).toBeUndefined();
+
+    // The seam is in the transcript, flagged so no renderer has to infer it from both accounts being the same.
+    const seam = ofKind(items, 'account_switch').at(-1)!;
+    expect(seam).toMatchObject({ cleared: true, fromAccountId: H.personal.id, toAccountId: H.personal.id });
+    // ...and everything above it stays, which is what makes a clear different from deleting the session.
+    expect(texts(items, 'assistant_text').join(' ')).toContain('PAPAYA-42');
+  });
+
+  it('carries the rest of the line into the fresh context, and it is the owner\'s own message', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+
+    // What someone typing "/clear now fix the header" means: clear, then do the thing — without losing what they had written.
+    await H.sm.clearContext(conv.id, { message: 'Now fix the header' });
+    await H.waitFor(() => (texts(H.items(conv.id), 'user').includes('Now fix the header') ? true : undefined), 'the carried message');
+
+    const items = H.items(conv.id);
+    // It lands AFTER the seam: it belongs to the fresh context, not to the one that was cleared.
+    const seamAt = items.findIndex((i) => i.kind === 'account_switch' && i.cleared);
+    const messageAt = items.findIndex((i) => i.kind === 'user' && i.text === 'Now fix the header');
+    expect(seamAt).toBeGreaterThanOrEqual(0);
+    expect(messageAt).toBeGreaterThan(seamAt);
+    // ...on the new segment, and MuxCode invented none of it.
+    const cleared = H.store.getConversation(conv.id)!.segments.at(-1)!;
+    expect((items[messageAt] as { segmentIndex: number }).segmentIndex).toBe(cleared.index);
+    expect(texts(items, 'user')).toEqual(['Remember the codeword PAPAYA-42', 'Now fix the header']);
+  });
+
+  it('a clear with nothing after it still sends nothing at all', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    await H.sm.clearContext(conv.id, { message: '   ' });   // whitespace is not a message
+    expect(texts(H.items(conv.id), 'user')).toEqual(['Remember the codeword PAPAYA-42']);
+    expect(H.state(conv.id)?.phase).toBe('idle');
+  });
+
+  it('survives a reload: the seam and the history above it come back from disk', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    await H.sm.clearContext(conv.id);
+    await H.restart();
+
+    const opened = await H.sm.open(conv.id);
+    const seam = ofKind(opened.items, 'account_switch').at(-1);
+    expect(seam?.cleared).toBe(true);
+    expect(texts(opened.items, 'assistant_text').join(' ')).toContain('PAPAYA-42');
+  });
+
+  it('the next message runs on the new session, with no memory of what came before', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
+    await H.sm.clearContext(conv.id);
+    const cleared = H.store.getConversation(conv.id)!.segments.at(-1)!;
+
+    await H.sendAndWait(conv.id, 'What was the codeword?');
+    // The turn went to the session the clear started, not the one that heard the codeword.
+    const spawn = H.log().at(-1)!;
+    expect(argAfter(spawn.argv, '--session-id')).toBe(cleared.claudeSessionId);
+    expect(H.store.getConversation(conv.id)!.segments).toHaveLength(2);   // a send does not start a third
+  });
+
+  it('refuses while a turn runs, and while messages are queued behind one', async () => {
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '3000';
+    setScenario(H.defaultProfile.dir, 'slow');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'Take your time');
+    await H.waitFor(() => H.state(conv.id)?.phase === 'running', 'the slow turn');
+
+    // A clear would interrupt the turn; the turn's own result would then land in a context that no longer holds its question.
+    await expect(H.sm.clearContext(conv.id)).rejects.toThrow(CLEAR_BUSY_MESSAGE);
+
+    await H.sm.send(conv.id, 'And then the README');
+    await H.waitFor(() => (H.state(conv.id)?.queuedMessages?.length ? true : undefined), 'the queued message');
+    setScenario(H.defaultProfile.dir, null);
+    await H.waitFor(() => (H.state(conv.id)?.phase === 'idle' ? true : undefined), 'the turn to end', 20_000);
+    // Queued text was written for what is on screen now, so it has to land or be taken back before the context goes.
+    if ((H.state(conv.id)?.queuedMessages?.length ?? 0) > 0) {
+      await expect(H.sm.clearContext(conv.id)).rejects.toThrow(CLEAR_QUEUED_MESSAGE);
+    }
+    expect(H.store.getConversation(conv.id)!.segments).toHaveLength(1);   // nothing was cleared by either refusal
+  });
+
+  it('refuses on an archived session, like every other way of starting work', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    H.store.archiveConversation(conv.id);
+    await expect(H.sm.clearContext(conv.id)).rejects.toThrow(/archived/i);
   });
 });
 
@@ -627,21 +758,28 @@ describe('continueOn', () => {
     expect(ofKind(after, 'user').filter((u) => u.handoffSummary)).toHaveLength(1);
   });
 
-  it('clean: a new session whose only context is the message (default prompt when none)', async () => {
+  it('clean: a new session on the target that starts empty, and stays empty until the owner types', async () => {
     const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
     await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
     await H.sm.continueOn(conv.id, H.personal.id, { mode: 'clean', acknowledgeCrossOrg: true });
-    await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 2, 'the clean turn');
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle', 'the target to settle');
     const line = H.log()[1]!;
     expect(line.argv).not.toContain('--resume');
+    expect(argAfter(line.argv, '--session-id')).toBe(H.store.getConversation(conv.id)!.segments[1]!.claudeSessionId);
     expect(line.CLAUDE_CONFIG_DIR).toBeNull();
     const seg1 = H.store.getConversation(conv.id)!.segments[1]!;
     expect(seg1.handoffMode).toBe('clean');
+    // The whole point of the mode: the new account is handed nothing, not even a prompt MuxCode wrote to prove it works.
+    expect(H.items(conv.id).filter((i) => i.segmentIndex === 1 && i.kind === 'user')).toEqual([]);
+    expect(fs.existsSync(seg1.transcriptPath)).toBe(false);
+
+    // ...and the empty session works. The owner's first message is the only thing in it, and it names the session (§9.4).
+    await H.sendAndWait(conv.id, 'Fix the header overlap');
     const segItems = H.items(conv.id).filter((i) => i.segmentIndex === 1);
-    expect(texts(segItems, 'user')).toEqual([CLEAN_START_PROMPT]);
+    expect(texts(segItems, 'user')).toEqual(['Fix the header overlap']);
     expect(ofKind(segItems, 'user')[0]!.handoffSummary).toBeUndefined();
-    expect(texts(segItems, 'assistant_text')).toEqual([`Echo: ${CLEAN_START_PROMPT}`]);
-    expect(readJsonl(seg1.transcriptPath).filter((r) => r.type === 'user').map((r) => r.message.content)).toEqual([CLEAN_START_PROMPT]);
+    expect(readJsonl(seg1.transcriptPath).filter((r) => r.type === 'user').map((r) => r.message.content)).toEqual(['Fix the header overlap']);
+    expect(JSON.stringify(readJsonl(seg1.transcriptPath))).not.toContain('PAPAYA-42');
   });
 
   it('respects the project allowedAccountIds policy', async () => {
@@ -713,6 +851,30 @@ describe('git status in summaries', () => {
     await new Promise((r) => setTimeout(r, SUMMARIES_DEBOUNCE_MS + 200));
     expect(H.events.filter((x) => x.type === 'summaries.changed')).toHaveLength(0);
   });
+
+  it('emits the first change in a quiet window at once, and never emits the same array twice', async () => {
+    const c = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.waitFor(() => H.events.find((x) => x.type === 'summaries.changed'), "the create's own summaries.changed");
+    await new Promise((r) => setTimeout(r, SUMMARIES_DEBOUNCE_MS + 150));   // let the throttle window go quiet
+    H.events.length = 0;
+
+    // The leading edge: a lone change on a quiet manager does not wait out SUMMARIES_DEBOUNCE_MS. This is the half second a phone
+    // parked on the Sessions list used to pay for every status change, because there the lone change IS the case that matters.
+    const startedAt = Date.now();
+    await H.sm.rename(c.id, 'Berth availability');
+    const e = await H.waitFor(() => H.events.find((x) => x.type === 'summaries.changed'), 'summaries.changed');
+    expect(Date.now() - startedAt).toBeLessThan(SUMMARIES_DEBOUNCE_MS);
+    expect(e.type === 'summaries.changed' && e.summaries.some((s) => s.conversation.title === 'Berth availability')).toBe(true);
+
+    // ...and a trigger that leaves every summary byte-identical costs a phone no frame at all. Opening a project on the Mac is one:
+    // it fires the store's 'projects' event, which reschedules summaries, but no SessionSummary carries anything about a project.
+    // (A rename would NOT be suppressed — `updatedAt` is in the payload and really did move.)
+    await new Promise((r) => setTimeout(r, SUMMARIES_DEBOUNCE_MS + 150));
+    H.events.length = 0;
+    H.store.updateProject(H.project.id, { lastOpenedAt: Date.now() });
+    await new Promise((r) => setTimeout(r, SUMMARIES_DEBOUNCE_MS + 200));
+    expect(H.events.filter((x) => x.type === 'summaries.changed')).toHaveLength(0);
+  });
 });
 
 describe('worktrees and summaries', () => {
@@ -732,6 +894,11 @@ describe('worktrees and summaries', () => {
     const review = await H.sm.create(H.project.id, { accountId: H.personal.id });
     await H.sendAndWait(review.id, 'Change the app constant');
     expect(fs.readFileSync(path.join(H.repo, 'src', 'app.ts'), 'utf8')).toBe('export const app = 1; // edited\n');
+    // The harness stubs the git watcher out (`watch: () => () => {}`), so nothing here drops summaries()' 15 s git-status cache the way
+    // a real `git.changed` does (onGitChanged). The edit above happened after the cache was warmed, so the manager has to be told what
+    // the renderer's watcher would have told it — otherwise this asserts on whether a timer happened to fire before or after the edit.
+    H.sm.noteGitStatus(H.repo, await H.git.status(H.repo));
+
     setScenario(H.defaultProfile.dir, 'ok');
     const bystander = await H.sm.create(H.project.id, { accountId: H.personal.id });
     await H.sendAndWait(bystander.id, 'What does this project do?');

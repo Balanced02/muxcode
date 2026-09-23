@@ -120,7 +120,7 @@ describe('MissionControlView (mock backend)', () => {
     expect((sync.firstElementChild as HTMLElement).style.backgroundColor).not.toBe('');
 
     const footer = screen.getByTestId('mission-status');
-    expect(footer.textContent).toContain('10 sessions across 4 projects');
+    expect(footer.textContent).toContain('11 sessions across 4 projects');   // Mission Control lists routine runs too
     expect(footer.textContent).toContain('claude-ops needs reconnecting');
   });
 

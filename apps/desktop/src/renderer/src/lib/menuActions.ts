@@ -20,6 +20,9 @@ export const MENU_SHORTCUT: Readonly<Partial<Record<MenuAction, ShortcutId>>> = 
   missionControl: 'mission',
   commandPalette: 'palette',
   switchAccount: 'switcher',
+  zoomIn: 'zoomIn',
+  zoomOut: 'zoomOut',
+  zoomReset: 'zoomReset',
 };
 
 /** The conversation on screen (session or handoff route), if any. */

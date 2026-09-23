@@ -144,6 +144,19 @@ function Empty({
   onRetry(): void;
 }) {
   if (connected) {
+    // Same window as the Sessions tab: the socket is up before the first `summaries()` lands, and "nothing is waiting" is a
+    // claim about the Mac that this phone cannot make until it has been told. An approval the owner is waiting on is the worst
+    // thing to be wrong about.
+    if (syncedAt === undefined) {
+      return (
+        <View style={styles.empty}>
+          <Notice
+            title="Checking with your Mac…"
+            detail="Nothing can be said about what is waiting until this phone has heard back. It is one round trip; the first one after pairing is the slowest."
+          />
+        </View>
+      );
+    }
     return (
       <View style={styles.empty}>
         <Notice

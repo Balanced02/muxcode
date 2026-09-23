@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Store event handling against the mock backend: lib/api.ts falls back to the mock in jsdom (no window.mux), so actions that
 // emit MuxEvents flow back into the stores through connectStoreEvents().
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { accountAvailability } from '@shared/accounts';
 import { api, isMock, mockScenario } from '../../../../src/renderer/src/lib/api';
 import { applyEventToStores, connectStoreEvents, loadInitialData } from '../../../../src/renderer/src/lib/bootstrap';
@@ -31,7 +31,7 @@ describe('bootstrap + stores with the mock', () => {
     expect(Object.keys(useUsageStore.getState().states)).toHaveLength(4);
     const p = useProjectsStore.getState();
     expect(p.projects.map((x) => x.name)).toEqual(['Harbor', 'Tempo', 'Lumen Studio', 'Nimbus API']);
-    expect(p.summaries.length).toBe(10);
+    expect(p.summaries.length).toBe(11);   // 10 sessions + the sample routine's run (listed on the Routines page's Runs tab)
     expect(p.recentRepos.length).toBeGreaterThan(0);
     expect(p.activity[0]?.text).toBe('Switched Harbor to claude-work');   // newest first
     expect(Object.values(p.status)).toEqual(['ready', 'ready', 'ready', 'ready']);
@@ -151,6 +151,30 @@ describe('appStore theme + uiStore panels', () => {
     await useAppStore.getState().toggleTheme();
     expect(useAppStore.getState().theme).not.toBe(before);
     expect((await api.app.getInfo()).settings.theme).toBe(useAppStore.getState().theme);
+  });
+
+  it('uiScale persists, snaps, and stops dead at both ends of the ladder', async () => {
+    const app = useAppStore.getState;
+    await app().setUiScale(1.2);
+    expect((await api.app.getInfo()).settings.uiScale).toBe(1.2);
+    await app().setUiScale(1.17);                       // off-ladder values never reach the setting
+    expect(app().settings?.uiScale).toBe(1.2);
+
+    await app().stepUiScale(1);
+    expect(app().settings?.uiScale).toBe(1.3);
+    // Spamming the shortcut saturates rather than walking off the ladder.
+    for (let i = 0; i < 10; i++) await app().stepUiScale(1);
+    expect(app().settings?.uiScale).toBe(1.5);
+    for (let i = 0; i < 20; i++) await app().stepUiScale(-1);
+    expect(app().settings?.uiScale).toBe(0.9);
+
+    // At the end it writes nothing at all, rather than re-writing the same value.
+    const calls = vi.spyOn(api.app, 'updateSettings');
+    await app().stepUiScale(-1);
+    expect(calls).not.toHaveBeenCalled();
+    calls.mockRestore();
+
+    await app().setUiScale(1);
   });
 
   it('hides the right panel below 1180 px unless revealed with the toggle, and persists the preference', async () => {

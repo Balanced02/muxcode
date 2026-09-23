@@ -7,6 +7,7 @@
 // No electron import here (SessionManager and its tests load this in plain node): index.ts passes the Electron pieces in, so the
 // whole decision layer is unit-testable without an app.
 
+import { randomUUID } from 'node:crypto';
 import type { AppSettings, NotificationSettings } from '@shared/models';
 import { ASK_USER_QUESTION } from '@shared/askUserQuestion';
 import { DEFAULT_DONE_SOUND, DEFAULT_NEEDS_YOU_SOUND, NOTIFICATION_DEFAULTS, resolveSound } from '@shared/notifications';
@@ -30,6 +31,8 @@ export interface SessionNotification {
   body: string;
   /** Replaces the composed "<project> · <session>" headline (a routine names itself, not a session). */
   title?: string;
+  /** A routine's notice (§5.17): with no session to open, a click opens Routines › Runs showing this routine's runs. */
+  routineId?: string;
 }
 
 export type SessionNotifier = (n: SessionNotification) => void;
@@ -40,7 +43,10 @@ export interface SessionNotifications {
   notify(n: SessionNotification): void;
   /** How many permission cards this session has waiting for the owner right now (0 clears it). Drives the badge and the bounce. */
   waiting(conversationId: string, count: number): void;
-  /** The session is gone (removed, archived, the app forgot it): it stops counting towards the badge. */
+  /**
+   * The session is gone (removed, archived, the app forgot it): it stops counting towards the badge, and its notifications leave
+   * Notification Center — clicking one would open a session that is no longer in any list.
+   */
   forget(conversationId: string): void;
 }
 
@@ -67,13 +73,27 @@ export interface ShownNotification {
   title: string;
   body: string;
   sound: string | null;
+  /** SessionNotification.routineId: where a click goes when `conversationId` is ''. */
+  routineId?: string;
+}
+
+/** What clicking a notification puts on screen: its session, or the Routines page's Runs tab (showing that routine's runs). */
+export type NotificationTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
+
+/** A native notification as the host holds it: one it showed, or one Notification Center still has from before a restart. */
+export interface NativeNotification {
+  on(event: 'click' | 'close' | 'failed', cb: () => void): unknown;
 }
 
 /** The parts of `electron` the service uses; index.ts passes `{ Notification, BrowserWindow, dock: app.dock }`. */
 export interface ElectronNotificationApi {
   Notification: {
-    new (o: { title: string; body: string; silent?: boolean; sound?: string }): { show(): void; on(event: 'click', cb: () => void): unknown };
+    new (o: { title: string; body: string; silent?: boolean; sound?: string; id?: string; groupId?: string }): NativeNotification & { show(): void };
     isSupported(): boolean;
+    /** macOS: the notifications still in Notification Center, live again (Electron 44). Empty for an unsigned build. */
+    getHistory?(): Promise<(NativeNotification & { readonly id: string })[]>;
+    /** macOS: takes every delivered notification of a group (its `groupId`) out of Notification Center. */
+    removeGroup?(groupId: string): void;
   };
   BrowserWindow: { getFocusedWindow(): unknown | null; getAllWindows(): { isDestroyed(): boolean; show(): void; focus(): void }[] };
   /** `app.dock`, which exists on macOS only. Without it there is no badge and no bounce, and everything else still works. */
@@ -93,10 +113,12 @@ export interface NotificationServiceOptions {
   /** The dock badge text ('' clears it) and the one-shot bounce. Absent off macOS. */
   badge?: (text: string) => void;
   bounce?: () => void;
+  /** Takes a session's notifications out of Notification Center and stops holding them (forget). */
+  clear?: (conversationId: string) => void;
 }
 
 /** The Electron half of the options: everything the service cannot work out on its own. services.ts supplies `settings`. */
-export type NotificationHost = Pick<NotificationServiceOptions, 'focused' | 'show' | 'badge' | 'bounce'>;
+export type NotificationHost = Pick<NotificationServiceOptions, 'focused' | 'show' | 'badge' | 'bounce' | 'clear'>;
 
 // ---- the copy -------------------------------------------------------------------------------------------------------------------
 // Every string the owner reads lives here, so the wording is one edit rather than a hunt through SessionManager. The shape is always
@@ -198,7 +220,7 @@ export function createNotificationService(o: NotificationServiceOptions): Notifi
       if (!o2.force && !shouldNotify(n.kind, settings, o.focused())) return;
       // `sound` in hand means the owner is choosing one in Settings: ring *that*, not the one saved a moment ago.
       const sound = 'sound' in o2 ? (o2.sound ?? null) : soundFor(n.kind, settings);
-      o.show({ kind: n.kind, conversationId: n.conversationId, title: notificationTitle(n), body: n.body, sound });
+      o.show({ kind: n.kind, conversationId: n.conversationId, title: notificationTitle(n), body: n.body, sound, ...(n.routineId ? { routineId: n.routineId } : {}) });
     } catch (err) {
       // A notification is never worth failing a turn for.
       console.error('[notifications] notify failed', err);
@@ -218,10 +240,18 @@ export function createNotificationService(o: NotificationServiceOptions): Notifi
     },
     forget(conversationId) {
       if (waitingIds.delete(conversationId)) syncBadge(false);
+      try {
+        if (conversationId) o.clear?.(conversationId);
+      } catch (err) {
+        console.error('[notifications] clearing a session\'s notifications failed', err);
+      }
     },
     test(o2 = {}) {
-      // The owner pressed Test, or picked a sound: it has to make a noise or say why. `show` reports what the OS did with it, so a
-      // machine with notifications switched off in System Settings gets an honest answer instead of silence read as a broken button.
+      // The owner pressed Test, or picked a sound: it has to make a noise or say why. `show` reports what it can, but mind the limit of
+      // what it CAN report: `Notification.isSupported()` answers true on any Mac, so this only catches a platform with no notifications
+      // at all — not a Mac that has them and is dropping ours. macOS silently discards notifications from an app whose code signature
+      // does not verify (and keys permission to the SIGNING identifier, not CFBundleIdentifier), which is why the build signs the
+      // bundle: see build/sign.cjs. An unsigned build reaches this line, returns true, and shows nothing.
       const shown = o.show({
         kind: TEST_NOTIFICATION.kind,
         conversationId: TEST_NOTIFICATION.conversationId,
@@ -240,27 +270,127 @@ export function createNotificationService(o: NotificationServiceOptions): Notifi
   };
 }
 
+// ---- clicks ---------------------------------------------------------------------------------------------------------------------
+
+/** The session a notification is about, else Routines › Runs for a routine's notice; undefined when a click only focuses the app. */
+export function notificationTarget(n: Pick<ShownNotification, 'conversationId' | 'routineId'>): NotificationTarget | undefined {
+  if (n.conversationId) return { kind: 'session', conversationId: n.conversationId };
+  return n.routineId ? { kind: 'routines', routineId: n.routineId } : undefined;
+}
+
+const ID_PREFIX = 'muxcode:';
+
 /**
- * The Electron side: shows a native notification, and focuses the app and calls `onClick` with the session when one is clicked.
- * Passed to createNotificationService as `show` / `badge` / `bounce` by index.ts.
+ * A notification's id (macOS: its request identifier) carries what a click opens — `muxcode:session:<conversationId>:<unique>`,
+ * `muxcode:routines:<routineId>:<unique>`, `muxcode:app:<unique>` — so one still in Notification Center after a restart, or the one
+ * whose click launched the app, can be followed from the id alone. `unique` has no colon: a repeated id would replace the earlier one.
  */
-export function electronNotificationHost(electron: ElectronNotificationApi, onClick?: (conversationId: string) => void): NotificationHost {
+export function notificationId(target: NotificationTarget | undefined, unique: string): string {
+  const where = !target ? 'app'
+    : target.kind === 'routines' ? (target.routineId ? `routines:${target.routineId}` : 'routines')
+      : `session:${target.conversationId}`;
+  return `${ID_PREFIX}${where}:${unique}`;
+}
+
+/** The inverse of notificationId; undefined for another app's id, a malformed one, or one that only focuses (`app`). */
+export function targetFromNotificationId(id: string): NotificationTarget | undefined {
+  if (!id.startsWith(ID_PREFIX)) return undefined;
+  const rest = id.slice(ID_PREFIX.length);
+  const routines = /^routines:(?:(.+):)?[^:]+$/.exec(rest);
+  if (routines) return routines[1] ? { kind: 'routines', routineId: routines[1] } : { kind: 'routines' };
+  const session = /^session:(.+):[^:]+$/.exec(rest);
+  return session ? { kind: 'session', conversationId: session[1]! } : undefined;
+}
+
+/** Notification Center's thread for a target: one session's (or one routine's) notifications are grouped, and removed, together. */
+export function notificationGroup(target: NotificationTarget): string {
+  return target.kind === 'session' ? `session:${target.conversationId}` : target.routineId ? `routine:${target.routineId}` : 'routines';
+}
+
+/** macOS's action id for a plain click on a notification (UNNotificationDefaultActionIdentifier). */
+const DEFAULT_ACTION = 'com.apple.UNNotificationDefaultActionIdentifier';
+
+/**
+ * The target of the notification whose click LAUNCHED the app. Electron hands it over once, as the `launchInfo` of app 'ready' (a
+ * NotificationResponse: `identifier`, `actionIdentifier`), not as a click event — nothing is listening yet. undefined for any other
+ * launch, another app's notification, or an action other than a plain click.
+ */
+export function launchNotificationTarget(launchInfo: unknown): NotificationTarget | undefined {
+  if (!launchInfo || typeof launchInfo !== 'object') return undefined;
+  const { identifier, actionIdentifier } = launchInfo as { identifier?: unknown; actionIdentifier?: unknown };
+  if (typeof identifier !== 'string' || (actionIdentifier !== undefined && actionIdentifier !== DEFAULT_ACTION)) return undefined;
+  return targetFromNotificationId(identifier);
+}
+
+/**
+ * The Electron side: shows a native notification and, when one is clicked, focuses the app and calls `onClick` with what it opens
+ * (notificationTarget).
+ *
+ * Every notification it shows is HELD until it is clicked or fails. Electron forgets a Notification object's `click` once the object
+ * is garbage collected — the notification can stay in Notification Center, and clicking it then only brings the app forward. There is
+ * no cap and no release on `close`: on macOS `close` is not emitted for a banner that times out or is cleared (it needs a custom-dismiss
+ * category these notifications don't have), so the only reliable ends are a click and `forget` (clear), and Electron keeps each native
+ * notification until then anyway. `restore()` wires up the ones Notification Center still has from before a restart
+ * (Notification.getHistory); it is not called at construction because reading the history asks macOS for notification permission.
+ * Passed to createNotificationService as `show` / `badge` / `bounce` / `clear` by index.ts.
+ */
+export function electronNotificationHost(
+  electron: ElectronNotificationApi,
+  onClick?: (target: NotificationTarget) => void,
+  newId: () => string = randomUUID,
+): NotificationHost & { restore(): void; retained(): number } {
+  const held = new Map<NativeNotification, NotificationTarget | undefined>();
+  const hold = (note: NativeNotification, target: NotificationTarget | undefined): void => {
+    held.set(note, target);
+    const release = () => void held.delete(note);
+    note.on('click', () => {
+      release();
+      const win = electron.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+      win?.show();
+      win?.focus();
+      if (target) onClick?.(target);
+    });
+    note.on('close', release);
+    note.on('failed', release);
+  };
+  let restored = false;
+
   return {
     focused: () => !!electron.BrowserWindow.getFocusedWindow(),
     show(n) {
       if (!electron.Notification.isSupported()) return false;
-      // `silent: true` is the only way to say "no sound at all"; a name goes through as the macOS system sound of that name.
-      const note = new electron.Notification({ title: n.title, body: n.body, silent: n.sound === null, ...(n.sound ? { sound: n.sound } : {}) });
-      note.on('click', () => {
-        const win = electron.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
-        win?.show();
-        win?.focus();
-        if (n.conversationId) onClick?.(n.conversationId);
+      const target = notificationTarget(n);
+      // `silent: true` is the only way to say "no sound at all"; a name goes through as the macOS system sound of that name. The
+      // group (macOS: the thread) keeps one session's notifications together in Notification Center.
+      const note = new electron.Notification({
+        title: n.title, body: n.body, silent: n.sound === null, ...(n.sound ? { sound: n.sound } : {}),
+        id: notificationId(target, newId()),
+        ...(target ? { groupId: notificationGroup(target) } : {}),
       });
+      hold(note, target);
       note.show();
       return true;
     },
+    clear(conversationId) {
+      for (const [note, target] of held) if (target?.kind === 'session' && target.conversationId === conversationId) held.delete(note);
+      electron.Notification.removeGroup?.(notificationGroup({ kind: 'session', conversationId }));
+    },
+    restore() {
+      // A click on a notification left from before a restart (or an update) opens its session too. Unsigned builds get an empty list.
+      if (restored || typeof electron.Notification.getHistory !== 'function') return;
+      restored = true;
+      electron.Notification.getHistory()
+        .then((delivered) => {
+          for (const note of delivered) {
+            const target = targetFromNotificationId(note.id);
+            if (target) hold(note, target);
+          }
+        })
+        .catch((err: unknown) => console.error('[notifications] reading Notification Center failed', err));
+    },
     badge: (text) => electron.dock?.setBadge(text),
     bounce: () => void electron.dock?.bounce('informational'),
+    /** How many notifications are held for their click right now. */
+    retained: () => held.size,
   };
 }

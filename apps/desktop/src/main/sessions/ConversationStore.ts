@@ -1,7 +1,8 @@
 // Projects + conversations + segments persistence (docs/ARCHITECTURE.md §5.8).
 // Owns <userData>/projects.json and <userData>/conversations.json (via JsonStore: atomic, debounced). App data only: never touches transcripts.
 // Serves MuxApi `projects.list/add/update/remove`, the app-side half of `projects.sessions`, `conversations.importDiscovered`,
-// `conversations.rename`, `conversations.archive`; SessionManager uses createConversation (conversations.create, §5.8) and the segment API.
+// `conversations.rename`, `conversations.archive`; SessionManager uses createConversation (conversations.create, §5.8) and the segment API;
+// services.ts tags the sessions routine runs started before `Conversation.routineId` existed (tagRoutineRuns, §5.17).
 // Every getter returns a copy, so callers cannot change stored state without going through the mutators.
 
 import { EventEmitter } from 'node:events';
@@ -18,7 +19,7 @@ export type { ProjectPatch };
 export interface ProjectsFile { version: 1; projects: Project[] }
 export interface ConversationsFile { version: 1; conversations: Conversation[] }
 
-export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId'>>;
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId'>>;
 
 export interface NewConversationInput {
   projectId: string;
@@ -33,6 +34,7 @@ export interface NewConversationInput {
   ultracode?: boolean;               // true: session ultracode (xhigh effort + workflow orchestration); false/undefined: not stored (off)
   chrome?: boolean;                  // true: Claude in Chrome (--chrome on every spawn, TF 5.13); false/undefined: not stored (off)
   browserProfileId?: string;         // the agent browser profile (§5.19); undefined: none
+  routineId?: string;                // the routine whose run creates it (§5.17; SessionManager.create's `internal`); stored only when non-empty
 }
 
 export type NewSegmentInput = Omit<Segment, 'id' | 'index'>;
@@ -103,6 +105,11 @@ function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
   if ('archived' in src) {
     if (src.archived == null) out.archived = undefined;
     else if (typeof src.archived === 'boolean') out.archived = src.archived;
+  }
+  // Only a usable instant is stored; anything else clears it, like every other optional field. It never travels without `archived: true`
+  // (migrateConversationsFile drops a stray one), so "not archived" has one shape on disk.
+  if ('archivedAt' in src) {
+    out.archivedAt = typeof src.archivedAt === 'number' && Number.isFinite(src.archivedAt) && src.archivedAt > 0 ? src.archivedAt : undefined;
   }
   if ('effort' in src) {
     // null (or undefined) clears it: the model's default effort. An unknown level is ignored.
@@ -177,7 +184,16 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
   for (const c of conversations) if ('effort' in c && !isEffortLevel(c.effort)) delete c.effort;   // only a known level is stored
   for (const c of conversations) if ('ultracode' in c && c.ultracode !== true) delete c.ultracode;   // only `true` is stored (off = absent)
   for (const c of conversations) if ('chrome' in c && c.chrome !== true) delete c.chrome;   // likewise for Claude in Chrome
+  // "Not archived" has exactly one shape on disk (the key absent), so a legacy `archived: false` cannot hide a session from every list.
+  for (const c of conversations) if ('archived' in c && c.archived !== true) { delete c.archived; delete c.archivedAt; }
+  // A record archived before `archivedAt` existed gets its last write as the archive instant: the Archived list needs an order, and
+  // `updatedAt` is the closest true thing on file. A stray or unusable one is dropped rather than shown as 1970.
+  for (const c of conversations) {
+    if (!c.archived) continue;
+    if (typeof c.archivedAt !== 'number' || !Number.isFinite(c.archivedAt) || c.archivedAt <= 0) c.archivedAt = c.updatedAt;
+  }
   for (const c of conversations) if ('browserProfileId' in c && !isProfileId(c.browserProfileId)) delete c.browserProfileId;
+  for (const c of conversations) if ('routineId' in c && !nonEmptyString(c.routineId)) delete c.routineId;   // a routine id, or absent
   return { version: 1, conversations };
 }
 
@@ -339,6 +355,16 @@ export class ConversationStore extends EventEmitter {
       .map(clone);
   }
 
+  /**
+   * Every conversation on record, archived ones and ones whose project row is missing included. `listAllConversations` hides the latter
+   * because the UI cannot show a session without its project; a PROTECTIVE check must not be narrower than what the app can still act
+   * on, and `getConversation` does not filter — so such a record can still be opened, resumed and removed. conversations.remove's
+   * "another session uses this transcript" check reads this one (§5.8).
+   */
+  everyConversation(): Conversation[] {
+    return this.conversations.map(clone);
+  }
+
   getConversation(id: string): Conversation | undefined {
     const c = this.conversations.find((x) => x.id === id);
     return c && clone(c);
@@ -366,8 +392,30 @@ export class ConversationStore extends EventEmitter {
     if (input.ultracode === true) c.ultracode = true;
     if (input.chrome === true) c.chrome = true;
     if (isProfileId(input.browserProfileId)) c.browserProfileId = input.browserProfileId;
+    if (nonEmptyString(input.routineId)) c.routineId = input.routineId;
     this.conversations.push(c);
     return this.touch(c);
+  }
+
+  /**
+   * Startup backfill (§5.17, services.ts): tags each conversation a routine run started with that routine, so it lists on the Routines
+   * page's Runs tab rather than in its project's groups. Only a conversation with no routineId is tagged — a different one is never
+   * overwritten — and unknown ids are skipped. `updatedAt` is left alone: tagging is not activity, and the session order must not change.
+   * Emits 'conversation' for each one it changed and returns how many. Not part of ConversationPatch: the renderer can never tag a session.
+   */
+  tagRoutineRuns(pairs: ReadonlyArray<{ conversationId: string; routineId: string }>): number {
+    const changed: Conversation[] = [];
+    for (const { conversationId, routineId } of pairs) {
+      if (!nonEmptyString(routineId)) continue;
+      const c = this.conversations.find((x) => x.id === conversationId);
+      if (!c || c.routineId) continue;
+      c.routineId = routineId;
+      changed.push(c);
+    }
+    if (changed.length === 0) return 0;
+    this.conversationsStore.scheduleSave();
+    for (const c of changed) this.emit('conversation', clone(c));
+    return changed.length;
   }
 
   /**
@@ -406,9 +454,27 @@ export class ConversationStore extends EventEmitter {
     return this.touch(c);
   }
 
-  /** conversations.archive */
+  /** conversations.archive. `archivedAt` is when it went away: the Archived list is ordered by it, and `updatedAt` is bumped by too much else. */
   archiveConversation(id: string): Conversation {
-    return this.updateConversation(id, { archived: true });
+    return this.updateConversation(id, { archived: true, archivedAt: this.now() });
+  }
+
+  /**
+   * conversations.unarchive: clears both keys (a key present with `undefined` deletes it), so a restored record is byte-identical to one
+   * that was never archived. The app record only — archiving touched nothing on disk, and putting a session back is not starting it.
+   */
+  unarchiveConversation(id: string): Conversation {
+    return this.updateConversation(id, { archived: undefined, archivedAt: undefined });
+  }
+
+  /**
+   * Every archived conversation, newest `archivedAt` first (Settings › Storage › Archived). Archived rows are hidden from every other
+   * list, so this is the only way back to one: without it, archiving is a trapdoor.
+   */
+  listArchivedConversations(): Conversation[] {
+    return this.listAllConversations({ includeArchived: true })
+      .filter((c) => c.archived === true)
+      .sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt));
   }
 
   /**

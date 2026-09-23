@@ -23,6 +23,7 @@ import ChevronLeft from 'lucide-react-native/icons/chevron-left';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -64,6 +65,9 @@ const NOT_A_LINK: RefusalCopy = {
   detail:
     'The line your Mac shows under the code begins muxcode://pair? — paste the whole of it, or scan the code instead.',
 };
+
+/** What the owner's own settings app is called. `Linking.openSettings()` opens the right one either way; only the words differ. */
+const SETTINGS_APP = Platform.OS === 'ios' ? 'iOS Settings' : 'Settings';
 
 const ADDRESS_ALONE: RefusalCopy = {
   title: 'An address on its own is not enough',
@@ -263,9 +267,9 @@ function Intro(props: {
                 fix that and the link below stays the way round it. */}
             <Notice
               title="The camera is switched off for MuxCode"
-              detail="Pairing reads one square code and the camera is used for nothing else. Turn it on for MuxCode in iOS Settings, or paste the code's link instead."
+              detail={`Pairing reads one square code and the camera is used for nothing else. Turn it on for MuxCode in ${SETTINGS_APP}, or paste the code's link instead.`}
             />
-            <Button variant="primary" label="Open iOS Settings" onPress={() => void Linking.openSettings()} />
+            <Button variant="primary" label={`Open ${SETTINGS_APP}`} onPress={() => void Linking.openSettings()} />
           </>
         ) : (
           <Button

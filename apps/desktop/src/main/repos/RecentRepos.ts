@@ -1,5 +1,6 @@
 // Recently used git repositories on this machine (docs/ARCHITECTURE.md §5.13, DESIGN §6.4 "Recent projects", §6.5 "Projects").
-// Read-only: scans settings.reposRoots for dirs containing `.git`.
+// Read-only: scans settings.reposRoots for dirs containing `.git`. Paths are realpaths, as projects.add stores them, so a listed repo
+// matches its project even under a symlinked projects folder (or macOS /var → /private/var).
 
 import type { Dirent } from 'node:fs';
 import { promises as fsp } from 'node:fs';
@@ -147,7 +148,9 @@ export class RecentRepos {
   private async findRepos(root: string, budget: Budget): Promise<Found[]> {
     if (!path.isAbsolute(root)) return [];
     const out: Found[] = [];
-    let level = [path.resolve(root)];
+    // One realpath per root is enough: symlinks below it are never followed, so every path joined under it is a realpath too. A root
+    // that can't be resolved (missing, unreadable) keeps its resolved form; its readdir fails anyway.
+    let level = [await fsp.realpath(root).catch(() => path.resolve(root))];
     for (let depth = 0; level.length > 0 && depth <= this.maxDepth; depth++) {
       const next: string[] = [];
       await mapLimit(level, READDIR_CONCURRENCY, async (dir) => {

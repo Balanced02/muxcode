@@ -80,10 +80,21 @@ export async function findChrome(o: FindChromeOptions): Promise<ChromeInstall> {
 }
 
 /**
+ * A headless Chrome sizes its pages from `--window-size`, and its default is 800x600 — which left an agent reading pages through a 756x469
+ * viewport, narrow enough to put real sites into their mobile layout. Only passed when headless: a visible window keeps whatever size the
+ * owner last gave it.
+ */
+const HEADLESS_WINDOW = '--window-size=1280,900';
+
+/**
  * Chrome's flags for an agent profile, owned entirely by MuxCode (Playwright's defaults are not used): its own folder, the DevTools pipe (no
  * TCP port another process could use), no first-run or default-browser prompts. Never `--use-mock-keychain` or `--password-store`, which
  * change how cookies are encrypted (a profile opened both ways loses its sign-ins), never `--disable-extensions` (extensions the user adds
  * stay on), never `--no-sandbox` or `--enable-automation`.
+ *
+ * `--no-startup-window` and the absent start URL are what stop a launch taking the owner's focus: macOS activates an app when it opens its
+ * first window, so a Chrome that opens none never comes forward. It costs nothing — `AgentBrowser` creates every tab itself, in the
+ * background (§5.19). Playwright only tolerates a context with no pages because `ignoreDefaultArgs` keeps it from waiting for one.
  */
 export function agentChromeArgs(profileDir: string, o: { headless: boolean; mockKeychain?: boolean }): string[] {
   return [
@@ -91,9 +102,9 @@ export function agentChromeArgs(profileDir: string, o: { headless: boolean; mock
     '--remote-debugging-pipe',
     '--no-first-run',
     '--no-default-browser-check',
-    ...(o.headless ? ['--headless=new'] : []),
+    '--no-startup-window',
+    ...(o.headless ? ['--headless=new', HEADLESS_WINDOW] : []),
     ...mockKeychainArg(o.mockKeychain),
-    'about:blank',
   ];
 }
 

@@ -22,6 +22,8 @@ export type ChatItem =
       markdown?: boolean }   // the text is Markdown: a local slash command's output (/context, /usage; TF 5.6)
   | { kind: 'compact_boundary'; id: string; ts: number; preTokens?: number; segmentIndex: number }
   | { kind: 'limit'; id: string; block: import('./models').LimitBlock; ts: number; segmentIndex: number }
+  // `cleared`: the seam is a context clear, not an account handoff (§5.8d). Both accounts are the same one, and every renderer reads
+  // this flag rather than comparing them, so the divider says "Context cleared" instead of naming a switch that did not happen.
   | { kind: 'account_switch'; id: string; fromAccountId: string; toAccountId: string; ts: number; segmentIndex: number; cacheCreationTokens?: number;
-      handoffMode?: import('./models').HandoffMode }
+      handoffMode?: import('./models').HandoffMode; cleared?: true }
   | { kind: 'turn_result'; id: string; durationMs?: number; costUsd?: number; isError: boolean; ts: number; segmentIndex: number };

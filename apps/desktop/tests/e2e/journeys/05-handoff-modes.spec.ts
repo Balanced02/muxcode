@@ -1,8 +1,9 @@
 // Journey 5: the other two handoff modes. "Continue with summary" starts a fresh session on claude-work whose first message is the
 // (edited) handoff summary with its PROJECT / OBJECTIVE / DECISIONS / NEXT sections, shown in the transcript as a collapsed
-// "Handoff summary" card. "Start clean" then continues on claude with only the clean-start message and no history.
+// "Handoff summary" card. "Start clean" then continues on claude with an empty session: no history, and nothing sent at all
+// until the owner types.
 import { expect, test } from '@playwright/test';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import {
   accountsByAlias, addProjectViaApi, assistantReply, clickMenu, conversation, createSessionViaApi, createWorld, disposeWorld, launch, mux,
   sendMessage, setupAccountsViaApi, shoot, userTexts, waitIdle, type AccountLite, type ConversationLite, type Launched, type World,
@@ -11,7 +12,6 @@ import {
 test.describe.configure({ mode: 'serial' });
 
 const PREAMBLE = 'Continuing a session from another account. Handoff summary:';
-const CLEAN_START = "Let's continue working on this project.";
 const EDITED_NEXT = 'Confirm the Saturday berth plan with the harbour master.';
 
 let w: World;
@@ -106,7 +106,7 @@ test('summary mode: continuing sends the summary sections as the first message o
   expect(run?.cwd).toBe(realpathSync(w.repo));
 });
 
-test('clean mode: continuing on claude sends only the clean-start message', async () => {
+test('clean mode: continuing on claude starts an empty session and sends nothing', async () => {
   const { page } = s;
   const view = await openHandoff('claude');
   await view.getByRole('radio', { name: /Start clean/ }).click();
@@ -121,7 +121,6 @@ test('clean mode: continuing on claude sends only the clean-start message', asyn
   await expect(page.getByTestId('session-view')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('continuation-divider')).toHaveCount(2, { timeout: 20_000 });
   await expect(page.getByTestId('continuation-divider').last()).toContainText('clean start');
-  await expect(assistantReply(page, `Echo: ${CLEAN_START}`)).toBeVisible({ timeout: 20_000 });
   await waitIdle(page);
   await expect(page.getByTestId('composer-account')).toHaveText('claude');
   const summaries = await mux<{ conversation: { id: string }; accountId?: string }[]>(page, 'projects.summaries');
@@ -134,10 +133,16 @@ test('clean mode: continuing on claude sends only the clean-start message', asyn
   const seg = conv.segments[2]!;
   expect(seg.accountId).toBe(accounts.claude!.id);
   expect(seg.handoffMode).toBe('clean');
-  expect(userTexts(w, seg.transcriptPath)).toEqual([CLEAN_START]);
-  const records = w.fx.readJsonl(seg.transcriptPath);
-  expect(JSON.stringify(records)).not.toContain('Saturday berth schedule');
+  // Nothing was sent, so the CLI never wrote a transcript for the new session.
+  expect(existsSync(seg.transcriptPath)).toBe(false);
   const run = w.fx.readInvocationLog(w.logFile).find((r) => r.argv.includes(seg.claudeSessionId));
   expect(run?.CLAUDE_CONFIG_DIR).toBeNull();
   expect(run?.argv).not.toContain('--resume');
+
+  // ...and the empty session works: the owner's first message is the only thing in it, with no trace of the old conversation.
+  await sendMessage(page, 'Fix the header overlap');
+  await expect(assistantReply(page, 'Echo: Fix the header overlap')).toBeVisible({ timeout: 20_000 });
+  await waitIdle(page);
+  expect(userTexts(w, seg.transcriptPath)).toEqual(['Fix the header overlap']);
+  expect(JSON.stringify(w.fx.readJsonl(seg.transcriptPath))).not.toContain('Saturday berth schedule');
 });

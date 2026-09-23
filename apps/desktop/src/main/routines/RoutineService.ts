@@ -1,6 +1,7 @@
 // Routines (docs/ARCHITECTURE.md §5.17, TF 5.11): saved prompts MuxCode runs on a schedule while it is open, each run a NEW session —
 // like Claude Code Desktop's local scheduled tasks. Owns <userData>/routines.json. MuxCode watches the clock itself: a check every
 // 30 s (and at start, on wake and after each change) starts every due routine once (shared/routines dueDecision), one run at a time.
+// A run's session carries `routineId`, so it lists on the Routines page's Runs tab rather than in its project's groups.
 
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -17,11 +18,17 @@ import type { NewActivityEntry } from '../activity/ActivityLog';
 import type { SessionNotifier } from '../sessions/notifier';
 import type { JsonStore } from '../store/jsonStore';
 
-export interface RoutinesFile { version: 1; routines: Routine[] }
+export interface RoutinesFile {
+  version: 1;
+  routines: Routine[];
+  /** When this MuxCode began tagging a run's session at creation (§5.17): set on the first load without it, kept after. */
+  taggedSince?: number;
+}
 
 /** The SessionManager calls a run makes. */
 export interface RoutineSessions {
-  create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;
+  /** `internal.routineId` tags the session as this routine's run (Conversation.routineId): the Runs tab lists it, not its project. */
+  create(projectId: string, opts: CreateConversationOptions, internal: { routineId: string }): Promise<Conversation>;
   send(conversationId: string, text: string): Promise<void>;
   liveState(conversationId: string): LiveSessionState | undefined;
 }
@@ -92,12 +99,22 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
     this.newId = o.newId ?? randomUUID;
   }
 
-  /** Loads routines.json, dropping entries it can't read. */
+  /** Loads routines.json, dropping entries it can't read. The first load without `taggedSince` stamps it with now. */
   async load(): Promise<void> {
     const raw = (await this.o.store.load()) as unknown;
     const list = isObj(raw) && Array.isArray(raw.routines) ? raw.routines : [];
     const routines = list.map(readRoutine).filter((r): r is Routine => !!r);
-    this.o.store.set({ version: 1, routines });
+    const since = isObj(raw) ? raw.taggedSince : undefined;
+    const taggedSince = typeof since === 'number' && Number.isFinite(since) && since > 0 ? since : this.now();
+    this.o.store.set({ version: 1, routines, taggedSince });
+  }
+
+  /**
+   * When this MuxCode began tagging runs at creation: every run since has `Conversation.routineId` from the start, so the startup
+   * backfill's title match (services.ts backfillRoutineRuns) only looks at sessions created before it.
+   */
+  taggedSince(): number {
+    return this.o.store.get().taggedSince ?? this.now();
   }
 
   /** Watches the clock: a check now and every `checkEveryMs` (30 s). */
@@ -194,7 +211,7 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
       const run = this.record(id, { ...base, status: 'skipped', reason: skip });
       // A routine notice rides the same switch as a limit or an error (§5.8b `limits`): it is the Mac reporting on work it did, or
       // failed to do, while nobody was watching it.
-      this.o.notifier?.({ kind: 'alert', conversationId: '', title: `Routine “${routine.name}” skipped`, body: skip });
+      this.o.notifier?.({ kind: 'alert', conversationId: '', routineId: routine.id, title: `Routine “${routine.name}” skipped`, body: skip });
       return run;
     }
     let conversation: Conversation | undefined;
@@ -202,12 +219,13 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
       const opts: CreateConversationOptions = { accountId: routine.accountId, permissionMode: routine.permissionMode, title: this.title(routine) };
       if (routine.model) opts.model = routine.model;
       if (routine.effort !== undefined) opts.effort = routine.effort;
-      conversation = await this.o.sessions.create(routine.projectId, opts);
+      conversation = await this.o.sessions.create(routine.projectId, opts, { routineId: routine.id });
       await this.o.sessions.send(conversation.id, routine.prompt);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
       const run = this.record(id, { ...base, status: 'failed', reason, ...(conversation ? { conversationId: conversation.id } : {}) });
-      this.o.notifier?.({ kind: 'alert', conversationId: conversation?.id ?? '', title: `Routine “${routine.name}” didn't start`, body: reason });
+      // A click opens the session when one was created, else the Runs tab, where the reason is listed.
+      this.o.notifier?.({ kind: 'alert', conversationId: conversation?.id ?? '', routineId: routine.id, title: `Routine “${routine.name}” didn't start`, body: reason });
       return run;
     }
     const run = this.record(id, { ...base, status: 'started', conversationId: conversation.id });

@@ -4,15 +4,16 @@
 @import '@fontsource-variable/geist-mono';
 
 /*
- * MuxCode design tokens (docs/DESIGN.md §2 Variant A). Dark is the default; <html data-theme="light"> switches to the light
- * theme (appStore resolves AppSettings.theme and sets it). Light is designed in its own right (DESIGN §2 "Light theme"): tinted
- * window chrome around a near-white canvas, WCAG AA text on every surface, darker status colours, soft shadows over a light scrim.
+ * MuxCode design tokens (docs/DESIGN.md §2; §0 R4 for the dark re-tune). Dark is the default; <html data-theme="light">
+ * switches to the light theme (appStore resolves AppSettings.theme and sets it). Light is designed in its own right
+ * (DESIGN §2 "Light theme"): tinted window chrome around a near-white canvas, WCAG AA text on every surface, darker status
+ * colours, soft shadows over a light scrim.
  * Raw values live in --mux-* variables; Tailwind utilities map onto them via @theme inline:
  *   bg-bg bg-surface bg-surface-2 bg-surface-3 bg-terminal bg-elevated · bg-chrome hover:bg-chrome-hover bg-chrome-selected
  *   border-border border-border-soft border-border-strong
  *   text-text text-text-2 text-text-3 text-text-4 text-transcript · bg-primary bg-primary-soft text-on-primary
  *   text-success text-warning text-error text-purple text-blue (+ -soft tints) · bg-diff-add bg-diff-del …
- * Mid-tones that the .pen file uses outside the named tokens (#55585E kbd hints, #191B1F modal fill, #33363C modal stroke,
+ * Mid-tones that the .pen file uses outside the named tokens (#7B7E84 kbd hints, #24262B modal fill, #64676D modal stroke,
  * #1C0E07 text on primary) are named here so components never hard-code hex.
  */
 
@@ -22,64 +23,73 @@
 :root {
   color-scheme: dark;
 
-  /* surfaces */
-  --mux-bg: #0d0e10;
-  --mux-surface: #141518;
-  --mux-surface-2: #1a1c20;
-  --mux-surface-3: #212328;
-  --mux-surface-hover: #24262c; /* hovered/selected palette + switcher rows */
-  --mux-elevated: #191b1f; /* modals, popovers, menus */
-  --mux-elevated-footer: #141518;
-  --mux-terminal: #0a0b0d;
-  --mux-inset: #0f1013; /* segmented-control track, code/diff headers */
-  --mux-tool-card: #101114;
+  /* Surfaces (DESIGN §0 R4). The floor is lifted off near-black: at L ~= 0.005 the +0.05 term in the WCAG formula swamps the
+     luminance term, which is why nothing could sit between the old surfaces and the text, and why every border was invisible.
+     Adjacent steps, measured: terminal->bg 1.055 · bg->inset 1.032 · inset->tool-card 1.032 · surface->elevated 1.052 ·
+     elevated->elevated-footer 1.090 · elevated->surface-2 1.026 · surface-2->surface-3 1.083 · surface-3->surface-hover 1.033.
+     (Before: 1.02 · 1.02 · 1.01 · 1.06 · 1.01 · 1.01 · 1.09 · 1.04 — no rung is lost and six are wider.) */
+  --mux-bg: #16181c;
+  --mux-surface: #202226;
+  --mux-surface-2: #26282d;
+  --mux-surface-3: #2b2e33;
+  --mux-surface-hover: #2e3036; /* hovered/selected palette + switcher rows; the lightest dark surface, so the worst case below */
+  --mux-elevated: #24262b; /* modals, popovers, menus */
+  --mux-elevated-footer: #1d1f23;
+  --mux-terminal: #101216;
+  --mux-inset: #191b20; /* segmented-control track, code/diff headers */
+  --mux-tool-card: #1c1e22;
   --mux-scrim: rgb(8 9 11 / 0.72);
   /* window chrome (title bar + sidebar) and its row fills. Dark: the surface ladder; light tints the chrome (DESIGN §2). */
-  --mux-chrome: #141518;
-  --mux-chrome-hover: #1a1c20;
-  --mux-chrome-selected: #212328;
+  --mux-chrome: #202226;
+  --mux-chrome-hover: #26282d;
+  --mux-chrome-selected: #2b2e33;
 
-  /* borders */
-  --mux-border: #27292e;
-  --mux-border-soft: #1f2126;
-  --mux-border-strong: #33363c;
-  --mux-input-border: #3c4046;
+  /* Borders (WCAG 1.4.11). Only `input-border` is a control affordance — it is the sole outline of a text field, an unchecked
+     checkbox, a switch track and a radio — so only it is held to 3:1 on every surface. The other three are dividers and card
+     strokes, held to "clearly visible" rather than to 3:1, so a card does not get a hairline that shouts. */
+  --mux-border: #4f5156; /* 2.24 bg · 2.01 surface · 1.86 surface-2 (was 1.33 / 1.25 / 1.17) */
+  --mux-border-soft: #42444a; /* 1.83 bg · 1.64 surface · 1.52 surface-2; stays a visible step below `border` (1.23) */
+  --mux-border-strong: #64676d; /* 3.13 bg · 2.81 surface · 2.60 surface-2 */
+  --mux-input-border: #787c82; /* 4.24 bg · 3.80 surface · 3.51 surface-2 · 3.14 surface-hover — >= 3:1 everywhere (was 1.45-1.85) */
 
-  /* text */
-  --mux-text: #f3f3f2;
-  --mux-text-2: #96989d;
-  --mux-text-3: #6b6e74;
-  --mux-text-4: #55585e; /* shortcut glyphs, faint meta */
-  --mux-transcript: #dcddde;
+  /* Text. Two moves at once (DESIGN §0 R4): the ceiling comes out of the halation zone — near-white on near-black measured
+     17.39:1, which is what glares — and the floor rises to the bar the light theme already meets: text-2 >= 5.6:1,
+     text-3 >= 4.5:1, text-4 >= 3.2:1 on bg, surface, surface-2, chrome, surface-3 AND surface-hover. */
+  --mux-text: #e3e3e2; /* 13.84 bg · 12.40 surface · 11.48 surface-2 · 14.60 terminal (bg was 17.39) */
+  --mux-text-2: #afb1b6; /* 8.28 bg · 7.42 surface · 6.87 surface-2 · 6.15 surface-hover (was 6.69 / 6.32 / 5.91 / 5.24) */
+  --mux-text-3: #95989e; /* 6.15 bg · 5.51 surface · 5.10 surface-2 · 4.56 surface-hover (was 3.78 / 3.57 / 3.34 / 2.96) */
+  --mux-text-4: #7b7e84; /* shortcut glyphs, faint meta · 4.37 bg · 3.62 surface-2 · 3.24 surface-hover (was 2.71 / 2.39 / 2.12) */
+  --mux-transcript: #d2d3d4; /* 11.86 bg · 12.51 terminal (was 14.20 / 14.48) */
 
   /* brand + status */
   --mux-primary: #d97757;
   --mux-primary-hover: #e08565;
-  --mux-primary-soft: #33201a;
+  --mux-primary-soft: #3d2820; /* lifted with the surfaces, so it stays a tint OF one, not a hole in it · text-3 on it 4.77 */
   --mux-primary-text: #e09878; /* primary text on primary-soft ("Recommended") */
   --mux-on-primary: #1c0e07;
-  --mux-on-primary-2: #7a4a2e; /* shortcut glyph on a primary button */
+  --mux-on-primary-2: #3c2417; /* shortcut glyph on a primary button · 4.62 on primary, 5.29 on primary-hover (was 2.36 / 2.71) */
   --mux-success: #4e9f72;
-  --mux-success-soft: #12241a;
+  --mux-success-soft: #1a2e22; /* text-3 on it 4.98 */
   --mux-success-text: #7fc79b;
   --mux-warning: #c99a45;
-  --mux-warning-soft: #1a1815;
-  --mux-warning-border: #332f22;
+  --mux-warning-soft: #262219; /* text-3 on it 5.48 */
+  --mux-warning-border: #3d3829;
   --mux-warning-text: #d8b26a;
   --mux-error: #d65c5c;
-  --mux-error-soft: #261517;
+  --mux-error-soft: #301d1f; /* text-3 on it 5.50 */
   --mux-error-text: #e38c8c;
   --mux-purple: #8c7ae6;
   --mux-purple-text: #b6adf0;
   --mux-blue: #5b8def;
 
   /* diffs (DESIGN §4 diff card; values from the .pen diff block) */
-  --mux-diff-add: #0f2117;
+  --mux-diff-add: #16301f; /* diff-add-text on it 8.25 */
   --mux-diff-add-text: #8fd4ac;
-  --mux-diff-del: #220f11;
+  --mux-diff-del: #2c1519; /* diff-del-text on it 7.36 */
   --mux-diff-del-text: #d99a9a;
-  --mux-diff-context: #84878d;
-  --mux-diff-gutter: #44474d;
+  --mux-diff-context: #9a9da3; /* 6.54 bg · 5.23 diff-add · 6.29 diff-del */
+  --mux-diff-gutter: var(--mux-text-4); /* the text-4 tone, exactly as the light theme already does, so both themes stay
+                                           structurally identical · 3.42 diff-add · 4.11 diff-del · 4.61 terminal (was ~2) */
 
   /* account colour mixing (AccountMonogram): fill = colour at ~18 % over the surface, stroke ~45 %, text lifted toward white */
   --mux-account-fill-pct: 18%;
@@ -89,7 +99,9 @@
 
   --mux-shadow-modal: 0 28px 70px -10px rgb(0 0 0 / 0.69);
   --mux-shadow-popover: 0 20px 54px -8px rgb(0 0 0 / 0.66);
-  --mux-focus: color-mix(in srgb, var(--mux-primary) 60%, transparent);
+  /* 60 % primary measured 2.66-2.91:1 across the dark surfaces — below WCAG 1.4.11. 78 % is 3.12:1 on surface-hover (the worst
+     case, and the surface keyboard focus actually lands on) and 3.93:1 on bg. */
+  --mux-focus: color-mix(in srgb, var(--mux-primary) 78%, transparent);
 
   --mux-titlebar-height: 40px;
   --mux-sidebar-width: 248px;
@@ -121,7 +133,9 @@
   --mux-border: #e3e3de;
   --mux-border-soft: #ededea;
   --mux-border-strong: #d3d3cd;
-  --mux-input-border: #c9c9c3;
+  --mux-input-border: #8a8a84; /* 3.47 white · 3.32 bg · 3.10 surface-2 · 3.12 chrome — >= 3:1 (was 1.48-1.66, no visible edge).
+                                  The same rule dark now follows: this is the one border token held to WCAG 1.4.11, because a
+                                  text field, a select, an unchecked checkbox, a switch track and a radio are nothing BUT it. */
 
   /* WCAG AA: text 17:1, text-2 ≥ 5.6:1 and text-3 ≥ 4.5:1 on white, canvas, chrome and surface-2; text-4 (glyphs, faint meta) ≥ 3.2:1. */
   --mux-text: #1b1b19;
@@ -137,7 +151,8 @@
   --mux-primary-soft: #fbeae3;
   --mux-primary-text: #a54c2b;
   --mux-on-primary: #1c0e07;
-  --mux-on-primary-2: #5a2f18;
+  --mux-on-primary-2: #241104; /* 4.62 on primary, 5.36 on primary-hover (was 2.89 / 3.35). Close to on-primary now: a
+                                  readable shortcut glyph beats the tonal step it used to carry. */
   --mux-success: #1f7a4a;
   --mux-success-soft: #e4f2e9;
   --mux-success-text: #1c6a41;
@@ -170,8 +185,10 @@
   /* Two-layer shadows: a 1 px contact shadow for the edge plus a soft, warm ambient drop. */
   --mux-shadow-modal: 0 1px 3px rgb(20 20 18 / 0.08), 0 24px 64px -12px rgb(20 20 18 / 0.28);
   --mux-shadow-popover: 0 1px 2px rgb(20 20 18 / 0.06), 0 12px 32px -10px rgb(20 20 18 / 0.2);
-  /* 60 % primary over white is 2.2:1; 85 % keeps the ring ≥ 3:1 (WCAG 1.4.11). */
-  --mux-focus: color-mix(in srgb, var(--mux-primary) 85%, transparent);
+  /* `primary` cannot carry the ring here: even at 100 % it is only 3.05:1 on chrome-selected (3.92:1 on white), and 85 % measured
+     2.57-3.15:1 across the light surfaces — under WCAG 1.4.11. `primary-text` at 90 % is 3.80:1 at its worst (chrome-selected)
+     and 4.69:1 on white, in the same hue. */
+  --mux-focus: color-mix(in srgb, var(--mux-primary-text) 90%, transparent);
 }
 
 @theme inline {
@@ -287,6 +304,12 @@
   0%, 100% { opacity: 0.55; }
   50% { opacity: 1; }
 }
+/* The `animate-shimmer` family, but moving: a gradient twice the element's width swept by one image width, so it loops seamlessly.
+   Used by the Ultracode choice of the effort dragger (DESIGN §6.1) through the `sheen-fill` / `sheen-text` utilities. */
+@keyframes mux-sheen {
+  from { background-position: 200% 50%; }
+  to { background-position: 0% 50%; }
+}
 
 @layer base {
   html,
@@ -348,13 +371,14 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--mux-text-3) 30%, transparent);
+    /* 30 % measured 1.65:1 on surface — invisible. 45 % is 2.16:1, and the hover step below is 3.35:1. */
+    background: color-mix(in srgb, var(--mux-text-3) 45%, transparent);
     border: 3px solid transparent;
     background-clip: padding-box;
     border-radius: 999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background-color: color-mix(in srgb, var(--mux-text-3) 55%, transparent);
+    background-color: color-mix(in srgb, var(--mux-text-3) 70%, transparent);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -469,6 +493,36 @@
   scrollbar-width: none;
   &::-webkit-scrollbar {
     display: none;
+  }
+}
+
+/* Ultracode sheen (DESIGN §6.1): the one effort choice that is more than a level gets a slow gradient sweep, the way Claude Code's own
+ * CLI shimmers the word. `sheen-fill` paints a surface (the effort dragger's filled track and its thumb), `sheen-text` a label
+ * (background-clip: text). Both mix the palette's primary with purple (DESIGN §2/§4) in each theme's own tone — the fill tones for a
+ * fill, the -text tones for text, which is what keeps an 11 px label at contrast in the light theme. */
+@utility sheen-fill {
+  background-image: linear-gradient(90deg, var(--mux-primary) 0%, var(--mux-purple) 25%, var(--mux-primary) 50%, var(--mux-purple) 75%, var(--mux-primary) 100%);
+  background-size: 200% 100%;
+  animation: mux-sheen 3.2s linear infinite;
+}
+
+@utility sheen-text {
+  background-image: linear-gradient(90deg, var(--mux-primary-text) 0%, var(--mux-purple-text) 25%, var(--mux-primary-text) 50%, var(--mux-purple-text) 75%, var(--mux-primary-text) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: mux-sheen 3.2s linear infinite;
+}
+
+/* The base reduced-motion rule clamps every animation to 1 ms, which would make an infinite sweep flicker instead of stopping. Drop the
+ * animation itself — an unlayered rule, so it beats the utility without needing !important — and pin the gradient where it reads as one
+ * still band. The fill repeats either way, so nothing (least of all a background-clip: text label) goes blank. */
+@media (prefers-reduced-motion: reduce) {
+  .sheen-fill,
+  .sheen-text {
+    animation-name: none;
+    background-position: 100% 50%;
   }
 }
 

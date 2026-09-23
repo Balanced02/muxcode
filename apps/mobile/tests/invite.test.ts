@@ -94,7 +94,16 @@ describe('a pairing attempt that ended', () => {
 
   it('sends the owner to the network, not to the Mac, when nothing answered', () => {
     expect(pairingFailureCopy('unreachable').detail).toMatch(/same Wi-Fi/i);
-    expect(pairingFailureCopy('refused').detail).toMatch(/remote control/i);
+  });
+
+  it('offers both ends for an instant failure, because the phone cannot tell them apart', () => {
+    const copy = pairingFailureCopy('refused');
+    // The Mac's end...
+    expect(copy.detail).toMatch(/remote control/i);
+    // ...and this phone's own, which is where a release build with no cleartext declaration failed (docs/REMOTE.md §5.3).
+    expect(copy.detail).toMatch(/local network/i);
+    // And never the single confident claim that started this.
+    expect(copy.title).not.toMatch(/nothing is listening/i);
   });
 
   it('has a sentence for every way a connection can end', () => {

@@ -260,8 +260,13 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     if (!canSend) return;
     const typed = draft;
     const chips = attachments;
-    // /model, /effort and /rename with an argument run through MuxCode's own controls; /clear and /exit are refused (lib/slashCommands).
-    const native = attachments.length === 0 ? nativeSlashAction(draft) : undefined;
+    // /model, /effort, /rename and /clear run through MuxCode's own controls; /exit is refused (lib/slashCommands).
+    //
+    // The chip guard is why the others are gated: "@src/app.ts /model opus" is a message, not a command. /clear is the exception,
+    // because the rest of the line IS a message and the chips belong to it — gating it would send the whole thing to the CLI verbatim,
+    // which clears the CLI's context while MuxCode's record does not follow: the exact drift §5.8d exists to prevent.
+    const typedNative = nativeSlashAction(draft);
+    const native = typedNative && (typedNative.kind === 'clear' || attachments.length === 0) ? typedNative : undefined;
     if (native) {
       if (native.kind === 'refuse') {
         useAppStore.getState().pushNotice({ level: 'warn', message: native.message });
@@ -269,11 +274,18 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       }
       const store = useSessionStore.getState();
       if (native.kind === 'model') await store.setModel(conversationId, native.model);
-      else if (native.kind === 'effort') await store.setEffort(conversationId, native.effort);
-      else await store.rename(conversationId, native.title);
+      // The same ordered pick the effort control makes, so "/effort low" turns ultracode off exactly as picking Low does.
+      else if (native.kind === 'effort') await store.setEffortChoice(conversationId, native.choice);
+      else if (native.kind === 'clear') {
+        // The rest of the line, with its chips folded in as @paths exactly as an ordinary send would: the clear costs the owner
+        // nothing they had already written.
+        const rest = native.message ? composePrompt(native.message, chips.map((a) => a.path)) : undefined;
+        await store.clearContext(conversationId, rest ? { message: rest } : undefined);
+        setAttachments([]);
+      } else await store.rename(conversationId, native.title);
       setDraft(conversationId, '');
       setSlash(null);
-      recordPrompt(typed, []);
+      recordPrompt(typed, chips);
       return;
     }
     const text = composePrompt(draft, attachments.map((a) => a.path));

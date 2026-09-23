@@ -273,11 +273,50 @@ describe('Settings › Remote control › Pair a device', () => {
     expect(qr.querySelector('svg')).toBeTruthy();
     expect(qr.querySelector('svg')?.getAttribute('height')).toBe('240');
     expect(dialog.textContent).toContain('This code works for 1:30');
-    expect(dialog.textContent).toContain(`${MOCK_REMOTE_HOST}:${PORT}`);
     expect(dialog.textContent).toContain("don't pair on a network you don't control");
     // Step 1 has nothing to type: the digits live on the phone (§4.1).
     expect(within(dialog).queryByTestId('remote-sas')).toBeNull();
     expect(screen.queryByTestId('remote-confirm')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    });
+    await stopListening();
+  });
+
+  it('offers the invite as a link for a camera that cannot read the code — the same string the QR carries', async () => {
+    await startListening();
+    render(<RemoteSection />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('remote-pair'));
+    });
+
+    const dialog = screen.getByTestId('remote-pair-dialog');
+    const shown = within(dialog).getByTestId('remote-pair-url').textContent!;
+    // The fallback and the QR are one value: what the owner copies is what the camera would have read.
+    expect(shown).toBe(useRemoteStore.getState().invite!.url);
+    expect(shown.startsWith(`muxcode://pair?v=1&h=${MOCK_REMOTE_HOST}&p=${PORT}&s=`)).toBe(true);
+    expect(shown).toContain('&k=');
+    // A bare address is a dead end at the phone, so the Mac must not offer one here (REMOTE.md §4.1).
+    expect(dialog.textContent).not.toContain(`Or type ${MOCK_REMOTE_HOST}:${PORT}`);
+    expect(dialog.textContent).toContain('An address on its own cannot pair');
+    // The clipboard is a second place the key and the psk end up, and the warning has to say so.
+    expect(dialog.textContent).toContain('every app on this Mac can read them');
+
+    const copyText = vi.spyOn(api.app, 'copyText').mockResolvedValue();
+    const button = within(dialog).getByTestId('remote-copy-link');
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(copyText).toHaveBeenCalledWith(shown);
+    expect(within(dialog).getByTestId('remote-copy-link').textContent).toContain('Copied');
+
+    // A refused clipboard write must not leave the button claiming the link is on the clipboard.
+    copyText.mockRejectedValueOnce(new Error('nope'));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('remote-copy-link'));
+    });
+    expect(within(dialog).getByTestId('remote-copy-link').textContent).toContain("Couldn't copy");
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));

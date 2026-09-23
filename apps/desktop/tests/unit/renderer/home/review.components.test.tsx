@@ -593,12 +593,12 @@ describe('Sidebar: keyboard, scale, states', () => {
     expect(c).toMatchObject({ title: 'Routine editor work', updatedAt: 123_456, model: 'opus' });
   });
 
-  it('"Remove from MuxCode" calls conversations.remove (never archive) and drops the row', async () => {
+  it('"Delete session and transcripts…" calls conversations.remove with what the confirmation showed (never archive) and drops the row', async () => {
     const conversation = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-routine-editor')!.conversation;
     const remove = vi.spyOn(api.conversations, 'remove');
     const archive = vi.spyOn(api.conversations, 'archive');
-    await removeSession(conversation);
-    expect(remove).toHaveBeenCalledWith('conv-routine-editor');
+    await removeSession(conversation, { transcripts: true });
+    expect(remove).toHaveBeenCalledWith('conv-routine-editor', { transcripts: true });
     expect(archive).not.toHaveBeenCalled();
     expect(useProjectsStore.getState().summaries.some((x) => x.conversation.id === 'conv-routine-editor')).toBe(false);
     expect((await api.projects.summaries()).some((x) => x.conversation.id === 'conv-routine-editor')).toBe(false);

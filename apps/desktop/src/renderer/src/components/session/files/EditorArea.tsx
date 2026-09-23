@@ -8,6 +8,7 @@ import type { EditorTab } from '../../../state/editorStore';
 import { useEditorStore } from '../../../state/editorStore';
 import { api } from '../../../lib/api';
 import { cn } from '../../../lib/cn';
+import { formatBytes } from '../../../lib/format';
 import { Button } from '../../ui/Button';
 import { Dialog } from '../../ui/Dialog';
 import { EmptyState, Skeleton } from '../../ui/Surfaces';
@@ -17,12 +18,6 @@ const CodeEditor = lazy(() => import('../../editor/CodeEditor'));
 
 const EMPTY_TABS: EditorTab[] = [];
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10_240 ? 1 : 0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 export function EditorArea({ cwd }: { cwd: string }) {
   const tabs = useEditorStore((s) => s.byCwd[cwd]?.tabs ?? EMPTY_TABS);
@@ -122,7 +117,7 @@ export function EditorArea({ cwd }: { cwd: string }) {
             title={tab.file.binary ? "This file can't be edited here" : 'Too large to edit here'}
             action={<Button size="sm" variant="secondary" icon={FolderSearch} onClick={() => void api.app.revealPath(`${cwd.replace(/\/+$/, '')}/${tab.path}`)}>Reveal in Finder</Button>}
           >
-            {formatSize(tab.file.version.size)} · {tab.file.binary ? 'binary or not UTF-8 text' : 'over 10 MB'}
+            {formatBytes(tab.file.version.size)} · {tab.file.binary ? 'binary or not UTF-8 text' : 'over 10 MB'}
           </EmptyState>
         ) : (
           <Suspense fallback={<div className="flex flex-col gap-2 p-4" aria-busy="true" aria-label="Loading editor"><Skeleton lines={12} height={10} /></div>}>

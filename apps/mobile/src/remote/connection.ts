@@ -78,8 +78,9 @@ export interface ConnectionOptions {
 
 export const DEFAULT_TICK_INTERVAL_MS = 1_000;
 /**
- * How long a connect may take. Short, because §9 hangs on telling "not listening" from "not on this network", and the second of
- * those is a silence: the deadline is the only thing that ends it. Eight seconds is well past a LAN round trip and well short of
+ * How long a connect may take. Short, because a failure that is a silence has nothing else to end it: the phone is handed one
+ * opaque error with no reason in it, so the deadline is what turns "still trying" into something it can say out loud. It does not
+ * tell the phone *why* — see `causeFromConnectFailure`, which sorts failures by shape and never claims a cause. Eight seconds is well past a LAN round trip and well short of
  * the owner deciding the app has hung.
  */
 export const DEFAULT_CONNECT_TIMEOUT_MS = 8_000;
@@ -196,9 +197,11 @@ export class RemoteConnection {
   /**
    * Opens the socket and reads the Mac's first write: 16 random bytes that bind this connection's handshake to this connection.
    *
-   * A refused connect means the Mac is not listening — it quit, or remote access is off — and a timeout means it is not on this
-   * network, or iOS's Local Network permission was never granted (§5.3, §9). React Native reports both as one opaque error, so the
-   * clock is what tells them apart (`causeFromConnectFailure`).
+   * A connect that fails **at once** was turned away before it could cross the network: nothing listening at that address, no
+   * route off this phone, or the platform refusing to open a cleartext socket to a LAN address at all (§5.3). One that fails
+   * **slowly** was never answered: the wrong network, client isolation, or a VPN (§9). React Native reports every one of them as
+   * the same opaque error, so the clock is all there is to sort them by — into those two groups and no finer
+   * (`causeFromConnectFailure`, which is also why the copy for the fast case names possibilities rather than a cause).
    */
   static async open(o: ConnectionOptions): Promise<RemoteConnection> {
     const clock = o.now ?? Date.now;

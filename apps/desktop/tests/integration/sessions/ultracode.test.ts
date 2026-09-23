@@ -2,7 +2,8 @@
 // orchestration). Covers: setUltracode(true) sends apply_flag_settings { ultracode: true } over the control protocol, persists
 // Conversation.ultracode and reads back applied; setUltracode(false) sends { ultracode: null } (off keeping the current effort); the
 // persisted value is re-applied on the next spawn (resume); and a "ultracode is not available" rejection reverts the stored + live value
-// with a warn notice. Nothing here touches a real profile or the real CLI.
+// with a warn notice. The last block is the other direction: the CLI couples the two flags (TF 5.10), so an effort request that is not
+// 'xhigh' turns ultracode off and MuxCode's record has to follow. Nothing here touches a real profile or the real CLI.
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ULTRACODE_UNAVAILABLE_NOTE } from '../../../src/main/sessions/SessionManager';
@@ -31,6 +32,21 @@ function ultracodeCalls(file: string): { ultracode: unknown }[] {
     .filter(Boolean)
     .map((l) => JSON.parse(l).settings)
     .filter((s): s is { ultracode: unknown } => !!s && typeof s === 'object' && 'ultracode' in s);
+}
+
+/** apply_flag_settings payloads that carried an `effortLevel` key, newest last. */
+function effortCalls(file: string): { effortLevel: unknown }[] {
+  let raw = '';
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  return raw
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l).settings)
+    .filter((s): s is { effortLevel: unknown } => !!s && typeof s === 'object' && 'effortLevel' in s);
 }
 
 describe('setUltracode over the control protocol', () => {
@@ -123,5 +139,81 @@ describe('setUltracode over the control protocol', () => {
     expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);   // preference KEPT (not cleared)
     expect(H.state(conv.id)!.ultracode?.applied).toBe(false);        // not active on this account
     expect(H.events.some((e) => e.type === 'notice' && e.message === ULTRACODE_UNAVAILABLE_NOTE)).toBe(false);
+  });
+});
+
+describe('setEffort while ultracode is on (the CLI couples them, TF 5.10)', () => {
+  it('clears the stored + live ultracode when the level sent is not xhigh, so the next spawn does not bring it back', async () => {
+    // conversations:setEffort is a channel of its own (and a REMOTE.md `allow` entry): both pickers send ultracode off first, but a
+    // bare call must not leave MuxCode claiming an ultracode the CLI has just dropped.
+    const flags = H.h.path('flags.log');
+    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.setUltracode(conv.id, true);
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
+
+    await H.sm.setEffort(conv.id, 'low');
+
+    expect(effortCalls(flags).at(-1)!.effortLevel).toBe('low');          // one request, the effort one: ultracode rides along with it
+    expect(H.store.getConversation(conv.id)!.ultracode).toBeFalsy();     // the record follows the CLI
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
+    expect(H.state(conv.id)!.effort).toEqual({ requested: 'low', applied: 'low' });
+
+    // The proof that the stored flag mattered: a fresh process re-applies Conversation.ultracode, and there is nothing to re-apply.
+    await H.sm.stop(conv.id);
+    await H.sendAndWait(conv.id, 'Again');
+    expect(ultracodeCalls(flags).filter((s) => s.ultracode === true)).toHaveLength(1);   // only the original enable
+    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
+  });
+
+  it('a level re-clamped because the MODEL changed keeps the stored preference (the next start brings ultracode back)', async () => {
+    // The opposite of an explicit pick: the owner chose a model, not a level. The CLI still drops ultracode for this process (and the
+    // readback says so), but the session's standing preference waits — the same rule a spawn onto an account that cannot run it follows.
+    H.personal.models = [
+      { value: 'default', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { value: 'haiku', supportsEffort: false },
+    ];
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.setEffort(conv.id, 'xhigh');
+    await H.sm.setUltracode(conv.id, true);
+    expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);
+
+    await H.sm.setModel(conv.id, 'haiku');   // no xhigh there: the effort re-clamps and the CLI drops ultracode
+
+    expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);        // the preference stays the owner's
+    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);              // reality is reported honestly
+  });
+
+  it('turning ultracode ON moves the stored level to xhigh, which is what the CLI then runs', async () => {
+    // The other half of the coupling. conversations:setUltracode is its own channel, so a bare call must not leave the record naming a
+    // level the session is not running.
+    H.personal.models = H.personal.models!.map((m) => ({ ...m, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] }));
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.setEffort(conv.id, 'low');
+    expect(H.store.getConversation(conv.id)!.effort).toBe('low');
+
+    await H.sm.setUltracode(conv.id, true);
+
+    expect(H.store.getConversation(conv.id)!.effort).toBe('xhigh');
+    expect(H.state(conv.id)!.effort).toMatchObject({ requested: 'xhigh', applied: 'xhigh' });
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
+  });
+
+  it('leaves ultracode alone when the level sent IS xhigh (the CLI keeps it on there)', async () => {
+    // The harness account lists its models without effort fields, which means the base three levels — so give this one xhigh, or
+    // 'xhigh' would be clamped to 'high' here and never reach the CLI as the level that keeps ultracode on.
+    H.personal.models = H.personal.models!.map((m) => ({ ...m, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] }));
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.setUltracode(conv.id, true);
+
+    await H.sm.setEffort(conv.id, 'xhigh');
+
+    expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
+    expect(H.state(conv.id)!.effort?.applied).toBe('xhigh');
   });
 });

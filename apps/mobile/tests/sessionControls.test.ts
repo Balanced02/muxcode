@@ -19,10 +19,17 @@ const ctx = (o: Partial<ControlContext> = {}): ControlContext => ({ connected: t
 describe('a device paired into read-and-prompt', () => {
   const controls = sessionControls(ctx());
 
-  it('may drive a session: send, interrupt, dequeue, the three settings, rename, archive, create, switch', () => {
-    for (const key of ['send', 'interrupt', 'dequeue', 'model', 'effort', 'ultracode', 'permissionMode', 'rename', 'archive', 'create', 'switchAccount', 'respondPermission', 'history', 'mentions', 'slashCommands'] as const) {
+  it('may drive a session: send, interrupt, dequeue, the three settings, rename, archive and the way back out of it, create, switch', () => {
+    for (const key of ['send', 'interrupt', 'dequeue', 'model', 'effort', 'ultracode', 'permissionMode', 'rename', 'archive', 'unarchive', 'archivedList', 'create', 'switchAccount', 'respondPermission', 'history', 'mentions', 'slashCommands'] as const) {
       expect(controls[key], key).toEqual({ enabled: true });
     }
+  });
+
+  // The one-way door of REMOTE.md §3.3, closed: a device that may archive a session may also list the archived ones and put one
+  // back, without a capability, because the phone would otherwise offer an action it cannot undo.
+  it('may undo an archive it made, and read the only list the archived session is in', () => {
+    expect(controls.unarchive).toEqual({ enabled: true });
+    expect(controls.archivedList).toEqual({ enabled: true });
   });
 
   it('may not write, and is told which switch at the Mac would change that', () => {

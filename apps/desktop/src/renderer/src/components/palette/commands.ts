@@ -2,16 +2,18 @@
 // the stores (the session in the route, its project and account) and run against uiStore / the stores / api. Pure builder + a hook.
 
 import {
-  ArrowLeftRight, CalendarClock, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
-  MessageSquarePlus, Moon, PencilLine, Settings, Shield, SquareTerminal, Sun, UserRoundPlus, Users, type LucideProps,
+  AppWindowMac, ArrowLeftRight, CalendarClock, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
+  MessageSquarePlus, Minimize2, Moon, PencilLine, Settings, Shield, SquareTerminal, Sun, UserRoundPlus, Users, ZoomIn, ZoomOut,
+  type LucideProps,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
-import type { Account, AccountUsageState, EffortLevel, PermissionMode, Project, SessionSummary } from '@shared/models';
+import type { Account, AccountUsageState, PermissionMode, Project, SessionSummary } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
-import { EFFORT_LEVELS, effortDescription, effortLabel } from '@shared/effort';
+import { EFFORT_LEVELS, ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceLabel, isUltracodeChoice, type EffortChoice } from '@shared/effort';
 import { ALL_MODES, MODE_META, modeLabel, nextMode } from '@shared/permissionModes';
+import { DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, nearestZoomStep, zoomPercent } from '@shared/zoom';
 import { api, errorMessage } from '../../lib/api';
-import { effortView, ultracodeView } from '../../lib/effort';
+import { effortChoice, effortView, ultracodeView } from '../../lib/effort';
 import { plural, tildify } from '../../lib/format';
 import { modelLabel } from '../../lib/models';
 import { routeProjectId, type Route } from '../../lib/router';
@@ -48,6 +50,8 @@ export interface PaletteContext {
   usage: Readonly<Record<string, AccountUsageState | undefined>>;
   home?: string;
   theme: 'dark' | 'light';
+  /** AppSettings.uiScale, for the zoom commands' meta line. */
+  uiScale?: number;
   now?: number;
   /** Messages in the route's session (countMessages), when its transcript is loaded; the handoff command's meta. */
   messageCount?: number;
@@ -113,66 +117,38 @@ async function continueOnBestAccount(c: PaletteContext, conversationId: string, 
 }
 
 /**
- * Effort-level commands for a session (DESIGN §6.6, ARCHITECTURE §5.8): every level as "Set effort: <Label>", with the levels the
- * session's model does not accept listed disabled (`meta` says why, per the CLI's per-model clamp — shared/effort.ts), plus a
- * "Default" entry for the model's default. Nothing when the model has no effort setting at all (e.g. Haiku). Runs
- * `api.conversations.setEffort` (null = the model's default; a live process picks it up via apply_flag_settings).
+ * Effort commands for a session (DESIGN §6.6, ARCHITECTURE §5.8): the same choices as the Model & effort popover's control — every level
+ * as "Set effort: <Label>", then "Set effort: Ultracode" (xhigh effort + workflow orchestration), then "Set effort: Default" for the
+ * model's default. Choices the session's model does not accept are listed disabled (`meta` says why, per the CLI's per-model clamp —
+ * shared/effort.ts; ultracode needs an xhigh-capable model). Nothing when the model has no effort setting at all (e.g. Haiku). Runs
+ * `sessionStore.setEffortChoice`, which stores the pick as effort + ultracode (a live process picks both up via apply_flag_settings).
  */
 function effortCommands(summary: SessionSummary, current: Account | undefined): PaletteCommand[] {
   const conversationId = summary.conversation.id;
   const chosen = summary.conversation.model;
   const running = summary.live?.model;
   const view = effortView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.effort, live: summary.live });
+  const ultra = ultracodeView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.ultracode, live: summary.live });
   if (view.supported.length === 0) return []; // the session's model takes no effort level
+  const choice = effortChoice(view, ultra);
   const modelName = modelLabel(chosen, running, current?.models);
-  const set = (level: EffortLevel | null) => () =>
-    api.conversations.setEffort(conversationId, level).catch(notifyError("Couldn't change the effort level"));
-  const out: PaletteCommand[] = EFFORT_LEVELS.map((level) => {
-    const supported = view.supported.includes(level);
-    const isCurrent = view.effective === level;
-    return {
-      id: `set-effort:${level}`,
-      section: 'session',
-      label: `Set effort: ${effortLabel(level)}`,
-      keywords: ['effort', 'reasoning', 'thinking', effortLabel(level).toLowerCase()],
-      meta: !supported ? `Not available for ${modelName}` : isCurrent ? 'Current effort' : effortDescription(level),
-      icon: Gauge,
-      disabled: !supported,
-      run: supported ? set(level) : () => {},
-    };
-  });
-  out.push({
-    id: 'set-effort:default',
+  const set = (picked: EffortChoice) => () => void useSessionStore.getState().setEffortChoice(conversationId, picked);
+  const entry = (picked: EffortChoice, supported: boolean): PaletteCommand => ({
+    id: `set-effort:${picked ?? 'default'}`,
     section: 'session',
-    label: 'Set effort: Default',
-    keywords: ['effort', 'reasoning', 'model default'],
-    meta: summary.conversation.effort == null ? 'Current effort' : "The model's default",
+    label: `Set effort: ${effortChoiceLabel(picked)}`,
+    keywords: isUltracodeChoice(picked)
+      ? ['ultracode', 'xhigh', 'workflow', 'orchestration', 'effort']
+      : ['effort', 'reasoning', 'thinking', effortChoiceLabel(picked).toLowerCase()],
+    meta: !supported ? `Not available for ${modelName}` : choice === picked ? 'Current effort' : effortChoiceDescription(picked),
     icon: Gauge,
-    run: set(null),
+    disabled: !supported,
+    run: supported ? set(picked) : () => {},
   });
+  const out: PaletteCommand[] = EFFORT_LEVELS.map((level) => entry(level, view.supported.includes(level)));
+  out.push(entry(ULTRACODE_CHOICE, ultra.supported));
+  out.push({ ...entry(null, true), keywords: ['effort', 'reasoning', 'model default'], meta: choice === null ? 'Current effort' : "The model's default" });
   return out;
-}
-
-/**
- * "Toggle ultracode" for a session (mirrors the Model & effort popover row): xhigh effort + workflow orchestration. Only listed when the
- * session's model is xhigh-capable (supportsUltracode). Runs `api.conversations.setUltracode`; main enforces the workflow requirement (a
- * "ultracode is not available" rejection reverts and notices).
- */
-function ultracodeCommand(summary: SessionSummary, current: Account | undefined): PaletteCommand[] {
-  const conversationId = summary.conversation.id;
-  const chosen = summary.conversation.model;
-  const running = summary.live?.model;
-  const view = ultracodeView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.ultracode, live: summary.live });
-  if (!view.supported) return [];   // ultracode needs an xhigh-capable model
-  return [{
-    id: 'toggle-ultracode',
-    section: 'session',
-    label: view.on ? 'Turn off ultracode' : 'Turn on ultracode',
-    keywords: ['ultracode', 'xhigh', 'workflow', 'orchestration', 'effort'],
-    meta: view.on ? 'On · xhigh effort + workflow orchestration' : 'xhigh effort + workflow orchestration',
-    icon: Gauge,
-    run: () => api.conversations.setUltracode(conversationId, !view.on).catch(notifyError("Couldn't change ultracode")),
-  }];
 }
 
 /**
@@ -328,6 +304,19 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
         revealRightPanel();
       },
     });
+    out.push({
+      id: 'show-browser',
+      section: 'session',
+      label: 'Show the browser',
+      keywords: ['chrome', 'page', 'mirror', 'dock', 'watch'],
+      icon: AppWindowMac,
+      shortcut: shortcutGlyph('browserDock'),
+      run: () => {
+        if (c.route.name !== 'session') ui().navigate({ name: 'session', conversationId, tab: 'chat' });
+        ui().setBrowserDockOpen(true);
+        revealRightPanel();
+      },
+    });
     const files = summary.changes?.files ?? 0;
     out.push({
       id: 'show-git-changes',
@@ -367,7 +356,6 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       });
     }
     out.push(...effortCommands(summary, current));
-    out.push(...ultracodeCommand(summary, current));
     out.push(...permissionModeCommands(summary, !!useAppStore.getState().settings?.allowBypassPermissions, !!useAppStore.getState().settings?.bypassConfirmed));
   }
 
@@ -435,6 +423,28 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
     meta: c.theme === 'dark' ? 'dark → light' : 'light → dark',
     icon: c.theme === 'dark' ? Sun : Moon,
     run: () => useAppStore.getState().toggleTheme(),
+  });
+  // Zoom (DESIGN §7). The ladder is clamped in the store, so running these from the palette at either end is simply a no-op.
+  const scale = nearestZoomStep(c.uiScale ?? DEFAULT_UI_SCALE);
+  out.push({
+    id: 'zoom-in', section: 'app', label: 'Increase text size',
+    keywords: ['zoom', 'bigger', 'larger', 'font size', 'scale', 'ui size'],
+    meta: scale >= MAX_UI_SCALE ? `${zoomPercent(scale)} — largest` : zoomPercent(scale),
+    icon: ZoomIn, shortcut: shortcutGlyph('zoomIn'),
+    run: () => useAppStore.getState().stepUiScale(1),
+  });
+  out.push({
+    id: 'zoom-out', section: 'app', label: 'Decrease text size',
+    keywords: ['zoom', 'smaller', 'font size', 'scale', 'ui size'],
+    meta: scale <= MIN_UI_SCALE ? `${zoomPercent(scale)} — smallest` : zoomPercent(scale),
+    icon: ZoomOut, shortcut: shortcutGlyph('zoomOut'),
+    run: () => useAppStore.getState().stepUiScale(-1),
+  });
+  out.push({
+    id: 'zoom-reset', section: 'app', label: 'Actual size',
+    keywords: ['zoom', 'reset', '100%', 'font size', 'scale', 'ui size'],
+    meta: zoomPercent(scale), icon: Minimize2, shortcut: shortcutGlyph('zoomReset'),
+    run: () => useAppStore.getState().setUiScale(DEFAULT_UI_SCALE),
   });
   return out;
 }

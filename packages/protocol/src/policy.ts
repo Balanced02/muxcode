@@ -27,10 +27,11 @@ export type GuardId =
   | 'permissionMode'     // conversations:setPermissionMode — bypassPermissions needs the `bypass` cap
   | 'accountPatch'       // accounts:update — an alias change rewrites a shell rc file, so it stays local
   | 'terminalOwned'      // terminal:write|resize|close — the id must be in this device's scope
-  | 'pageLimit';         // conversations:open|loadEarlier|agentTranscript — clamp the page size for remote callers
+  | 'pageLimit'          // conversations:open|loadEarlier|agentTranscript — clamp the page size for remote callers
+  | 'removeOptions';     // conversations:remove — a phone keeps the record-only removal; deleting transcripts or a worktree is local
 
 export const GUARD_IDS = [
-  'settingsPatch', 'permissionAnswer', 'permissionMode', 'accountPatch', 'terminalOwned', 'pageLimit',
+  'settingsPatch', 'permissionAnswer', 'permissionMode', 'accountPatch', 'terminalOwned', 'pageLimit', 'removeOptions',
 ] as const satisfies readonly GuardId[];
 
 type MissingGuards = Exclude<GuardId, (typeof GUARD_IDS)[number]>;
@@ -64,6 +65,7 @@ const NEVER = {
   // Every channel of the `remote` group is `never`, so a stolen phone can neither pair a second device nor grant itself a
   // capability — the one rule in REMOTE.md §1.4 that the whole design leans on.
   remoteGroup: 'Pairing and device permissions are only ever changed at your Mac.',
+  storage: 'Reviewing and deleting the Claude session files on your disk is done at your Mac, where every path can be seen first.',
 } as const;
 
 /**
@@ -128,7 +130,17 @@ export const REMOTE_POLICY = {
   'conversations:loadEarlier': { mode: 'allow', guard: 'pageLimit' },
   'conversations:rename': { mode: 'allow' },
   'conversations:archive': { mode: 'allow' },
-  'conversations:remove': { mode: 'cap', cap: 'write' },                 // drops the app's record of a session
+  'conversations:unarchive': { mode: 'allow' },                           // the mirror of archive, and strictly less consequential: it puts a record back in a list and starts nothing
+  // A clear is `conversations:continueOn` minus every extra: the same account, the same configDir, the same cwd, the conversation's
+  // own model and effort, the same permission mode. That row is already `allow` and lets a phone discard a context entirely and
+  // spend a second account's allowance; this one cannot even change account. Not `cap: 'write'` — REMOTE.md §3.2 scopes `write` to
+  // changing files and history, and a clear unlinks nothing and drops no record. SLOW_TIMEOUT_MS for continueOn's own reason: it
+  // stops a process, awaits a real exit and spawns another, and the 15 s default would report a clear that worked as failed.
+  'conversations:clearContext': { mode: 'allow', timeoutMs: SLOW_TIMEOUT_MS },
+  'conversations:previewRemove': { mode: 'allow' },                      // read-only: what a full removal would destroy, and what it would leave
+  // `write` drops the app's record of a session — and only that: the `removeOptions` guard refuses a RemoveConversationOptions from a
+  // phone, so the remote button keeps exactly the meaning it had before transcript deletion existed (REMOTE.md §3.3).
+  'conversations:remove': { mode: 'cap', cap: 'write', guard: 'removeOptions' },
   'conversations:send': { mode: 'allow' },
   'conversations:dequeue': { mode: 'allow' },
   'conversations:interrupt': { mode: 'allow' },
@@ -196,6 +208,13 @@ export const REMOTE_POLICY = {
   'browser:removeProfile': { mode: 'cap', cap: 'write' },                // stops its Chrome and deletes its folder
   'browser:openProfile': { mode: 'never', reason: NEVER.browserWindow },
   'browser:stopProfile': { mode: 'allow' },
+  // Unlike openProfile this shows nothing new: the window is already there, already signed in, and already on the owner's own screen.
+  // Whoever can see it can see it either way; all this decides is whether it sits in the Dock or on the desktop.
+  'browser:setWindowVisible': { mode: 'allow' },
+  // The mirror is a desktop surface (§5.19a): its frames are the pixels of a Chrome signed in to the owner's sites, which is the same
+  // thing `browser:openProfile` is refused for. Its events are dropped in coalesce.ts too, so neither half can reach a device.
+  'browser:watch': { mode: 'never', reason: NEVER.browserWindow },
+  'browser:unwatch': { mode: 'never', reason: NEVER.browserWindow },
 
   'prompts:history': { mode: 'allow' },
   'prompts:record': { mode: 'allow' },
@@ -206,6 +225,16 @@ export const REMOTE_POLICY = {
   'terminal:write': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
   'terminal:resize': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
   'terminal:close': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
+
+  // ---- storage -------------------------------------------------------------------------------------------------------------------
+  // A record read no wider than `projects:summaries`, and the pair of `conversations:unarchive`: a phone that can archive a session
+  // must be able to find it again, or the phone owns a one-way door (REMOTE.md §3.3).
+  'storage:archived': { mode: 'allow' },
+  // The scan reads EVERY managed profile rather than one session's footprint, which is materially wider than the `previewRemove`
+  // precedent and is not something REMOTE.md §3 covers; and an irreversible deletion of files no record claims cannot join `write`,
+  // by the same argument §3.3 already makes for `removeOptions` — the owner armed `write` for a meaning that did not include it.
+  'storage:scan': { mode: 'never', reason: NEVER.storage },
+  'storage:remove': { mode: 'never', reason: NEVER.storage },
 
   // ---- remote ------------------------------------------------------------------------------------------------------------------
   // The whole group, at any capability. A device that could reach any of these could pair a second device or arm its own `shell`

@@ -1,9 +1,10 @@
 // Routines page (DESIGN §6.11 · ARCHITECTURE §6, §5.17): saved prompts MuxCode runs on a schedule while it is open, one new session per run
-// (like Claude Code Desktop's scheduled tasks). One card per routine: its schedule in words, project · account, next run, the Active switch,
-// Run now and a menu (Edit, Delete), then its latest run and the run history with links to the sessions.
+// (like Claude Code Desktop's scheduled tasks). Two tabs under the header: Routines (#/routines), one card per routine — its schedule in
+// words, project · account, next run, the Active switch, Run now and a menu (Edit, Delete), its latest run and "All runs (N)" — and Runs
+// (#/routines/runs, RunsTab), every run of every routine in one list: the sessions routines start are listed there, not under their project.
 
-import { CalendarClock, ChevronDown, CircleAlert, CircleCheck, CircleSlash, MoreHorizontal, Pencil, Play, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { CalendarClock, ChevronRight, CircleAlert, CircleCheck, CircleSlash, History, MoreHorizontal, Pencil, Play, Plus, Trash2, type LucideIcon } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { describeSchedule, type RoutineRun, type RoutineView } from '@shared/routines';
 import { cn } from '../../lib/cn';
 import { formatResetTime } from '../../lib/format';
@@ -19,20 +20,47 @@ import { Switch } from '../ui/Controls';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/DropdownMenu';
 import { EmptyState } from '../ui/Surfaces';
 import { RoutineDialog } from './RoutineDialog';
+import { RoutineRunsMark } from './RoutineRunsMark';
+import { RunsTab } from './RunsTab';
+import { TRIGGER_LABEL, buildRunRows, routineRunsActivity, runCountsByRoutine, type RoutineRunsActivity } from './routinesModel';
 
-const TRIGGER_LABEL: Record<RoutineRun['trigger'], string> = { schedule: 'Scheduled', catchup: 'Caught up', manual: 'Run now' };
+type PageTab = 'routines' | 'runs';
+const PAGE_TABS: readonly PageTab[] = ['routines', 'runs'];
+const TAB_META: Record<PageTab, { label: string; icon: LucideIcon }> = {
+  routines: { label: 'Routines', icon: CalendarClock },
+  runs: { label: 'Runs', icon: History },
+};
 
 export function RoutinesView() {
   const routines = useRoutinesStore((s) => s.routines);
   const status = useRoutinesStore((s) => s.status);
   const load = useRoutinesStore((s) => s.load);
   const remove = useRoutinesStore((s) => s.remove);
+  const summaries = useProjectsStore((s) => s.summaries);
+  const summariesStatus = useProjectsStore((s) => s.status.summaries);
+  const route = useUiStore((s) => s.route);
+  const navigate = useUiStore((s) => s.navigate);
   const [editing, setEditing] = useState<{ routine?: RoutineView } | null>(null);
   const [deleting, setDeleting] = useState<RoutineView | null>(null);
 
   useEffect(() => {
     void load();
+    if (useProjectsStore.getState().status.summaries === 'idle') void useProjectsStore.getState().loadSummaries();
   }, [load]);
+
+  const tab: PageTab = route.name === 'routines' && route.tab === 'runs' ? 'runs' : 'routines';
+  // Like the session tabs: a tab change is a new history entry, but not a place Back returns to (uiStore.setLocation).
+  const setTab = (t: PageTab) => navigate(t === 'runs' ? { name: 'routines', tab: 'runs' } : { name: 'routines' });
+  // The rows join run records with the session summaries: until those have loaded (or when they failed with nothing loaded), a started
+  // run can't be told from one whose session was archived, so the Runs tab waits and the run counts stay hidden (DESIGN §6.11).
+  const summariesReady = summariesStatus === 'ready' || summaries.length > 0;
+  const rows = useMemo(() => buildRunRows({ routines, summaries, summariesReady }), [routines, summaries, summariesReady]);
+  const runCounts = useMemo(() => (summariesReady ? runCountsByRoutine(rows) : new Map<string, number>()), [rows, summariesReady]);
+  const activity = useMemo(() => routineRunsActivity(summaries), [summaries]);
+  const showRuns = (routineId: string) => {
+    useRoutinesStore.getState().setRunsFilter(routineId);
+    setTab('runs');
+  };
 
   const active = routines.filter((r) => r.enabled).length;
   return (
@@ -53,22 +81,42 @@ export function RoutinesView() {
           </Button>
         </header>
 
-        {routines.length === 0 && status !== 'loading' ? (
-          <EmptyState
-            icon={CalendarClock}
-            title="No routines yet"
-            action={<Button variant="primary" icon={Plus} onClick={() => setEditing({})}>New routine</Button>}
-          >
-            Save a prompt and when to run it — every weekday at 9:00 AM, every hour, or on a cron schedule. A slot missed while MuxCode was closed
-            runs once when it opens again.
-          </EmptyState>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {routines.map((r) => (
-              <RoutineCard key={r.id} routine={r} onEdit={() => setEditing({ routine: r })} onDelete={() => setDeleting(r)} />
-            ))}
-          </div>
-        )}
+        <PageTabs
+          tab={tab}
+          onTabChange={setTab}
+          counts={{ routines: routines.length, runs: summariesReady ? rows.live.length + rows.earlier.length : 0 }}
+          activity={activity}
+        />
+
+        <div role="tabpanel" id="routines-tabpanel" aria-labelledby={`routines-tab-${tab}`} className="flex flex-col">
+          {tab === 'runs' ? (
+            status === 'loading' && routines.length === 0 ? null : (
+              <RunsTab routines={routines} rows={rows} summariesReady={summariesReady} onNewRoutine={() => setEditing({})} />
+            )
+          ) : routines.length === 0 && status !== 'loading' ? (
+            <EmptyState
+              icon={CalendarClock}
+              title="No routines yet"
+              action={<Button variant="primary" icon={Plus} onClick={() => setEditing({})}>New routine</Button>}
+            >
+              Save a prompt and when to run it — every weekday at 9:00 AM, every hour, or on a cron schedule. A slot missed while MuxCode was closed
+              runs once when it opens again.
+            </EmptyState>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {routines.map((r) => (
+                <RoutineCard
+                  key={r.id}
+                  routine={r}
+                  runCount={runCounts.get(r.id) ?? 0}
+                  onEdit={() => setEditing({ routine: r })}
+                  onDelete={() => setDeleting(r)}
+                  onShowRuns={() => showRuns(r.id)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       <RoutineDialog open={!!editing} routine={editing?.routine} onClose={() => setEditing(null)} />
@@ -88,13 +136,69 @@ export function RoutinesView() {
   );
 }
 
-function RoutineCard({ routine: r, onEdit, onDelete }: { routine: RoutineView; onEdit(): void; onDelete(): void }) {
+/** The page-level tab strip: the session toolbar's tab look (DESIGN §5) with ←/→, Home and End; Runs carries the live mark. */
+function PageTabs({ tab, onTabChange, counts, activity }: {
+  tab: PageTab; onTabChange(tab: PageTab): void; counts: Record<PageTab, number>; activity: RoutineRunsActivity;
+}) {
+  const refs = useRef<Partial<Record<PageTab, HTMLButtonElement | null>>>({});
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const i = PAGE_TABS.indexOf(tab);
+    let next: PageTab | undefined;
+    if (e.key === 'ArrowRight') next = PAGE_TABS[(i + 1) % PAGE_TABS.length];
+    else if (e.key === 'ArrowLeft') next = PAGE_TABS[(i - 1 + PAGE_TABS.length) % PAGE_TABS.length];
+    else if (e.key === 'Home') next = PAGE_TABS[0];
+    else if (e.key === 'End') next = PAGE_TABS.at(-1);
+    if (!next) return;
+    e.preventDefault();
+    onTabChange(next);
+    refs.current[next]?.focus();
+  };
+  return (
+    <div role="tablist" aria-label="Routines views" className="flex items-center gap-1 border-b border-border pb-2" onKeyDown={onKeyDown}>
+      {PAGE_TABS.map((t) => {
+        const { label, icon: Icon } = TAB_META[t];
+        const selected = t === tab;
+        const count = counts[t];
+        return (
+          <button
+            key={t}
+            ref={(el) => {
+              refs.current[t] = el;
+            }}
+            type="button"
+            role="tab"
+            id={`routines-tab-${t}`}
+            aria-selected={selected}
+            aria-controls="routines-tabpanel"
+            tabIndex={selected ? 0 : -1}
+            onClick={() => onTabChange(t)}
+            data-testid={`routines-tab-${t}`}
+            className={cn(
+              'inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-[7px] px-[9px] text-[12px] leading-none transition-colors duration-150',
+              selected
+                ? 'bg-surface-3 font-semibold text-text'
+                : 'font-medium text-[color-mix(in_srgb,var(--mux-text-2)_90%,var(--mux-text-3))] hover:bg-surface-2 hover:text-text',
+            )}
+          >
+            <Icon size={13} strokeWidth={2} aria-hidden className={selected ? 'text-text' : 'text-text-3'} />
+            <span>{label}</span>
+            {count > 0 && <span className="font-mono text-[10px] font-normal text-text-4 tabular">{count}</span>}
+            {t === 'runs' && <RoutineRunsMark activity={activity} />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function RoutineCard({ routine: r, runCount, onEdit, onDelete, onShowRuns }: {
+  routine: RoutineView; runCount: number; onEdit(): void; onDelete(): void; onShowRuns(): void;
+}) {
   const update = useRoutinesStore((s) => s.update);
   const runNow = useRoutinesStore((s) => s.runNow);
   const project = useProjectsStore((s) => s.projects.find((p) => p.id === r.projectId));
   const account = useAccountsStore((s) => s.accounts.find((a) => a.id === r.accountId));
   const [running, setRunning] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const last = r.runs[0];
 
   const nextLine = !r.enabled ? 'Paused' : r.schedule.kind === 'manual' ? 'Runs when you press Run now' : r.nextRunAt !== undefined ? `Next run ${formatResetTime(r.nextRunAt)}` : 'No upcoming run';
@@ -151,28 +255,19 @@ function RoutineCard({ routine: r, onEdit, onDelete }: { routine: RoutineView; o
         <span data-testid="routine-next">{nextLine}</span>
       </div>
 
-      {last && (
-        <div className="flex flex-col gap-1.5 pl-11">
-          <div className="flex min-w-0 items-center gap-2">
-            <RunLine run={last} />
-            {r.runs.length > 1 && (
-              <button
-                type="button"
-                onClick={() => setHistoryOpen((o) => !o)}
-                aria-expanded={historyOpen}
-                className="ml-auto flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-text-3 hover:text-text"
-              >
-                History ({r.runs.length})
-                <ChevronDown size={12} aria-hidden className={cn('transition-transform duration-150', historyOpen && 'rotate-180')} />
-              </button>
-            )}
-          </div>
-          {historyOpen && (
-            <ul className="flex flex-col gap-1 border-t border-border-soft pt-1.5" aria-label={`Runs of ${r.name}`}>
-              {r.runs.slice(1).map((run) => (
-                <li key={run.id}><RunLine run={run} /></li>
-              ))}
-            </ul>
+      {(last || runCount > 0) && (
+        <div className="flex min-w-0 items-center gap-2 pl-11">
+          {last && <RunLine run={last} />}
+          {runCount > 0 && (
+            <button
+              type="button"
+              onClick={onShowRuns}
+              data-testid="routine-all-runs"
+              className="ml-auto flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium text-text-3 hover:text-text"
+            >
+              All runs ({runCount})
+              <ChevronRight size={12} aria-hidden />
+            </button>
           )}
         </div>
       )}

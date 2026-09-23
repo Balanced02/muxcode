@@ -23,7 +23,7 @@ import { SectionLabel } from '../ui/SectionLabel';
 import { Banner, EmptyState, Skeleton } from '../ui/Surfaces';
 import { DisconnectedAccountCard, LimitedDefaultsBanner } from './AvailabilityNotice';
 import { HomeRail } from './HomeRail';
-import { defaultAccountIssues, greetingFor, homeSubline, projectActivities, type ProjectActivity } from './homeModel';
+import { defaultAccountIssues, greetingFor, homeSubline, latestOwnSession, projectActivities, type ProjectActivity } from './homeModel';
 import { addDroppedFolders, addProjectPath, isFileDrag, looksLikeGitUrl, openNewProjectWithUrl, pickAndAddProject } from './projectActions';
 import { useGitSummaries, type GitSummary } from './useGitSummary';
 
@@ -108,7 +108,7 @@ function HomeMain({ now }: { now: number }) {
   const setNewWorkspaceOpen = useUiStore((s) => s.setNewWorkspaceOpen);
 
   const activities = useMemo(() => projectActivities(projects, summaries), [projects, summaries]);
-  const latest = useMemo(() => [...summaries].sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt)[0], [summaries]);
+  const latest = useMemo(() => latestOwnSession(summaries), [summaries]);
   const latestAlias = accounts.find((a) => a.id === latest?.accountId)?.alias;
   const issues = useMemo(() => defaultAccountIssues(accounts, usage, projects, settings, now), [accounts, usage, projects, settings, now]);
 

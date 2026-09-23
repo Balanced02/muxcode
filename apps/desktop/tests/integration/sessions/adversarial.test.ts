@@ -499,7 +499,8 @@ describe('usage.markActive', () => {
     await H.sm.stop(a.id);
     expect(calls.mock.calls).toEqual([[H.work.id, true]]);
     await H.sm.continueOn(b.id, H.personal.id, { mode: 'clean', acknowledgeCrossOrg: true });
-    await settled(b.id, 2);
+    // A clean continuation sends nothing, so there is no second turn to wait for: the target is active from the spawn.
+    await H.waitFor(() => H.state(b.id)?.phase === 'idle', 'the target to settle');
     expect(calls.mock.calls).toEqual([[H.work.id, true], [H.work.id, false], [H.personal.id, true]]);
     await H.sm.stop(b.id);
     expect(calls.mock.calls.at(-1)).toEqual([H.personal.id, false]);
@@ -507,12 +508,12 @@ describe('usage.markActive', () => {
 });
 
 describe('titles', () => {
-  it('a handoff never auto-titles an unnamed session with the summary or the clean start prompt', async () => {
+  it('a handoff never auto-titles an unnamed session: the summary does not, and a clean start has nothing to title with', async () => {
     const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
     await H.sm.continueOn(conv.id, H.personal.id, { mode: 'clean', acknowledgeCrossOrg: true });
-    await settled(conv.id, 1);
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle', 'the target to settle');
     expect(H.store.getConversation(conv.id)!.title).toBe('New session');
-    const transcript = H.store.latestSegment(conv.id)!.transcriptPath;
-    expect(readJsonl(transcript).some((r) => r.type === 'user')).toBe(true);
+    // Nothing was written at all, so the CLI never created the transcript.
+    expect(fs.existsSync(H.store.latestSegment(conv.id)!.transcriptPath)).toBe(false);
   });
 });

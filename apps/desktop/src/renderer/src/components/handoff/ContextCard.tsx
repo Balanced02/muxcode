@@ -123,7 +123,7 @@ export function ContextCard({ draft, preview, targetAlias, regenerateBlocked }: 
                 const inclusion = sectionInclusion(key, draft.included);
                 const inputId = `${bodyId}-${key}`;
                 return (
-                  <div key={key} className={cn('flex flex-col gap-[3px]', inclusion.state === 'dropped' && 'opacity-45')} data-inclusion={inclusion.state}>
+                  <div key={key} className={cn('flex flex-col gap-[3px]', inclusion.state === 'dropped' && 'opacity-70')} data-inclusion={inclusion.state}>
                     <label htmlFor={inputId} className="font-mono text-[9.5px] font-bold tracking-[0.06em] text-text-3">
                       {SECTION_LABELS[key]}
                       {inclusion.note && <span className="font-sans font-normal tracking-normal"> · {inclusion.note}</span>}

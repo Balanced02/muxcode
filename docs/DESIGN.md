@@ -19,6 +19,7 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 - **Sidebar** (see the reference below), top to bottom:
   1. A **New session** row (`+` icon, "New session", ⌘⇧N; it opens the New session popover for the current project) and a **Search** row (⌘F).
   2. **Project groups.** Header row: project name (12.5/500 text-3), collapsible. Hover actions: `+` (new session in this project), search/filter, and a sort/filter menu (recent / status / account). Right-click or `…` offers: Project settings (default account, allowed accounts), Reveal in Finder, Remove from MuxCode.
+     A session a routine started is not in its project's group (nor in search): it is listed on Routines › Runs (§6.11).
   3. **Session rows** under each group:
      - Leading status mark: grey dot = idle; green dot = running (subtle pulse); amber dot = awaiting you; amber hourglass = limited; branch icon (purple) = worktree session that is idle.
      - Title: 13 px, text when selected, text-2 otherwise, truncated with an ellipsis.
@@ -26,13 +27,30 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
      - Selected row: `chrome-selected` fill (`surface-3` in dark), radius 8.
      - Groups show 8 sessions and then "Show N more".
   4. An **"Add project…"** row at the end of the list (also: drop a folder onto the sidebar).
-  5. **Footer:** Accounts, Mission Control ⌘O, Settings ⌘,.
+  5. **Footer:** Accounts, Routines (§6.11), Mission Control ⌘O, Settings ⌘,.
 - **Session titles:**
   - Generated automatically: the CLI's `ai-title` for the session; before that exists, the first prompt trimmed to one line.
   - Renamable: double-click the title (sidebar row or session header), or choose Rename in the row's context menu. Enter saves; Esc cancels.
   - A user rename becomes a custom title that auto-titles never overwrite. It's persisted in MuxCode, and also written to the session through the CLI's `rename_session` control request when the session is live.
-  - Context menu on a session row: Rename, Switch account… (⌘⇧A), Open in terminal, Copy resume command, Archive, Remove worktree… (only for a worktree MuxCode created), Remove from MuxCode (app record only; never deletes transcripts).
-  - **Remove worktree…** opens a danger confirmation that names the folder and the branch that stays, then lists what is lost: "Uncommitted changes that are lost" and "Ignored files that are deleted too" (mono lists in a `surface-2` box, 160 px max, with counts). The action reads "Delete files and remove" when either list has entries, else "Remove worktree".
+  - Context menu on a session row: Rename, Switch account… (⌘⇧A), Open in terminal, Copy resume command, Archive, Remove worktree… (only for a worktree MuxCode created), Delete session and transcripts… (destructive: the record, what Claude keeps for the session on disk — transcripts, the subagent files beside them and the `file-history/` copies of the owner's own source files — and an app-created worktree). The Routines page's Runs rows have the same menu (§6.11).
+    **Archive is not a trapdoor.** It takes the session out of the sidebar and deletes nothing, so its notice names where it went — Settings › Storage › Archived (§6.18) — and that list is the only place it appears, with Restore and the same delete beside it.
+    **Delete asks about the working tree** rather than deciding: a worktree holds files the owner wrote, and `git worktree remove` takes the ignored ones without asking, so it is two radio cards (delete it too, recommended / keep it) plus a “Commit changes first” course when it has uncommitted changes.
+  - **Remove worktree…** opens a danger confirmation that names the folder and the branch that stays, then lists what is lost: "Uncommitted changes that are lost" and "Ignored files that are deleted too" (mono lists in a `surface-2` box, 160 px max, with counts). The action reads "Delete files and remove" when either list has entries, else "Remove worktree". It deletes the worktree only: the session and its transcripts stay.
+  - **Delete session and transcripts…** opens a danger confirmation titled "Delete “<session>”?". It asks `conversations.previewRemove` as it opens and keeps the action disabled until that answer is on screen — nothing may be deleted before the owner can see what goes; while it loads, two skeleton lines under the label "Checking what will be deleted", and a failure shows as inline error text with the action still disabled.
+  - **The lead paragraph says only what the preview reports**, because a dialog may not promise a deletion it is not going to make. First sentence: with something to delete, "This deletes the session from MuxCode, and deletes from disk <what> — everything listed below.", where `<what>` names only the parts the preview actually found, in this order: "its transcripts, with the subagent files beside them", "the copies Claude keeps of your own files before it edits them (`file-history/`)", "the rest of the files this session left in the profile", "its worktree". With nothing to delete it is just "This removes the session from MuxCode." The `file-history/` copies are always named apart from the transcripts: they are the owner's own source files, and calling them transcripts would be the untruth this dialog exists to avoid. Second sentence, the only place the dialog may promise the session is gone for good — it reads the preview's `blocked` kinds, because a transcript that stays is a session `claude --resume` still opens:
+    - transcripts go and **no** blocked entry is a transcript → "It can't be resumed afterwards — not here, and not from a terminal." (a worktree left behind does not withhold this: it does not make the session resumable).
+    - a blocked entry **is** a transcript → "Not every transcript can be deleted: the ones under “Left behind” stay on disk, so the session can still be resumed from a terminal.", or, when none of them can be deleted, "Its transcripts can't be deleted — they stay on disk, listed under “Left behind”, so the session can still be resumed from a terminal." Never the "can't be resumed" promise, and never an "on disk it was not found" line over paths the box below is listing.
+    - nothing was found for the session at all → "MuxCode found nothing on disk for this session."; something goes but no transcript was found → "No transcript of it was found to delete."
+    - while the preview is still loading, the only promise is "This removes the session from MuxCode. What else it deletes on disk is being checked first."
+
+    Every variant ends with "This can't be undone." Below the lead it names what the preview found, in the same mono `surface-2` list boxes as Remove worktree…:
+    - **"Transcripts that are deleted"** — one row per transcript, since every account handoff wrote its own under its own profile: the path with `~` for home, the account alias on the right, counted as "2 files · 274 KB" (file count · total size).
+    - **"Copies of your own files that are deleted"** — the preview's `fileHistory`: one row per `file-history/<sid>/` directory with its file count, counted in the header by total files. Its own box, never folded into the transcripts.
+    - **"Other files this session left in the profile"** — the rest of the per-session footprint the preview lists (the `<sid>/` sidecar, the `<sid>.*.json` state files, `tasks/<sid>/`, the tmp mirror).
+    - **The worktree**, when the preview reports one MuxCode created: "Its worktree `<path>` is deleted too. The branch `<branch>` stays.", followed by the same "Uncommitted changes that are lost" / "Ignored files that are deleted too" lists (or "The worktree has no changed or ignored files.").
+    - **"Left behind"** — every `blocked` entry of the preview, each with a reason a person can read (a worktree MuxCode didn't create, a transcript another session in MuxCode also uses, a file MuxCode could not delete). A dialog that quietly does less than it says is worse than one that does nothing.
+  - The action reads "Delete permanently" and calls `conversations.remove(id, { transcripts: true, worktree: { expected: preview.worktree } })`, asking for the worktree only when the preview found one that is actually removable. `expected` is the very `changedFiles`/`ignoredFiles` the owner just read, so the Mac can refuse when the worktree changed under them ("The worktree changed since you reviewed it"), exactly as Remove worktree… does. **A refusal or a part-way failure keeps the dialog open**, shows the message under the lists and reads the preview again, so what is on screen beneath the error is what is on disk now; the owner reads the changed lists and confirms again.
+  - **After it runs**, the notice says what actually happened, from the result of `conversations.remove` — never a fixed sentence. Everything deleted: success, "Deleted “<session>” and 4 files from disk". Nothing was on disk: success, "Removed “<session>” from MuxCode; it had nothing left on disk". Something survived: a **warn** notice, "Removed “<session>”, but 2 files could not be deleted", with each surviving path and its reason on the detail line. A removal that deleted nothing may never read as a clean success.
 - **Reference pattern (placeholder names):**
   ```text
   Harbor                          +  ⌕  ⇅
@@ -46,7 +64,7 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 **R2: every pane is resizable.**
 - **Sidebar:** width 200–420 px, default 248. Drag its right edge; double-click the edge to reset; dragging below 160 collapses it.
 - **Right panel:** width 280–640 px, default 360. Drag its left edge; dragging below 220 hides it.
-- **Right panel split** between Changes and the terminal dock: terminal height 120 px up to 75% of the panel, default 336. Drag the divider; double-click to reset; ⌘J toggles the dock.
+- **Right panel split** between Changes and two docks — the browser mirror above (§6.14; 120 px up to 75% of the panel, default 300, ⌘⇧J) and the terminal below it (120 px up to 75%, default 336, ⌘J). Terminal keeps the bottom so its muscle memory is untouched. Drag either divider; double-click to reset. Each dock collapses to its own 32 px header row (icon, name, the page's URL or the folder, chevron), and each steps aside on its own session tab — "In the Browser tab" / "In the Terminal tab" — rather than showing the same thing twice.
 - **Git tab and Files tab** (list | preview): list width 220–520, default 300.
 - **Sizes persist per window** (localStorage, wrapped in try/catch).
 - **Handle look:** a 1 px border line, with a 6 px invisible hit area and a `col-resize`/`row-resize` cursor. On hover or drag the line shows in `primary` at 40%. It is keyboard-accessible: focusable, with arrow keys moving it 10 px.
@@ -57,6 +75,15 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 - **Add a back affordance** at the top-left of the page toolbar: a ghost button "← Back to <last session title>" (or "← Back to sessions" when there is no previous session). It returns to the previous route.
 - **Keyboard:** ⌘O toggles Mission Control (from Mission Control it returns to the previous route). Esc returns to the previous route from Mission Control, Accounts and Settings when no overlay, input or menu is focused. ⌘[ is also "back".
 - **Router:** keep a small back stack in `uiStore` (the last 20 routes). Opening a card or a session pushes; Back pops. It never pops into the onboarding route.
+
+**R4: the dark ramp is re-tuned, and the whole UI can be scaled.**
+- **What it overrides:** the **Dark (design)** column in §2 is no longer the .pen file's dark palette. The owner's report was "color contrast isn't that great, a bit biting in the eyes", and both halves of that are literal: they pull in opposite directions, so the fix is two-directional. Where the .pen file and the §2 table disagree on a dark neutral, the table wins. Light is untouched apart from two places where its own
+  comments were provably wrong: the focus ring (see **Light theme**) and `on-primary-2`, the shortcut glyph on a primary button, now
+  4.62:1 on `primary` where it measured 2.89:1.
+- **The floor rises.** Muted text and borders were unreadable: `text-3` measured 3.78 / 3.57 / 3.34:1 on `bg` / `surface` / `surface-2` and `text-4` 2.71 / 2.56 / 2.39:1 — under WCAG AA, and under the bar the light theme already met. Now **text-3 3.34 → 5.10** and **text-4 2.39 → 3.62** on `surface-2`. `border` was 1.33:1 on `bg`, and `input-border` — the sole outline of a text field, a checkbox and a switch track — was 1.45–1.85:1, so a control had no visible edge at all.
+- **The ceiling softens.** `text` on `bg` measured 17.39:1. Near-white on near-black is the halation that bites, so the surfaces are lifted off near-black rather than the text dimmed into mud: **text on `bg` 17.39 → 13.84**, and on `terminal-bg` 17.73 → 14.60. No rung of the surface ladder is lost and six of its steps are wider than before.
+- **Unchanged:** `primary`, `primary-hover`, `primary-text`, `on-primary`, `success`, `warning`, `error`, `purple`, `blue`, the `-text` tones and the account colours. The hues were right; only the neutrals, the soft tints that sit on them, the `on-primary-2` glyph tone and the focus ring moved.
+- **Text size (⌘+ / ⌘− / ⌘0):** the whole interface scales between **90% and 150%** in seven steps. It is the window's page-zoom factor, not a font-size multiplier, so type, icons, borders, radii and the fixed title-bar and sidebar widths all move together (§3). Settings › Appearance gains a **Text size** row, and the palette gains Increase / Decrease text size and Actual size (§6.6, §7).
 
 ## 1. Where to look
 
@@ -82,43 +109,63 @@ To read exact spacing, colour or text from the file, use the pencil MCP tools **
 
 ## 2. Tokens
 
-The .pen file is dark, and dark is the default theme. The light theme is a first-class theme with its own values and a few light-only
-treatments (see **Light theme** below the table); it is not an inversion of dark. Settings › Appearance offers System / Light / Dark, and the
-palette's "Toggle theme" flips between light and dark (and saves that choice).
+The .pen file is dark, and dark is the default theme — but the **Dark (design)** column below no longer matches the .pen file: the dark ramp was
+deliberately re-tuned on owner feedback (§0 **R4**), and this table is what ships. The light theme is a first-class theme with its own values and a
+few light-only treatments (see **Dark theme** and **Light theme** below the table); it is not an inversion of dark. Settings › Appearance offers
+System / Light / Dark plus a **Text size** row (90%–150%, §3), and the palette's "Toggle theme" flips between light and dark (and saves that choice).
 
 | Token | Dark (design) | Light | Use |
 |---|---|---|---|
-| `bg` | `#0D0E10` | `#FAFAF9` | window background, conversation canvas |
-| `surface` | `#141518` | `#FFFFFF` | right panel, cards, home rail |
-| `chrome` | `#141518` | `#F3F3F0` | title bar and sidebar (dark: same as `surface`) |
-| `chrome-hover` / `chrome-selected` | `#1A1C20` / `#212328` | `#E9E9E5` / `#E3E3DE` | sidebar row hover / selected (dark: `surface-2` / `surface-3`) |
-| `surface-2` | `#1A1C20` | `#F2F2EF` | inputs (dark), chips, buttons (secondary), hover fills |
-| `surface-3` | `#212328` | `#E8E8E4` | hover/selected rows, pressed |
-| `terminal-bg` | `#0A0B0D` | `#FBFBFA` | terminal dock |
-| `border` | `#27292E` | `#E3E3DE` | panel dividers, card strokes |
-| `border-soft` | `#1F2126` | `#EDEDEA` | row separators |
-| `border-strong` / `input-border` | `#33363C` / `#3C4046` | `#D3D3CD` / `#C9C9C3` | modal and popover strokes / input and checkbox strokes |
-| `text` | `#F3F3F2` | `#1B1B19` | primary text |
-| `text-2` | `#96989D` | `#56575C` | secondary text, icons |
-| `text-3` | `#6B6E74` | `#6C6D72` | tertiary text, meta, shortcuts |
-| `text-4` | `#55585E` | `#848589` | shortcut glyphs, faint meta |
-| `primary` | `#D97757` | `#C8643F` | primary buttons, Claude mark, focus ring, active tab underline |
-| `primary-hover` / `primary-text` | `#E08565` / `#E09878` | `#D2714C` / `#A54C2B` | primary button hover / text in the primary hue |
-| `primary-soft` | `#33201A` | `#FBEAE3` | primary badge background, recommended option background |
+| `bg` | `#16181C` | `#FAFAF9` | window background, conversation canvas |
+| `surface` | `#202226` | `#FFFFFF` | right panel, cards, home rail |
+| `chrome` | `#202226` | `#F3F3F0` | title bar and sidebar (dark: same as `surface`) |
+| `chrome-hover` / `chrome-selected` | `#26282D` / `#2B2E33` | `#E9E9E5` / `#E3E3DE` | sidebar row hover / selected (dark: `surface-2` / `surface-3`) |
+| `surface-2` | `#26282D` | `#F2F2EF` | inputs (dark), chips, buttons (secondary), hover fills |
+| `surface-3` | `#2B2E33` | `#E8E8E4` | hover/selected rows, pressed |
+| `terminal-bg` | `#101216` | `#FBFBFA` | terminal dock |
+| `border` | `#4F5156` | `#E3E3DE` | panel dividers, card strokes |
+| `border-soft` | `#42444A` | `#EDEDEA` | row separators |
+| `border-strong` / `input-border` | `#64676D` / `#787C82` | `#D3D3CD` / `#8A8A84` | modal and popover strokes / input, select, checkbox, switch and radio strokes |
+| `text` | `#E3E3E2` | `#1B1B19` | primary text |
+| `text-2` | `#AFB1B6` | `#56575C` | secondary text, icons |
+| `text-3` | `#95989E` | `#6C6D72` | tertiary text, meta, shortcuts |
+| `text-4` | `#7B7E84` | `#848589` | shortcut glyphs, faint meta |
+| `primary` | `#D97757` | `#C8643F` | primary buttons, Claude mark, the dark focus ring, active tab underline |
+| `primary-hover` / `primary-text` | `#E08565` / `#E09878` | `#D2714C` / `#A54C2B` | primary button hover / text in the primary hue (and the light focus ring) |
+| `primary-soft` | `#3D2820` | `#FBEAE3` | primary badge background, recommended option background |
 | `success` | `#4E9F72` | `#1F7A4A` | connected, added lines, passing |
 | `warning` | `#C99A45` | `#8F6614` | awaiting you, paused, needs attention |
 | `error` | `#D65C5C` | `#C23B3B` | removed lines, failures, disconnect |
-| `purple` | `#8C7AE6` | `#6A55D0` | second account colour, running sessions |
+| `purple` | `#8C7AE6` | `#6A55D0` | second account colour, running sessions, the Ultracode sheen's second stop (§4) |
 | `blue` | `#5B8DEF` | `#2F6BD6` | links, info |
 | scrim | `rgb(8 9 11 / .72)` | `rgb(20 20 18 / .16)` | behind modals |
-| diff add bg | `#12261B`-ish (`success` at ~14%) | `success` at 12% over `terminal-bg`; row text `success-text` | diff rows |
-| diff del bg | `#2A1414`-ish (`error` at ~14%) | `error` at 12% over `terminal-bg`; row text `error-text` | diff rows |
+| diff add bg | `#16301F` (a fixed tint; row text `#8FD4AC`) | `success` at 12% over `terminal-bg`; row text `success-text` | diff rows |
+| diff del bg | `#2C1519` (a fixed tint; row text `#D99A9A`) | `error` at 12% over `terminal-bg`; row text `error-text` | diff rows |
+
+**One paint mixes two hues**, and only one: the Ultracode sheen (§4, §7) sweeps `primary` → `purple` on a fill and `primary-text` →
+`purple-text` on a label. It is a pairing of existing entries, not a new one — the palette gains nothing for it.
 
 **Account colours**, assigned in order and stored per account: `primary #D97757` (CL), `purple #8C7AE6` (CW), `success #4E9F72` (CC),
 `blue #5B8DEF` (CO), then `#C99A45`, `#D66BA0`. The account badge is a 2-letter uppercase monogram derived from the alias: `claude` → **CL**,
 `claude-work` → **CW**, `claude-client` → **CC**, `claude-ops` → **CO**. For other aliases, use the first letters of the first two words, or the first
 two letters of a single word. Monogram badges: 20–28 px rounded square (radius 6) or circle, 9–12 px 600-weight text on the account colour
 at ~18% with a 1 px stroke of the account colour at ~45%. Inline alias tags (C): a 2 px coloured left bar, then the mono alias.
+
+**Dark theme.** Dark carries the app, so it is held to a floor *and* a ceiling (§0 **R4**), on every surface a tone can actually land on:
+- **Contrast (WCAG AA):** `text-2` is at least 5.6:1, `text-3` at least 4.5:1 and `text-4` at least 3.2:1 on `bg`, `surface`, `surface-2`,
+  `chrome`, `surface-3`, `chrome-hover` **and** `chrome-selected` — a hovered or selected row included. (The light bullets below deliberately claim only the
+  first four: light's `text-3` measures 4.20:1 on `surface-3` and 4.01:1 on `chrome-selected`.) The worst case in the app is the
+  `surface-hover` fill, where the three tones still measure 6.15 / 4.56 / 3.24.
+- **A ceiling as well:** `text` is held **below 15:1** on `bg` and on `terminal-bg` (13.84 and 14.60). Near-white on near-black measured
+  17.39:1, and that halation is what "biting in the eyes" meant; the fix lifts the surfaces, it does not dim the text into mud.
+- **`input-border` is at least 3:1 in BOTH themes**, on every surface a control is drawn on (dark 3.14:1 at its worst, light 3.10:1). It
+  is the whole affordance of a text field, a select, an unchecked checkbox, a switch track and a radio — those have no fill of their own,
+  so WCAG 1.4.11 applies to the stroke. It is the one border token either theme holds to a ratio; light reached it late (§0 R4), having
+  drawn its fields with a `border-strong` hairline at 1.50:1.
+- **The other borders are dividers, not controls:** `border` (2.24:1 on `bg`), `border-soft` a visible step below it, and `border-strong`
+  (3.13:1 on `bg`) are held to "clearly visible" rather than to 3:1, so a card stroke separates without shouting.
+- **The surface ladder stays monotonic:** `terminal` → `bg` → `surface` → `surface-2` → `surface-3` → `surface-hover`, every rung a visible
+  step off the one below it, so depth still reads with the border off.
 
 **Light theme.** The light theme uses one warm-neutral ramp (the stone family, which sits well with the clay primary) and these rules:
 - **Frame:** the title bar and sidebar use the tinted `chrome` around a near-white canvas, like a macOS sidebar. Cards, the right panel and
@@ -133,16 +180,19 @@ at ~18% with a 1 px stroke of the account colour at ~45%. Inline alias tags (C):
 - **Fills get darker on hover and press, never lighter:** `surface-2` → `surface-3`. A light-only `hover:` class fixes any spot where a dark
   rule would lighten, such as the advanced-details row and the alias example chips.
 - **Controls:**
-  - Inputs and selects are white, with a `border-strong` hairline that goes to `input-border` on hover. This keeps them apart from the grey
-    secondary buttons. A disabled field goes back to `surface-2` with `text-2`, so a white box always means the field can be edited.
+  - Inputs and selects are white, with an `input-border` hairline that darkens to `text-3` on hover — the same pair dark uses, because
+    the stroke is the whole control (§0 R4). It was a `border-strong` hairline at 1.50:1, which is not an edge. This keeps them apart
+    from the grey secondary buttons. A disabled field goes back to `surface-2` with `text-2`, so a white box always means the field can
+    be edited.
   - The selected segment of a segmented control is a raised white pill with a 1 px shadow.
-  - An unchecked switch has a `border-strong` track and a white thumb with a shadow.
+  - An unchecked switch has an `input-border` track and a white thumb with a shadow.
 - **Account colours:** monograms mix a 14% tint (`--mux-account-fill-pct`) with text that takes the colour 36% toward black
   (`--mux-account-text-pct: 64%`). Every account colour reaches at least 5:1 at 8–12 px bold.
 - **Elevation:** a light scrim (16%) with two-layer shadows: a 1 px contact shadow plus a soft warm drop.
   - Modal: `0 1px 3px /.08, 0 24px 64px -12px /.28`.
   - Popover: `0 1px 2px /.06, 0 12px 32px -10px /.2`.
-- **Focus ring:** `primary` at 85% instead of 60%, which is at least 3:1 on white.
+- **Focus ring:** `primary-text` at 90%, which is at least 3.80:1 on every light surface, `chrome-selected` included (4.69:1 on white).
+  `primary` cannot carry the ring here: at 85% it measured 2.57:1 on `chrome-selected`, and even at 100% it only reaches 3.05:1 there.
 - **Warning outlines:** the disconnected-account row and ring use `warning` at 45% mixed into `border`, over `warning-soft`, instead of a
   heavy brown outline.
 
@@ -156,13 +206,18 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 | Onboarding and handoff title | 28–30 / 600 | text |
 | Page title (Accounts, greeting) | 22–24 / 600 | text |
 | Session title (header) | 13.5 / 600 | text |
-| Transcript body | 13.5 / 400, line-height 1.55 | `#DCDDDE` (text at ~90%) |
+| Transcript body | 13.5 / 400, line-height 1.55 | `#D2D3D4` (`transcript`) |
 | UI default (rows, buttons, inputs) | 13 / 500 | text or text-2 |
 | Secondary line (email, detail) | 12 / 400 | text-2 |
 | Section label (CONNECTED ACCOUNTS, ACCOUNT ACTIONS) | 10.5–11 / 600, uppercase, letter-spacing 0.06em | text-3 |
 | Meta (message count, context, time) | 11–11.5 / 400 | text-3 |
 | Mono: paths, aliases, branch, code, diffs, terminal | 11–11.5 / 400 (500 for emphasis) | text-2 / text |
 | Shortcut hints (⌘K, ⌘⇧A) | Mono 10.5–11, in a 6-radius `surface-2` pill with a border | text-3 |
+
+Every px size above is the interface at **100%**. ⌘+ / ⌘− scale it between 90% and 150% as the window's page-zoom factor, not as a font-size
+multiplier — so every size, icon, border and radius moves together (13.5 px transcript body is 16.2 px at 120%, and the 40 px title bar and
+248 px sidebar grow with it), and nothing has to be restated per step. The terminal's own font size (mono 11.5) is **not** multiplied
+separately: page zoom already scales the canvas xterm.js draws into, and scaling it twice would leave the dock the one pane out of step.
 
 ## 4. Components (from the design library)
 
@@ -209,6 +264,13 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - 14 px checkbox icons: success-tinted check for done, a primary spinner for in progress, an empty box for pending.
   - Label 13 px. In-progress rows get a right-aligned "in progress" in `primary`.
 - **Continuation divider:** a centred pill on a hairline, reading "⇄ Continued with `claude-work` · 18 min ago". The alias is mono, in the account colour.
+- **Cleared divider:** the same centred pill, with an eraser glyph instead of the ⇄ arrows, reading "Context cleared · 18 min ago" —
+  "Context cleared" in text-2, the time in text-4, **no alias and no account colour**. It is the seam `/clear` leaves (ARCHITECTURE
+  §5.8d): everything above it stays and Claude's context below it is empty. It comes from the same `account_switch` item as the
+  continuation divider, distinguished by its `cleared` flag rather than by both accounts happening to be the same — naming the account
+  here would describe a switch that did not happen. On the phone it is a `DividerRow` captioned "Context cleared", with the
+  accessibility label "Context cleared, the session carried on with an empty Claude context" and no timestamp, matching how the phone
+  already words "Context compacted" against the Mac's "Conversation compacted".
 - **Composer:**
   - `surface` card with `border`, radius 12.
   - Placeholder "Ask Claude to change something…" (13.5 text-3).
@@ -218,8 +280,15 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
     `/name` in Geist Mono 12.5/500 text, the argument hint in mono 11 text-4 (at most 160 px), and the description in 11.5 text-3 truncated;
     the highlighted row gets `surface-hover`. The list scrolls past 300 px. Empty states: "No commands match “/x”", or "Commands appear once
     the session has started". Tab or ↵ completes the name ("/compact "); ↵ on a fully typed name sends it. `/model`, `/effort` and
-    `/rename` with an argument change the session through MuxCode's own controls; `/clear` and `/exit` are not listed and are refused with a
-    toast. Output of local commands (/context, /usage) appears in the transcript as info notes rendered as Markdown (small headings, bold, tables)
+    `/rename` with an argument change the session through MuxCode's own controls, and so do `/clear`, `/reset` and `/new` — they clear the
+    session's Claude context in place (ARCHITECTURE §5.8d), leaving the seam divider above and an empty composer, and are listed in the menu
+    like any other command. `/effort` takes exactly what the control offers, **`ultracode` among them**: `/effort ultracode` is the top stop,
+    `/effort low` turns ultracode off just as dragging to Low does, `default` (or `auto`) is the model's default, and anything else is refused
+    with "Unknown effort level “x”. Use low, medium, high, xhigh, max, ultracode or default."
+    `/clear` is a **prefix**: anything typed after it is the next message and is sent into the fresh context, with
+    any attached chips, so "/clear now fix the header" is one keystroke rather than two and the clear never costs what was already written.
+    It is therefore the one command that still runs with chips attached. `/exit` is not listed and is refused with a toast. A clear is refused, with a toast, while a turn is running or
+    messages are queued behind one: those were written for what is on screen now. Output of local commands (/context, /usage) appears in the transcript as info notes rendered as Markdown (small headings, bold, tables)
     in the note's muted tone. While the menu fades out it keeps its own content.
   - **Message queue (MuxCode addition; ARCHITECTURE §5.8 · §6):** while Claude works the placeholder reads "Claude is working — ↵ queues a
     message, ⌘↵ interrupts and sends". Queued messages sit above the attachments as compact rows (26 px, radius 7, dashed `border-strong`,
@@ -252,20 +321,47 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
     start when the current task finishes."). The pending look clears the moment the restart runs. The same applies to the bypass-off drop.
 - **Model & effort popover** (MuxCode addition, the session-header model pill; ARCHITECTURE §5 header right · §6.1 · §5.8):
   - The header pill reads `<model> · <effort>` ("Opus (1M context) · High"), or just the model name when the model has no effort setting or
-    nothing is chosen; a chevron opens the popover.
-  - The popover lists the account's CLI models (name + description, the running model marked) and an **Effort control** — the levels the model
-    accepts as a segmented row, the rest disabled with a reason tooltip, plus a **Default** option — with a one-line note under it (the level's
-    description, or a warning when the org caps or the model lowers it).
+    nothing is chosen; a chevron opens the popover. While ultracode is on the effort half reads **Ultracode** ("Opus (1M context) · Ultracode")
+    rather than "Extra high", because that is the choice the owner made.
+  - The popover lists the account's CLI models (name + description, the running model marked) and an **Effort control** — a horizontal
+    **dragger**, not a row of pills: effort is a scale, so it gets a scale. Seven stops in order — **Default · Low · Medium · High ·
+    Extra high · Max · Ultracode** — evenly spaced along a 4 px `inset` rail (a 1 px `border` hairline inside it) that fills in `primary`
+    up to the thumb, inside a 20 px press area the full width of the popover body (≈310 px at the 340 px popover, so ≈49 px between stops).
+    The thumb is a 14 px `primary` disc with a 2 px `elevated` halo and a soft drop shadow; the stops are 3 px dots, `border-strong` beyond
+    the thumb and `on-primary` at 45% inside the fill, so the passed ones read through it. Thumb and fill glide 150 ms ease-out on a click
+    or a key, and move with the finger while dragging.
+    A **section row above the track** carries the label on the left (`type-section`, so the popover reads "EFFORT"; a caller may pass its own
+    — the New session popover passes that field's label, §6.4) and the current choice's **full name** on the right (11.5 px semibold,
+    `text-2`), and only the two **ends** are named under the track — "Default" and "Ultracode", 10.5 px `text-4`, the Ultracode end dimming
+    with its stop on a model that cannot run it.
+    Nothing is abbreviated any more: **Med / X-high / Ultra are gone**, and the full name is what the value row, the tooltips, the pill, the
+    palette and the note all say. Under it all, the same one-line note as before (the level's description, what ultracode does, or a warning
+    when the org caps or the model lowers it).
+    Levels the model does not accept stay **visible as dimmed ticks** the thumb skips — never removed, so the scale keeps its shape — and
+    hovering any stop names it over its description or its reason, two lines ("Max" / "Max isn't available for Haiku"). A model with **no**
+    effort setting dims the whole track and parks the thumb on Default; it is not a control to drag.
+    It is one **slider**, not seven tab stops: the thumb takes focus (the 2 px focus ring, §7), ←/↓ and →/↑ move one *reachable* stop,
+    Home/End go to the ends, and a slider's ends are ends — no wrap. Pressing anywhere on the track jumps to the nearest reachable stop and
+    starts a drag that keeps tracking past the popover's edge, parking on Default or Ultracode when it runs past either end.
   - **"Use a specific model…" row** (MuxCode addition, at the bottom of the model list): a row that reveals a small text input (radius 6,
     `surface-2` fill, `input-border` hairline, mono value) with the muted helper "e.g. claude-opus-4-8". A non-empty, trimmed id runs that model
     verbatim (`--model <id>`) — for a model the CLI accepts but does not advertise. The header pill then names that model: its catalog name when
     the list has that exact id ("Opus 4.8"), else the id as typed (`claude-opus-4-8`) — never a same-family entry such as "Opus (1M context)" —
     and no model row shows the check.
-  - **Ultracode row** (below the Effort control): a toggle switch labelled **Ultracode** with the muted 11.5 caption "xhigh effort + workflow
-    orchestration". On (`primary`) forces the Effort control to show xhigh; the row is **disabled** (dimmed, switch off) with the tooltip
-    "Needs an xhigh-capable model" when the session's model is not xhigh-capable. Flipping it is optimistic; if the account lacks workflows or
-    the model can't run it, a `warning` toast explains ("Ultracode needs workflows enabled and an xhigh-capable model on this account") and the
-    switch falls back.
+  - **Ultracode choice** (the **top stop** of the Effort dragger — on the phone, the last row of the Thinking sheet, §6.17 — not a control of
+    its own): picking it runs extra-high effort with workflow orchestration, and stores both; its one-line description, in the tooltip and in
+    the note under the control, is "Extra high effort with workflow orchestration". Picking any level (or Default) turns it off again — there
+    is nothing else to switch.
+    It is the one choice that is **more than a level**, so it is the one choice that says so: while Ultracode is the current choice the filled
+    track, the thumb and the value label carry a slow animated **gradient sheen** — `primary` → `purple` and back (§2; the `-text` tones for
+    the label, clipped to the glyphs, the fill tones for the track and thumb), one image width swept over 3.2 s, linear, looping — the way
+    Claude Code's own CLI shimmers the word. No other state of the control animates, and nothing else in the app uses the sweep. Under
+    `prefers-reduced-motion` the sweep **stops** rather than speeding up: the gradient freezes at one position and stays a legible static
+    primary→purple band, in both themes (§7).
+    The stop is a **dimmed tick** with the tooltip "Ultracode / Needs an xhigh-capable model" when the session's model is not xhigh-capable —
+    the end label under it dims with it — and a stored ultracode preference on such a model renders as its plain level, never as a thumb
+    parked on Ultracode. Picking it is optimistic; if the account lacks workflows or the model can't run it, a `warning` toast explains
+    ("Ultracode needs workflows enabled and an xhigh-capable model on this account") and the choice falls back.
 - **Usage popover** (MuxCode addition, on the composer account chip; ARCHITECTURE §6 · §5.8; like Claude Code `/usage`):
   - The composer account chip (the `● claude-work` AccountLabel) is a button; clicking it opens a popover anchored **above** the chip (fade +
     4 px rise, Esc closes, focus handling like the other popovers).
@@ -292,7 +388,7 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - Body: Geist Mono 11.5 with ANSI colours tuned to the tokens.
   - The dock starts its shell only once it stays on screen (a moment after the session opens), so clicking through sessions starts no shells; a shell of a session nobody shows or uses for 15 minutes is closed and a fresh one starts when the dock shows that session again.
 - **Modal** (switcher, palette):
-  - 620 px wide, `#191B1F` (elevated) with a `#33363C` stroke, radius 12, a large soft shadow, over a `rgb(8 9 11 / .72)` scrim (the .pen values).
+  - 620 px wide, `#24262B` (`elevated`) with a `#64676D` (`border-strong`) stroke, radius 12, a large soft shadow, over a `rgb(8 9 11 / .72)` scrim. The two fills are the .pen structure at the re-tuned dark values (§0 **R4**); the scrim is unchanged.
   - Search header row: icon, 15 px input, and a context chip on the right.
   - Footer hint bar: `↑↓ Navigate`, `↵ Select`, `esc Close` in text-3 with small key pills.
 
@@ -302,7 +398,7 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 ┌ TitleBar 40 ─────────────────────────────────────────────────────────────────────────────────────┐
 ├ Sidebar 248 ─────┬ Main (flex) ───────────────────────────────────────┬ Right panel 360 (toggle) ─┤
 │ Search ⌘F   38   │ Header 52: title / meta · model · Session account   │ Changes header 40         │
-│ Workspace groups │ Toolbar 36: Chat Files Git Tasks Agents Terminal·MCP│ File list (scroll)        │
+│ Workspace groups │ Toolbar 36: Chat Files Git Tasks Agents Term Browser│ File list (scroll)        │
 │  sessions…       │ Conversation (scroll; padding 20×28; gap 22)        │ Commit box                │
 │ + New session    │  max text width ~760                                │ Terminal dock (resizable) │
 │ Footer: Accounts │ Composer ~96                                        │                           │
@@ -310,8 +406,8 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 └──────────────────┴─────────────────────────────────────────────────────┴───────────────────────────┘
 ```
 
-- **Resizing:** follow R2. **Collapsing:** the sidebar collapses with the title-bar toggle. The right panel can be hidden (⌘⇧C) and hides automatically below 1180 px width.
-- **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count.
+- **Resizing:** follow R2. **Collapsing:** the sidebar collapses with the title-bar toggle. The right panel can be hidden (⌘⇧C) and hides automatically below 1180 px width. That 1180 px is **CSS px**, so it moves with the text size (§3): at 120% a 1360 px window measures 1133 CSS px and the right panel auto-hides. That is intended — it is exactly the layout the window would get if it were dragged that narrow at 100%.
+- **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count. The **Browser** tab (app-window icon, the browser chip's) is last, ⌘7, and carries no count — a tab count would read as unread work when it is only how many pages the agent has open. **Below 860 px of toolbar** every tab but the selected one drops to its icon — the label goes `sr-only`, not away, so the tab keeps its accessible name and its tooltip: seven labelled tabs plus the browser chip and the MCP indicator do not fit a main column near its 520 px floor, and a row that still names where you are beats one that names nothing.
 - **MCP indicator** (right of the toolbar): a plug icon, "3 MCP servers", "from claude-work" in text-3, and a chevron that opens a popover listing servers with status.
 - **Browser chip** (MuxCode addition, left of the MCP indicator; §6.13, §6.14): an app-window icon, the label 11 (max 140, truncated), a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style. With an agent browser profile: the profile's 7 px colour dot and its name, the dot for its Chrome; otherwise "Chrome" while Claude in Chrome is on (the dot for its connection) or "Browser", dashed and muted, when both are off.
 - **Agents pill** (MuxCode addition, left of the MCP indicator): shown whenever any non-ambient background task is running — a small `primary` spinner and mono "3 agents · 1 workflow" (TUI wording), even while the session's main phase is idle. Clicking it opens the Agents tab. Hidden when nothing runs. See §6.1.
@@ -427,6 +523,12 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
   - Title "New session in Harbor · ~/Projects/harbor" and a Session name input.
   - **Worktree:** checkbox "Create git worktree", then a mono branch input `session/<slug>` with "from main" on the right.
   - **Account for this session:** a select showing monogram, alias and "2 MCP servers · linear, github".
+  - **Model**, then **Effort** — the same seven-stop dragger the session picker uses (Default · Low · Medium · High · Extra high · Max ·
+    Ultracode, §4), the field's own label row naming the current choice in full on the right ("Effort" · "Extra high") and only the two ends
+    named under the track. The whole control is dimmed and inert until an account is picked. Under it, the same one-line note: what ultracode
+    does, what the model lacks, or nothing — so the field is a line taller on an Ultracode pick than on a plain level. An Ultracode pick (the
+    top stop, with the same sheen) starts the session with ultracode on; without a pick the session takes `settings.defaultEffort`, which has
+    no ultracode counterpart.
   - Info: "Sessions in the same project can run on different accounts. MCP servers come from the account you pick here."
   - Buttons: Cancel and **Create session ⌘↵**.
 
@@ -448,9 +550,10 @@ inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
 - **Search input.** A context chip on the right shows the session title and account.
 - **Sections:**
   - **ACCOUNTS:** Switch account for this session ⌘⇧A (meta `claude-work → claude`); Continue session with another account (meta "carries local context"); Add Claude account ("OAuth"); Rename account alias.
-  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt.
+  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show the browser ⌘⇧J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt.
   - **WORKSPACES:** Open workspace — <name> (mono path); New workspace ⌘N; Mission Control ⌘O.
-  - **APP:** Accounts, Settings ⌘,, Toggle theme.
+  - **APP:** Accounts, Settings ⌘,, Toggle theme; Increase text size ⌘+, Decrease text size ⌘−, Actual size ⌘0 (meta: the current
+    percentage, reading "90% — smallest" / "150% — largest" at the ends of the ladder, where running the command is a no-op).
 - **Footer:** "✱ 10 commands" on the left; on the right "↵ Run", "⌘↵ Run in new session" and "esc Close".
 
 ### 6.7 Accounts (C `GGacX` + B `SPkXQ`)
@@ -496,11 +599,23 @@ A section in Settings, in the design language (no .pen artboard).
 ### 6.11 Routines (MuxCode addition; ARCHITECTURE §6, §5.17, TF 5.11)
 A page in the design language (no .pen artboard), modelled on Claude Code Desktop's scheduled tasks: prompts MuxCode runs on a schedule
 while it is open, each run in a new session.
-- **Sidebar:** a **Routines** row (calendar-clock icon) after Accounts, with the number of active routines as its trailing count (none when 0).
-  The command palette has a "Routines" command. The page has the Back button and Esc / ⌘[ like Accounts.
+- **Sidebar:** a **Routines** row (calendar-clock icon) after Accounts. It is selected on the Routines page and on a routine run's session,
+  since that session is in no project group. Its trailing slot is the amber "awaiting" dot while a routine's session waits on you, else the
+  green pulsing dot while one runs (R1's session marks; the count is the label and tooltip: "1 routine run awaiting you", "2 routine runs
+  running"), else the number of active routines (none when 0). A limited run doesn't mark the row. The command palette has a "Routines"
+  command. The page has the Back button and Esc / ⌘[ like Accounts.
+- **Where runs are listed:** each run starts a new session, and that session is listed on the **Runs** tab only. It is not in its
+  project's sidebar group or the sidebar search, not in Home's project rows or their session counts, and not in the project overview, and
+  it never makes its project the default for New session. Mission Control still shows it: a run waiting on a permission must be seen there.
+  Archiving or deleting the run's session while it is on screen returns to the Runs tab.
 - **Header:** "Routines" (page title) with "2 active of 3 · MuxCode runs them while it's open, each run in a new session" and a primary
-  **+ New routine**.
-- **Empty state:** calendar-clock tile, "No routines yet", "Save a prompt and when to run it — every weekday at 9:00 AM, every hour, or on a
+  **+ New routine**, on both tabs.
+- **Tabs** under the header, over a bottom hairline, in the session toolbar's tab look (26 px pills, radius 7, a 13 px icon and a 12 px
+  label; the active one `surface-3` at 600): **Routines** (calendar-clock) and **Runs** (history), each with its count in mono 10 `text-4`
+  (Runs counts its rows; none at 0, and none until the session summaries have loaded). Runs also shows the sidebar row's awaiting or running
+  dot. ←/→, Home and End move between them. `#/routines` is the Routines tab and `#/routines/runs` the Runs tab; switching tabs is not a
+  Back step, so Back from a session opened on Runs returns to Runs.
+- **Empty state** (Routines tab): calendar-clock tile, "No routines yet", "Save a prompt and when to run it — every weekday at 9:00 AM, every hour, or on a
   cron schedule. A slot missed while MuxCode was closed runs once when it opens again.", primary **New routine**.
 - **Routine card** (surface card, one per routine, `aria-label` = its name):
   - Left: a 32 px tile with the calendar-clock icon, `primary` when active, `text-4` when paused. Then the name 13.5/600 (a neutral
@@ -511,8 +626,37 @@ while it is open, each run in a new session.
     project" / "Removed account" when gone), and the next run: "Next run 9:00 AM", "Paused", "Runs when you press Run now" or "No upcoming run".
   - Latest run line: a status icon (success ✓ started, `text-4` ⃠ skipped, error ⚠ didn't start), "Started" / "Skipped" / "Didn't start",
     the time · "Scheduled" / "Caught up" / "Run now", the reason truncated with a tooltip ("claude-work is limited · resets 2:00 PM"), and a
-    `primary` **Open session** link. **History (N) ⌄** on the right expands the older runs in the same format.
+    `primary` **Open session** link. **All runs (N) ›** on the right (11.5/500 `text-3`, `text` on hover) opens the Runs tab filtered to
+    this routine.
+- **Runs tab:** every run of every routine in one list, whatever the project.
+  - A pill-size select: "All routines" plus each routine that has runs (a deleted routine's runs appear only under "All routines"). The
+    filter is kept when you open a run and come back.
+  - Sections **Running now** (only when a run awaits you, is limited or runs: awaiting first, then limited, then running) and **Earlier**
+    (newest first). Each is a section label with its count over a bordered `surface` list with `border-soft` dividers.
+  - Row (at least 54 px, padding 8×14): the leading mark — R1's session marks for running, awaiting, limited and idle, a `text-4` ⃠ for
+    skipped, an `error` ⚠ for didn't start, a hollow `text-4` ring for a session that was archived or removed. Then the title 13/500,
+    truncated (the session's title, else the routine's name), and a second line in 11.5 `text-3`: "Morning PR summary · Harbor · claude-work
+    · Scheduled · Sep 17 9:00 AM" (routine · project · account · Scheduled / Caught up / Run now · time; "Deleted routine", "Removed
+    project" and "Removed account" stand in for what is gone). A skipped or failed run adds its reason on a third line in 11.5 `text-2`,
+    truncated with a tooltip. Trailing, the status in 11.5/500: "Running" (success), "Awaiting you" and "Limited" (warning), "Idle" and
+    "Skipped" (`text-3`), "Didn't start" (`error-text`), "Archived or removed" (`text-4`). A row with a session opens its chat (`surface-2`
+    on hover, a trailing chevron). It also has the sidebar session row's menu (§0 R1: Rename, Switch account…, Open in terminal, Copy resume
+    command, Archive, Remove worktree… for a worktree MuxCode created, Delete session and transcripts…), because the Runs tab is the only
+    list that session is in. The menu opens from a 24 px ⋯ after the chevron ("More actions for <title>"; shown on hover, on keyboard focus
+    in the row, while its menu is open and while the row is being renamed; the row stays `surface-2` while the menu is open) and from
+    right-click or Shift+F10 on the row. Rename edits the title in place, as in the sidebar (F2 too; Enter saves, Esc cancels, blur saves);
+    a row that moves between Running now and Earlier while it is renamed keeps what was typed. Archive and Delete use the sidebar's
+    notices and dialogs. Afterwards the row reads "Archived or removed", or disappears for a deleted routine's run, and the page stays on
+    Runs. A run without a session has no menu.
+  - **Empty:** calendar-clock tile, "No runs yet", "Each run starts a new session. Runs are listed here, not under their project.", and
+    a primary **New routine** only when there are no routines.
+  - **Loading:** the rows join run records with the session summaries. Until those have loaded, the tab shows a skeleton (a section-label
+    bar over a 162 px block), and neither the Runs tab nor a card's "All runs (N)" shows a count. No started run is called "Archived or
+    removed" before its session could be looked for. If they failed with nothing loaded: the error empty state (error tile) "Couldn't load
+    sessions", the error text, and a secondary **Try again**.
 - **Delete:** a danger confirmation "Delete “Morning PR summary”?", "It won't run again. Sessions from earlier runs stay.", **Delete routine**.
+  Those sessions stay on the Runs tab, named "Deleted routine". So do the older sessions of a routine deleted or renamed before runs were
+  tagged, when only the activity log still names them.
 - **Run now** that is skipped or fails shows a warn notice with the reason ("The routine was skipped" · "claude-work needs to be connected
   again").
 - **New / Edit routine dialog** (560 px, centred; "MuxCode runs it on schedule while the app is open. Each run starts a new session."):
@@ -521,13 +665,27 @@ while it is open, each run in a new session.
   - A 2 × 2 grid: **Project**, **Account** (defaults: the project's default account, else the app default), **Model** ("Account default" plus
     the account's models; changing the account resets it) and **Permission mode** (Bypass only when allowed in Settings or already set). Under
     it in 11.5 `text-3`: "A run stops at a permission prompt until you answer it, so pick a mode that lets the routine do its work unattended."
+  - **Project** can be a project MuxCode doesn't have yet. The select lists MuxCode's projects under "Projects"; then "On this Mac": up to 8
+    recent repositories that are not projects yet (the folder name, its `~` path as the description); then, after a separator, the actions
+    **Choose a folder…** (folder icon) and **Clone a repository…** (branch icon). A folder is added to MuxCode only on Create / Save. Until
+    then the trigger shows its name, and a line under the grid, above the permission-mode hint (11.5 `text-3`, the full path as its
+    tooltip), reads "“tempo” will be added to MuxCode when you create the routine." ("…when you save the routine." when editing). A chosen
+    folder that already is a project selects that project; cancelling the folder picker changes nothing. **Clone a repository…** opens New
+    project stacked over the dialog, locked to cloning: it has no Add a folder / Clone from Git URL switch, and its description reads "Clone
+    a repository to this Mac." (the title stays "New project"). The clone becomes the routine's project and you stay in the dialog (the
+    clone is already in MuxCode, so Cancel doesn't undo it). Closing New project (Cancel, Esc, or after the clone) puts focus back on the
+    Project select. Typing on the closed Project select never runs Choose a folder… or Clone a repository…. A failed add is an error notice
+    ("Couldn't add the project"): the dialog stays open and nothing is created. Cancel adds no folder. With no projects at all the dialog
+    still works: choose a folder.
   - **Schedule:** a segmented control Manual / Hourly / Daily / Weekdays / Weekly / Cron (default Weekdays at 09:00). Daily, Weekdays and
     Weekly show a time input (Weekly also a day select, default Monday); Hourly an "At minute" number (0–59); Cron a mono input with the hint
     "5 fields in local time: minute hour day-of-month month day-of-week (e.g. */30 * * * * for every 30 minutes)".
   - A live preview line in 12 `text-2`: "Weekdays at 9:00 AM · next run 9:00 AM", "Runs only when you press Run now." for Manual, or the
     validation error in `error-text` (`role="alert"`, e.g. "“MON” isn't valid in the day of week field").
-  - Actions: **Cancel** and primary **Create routine** / **Save**, disabled until the name, instructions, project, account and schedule are
-    valid. A failed save keeps the dialog open with an error notice.
+  - Actions: **Cancel** and primary **Create routine** / **Save**, disabled until the name, instructions, project (or a folder to add),
+    account and schedule are valid. A failed save keeps the dialog open with an error notice. While it saves, Cancel and the Project select
+    are disabled and Esc or a click outside doesn't close the dialog. If the page closes it after a folder was added but before the routine
+    was saved, a warn notice says so ("Added tempo, but the routine wasn't created").
 
 ### 6.12 Files tab editor (MuxCode addition; ARCHITECTURE §6, §5.12)
 The Files tab is the session folder's tree beside a code editor (Monaco, VS Code's editor), so a file can be changed without another app.
@@ -590,8 +748,22 @@ profile opens pages already signed in, in its own tabs, and asks once per site. 
     "Opening Chrome…" / "Open for signing in. Click Done signing in when you've finished." / the error in `error-text` (selectable) /
     "Chrome opens when Claude needs a page.";
   - "Allowed this session: `calendar.example.com, staging.harbor.example.com`" 11.5 text-3 (sites mono) when any;
-  - **Sign in to sites…** (secondary sm, log-in icon; while signing in it brings the window back) and, while open, **Close Chrome** (ghost
-    sm), or while signing in **Done signing in** (primary sm: quits that Chrome, which keeps running on macOS after its window closes).
+  - **Sign in to sites…** (secondary sm, log-in icon; while signing in it brings the window back); **Hide window** / **Show window**
+    (secondary sm, eye-off / eye icon) whenever the profile's Chrome is open **and** has a window — a headless profile ("Show window" off in
+    Settings) has none, and the button is absent rather than disabled; and, while open, **Close Chrome** (ghost sm), or while signing in
+    **Done signing in** (primary sm: quits that Chrome, which keeps running on macOS after its window closes).
+  Hiding minimises the window to the Dock; the agent goes on working, unaffected. Showing restores it **without** bringing Chrome to the
+  front: the owner asked to see the window, not to be taken out of what they were doing. Neither is stored — a Chrome that starts again
+  starts showing.
+- **Browser tab (⌘7; ARCHITECTURE §5.19a):** the page the agent is on, live, inside MuxCode — so the browser can stay hidden and still be
+  watched. A page line above (app-window icon, the title 12/500, the URL mono 11.5 text-3 truncating, and "tab 2/3" mono 11 text-4 on the
+  right when the session has more than one), then the frame itself: `surface-2` behind it, 12 px of padding, the picture centred with the
+  page's own aspect, a `border` and the card radius. It follows whatever tab the session makes current, and an animated pointer shows where
+  each action lands.
+  It is **read-only** — a picture, not a browser. Nothing in it is clickable, and it says so by never showing a cursor or a hover state.
+  Empty states, both at panel size: no profile → app-window-off, "No agent browser", "Give this session a browser profile from the browser
+  chip in the toolbar, and its pages show up here."; a profile but no page yet → "Nothing to show yet", "This appears as soon as the session
+  opens a page. Chrome starts when Claude first needs one."
   No profiles: "No profiles yet." with **Create one in Settings** (secondary sm).
 - **Transcript:** connecting or disconnecting restarts the session with a system note ("Restarting session to connect the agent browser";
   during a task "The agent browser changes when the current task finishes."). Steps are tool rows with the app-window icon, verb "Browser"
@@ -644,9 +816,22 @@ copy must never soften them: the six digits are **compared, not secret**; the ca
   lands where the owner is looking. Four states, because all four happen:
   - **Waiting:** the QR (`remote-qr`) at 240 px with the 4-module quiet zone, **always dark-on-white in both themes** (a QR inverted for dark mode is
     one a camera struggles with), drawn in the renderer from `RemotePairingInvite.url` — no image crosses IPC. Under it "Scan it with MuxCode on your
-    phone. This code works for **1:24**.", then "Or type `192.168.1.24:7845` into the app on your phone." in 11.5 `text-3`, then a `surface-2` note:
-    "Don't show this code on a screen share, and don't pair on a network you don't control. It only works on this network, and only for the next
-    minute and a half." The QR re-renders on the live address if the Mac's address changes mid-window (§2.2); the key and the psk in it never change.
+    phone. This code works for **1:24**."
+    Then the fallback for a camera that cannot read the code, in a `surface-2` box (`remote-pair-link`): "If the camera can't read it" 12/500 with a
+    ghost sm **Copy link** (`remote-copy-link`, copy icon) on the right, "Paste this link into MuxCode on your phone, under **Pair a device › Enter
+    the code's link**. It is the same code the camera reads, written out. An address on its own cannot pair — that field is in the phone's Settings,
+    for moving a phone you have already paired to a new address." in 11.5 `text-3`, and the link itself (`remote-pair-url`) selectable, wrapping, mono
+    11/17 on `inset`. **It is the link and never a bare `host:port`**: pairing needs this Mac's static key and the one-time psk, both of which exist
+    only in the link, and the phone's manual entry refuses an address for that reason — an address line here would send the owner down a path the
+    phone closes. The address for an *already paired* phone is the listener's state line behind this dialog, and the phone changes it in its own
+    Settings. The button reads **Copied** for 1.8 s, and **Couldn't copy** if the clipboard write was refused, because a button that claims a copy
+    that did not happen is worse than no button.
+    Then a `surface-2` note: "Don't show this code on a screen share, and don't pair on a network you don't control. It only works on this network,
+    and only for the next minute and a half. The link carries this Mac's key and a one-time secret, so copying it hands both to the clipboard, where
+    every app on this Mac can read them — copy it when the phone is ready to paste, and it is spent either way when the code runs out." The clipboard
+    sentence is not decoration: the QR is only on screen, the clipboard is a place the secret is left behind, and the owner is told which risk they
+    are taking. The QR and the link are one string (`pairingUrlFor`), so they cannot drift; both re-render on the live address if the Mac's address
+    changes mid-window (§2.2), and the key and the psk in them never change.
   - **A device has scanned it:** a `surface-2` card with the device name 13/500 over "iOS · MuxCode 1.0.3 (42) · connected from `192.168.1.31`" —
     the address is what a LAN gives us in place of the relay's observed region. Then the six-digit field (`remote-sas`): mono 22/0.34em, 190 × 46,
     digits only, **never masked and never called a password**, labelled "Your phone is showing six digits. Type them here. They aren't a password and
@@ -721,6 +906,14 @@ full-width call to action and 44 pt in a row of them.
   the card: `error` at 6 % under a 40 % hairline, the payload's mono in `error`, and the affirmative becomes a **hold** rather than a tap.
 - **Transcript.** A user turn is a `surface-2` bubble; an assistant turn is bare `transcript` text on the background, and that contrast is the column's
   whole rhythm. Rows sit a uniform 18 apart. An account handoff is a centred caption between two hairlines — a seam, not a message.
+- **The Thinking sheet is one list** — the same seven choices the Mac's effort control offers (§4), in the same order, but a **list and not a
+  dragger**: a bottom sheet is thumb-sized rows, and a 4 px rail dragged with a fingertip is not. The model's default, then the levels that
+  session's model accepts, then **Ultracode** — no switch under it. Ultracode is always drawn: on a model that cannot do extra-high effort the row stays, dimmed, with
+  the lock line "This session's model cannot do extra-high effort, so ultracode is not available for it.", because a control that disappears
+  leaves the owner guessing (REMOTE.md §9). A row whose pick would *change* ultracode — Ultracode itself, and any level while ultracode is on —
+  is greyed with the ultracode channel's own reason when that capability is not armed, so the reason sits on the row rather than in a note
+  underneath. The composer's thinking chip reads "Ultracode" when it is on and the model can run it, else the effective level, else
+  "Default thinking" (a chip is read on its own, without the sheet's title beside it).
 - **Three deliberate departures from the canvas**, each because the canvas is a still and the app is not. The plan card shows the real
   `ExitPlanMode` answer set (`matchingExitPlanModeSuggestions`) rather than the canvas's simplified Deny/Allow. The danger button is worded per tool
   kind ("Hold to run it") rather than a flat "Hold to allow". And a diff's counts are computed from the patch, so the canvas's `+3 −1` renders as the
@@ -729,9 +922,43 @@ full-width call to action and 44 pt in a row of them.
   list, a send that failed, the age of the last sync — stays, in the same language. They are what separates an honest client from a spinner, and
   `REMOTE.md` §5.3 is why each one has to name itself rather than spin.
 
+### 6.18 Settings › Storage (MuxCode addition; ARCHITECTURE §5.8c · §6)
+A section in Settings, in the design language (no .pen artboard), between Remote control and Appearance. It exists because the app used to keep two
+things and show neither: a session you archived, and the Claude transcripts on disk that nothing in MuxCode leads you to. Both are answered here, and
+both rows are written to the same rule — **say what is on disk, in bytes, before saying it is safe.**
+- **Section** (`storage-section`, label "Storage", the count and total on the right: "2 sessions · 1.4 MB"). Two rows in the bordered card.
+- **"Sessions nothing in MuxCode claims"** / "Transcripts and the files beside them, in the Claude profiles MuxCode manages, that no session in MuxCode
+  lists and that nothing is writing to. Deleting them is permanent: they do not go to the Trash." → **Review…**.
+- **"Archived sessions"** / "Archiving takes a session out of the sidebar and stops it. Nothing on disk is touched, so this is the only list it appears
+  in — restore it, or delete it and its transcripts for good." Then one row per archived session, newest `archivedAt` first: the title, a mono meta line
+  (project · account · "Archived Sep 11" · size, or **"Transcript gone"** when no transcript is left, never "0 B"), a secondary **Restore** and an `…`
+  menu with Reveal folder and a destructive **Delete session and transcripts…** that opens the same preview-gated dialog the sidebar does.
+  Restore's notice is "Restored “<title>”" / "It's back in the sidebar. Nothing was started." ("It's back on Routines › Runs. Nothing was started."
+  for a routine's run, which the sidebar doesn't list; §6.11). A session reappearing could otherwise read as one that had started working again.
+- **The review dialog** (`stale-sessions`, wide 720, centred). Four things are load-bearing:
+  - **The counts, out loud**, under the lead paragraph: "312 sessions on disk across 3 profiles. MuxCode lists 271, 3 are open in another Claude Code
+    right now, and 38 are unclaimed." Without that sentence a scan that could not read a directory looks exactly like a clean disk. A truncated scan and
+    an unreadable directory each get their own Banner.
+  - **Nothing is ever preselected** — not by age, not by size, not "all". A select-all checkbox goes `indeterminate` as rows are ticked; the footer reads
+    "38 sessions selected · 1.2 GB" and the danger action names the count: **Delete 38 sessions…**.
+  - **"Older than 30 days" | "All"** is a `SegmentedControl`, and the copy never suggests otherwise: it filters the view, and age is never a reason a row
+    may be deleted.
+  - **A row that cannot be deleted says why**, in warning colour, with its checkbox disabled and its reason from `blocked` on the label — never absent,
+    never silently unticked. Rows carry a reason chip: "Nothing claims it" (neutral) or "Leftover files" (warning).
+- **The confirmation** (`remove-stale`) is RemoveSessionDialog's voice and its `RemovalList` boxes, plus the one difference: "MuxCode has no record of any
+  of them, so nothing in the app changes. They can't be resumed afterwards — not here, and not from a terminal. This can't be undone, and the files do
+  not go to the Trash." Its notice reports what really happened — deleted, deleted-but-not-all, or nothing left to delete — never one fixed sentence.
+
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
 - Streaming text appears without layout jumps. Tool rows show a small spinner while running.
+- **The two named loops** are `animate-shimmer` (`mux-shimmer`, an opacity pulse for placeholder and pending states) and **`mux-sheen`**
+  (3.2 s linear infinite): a gradient twice the element's width swept by one image width, so it loops seamlessly. It is offered as two
+  utilities, `sheen-fill` for a surface and `sheen-text` for a label (`background-clip: text`), and has exactly one caller: the Ultracode
+  choice of the effort dragger (§4). Nothing else in the app sweeps.
+- **`prefers-reduced-motion`** turns transitions off entirely and clamps every animation to 1 ms. A 1 ms *infinite* sweep would flicker
+  rather than stop, so `sheen-fill` / `sheen-text` are the one exception: an unlayered media rule sets `animation-name: none` and pins
+  `background-position`, leaving a still primary→purple gradient that still reads (a `background-clip: text` label may never go blank).
 - **Global shortcuts:**
 
   | Shortcut | Action |
@@ -742,10 +969,13 @@ full-width call to action and 44 pt in a row of them.
   | ⌘N | New workspace |
   | ⌘F | Search sessions |
   | ⌘J | Toggle terminal |
+  | ⌘⇧J | Toggle the browser panel (§6.14) |
   | ⌘⇧C | Toggle right panel |
   | ⌘O | Mission Control |
   | ⌘, | Settings |
-  | ⌘1…5 | Chat / Files / Git / Tasks / Terminal |
+  | ⌘+ / ⌘− | Increase / decrease text size — the whole UI, 90%–150% in 7 steps (held down, it keeps stepping; the ladder clamps) |
+  | ⌘0 | Actual size (100%) |
+  | ⌘1…6 | Chat / Files / Git / Tasks / Terminal / Agents |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
   | ⌘↵ | While a turn runs: interrupt it and send the message |
   | ⌘S | Files tab editor: save the file |
@@ -753,4 +983,5 @@ full-width call to action and 44 pt in a row of them.
   | ↑ | In an empty composer: take queued messages back for editing; otherwise, on the first row: the previous message sent (⌃P too) |
   | ↓ | While browsing sent messages, on the last row: the next one, then the draft again (⌃N too) |
   | esc | Interrupt when focused in a running session (queued messages return to the composer) |
-- **Focus ring:** 2 px `primary` at 60% with a 1 px offset.
+- **Focus ring:** 2 px with a 1 px offset — `primary` at 78% in dark (3.12:1 at its worst), `primary-text` at 90% in light (3.80:1 at its
+  worst). 60% of `primary` measured under 3:1 on every dark surface, and in light `primary` at 85% measured 2.57:1 on `chrome-selected` (§2).

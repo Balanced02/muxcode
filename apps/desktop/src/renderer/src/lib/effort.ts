@@ -3,7 +3,7 @@
 // the same rule main uses when it starts a process (@shared/effort).
 
 import type { AccountModel, EffortLevel, LiveSessionState } from '@shared/models';
-import { clampEffort, effortLabel, supportedLevelsFor } from '@shared/effort';
+import { clampEffort, effortChoiceOf, effortLabel, supportedLevelsFor, type EffortChoice } from '@shared/effort';
 
 export interface EffortView {
   /** Levels the model accepts on this account, lowest first ([] = the model has no effort setting). */
@@ -72,4 +72,13 @@ export function ultracodeView(o: {
   const view: UltracodeView = { supported, requested, on: !!on };
   if (applied !== undefined) view.applied = !!applied;
   return view;
+}
+
+/**
+ * The choice the effort control shows (Default · a level · Ultracode): ultracode when it is on AND the session's model can run it —
+ * a stored preference on an xhigh-incapable model renders as a plain level — else the effective level. Both views already prefer
+ * reality over the stored request (the running CLI's applied state, then what was sent), so this only joins them.
+ */
+export function effortChoice(effort: Pick<EffortView, 'supported' | 'effective'>, ultracode: Pick<UltracodeView, 'on'>): EffortChoice {
+  return effortChoiceOf({ effort: effort.effective, ultracode: ultracode.on, supported: effort.supported });
 }

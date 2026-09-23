@@ -7,7 +7,7 @@
 // finishes), checks the connection again, lists the connected browsers (pick the one to use when there are several) and says how to connect
 // one.
 
-import { AppWindowMac, ChevronDown, ExternalLink, LogIn, RotateCw } from 'lucide-react';
+import { AppWindowMac, ChevronDown, Eye, EyeOff, ExternalLink, LogIn, RotateCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { BrowserProfile, BrowserProfileStatus } from '@shared/browser';
 import type { Account, AgentBrowserSessionState, ChromeBrowser, ChromeSessionState } from '@shared/models';
@@ -266,7 +266,8 @@ function AgentBrowserBody({ profiles, profile, status, agent, sites, onSelect }:
 }) {
   const openToSignIn = useBrowserStore((s) => s.openToSignIn);
   const stop = useBrowserStore((s) => s.stop);
-  const [busy, setBusy] = useState<'signin' | 'stop'>();
+  const setWindowVisible = useBrowserStore((s) => s.setWindowVisible);
+  const [busy, setBusy] = useState<'signin' | 'stop' | 'window'>();
 
   if (profiles.length === 0) {
     return (
@@ -281,6 +282,15 @@ function AgentBrowserBody({ profiles, profile, status, agent, sites, onSelect }:
     setBusy(kind);
     try {
       await (kind === 'signin' ? openToSignIn(id) : stop(id));   // the store reports its own failure as a notice
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const toggleWindow = async (id: string, visible: boolean) => {
+    setBusy('window');
+    try {
+      await setWindowVisible(id, visible);
     } finally {
       setBusy(undefined);
     }
@@ -314,6 +324,19 @@ function AgentBrowserBody({ profiles, profile, status, agent, sites, onSelect }:
             <Button size="sm" variant="secondary" icon={LogIn} loading={busy === 'signin'} disabled={!!busy} onClick={() => void run('signin', profile.id)}>
               Sign in to sites…
             </Button>
+            {/* Only a running, non-headless Chrome has a window to show or hide — `windowVisible` is absent for every other state. */}
+            {status.windowVisible !== undefined && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={status.windowVisible ? EyeOff : Eye}
+                loading={busy === 'window'}
+                disabled={!!busy}
+                onClick={() => void toggleWindow(profile.id, !status.windowVisible)}
+              >
+                {status.windowVisible ? 'Hide window' : 'Show window'}
+              </Button>
+            )}
             {(status.state === 'running' || status.state === 'starting') && (
               <Button size="sm" variant="ghost" loading={busy === 'stop'} disabled={!!busy} onClick={() => void run('stop', profile.id)}>Close Chrome</Button>
             )}

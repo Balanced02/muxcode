@@ -36,7 +36,7 @@ import { SessionControlsRow } from '../../src/components/session/SessionControls
 import { SessionMenu } from '../../src/components/session/SessionMenu';
 import { SwitchSheet } from '../../src/components/session/SwitchSheet';
 import { Composer, type NativeCommand } from '../../src/composer/Composer';
-import { sessionControls, type ControlContext } from '../../src/session/controls';
+import { effortPickSteps, sessionControls, type ControlContext } from '../../src/session/controls';
 import { LiveRemote } from '../../src/session/live';
 import { useAccess, useCatalogue, useConversation, useRemoteStatus, useRemoteStore, useSummary } from '../../src/session/remote';
 import { buildRows, type TranscriptRow } from '../../src/session/rows';
@@ -163,14 +163,27 @@ function SessionView() {
     router.back();
   }, [api, conversationId, router]);
 
-  /** `/model`, `/effort` and `/rename` typed into the composer run through the same controls the sheets use. */
+  /** `/model`, `/effort`, `/clear` and `/rename` typed into the composer run through the same controls the sheets use. */
   const runNativeCommand = useCallback(
     async (action: NativeCommand) => {
       if (action.kind === 'model') return setModel(action.model);
-      if (action.kind === 'effort') return setEffort(action.effort);
+      // `/effort <choice>` makes the sheet's own ordered pick (effortPickSteps), so a typed level turns ultracode off just as
+      // tapping that row does, and `/effort ultracode` is the Ultracode row.
+      if (action.kind === 'effort') {
+        for (const step of effortPickSteps(action.choice, { ultracode: conversation?.ultracode })) {
+          if (step.kind === 'effort') await setEffort(step.level);
+          else await setUltracode(step.on);
+        }
+        return;
+      }
+      // The composer's send gate is `conversations:send`, so this channel's own refusal has to be thrown here to be seen.
+      if (action.kind === 'clear') {
+        if (!controls.clearContext.enabled) throw new Error(controls.clearContext.reason ?? 'Not available from this phone.');
+        return api?.conversations.clearContext(conversationId, action.message ? { message: action.message } : undefined);
+      }
       return rename(action.title);
     },
-    [setModel, setEffort, rename],
+    [api, conversationId, controls, conversation?.ultracode, setModel, setEffort, setUltracode, rename],
   );
 
   // Phase 4 put a banner here saying a request was waiting and that the answer happened at the Mac. It is gone: the card below
@@ -326,6 +339,9 @@ function SessionView() {
             cwd={conversation?.cwd ?? ''}
             {...(live ? { live } : {})}
             connected={connected}
+            // `conversations.open` keeps working on an archived session, and `conversation.updated` is always streamed to a paired
+            // device, so this gate flips live when the Mac archives or restores underneath the screen.
+            {...(conversation?.archived ? { archived: true } : {})}
             controls={controls}
             api={api}
             draft={draft}
@@ -356,6 +372,7 @@ function SessionView() {
         {...(conversation?.effort !== undefined ? { effort: conversation.effort } : {})}
         {...(live?.effort?.applied !== undefined ? { applied: live.effort.applied } : {})}
         {...(conversation?.ultracode !== undefined ? { ultracode: conversation.ultracode } : {})}
+        {...(live?.ultracode?.applied !== undefined ? { appliedUltracode: live.ultracode.applied } : {})}
         effortControl={controls.effort}
         ultracodeControl={controls.ultracode}
         onPickEffort={setEffort}

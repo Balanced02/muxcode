@@ -11,13 +11,13 @@ import Shield from 'lucide-react-native/icons/shield';
 import type { ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
-import { effortLabel } from '@shared/effort';
+import { effortChoiceLabel } from '@shared/effort';
 import { MODE_META } from '@shared/permissionModes';
 import type { AccountModel, EffortLevel, PermissionMode } from '@shared/models';
 
 import { useTheme } from '../../theme';
 import { Text } from '../Text';
-import type { ControlState, SessionControls as Controls } from '../../session/controls';
+import { currentEffortChoice, type ControlState, type SessionControls as Controls } from '../../session/controls';
 
 export interface SessionControlsProps {
   controls: Controls;
@@ -38,7 +38,11 @@ export function SessionControlsRow({
 }: SessionControlsProps) {
   const theme = useTheme();
   const modelName = models?.find((m) => m.value === model)?.displayName ?? model ?? 'Default model';
-  const thinking = ultracode ? 'Ultracode' : effort ? effortLabel(effort) : 'Default thinking';
+  // The thinking chip reads whatever the sheet behind it would show as chosen — "Ultracode" when it is on *and* this session's
+  // model can run it, else the effective level — so a stored preference the model cannot honour never shows up as the value.
+  // "Default thinking" rather than the sheet's bare "Default": a chip is read on its own, without the sheet's title beside it.
+  const choice = currentEffortChoice({ models, model, effort, ultracode });
+  const thinking = choice === null ? 'Default thinking' : effortChoiceLabel(choice);
 
   return (
     <ScrollView

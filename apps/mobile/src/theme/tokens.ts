@@ -89,7 +89,9 @@ export interface ColourTokens {
   diffDelText: string;
   diffContext: string;
   diffGutter: string;
-  // the focus ring, already mixed (DESIGN §7: primary at 60 %, 85 % in light so it stays ≥ 3:1 on white)
+  // The focus ring, already mixed (DESIGN §7). Dark is primary at 78 %; light cannot use primary — at 85 % it measured 2.57:1 on
+  // chromeSelected, and even at 100 % it only reaches 3.05:1 there — so light rings in primary-text at 90 %. Both clear WCAG
+  // 1.4.11's 3:1 on every surface of their theme.
   focus: string;
 }
 
@@ -110,62 +112,72 @@ export interface AccountBadgeMix {
   textPercent: number;
 }
 
+// The dark ramp was re-tuned (DESIGN §0 R4), and this file follows globals.css value for value. Two moves at once: the floor
+// came off near-black — at L ≈ 0.005 the +0.05 term in the WCAG formula swamps the luminance term, which is why nothing could
+// sit between the old surfaces and the text and why every border was invisible — and the ceiling came out of the halation zone,
+// because near-white on near-black measured 17.39:1 and that is what glares. The brand and status hues, `onPrimary`, and every
+// `-text` tone are untouched.
 const DARK: ColourTokens = {
-  bg: '#0D0E10',
-  surface: '#141518',
-  surface2: '#1A1C20',
-  surface3: '#212328',
-  surfaceHover: '#24262C',
-  elevated: '#191B1F',
-  elevatedFooter: '#141518',
-  terminal: '#0A0B0D',
-  inset: '#0F1013',
-  toolCard: '#101114',
+  bg: '#16181C',
+  surface: '#202226',
+  surface2: '#26282D',
+  surface3: '#2B2E33',
+  surfaceHover: '#2E3036',
+  elevated: '#24262B',
+  elevatedFooter: '#1D1F23',
+  terminal: '#101216',
+  inset: '#191B20',
+  toolCard: '#1C1E22',
   scrim: 'rgba(8, 9, 11, 0.72)',
-  chrome: '#141518',
-  chromeHover: '#1A1C20',
-  chromeSelected: '#212328',
+  chrome: '#202226',
+  chromeHover: '#26282D',
+  chromeSelected: '#2B2E33',
 
-  border: '#27292E',
-  borderSoft: '#1F2126',
-  borderStrong: '#33363C',
-  inputBorder: '#3C4046',
+  // Only `inputBorder` is a control affordance — the sole outline of a field, an unchecked box, a switch track — so only it is
+  // held to 3:1 on every surface (3.14 at worst). The other three are dividers, held to "clearly visible" instead.
+  border: '#4F5156',
+  borderSoft: '#42444A',
+  borderStrong: '#64676D',
+  inputBorder: '#787C82',
 
-  text: '#F3F3F2',
-  text2: '#96989D',
-  text3: '#6B6E74',
-  text4: '#55585E',
-  transcript: '#DCDDDE',
+  text: '#E3E3E2', // 13.84 on bg (was 17.39), 14.60 on terminal
+  text2: '#AFB1B6', // ≥ 6.15 on every dark surface
+  text3: '#95989E', // ≥ 4.56 (was 2.99–3.78)
+  text4: '#7B7E84', // ≥ 3.24 (was 2.15–2.71)
+  transcript: '#D2D3D4',
 
   primary: '#D97757',
   primaryHover: '#E08565',
-  primarySoft: '#33201A',
+  primarySoft: '#3D2820',
   primaryText: '#E09878',
   onPrimary: '#1C0E07',
-  onPrimary2: '#7A4A2E',
+  onPrimary2: '#3C2417', // 4.62 on primary (was 2.36)
   onPrimaryLabel: '#FFFFFF',
   success: '#4E9F72',
-  successSoft: '#12241A',
+  successSoft: '#1A2E22',
   successText: '#7FC79B',
   warning: '#C99A45',
-  warningSoft: '#1A1815',
-  warningBorder: '#332F22',
+  warningSoft: '#262219',
+  warningBorder: '#3D3829',
   warningText: '#D8B26A',
   error: '#D65C5C',
-  errorSoft: '#261517',
+  errorSoft: '#301D1F',
   errorText: '#E38C8C',
   purple: '#8C7AE6',
   purpleText: '#B6ADF0',
   blue: '#5B8DEF',
 
-  diffAdd: '#0F2117',
+  diffAdd: '#16301F',
   diffAddText: '#8FD4AC',
-  diffDel: '#220F11',
+  diffDel: '#2C1519',
   diffDelText: '#D99A9A',
-  diffContext: '#84878D',
-  diffGutter: '#44474D',
+  diffContext: '#9A9DA3',
+  // The renderer writes this as `var(--mux-text-4)`, the same structure the light theme uses; RN has no var(), so it is the
+  // literal text-4 tone and must be changed with it.
+  diffGutter: '#7B7E84',
 
-  focus: alpha('#D97757', 60),
+  // 60 % measured 2.66–2.91:1 across the dark surfaces, under WCAG 1.4.11; 78 % is 3.12:1 on surfaceHover, its worst case.
+  focus: alpha('#D97757', 78),
 };
 
 // The light theme is designed in its own right, not an inversion: a warm-neutral (stone) ramp behind the clay primary, tinted
@@ -174,6 +186,8 @@ const LIGHT_TERMINAL = '#FBFBFA';
 const LIGHT_SUCCESS = '#1F7A4A';
 const LIGHT_ERROR = '#C23B3B';
 const LIGHT_PRIMARY = '#C8643F';
+// Named because it is used twice: the text tone in the primary hue, and the focus ring (see `focus` below).
+const LIGHT_PRIMARY_TEXT = '#A54C2B';
 
 const LIGHT: ColourTokens = {
   bg: '#FAFAF9',
@@ -195,7 +209,7 @@ const LIGHT: ColourTokens = {
   border: '#E3E3DE',
   borderSoft: '#EDEDEA',
   borderStrong: '#D3D3CD',
-  inputBorder: '#C9C9C3',
+  inputBorder: '#8A8A84', // 3.47 white · 3.32 bg · 3.10 surface2 — the one border token held to 3:1, as in DARK above
 
   text: '#1B1B19',
   text2: '#56575C',
@@ -206,9 +220,9 @@ const LIGHT: ColourTokens = {
   primary: LIGHT_PRIMARY,
   primaryHover: '#D2714C',
   primarySoft: '#FBEAE3',
-  primaryText: '#A54C2B',
+  primaryText: LIGHT_PRIMARY_TEXT,
   onPrimary: '#1C0E07',
-  onPrimary2: '#5A2F18',
+  onPrimary2: '#241104', // 4.62 on primary (was 2.89, under even the large-text floor)
   onPrimaryLabel: '#1C0E07',
   success: LIGHT_SUCCESS,
   successSoft: '#E4F2E9',
@@ -232,7 +246,9 @@ const LIGHT: ColourTokens = {
   diffContext: '#56575C',
   diffGutter: '#848589',
 
-  focus: alpha(LIGHT_PRIMARY, 85),
+  // `primary` cannot carry the ring in light: at 85 % it measured 2.57–3.15:1 across the light surfaces — under 3:1 at its worst
+  // (chromeSelected), and only 3.05:1 there even at 100 %. `primary-text` at 90 % is 3.80:1 there and 4.69:1 on white, same hue.
+  focus: alpha(LIGHT_PRIMARY_TEXT, 90),
 };
 
 export const colours: Readonly<Record<ThemeName, ColourTokens>> = Object.freeze({ dark: DARK, light: LIGHT });

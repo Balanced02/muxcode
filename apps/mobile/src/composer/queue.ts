@@ -7,7 +7,13 @@
 // Pure TypeScript: no React, no React Native. Every string here is what the owner reads, and the tests assert them.
 
 import type { PromptAttachment, QueuedMessage, SessionPhase } from '@shared/models';
+import { ARCHIVED_MESSAGE } from '@shared/models';
 import { plural } from '@shared/format';
+
+// The Mac's own refusal, from the package both surfaces share, so the phone cannot drift from it. The point of saying it here at all
+// is that the composer refuses BEFORE the round trip rather than after (REMOTE.md §3.3).
+export { ARCHIVED_MESSAGE };
+
 
 /** Everything the decisions below depend on. A snapshot, so the same inputs always give the same button. */
 export interface ComposerConditions {
@@ -15,6 +21,8 @@ export interface ComposerConditions {
   connected: boolean;
   /** `LiveSessionState.phase`, or undefined when the session has no process (a cold session sends and starts one). */
   phase?: SessionPhase;
+  /** `Conversation.archived`. An archived session is read-only on the Mac, not merely hidden from its lists (REMOTE.md §3.3). */
+  archived?: boolean;
   /** A permission request is waiting. The card answers it; the composer must not look like the way to. */
   awaitingPermission?: boolean;
   /** A call this composer made is still in flight. */
@@ -37,11 +45,15 @@ export function hasContent(c: ComposerConditions): boolean {
 /**
  * Why the composer cannot send at all, in the owner's words, or undefined when it can.
  *
- * Order matters: the connection first, because everything else is a fact about a Mac this phone cannot currently reach, and a
- * limit before a switch, because a limited session is why a switch is happening.
+ * Order matters: the connection first, because everything else is a fact about a Mac this phone cannot currently reach; then the
+ * archive, because a session that is put away is not in any of the states the phase describes; and a limit before a switch,
+ * because a limited session is why a switch is happening.
  */
 export function sendBlocker(c: ComposerConditions): string | undefined {
   if (!c.connected) return 'Not connected to your Mac.';
+  // Before the phase, not after it: an archived session that is also `limited` must not be told to continue on another account,
+  // because `continueOn` refuses an archived session with this very sentence — a second dead end one round trip further on.
+  if (c.archived === true) return ARCHIVED_MESSAGE;
   switch (c.phase) {
     case 'limited':
       return 'This account has hit its limit. Continue on another account to carry on.';

@@ -20,8 +20,8 @@ export const fieldBoxClass = (o: { invalid?: boolean; size?: 'sm' | 'md' } = {})
   cn(
     // Light: fields are white with a stronger hairline, so they read as editable next to grey secondary buttons (DESIGN §2).
     'flex w-full items-center gap-2 rounded-input border bg-surface-2 px-3 transition-colors duration-150 light:bg-surface',
-    'focus-within:border-primary hover:border-border-strong light:hover:border-input-border focus-within:hover:border-primary',
-    o.invalid ? 'border-error' : 'border-border light:border-border-strong',
+    'focus-within:border-primary hover:border-text-3 focus-within:hover:border-primary',
+    o.invalid ? 'border-error' : 'border-input-border',
     o.size === 'sm' ? 'h-[33px]' : 'h-[38px]',
     // Light: a disabled field drops back to the grey fill, so a white box always means editable.
     'light:has-[input:disabled]:border-border light:has-[input:disabled]:bg-surface-2',
@@ -111,8 +111,8 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
         aria-describedby={error || hint ? `${id}-msg` : undefined}
         className={cn(
           'selectable w-full resize-y rounded-input border bg-surface-2 px-3 py-2.5 text-[13px] leading-relaxed text-text outline-none transition-colors duration-150 light:bg-surface',
-          'placeholder:text-text-3 hover:border-border-strong light:hover:border-input-border focus:border-primary focus:hover:border-primary',
-          error ? 'border-error' : 'border-border light:border-border-strong',
+          'placeholder:text-text-3 hover:border-text-3 focus:border-primary focus:hover:border-primary',
+          error ? 'border-error' : 'border-input-border',
           'light:disabled:border-border light:disabled:bg-surface-2 light:disabled:text-text-2',
           mono && 'font-mono text-[12px]',
           textareaClassName,

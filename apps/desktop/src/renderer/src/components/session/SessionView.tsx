@@ -15,6 +15,7 @@ import { sessionTasks, useSessionEntry, useSessionStore } from '../../state/sess
 import { useUiStore } from '../../state/uiStore';
 import { useUsage } from '../../state/usageStore';
 import { AgentsTab } from './agents/AgentsTab';
+import { BrowserView } from './browser/BrowserView';
 import { TerminalView } from '../terminal/TerminalView';
 import { Button } from '../ui/Button';
 import { EmptyState, Skeleton } from '../ui/Surfaces';
@@ -200,6 +201,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           {tab === 'tasks' && <TasksTab tasks={tasks} loading={loadingItems} />}
           {tab === 'agents' && <AgentsTab conversationId={conversationId} />}
           {tab === 'terminal' && <TerminalView conversationId={conversationId} kind="shell" variant="tab" />}
+          {tab === 'browser' && <BrowserView conversationId={conversationId} variant="tab" />}
         </div>
       </div>
     </SessionChatProvider>

@@ -13,7 +13,8 @@ const TAIL_BYTES = 64 * 1024;          // the CLI re-appends title/last-prompt m
 const CONCURRENCY = 16;
 export const UNTITLED_SESSION = 'Untitled session';
 
-interface Profile { configDir: string | null; accountId: string; dir: string }
+/** One managed profile on disk. Exported because it is the ONE correct enumeration: distinct resolved dirs, first account wins. */
+export interface Profile { configDir: string | null; accountId: string; dir: string }
 interface Candidate { profile: Profile; sessionId: string; file: string; mtimeMs: number; size: number; fileKey: string }
 
 function isErrno(err: unknown, ...codes: string[]): boolean {
@@ -54,7 +55,16 @@ export class TranscriptIndex {
     this.accounts = o.accounts;
   }
 
-  /** One entry per distinct profile dir on disk (the default profile is <home>/.claude). The first account wins. */
+  /**
+   * One entry per distinct profile dir on disk (the default profile is <home>/.claude). The first account wins.
+   *
+   * Public as `profileRoots()` because a storage sweep has to enumerate profiles the same way a scan does: two accounts can point at one
+   * dir, and counting it twice would report every transcript in it twice and offer it for deletion twice.
+   */
+  profileRoots(): Profile[] {
+    return this.profiles();
+  }
+
   private profiles(): Profile[] {
     const seen = new Set<string>();
     const out: Profile[] = [];
@@ -139,6 +149,80 @@ export class TranscriptIndex {
       console.warn(`[TranscriptIndex] scanProject: listing the newest ${SCAN_MAX_SESSIONS} sessions; ${overflow + unread} older transcript(s) not listed`);
     }
     return found;
+  }
+
+  /**
+   * Every transcript under every managed profile, whatever project it belongs to — `scanProject` without its two filters (no slug match
+   * on the directory name, no "the recorded cwd is inside this project" test). It is what a storage review needs and a project view
+   * never did: the sessions nobody claims are exactly the ones no project path would lead you to.
+   *
+   * `keep` decides which ids are worth reading: the head/tail read is the expensive part, so it is paid only for the rows that will be
+   * shown. Everything else is kept from `scanProject`: the `dev:ino` dedupe (one file reached through two profiles is listed once),
+   * batched concurrency, the bounded head/tail read, and newest-first order.
+   *
+   * Every filesystem error is still swallowed per directory, so the counts come back with it: `onDisk` is what was seen, `truncated`
+   * says the cap was hit, and `unreadable` names the directories that could not be listed — an empty answer must not read as "nothing".
+   */
+  async scanAll(o: { keep(sessionId: string, file: string): boolean; limit?: number }): Promise<{
+    sessions: DiscoveredSession[]; onDisk: number; truncated: boolean; unreadable: { path: string; reason: string }[];
+  }> {
+    const limit = Number.isInteger(o.limit) && (o.limit as number) > 0 ? (o.limit as number) : SCAN_MAX_SESSIONS;
+    const unreadable: { path: string; reason: string }[] = [];
+    const readdirReporting = async (dir: string): Promise<import('node:fs').Dirent[]> => {
+      try {
+        return await fsp.readdir(dir, { withFileTypes: true });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'ENOENT') unreadable.push({ path: dir, reason: code === 'EACCES' ? 'MuxCode is not allowed to read it.' : `MuxCode could not read it (${code ?? 'unknown error'}).` });
+        return [];
+      }
+    };
+
+    const perProfile = await Promise.all(this.profiles().map(async (profile) => {
+      const root = path.join(profile.dir, 'projects');
+      const dirs = (await readdirReporting(root)).filter((d) => d.isDirectory() || d.isSymbolicLink());
+      const perDir = await Promise.all(dirs.map(async (d) => {
+        const dir = path.join(root, d.name);
+        const out: Candidate[] = [];
+        for (const f of await readdirReporting(dir)) {
+          if (!f.name.endsWith('.jsonl') || f.name.startsWith('agent-')) continue;
+          if (!f.isFile() && !f.isSymbolicLink()) continue;
+          const file = path.join(dir, f.name);
+          try {
+            const st = await fsp.stat(file);
+            if (!st.isFile()) continue;
+            out.push({ profile, sessionId: f.name.slice(0, -'.jsonl'.length), file, mtimeMs: st.mtimeMs, size: st.size, fileKey: st.ino ? `${st.dev}:${st.ino}` : file });
+          } catch {
+            /* vanished or unreadable */
+          }
+        }
+        return out;
+      }));
+      return perDir.flat();
+    }));
+
+    const seenFiles = new Set<string>();
+    const all: Candidate[] = [];
+    for (const c of perProfile.flat()) {
+      if (seenFiles.has(c.fileKey)) continue;
+      seenFiles.add(c.fileKey);
+      all.push(c);
+    }
+    const onDisk = all.length;
+    const wanted = all.filter((c) => o.keep(c.sessionId, c.file));
+    wanted.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    const truncated = wanted.length > limit;
+
+    const found: DiscoveredSession[] = [];
+    let next = 0;
+    while (next < wanted.length && found.length < limit) {
+      const batch = wanted.slice(next, next + CONCURRENCY);
+      next += batch.length;
+      // No project to test the cwd against here, so `describe` is called with the recorded cwd's own root: it only has to parse.
+      const results = await Promise.all(batch.map((c) => this.describe(c, '/')));
+      for (const r of results) if (r && found.length < limit) found.push(r);
+    }
+    return { sessions: found, onDisk, truncated, unreadable };
   }
 
   private async describe(c: Candidate, projectPath: string): Promise<DiscoveredSession | undefined> {

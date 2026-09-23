@@ -115,6 +115,20 @@ export default function SettingsScreen() {
               </Card>
             </View>
 
+            {/* The phone's half of ARCHITECTURE §5.8c. It is here rather than on Sessions for the reason the Mac puts it in
+                Settings › Storage: an archived session is in no list at all, so the way back is a place you go looking for, not
+                a filter on a list that no longer contains it (docs/REMOTE.md §3.3). */}
+            <View style={{ gap: theme.space.md }}>
+              <Text variant="section">Archived sessions</Text>
+              <Card theme={theme}>
+                <Text variant="secondary">
+                  Archiving takes a session out of the Sessions list and stops it. Nothing on disk is touched, so this is the only
+                  list it appears in — and the only way back to one.
+                </Text>
+                <PrimaryButton theme={theme} label="Archived sessions" onPress={() => router.push('/archived')} />
+              </Card>
+            </View>
+
             <View style={{ gap: theme.space.md }}>
               <Text variant="section">Forget this Mac</Text>
               <Card theme={theme}>

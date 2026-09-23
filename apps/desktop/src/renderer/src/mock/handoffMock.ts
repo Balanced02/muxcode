@@ -176,8 +176,8 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
         ctx.pushItems(id, [{ kind: 'user', id: `u-handoff-${seg.id}`, text, handoffSummary: true, ts: ctx.now(), segmentIndex: seg.index }]);
         return ctx.reply(undefined);
       }
-      // SessionManager: a clean continuation without a message still starts the target with CLEAN_START_PROMPT.
-      if (opts.mode === 'clean' && !opts.message) return send(id, "Let's continue working on this project.");
+      // SessionManager: a clean continuation with nothing typed sends nothing at all — the target spawns idle.
+      if (opts.mode === 'clean' && !opts.message) return ctx.reply(undefined);
       return send(id, opts.message ?? 'Continue from where you left off.');
     },
   };

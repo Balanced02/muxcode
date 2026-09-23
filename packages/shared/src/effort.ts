@@ -41,6 +41,53 @@ export function effortDescription(level: EffortLevel): string {
   return DESCRIPTIONS[level];
 }
 
+// ---- effort choices (what the UI offers) -----------------------------------------------------------------------------
+// The effort control offers ultracode as one more choice beside the levels (DESIGN §6.1). It is a UI-side value only: the CLI has no
+// 'ultracode' effort level, so a pick is stored as the pair the app already carries — `Conversation.effort` + `Conversation.ultracode`
+// (§5.8) — and only a real EffortLevel is ever sent as `--effort` / `apply_flag_settings.effortLevel`.
+
+/** What the effort control offers: the model's default (null), a level, or ultracode (xhigh + workflow orchestration). */
+export type EffortChoice = EffortLevel | 'ultracode' | null;
+
+/** The ultracode entry of the effort control (not an `EffortLevel`: never sent to the CLI as one). */
+export const ULTRACODE_CHOICE = 'ultracode';
+
+export function isUltracodeChoice(v: unknown): v is typeof ULTRACODE_CHOICE {
+  return v === ULTRACODE_CHOICE;
+}
+
+/** "Default", "Low", … "Max", "Ultracode". */
+export function effortChoiceLabel(choice: EffortChoice): string {
+  if (isUltracodeChoice(choice)) return 'Ultracode';
+  return choice === null ? 'Default' : LABELS[choice];
+}
+
+/** One short line for a tooltip, for any choice (the model's default and ultracode included). */
+export function effortChoiceDescription(choice: EffortChoice): string {
+  if (isUltracodeChoice(choice)) return 'Extra high effort with workflow orchestration';
+  return choice === null ? "Use the model's default effort" : DESCRIPTIONS[choice];
+}
+
+/**
+ * What a pick stores. Ultracode → `{ effort: 'xhigh', ultracode: true }`: the CLI runs ultracode at xhigh (TF 5.10), so the stored level
+ * agrees with it and turning ultracode off later leaves a sensible one. Anything else → that level (or the model's default) with
+ * ultracode off.
+ */
+export function effortChoiceState(choice: EffortChoice): { effort: EffortLevel | null; ultracode: boolean } {
+  if (isUltracodeChoice(choice)) return { effort: 'xhigh', ultracode: true };
+  return { effort: choice ?? null, ultracode: false };
+}
+
+/**
+ * What a stored pair shows as: `'ultracode'` only when ultracode is on AND the model can run it (its levels include xhigh —
+ * `supportsUltracode`), else the effective level (the stored one clamped to what the model accepts). A stored ultracode preference on
+ * an xhigh-incapable model therefore renders as a plain level, never as a checked Ultracode segment.
+ */
+export function effortChoiceOf(o: { effort: EffortLevel | null; ultracode: boolean; supported: readonly EffortLevel[] }): EffortChoice {
+  if (o.ultracode && o.supported.includes('xhigh')) return ULTRACODE_CHOICE;
+  return clampEffort(o.effort, o.supported);
+}
+
 export type EffortModelInfo = Pick<AccountModel, 'supportsEffort' | 'supportedEffortLevels'>;
 
 /**

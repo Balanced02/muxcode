@@ -189,10 +189,19 @@ const hasForbidden = (args: string[]) => args.filter((a) => FORBIDDEN_FLAGS.some
 describe('agentChromeArgs', () => {
   const DIR = '/Users/alex/Library/Application Support/MuxCode/browser-profiles/0b6f2c3e-1d2a-4c5b-9e8f-7a6b5c4d3e2f';
 
-  it('is exactly the profile folder, the DevTools pipe, no first-run or default-browser prompts, then about:blank', () => {
+  it('is exactly the profile folder, the DevTools pipe, no prompts, and no startup window', () => {
     expect(agentChromeArgs(DIR, { headless: false })).toEqual([
-      `--user-data-dir=${DIR}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', 'about:blank',
+      `--user-data-dir=${DIR}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-startup-window',
     ]);
+  });
+
+  it('opens no window and no start page, so a launch never takes the focus off what the owner is doing', () => {
+    for (const headless of [false, true]) {
+      const args = agentChromeArgs(DIR, { headless });
+      expect(args).toContain('--no-startup-window');
+      // A start URL would give Chrome a window to open, which is exactly what --no-startup-window is there to prevent.
+      expect(args.filter((a) => !a.startsWith('--'))).toEqual([]);
+    }
   });
 
   it('only the tests-only mock keychain flag adds --use-mock-keychain, and never by default', () => {
@@ -200,8 +209,8 @@ describe('agentChromeArgs', () => {
     expect(agentChromeArgs(DIR, { headless: true, mockKeychain: undefined })).not.toContain('--use-mock-keychain');
     expect(agentChromeArgs(DIR, { headless: true, mockKeychain: false })).not.toContain('--use-mock-keychain');
     expect(agentChromeArgs(DIR, { headless: true, mockKeychain: true })).toEqual([
-      `--user-data-dir=${DIR}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--headless=new',
-      '--use-mock-keychain', 'about:blank',
+      `--user-data-dir=${DIR}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-startup-window',
+      '--headless=new', '--window-size=1280,900', '--use-mock-keychain',
     ]);
     expect(signInChromeArgs(DIR, 'https://example.com', { mockKeychain: true })).toEqual([
       `--user-data-dir=${DIR}`, '--no-first-run', '--no-default-browser-check', '--use-mock-keychain', 'https://example.com',
@@ -209,10 +218,13 @@ describe('agentChromeArgs', () => {
     expect(signInChromeArgs(DIR)).not.toContain('--use-mock-keychain');
   });
 
-  it('headless adds --headless=new before about:blank and changes nothing else', () => {
+  it('headless adds --headless=new and a window size, because its default would put pages in a 756x469 viewport', () => {
     expect(agentChromeArgs(DIR, { headless: true })).toEqual([
-      `--user-data-dir=${DIR}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--headless=new', 'about:blank',
+      `--user-data-dir=${DIR}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-startup-window',
+      '--headless=new', '--window-size=1280,900',
     ]);
+    // A visible window keeps whatever size the owner last gave it.
+    expect(agentChromeArgs(DIR, { headless: false }).some((a) => a.startsWith('--window-size'))).toBe(false);
   });
 
   it('keeps a folder with spaces as one argument and never includes the flags that change keychain, extensions, sandbox or automation', () => {
@@ -248,7 +260,7 @@ describe('signInChromeArgs', () => {
   it("uses the same --user-data-dir and keychain mode as the agent's launch (only the pipe, headless and start page differ)", () => {
     const agent = agentChromeArgs(DIR, { headless: false });
     const signIn = signInChromeArgs(DIR);
-    expect(agent.filter((a) => !['--remote-debugging-pipe', 'about:blank'].includes(a))).toEqual(signIn);
+    expect(agent.filter((a) => !['--remote-debugging-pipe', '--no-startup-window'].includes(a))).toEqual(signIn);
   });
 });
 

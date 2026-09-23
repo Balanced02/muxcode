@@ -28,8 +28,8 @@ Machine: Apple M4 Max, macOS 27, Node 26.5.0, npm 11.17.0, Xcode 27 beta CLT, Py
 | clsx | 2.1.1 | | |
 | node-pty | 1.1.0 | ^1.1.0 | works with Electron 44 as-is (§3) |
 | @xterm/xterm / @xterm/addon-fit | 6.0.0 / 0.11.0 | | |
-| @anthropic-ai/claude-agent-sdk | 0.3.273 | **0.3.273 (exact)** | types + pinned CLI |
-| @anthropic-ai/claude-agent-sdk-darwin-arm64 | 0.3.273 | (optionalDependency of the SDK) | the CLI binary, 2.1.273 |
+| @anthropic-ai/claude-agent-sdk | 0.3.280 | **0.3.280 (exact)** | types + pinned CLI (was 0.3.273 / CLI 2.1.273) |
+| @anthropic-ai/claude-agent-sdk-darwin-arm64 | 0.3.280 | (optionalDependency of the SDK) | the CLI binary, 2.1.280 |
 | vitest | 5.0.1 | ^5.0.1 | peers on vite 6.4–8, fine with 7.3.6 |
 | jsdom | 30.0.1 | ^30.0.1 | |
 | @testing-library/react / @testing-library/dom | 16.3.3 / 10.4.2 | | `dom` added explicitly (required peer) |
@@ -51,7 +51,7 @@ and electron-builder packages. Everything else, including renderer libraries (bu
 - **TypeScript 6.0.3 rather than 7.0.2.** TS 7 (the native port) is `latest` on npm. The brief preferred 5.x/6.x, and 6.0.3 typechecks the
   whole project cleanly. TS 6 defaults to be aware of (all set explicitly in our tsconfigs): `types` defaults to `[]`, so node/vite types are listed;
   `baseUrl` is deprecated, so `paths` are relative to the tsconfig; `strict` is on.
-- **Agent SDK peers.** `@anthropic-ai/claude-agent-sdk@0.3.273` declares non-optional peers `zod ^4`, `@anthropic-ai/sdk >=0.93`
+- **Agent SDK peers.** `@anthropic-ai/claude-agent-sdk@0.3.280` declares non-optional peers `zod ^4`, `@anthropic-ai/sdk >=0.93`
   and `@modelcontextprotocol/sdk ^1.29`. npm auto-installs them (zod 4.6.5, @anthropic-ai/sdk 0.126.0, @modelcontextprotocol/sdk 1.30.0).
   They are needed only so that `sdk.d.ts` resolves its type imports. Nothing imports them at runtime, and they are not packaged (verified).
 - **npm 11 `allowScripts`.** npm 11.17 warns about install scripts that have not been reviewed, and says a future release will block them.
@@ -90,9 +90,10 @@ and electron-builder packages. Everything else, including renderer libraries (bu
 **Dev (unpackaged).** The platform package has no `exports` map, so the subpath resolves directly:
 ```js
 require.resolve('@anthropic-ai/claude-agent-sdk-darwin-arm64/claude')
-// -> <repo>/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude   (mode 0755, 202 MB, Mach-O arm64)
+// -> <repo>/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude   (mode 0755, 207 MB, Mach-O arm64)
 ```
-Running it with a scratch HOME and CLAUDE_CONFIG_DIR (it creates no files for `--version`) prints `2.1.273 (Claude Code)`.
+Running it with a scratch HOME and CLAUDE_CONFIG_DIR (it creates no files for `--version`) prints `2.1.280 (Claude Code)` (sha256
+`387a5c5dcdbb815085edf0baf79591f9d8894efe922bceaf3d75b1b08055229d`, 217,254,576 bytes — both match the SDK's `manifest.json`; TF header).
 
 **Packaged.** `electron-builder.yml` puts `node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**` under `asarUnpack`. Verified in a `--dir` build:
 ```text
@@ -100,7 +101,7 @@ require.resolve (from app.asar/out/main/index.js)
   -> …/MuxCode.app/Contents/Resources/app.asar/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude
 replace /app\.asar([\/])/ with 'app.asar.unpacked$1'
   -> …/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude
-<unpacked> --version -> 2.1.273 (Claude Code)
+<unpacked> --version -> 2.1.280 (Claude Code)   (2.1.273 when that build was made)
 ```
 Electron's `child_process` patch also happened to run the `app.asar` path. **Still always pass the `app.asar.unpacked` path**, because node-pty
 spawns natively and gets no asar redirection, and the path is shown to users in the "copy terminal command" string.
@@ -122,7 +123,7 @@ The .app is about 500 MB, of which 203 MB is the CLI binary.
 
 ## 5. SDK type names (for `import type` from `@anthropic-ai/claude-agent-sdk`)
 
-Read from `node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts` (0.3.273). Useful exports:
+Read from `node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts` (0.3.273; still accurate on 0.3.280, whose additions TF 5.15 lists). Useful exports:
 
 - **Messages (stdout frames):** `SDKMessage` (union), `SDKAssistantMessage`, `SDKUserMessage`, `SDKUserMessageReplay`, `SDKResultMessage`,
   `SDKResultSuccess`, `SDKResultError`, `SDKSystemMessage` (init), `SDKPartialAssistantMessage` (stream_event), `SDKCompactBoundaryMessage`,
@@ -308,6 +309,10 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
   context · Best for everyday, complex tasks"; `opus[1m]` "Opus (1M context)" — "Opus 5 with 1M context"; `claude-fable-5-1[1m]` "Fable" —
   "Fable 5.1 · Most capable for your hardest and longest-running tasks"; `sonnet` "Sonnet" — "Sonnet 5 · Efficient for routine tasks";
   `haiku` "Haiku" — "Haiku 4.5 · Fastest for quick answers".
+  The pin is now **2.1.280**, where the same five `value`s carry Opus 5.5 (`default` and `opus[1m]` resolve to `claude-opus-5-5[1m]`,
+  described as "Opus 5.5 with 1M context · Best for everyday, complex tasks"; TF 5.6). The fake CLI and the renderer mock deliberately still
+  return the 2.1.273 strings above — nothing in the app reads them, and the selectable `value`s did not change — so a refresh of those
+  fixtures is cosmetic and has not been done.
 - The electron-vite renderer build is **not minified** (677 kB). That is electron-vite's default and harmless for a local app;
   set `renderer.build.minify` if it matters. The standalone `build:web` output is minified (245 kB).
 - **E2E runs on the real backend.** `tests/e2e/smoke.spec.ts` builds a temp HOME with `tests/fixtures/home.mjs` (a default profile + a
@@ -345,7 +350,7 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
   a shell goes too); the CLI, `auth login` and ptys are killed by process group on SIGKILL escalation; "Ready to review" needs an edit in the
   session's last turn; removing a worktree lists changed and ignored files and needs `force`. Main still parses a whole transcript when it
   loads a session, but `open` re-reads only when a segment or its transcript changed (size, mtime), and only the capped items stay in memory.
-- Bump `@anthropic-ai/claude-agent-sdk` only together with a re-run of TF 8.4's re-verification suite. The binary version is part of the contract (2.1.273).
+- Bump `@anthropic-ai/claude-agent-sdk` only together with a re-run of TF 8.4's re-verification suite. The binary version is part of the contract (2.1.280; TF 8.4 records what the 2.1.273 → 2.1.280 pass ran and what it did not).
 
 ## 10. Module status (gate, 2026-09-16)
 

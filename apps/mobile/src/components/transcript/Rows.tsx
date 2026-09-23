@@ -81,7 +81,7 @@ export const TranscriptRowView = memo(function TranscriptRowView({ row }: { row:
         </Body>
       );
     case 'switch':
-      return <SwitchRow from={row.item.fromAccountId} to={row.item.toAccountId} />;
+      return <SwitchRow from={row.item.fromAccountId} to={row.item.toAccountId} cleared={row.item.cleared} />;
     case 'compact':
       return <DividerRow label="Context compacted" />;
     case 'limit':
@@ -237,8 +237,18 @@ function DividerRow({ label, accessibilityLabel }: { label: string; accessibilit
  * The caption names the account it carried on *with*, which is the fact the owner is looking for; where it came from is a step
  * back in a transcript they are already reading, and it stays in the accessibility label rather than in a line of 11 px type.
  */
-const SwitchRow = memo(function SwitchRow({ from, to }: { from: string; to: string }) {
+const SwitchRow = memo(function SwitchRow({ from, to, cleared }: { from: string; to: string; cleared?: true }) {
   const { accountAlias } = useTranscriptContext();
+  // A clear is the same seam on the same account (§5.8d). Naming the alias here would describe a switch that did not happen, so the
+  // flag is read rather than `from === to` inferred. No timestamp, like the phone's other dividers.
+  if (cleared) {
+    return (
+      <DividerRow
+        label="Context cleared"
+        accessibilityLabel="Context cleared, the session carried on with an empty Claude context"
+      />
+    );
+  }
   return (
     <DividerRow
       label={`Continued with ${accountAlias(to)}`}

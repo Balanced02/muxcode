@@ -112,6 +112,29 @@ describe('streaming a turn', () => {
     expect(probe.items(other.id)).toHaveLength(0);
     expect(probe.events.some((e) => e.type === 'session.state' && e.state.conversationId === other.id)).toBe(true);
   }, 60_000);
+
+  it('moves a phone that is on the Sessions list within one live flush, with no conversation focused', async () => {
+    await h.startRemote({ clock: 'real' });
+    const { conversationId } = await seedProject(h);
+    const { probe } = await h.pair();
+    // The screen the complaint was about: the owner is on the Sessions list, so nothing is focused and every status frame is live-lane.
+    // That used to mean FLUSH_OTHER_MS (1 s) for the whole device — the slowest cadence in the pipeline, on the one screen where the
+    // owner is watching status.
+    probe.subscribe({ focus: null });
+
+    // Measured from the Mac's own emit, taken synchronously off the bus, so this is hop 2 alone and not the fake CLI's spawn.
+    let macAt = 0;
+    let phoneAt = 0;
+    const stop = h.services.onEvent((e) => { if (e.type === 'summaries.changed' && macAt === 0) macAt = Date.now(); });
+    probe.on((f) => { if (phoneAt === 0 && f.t === 'ev' && f.e.type === 'summaries.changed') phoneAt = Date.now(); });
+
+    void probe.api.conversations.send(conversationId, 'Summarise the layout pass in a couple of sentences');
+    await waitFor(() => macAt > 0 && phoneAt > 0, 'the Sessions list to hear that the turn started', 15_000);
+    stop?.();
+    measured(`Sessions-list latency: ${phoneAt - macAt} ms on the wire, with nothing focused`);
+    // FLUSH_LIVE_MS is 125; the margin is for a loaded CI box rather than for a second cadence hiding behind it.
+    expect(phoneAt - macAt).toBeLessThan(400);
+  });
 });
 
 describe('backpressure', () => {

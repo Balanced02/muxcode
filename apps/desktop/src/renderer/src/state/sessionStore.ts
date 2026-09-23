@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory, MuxApi, MuxEvent, SendOptions } from '@shared/ipc';
 import type { Conversation, EffortLevel, LiveSessionState, PermissionMode, TaskItem } from '@shared/models';
+import { effortChoiceState, type EffortChoice } from '@shared/effort';
 import { applyItemsEvent, removeItems, upsertItems } from '@shared/transcript/items';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { HISTORY_PAGE_ITEMS, countMessages as countItemsMessages } from '@shared/transcript/window';
@@ -69,11 +70,16 @@ export interface SessionStoreState {
   /** Removes the request optimistically (the next queued one shows at once); restored when the call fails. */
   respondPermission(conversationId: string, requestId: string, decision: PermissionDecision): Promise<boolean>;
   rename(conversationId: string, title: string): Promise<boolean>;
+  /** conversations.clearContext (§5.8d): a fresh Claude context in the same session. No optimistic state — main answers with a
+   *  `session.state` and the seam item, and a refusal (a turn running, messages queued) has to be shown rather than guessed at. */
+  clearContext(conversationId: string, opts?: { message?: string }): Promise<void>;
   setModel(conversationId: string, model: string): Promise<void>;
   /** conversations.setEffort; Conversation.effort updates optimistically (null = the model's default) and is restored when the call fails. */
   setEffort(conversationId: string, effort: EffortLevel | null): Promise<void>;
   /** conversations.setUltracode; Conversation.ultracode updates optimistically (mirrors setEffort) and is restored when the call fails. */
   setUltracode(conversationId: string, on: boolean): Promise<void>;
+  /** One pick of the effort control (Default · a level · Ultracode) as the two pieces of state it stores: setEffort + setUltracode. */
+  setEffortChoice(conversationId: string, choice: EffortChoice): Promise<void>;
   setPermissionMode(conversationId: string, mode: PermissionMode): Promise<void>;
 }
 
@@ -280,6 +286,14 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       }
     },
 
+    async clearContext(conversationId, opts) {
+      try {
+        await api.conversations.clearContext(conversationId, opts);
+      } catch (err) {
+        notifyError("Couldn't clear the context", err);
+      }
+    },
+
     async setModel(conversationId, model) {
       const e = get().sessions[conversationId];
       const prev = { conversation: e?.conversation, live: e?.live };
@@ -323,6 +337,26 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       } catch (err) {
         if (prev) patch(conversationId, () => ({ conversation: prev }));
         notifyError("Couldn't change ultracode", err);
+      }
+    },
+
+    /**
+     * Ultracode is one of the effort choices in the UI but two flags underneath (§5.8): a pick always ends with both stored. Ultracode
+     * → effort xhigh first, then ultracode on (the CLI runs it at xhigh anyway, TF 5.10); a level → ultracode off first (its
+     * `apply_flag_settings { ultracode: null }` keeps the current effort), then the level. Ultracode is only touched when it changes.
+     */
+    async setEffortChoice(conversationId, choice) {
+      const { effort, ultracode } = effortChoiceState(choice);
+      const e = get().sessions[conversationId];
+      const live = e?.live?.ultracode;
+      // What ultracode is now, when this window positively knows (the session may not be open here): otherwise send it either way.
+      const on: boolean | undefined = live?.applied ?? live?.requested ?? (e?.conversation ? !!e.conversation.ultracode : undefined);
+      if (ultracode) {
+        await get().setEffort(conversationId, effort);
+        if (on !== true) await get().setUltracode(conversationId, true);
+      } else {
+        if (on !== false) await get().setUltracode(conversationId, false);
+        await get().setEffort(conversationId, effort);
       }
     },
 

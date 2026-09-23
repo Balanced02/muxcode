@@ -8,6 +8,8 @@
 import { useEffect, useRef } from 'react';
 import type { SessionTab } from './router';
 import { routeProjectId } from './router';
+import { DEFAULT_UI_SCALE } from '@shared/zoom';
+import { useAppStore } from '../state/appStore';
 import { useProjectsStore } from '../state/projectsStore';
 import { BACK_ROUTES, selectAnyOverlayOpen, selectRightPanelVisible, useUiStore } from '../state/uiStore';
 import { goBack } from './back';
@@ -15,7 +17,9 @@ import { mostRecentProjectId } from '../components/sidebar/sidebarModel';
 
 export type ShortcutId =
   | 'palette' | 'switcher' | 'newSession' | 'newWorkspace' | 'search' | 'terminal' | 'rightPanel' | 'mission' | 'settings' | 'back'
-  | 'tabChat' | 'tabFiles' | 'tabGit' | 'tabTasks' | 'tabAgents' | 'tabTerminal';
+  | 'tabChat' | 'tabFiles' | 'tabGit' | 'tabTasks' | 'tabAgents' | 'tabTerminal' | 'tabBrowser'
+  | 'browserDock'
+  | 'zoomIn' | 'zoomOut' | 'zoomReset';
 
 export interface KeyCombo {
   /** Lower-case `KeyboardEvent.key` ('k', ',', '1'). */
@@ -24,6 +28,12 @@ export interface KeyCombo {
   code: string;
   shift?: boolean;
   alt?: boolean;
+  /** Extra characters this combo also accepts. ⌘+ is typed as ⌘⇧=, so zoom-in has to answer to both "=" and "+". */
+  keys?: readonly string[];
+  /** Extra physical codes, for keys that exist twice on the board (the numpad). */
+  codes?: readonly string[];
+  /** Match whether or not shift is held. Only the zoom combos need it, for exactly the reason above. */
+  anyShift?: boolean;
 }
 
 export interface ShortcutSpec {
@@ -44,6 +54,7 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutSpec>> = {
   newWorkspace: spec('newWorkspace', 'n', 'KeyN', '⌘N', 'New project'),
   search: spec('search', 'f', 'KeyF', '⌘F', 'Search sessions'),
   terminal: spec('terminal', 'j', 'KeyJ', '⌘J', 'Toggle terminal'),
+  browserDock: spec('browserDock', 'j', 'KeyJ', '⌘⇧J', 'Toggle browser panel', true),
   rightPanel: spec('rightPanel', 'c', 'KeyC', '⌘⇧C', 'Toggle right panel', true),
   mission: spec('mission', 'o', 'KeyO', '⌘O', 'Mission Control'),
   settings: spec('settings', ',', 'Comma', '⌘,', 'Settings'),
@@ -55,10 +66,18 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutSpec>> = {
   // Terminal keeps ⌘5 (unchanged muscle memory); the Agents tab, added after Tasks, takes ⌘6.
   tabTerminal: spec('tabTerminal', '5', 'Digit5', '⌘5', 'Terminal'),
   tabAgents: spec('tabAgents', '6', 'Digit6', '⌘6', 'Agents'),
+  tabBrowser: spec('tabBrowser', '7', 'Digit7', '⌘7', 'Browser'),
+  // Zoom cannot use spec(): each combo answers to more than one character and more than one physical key. On a US layout ⌘+ is
+  // literally ⌘⇧=, so `anyShift` is what makes both ⌘= and ⌘⇧= mean "zoom in"; the numpad is a second physical key again.
+  // Deliberately no layout-guessed codes (QWERTZ 'BracketRight', AZERTY 'Slash'): on US those are ⌘] and ⌘/, which would then
+  // false-match. Non-QWERTY layouts are covered by the character path instead.
+  zoomIn: { id: 'zoomIn', combo: { key: '=', keys: ['+'], code: 'Equal', codes: ['NumpadAdd'], anyShift: true }, glyph: '⌘+', label: 'Zoom in' },
+  zoomOut: { id: 'zoomOut', combo: { key: '-', keys: ['_'], code: 'Minus', codes: ['NumpadSubtract'], anyShift: true }, glyph: '⌘−', label: 'Zoom out' },
+  zoomReset: { id: 'zoomReset', combo: { key: '0', code: 'Digit0', codes: ['Numpad0'] }, glyph: '⌘0', label: 'Actual size' },
 };
 
 export const TAB_SHORTCUTS: Readonly<Record<SessionTab, ShortcutId>> = {
-  chat: 'tabChat', files: 'tabFiles', git: 'tabGit', tasks: 'tabTasks', agents: 'tabAgents', terminal: 'tabTerminal',
+  chat: 'tabChat', files: 'tabFiles', git: 'tabGit', tasks: 'tabTasks', agents: 'tabAgents', terminal: 'tabTerminal', browser: 'tabBrowser',
 };
 
 export function shortcutGlyph(id: ShortcutId): string {
@@ -74,7 +93,7 @@ export function isMacPlatform(): boolean {
 type KeyLike = Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>;
 
 /** Characters the registry matches by `key`. Anything else (Cyrillic "л", AZERTY's digit row "&") falls back to the physical `code`. */
-const REGISTRY_KEY_RE = /^[a-z0-9,[]$/;
+const REGISTRY_KEY_RE = /^[a-z0-9,[+=_-]$/;
 
 /**
  * ⌘ on macOS; elsewhere (and in tests) ⌘ or Ctrl. The typed character wins when it is one the registry uses, so on AZERTY / Dvorak the
@@ -82,9 +101,11 @@ const REGISTRY_KEY_RE = /^[a-z0-9,[]$/;
  */
 export function comboMatches(e: KeyLike, combo: KeyCombo, mac = isMacPlatform()): boolean {
   const mod = mac ? e.metaKey && !e.ctrlKey : e.metaKey || e.ctrlKey;
-  if (!mod || e.shiftKey !== !!combo.shift || e.altKey !== !!combo.alt) return false;
+  if (!mod || e.altKey !== !!combo.alt) return false;
+  if (!combo.anyShift && e.shiftKey !== !!combo.shift) return false;
   const key = (e.key ?? '').toLowerCase();
-  return REGISTRY_KEY_RE.test(key) ? key === combo.key : e.code === combo.code;
+  if (REGISTRY_KEY_RE.test(key)) return key === combo.key || !!combo.keys?.includes(key);
+  return e.code === combo.code || !!combo.codes?.includes(e.code);
 }
 
 export function matchShortcut(e: KeyLike, mac = isMacPlatform()): ShortcutId | undefined {
@@ -139,6 +160,13 @@ export function runDefaultShortcut(id: ShortcutId): void {
         return ui.toggleRightPanel();
       }
       return ui.toggleTerminal();
+    case 'browserDock':
+      // Same reveal rule as ⌘J: on a session with the right panel hidden, open the dock AND the panel rather than toggling unseen.
+      if (ui.route.name === 'session' && ui.route.tab !== 'browser' && !selectRightPanelVisible(ui)) {
+        ui.setBrowserDockOpen(true);
+        return ui.toggleRightPanel();
+      }
+      return ui.toggleBrowserDock();
     case 'rightPanel': return ui.toggleRightPanel();
     case 'mission': return ui.route.name === 'mission' ? goBack() : ui.navigate({ name: 'mission' });   // R3: ⌘O toggles
     case 'back': return goBack();
@@ -149,6 +177,11 @@ export function runDefaultShortcut(id: ShortcutId): void {
     case 'tabTasks': return tab('tasks');
     case 'tabAgents': return tab('agents');
     case 'tabTerminal': return tab('terminal');
+    case 'tabBrowser': return tab('browser');
+    // The store clamps to ZOOM_STEPS, so holding ⌘− simply stops at 90 % instead of reaching a size nothing was designed for.
+    case 'zoomIn': return void useAppStore.getState().stepUiScale(1);
+    case 'zoomOut': return void useAppStore.getState().stepUiScale(-1);
+    case 'zoomReset': return void useAppStore.getState().setUiScale(DEFAULT_UI_SCALE);
   }
 }
 
@@ -161,7 +194,14 @@ export const EDITOR_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutI
 
 export const MENU_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>([
   'palette', 'switcher', 'newSession', 'newWorkspace', 'terminal', 'rightPanel', 'mission', 'settings',
+  'zoomIn', 'zoomOut', 'zoomReset',
 ]);
+
+/**
+ * Shortcuts a held key should keep firing, rather than being swallowed after the first press. Holding ⌘− to shrink the UI is the
+ * one combo where repeating is the point; stepZoom clamps at the ends, so it still cannot run away.
+ */
+const REPEATABLE_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['zoomIn', 'zoomOut']);
 
 let nativeMenuShortcuts = false;
 
@@ -212,7 +252,7 @@ export function handleShortcutEvent(e: KeyboardEvent, mac = isMacPlatform()): bo
   if (e.defaultPrevented || e.isComposing) return false;
   const id = matchShortcut(e, mac);
   if (!id) return false;
-  if (e.repeat) {
+  if (e.repeat && !REPEATABLE_SHORTCUTS.has(id)) {
     e.preventDefault();
     return true;
   }

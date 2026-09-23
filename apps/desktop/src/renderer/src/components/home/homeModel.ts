@@ -3,6 +3,7 @@
 
 import type { Account, AccountAvailabilityInfo, AccountUsageState, AppSettings, Project, SessionSummary } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
+import { isRoutineSession } from '../sidebar/sidebarModel';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -40,6 +41,16 @@ export function relativeLong(ts: number, now: number = Date.now()): string {
   return days === 1 ? 'yesterday' : `${days} days ago`;
 }
 
+/** The session Home's subline names: the newest one the owner works in — not archived, and not a routine's run (§5.17). */
+export function latestOwnSession(summaries: SessionSummary[]): SessionSummary | undefined {
+  let latest: SessionSummary | undefined;
+  for (const s of summaries) {
+    if (s.conversation.archived || isRoutineSession(s)) continue;
+    if (!latest || s.conversation.updatedAt > latest.conversation.updatedAt) latest = s;
+  }
+  return latest;
+}
+
 /** "Four projects open. Last session 2 minutes ago as claude-work." */
 export function homeSubline(projectCount: number, latest: SessionSummary | undefined, alias: string | undefined, now: number = Date.now()): string {
   if (projectCount === 0) return 'No projects yet.';   // the empty card below says what to do
@@ -58,11 +69,14 @@ export interface ProjectActivity {
   lastActivity: number;
 }
 
-/** Projects with their sessions, most recently active first. */
+/**
+ * Projects with their sessions, most recently active first. A routine's run sessions (§5.17) are left out: they are listed on the
+ * Routines page's Runs tab, and a routine that runs every hour must not keep its project at the top.
+ */
 export function projectActivities(projects: Project[], summaries: SessionSummary[]): ProjectActivity[] {
   return projects
     .map((project) => {
-      const sessions = summaries.filter((s) => s.conversation.projectId === project.id && !s.conversation.archived)
+      const sessions = summaries.filter((s) => s.conversation.projectId === project.id && !s.conversation.archived && !isRoutineSession(s))
         .sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt);
       const accountIds = [...new Set(sessions.map((s) => s.accountId).filter((x): x is string => !!x))];
       return {

@@ -5,8 +5,8 @@ import type { ChatItem } from '@shared/chat';
 import type { MuxEvent } from '@shared/ipc';
 import type { LiveSessionState } from '@shared/models';
 import {
-  EventCoalescer, FLUSH_BACKOFF_MS, FLUSH_FOCUSED_MS, FLUSH_OTHER_MS, FLUSH_PAUSED_MS, ItemsCoalescer,
-  coalesceKey, filterEvent, flushIntervalMs,
+  EventCoalescer, FLUSH_BACKOFF_MS, FLUSH_FOCUSED_MS, FLUSH_LIVE_MS, FLUSH_OTHER_MS, FLUSH_PAUSED_MS, ItemsCoalescer,
+  coalesceKey, filterEvent, flushIntervalFor,
 } from '@protocol/coalesce';
 import type { SessionItemsEvent, Subscription } from '@protocol/coalesce';
 
@@ -23,8 +23,10 @@ const live = (conversationId: string, phase: LiveSessionState['phase']): MuxEven
 });
 
 describe('filterEvent', () => {
-  it('drops the two events that mean nothing remotely', () => {
+  it('drops the events that mean nothing remotely: a menu click, a notification clicked on the Mac, a sign-in URL', () => {
     expect(filterEvent({ type: 'menu', action: 'settings' }, sub)).toBeUndefined();
+    expect(filterEvent({ type: 'session.open', conversationId: 'conv-1' }, sub)).toBeUndefined();
+    expect(filterEvent({ type: 'routines.open' }, sub)).toBeUndefined();
     expect(filterEvent({ type: 'login.changed', attempt: { attemptId: 'a1', configDir: '/Users/alex/.claude-tempo', state: 'awaiting_browser', url: 'https://claude.ai/x' } }, sub)).toBeUndefined();
   });
 
@@ -177,10 +179,68 @@ describe('EventCoalescer', () => {
 });
 
 describe('flush cadence', () => {
-  it('is 8 fps on the focused conversation, a second elsewhere, and nothing while backgrounded', () => {
-    expect(flushIntervalMs({ focused: true })).toBe(FLUSH_FOCUSED_MS);
-    expect(flushIntervalMs({ focused: false })).toBe(FLUSH_OTHER_MS);
-    expect(flushIntervalMs({ focused: true, strained: true })).toBe(FLUSH_BACKOFF_MS);
-    expect(flushIntervalMs({ focused: true, backgrounded: true })).toBe(FLUSH_PAUSED_MS);
+  it('paces the stream lanes by the focus: 8 fps on the focused conversation, a second elsewhere, nothing while backgrounded', () => {
+    expect(flushIntervalFor('bulk', { focused: true })).toBe(FLUSH_FOCUSED_MS);
+    expect(flushIntervalFor('bulk', { focused: false })).toBe(FLUSH_OTHER_MS);
+    expect(flushIntervalFor('term', { focused: false })).toBe(FLUSH_OTHER_MS);
+    expect(flushIntervalFor('bulk', { focused: true, backgrounded: true })).toBe(FLUSH_PAUSED_MS);
+  });
+
+  it('gives the live lane its own clock, whatever is on screen — the Sessions list is the screen with no focus', () => {
+    expect(flushIntervalFor('live', { focused: false })).toBe(FLUSH_LIVE_MS);
+    expect(flushIntervalFor('live', { focused: true })).toBe(FLUSH_LIVE_MS);
+    // A backgrounded phone still gets its badges and lists: only bulk and term stop.
+    expect(flushIntervalFor('live', { focused: false, backgrounded: true })).toBe(FLUSH_LIVE_MS);
+    // A resync must not wait behind the transcript it invalidates.
+    expect(flushIntervalFor('ctrl', { focused: false })).toBe(FLUSH_LIVE_MS);
+    expect(flushIntervalFor('rpc', { focused: false })).toBe(FLUSH_LIVE_MS);
+  });
+
+  it('treats strain as a floor, never a speed-up', () => {
+    // The bug this replaced: applied as an override, 500 ms made a congested link update the Sessions list twice as fast (1000 -> 500)
+    // as an idle one, so the branch named "backoff" was the fastest cadence a list-watching phone could obtain.
+    expect(flushIntervalFor('bulk', { focused: false, strained: true })).toBe(FLUSH_OTHER_MS);
+    expect(flushIntervalFor('bulk', { focused: true, strained: true })).toBe(FLUSH_BACKOFF_MS);
+    expect(flushIntervalFor('live', { focused: false, strained: true })).toBe(FLUSH_BACKOFF_MS);
+    // Backgrounded still wins outright for the stream lanes: a floor cannot restart a lane that must not flush.
+    expect(flushIntervalFor('bulk', { focused: true, backgrounded: true, strained: true })).toBe(FLUSH_PAUSED_MS);
+  });
+});
+
+describe('a lane-filtered flush', () => {
+  const state = (conversationId: string): MuxEvent =>
+    ({ type: 'session.state', state: { conversationId, phase: 'running' } as unknown as LiveSessionState });
+  const items = (conversationId: string): MuxEvent =>
+    ({ type: 'session.items', conversationId, items: [text('i1', 'hello')] } as SessionItemsEvent);
+
+  it('returns only the lanes asked for and leaves the rest pending', () => {
+    const c = new EventCoalescer();
+    c.add(state('conv-1'));
+    c.add(items('conv-1'));
+
+    const live = c.flush(['live']);
+    expect(live.map((e) => e.type)).toEqual(['session.state']);
+    // The transcript is untouched, not re-queued: taking it out and putting it back would re-run the overflow test against the
+    // merged set and ask for a resync nothing needed.
+    const bulk = c.flush(['bulk', 'term']);
+    expect(bulk.map((e) => e.type)).toEqual(['session.items']);
+    expect(c.flush()).toEqual([]);
+  });
+
+  it('with no argument it still drains everything, in lane order', () => {
+    const c = new EventCoalescer();
+    c.add(items('conv-1'));
+    c.add(state('conv-1'));
+    expect(c.flush().map((e) => e.type)).toEqual(['session.state', 'session.items']);
+  });
+
+  it('resyncsPending answers without walking a map', () => {
+    const c = new EventCoalescer(1);
+    expect(c.resyncsPending).toBe(false);
+    c.add(items('conv-1'));
+    c.add({ type: 'session.items', conversationId: 'conv-1', items: [text('i2', 'b'), text('i3', 'c')] } as SessionItemsEvent);
+    expect(c.resyncsPending).toBe(true);
+    expect(c.takeResyncs()).toEqual(['conv-1']);
+    expect(c.resyncsPending).toBe(false);
   });
 });

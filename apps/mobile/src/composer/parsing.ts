@@ -19,7 +19,6 @@ export { activeMention, activeSlash };
  * the two sentences name the controls this app actually has (docs/REMOTE.md §9: never point at an affordance that is not there).
  */
 export const PHONE_SLASH_HINTS: Required<NativeSlashHints> = Object.freeze({
-  newSession: 'Start a new session from the + on the Sessions screen.',
   stopTurn: 'Tap Stop to end the turn, or archive the session.',
 });
 

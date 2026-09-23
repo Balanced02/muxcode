@@ -12,7 +12,7 @@ describe('settings defaults (§5.1c)', () => {
     const d = defaultSettings(`${HOME}/`, exists([`${HOME}/Projects`, `${HOME}/code`]));
     expect(d).toEqual({
       onboardingComplete: false, claudeBinary: 'bundled', idlePollMinutes: 10, warnThresholdPct: 85, confirmCrossOrgSwitch: true,
-      theme: 'system', newAccountDirPrefix: `${HOME}/.claude-`, defaultPermissionMode: 'default',
+      theme: 'system', uiScale: 1, newAccountDirPrefix: `${HOME}/.claude-`, defaultPermissionMode: 'default',
       allowBypassPermissions: false, bypassConfirmed: false,
       worktreesRoot: `${HOME}/.muxcode/worktrees`, reposRoots: [`${HOME}/Projects`, `${HOME}/code`], rightPanelOpen: true, offerShellAliases: true,
       defaultEffort: null, claudeInChrome: false,
@@ -28,6 +28,19 @@ describe('settings defaults (§5.1c)', () => {
     expect(defaultReposRoots(HOME, exists([`${HOME}/src`, `${HOME}/Developer`]))).toEqual([`${HOME}/Developer`, `${HOME}/src`]);
     expect(defaultReposRoots(`${HOME}//`, exists([`${HOME}/Projects`]))).toEqual([`${HOME}/Projects`]);
     expect(defaultReposRoots(HOME, () => false)).toEqual([]);
+  });
+
+  it('uiScale is snapped to the ladder, never merely range-checked (§5.1c)', () => {
+    const d = defaultSettings(HOME, () => true);
+    expect(d.uiScale).toBe(1);
+    const scale = (raw: unknown) => migrateSettings({ uiScale: raw }, d).uiScale;
+    expect(scale(1.2)).toBe(1.2);
+    expect(scale(1.17)).toBe(1.2);          // an off-ladder value lands on the nearest step
+    expect(scale(3)).toBe(1.5);             // a hand-edited settings.json cannot launch the app at 300 %
+    expect(scale(0.1)).toBe(0.9);
+    expect(scale(-1)).toBe(0.9);
+    for (const junk of [NaN, Infinity, 'big', null, {}]) expect(scale(junk)).toBe(1);
+    expect(migrateSettings({ uiScale: undefined }, d).uiScale).toBe(1);
   });
 
   it('merges known, well-typed keys over the defaults', () => {

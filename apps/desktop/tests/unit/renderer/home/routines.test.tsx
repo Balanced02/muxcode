@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Routines page and dialog (DESIGN §6.11 · ARCHITECTURE §6, §5.17): a card per routine (schedule in words, project · account, next run,
-// latest run with its history), pause / resume, Run now (a skipped run warns), delete with confirmation, and the New / Edit dialog with the
+// latest run and "All runs (N)"), pause / resume, Run now (a skipped run warns), delete with confirmation, and the New / Edit dialog with the
 // live schedule preview and cron validation.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,7 +48,7 @@ describe('RoutinesView', () => {
     vi.restoreAllMocks();
   });
 
-  it('a card per routine: schedule in words, project · account, next run, the first line of the prompt, latest run and history', async () => {
+  it('a card per routine: schedule in words, project · account, next run, the first line of the prompt, latest run and All runs', async () => {
     await renderView([routine()]);
     const card = screen.getByRole('article', { name: 'Morning PR summary' });
     expect(within(card).getByText('Weekdays at 9:00 AM')).toBeTruthy();
@@ -59,12 +59,14 @@ describe('RoutinesView', () => {
 
     expect(within(card).getAllByTestId('routine-run')).toHaveLength(1);
     expect(within(card).getByTestId('routine-run').textContent).toMatch(/^Started.*Scheduled.*Open session$/);
-    fireEvent.click(within(card).getByRole('button', { name: /History \(2\)/ }));
-    const history = within(card).getByRole('list', { name: 'Runs of Morning PR summary' });
-    expect(history.textContent).toMatch(/Skipped.*Caught up.*claude-work is limited · resets 2:00 PM/);
+    expect(within(card).queryByRole('button', { name: /History/ })).toBeNull();
 
     fireEvent.click(within(card).getAllByRole('button', { name: 'Open session' })[0]!);
     expect(window.location.hash).toBe('#/s/conv-carer-home');
+    // The older runs are on the Runs tab (routineRuns.test.tsx): "All runs (N)" opens it filtered to this routine.
+    fireEvent.click(within(card).getByRole('button', { name: /^All runs \(\d+\)$/ }));
+    expect(window.location.hash).toBe('#/routines/runs');
+    expect(useRoutinesStore.getState().runsFilter).toBe('routine-pr-summary');
   });
 
   it('paused and manual routines say so; removed projects and accounts are named as removed', async () => {

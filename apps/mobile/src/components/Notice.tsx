@@ -1,7 +1,8 @@
 // A full-panel explanation: no Mac paired, not on this network, nothing to show (DESIGN §6.9 empty and error states).
 //
-// Never a bare spinner. docs/REMOTE.md §9 is explicit that the phone must name which situation it is in, because "not on this
-// network", "the Mac is not listening" and "the Mac is asleep" have three different answers and a spinner has none.
+// Never a bare spinner. docs/REMOTE.md §9 is explicit that the phone must say where it stands, because "not on this network",
+// "the Mac is asleep" and a connect that failed have different answers and a spinner has none. Where the phone cannot tell the
+// causes apart — a failed connect is one opaque error — the honest form is to name the possibilities, not to pick one.
 
 import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';

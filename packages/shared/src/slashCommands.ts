@@ -6,8 +6,8 @@
 // The one thing that cannot be shared is *where to go instead*: a Mac has ⌘⇧N and an esc key, a phone has neither. That is a
 // `NativeSlashHints` parameter rather than a second copy of the function, and the default is the desktop's own wording.
 
-import type { EffortLevel, SlashCommandInfo } from './models';
-import { isEffortLevel } from './effort';
+import type { SlashCommandInfo } from './models';
+import { isEffortLevel, isUltracodeChoice, ULTRACODE_CHOICE, type EffortChoice } from './effort';
 
 /** The "/command" being typed: the draft starts with "/" and the caret is still in that first word. `end` is where the word ends. */
 export function activeSlash(text: string, caret: number): { query: string; end: number } | null {
@@ -18,10 +18,12 @@ export function activeSlash(text: string, caret: number): { query: string; end: 
 }
 
 /**
- * Never offered: /clear (aliases reset, new) starts a new CLI session inside the running process, which MuxCode's session record does not
- * follow, and /exit ends the process. Typed anyway, nativeSlashAction refuses them with a hint.
+ * Never offered: /exit ends the process, which MuxCode owns. Typed anyway, nativeSlashAction refuses it with a hint.
+ *
+ * /clear (aliases reset, new) used to be here for a good reason — it starts a new CLI session inside the running process, which the
+ * session record did not follow. MuxCode now implements it itself (§5.8d): the record follows, so it is offered like any other command.
  */
-const HIDDEN = new Set(['clear', 'reset', 'new', 'exit', 'quit']);
+const HIDDEN = new Set(['exit', 'quit']);
 
 const isHidden = (c: SlashCommandInfo) => HIDDEN.has(c.name) || !!c.aliases?.some((a) => HIDDEN.has(a));
 
@@ -60,8 +62,21 @@ export function namesCommand(command: SlashCommandInfo, query: string): boolean 
 
 export type NativeSlash =
   | { kind: 'model'; model: string }
-  | { kind: 'effort'; effort: EffortLevel | null }
+  /**
+   * /effort <choice>: an effort *choice*, not a level — `ultracode` is one of the entries the CLI's own /effort lists, and the control
+   * offers it beside the levels (DESIGN §6.1). A client runs it through the same ordered pick the control makes (effort + ultracode in
+   * the order whose half-done state is the harmless one), so typing a level turns ultracode off exactly as picking one does.
+   */
+  | { kind: 'effort'; choice: EffortChoice }
   | { kind: 'rename'; title: string }
+  /**
+   * /clear, /reset, /new: a fresh Claude context in the same session (conversations.clearContext, §5.8d).
+   *
+   * `message` is whatever followed the command on the line. It is NOT an argument to /clear — it is the next message, and it survives
+   * the clear rather than being swallowed by it, so "/clear now fix the header" is one keystroke instead of two. Attachments ride
+   * along with it, which is why this is the one native command a composer does not gate on an empty chip list.
+   */
+  | { kind: 'clear'; message?: string }
   | { kind: 'refuse'; message: string };
 
 /**
@@ -69,22 +84,19 @@ export type NativeSlash =
  * Mac, a button on a phone. Defaults to the desktop's, so the renderer's call site and its wording are unchanged.
  */
 export interface NativeSlashHints {
-  /** How to start a fresh conversation instead of /clear. */
-  newSession?: string;
   /** How to stop the running turn instead of /exit. */
   stopTurn?: string;
 }
 
 const DESKTOP_HINTS = {
-  newSession: 'Start a new session instead (⌘⇧N).',
   stopTurn: 'Press esc to stop the turn, or archive the session.',
 } as const satisfies Required<NativeSlashHints>;
 
 /**
- * What MuxCode does itself instead of sending a typed command to the CLI (`undefined`: send it as typed). `/model <id>`, `/effort <level>`
- * (`default` or `auto` = the model's default) and `/rename <title>` go through MuxCode's own controls, so the header, the stored session and
- * the next spawn agree with the CLI. `/clear` and `/exit` are refused with a hint. Without an argument /model, /effort and /rename are sent
- * as typed.
+ * What MuxCode does itself instead of sending a typed command to the CLI (`undefined`: send it as typed). `/model <id>`, `/effort <choice>`
+ * (a level, `ultracode`, or `default`/`auto` = the model's default) and `/rename <title>` go through MuxCode's own controls, so the header,
+ * the stored session and the next spawn agree with the CLI. `/clear` (aliases `/reset`, `/new`) clears the session's Claude context in place
+ * (§5.8d); `/exit` is refused with a hint. Without an argument /model, /effort and /rename are sent as typed.
  */
 export function nativeSlashAction(text: string, hints: NativeSlashHints = {}): NativeSlash | undefined {
   const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
@@ -96,18 +108,19 @@ export function nativeSlashAction(text: string, hints: NativeSlashHints = {}): N
       return arg ? { kind: 'model', model: arg } : undefined;
     case 'effort': {
       if (!arg) return undefined;
-      const level = arg.toLowerCase();
-      if (level === 'default' || level === 'auto') return { kind: 'effort', effort: null };
-      return isEffortLevel(level)
-        ? { kind: 'effort', effort: level }
-        : { kind: 'refuse', message: `Unknown effort level “${arg}”. Use low, medium, high, xhigh, max or default.` };
+      const typed = arg.toLowerCase();
+      if (typed === 'default' || typed === 'auto') return { kind: 'effort', choice: null };
+      if (isUltracodeChoice(typed)) return { kind: 'effort', choice: ULTRACODE_CHOICE };
+      return isEffortLevel(typed)
+        ? { kind: 'effort', choice: typed }
+        : { kind: 'refuse', message: `Unknown effort level “${arg}”. Use low, medium, high, xhigh, max, ultracode or default.` };
     }
     case 'rename':
       return arg ? { kind: 'rename', title: arg } : undefined;
     case 'clear':
     case 'reset':
     case 'new':
-      return { kind: 'refuse', message: `/${name} would start a fresh conversation MuxCode can't follow. ${hints.newSession ?? DESKTOP_HINTS.newSession}` };
+      return arg ? { kind: 'clear', message: arg } : { kind: 'clear' };
     case 'exit':
     case 'quit':
       return { kind: 'refuse', message: `/${name} isn't available in MuxCode. ${hints.stopTurn ?? DESKTOP_HINTS.stopTurn}` };

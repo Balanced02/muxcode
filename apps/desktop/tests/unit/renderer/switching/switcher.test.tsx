@@ -117,7 +117,7 @@ describe('AccountSwitcher (mock backend)', () => {
     expect(input.getAttribute('aria-activedescendant')).toBe(option('claude-client').id);
     expect(screen.getAllByTestId('switcher-recommended')).toHaveLength(1);
     expect(within(option('claude-client')).getByTestId('switcher-recommended').textContent).toBe('Recommended');
-    expect(screen.getByTestId('switcher-scope-hint').textContent).toBe('3 other sessions keep their own');
+    expect(screen.getByTestId('switcher-scope-hint').textContent).toBe('4 other sessions keep their own');   // incl. the routine's run in Harbor
     expect(screen.getByTestId('switcher-info').textContent).toContain('Use claude-client for this session only');
 
     // ↑ from claude-client skips the disabled claude-work row to claude; ↓ goes back.

@@ -24,6 +24,7 @@
   "include": [
     "app/**/*",
     "src/**/*",
+    "plugins/**/*",
     "tests/**/*",
     "expo-env.d.ts",
     "app.config.ts",

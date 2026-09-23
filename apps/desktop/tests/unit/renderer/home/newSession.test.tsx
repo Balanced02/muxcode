@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // New session popover (DESIGN §6.4): worktree branch `session/<slug>` validation, default account, MCP line, create → route.
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountUsageState, Conversation } from '@shared/models';
@@ -128,6 +128,19 @@ describe('NewSessionPopover', () => {
   const createButton = () => screen.getByRole('button', { name: /Create session/ }) as HTMLButtonElement;
   const branchInput = () => screen.getByRole('textbox', { name: 'Worktree branch' }) as HTMLInputElement;
 
+  /** The Effort dragger (DESIGN §6.4/§6.1): seven stops, dragged rather than clicked, so a test has to measure the track itself. */
+  const STOPS = ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'] as const;
+  const stop = (choice: string) => screen.getByTestId('effort-track').querySelector<HTMLElement>(`[data-effort="${choice}"]`)!;
+  const TRACK = { left: 100, width: 318 };   // the 346 px popover, less its 14 px body padding on each side
+  function dragTo(choice: (typeof STOPS)[number]) {
+    const track = screen.getByTestId('effort-track');
+    track.getBoundingClientRect = () =>
+      ({ ...TRACK, top: 0, bottom: 20, height: 20, right: TRACK.left + TRACK.width, x: TRACK.left, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const x = TRACK.left + 7 + STOPS.indexOf(choice) * ((TRACK.width - 14) / 6);
+    fireEvent.pointerDown(track, { button: 0, pointerId: 1, clientX: x });
+    fireEvent.pointerUp(track, { pointerId: 1 });
+  }
+
   it('shows the project, skips the limited project default for the app default and lists its MCP servers', async () => {
     await open();
     expect(screen.getByText('in Harbor · ~/Projects/harbor')).toBeTruthy();
@@ -190,6 +203,69 @@ describe('NewSessionPopover', () => {
     expect(window.location.hash).toBe('#/s/conv-new');
     // The new session's composer takes the focus (not the sidebar row that opened the popover).
     expect(useUiStore.getState().composerFocusRequest).toMatchObject({ conversationId: 'conv-new' });
+  });
+
+  it('offers Ultracode at the top of the Effort dragger and starts the session with both pieces of state', async () => {
+    // Ultracode is one of the effort choices (DESIGN §6.1): the new session carries the level AND the flag, since ultracode is a session
+    // flag rather than a create option (§4 CreateConversationOptions) — it is stored on the fresh conversation before it spawns.
+    const created = { id: 'conv-new', projectId: 'proj-harbor', title: 'Ultra run' } as Conversation;
+    const create = vi.spyOn(api.conversations, 'create').mockResolvedValue(created);
+    const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
+    await open();
+    expect(stop('ultracode').dataset.enabled).toBe('true');
+    expect(screen.getByTestId('effort-value').textContent).toBe('Default');
+
+    dragTo('ultracode');
+    await act(tick);
+    const thumb = screen.getByTestId('effort-thumb');
+    expect(thumb.dataset.value).toBe('ultracode');
+    expect(thumb.getAttribute('aria-valuetext')).toBe('Ultracode');
+    expect(screen.getByTestId('effort-value').textContent).toBe('Ultracode');
+    // The sheen runs only on this choice, and the note under the control says what it does.
+    expect(screen.getByTestId('effort-fill').className).toContain('sheen-fill');
+    expect(within(screen.getByTestId('new-session-effort')).getByText('Ultracode runs Extra high effort with workflow orchestration.')).toBeTruthy();
+
+    fireEvent.click(createButton());
+    await act(tick);
+    expect(create).toHaveBeenCalledWith('proj-harbor', expect.objectContaining({ accountId: 'acc-claude', effort: 'xhigh' }));
+    expect(setUltracode).toHaveBeenCalledWith('conv-new', true);
+    expect(window.location.hash).toBe('#/s/conv-new');
+  });
+
+  it('a level leaves ultracode off for the new session', async () => {
+    const created = { id: 'conv-new', projectId: 'proj-harbor', title: 'Low run' } as Conversation;
+    const create = vi.spyOn(api.conversations, 'create').mockResolvedValue(created);
+    const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
+    await open();
+    dragTo('ultracode');
+    await act(tick);
+    // Dragging back down to a level drops ultracode again — there is nothing else to switch.
+    dragTo('low');
+    await act(tick);
+    expect(screen.getByTestId('effort-value').textContent).toBe('Low');
+    expect(screen.getByTestId('effort-fill').className).not.toContain('sheen');
+    fireEvent.click(createButton());
+    await act(tick);
+    expect(create).toHaveBeenCalledWith('proj-harbor', expect.objectContaining({ effort: 'low' }));
+    expect(setUltracode).not.toHaveBeenCalled();
+  });
+
+  it('moves with the keyboard too, one stop at a time, and never past the ends', async () => {
+    await open();
+    const thumb = screen.getByTestId('effort-thumb');
+    expect(thumb.tabIndex).toBe(0);   // the single tab stop of the control
+    fireEvent.keyDown(thumb, { key: 'ArrowRight' });
+    await act(tick);
+    expect(screen.getByTestId('effort-value').textContent).toBe('Low');
+    fireEvent.keyDown(thumb, { key: 'Home' });
+    await act(tick);
+    expect(screen.getByTestId('effort-value').textContent).toBe('Default');
+    fireEvent.keyDown(thumb, { key: 'ArrowLeft' });
+    await act(tick);
+    expect(screen.getByTestId('effort-value').textContent).toBe('Default');
+    fireEvent.keyDown(thumb, { key: 'End' });
+    await act(tick);
+    expect(screen.getByTestId('effort-value').textContent).toBe('Ultracode');
   });
 
   it('focus after closing: a create leaves the anchor alone, Cancel returns to it', async () => {

@@ -76,6 +76,29 @@ describe('Composer', () => {
     expect(interrupt).toHaveBeenCalledWith(CONV);
   });
 
+  it('/clear with chips clears the context and carries the rest of the message, chips and all', async () => {
+    // Every other native command is gated on an empty chip list, because "@src/app.ts /model opus" is a message, not a command.
+    // /clear is the exception: the rest of the line IS a message and the chips belong to it. Gated, the whole thing went to the CLI
+    // verbatim — clearing the CLI's context while MuxCode's record did not follow, which is the drift §5.8d exists to prevent.
+    const clearContext = vi.spyOn(api.conversations, 'clearContext').mockResolvedValue(undefined);
+    const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} repoName="harbor" branch="feature/carer-home" />);
+
+    type('/clear check spacing in @screens/car');
+    await screen.findByRole('option', { name: /CarerHome\.tsx/ });   // the mention popover, not the "/" menu: the caret left the first word
+    fireEvent.keyDown(textarea(), { key: 'Enter' });                 // ↵ on the mention option inserts the chip
+    await screen.findByTestId('composer-chip');
+    expect(textarea().value).toBe('/clear check spacing in ');
+
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter' });
+    });
+    expect(clearContext).toHaveBeenCalledWith(CONV, { message: 'check spacing in\n\n@src/screens/CarerHome.tsx' });
+    expect(send).not.toHaveBeenCalled();                            // it rode with the clear, not as a separate turn
+    expect(textarea().value).toBe('');
+    expect(screen.queryByTestId('composer-chip')).toBeNull();       // and the chips went with it
+  });
+
   it('removes a chip with its × button', async () => {
     render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
     type('@screens/car');
@@ -297,7 +320,7 @@ describe('"/" command menu', () => {
     });
   };
 
-  it('"/" lists the session\'s commands (never /clear) with their hints; ↵ completes a name being typed, ↑↓ move, esc closes without interrupting', async () => {
+  it('"/" lists the session\'s commands with their hints; ↵ completes a name being typed, ↑↓ move, esc closes without interrupting', async () => {
     const list = vi.spyOn(api.conversations, 'slashCommands').mockResolvedValue(LIST);
     const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);
     render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
@@ -306,19 +329,21 @@ describe('"/" command menu', () => {
     expect(list).toHaveBeenCalledWith(CONV);
     expect(options()).toEqual([
       '/berth-report<week>Summarise berth availability for a week (project)',
+      '/clearClear conversation history and free up context',
       '/compact<optional custom summarization instructions>Clear conversation history but keep a summary in context',
       '/contextVisualize current context usage as a colored grid',
       '/usageShow plan usage limits',
     ]);
 
     type('/co');
-    await waitFor(() => expect(options()).toHaveLength(3));   // compact, context, then usage through its alias "cost"
+    // compact, context, usage through its alias "cost", then clear — only because its description has "co" in it.
+    await waitFor(() => expect(options()).toHaveLength(4));
     await enter();
     expect(textarea().value).toBe('/compact ');                // ↵ completes the highlighted name
     await waitFor(() => expect(menu()).toBeNull());
 
     type('/co');
-    await waitFor(() => expect(options()).toHaveLength(3));
+    await waitFor(() => expect(options()).toHaveLength(4));
     fireEvent.keyDown(textarea(), { key: 'ArrowDown' });
     fireEvent.keyDown(textarea(), { key: 'Tab' });
     expect(textarea().value).toBe('/context ');
@@ -335,7 +360,7 @@ describe('"/" command menu', () => {
     await screen.findByRole('listbox', { name: 'Commands' });
   });
 
-  it('↵ on a fully typed name sends it; /model and /effort run through MuxCode; /clear is refused, never completed into /compact', async () => {
+  it('↵ on a fully typed name sends it; /model, /effort and /clear run through MuxCode', async () => {
     vi.spyOn(api.conversations, 'slashCommands').mockResolvedValue(LIST);
     const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
     const setModel = vi.spyOn(api.conversations, 'setModel').mockResolvedValue(undefined);
@@ -363,13 +388,21 @@ describe('"/" command menu', () => {
     expect(textarea().value).toBe('');
     expect(send).toHaveBeenCalledTimes(2);                      // neither went to the CLI
 
+    // /clear used to be refused with a notice. It runs now (§5.8d): MuxCode clears the context itself, so the record follows.
+    const clearContext = vi.spyOn(api.conversations, 'clearContext').mockResolvedValue(undefined);
     type('/clear');
-    await screen.findByRole('listbox', { name: 'Commands' });   // lists /compact (its description mentions clearing), never /clear
-    expect(options()).toEqual([expect.stringContaining('/compact')]);
+    await screen.findByRole('listbox', { name: 'Commands' });
     await enter();
-    expect(textarea().value).toBe('/clear');                    // not completed, not sent: refused with a notice
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(useAppStore.getState().notices.at(-1)).toMatchObject({ level: 'warn', message: expect.stringContaining('new session') });
+    expect(clearContext).toHaveBeenCalledWith(CONV, undefined);
+    expect(textarea().value).toBe('');                           // the draft empties, like the other MuxCode commands
+    expect(send).toHaveBeenCalledTimes(2);                       // and it never reaches the CLI as text
+
+    // Anything after the command is the next message: the clear must not cost the owner what they had already written (§5.8d).
+    type('/clear now fix the header');
+    await enter();
+    expect(clearContext).toHaveBeenLastCalledWith(CONV, { message: 'now fix the header' });
+    expect(send).toHaveBeenCalledTimes(2);                       // carried by the clear, not sent separately
+    expect(textarea().value).toBe('');
 
     type('/week');
     await waitFor(() => expect(options()).toEqual([expect.stringContaining('/berth-report')]));
@@ -488,11 +521,18 @@ describe('prompt history (↑ / ↓, §5.18)', () => {
       fireEvent.keyDown(textarea(), { key: 'Enter' });
     });
     expect(record).toHaveBeenCalledWith(CONV, { text: '/effort max' });
+    // /clear is recorded like any other MuxCode command now that it runs; only a REFUSED command is left out of ↑ history.
+    vi.spyOn(api.conversations, 'clearContext').mockResolvedValue(undefined);
     type('/clear');
     await act(async () => {
       fireEvent.keyDown(textarea(), { key: 'Enter' });
     });
-    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(2);
+    type('/exit');
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter' });
+    });
+    expect(record).toHaveBeenCalledTimes(2);                     // refused: not recorded
 
     type('/co');
     await screen.findByRole('listbox', { name: 'Commands' });

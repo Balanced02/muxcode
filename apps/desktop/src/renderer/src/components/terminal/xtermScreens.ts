@@ -13,7 +13,7 @@ export const TERMINAL_FONT_SIZE = 11.5;
 export const TERMINAL_LINE_HEIGHT = 1.2;
 
 /**
- * ANSI palettes. Dark follows the A SrMh4 terminal (PASS #7FC79B, ✕ #D99A9A, dim #7E8288, text #DCDDDE). Light is tuned for the
+ * ANSI palettes. Dark follows the A SrMh4 terminal (PASS #7FC79B, ✕ #D99A9A, dim #7E8288, text #D2D3D4). Light is tuned for the
  * #FBFBFA terminal-bg: the normal colours are the light status tokens (success, warning, error, purple, blue) and every colour is
  * ≥ 4.8:1 on the background, so xterm's 4.5 minimumContrastRatio never has to shift a hue; bright variants are the deeper `-text`
  * tones; white / brightBlack are text-2 / text-3 greys (dim output and shell autosuggestions stay readable).
@@ -22,9 +22,9 @@ export const TERMINAL_ANSI: Record<ResolvedTheme, Required<Pick<ITheme,
   'black' | 'red' | 'green' | 'yellow' | 'blue' | 'magenta' | 'cyan' | 'white' |
   'brightBlack' | 'brightRed' | 'brightGreen' | 'brightYellow' | 'brightBlue' | 'brightMagenta' | 'brightCyan' | 'brightWhite'>>> = {
   dark: {
-    black: '#27292E', red: '#D99A9A', green: '#7FC79B', yellow: '#D8B26A', blue: '#7EA4F0', magenta: '#B6ADF0', cyan: '#7CC3CC', white: '#A6A9AE',
+    black: '#4F5156', red: '#D99A9A', green: '#7FC79B', yellow: '#D8B26A', blue: '#7EA4F0', magenta: '#B6ADF0', cyan: '#7CC3CC', white: '#A6A9AE',
     brightBlack: '#7E8288', brightRed: '#E38C8C', brightGreen: '#9AD8B1', brightYellow: '#E5C88F', brightBlue: '#A3BFF5', brightMagenta: '#CEC8F6',
-    brightCyan: '#A2D6DC', brightWhite: '#F3F3F2',
+    brightCyan: '#A2D6DC', brightWhite: '#E3E3E2',
   },
   light: {
     black: '#1B1B19', red: '#C23B3B', green: '#1F7A4A', yellow: '#8F6614', blue: '#2F6BD6', magenta: '#6A55D0', cyan: '#1C7A88', white: '#56575C',
@@ -34,7 +34,7 @@ export const TERMINAL_ANSI: Record<ResolvedTheme, Required<Pick<ITheme,
 };
 
 const FALLBACK = {
-  dark: { bg: '#0A0B0D', fg: '#DCDDDE', cursor: '#8A8D93', selection: 'rgba(217, 119, 87, 0.3)' },
+  dark: { bg: '#101216', fg: '#D2D3D4', cursor: '#9A9DA3', selection: 'rgba(217, 119, 87, 0.3)' },
   light: { bg: '#FBFBFA', fg: '#27272A', cursor: '#56575C', selection: 'rgba(200, 100, 63, 0.22)' },
 } as const;
 

@@ -1,4 +1,4 @@
-// The five argument guards (docs/REMOTE.md §3.3). Pure argument validation: no clock, no I/O, no services.
+// The six argument guards (docs/REMOTE.md §3.3). Pure argument validation: no clock, no I/O, no services.
 //
 // A rule keyed only by channel cannot discriminate by argument, and several channels need exactly that: `app:updateSettings` decides
 // which binary runs, and `conversations:respondPermission` is both "leave plan mode" (session-scoped, harmless) and "always allow"
@@ -36,6 +36,7 @@ export const REMOTE_PAGE_LIMIT = 300;
 export const SETTINGS_FREE = [
   'theme', 'warnThresholdPct', 'idlePollMinutes', 'defaultPermissionMode', 'defaultEffort',
   'claudeInChrome', 'defaultBrowserProfileId', 'rightPanelOpen', 'offerShellAliases', 'defaultAccountId',
+  'uiScale',
 ] as const satisfies readonly (keyof AppSettings)[];
 
 /** These decide how permissions behave, so they are a `rules` privilege rather than a preference. */
@@ -93,6 +94,8 @@ export function applyGuard(
       return terminalOwned(args, env);
     case 'pageLimit':
       return pageLimit(ch, args);
+    case 'removeOptions':
+      return removeOptions(args);
     default: {
       const never: never = guard;
       void never;
@@ -188,6 +191,21 @@ function accountPatch(args: readonly unknown[]): unknown[] {
     if (LOCAL_ONLY.has(key)) throw new RemoteError('REMOTE_DENIED', `"${key}" can only be changed on your Mac.`);
   }
   return [...args];
+}
+
+/**
+ * A phone's "Remove from MuxCode" keeps exactly the meaning it had when it was built: drop the app's record, leave the files alone.
+ * `conversations:remove` now takes a second argument (`RemoveConversationOptions`) that deletes every segment's transcript and
+ * destroys an app-created worktree with whatever uncommitted work is in it. That is not a change a paired device may make on its own
+ * — the meaning of a button already on someone's phone must not change under them (REMOTE.md §3.3). So any second argument at all is
+ * refused, and the call is dispatched with the id alone: even an empty object cannot slip a future field through.
+ */
+function removeOptions(args: readonly unknown[]): unknown[] {
+  const opts = args[1];
+  if (opts !== undefined && opts !== null) {
+    throw new RemoteError('REMOTE_DENIED', 'Deleting a session\'s transcripts or its worktree can only be done on your Mac.');
+  }
+  return [args[0]];
 }
 
 function terminalOwned(args: readonly unknown[], env: GuardEnv): unknown[] {

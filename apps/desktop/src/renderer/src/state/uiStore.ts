@@ -27,6 +27,7 @@ export const PANE_SIZES = {
   sidebar: { min: 200, max: 420, default: 248, collapseBelow: 160 },
   rightPanel: { min: 280, max: 640, default: 360, collapseBelow: 220 },
   terminalDock: { min: 120, max: '75%', default: 336 },
+  browserDock: { min: 120, max: '75%', default: 300 },
   listPreview: { min: 220, max: 520, default: 300 },
 } as const;
 /** R2: the main column is never narrower than this; the right panel hides first, then the sidebar. */
@@ -87,7 +88,7 @@ export interface NewSessionOverlay { projectId?: string }
 export interface UiState {
   route: Route;
   query: RouteQuery;
-  /** R3 back stack: previous routes, oldest first (at most BACK_STACK_MAX; tab changes inside one session are not recorded). */
+  /** R3 back stack: previous routes, oldest first (at most BACK_STACK_MAX; tab changes inside one session or on the Routines page are not recorded). */
   backStack: Route[];
   canGoBack: boolean;
   /** Conversation of the newest session route in the back stack (the Back button's "Back to <title>"). */
@@ -115,6 +116,9 @@ export interface UiState {
   terminalOpen: boolean;
   /** Preferred terminal dock height (R2; persisted). The dock's SplitPane caps it at 75 % of the right panel. */
   terminalHeight: number;
+  /** §5.19a: the browser mirror's dock in the right panel. Off by default — a session without a browser profile would show an empty one. */
+  browserDockOpen: boolean;
+  browserDockHeight: number;
   /** Incremented by ⌘F; the sidebar search input focuses itself when it changes. */
   searchFocusRequest: number;
   /** Incremented by focusCommitMessage(); the focusable CommitBox (Git tab) focuses its message field when it changes. */
@@ -159,6 +163,9 @@ export interface UiState {
   setTerminalOpen(open: boolean): void;
   toggleTerminal(): void;
   setTerminalHeight(height: number, persist?: boolean): void;
+  setBrowserDockOpen(open: boolean): void;
+  toggleBrowserDock(): void;
+  setBrowserDockHeight(height: number, persist?: boolean): void;
   focusSearch(): void;
   /** Palette "Commit changes": ask the Git tab's commit box to focus its message (after the route change renders it). */
   focusCommitMessage(): void;
@@ -200,6 +207,10 @@ export const useUiStore = create<UiState>()((set, get) => {
     windowWidth: typeof window === 'undefined' ? 1440 : window.innerWidth,
     terminalOpen: true,
     terminalHeight: hasWindow ? readPaneSize('terminalDock', TERMINAL_DEFAULT_HEIGHT, TERMINAL_MIN_HEIGHT) : TERMINAL_DEFAULT_HEIGHT,
+    browserDockOpen: false,
+    browserDockHeight: hasWindow
+      ? readPaneSize('browserDock', PANE_SIZES.browserDock.default, PANE_SIZES.browserDock.min)
+      : PANE_SIZES.browserDock.default,
     searchFocusRequest: 0,
     commitFocusRequest: 0,
     composerFocusRequest: null,
@@ -216,8 +227,10 @@ export const useUiStore = create<UiState>()((set, get) => {
       }
       pendingBack = undefined;
       let stack = get().backStack;
+      // A tab change inside one session, or between the Routines page's two tabs, is not a place to go back to.
       const sameSession = prev.name === 'session' && route.name === 'session' && prev.conversationId === route.conversationId;
-      if (!sameRoute(prev, route) && !sameSession && !notRecorded(prev)) stack = [...stack, prev].slice(-BACK_STACK_MAX);
+      const sameRoutines = prev.name === 'routines' && route.name === 'routines';
+      if (!sameRoute(prev, route) && !sameSession && !sameRoutines && !notRecorded(prev)) stack = [...stack, prev].slice(-BACK_STACK_MAX);
       set({ route, query, ...backFields(stack) });
     },
     navigate(route, o) {
@@ -318,6 +331,17 @@ export const useUiStore = create<UiState>()((set, get) => {
       const terminalHeight = clampTo(height, TERMINAL_MIN_HEIGHT, Number.MAX_SAFE_INTEGER);
       if (terminalHeight !== get().terminalHeight) set({ terminalHeight });
       if (persist) writePaneSize('terminalDock', terminalHeight);
+    },
+    setBrowserDockOpen(browserDockOpen) {
+      set({ browserDockOpen });
+    },
+    toggleBrowserDock() {
+      set({ browserDockOpen: !get().browserDockOpen });
+    },
+    setBrowserDockHeight(height, persist = true) {
+      const browserDockHeight = clampTo(height, PANE_SIZES.browserDock.min, Number.MAX_SAFE_INTEGER);
+      if (browserDockHeight !== get().browserDockHeight) set({ browserDockHeight });
+      if (persist) writePaneSize('browserDock', browserDockHeight);
     },
     focusSearch() {
       set({ sidebarOpen: true, searchFocusRequest: get().searchFocusRequest + 1 });

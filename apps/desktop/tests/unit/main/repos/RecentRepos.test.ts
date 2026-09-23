@@ -1,5 +1,5 @@
-// RecentRepos (ARCHITECTURE §5.13): depth-limited discovery under temp roots, activity ordering, limit, cache, discover().
-import { mkdirSync, symlinkSync, utimesSync } from 'node:fs';
+// RecentRepos (ARCHITECTURE §5.13): depth-limited discovery under temp roots, activity ordering, limit, cache, discover(), realpaths.
+import { mkdirSync, realpathSync, symlinkSync, utimesSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GitService } from '../../../../src/main/git/GitService';
@@ -113,6 +113,23 @@ describe('RecentRepos.list', () => {
     fx.initRepo('cache-root/third');
     now += 60_001;
     expect((await recent.list()).map((r) => r.name).sort()).toEqual(['first', 'second', 'third']);
+  });
+
+  // projects.add stores realpaths: a repo under a symlinked projects folder (or macOS /var → /private/var) must list under the same
+  // path, or the routine dialog's "On this Mac" and Home's Recent projects take a project for a folder that isn't one yet.
+  it('lists realpaths: a symlinked root names its repos by their real location, and deduping sees through the link', async () => {
+    const real = path.join(fx.dir, 'real-projects');
+    fx.initRepo('real-projects/orbit', { 'o.txt': 'o\n' });
+    const linked = path.join(fx.dir, 'linked-projects');
+    symlinkSync(real, linked);
+    const orbit = path.join(realpathSync(real), 'orbit');
+
+    const viaLink = await new RecentRepos({ roots: () => [`${linked}/`], git }).list();
+    expect(viaLink).toEqual([expect.objectContaining({ path: orbit, name: 'orbit', branch: 'main' })]);
+    const both = await new RecentRepos({ roots: () => [linked, real], git }).list();
+    expect(both.map((r) => r.path)).toEqual([orbit]);
+    // discover() still reports the root as configured, not its realpath (it becomes settings.reposRoots).
+    expect((await new RecentRepos({ roots: () => [linked], git }).discover()).reposRoot).toBe(linked);
   });
 
   it('shares one scan between concurrent callers', async () => {

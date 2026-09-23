@@ -4,12 +4,14 @@
 // going down the real path. The renderer never notifies, so every assertion here is about settings and that one channel.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings, NotificationSettings } from '@shared/models';
+import type { AppSettings, NotificationSettings, SessionSummary } from '@shared/models';
 import { NOTIFICATION_DEFAULTS, SYSTEM_SOUNDS } from '@shared/notifications';
 import { SettingsView } from '../../../../src/renderer/src/components/settings/SettingsView';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { applyEventToStores } from '../../../../src/renderer/src/lib/bootstrap';
+import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
+import { useRoutinesStore } from '../../../../src/renderer/src/state/routinesStore';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { installDomShims } from '../session/fixtures';
 
@@ -163,5 +165,61 @@ describe('a clicked notification', () => {
       applyEventToStores({ type: 'session.open', conversationId: 'conv-berth-desk' });
     });
     expect(window.location.hash).toContain('conv-berth-desk');
+  });
+
+  it('closes a picker that would cover the session: the palette, the account switcher, New session', () => {
+    window.location.hash = '#/';
+    act(() => {
+      useUiStore.getState().setPaletteOpen(true);
+    });
+    act(() => {
+      applyEventToStores({ type: 'session.open', conversationId: 'conv-berth-desk' });
+    });
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+    for (const open of [() => useUiStore.getState().openSwitcher({}), () => useUiStore.getState().openNewSession({})]) {
+      act(open);
+      act(() => {
+        applyEventToStores({ type: 'session.open', conversationId: 'conv-berth-desk' });
+      });
+      expect(useUiStore.getState().switcher).toBeNull();
+      expect(useUiStore.getState().newSession).toBeNull();
+    }
+  });
+
+  it("opens Routines › Runs showing that routine's runs for one that never started (a filter left from earlier must not hide it)", () => {
+    window.location.hash = '#/';
+    useRoutinesStore.getState().setRunsFilter('routine-other');
+    act(() => {
+      applyEventToStores({ type: 'routines.open', routineId: 'routine-pr' });
+    });
+    expect(window.location.hash).toMatch(/^#\/routines\/runs/);
+    expect(useRoutinesStore.getState().runsFilter).toBe('routine-pr');
+    act(() => {
+      applyEventToStores({ type: 'routines.open' });
+    });
+    expect(useRoutinesStore.getState().runsFilter).toBeUndefined();
+  });
+
+  it('says so, instead of opening it, when the session was archived or deleted since (once the session list has loaded)', () => {
+    window.location.hash = '#/';
+    const live = { conversation: { id: 'conv-berth-desk' } } as SessionSummary;
+    useProjectsStore.setState((st) => ({ summaries: [live], status: { ...st.status, summaries: 'ready' } }));
+    act(() => {
+      applyEventToStores({ type: 'session.open', conversationId: 'conv-archived' });
+    });
+    expect(window.location.hash).toBe('#/');
+    expect(useAppStore.getState().notices.at(-1)).toMatchObject({ level: 'info', message: 'That session is no longer open in MuxCode' });
+    act(() => {
+      applyEventToStores({ type: 'session.open', conversationId: 'conv-berth-desk' });
+    });
+    expect(window.location.hash).toContain('conv-berth-desk');
+
+    // A click that launched the app lands before the list has loaded: it opens the session and lets the view say what it finds.
+    useProjectsStore.setState((st) => ({ summaries: [], status: { ...st.status, summaries: 'loading' } }));
+    window.location.hash = '#/';
+    act(() => {
+      applyEventToStores({ type: 'session.open', conversationId: 'conv-new' });
+    });
+    expect(window.location.hash).toContain('conv-new');
   });
 });

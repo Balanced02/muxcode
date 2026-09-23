@@ -73,6 +73,8 @@ export interface ComposerProps {
   cwd: string;
   live?: LiveSessionState;
   connected: boolean;
+  /** `Conversation.archived`: the session is read-only until it is restored, so the composer says so rather than sending (REMOTE.md §3.3). */
+  archived?: boolean;
   controls: SessionControls;
   api: MuxHandlers | null;
   draft: string;
@@ -87,7 +89,8 @@ export interface ComposerProps {
 }
 
 export function Composer({
-  conversationId, cwd, live, connected, controls, api, draft, onDraftChange, awaitingPermission, onNotice, onNativeCommand, now,
+  conversationId, cwd, live, connected, archived, controls, api, draft, onDraftChange, awaitingPermission, onNotice,
+  onNativeCommand, now,
 }: ComposerProps) {
   const theme = useTheme();
   const inputRef = useRef<TextInput>(null);
@@ -103,6 +106,7 @@ export function Composer({
   const queued = live?.queuedMessages ?? NO_QUEUE;
   const conditions: ComposerConditions = {
     connected,
+    ...(archived ? { archived } : {}),
     ...(live?.phase ? { phase: live.phase } : {}),
     ...(awaitingPermission ? { awaitingPermission } : {}),
     busy,
@@ -250,9 +254,13 @@ export function Composer({
       if (!api || !canSend(conditions)) return;
       const typed = draft;
       const chips = attachments;
-      // MuxCode runs /model, /effort and /rename itself, so its record of the session agrees with the CLI's; /clear and /exit
-      // are refused with the phone's own wording (composer/parsing.ts).
-      const native = chips.length === 0 ? phoneSlashAction(typed) : undefined;
+      // MuxCode runs /model, /effort, /rename and /clear itself, so its record of the session agrees with the CLI's; /exit is
+      // refused with the phone's own wording (composer/parsing.ts).
+      //
+      // The chip guard is why the others are gated: "@src/app.ts /model opus" is a message, not a command. /clear is the exception —
+      // the rest of the line IS a message and the chips belong to it (§5.8d).
+      const typedNative = phoneSlashAction(typed);
+      const native = typedNative && (typedNative.kind === 'clear' || chips.length === 0) ? typedNative : undefined;
       setBusy(true);
       try {
         if (native) {
@@ -260,9 +268,14 @@ export function Composer({
             onNotice(native.message);
             return;
           }
-          await onNativeCommand(native);
+          // The chips fold into the rest of the line as @paths, exactly as an ordinary send would.
+          const action = native.kind === 'clear' && native.message
+            ? { kind: 'clear' as const, message: composePrompt(native.message, chips.map((a) => a.path)) }
+            : native;
+          await onNativeCommand(action);
           onDraftChange('');
-          record(typed, []);
+          if (native.kind === 'clear') setAttachments([]);
+          record(typed, native.kind === 'clear' ? chips : []);
           return;
         }
         await api.conversations.send(conversationId, composePrompt(typed, chips.map((a) => a.path)), opts);

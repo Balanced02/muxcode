@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Account } from '@shared/models';
 import type { MuxEvent } from '@shared/ipc';
 import { accountAvailability, accountMonogram } from '@shared/accounts';
-import { createMockMux } from '../../../src/renderer/src/mock/mockMux';
+import { MOCK_ROUTINE_CONVERSATION_ID, createMockMux } from '../../../src/renderer/src/mock/mockMux';
 
 describe('mock MuxApi', () => {
   it('serves the design placeholder accounts, workspaces and sessions', async () => {
@@ -33,7 +33,10 @@ describe('mock MuxApi', () => {
     expect(new Set(summaries.map((s) => s.status))).toEqual(new Set(['running', 'awaiting', 'review', 'idle']));
 
     const { conversations } = await mux.projects.sessions(projects[0]!.id);
-    expect(conversations.map((c) => c.title)).toEqual(['Carer home layout pass', 'Routine editor work', 'Availability sync fix', 'Onboarding copy pass']);
+    expect(conversations.map((c) => c.title)).toEqual([
+      'Carer home layout pass', 'Routine editor work', 'Availability sync fix', 'Onboarding copy pass', expect.stringMatching(/^Morning PR summary · /),
+    ]);
+    expect(conversations.at(-1)?.routineId).toBe('routine-pr-summary');   // the sample routine's run: on the Runs tab, not under Harbor
     const carer = conversations[0]!;
     const opened = await mux.conversations.open(carer.id);
     expect(opened.items.some((i) => i.kind === 'account_switch')).toBe(true);
@@ -87,9 +90,10 @@ describe('mock MuxApi', () => {
     expect(opened.conversation.segments.at(-1)).toMatchObject({ accountId: 'acc-claude', handoffMode: 'clean' });
     expect(opened.items).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'account_switch', handoffMode: 'clean', toAccountId: 'acc-claude' }),
-      // like SessionManager, a clean continuation without a message starts the target with CLEAN_START_PROMPT
-      expect.objectContaining({ kind: 'user', text: "Let's continue working on this project." }),
     ]));
+    // like SessionManager, a clean continuation without a message sends nothing: the new segment starts empty
+    const segment = opened.conversation.segments.at(-1)!;
+    expect(opened.items.filter((i) => i.kind === 'user' && i.segmentIndex === segment.index)).toHaveLength(0);
   });
 
   it('creates a session in a worktree and previews a shell alias', async () => {
@@ -143,6 +147,30 @@ describe('mock MuxApi', () => {
       if (s.live?.pendingPermissions.length) expect(s.status).toBe('awaiting');     // awaiting wins over running (§3)
       if (s.status === 'review') expect(s.live?.phase).toBe('idle');
     }
+  });
+
+  it("routines: the sample routine's started run opens its own tagged session; Run now tags the session it starts", async () => {
+    const mux = createMockMux();
+    const [routine] = await mux.routines.list();
+    const started = routine!.runs.find((r) => r.status === 'started')!;
+    expect(started.conversationId).toBe(MOCK_ROUTINE_CONVERSATION_ID);
+    const summaries = await mux.projects.summaries();
+    const own = summaries.find((s) => s.conversation.id === MOCK_ROUTINE_CONVERSATION_ID)!;
+    expect(own.conversation).toMatchObject({ routineId: 'routine-pr-summary', projectId: 'proj-harbor' });
+    expect(own.conversation.title).toMatch(/^Morning PR summary · [A-Z][a-z]{2} \d{1,2}$/);
+    expect(own.status).toBe('idle');
+    expect(summaries.filter((s) => s.conversation.routineId)).toHaveLength(1);   // no other session is a routine's
+
+    const events: MuxEvent[] = [];
+    mux.onEvent((e) => events.push(e));
+    const run = await mux.routines.runNow(routine!.id);
+    expect(run).toMatchObject({ status: 'started', trigger: 'manual' });
+    const { conversation } = await mux.conversations.open(run.conversationId!);
+    expect(conversation.routineId).toBe(routine!.id);
+    expect(conversation.title).toMatch(/^Morning PR summary · /);
+    expect(events.some((e) => e.type === 'conversation.updated' && e.conversation.id === run.conversationId && e.conversation.routineId === routine!.id)).toBe(true);
+    // Scenarios without Harbor have no sample routine (its project would be missing).
+    expect(await createMockMux({ scenario: 'empty' }).routines.list()).toEqual([]);
   });
 
   it('completes a login after the configured delay', async () => {

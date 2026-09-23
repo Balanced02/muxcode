@@ -176,7 +176,8 @@ export type HostControlRequest =
   | { subtype: 'get_context_usage'; detail?: unknown }
   | { subtype: 'rename_session'; title: string; source?: string; session_id?: string }   // TF 5.6 (re-apply title after a fork, TF 3.5 step 6)
   | { subtype: 'mcp_status' }
-  // Mid-session effort (SDK Query.applyFlagSettings, verified on 2.1.273): `null` resets to the model's default; response `{}`.
+  // Mid-session effort (SDK Query.applyFlagSettings, verified on 2.1.280): `null` resets to the model's default. The success reply
+  // carries no `response` member at all (TF 5.6), so read what it applied with get_settings, never out of the reply.
   | { subtype: 'apply_flag_settings'; settings: { effortLevel?: string | null; [key: string]: unknown } }
   | { subtype: 'get_settings' };
 

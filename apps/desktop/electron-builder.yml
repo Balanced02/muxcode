@@ -4,6 +4,7 @@ copyright: Copyright © 2026 MuxCode contributors
 directories:
   output: dist
   buildResources: build
+afterPack: build/sign.cjs
 files:
   - out/**/*
   - package.json
@@ -25,11 +26,20 @@ npmRebuild: true
 electronVersion: 44.4.1
 mac:
   category: public.app-category.developer-tools
+  # Built from build/icon.svg by iconutil; the same mark as the phone's, but on the macOS grid — an 824 px squircle centred on
+  # 1024 with transparent margin, because macOS draws the icon shape itself instead of masking a full-bleed square the way iOS
+  # and Android do. electron-builder would find build/icon.icns on its own; naming it here is so the next reader knows it exists.
+  icon: build/icon.icns
   target:
     - target: dmg
       arch:
         - arm64
-  # Personal use: unsigned, not notarized.
+  # Personal use: no certificate, no notarization. But NOT unsigned — `identity: null` leaves the stock Electron linker signature,
+  # whose identifier is "Electron", whose Info.plist is not bound and whose `codesign --verify` fails. macOS keys notification
+  # permission to the signing identifier and refuses to register an app whose signature does not verify, so such a build can never
+  # deliver a notification — silently, with no error anywhere. `afterPack` (build/sign.cjs) signs the bundle to fix exactly that
+  # (§5.8b): with this Mac's Developer ID / Apple Development identity when it has one, so macOS keeps its folder and keychain grants
+  # across rebuilds, else ad-hoc.
   identity: null
   hardenedRuntime: false
   gatekeeperAssess: false

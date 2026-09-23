@@ -1,6 +1,6 @@
 // RoutineService (ARCHITECTURE §5.17, TF 5.11): validation, the clock check (on-time run, one catch-up, dropped old slots, never twice),
 // skip reasons (account limited / disconnected, project removed, previous run still going), Run now, edits that restart the schedule,
-// persistence and events. A fake clock and fake sessions; a real JsonStore in a temp dir.
+// persistence and events, and every run's session tagged with its routine. A fake clock and fake sessions; a real JsonStore in a temp dir.
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +29,7 @@ let projects: Project[];
 let usage: AccountUsageState[];
 let live: Map<string, LiveSessionState['phase']>;
 let stores: JsonStore<RoutinesFile>[];
-let created: { projectId: string; opts: CreateConversationOptions }[];
+let created: { projectId: string; opts: CreateConversationOptions; internal: { routineId: string } }[];
 let sent: { id: string; text: string }[];
 let failSend: string | undefined;
 let activity: { kind: string; text: string }[];
@@ -41,8 +41,8 @@ function service(o: { file?: string } = {}) {
   return new RoutineService({
     store,
     sessions: {
-      create: async (projectId, opts) => {
-        created.push({ projectId, opts });
+      create: async (projectId, opts, internal) => {
+        created.push({ projectId, opts, internal });
         return { id: `conv-${created.length}`, projectId, title: opts.title ?? '' } as Conversation;
       },
       send: async (id, text) => {
@@ -111,7 +111,10 @@ describe('RoutineService', () => {
     clock = at(9, 17, 9, 0, 20);
     await r.check();
     await r.check();                                                     // a second check at the same time does nothing
-    expect(created).toEqual([{ projectId: 'proj-harbor', opts: { accountId: 'acc-work', permissionMode: 'acceptEdits', title: 'Morning PR summary · Sep 17' } }]);
+    expect(created).toEqual([{
+      projectId: 'proj-harbor', opts: { accountId: 'acc-work', permissionMode: 'acceptEdits', title: 'Morning PR summary · Sep 17' },
+      internal: { routineId: id },                                       // the session is tagged as this routine's run (Runs tab)
+    }]);
     expect(sent).toEqual([{ id: 'conv-1', text: INPUT.prompt }]);
     const [view] = r.list();
     expect(view!.runs).toEqual([{ id: expect.any(String), at: clock, trigger: 'schedule', scheduledFor: at(9, 17, 9), status: 'started', conversationId: 'conv-1' }]);
@@ -150,7 +153,7 @@ describe('RoutineService', () => {
     clock = at(9, 17, 9);
     await r.check();
     expect(r.list()[0]!.runs[0]).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/^claude-work is limited/) });
-    expect(notified.at(-1)).toMatchObject({ title: 'Routine “Morning PR summary” skipped' });
+    expect(notified.at(-1)).toMatchObject({ conversationId: '', routineId: expect.any(String), title: 'Routine “Morning PR summary” skipped' });   // a click opens Routines › Runs, this routine's
 
     usage = [];
     accounts = [account({ status: 'needs_signin' })];
@@ -166,7 +169,7 @@ describe('RoutineService', () => {
     await r.check();
     expect(r.list()[0]!.runs[0]).toMatchObject({ trigger: 'schedule', status: 'skipped', reason: 'The previous run is still in progress' });
     expect(await r.runNow(id)).toMatchObject({ status: 'started', conversationId: 'conv-2' });   // an explicit Run now still starts
-    expect(created).toHaveLength(2);
+    expect(created.map((c) => c.internal)).toEqual([{ routineId: id }, { routineId: id }]);   // Run now tags its session too
   });
 
   it('a failed start is recorded with the error (and the session, when one was created)', async () => {
@@ -175,7 +178,8 @@ describe('RoutineService', () => {
     const { id } = await r.create({ ...INPUT, schedule: { kind: 'manual' } });
     failSend = "claude-work isn't available for new requests";
     expect(await r.runNow(id)).toMatchObject({ status: 'failed', reason: failSend, conversationId: 'conv-1' });
-    expect(notified.at(-1)).toMatchObject({ title: 'Routine “Morning PR summary” didn\'t start' });
+    expect(created[0]!.internal).toEqual({ routineId: id });             // the session it did create is still the routine's run
+    expect(notified.at(-1)).toMatchObject({ conversationId: 'conv-1', routineId: id, title: 'Routine “Morning PR summary” didn\'t start' });   // its session wins the click
   });
 
   it('paused routines wait (Run now still works); a new schedule or resuming starts from now instead of catching up', async () => {
@@ -221,5 +225,25 @@ describe('RoutineService', () => {
     await again.remove(id);
     expect(again.list()).toEqual([]);
     await expect(again.runNow(id)).rejects.toThrow('That routine no longer exists');
+  });
+
+  it('stamps taggedSince on the first load without it and keeps it after (the backfill title match looks only before it)', async () => {
+    const file = path.join(dir, 'routines.json');
+    const first = service({ file });
+    await first.load();
+    const stamped = clock;
+    expect(first.taggedSince()).toBe(stamped);
+    await stores[0]!.flush();
+    expect((JSON.parse(fs.readFileSync(file, 'utf8')) as RoutinesFile).taggedSince).toBe(stamped);
+
+    clock += 86_400_000;
+    const later = service({ file });
+    await later.load();
+    expect(later.taggedSince()).toBe(stamped);
+
+    fs.writeFileSync(file, JSON.stringify({ version: 1, routines: [], taggedSince: 'soon' }));
+    const repaired = service({ file });
+    await repaired.load();
+    expect(repaired.taggedSince()).toBe(clock);
   });
 });

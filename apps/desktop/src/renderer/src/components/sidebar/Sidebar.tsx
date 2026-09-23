@@ -1,20 +1,23 @@
 // Claude Code-style sidebar (DESIGN §0 R1): New session ⌘⇧N + Search ⌘F rows; project groups with session rows (status mark, title,
 // account badge ↔ relative time, inline rename, row menu); "Add project…" (also: drop a folder on the sidebar); footer Accounts,
-// Mission Control ⌘O, Settings ⌘,. Data: projects.summaries() via projectsStore (ARCHITECTURE §6 renderer data rules).
+// Routines (DESIGN §6.11: selected on a routine's run session too, and marked while one awaits you or runs), Mission Control ⌘O,
+// Settings ⌘,. Data: projects.summaries() via projectsStore (ARCHITECTURE §6 renderer data rules). The row menu and its actions are
+// exported for the Routines page's Runs tab, whose rows are the only place a routine's run session is listed.
 
 import {
   Archive, Copy, FolderOpen, FolderPlus, FolderX, LayoutGrid, Pencil, Plus, RefreshCw, Search, Settings, SquareTerminal, Trash2, Users, X,
   ArrowLeftRight, SlidersHorizontal, CalendarClock,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Conversation, Project, SessionSummary } from '@shared/models';
+import type { Conversation, Project, RemoveConversationOptions, RemoveConversationResult, SessionSummary } from '@shared/models';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
+import { plural } from '../../lib/format';
 import { routeConversationId } from '../../lib/router';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useRoutinesStore } from '../../state/routinesStore';
-import { useAppStore } from '../../state/appStore';
+import { useAppStore, type NewNotice } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useTerminalStore } from '../../state/terminalStore';
 import { useUiStore } from '../../state/uiStore';
@@ -22,11 +25,14 @@ import { ConfirmDialog } from '../home/ConfirmDialog';
 import {
   addDroppedFolders, cssEscape, isFileDrag, newSessionAnchorKey, openNewSessionFor, pickAndAddProject, removeProject,
 } from '../home/projectActions';
+import { RoutineRunsMark } from '../routines/RoutineRunsMark';
+import { routineRunsActivity } from '../routines/routinesModel';
 import { DropdownMenuItem, DropdownMenuSeparator } from '../ui/DropdownMenu';
 import { ShortcutHint } from '../ui/Kbd';
 import { NavRow } from '../ui/NavRow';
 import { Skeleton } from '../ui/Surfaces';
 import { PointerMenu, type MenuPoint } from './PointerMenu';
+import { RemoveSessionDialog } from './RemoveSessionDialog';
 import { RemoveWorktreeDialog } from './RemoveWorktreeDialog';
 import { ProjectGroup } from './ProjectGroup';
 import {
@@ -68,7 +74,6 @@ export function Sidebar() {
   const newSessionOpen = useUiStore((s) => !!s.newSession);
   // Highlight the row only while the popover hangs off it (not when it was opened from a group + or the project overview).
   const newSessionFromTop = newSessionOpen && newSessionAnchorKey() === 'top';
-  const pushNotice = useAppStore((s) => s.pushNotice);
   const now = useMinuteClock();
 
   const [query, setQuery] = useState('');
@@ -91,6 +96,9 @@ export function Sidebar() {
   const menuReturnFocus = useRef<HTMLElement | null>(null);
 
   const selectedId = routeConversationId(route);
+  // A routine's run session is listed on the Routines page, so the Routines row is where it is "selected" in the sidebar.
+  const onRoutineSession = !!selectedId && summaries.some((s) => s.conversation.id === selectedId && !!s.conversation.routineId);
+  const routineActivity = useMemo(() => routineRunsActivity(summaries), [summaries]);
 
   // ⌘F: focus the search field once per request (a remount, e.g. back from Mission Control, must not steal focus again). When
   // ⌘F opened a hidden sidebar, this mounts with the new request and focuses.
@@ -150,20 +158,8 @@ export function Sidebar() {
     if (keyboard) {
       requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-session-row="${cssEscape(s.conversation.id)}"]`)?.focus({ preventScroll: true }));
     }
-    // The latest record, not the row's snapshot from when editing started (conversation.updated may have landed meanwhile).
-    const prev = useProjectsStore.getState().summaries.find((x) => x.conversation.id === s.conversation.id)?.conversation ?? s.conversation;
-    if (!title || title === prev.title) return;
-    const store = useProjectsStore.getState();
-    store.applyConversation({ ...prev, title });   // optimistic
-    try {
-      const updated = await api.conversations.rename(prev.id, title);
-      useProjectsStore.getState().applyConversation(updated);
-    } catch (err) {
-      const current = useProjectsStore.getState().summaries.find((x) => x.conversation.id === prev.id)?.conversation;
-      if (current?.title === title) useProjectsStore.getState().applyConversation({ ...current, title: prev.title });
-      pushNotice({ level: 'error', message: "Couldn't rename the session", detail: errorMessage(err) });
-    }
-  }, [pushNotice]);
+    await renameSession(s.conversation, title);
+  }, []);
 
   const openMenu = (m: MenuState) => {
     menuReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -395,8 +391,14 @@ export function Sidebar() {
         <NavRow
           icon={CalendarClock}
           label="Routines"
-          selected={route.name === 'routines'}
-          trailing={routinesActive > 0 ? <span className="text-[11px] text-text-4 tabular">{routinesActive}</span> : undefined}
+          selected={route.name === 'routines' || onRoutineSession}
+          trailing={
+            routineActivity.awaiting > 0 || routineActivity.running > 0 ? (
+              <RoutineRunsMark activity={routineActivity} />
+            ) : routinesActive > 0 ? (
+              <span className="text-[11px] text-text-4 tabular">{routinesActive}</span>
+            ) : undefined
+          }
           onClick={() => navigate({ name: 'routines' })}
         />
         <NavRow
@@ -470,18 +472,14 @@ export function Sidebar() {
       >
         MuxCode forgets this project and its session list. The folder, its git history and the Claude transcripts stay on disk.
       </ConfirmDialog>
-      <ConfirmDialog
+      <RemoveSessionDialog
         open={confirm?.kind === 'session'}
         onOpenChange={(o) => !o && setConfirm(null)}
-        title={shownConfirm?.kind === 'session' ? `Remove “${shownConfirm.summary.conversation.title}” from MuxCode?` : 'Remove session'}
-        confirmLabel="Remove from MuxCode"
-        tone="danger"
-        onConfirm={async () => {
-          if (confirm?.kind === 'session') await removeSession(confirm.summary.conversation);
-        }}
-      >
-        The session disappears from MuxCode. Its Claude transcript stays on disk, so you can still resume it from a terminal.
-      </ConfirmDialog>
+        conversation={shownConfirm?.kind === 'session' ? shownConfirm.summary.conversation : undefined}
+        // The dialog builds the options, because it owns the working-tree choice: whether the worktree is asked for at all, and with
+        // which reviewed lists, is what the owner just picked in it. Main refuses if the worktree changed since.
+        onRemove={(conversation, options) => removeSession(conversation, options)}
+      />
       <RemoveWorktreeDialog
         open={confirm?.kind === 'worktree'}
         onOpenChange={(o) => !o && setConfirm(null)}
@@ -491,7 +489,11 @@ export function Sidebar() {
   );
 }
 
-function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWorktree }: {
+/**
+ * The session row menu (DESIGN §0 R1). Also the Runs tab's row menu (DESIGN §6.11): a routine's run session is in no sidebar group, so
+ * that row is the only place it can be renamed, archived or deleted from. The host owns rename and the two confirmations.
+ */
+export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWorktree }: {
   conversation: Conversation; onRename(): void; onRemove(): void; onRemoveWorktree(): void;
 }) {
   const navigate = useUiStore((s) => s.navigate);
@@ -523,7 +525,7 @@ function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWorktree }
         </DropdownMenuItem>
       )}
       <DropdownMenuItem icon={Trash2} destructive onSelect={onRemove}>
-        Remove from MuxCode
+        Delete session and transcripts…
       </DropdownMenuItem>
     </>
   );
@@ -534,6 +536,25 @@ async function revealPath(path: string): Promise<void> {
     await api.app.revealPath(path);
   } catch (err) {
     useAppStore.getState().pushNotice({ level: 'error', message: "Couldn't reveal the folder", detail: errorMessage(err) });
+  }
+}
+
+/**
+ * An inline rename's save (the sidebar row, the Runs tab row): optimistic in projectsStore, then conversations.rename; a failure puts the
+ * old title back and says so. `title` is already trimmed; undefined (Esc) or an unchanged title does nothing.
+ */
+export async function renameSession(conversation: Conversation, title: string | undefined): Promise<void> {
+  // The latest record, not the row's snapshot from when editing started (conversation.updated may have landed meanwhile).
+  const prev = useProjectsStore.getState().summaries.find((x) => x.conversation.id === conversation.id)?.conversation ?? conversation;
+  if (!title || title === prev.title) return;
+  useProjectsStore.getState().applyConversation({ ...prev, title });   // optimistic
+  try {
+    const updated = await api.conversations.rename(prev.id, title);
+    useProjectsStore.getState().applyConversation(updated);
+  } catch (err) {
+    const current = useProjectsStore.getState().summaries.find((x) => x.conversation.id === prev.id)?.conversation;
+    if (current?.title === title) useProjectsStore.getState().applyConversation({ ...current, title: prev.title });
+    useAppStore.getState().pushNotice({ level: 'error', message: "Couldn't rename the session", detail: errorMessage(err) });
   }
 }
 
@@ -549,13 +570,17 @@ export async function copyResumeCommand(conversationId: string): Promise<void> {
   }
 }
 
-/** Drop a session from the store, close its terminals (they would keep running until quit) and leave its route (archive / remove). */
+/**
+ * Drop a session from the store, close its terminals (they would keep running until quit) and leave its route (archive / remove): to
+ * its project, or to the Runs tab for a routine's run, which is where that session was listed.
+ */
 function forgetSessionLocally(conversation: Conversation): void {
   void useTerminalStore.getState().closeAll(conversation.id).catch(() => undefined);
   const store = useProjectsStore.getState();
   store.applySummaries(store.summaries.filter((s) => s.conversation.id !== conversation.id));
   const ui = useUiStore.getState();
-  if (routeConversationId(ui.route) === conversation.id) ui.navigate({ name: 'workspace', projectId: conversation.projectId }, { replace: true });
+  if (routeConversationId(ui.route) !== conversation.id) return;
+  ui.navigate(conversation.routineId ? { name: 'routines', tab: 'runs' } : { name: 'workspace', projectId: conversation.projectId }, { replace: true });
 }
 
 export async function archiveSession(conversation: Conversation): Promise<void> {
@@ -563,15 +588,69 @@ export async function archiveSession(conversation: Conversation): Promise<void> 
   try {
     await api.conversations.archive(conversation.id);
     forgetSessionLocally(conversation);
-    pushNotice({ level: 'success', message: `Archived “${conversation.title}”` });
+    // The detail line is not decoration: archiving used to make a session vanish with no route back, so the notice has to name the one.
+    pushNotice({
+      level: 'success',
+      message: `Archived “${conversation.title}”`,
+      detail: 'Nothing was deleted. It waits in Settings › Storage — restore it or delete it from there.',
+    });
   } catch (err) {
     pushNotice({ level: 'error', message: "Couldn't archive the session", detail: errorMessage(err) });
   }
 }
 
-/** "Remove from MuxCode": conversations.remove (app record only; never deletes transcripts, ARCHITECTURE §4). */
-export async function removeSession(conversation: Conversation): Promise<void> {
-  await api.conversations.remove(conversation.id);
-  forgetSessionLocally(conversation);
-  useAppStore.getState().pushNotice({ level: 'success', message: `Removed “${conversation.title}” from MuxCode` });
+/**
+ * The exact inverse of Archive (conversations.unarchive, §5.8): the record goes back into every list and NOTHING is started — no
+ * process, no terminal, no re-armed resume, and none of the messages that were queued when it was archived. The notice says so,
+ * because a session reappearing in the sidebar could otherwise read as one that had started working again. It also names where the
+ * session is back: a routine's run is listed on Routines › Runs, not in the sidebar (DESIGN §6.11).
+ */
+export async function restoreSession(conversation: Conversation): Promise<void> {
+  const { pushNotice } = useAppStore.getState();
+  try {
+    await api.conversations.unarchive(conversation.id);
+    await useProjectsStore.getState().loadSummaries();
+    const where = conversation.routineId ? 'on Routines › Runs' : 'in the sidebar';
+    pushNotice({ level: 'success', message: `Restored “${conversation.title}”`, detail: `It's back ${where}. Nothing was started.` });
+  } catch (err) {
+    pushNotice({ level: 'error', message: "Couldn't restore the session", detail: errorMessage(err) });
+    throw err;
+  }
+}
+
+/**
+ * "Delete session and transcripts…": conversations.remove with the options the confirmation showed (ARCHITECTURE §4). Without
+ * options it stays the old record-only removal; the sidebar always passes what RemoveSessionDialog listed.
+ *
+ * The notice reports the result, never a fixed sentence: a removal that could not delete a file says so, because a dialog that
+ * quietly does less than it said is worse than one that did nothing (DESIGN §0 R1). The row only goes when the record really went.
+ */
+export async function removeSession(conversation: Conversation, opts?: RemoveConversationOptions): Promise<void> {
+  const result = await api.conversations.remove(conversation.id, opts);
+  if (result.removed) forgetSessionLocally(conversation);
+  // A worktree MuxCode created that the owner chose to keep: named in the notice, since the app will not mention that folder again.
+  const kept = conversation.worktree?.createdByApp && !opts?.worktree ? conversation.worktree.path : undefined;
+  useAppStore.getState().pushNotice(removalNotice(conversation.title, opts, result, kept));
+}
+
+/** What the removal actually did, in one line: deleted, deleted-but-not-all, or nothing on disk to delete. */
+function removalNotice(title: string, opts: RemoveConversationOptions | undefined, result: RemoveConversationResult, keptWorktreePath?: string): NewNotice {
+  const kept = result.blocked;
+  if (kept.length > 0) {
+    return {
+      level: 'warn',
+      message: result.removed
+        ? `Removed “${title}”, but ${plural(kept.length, 'file')} could not be deleted`
+        : `Couldn't remove “${title}”: ${plural(kept.length, 'file')} could not be deleted`,
+      detail: kept.map((b) => `${b.what} — ${b.reason}`).join('\n'),
+    };
+  }
+  if (!opts?.transcripts && !opts?.worktree) return { level: 'success', message: `Removed “${title}” from MuxCode` };
+  if (result.deleted.length === 0) return { level: 'success', message: `Removed “${title}” from MuxCode; it had nothing left on disk` };
+  const deleted = `Deleted “${title}” and ${plural(result.deleted.length, 'file')} from disk`;
+  // A kept working tree is stated once, here: MuxCode has stopped tracking that folder, so nothing in the app will mention it again.
+  if (opts.transcripts && !opts.worktree && keptWorktreePath) {
+    return { level: 'success', message: deleted, detail: `The folder ${keptWorktreePath} stays on disk.` };
+  }
+  return { level: 'success', message: deleted };
 }

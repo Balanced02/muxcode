@@ -13,5 +13,6 @@ export { CapabilityNote, OptionRow, type CapabilityNoteProps, type OptionRowProp
 export { NewSessionSheet, type NewSessionSheetProps } from './sessions/NewSessionSheet';
 export { GroupHeader } from './sessions/GroupHeader';
 export { SessionRow, type SessionRowProps } from './sessions/SessionRow';
+export { ArchivedRow, type ArchivedRowProps } from './sessions/ArchivedRow';
 export { TranscriptList, type TranscriptListProps } from './transcript/TranscriptList';
 export { TranscriptProvider, useTranscriptContext, type TranscriptContextValue } from './transcript/context';

@@ -21,7 +21,7 @@
 
 import { BLOB_CHUNK_BYTES, chunkAt } from '@protocol/blobs';
 import { MAX_RES_CHARS, RES_CHUNK_CHARS, TERM_CHUNK_CHARS, chunkString } from '@protocol/frames';
-import { EventCoalescer, filterEvent, flushIntervalMs, type SessionItemsEvent, type Subscription } from '@protocol/coalesce';
+import { EventCoalescer, FLUSH_PAUSED_MS, filterEvent, flushIntervalFor, type SessionItemsEvent, type Subscription } from '@protocol/coalesce';
 import { DeltaEncoder } from '@protocol/deltas';
 import {
   REMOTE_CLOSE, RESERVED_LANES, WINDOW_BYTES, YIELD_ORDER, isRemoteError, laneForEvent, laneForHostFrame, RemoteError,
@@ -34,7 +34,7 @@ import { DEFAULT_TIMEOUT_MS, MAX_INFLIGHT_REQUESTS, REMOTE_RATE_LIMITS, buildPol
 import { projectItems } from '@protocol/project';
 import { PROTOCOL_SUPPORT, negotiateVersion } from '@protocol/version';
 import { isIpcChannel } from '@protocol/channels';
-import type { IpcChannel } from '@protocol/channels';
+import type { IpcChannel, ResultOf } from '@protocol/channels';
 import type { RecordChannel } from '@protocol/crypto';
 import type { MuxEvent } from '@shared/ipc';
 import type { ChatItem } from '@shared/chat';
@@ -62,6 +62,10 @@ const MAX_ATTACHED_TERMINALS = 16;
 
 /** The order lanes come back in once an ack frees the window: the reverse of the order they gave way in. */
 const RESUME_ORDER: readonly Lane[] = [...YIELD_ORDER].reverse();
+
+/** The lanes each clock drains. The coalescer only ever holds these three (`laneForEvent`); a `resync` is drained beside the live one. */
+const LIVE_LANES: readonly Lane[] = ['live'];
+const STREAM_LANES: readonly Lane[] = ['bulk', 'term'];
 
 type Res = { ok: true; value: unknown } | { ok: false; error: { message: string; code?: RemoteError['code'] } };
 
@@ -146,7 +150,13 @@ export class RemoteSession {
   private seq = 0;
   private queuedBytes = 0;
   private yieldingSince: number | undefined;
-  private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private liveTimer: ReturnType<typeof setTimeout> | undefined;
+  private streamTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Which clock owes a flush. Two flags rather than asking the coalescer: `event` is the hottest path in this file. */
+  private livePending = false;
+  private streamPending = false;
+  /** Event types a real `services.onEvent` has already delivered on this connection: the greeting snapshot must not overtake one. */
+  private readonly seenTypes = new Set<MuxEvent['type']>();
   private tickTimer: ReturnType<typeof setInterval> | undefined;
   private greeted = false;
   private version: number = PROTOCOL_SUPPORT.version;
@@ -218,12 +228,24 @@ export class RemoteSession {
       case 'hello':
         this.hello(frame.v, frame.device);
         return;
-      case 'sub':
+      case 'sub': {
+        const before = flushIntervalFor('bulk', this.cadence());
         this.sub = { focus: frame.focus, ...(frame.also ? { also: frame.also } : {}), ...(frame.cwds ? { cwds: frame.cwds } : {}),
           ...(frame.terminals ? { terminals: frame.terminals } : {}), ...(frame.lowData !== undefined ? { lowData: frame.lowData } : {}) };
         // `lowData` doubles as the phone saying it is in the background: bulk and term then stop flushing entirely.
         this.backgrounded = frame.lowData === true;
+        // A cadence change has to reach a clock that is already armed, or the first update after a session screen opens waits out the
+        // interval the phone has just left behind — FLUSH_OTHER_MS where FLUSH_FOCUSED_MS was asked for, up to 875 ms late. Only ever
+        // re-armed SHORTER, so a phone flipping focus cannot starve the stream by resetting the clock; and never flushed here, because
+        // the phone's own `conversations.open` has not arrived yet. This also arms the stream clock again for a phone that has just
+        // stopped being backgrounded. The live clock needs none of this: its interval does not depend on the focus.
+        if (this.streamTimer && flushIntervalFor('bulk', this.cadence()) < before) {
+          clearTimeout(this.streamTimer);
+          this.streamTimer = undefined;
+        }
+        this.scheduleFlush();
         return;
+      }
       case 'termattach': {
         // Streaming only. It does NOT grant ownership: the `terminalOwned` guard reads the handler scope, which only `terminal:open`
         // writes, so a phone cannot attach its way into another window's pty. Nothing streams at all without `shell` (`streamable`),
@@ -278,6 +300,41 @@ export class RemoteSession {
     // Events start only once the phone has been greeted: anything before that would be sent to a client that has not agreed a
     // version, and a cold sync is the phone's own first move anyway (§2.5).
     this.unsubscribe = this.o.onEvent((e) => this.event(e));
+    void this.greeting();
+  }
+
+  /**
+   * The greeting snapshot: one live-lane reading of the four lists, sent straight after `welcome` (REMOTE.md §2.4 step 2, §2.5).
+   *
+   * A cold sync is still the phone's own first move — this is the floor under it. Every list screen on the phone is a projection of
+   * *change* events, so a phone whose cold sync did not run shows nothing at all against a Mac that is merely quiet. That is not
+   * hypothetical: the shipped phone build drops its own `welcome` signal before the cold sync can be started from it, and no cadence
+   * makes an event that was never sent arrive sooner. These are the four calls with an event the phone already applies, all four
+   * `allow` in REMOTE_POLICY, so it costs one extra ~1 KB live frame per connection and nothing on the wire is new. `app.getInfo` is
+   * deliberately absent: it has no event, and what it carries gates a control rather than decorates one.
+   *
+   * A snapshot is dropped when a real event of that type has already gone into the coalescer. `projects:summaries` awaits a real
+   * `git status`, so it can resolve after a change that happened while it ran — and the live lane replaces by type, so an unguarded
+   * snapshot would overwrite the newer reading with its own older one and leave the phone showing the pre-change phase.
+   */
+  private async greeting(): Promise<void> {
+    const ask = async <C extends IpcChannel>(ch: C, wrap: (v: ResultOf<C>) => MuxEvent): Promise<void> => {
+      try {
+        const value = (await this.o.dispatch({ ch, args: [] })) as ResultOf<C> | undefined;
+        if (this.done || value === undefined) return;
+        const e = wrap(value);
+        if (this.seenTypes.has(e.type)) return;   // the Mac has already told this phone, and that reading is newer than ours
+        this.event(e);
+      } catch {
+        // A service that is not ready, or a policy that said no: the phone's own cold sync is still there to ask again.
+      }
+    };
+    await Promise.all([
+      ask('accounts:list', (accounts) => ({ type: 'accounts.changed', accounts })),
+      ask('projects:list', (projects) => ({ type: 'projects.changed', projects })),
+      ask('usage:getAll', (states) => ({ type: 'usage.changed', states })),
+      ask('projects:summaries', (summaries) => ({ type: 'summaries.changed', summaries })),
+    ]);
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------
@@ -415,7 +472,13 @@ export class RemoteSession {
     if (this.done || !this.greeted) return;
     const kept = filterEvent(e, this.streamable());
     if (!kept) return;
+    this.seenTypes.add(kept.type);
     this.coalescer.add(kept);
+    if (laneForEvent(kept) === 'live') this.livePending = true;
+    else this.streamPending = true;
+    // `add` can raise a resync for a bulk event, and a resync rides the live clock: it says "re-open it", which must not wait behind
+    // the transcript it invalidates.
+    if (this.coalescer.resyncsPending) this.livePending = true;
     this.scheduleFlush();
   }
 
@@ -430,43 +493,69 @@ export class RemoteSession {
     return capActive(this.o.device(), 'shell', this.now()) ? this.sub : { ...this.sub, terminals: [] };
   }
 
-  /**
-   * One timer rather than one per conversation: it runs at the focused cadence while a conversation is on screen and at the slower
-   * one otherwise. Two timers would differ only for events about a conversation the phone is not looking at, which is exactly the
-   * traffic the slower cadence exists for.
-   */
-  private scheduleFlush(): void {
-    if (this.flushTimer || this.done) return;
-    const focused = this.sub.focus !== null;
-    const strained = this.session.unacked + this.queuedBytes > WINDOW_BYTES / 2;
-    // FLUSH_PAUSED_MS is 0 while the phone reports itself backgrounded; the timer still runs at the slow cadence and `flush` holds
-    // the bulk and term lanes back instead, which is what "only ctrl and live continue" means in practice.
-    const wait = flushIntervalMs({ focused, backgrounded: this.backgrounded, strained }) || flushIntervalMs({ focused: false });
-    this.flushTimer = setTimeout(() => this.flush(), wait);
-    this.flushTimer.unref?.();
+  /** What the cadence depends on, read fresh: the focus, the phone's own background flag, and how full the window is. */
+  private cadence(): { focused: boolean; backgrounded: boolean; strained: boolean } {
+    return {
+      focused: this.sub.focus !== null,
+      backgrounded: this.backgrounded,
+      strained: this.session.unacked + this.queuedBytes > WINDOW_BYTES / 2,
+    };
   }
 
-  private flush(): void {
-    this.flushTimer = undefined;
+  /**
+   * Two clocks, one per urgency (REMOTE.md §2.4 step 2). The `live` lane is small state — `session.state`, `summaries.changed`,
+   * `usage.changed`, a `notice` — and it is what every badge, the Sessions list and the Approvals inbox are drawn from, so it runs at
+   * FLUSH_LIVE_MS whatever the phone has on screen. `bulk` and `term` keep the cadence they had: 125 ms on the focused conversation,
+   * 1 s elsewhere, held entirely while the phone says it is backgrounded.
+   *
+   * This used to be one timer for the whole device, chosen by whether anything was focused, and that was wrong about which traffic
+   * the slow cadence was catching: `summaries.changed` IS the badge-and-list frame, and the one screen with nothing focused is the
+   * one screen where the owner is watching status — so a phone's status went out at the slowest cadence in the pipeline at exactly
+   * the wrong moment. The live lane is safe to release early because it is already exempt from the window (`RESERVED_LANES`), so
+   * nothing it sends was waiting on credit, and every event on it is rate-limited at its source, so nothing it sends arrives oftener.
+   *
+   * Neither clock is armed unless its own lanes have something pending, so an idle link schedules nothing and wakes no radio.
+   */
+  private scheduleFlush(): void {
     if (this.done) return;
+    const o = this.cadence();
+    if (this.livePending && !this.liveTimer) {
+      this.liveTimer = setTimeout(() => this.flushLive(), flushIntervalFor('live', o));
+      this.liveTimer.unref?.();
+    }
+    // Backgrounded: bulk and term do not flush at all. No timer is armed and nothing is re-queued — they stay in the coalescer and
+    // merge with whatever arrives next, so a phone that comes back gets one update rather than a minute of history. They are no
+    // longer flushed-then-re-added, which is also why a merged `session.items` set can no longer re-trip MAX_PENDING_ITEMS on the way
+    // back in and ask for a resync nothing needed.
+    const wait = flushIntervalFor('bulk', o);
+    if (this.streamPending && !this.streamTimer && wait !== FLUSH_PAUSED_MS) {
+      this.streamTimer = setTimeout(() => this.flushStream(), wait);
+      this.streamTimer.unref?.();
+    }
+  }
+
+  private flushLive(): void {
+    this.liveTimer = undefined;
+    this.livePending = false;
+    if (this.done) return;
+    // A resync cannot overtake anything it should not: the coalescer discarded that conversation's pending items in the same
+    // operation that raised it, and drops further ones while it is owed.
     for (const conversationId of this.coalescer.takeResyncs()) {
       this.deltas.forget(conversationId);
       this.send({ t: 'resync', conversationId });
     }
-    let held = false;
-    for (const e of this.coalescer.flush()) {
-      // Backgrounded: bulk and term do not flush at all (§2.4 step 2). They go back into the coalescer, which merges them with
-      // whatever arrives next, so a phone that comes back gets one update rather than a minute of history.
-      if (this.backgrounded && laneForEvent(e) !== 'live') {
-        this.coalescer.add(e);
-        held = true;
-        continue;
-      }
+    for (const e of this.coalescer.flush(LIVE_LANES)) this.send({ t: 'ev', seq: this.seq++, e });
+  }
+
+  private flushStream(): void {
+    this.streamTimer = undefined;
+    this.streamPending = false;
+    if (this.done) return;
+    for (const e of this.coalescer.flush(STREAM_LANES)) {
       if (e.type === 'session.items') this.sendItems(e);
       else if (e.type === 'terminal.data' && e.data.length > TERM_CHUNK_CHARS) this.sendTerminal(e);
       else this.send({ t: 'ev', seq: this.seq++, e });
     }
-    if (held) this.scheduleFlush();
   }
 
   /**
@@ -613,9 +702,11 @@ export class RemoteSession {
     this.done = true;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
-    if (this.flushTimer) clearTimeout(this.flushTimer);
+    if (this.liveTimer) clearTimeout(this.liveTimer);
+    if (this.streamTimer) clearTimeout(this.streamTimer);
     if (this.tickTimer) clearInterval(this.tickTimer);
-    this.flushTimer = undefined;
+    this.liveTimer = undefined;
+    this.streamTimer = undefined;
     this.tickTimer = undefined;
     this.coalescer.clear();
     this.deltas.clear();

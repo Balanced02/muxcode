@@ -1,7 +1,7 @@
 // Native application menu template (ARCHITECTURE §5.10): structure, owned accelerators, Edit roles, dev-only items.
 import type { MenuItemConstructorOptions } from 'electron';
 import { describe, expect, it } from 'vitest';
-import { MENU_ACCELERATORS, MENU_ACTIONS, type MenuAction } from '@shared/ipc';
+import { MENU_ACCELERATORS, MENU_ACTIONS, MENU_ALT_ACCELERATORS, type MenuAction } from '@shared/ipc';
 import { buildAppMenuTemplate, HELP_URL } from '../../../src/main/menu';
 
 type Item = MenuItemConstructorOptions;
@@ -43,7 +43,7 @@ describe('application menu', () => {
     const all: Item[] = [];
     const walk = (items: Item[]) => items.forEach((i) => { all.push(i); walk(submenu(i)); });
     walk(template);
-    const actionItems = all.filter((i) => i.click && !i.role && i.label !== 'Claude Code Documentation');
+    const actionItems = all.filter((i) => i.click && !i.role && i.visible !== false && i.label !== 'Claude Code Documentation');
     for (const i of actionItems) click(i);
     expect(new Set(sent)).toEqual(new Set(MENU_ACTIONS));
     expect(sent).toHaveLength(MENU_ACTIONS.length);
@@ -60,10 +60,31 @@ describe('application menu', () => {
     expect(submenu(top('View')).filter((i) => i.label).map((i) => [i.label, i.accelerator])).toEqual([
       ['Toggle Sidebar', undefined], ['Toggle Right Panel', 'CmdOrCtrl+Shift+C'], ['Toggle Terminal', 'CmdOrCtrl+J'],
       ['Mission Control', 'CmdOrCtrl+O'], ['Command Palette…', 'CmdOrCtrl+K'], ['Toggle Theme', undefined],
+      ['Zoom In', 'CmdOrCtrl+Plus'], ['Zoom Out', 'CmdOrCtrl+-'], ['Actual Size', 'CmdOrCtrl+0'],
     ]);
     expect(submenu(top('Session')).filter((i) => i.label).map((i) => [i.label, i.accelerator])).toEqual([
       ['Switch Account…', 'CmdOrCtrl+Shift+A'], ['Interrupt', undefined], ['Rename…', undefined],
     ]);
+  });
+
+  it('alternate zoom accelerators ride on hidden companion items and send the same action', () => {
+    const { template, sent, click } = build();
+    const all: Item[] = [];
+    const walk = (items: Item[]) => items.forEach((i) => { all.push(i); walk(submenu(i)); });
+    walk(template);
+    const hidden = all.filter((i) => i.visible === false);
+    // ⌘= as well as ⌘+ (Electron's `Plus` is the shifted `=`), and the numpad keys.
+    expect(hidden.map((i) => i.accelerator)).toEqual(['CmdOrCtrl+=', 'CmdOrCtrl+numadd', 'CmdOrCtrl+numsub', 'CmdOrCtrl+num0']);
+    for (const i of hidden) {
+      expect(i.label).toBe('');
+      expect(i.acceleratorWorksWhenHidden).toBe(true);
+      click(i);
+    }
+    expect(sent).toEqual(['zoomIn', 'zoomIn', 'zoomOut', 'zoomReset']);
+    // Every alternate accelerator is declared, and none of them collides with a real menu accelerator.
+    const declared = Object.values(MENU_ALT_ACCELERATORS).flat();
+    expect(hidden.map((i) => i.accelerator).sort()).toEqual([...declared].sort());
+    expect(declared.some((a) => Object.values(MENU_ACCELERATORS).includes(a))).toBe(false);
   });
 
   it('Reload and DevTools only in dev; Help opens the documentation', () => {

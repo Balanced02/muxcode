@@ -7,6 +7,7 @@ import type { EarlierHistory } from '@shared/ipc';
 import { CommandPalette } from '../../../../src/renderer/src/components/palette/CommandPalette';
 import { buildCommands, suggestAccount } from '../../../../src/renderer/src/components/palette/commands';
 import { fuzzyScore } from '../../../../src/renderer/src/components/palette/fuzzy';
+import { api } from '../../../../src/renderer/src/lib/api';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import {
@@ -145,7 +146,8 @@ describe('CommandPalette (mock backend)', () => {
     expect(activeOption()?.getAttribute('data-command-id')).toBe('continue-other-account');
     fireEvent.keyDown(input, { key: 'ArrowUp' });
     fireEvent.keyDown(input, { key: 'ArrowUp' });
-    expect(activeOption()?.getAttribute('data-command-id')).toBe('toggle-theme');
+    // Wraps past the first entry to the very last one, which is the APP section's final command.
+    expect(activeOption()?.getAttribute('data-command-id')).toBe('zoom-reset');
     expect(input.getAttribute('aria-activedescendant')).toBe(activeOption()!.id);
 
     fireEvent.change(input, { target: { value: 'mision' } });
@@ -260,6 +262,68 @@ describe('CommandPalette (mock backend)', () => {
     } finally {
       useAppStore.setState({ settings: current });
     }
+  });
+
+  it('effort commands offer the control\'s choices — the levels, Ultracode, Default — and store both pieces of state', async () => {
+    const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home')!;
+    const base = {
+      route: { name: 'session' as const, conversationId: 'conv-carer-home', tab: 'chat' as const },
+      summary,
+      projects: useProjectsStore.getState().projects,
+      accounts: useAccountsStore.getState().accounts,
+      usage: useUsageStore.getState().states,
+      theme: 'dark' as const,
+    };
+    const all = buildCommands(base);
+    const effort = all.filter((c) => c.id.startsWith('set-effort:'));
+    expect(effort.map((c) => c.id)).toEqual(
+      ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'default'].map((x) => `set-effort:${x}`));
+    // Ultracode is one of the effort choices now, not a separate toggle command.
+    expect(all.map((c) => c.id)).not.toContain('toggle-ultracode');
+    const ultra = effort.find((c) => c.id === 'set-effort:ultracode')!;
+    expect(ultra.label).toBe('Set effort: Ultracode');
+    expect(ultra.disabled).toBeFalsy();
+    expect(ultra.meta).toBe('Extra high effort with workflow orchestration');
+
+    const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
+    const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
+    await act(async () => {
+      await ultra.run();
+      await flush(2);
+    });
+    expect(setEffort).toHaveBeenCalledWith('conv-carer-home', 'xhigh');   // the CLI runs ultracode at xhigh (TF 5.10)
+    expect(setUltracode).toHaveBeenCalledWith('conv-carer-home', true);
+  });
+
+  it('effort commands: Ultracode reads as the current effort when it is on, and is disabled off an xhigh-capable model', () => {
+    const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home')!;
+    const accounts = useAccountsStore.getState().accounts;
+    const accountId = summary.live?.accountId ?? summary.accountId;
+    const base = {
+      route: { name: 'session' as const, conversationId: 'conv-carer-home', tab: 'chat' as const },
+      projects: useProjectsStore.getState().projects,
+      usage: useUsageStore.getState().states,
+      theme: 'dark' as const,
+    };
+    const on = buildCommands({
+      ...base, accounts,
+      summary: { ...summary, conversation: { ...summary.conversation, effort: 'xhigh', ultracode: true } },
+    });
+    expect(on.find((c) => c.id === 'set-effort:ultracode')!.meta).toBe('Current effort');
+    expect(on.find((c) => c.id === 'set-effort:xhigh')!.meta).not.toBe('Current effort');
+
+    // A model whose levels stop at high cannot carry ultracode: the choice stays listed, disabled, with the reason.
+    const base3 = buildCommands({
+      ...base,
+      accounts: accounts.map((a) => (a.id === accountId
+        ? { ...a, models: [{ value: 'base-model', displayName: 'Base', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] as const }] }
+        : a)),
+      summary: { ...summary, conversation: { ...summary.conversation, model: 'base-model', ultracode: true } },
+    });
+    const ultra = base3.find((c) => c.id === 'set-effort:ultracode')!;
+    expect(ultra.disabled).toBe(true);
+    expect(ultra.meta).toContain('Not available for');
+    expect(base3.find((c) => c.id === 'set-effort:xhigh')!.disabled).toBe(true);
   });
 
   it('outside a session the session commands disappear and "Set default account" opens the switcher', () => {

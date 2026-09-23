@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { cleanup, render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import type { Project } from '@shared/models';
 import type { AccountsView } from '../../../../src/renderer/src/components/accounts/AccountsView';
 import type { HandoffView } from '../../../../src/renderer/src/components/handoff/HandoffView';
 import type { HomeView } from '../../../../src/renderer/src/components/home/HomeView';
@@ -25,7 +26,7 @@ import type { AccountSwitcher } from '../../../../src/renderer/src/components/sw
 import type { TerminalView } from '../../../../src/renderer/src/components/terminal/TerminalView';
 
 type Open = { open: boolean; onOpenChange(open: boolean): void };
-type Tab = 'chat' | 'files' | 'git' | 'tasks' | 'agents' | 'terminal';
+type Tab = 'chat' | 'files' | 'git' | 'tasks' | 'agents' | 'terminal' | 'browser';
 
 afterEach(cleanup);
 
@@ -41,7 +42,8 @@ describe('placeholder components keep their final props (ARCHITECTURE §6.1)', (
     expectTypeOf<ComponentProps<typeof SignInDialog>>().toEqualTypeOf<{ open: boolean; onOpenChange(open: boolean): void; reloginAccountId?: string; namingAccountId?: string; onSuccess?(accountId: string): void }>();
     expectTypeOf<ComponentProps<typeof WorkspaceView>>().toEqualTypeOf<{ projectId: string }>();
     expectTypeOf<ComponentProps<typeof NewSessionPopover>>().toEqualTypeOf<{ projectId: string; open: boolean; onOpenChange(open: boolean): void }>();
-    expectTypeOf<ComponentProps<typeof NewWorkspaceDialog>>().toEqualTypeOf<Open>();
+    expectTypeOf<ComponentProps<typeof NewWorkspaceDialog>>().toEqualTypeOf<{ open: boolean; onOpenChange(open: boolean): void;
+      initialMode?: 'folder' | 'clone'; onCreated?(project: Project): void; lockMode?: boolean; onCloseAutoFocus?(e: Event): void }>();
     expectTypeOf<ComponentProps<typeof SessionView>>().toEqualTypeOf<{ conversationId: string; tab: Tab }>();
     expectTypeOf<ComponentProps<typeof RightPanel>>().toEqualTypeOf<{ conversationId: string }>();
     expectTypeOf<ComponentProps<typeof TerminalView>>().toEqualTypeOf<{ conversationId: string; kind: 'shell' | 'claude'; variant: 'dock' | 'tab' }>();
@@ -61,11 +63,11 @@ describe('tokens (DESIGN §2)', () => {
   const read = (b: string, name: string) => new RegExp(`--mux-${name}:\\s*(#[0-9a-f]{6})`, 'i').exec(b)?.[1]?.toUpperCase();
   //            token          dark       light
   const table: [string, string, string][] = [
-    ['bg', '#0D0E10', '#FAFAF9'], ['surface', '#141518', '#FFFFFF'], ['surface-2', '#1A1C20', '#F2F2EF'], ['surface-3', '#212328', '#E8E8E4'],
-    ['chrome', '#141518', '#F3F3F0'], ['chrome-hover', '#1A1C20', '#E9E9E5'], ['chrome-selected', '#212328', '#E3E3DE'],
-    ['terminal', '#0A0B0D', '#FBFBFA'], ['border', '#27292E', '#E3E3DE'], ['border-soft', '#1F2126', '#EDEDEA'], ['text', '#F3F3F2', '#1B1B19'],
-    ['text-2', '#96989D', '#56575C'], ['text-3', '#6B6E74', '#6C6D72'], ['text-4', '#55585E', '#848589'], ['primary', '#D97757', '#C8643F'],
-    ['primary-soft', '#33201A', '#FBEAE3'], ['primary-text', '#E09878', '#A54C2B'],
+    ['bg', '#16181C', '#FAFAF9'], ['surface', '#202226', '#FFFFFF'], ['surface-2', '#26282D', '#F2F2EF'], ['surface-3', '#2B2E33', '#E8E8E4'],
+    ['chrome', '#202226', '#F3F3F0'], ['chrome-hover', '#26282D', '#E9E9E5'], ['chrome-selected', '#2B2E33', '#E3E3DE'],
+    ['terminal', '#101216', '#FBFBFA'], ['border', '#4F5156', '#E3E3DE'], ['border-soft', '#42444A', '#EDEDEA'], ['text', '#E3E3E2', '#1B1B19'],
+    ['text-2', '#AFB1B6', '#56575C'], ['text-3', '#95989E', '#6C6D72'], ['text-4', '#7B7E84', '#848589'], ['primary', '#D97757', '#C8643F'],
+    ['primary-soft', '#3D2820', '#FBEAE3'], ['primary-text', '#E09878', '#A54C2B'],
     ['success', '#4E9F72', '#1F7A4A'], ['warning', '#C99A45', '#8F6614'], ['error', '#D65C5C', '#C23B3B'], ['purple', '#8C7AE6', '#6A55D0'],
     ['blue', '#5B8DEF', '#2F6BD6'],
   ];
@@ -78,7 +80,62 @@ describe('tokens (DESIGN §2)', () => {
     expect(css).toMatch(/--font-sans: 'Geist Variable'/);
     expect(css).toMatch(/--font-mono: 'Geist Mono Variable'/);
     expect(css.replace(/\/\*[\s\S]*?\*\//g, '')).not.toMatch(/Inter|JetBrains/);   // comments may mention what Geist replaces
-    expect(css).toMatch(/--mux-focus: color-mix\(in srgb, var\(--mux-primary\) 60%, transparent\)/);   // §7 focus ring
+    // §7 focus ring. Dark carries it on `primary`; light cannot (even 100 % primary is under 3:1 on chrome-selected), so it uses
+    // `primary-text`. Both are asserted, because either dropping below its ratio is a regression.
+    expect(css).toMatch(/--mux-focus: color-mix\(in srgb, var\(--mux-primary\) 78%, transparent\)/);
+    expect(css).toMatch(/--mux-focus: color-mix\(in srgb, var\(--mux-primary-text\) 90%, transparent\)/);
+  });
+
+  // DESIGN §2 "Dark theme" / "Light theme" contrast bullets, as arithmetic rather than prose. Without this the dark ramp drifts
+  // back: it was shipped with text-3 at 3.34:1 and borders at 1.17:1 on surface-2, which is what the owner reported as poor
+  // contrast, and nothing in the suite objected.
+  it('both themes meet the DESIGN §2 contrast budget on every surface a token can land on', () => {
+    const lin = (c: number) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+    const lum = (hex: string) => {
+      const v = parseInt(hex.slice(1), 16);
+      return 0.2126 * lin((v >> 16) & 255) + 0.7152 * lin((v >> 8) & 255) + 0.0722 * lin(v & 255);
+    };
+    const ratio = (a: string, b: string) => {
+      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number];
+      return (hi + 0.05) / (lo + 0.05);
+    };
+    // The two themes are held to the same ratios on a different number of surfaces, and that asymmetry is deliberate.
+    // Dark (§0 R4) meets the bar on every surface a token can land on, including a hovered or selected row.
+    // Light meets it on the four surfaces DESIGN §2's light bullets name; on surface-3 / chrome-hover / chrome-selected its
+    // text-3 measures 4.20 / 4.24 / 4.01 and its text-4 3.00 / 3.03 / 2.86, which is why the bullets stop at four.
+    const SURFACES: Record<string, string[]> = {
+      ':root': ['bg', 'surface', 'surface-2', 'surface-3', 'chrome', 'chrome-hover', 'chrome-selected'],
+      ":root[data-theme='light']": ['bg', 'surface', 'surface-2', 'chrome'],
+    };
+
+    for (const selector of [':root', ":root[data-theme='light']"]) {
+      const b = block(selector);
+      const tone = (name: string) => {
+        const hex = read(b, name);
+        expect(hex, `${selector} --mux-${name}`).toBeDefined();
+        return hex!;
+      };
+      for (const surface of SURFACES[selector]!) {
+        const on = tone(surface);
+        const at = (name: string) => ratio(tone(name), on);
+        expect(at('text-2'), `${selector} text-2 on ${surface}`).toBeGreaterThanOrEqual(5.6);
+        expect(at('text-3'), `${selector} text-3 on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        expect(at('text-4'), `${selector} text-4 on ${surface}`).toBeGreaterThanOrEqual(3.2);
+        // A text field, a select, an unchecked checkbox, a switch track and a radio have no fill of their own: the stroke IS the
+        // control, so WCAG 1.4.11 applies to it. Both themes now meet it, on every surface a control is actually drawn on.
+        expect(at('input-border'), `${selector} input-border on ${surface}`).toBeGreaterThanOrEqual(3);
+      }
+      // The anti-glare ceiling. Nothing else pins it, and it is half of what "biting in the eyes" meant.
+      if (selector === ':root') {
+        expect(ratio(tone('text'), tone('bg'))).toBeLessThanOrEqual(15);
+        expect(ratio(tone('text'), tone('terminal'))).toBeLessThanOrEqual(15);
+      }
+      // The ladder still reads as a ladder: every rung is a visible step off the one below it.
+      const ladder = ['bg', 'surface', 'surface-2', 'surface-3'];
+      for (let i = 0; i < ladder.length - 1; i++) {
+        expect(ratio(tone(ladder[i]!), tone(ladder[i + 1]!)), `${selector} ${ladder[i]} -> ${ladder[i + 1]}`).toBeGreaterThan(1.02);
+      }
+    }
   });
 });
 

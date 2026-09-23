@@ -131,8 +131,10 @@ failing a call:
 | `app:openExternal`, `app:copyText` | Attack primitives: navigating an unattended signed-in browser, or poisoning the clipboard so the owner pastes `curl … \| sh` themselves. |
 | `app:pickDirectory`, `app:revealPath` | Native dialogs and Finder windows on a Mac nobody is sitting at. |
 | `browser:openProfile` | Opens a Chrome window signed into the owner's sites. |
+| `browser:watch`, `browser:unwatch` | The browser mirror (ARCHITECTURE §5.19a) is that same window, as pixels: a live picture of a Chrome signed in to the owner's sites, at 15 frames a second. It stays on the Mac, and `browser.view` / `browser.frame` are dropped in the coalescer as well, so neither half of the feature can reach a device. A browser view on the phone would be its own decision here, with its own capability — not a side effect of a desktop panel. |
 | `routines:create`, `routines:update` | A routine is the Mac's own timer (§0). One created from a phone would keep firing after that device was revoked, with whatever permission mode it was given. |
 | the whole `remote:*` group | **A stolen phone must never pair a second device or grant itself a capability.** |
+| `storage:scan`, `storage:remove` | The scan reads every profile MuxCode manages, which is materially wider than one session's footprint; the removal then unlinks files no MuxCode record claims, permanently. Both stay at the Mac, where every path can be seen first (§3.3). `storage:archived` is `allow` — see below. |
 
 ---
 
@@ -221,8 +223,10 @@ nothing else to run, and nothing to deploy.
   and diagnosable. There is no 55-second router to design around; that constraint left with the relay.
 - **Close codes are the Mac's own**: 4401 handshake failed or pairing not open, 4403 unknown or revoked key, 4408 idle, 4413 frame too
   large, 4429 rate-limited. There is deliberately no `4404 peer absent` and no `peer_online` hint, because there is no third party to
-  ask — and what replaces them is better: a refused TCP connect means the Mac is not listening (quit, or remote access off) and a
-  timeout means it is not on this network. §9 says how the UI words the three states.
+  ask — and what replaces them is most of the way there: a connect that fails **instantly** was turned away before it crossed the
+  network (the Mac not listening, no route off the phone, or the phone's own platform refusing the socket — §5.3) and one that fails
+  **slowly** was never answered at all. The phone has no errno to narrow the first group with, so it names those possibilities rather
+  than picking one. §9 says how the UI words the states.
 - **Limits at the listener**: a 160 KB frame cap (the largest legitimate frame is a 64 KB blob chunk), 8 paired devices, 2 sockets per
   device so a reconnect may overlap a dying socket but a third is refused, 20 connections/min and 5 pairing attempts/min per source
   address, plus the per-channel token buckets of §2.3. Before any of those can be spent there is the socket itself: at most **32**
@@ -265,14 +269,46 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
 `SessionManager` already coalesces `session.items` at `STREAM_FLUSH_MS` (33 ms) and that cadence is untouched. A per-device pipeline sits between
 `services.onEvent` and the socket:
 
-1. **Filter.** Drop `menu` (meaningless remotely) and `login.changed` (it carries a sign-in URL the phone may never act on). Scope
+1. **Filter.** Drop `menu` (meaningless remotely), `session.open` and `routines.open` (a notification clicked on the Mac is the Mac's own
+   navigation) and `login.changed` (it carries a sign-in URL the phone may never act on). Scope
    `terminal.*` to ids this device opened, `session.items` / `session.background` to the focused conversation plus one previous, and
    `git.changed` to the cwds this device watches. Always send `session.state` (small, and it drives every badge and the Approvals
    inbox), `notice`, `summaries.changed`, `conversation.updated`, and the list events.
-2. **Coalesce.** A keyed pending map flushed on a timer: 125 ms on the focused conversation, 1 s elsewhere, nothing at all while the
-   app reports itself backgrounded (only `ctrl` and `live` continue), backing off to 500 ms as round-trip time or queue depth grows.
+2. **Coalesce.** A keyed pending map drained by **two clocks, one per urgency**, because the traffic has two urgencies and they do not
+   line up with the focus.
+   - The **`live`** lane — `session.state`, `summaries.changed`, `usage.changed`, `notice`, `conversation.updated`, the list events —
+     flushes at `FLUSH_LIVE_MS` (125 ms) **whatever the phone has on screen**, and `ctrl`/`rpc` ride the same clock so a `resync` never
+     waits behind the transcript it invalidates.
+   - The **`bulk`** and **`term`** lanes — transcript items and pty bytes — flush at 125 ms on the focused conversation, 1 s elsewhere,
+     and not at all while the app reports itself backgrounded (only `ctrl` and `live` continue).
+
+   This was one timer for the whole device, chosen by whether any conversation was focused, and that was wrong about which traffic the
+   slow cadence was catching. `summaries.changed` *is* the badge-and-list frame, and the one screen with nothing focused is the one
+   screen where the owner is watching status — so a phone on the Sessions list got the slowest cadence in the pipeline at exactly the
+   wrong moment: 1 s here on top of `SUMMARIES_DEBOUNCE_MS` on the Mac, ~1.5 s for a lone status change, as the typical case and not a
+   tail. It is now ~130 ms, measured on the wire in `tests/integration/remote/stream.test.ts`.
+
+   The live lane is safe to release early on both counts that matter: it is already exempt from the send window (`RESERVED_LANES`), so
+   nothing it sends was waiting on credit; and **every event on it is rate-limited where it is produced** — `summaries.changed` by
+   `SUMMARIES_DEBOUNCE_MS`, `usage.changed` by its own emit throttle, `session.state` at lifecycle boundaries — so a shorter window
+   cannot make anything arrive oftener, only sooner. An event that is not throttled at its source does not belong on this lane.
+
+   Queue depth applies `FLUSH_BACKOFF_MS` (500 ms) as a **floor on the interval, never a replacement**. As a replacement it was a
+   speed-up for the screen that mattered: against the 1 s a list-watching phone used to get, the branch named "backoff" was the fastest
+   cadence such a phone could obtain. (There is still no round-trip-time measurement anywhere; the back-off is queue depth alone.)
+
+   Neither clock is armed unless its own lanes have something pending, so an idle link schedules nothing and wakes no radio.
+
+   **The greeting snapshot.** Straight after `welcome` the Mac sends one live-lane reading of the four lists — `accounts.changed`,
+   `projects.changed`, `usage.changed`, `summaries.changed` — through the ordinary pipeline. A cold sync is still the phone's own first
+   move; this is the floor under it. Every list screen is a projection of *change* events, so a phone whose cold sync did not run shows
+   nothing at all against a Mac that is merely quiet, and no cadence makes an event that was never sent arrive sooner. A snapshot is
+   dropped if a real event of that type has already been queued for this connection: `projects:summaries` awaits a real `git status`
+   and can resolve after a change that happened while it ran, and the live lane replaces by type, so an unguarded snapshot would
+   overwrite the newer reading with its own older one.
    `session.items` merges by item id, `removedIds` fold in first and never reorder, and a `reset` is a barrier that discards pending
-   items.
+   items. A flush drains only the lanes it was asked for and leaves the rest pending, so releasing the live lane early cannot disturb a
+   merged transcript or re-trip its overflow test.
 3. **Delta-encode, with a prefix guard.** A streaming `assistant_text` resends its whole text each flush, which is quadratic in bytes
    even on a fast link and quadratic in the phone's own JSON work. Per connection, remember the last text sent per item and emit
    `{op:'append'}` **only when the previous text is a `startsWith` prefix of the new one**; otherwise send the whole item. That guard
@@ -354,7 +390,7 @@ All default **off**. A device is paired into read-plus-prompt and nothing more.
 
 | Cap | Unlocks | Why it is its own bit |
 |---|---|---|
-| `write` | `files:write`, `files:create`, `files:rename`, `files:remove`, `git:commit`, `git:removeWorktree`, `conversations:remove`, `projects:add`, `projects:remove`, `projects:clone`, `browser:removeProfile` | Changing files and history from a phone is a normal want; it should not drag a shell along with it. |
+| `write` | `files:write`, `files:create`, `files:rename`, `files:remove`, `git:commit`, `git:removeWorktree`, `conversations:remove` (record only, through the `removeOptions` guard), `projects:add`, `projects:remove`, `projects:clone`, `browser:removeProfile` | Changing files and history from a phone is a normal want; it should not drag a shell along with it. |
 | `shell` | `terminal:open`, and `write`/`resize`/`close` through the `terminalOwned` guard | A remote shell is the single most dangerous thing here, and the one most people will never need. |
 | `bypass` | reached only through the `permissionMode` guard | Bypass skips the question that makes every other control meaningful. |
 | `rules` | reached only through the `permissionAnswer` and `settingsPatch` guards | "Always allow" writes a lasting rule into an account's profile. A privilege, not a UI affordance. |
@@ -362,9 +398,21 @@ All default **off**. A device is paired into read-plus-prompt and nothing more.
 Splitting a single `elevate` bit into four is the point: one bit forces "I want to commit from my phone" to also mean "I want a
 remote shell", which is exactly the pressure that makes people leave it switched on.
 
+**One control can be two channels.** The Thinking sheet offers ultracode as one of the effort choices (DESIGN §6.17), but the wire keeps the
+two settings the Mac keeps: a pick may send `conversations:setEffort` *and* `conversations:setUltracode`, in a defined order — effort first
+when turning ultracode on, ultracode off first when picking a level — because the CLI couples them (ARCHITECTURE §5.8, TF 5.10) and the
+half-done state of that order is the harmless one. Both entries are `allow`, so nothing here changes the table or the four capabilities; what
+it changes is how a refusal is shown: a row whose pick would *change* ultracode is greyed with the **ultracode** channel's reason, not the
+effort channel's, so the sentence on the row is the one that actually applies (§9).
+A **typed `/effort`** is the same two channels in the same order: the phone's composer runs `nativeSlashAction`'s effort choice through
+`session/controls.effortPickSteps`, the very planner the Thinking sheet uses, so `/effort ultracode` is the Ultracode row and `/effort low`
+turns ultracode off exactly as tapping Low does. A device without the ultracode capability is refused by the Mac and the refusal is shown as
+a notice — the typed form cannot grey a row in advance the way the sheet does. The sheet is also told what the CLI *applied*:
+`live.ultracode.applied` goes to `EffortSheet` beside `live.effort.applied`.
+
 ### 3.3 Guards
 
-Five guards, all pure argument validation in `packages/protocol/src/guards.ts`, because a rule keyed only by channel cannot
+Six guards, all pure argument validation in `packages/protocol/src/guards.ts`, because a rule keyed only by channel cannot
 discriminate by argument:
 
 - **`permissionAnswer`** (`conversations:respondPermission`) — a deny, or an allow with no `updatedPermissions`, is free. With
@@ -375,17 +423,51 @@ discriminate by argument:
 - **`permissionMode`** (`conversations:setPermissionMode`) — `bypassPermissions` needs the `bypass` cap **and** the existing
   `settings.allowBypassPermissions`; both gates, no new settings key. `dontAsk` maps to *deny* at runtime, so it increases safety and
   is free. `default`, `acceptEdits`, `plan` and `auto` are free.
-- **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `warnThresholdPct`, `idlePollMinutes`,
+- **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `uiScale`, `warnThresholdPct`, `idlePollMinutes`,
   `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `defaultBrowserProfileId`, `rightPanelOpen`, `offerShellAliases`,
-  `defaultAccountId`. Needs `rules`: `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any
-  capability**: `claudeBinary`, `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete` —
-  those decide which binary runs and where files land. Those three lists cover every field of `AppSettings` as it stands, and a new
-  field has to be put in one of them; an unlisted field is refused. The remote listener's own settings — the master switch and the
-  port — are `remote:*` channels, and §1.4 puts that whole group out of reach.
+  `defaultAccountId` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
+  `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (nine fields): `claudeBinary`,
+  `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete` — those decide which binary runs and
+  where files land; `notifications`, because notifications are how the Mac gets the owner's attention while they are away from it, and a
+  phone that could silence them — or turn them all on at 3 a.m. — would be deciding what the owner hears in a room it is not in; and
+  the listener's own two, `remoteEnabled` and `remotePort`, because a device that could patch the port could move the listener out from
+  under the owner and one that could patch the switch could keep it bound (they are also `remote:*` channels, and §1.4 puts that whole
+  group out of reach). Those three lists cover every field of `AppSettings` as it stands: an `Exclude<>` check in `guards.ts` fails
+  `npm run typecheck` until a new field is put in one of them, and an unlisted field is refused at runtime as well.
 - **`terminalOwned`** (`terminal:write`, `resize`, `close`) — the id must be in this device's scope. This closes a real gap: only
   `terminal:open` and `close` touch `scope.terminals` today. Ids are `term-<uuid>` so it is not practically exploitable from the
   renderer, but the remote path makes the check explicit.
 - **`pageLimit`** (`conversations:open`, `loadEarlier`, `agentTranscript`) — clamp `limit` to 300 for remote callers.
+- **`removeOptions`** (`conversations:remove`) — the call is dispatched with the session id and nothing else; **any** second argument is
+  refused, an empty object included. `conversations:remove` once meant one thing, "drop the app's record", and that is the button a
+  paired phone already has. It now also takes `RemoveConversationOptions`, which deletes every segment's transcript and destroys an
+  app-created worktree with whatever uncommitted work is in it. Letting that ride in on the existing channel would silently change what
+  a button on someone's phone does, which is the one thing a capability cannot make safe: the owner armed `write` for the old meaning.
+  So deleting a session's files stays at the Mac, and the phone keeps exactly the removal it was paired into. The guard is written against
+  the *presence* of a second argument, not its shape, so widening `RemoveConversationOptions` (the worktree option now carries the lists
+  the owner reviewed) cannot open a hole in it.
+  `conversations:previewRemove` is `allow`: reading what a removal *would* destroy deletes nothing, and a phone that shows the session
+  list should be able to say what removing one would cost.
+
+  **Clearing the context.** `conversations:clearContext` is `allow` (with `SLOW_TIMEOUT_MS`, since it stops a process and spawns another).
+  It is `conversations:continueOn` — already `allow` — minus every extra: the same account, the same config dir, the same cwd, the
+  conversation's own model and effort, the same permission mode through `spawnPermissionMode`, which preserves bypass and cannot grant
+  it. A phone that can hand a session to a *different* account, discarding its context and spending a second account's allowance, is not
+  newly empowered by one that cannot even change account. Not `cap: 'write'`: §3.2 scopes `write` to changing files and history, and a
+  clear unlinks nothing and drops no record — the previous segment stays in the store, its transcript stays on disk, and the seam names
+  itself in the transcript the phone is already reading. Archived sessions refuse with `ARCHIVED_MESSAGE`, so a phone cannot start a CLI
+  process for a session that appears in no list on the Mac.
+
+  **Archive, and the way back.** `conversations:archive` is `allow`, and so is its inverse `conversations:unarchive`: it clears two keys on
+  a record, starts nothing, and touches nothing on disk, so it is strictly less consequential than the archive the phone already has.
+  `storage:archived` is `allow` too, and for a reason that is about the phone rather than about the read: archiving hides a session from
+  every other list, so a device that can archive one and cannot list the archived ones **owns a one-way door**. That is the shape of bug
+  this whole section exists to prevent, so the three travel together.
+
+  Archiving also now makes a session **read-only** on the Mac (`send`, `scheduleResumeAtReset` and `continueOn` refuse with
+  `ARCHIVED_MESSAGE`), which closes a real hole: a paired phone could prompt a session that appeared in no list on this Mac. A phone build
+  that predates this will see its composer refuse with that sentence until the session is restored, which is the correct answer rather than
+  a regression — and it has Restore to hand.
 
 **A capability gates what streams, not only what is called.** A subscription names terminals; it does not grant them. Terminal frames
 reach a device only while its `shell` capability is armed, read per event rather than captured at subscribe time — so switching
@@ -433,7 +515,7 @@ the reason the address in `h` need not be trusted (§1.1). `k` is the pairing pr
 A pairing attempt is **one at a time, 90 seconds, single use** — a window on the Mac's own listener, where the relay design had a
 rendezvous slot. A socket that asks to pair while no attempt is open is closed 4401, which also means the pairing path does not exist
 for a stranger unless the owner is standing at the Mac with the dialog open. The `psk` is fresh per attempt and destroyed when the
-attempt completes or expires — **it is never persisted and never reused**; reconnect authentication comes from the pinned static keys,
+attempt completes or expires — **it is never persisted by either side and never reused**, with one path worth naming: the Mac's dialog can copy the whole invite to the clipboard for an owner whose camera will not read the code, and macOS's general pasteboard is readable by every app on the Mac, is written to disk by clipboard managers, and syncs to the owner's other devices under Universal Clipboard. The exposure is bounded — the psk is single-use and dies with the 90 s window, and the static key it sits beside is public — but it is a persistence path and §4.1 should not pretend otherwise; reconnect authentication comes from the pinned static keys,
 not from a long-lived shared secret. The QR carries no private key, no token and no session data.
 
 Scan → connect to `h:p` → the first byte says `pair` → XXpsk0, with the psk mixed at message 0 so both sides are authenticated from
@@ -534,7 +616,14 @@ The question every reader asks, so it gets a direct answer: there is no TLS on t
 
 So: no certificate, nothing to install on the phone, nothing to renew, and no expiry to be surprised by.
 
-### 5.3 iOS: Local Network permission and ATS
+### 5.3 What each platform blocks, and what the app declares
+
+Both mobile platforms refuse a cleartext connection to a LAN address until the app says otherwise, and they refuse it in different
+ways: iOS asks the owner and can be told no, Android never asks and simply kills the connect. Both declarations are load-bearing,
+and neither is visible in development — the simulator does not model the iOS prompt faithfully, and a debug APK allows cleartext
+for Metro.
+
+**iOS**
 
 - **Local Network permission.** iOS requires the user's permission for any connection to a LAN address.
   `NSLocalNetworkUsageDescription` carries the string the system shows ("MuxCode connects to your Mac on this Wi-Fi network"), and
@@ -548,6 +637,35 @@ So: no certificate, nothing to install on the phone, nothing to renew, and no ex
   declaration goes in and is **verified on a device** rather than assumed.
 - Also verified on a device in Phase 4: that a locked phone drops the socket and reconnects on unlock (§9), and that iOS's Private
   Wi-Fi Address makes no difference here, because nothing is keyed on a MAC address.
+
+**Android**
+
+- **What Android blocks by default.** Since **targetSdk 28** the platform refuses cleartext traffic unless the app declares
+  otherwise; this app targets 36 with minSdk 24. There is no prompt and no permission the owner can grant: the connect is killed
+  inside the app's own process, so **every `ws://` attempt fails instantly, on every network, on emulator and hardware alike**. It is
+  also invisible in development, because Expo's generated `android/app/src/debug/AndroidManifest.xml` sets
+  `usesCleartextTraffic="true"` for Metro — only a **release** build shows it, which is exactly how it reached an owner's phone.
+- **What the app declares.** A local config plugin, `apps/mobile/plugins/withAndroidLanCleartext.ts`. It writes
+  `res/xml/network_security_config.xml` with `<base-config cleartextTrafficPermitted="true">` (the system trust anchors restated, so
+  TLS trust elsewhere is unchanged) and sets `<application android:networkSecurityConfig="@xml/network_security_config">`. It has to
+  be a plugin rather than a key in `app.config.ts`: `android.usesCleartextTraffic` is not part of `ExpoConfig`, and `android/` is
+  gitignored and regenerated by `expo prebuild`, so a hand-edited manifest would be wiped on the next prebuild. `usesCleartextTraffic`
+  is deliberately *not* also set — minSdk is 24 and a network security config wins over that attribute from 24 up, so the attribute
+  would be a second, blunter knob free to drift from the first, and React Native's own Gradle plugin already defines a
+  `usesCleartextTraffic` manifest placeholder (`false` in release) that any dependency's manifest may write in beside ours. The
+  network security config wins over that as well, which is the point of choosing it.
+- **How tightly it can be scoped: less tightly than on iOS, and this document will not pretend otherwise.** Android's network
+  security config has no CIDR support — `<domain-config>` matches host names and literal addresses, and the Mac's address is
+  whatever the owner's DHCP handed it — so "private address ranges only", which is precisely what `NSAllowsLocalNetworking` means,
+  **cannot be expressed**. The result is a **blanket cleartext permission for the app, broader than the iOS declaration beside it**.
+- **Why that is acceptable here.** Not because cleartext is harmless, but because of what this app is. It opens one kind of
+  connection, to an address the owner supplied, and everything on it is sealed by Noise against a static key pinned at pairing
+  (§1.1, §5.2) — the same reason TLS would add nothing. There is no WebView, no analytics and no other HTTP anywhere in the app, so
+  the wider permission cannot be spent on anything else; what an on-path attacker gains from it is the metadata §1.1 already accepts.
+  If the phone ever fetches anything else over the network, this paragraph stops being true and the scope has to be revisited.
+- **Android has no Local Network permission**, so there is nothing to prompt for, nothing to deny and nothing to deep-link into: the
+  declaration is the whole of it. Because the failure is invisible until an APK is on a phone, the plugin's transform and the
+  resource it writes are asserted in `apps/mobile/tests/androidLanCleartext.test.ts` rather than left to a device.
 
 ### 5.4 Networks where this does not work
 
@@ -638,7 +756,7 @@ packages/protocol/        @muxcode/protocol — pure TS, no node/electron/react-
   src/frames.ts           the frame unions, lenient encode/decode
   src/channels.ts         ArgsOf<C>, ResultOf<C> derived from MuxHandlers
   src/policy.ts           RemoteCap, RemoteRule, REMOTE_POLICY + the Exclude<> exhaustiveness check
-  src/guards.ts           the five guards, pure argument validation
+  src/guards.ts           the six guards, pure argument validation
   src/coalesce.ts         the items/event coalescers and their cadences
   src/deltas.ts           DeltaEncoder (startsWith-guarded) and DeltaExpander
   src/project.ts          the mobile projection: trimming, muxblob:// rewriting
@@ -664,7 +782,9 @@ packages/shared/          extractions from the renderer, so the clients cannot d
   src/slashCommands.ts    activeSlash, rankSlashCommands, startsCommand, namesCommand, nativeSlashAction — the "/" menu's
                           matching, and the commands MuxCode runs itself or refuses. Only the *route out* of a refusal
                           differs per client (a Mac names ⌘⇧N, a phone names its + button), so that is a
-                          `NativeSlashHints` parameter defaulting to the desktop's wording, not a second function
+                          `NativeSlashHints` parameter defaulting to the desktop's wording, not a second function.
+                          `/effort` yields an `EffortChoice` (a level, `ultracode`, or the model's default), which each
+                          client runs through its own ordered pick — the phone's is `effortPickSteps` (§3.2)
 apps/desktop/src/main/remote/
   server.ts               the ws listener: bind/unbind, the address check, connId, the pre-handshake bytes, the WebSocket ping
   RemoteService.ts        listener lifecycle, both handshakes, the pairing window, the device registry, one session per connection
@@ -734,6 +854,18 @@ install without a Play account; it is a build for the owner's own devices and no
 `drawable/splashscreen_logo`, so the Gradle build fails on a colour-only splash without it. iOS needs the Apple account and a dev
 build; the phases below reach TestFlight at 8.
 
+**No over-the-air updates: a change to the phone is a rebuild.** Settled, not pending. `expo-updates` is not installed, `app.config.ts`
+declares no `updates` URL and no `runtimeVersion`, and there is no `eas.json` — so every change to `apps/mobile`, down to a copy fix,
+means `npm run apk` and a reinstall. Adopting OTA would cost exactly one native rebuild and would then cover the whole JS bundle, but two
+things here argue against it. `plugins/withAndroidLanCleartext.ts` justifies the app's blanket Android cleartext permission with "there is
+no WebView, no third-party SDK phoning home and no other HTTP in the app, so the permission cannot be spent on anything else" — a sentence
+it also ships *into the APK's network security config* — and a hosted updater makes it false, while handing a third party the ability to
+push executable code into the app that holds the pairing key (§1.2, §4.4). And `PROTOCOL_VERSION` is mixed into the Noise prologue before
+the handshake (§5.2), so a bundle that bumped it would fail at the first AEAD tag rather than reach the graceful version negotiation — it
+is native-rebuild-class whatever the file extension says. During development Metro over the LAN already gives instant JS reload, which is
+most of what OTA would buy. If reinstall friction ever becomes real, the option that keeps §0's "no relay, no server to run" closest to
+true is a self-hosted update server — and that is the form to revisit, not the hosted one.
+
 ---
 
 ## 8. Phases
@@ -746,7 +878,7 @@ Each phase is shippable on its own and each ends with something the owner can tr
 | **1** | **Crypto.** Noise XXpsk0 and IK in pure TS, the record layer, SAS derivation. Done when the published test vectors pass and property tests reject a tampered byte, a reorder, a replay, a stale counter, an unknown or revoked static key, a spliced `connId` and a wrong psk. Cost of sealing measured on a phone-class engine. |
 | **2** | **The LAN server, and the headless probe.** `server.ts` (bind, the private-address check, `connId`, the pre-handshake state machine, close codes, the ws ping plus the app-level ping, the idle close) and `RemoteService` / `RemoteSession` end to end: both handshakes, the event pipeline, acks and backpressure, the `msgId` LRU, the 90 s owner grace. Done when the probe pairs against a SAS typed in the harness, watches a fake-CLI turn stream, reconnects after a forced close, cold-syncs, is revoked, and is **refused from a non-private address**; plus the frame cap, the connection caps, and a log with no plaintext in it. **The numbers the mobile experience hangs on are measured here, not assumed**: bytes and round-trip time for a long streaming turn over Wi-Fi, with and without the pipeline, and the phone-side decode cost that is now the binding constraint instead of bandwidth. |
 | **3** | **Pairing, and Settings › Remote.** The `remote` IPC group (all `never` remotely), the `remote.state` event, two new `ActivityKind`s, the master switch, the port setting, the address shown as the phone will use it, the QR with a live address, the two-step pairing dialog with the typed SAS, the devices list with per-capability switches and countdowns, manual-address help, `powerMonitor` suspend/resume, `before-quit`, and re-rendering the QR when an interface changes. `ARCHITECTURE.md` §4/§4c/§5.10/§5.20 and `DESIGN.md` §6.15 land in this same change. |
-| **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache, Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac not listening", "Mac asleep" and "permission denied" each shown correctly rather than as a spinner. |
+| **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device, and on Android the cleartext declaration without which a release build cannot connect at all (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache, Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac asleep", a connect that failed and "permission denied" each shown correctly rather than as a spinner. Note the phone never claims "the Mac is not listening": React Native hands it one opaque error, so a failed connect names its possibilities instead of asserting a cause (§9). |
 | **5** | **The write path and the Approvals inbox:** composer, send/interrupt/queue, permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6. Adversarial tests over the wire. |
 | **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. |
 | **7** | **Terminal behind `shell`:** the headless-xterm bridge, the network-less xterm WebView, the accessory key bar, snapshot-on-reattach. |
@@ -791,8 +923,10 @@ State these in the UI, not only here. A feature that looks broken is worse than 
 
 - **It only works on the same network.** The phone has to be on the same LAN as the Mac, with peer-to-peer traffic allowed (§5.4).
   Away from home remote control is not degraded, it is **absent**. So the app never shows a bare spinner: it names which of the three
-  states it is in — not on this network, the Mac is not listening (quit, or remote access switched off), the Mac is asleep — because
-  each has a different answer and a refused connect, a timeout and a `bye{reason:'sleep'}` distinguish them cheaply. Tailscale restores
+  states it is in — not on this network, a connection that failed the instant it was tried, the Mac is asleep — because each has a
+  different answer and a `bye{reason:'sleep'}`, a timeout and an immediate failure distinguish them cheaply. The last of those is a
+  group rather than a cause: React Native reports one opaque error, so the phone names what it could be (nothing listening, no
+  network on this phone, or the platform refusing a local connection — §5.3) and never asserts one of them. Tailscale restores
   access with one setting and no protocol change, and is not built (§5.6).
 - **A sleeping Mac means no remote control.** A closed lid sleeps the Mac and no `powerSaveBlocker` changes that. The Mac sends
   `bye{reason:'sleep'}` on `powerMonitor 'suspend'` so the phone can say "Your Mac is asleep" with a last-connected time, and

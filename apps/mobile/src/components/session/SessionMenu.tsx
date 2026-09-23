@@ -4,7 +4,11 @@
 // thing — and the one more thing should be "everything else", not an arbitrary two of five.
 //
 // Archive asks twice. It is not destructive (the transcript, the worktree and the session's record all survive), but it is the
-// action that makes a session disappear from the list this app is mostly used to read, and undoing it means walking to the Mac.
+// action that makes a session disappear from the list this app is mostly used to read. Undoing it is Settings › Archived sessions
+// on this phone, or Settings › Storage on the Mac (ARCHITECTURE §5.8c), and the second pane names one of those rather than "your
+// Mac": an archived session is in no other list, so "somewhere on the Mac" is not an answer. It also says that the session stops
+// taking prompts, because archiving makes it read-only and this app's own composer refuses with the Mac's own sentence until it
+// is restored (`ARCHIVED_MESSAGE` in composer/queue.ts, REMOTE.md §3.3).
 
 import Archive from 'lucide-react-native/icons/archive';
 import PencilLine from 'lucide-react-native/icons/pencil-line';
@@ -110,8 +114,9 @@ export function SessionMenu({ open, onClose, title, controls, onRename, onArchiv
         }
       >
         <Text variant="secondary">
-          It leaves the Sessions list. The transcript, the working tree and anything the session created all stay exactly where
-          they are — but bringing it back is done on your Mac.
+          It leaves the Sessions list and stops. The transcript, the working tree and anything the session created all stay exactly
+          where they are. Bringing it back is Settings › Archived sessions here, or Settings › Storage on your Mac — and until
+          then this session won't take prompts, here or there.
         </Text>
       </Sheet>
     );

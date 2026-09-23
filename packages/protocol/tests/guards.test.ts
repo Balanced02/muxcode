@@ -170,6 +170,27 @@ describe('accountPatch', () => {
   });
 });
 
+describe('removeOptions', () => {
+  const run = (...args: unknown[]) => applyGuard('removeOptions', 'conversations:remove', args, device('write'), env);
+
+  it('lets the record-only removal through, and drops any second argument on the way', () => {
+    expect(run('conv-1')).toEqual(['conv-1']);
+    expect(run('conv-1', undefined)).toEqual(['conv-1']);
+    expect(run('conv-1', null)).toEqual(['conv-1']);
+  });
+
+  it('refuses every RemoveConversationOptions, at every capability', () => {
+    const worktree = { expected: { changedFiles: ['src/sync.ts'], ignoredFiles: [], ignoredTruncated: false } };
+    for (const opts of [{ transcripts: true }, { worktree }, { transcripts: true, worktree }, { transcripts: false }, {}]) {
+      expect(refusal(() => run('conv-1', opts)), JSON.stringify(opts)).toBe('REMOTE_DENIED');
+    }
+    const armed = device('write', 'rules', 'shell', 'bypass');
+    expect(refusal(() => applyGuard('removeOptions', 'conversations:remove', ['conv-1', { transcripts: true }], armed, env))).toBe('REMOTE_DENIED');
+    // Not an object either: nothing but the id reaches the handler.
+    expect(refusal(() => run('conv-1', 'transcripts'))).toBe('REMOTE_DENIED');
+  });
+});
+
 describe('terminalOwned', () => {
   const owns = (id: string) => id === 'term-mine';
   const run = (id: unknown, e: GuardEnv = { now: NOW, ownsTerminal: owns }) =>

@@ -44,7 +44,7 @@ describe('SessionView', () => {
     expect(within(header).getByRole('button', { name: 'Session account: claude-work' })).toBeTruthy();
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git9', 'Tasks2', 'Agents3', 'Terminal']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git9', 'Tasks2', 'Agents3', 'Terminal', 'Browser']);
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('mcp-indicator').textContent).toContain('3 MCP servers');
     expect(screen.getByTestId('mcp-indicator').textContent).toContain('from claude-work');
@@ -122,8 +122,9 @@ describe('SessionView', () => {
     await renderSession();
     fireEvent.click(screen.getByRole('tab', { name: /Files/ }));
     await waitFor(() => expect(window.location.hash).toBe('#/s/conv-carer-home/files'));
+    // ArrowLeft off the first tab wraps to the last, which is Browser (⌘7).
     fireEvent.keyDown(screen.getByRole('tab', { name: /Chat/ }), { key: 'ArrowLeft' });
-    await waitFor(() => expect(window.location.hash).toBe('#/s/conv-carer-home/terminal'));
+    await waitFor(() => expect(window.location.hash).toBe('#/s/conv-carer-home/browser'));
   });
 
   it('renders the Tasks tab from the transcript', async () => {

@@ -4,6 +4,7 @@
 import type { AppSettings, NotificationSettings } from '@shared/models';
 import { REMOTE_DEFAULT_PORT } from '@protocol/crypto';
 import { isEffortLevel } from '@shared/effort';
+import { DEFAULT_UI_SCALE, nearestZoomStep } from '@shared/zoom';
 import { isDefaultableMode } from '@shared/permissionModes';
 import { DEFAULT_DONE_SOUND, DEFAULT_NEEDS_YOU_SOUND, NOTIFICATION_DEFAULTS, isSystemSound } from '@shared/notifications';
 import { defaultReposRoots } from './repos/RecentRepos';
@@ -18,6 +19,7 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     warnThresholdPct: 85,
     confirmCrossOrgSwitch: true,
     theme: 'system',
+    uiScale: DEFAULT_UI_SCALE,
     newAccountDirPrefix: `${h}/.claude-`,
     defaultPermissionMode: 'default',
     allowBypassPermissions: false,   // opt-in launch gate for bypassPermissions mode (docs/ARCHITECTURE.md §5.3 / §5.8)
@@ -76,6 +78,9 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (num(r.warnThresholdPct) && r.warnThresholdPct > 0 && r.warnThresholdPct <= 100) out.warnThresholdPct = r.warnThresholdPct;
   if (bool(r.confirmCrossOrgSwitch)) out.confirmCrossOrgSwitch = r.confirmCrossOrgSwitch;
   if (r.theme === 'system' || r.theme === 'light' || r.theme === 'dark') out.theme = r.theme;
+  // Snapped, not merely range-checked: a hand-edited 3 becomes 1.5 and 'big'/NaN fall back, so the app can never launch at a
+  // size nothing was designed for (docs/ARCHITECTURE.md §5.1c).
+  if (num(r.uiScale)) out.uiScale = nearestZoomStep(r.uiScale);
   if (absPath(r.newAccountDirPrefix)) out.newAccountDirPrefix = r.newAccountDirPrefix;
   // Only default|acceptEdits|plan|auto are valid defaults for new sessions (research §Enum: bypassPermissions & dontAsk are not).
   if (isDefaultableMode(r.defaultPermissionMode)) out.defaultPermissionMode = r.defaultPermissionMode;

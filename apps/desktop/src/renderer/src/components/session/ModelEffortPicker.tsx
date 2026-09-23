@@ -1,20 +1,19 @@
 // Session header Model & effort picker (DESIGN §5 header right, §6.1): the pill reads "Opus (1M context) · High" (just the model name when
-// the model has no effort setting or nothing is chosen yet). The popover lists the session account's CLI models (with descriptions) and an
-// Effort control with the levels that model accepts (others disabled, with a tooltip) plus Default. When the running CLI applies another
-// level than the one sent (an organisation cap), it says "Applied: High (capped)".
+// the model has no effort setting or nothing is chosen yet), and "… · Ultracode" while ultracode is on. The popover lists the session
+// account's CLI models (with descriptions) and an Effort control with the choices that model accepts (others disabled, with a tooltip):
+// Default, the levels, and Ultracode. When the running CLI applies another level than the one sent (an organisation cap), it says
+// "Applied: High (capped)".
 
 import { Check, ChevronDown, Plus, RotateCw } from 'lucide-react';
 import { useState } from 'react';
 import type { Account, Conversation, LiveSessionState } from '@shared/models';
-import { effortDescription, effortLabel } from '@shared/effort';
+import { effortChoiceDescription, effortChoiceLabel, effortLabel, isUltracodeChoice } from '@shared/effort';
 import { cn } from '../../lib/cn';
-import { effortView, ultracodeView } from '../../lib/effort';
+import { effortChoice, effortView, ultracodeView } from '../../lib/effort';
 import { findModelOption, modelLabel, modelOptionName, selectedModelValue } from '../../lib/models';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useSessionStore } from '../../state/sessionStore';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover';
-import { Switch } from '../ui/Controls';
-import { Tooltip } from '../ui/Tooltip';
 import { EffortControl } from './EffortControl';
 
 export interface ModelEffortPickerProps {
@@ -26,7 +25,7 @@ export interface ModelEffortPickerProps {
 
 export function ModelEffortPicker({ conversationId, conversation, live, account }: ModelEffortPickerProps) {
   const setModel = useSessionStore((s) => s.setModel);
-  const setEffort = useSessionStore((s) => s.setEffort);
+  const setEffortChoice = useSessionStore((s) => s.setEffortChoice);
   // "Use a specific model…": run a model id the CLI accepts but the catalog doesn't advertise (passed to --model verbatim by setModel).
   const [specificOpen, setSpecificOpen] = useState(false);
   const [specificId, setSpecificId] = useState('');
@@ -37,7 +36,6 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
     setSpecificId('');
     setSpecificOpen(false);
   };
-  const setUltracode = useSessionStore((s) => s.setUltracode);
   const refreshAccount = useAccountsStore((s) => s.refresh);
   const refreshing = useAccountsStore((s) => (account ? !!s.refreshing[account.id] : false));
   // Models come only from the session account's CLI initialize response; the running model from system/init (live.model).
@@ -48,17 +46,17 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
   const selected = selectedModelValue(chosen, models);
   const effort = effortView({ models: account?.models, model: chosen ?? running, requested: conversation?.effort, live });
   const ultra = ultracodeView({ models: account?.models, model: chosen ?? running, requested: conversation?.ultracode, live });
-  // Ultracode forces xhigh effort (SDK Settings.ultracode), but ONLY on a model that can actually run it — a stored preference on an
-  // xhigh-incapable model must not render as an active "Extra high" (the toggle beside it is disabled with "Needs an xhigh-capable model").
-  const ultraActive = ultra.on && ultra.supported;
-  const effortValue = ultraActive ? 'xhigh' : effort.effective;
-  const effortPillLabel = ultraActive ? effortLabel('xhigh') : effort.label;
+  // Ultracode is the last choice of the Effort control, not a level: it is only checked on a model that can actually run it — a stored
+  // preference on an xhigh-incapable model shows its plain level instead (the Ultracode segment is disabled with its reason).
+  const choice = effortChoice(effort, ultra);
+  const ultraActive = isUltracodeChoice(choice);
+  const effortPillLabel = ultraActive ? effortChoiceLabel(choice) : effort.label;
   const text = effortPillLabel ? `${name} · ${effortPillLabel}` : name;
   // A chosen model is named like the pill (its exact entry, else the id as typed); with none chosen, the running model's family entry.
   const modelName = chosen ? name : modelOptionName(findModelOption(models, running) ?? findModelOption(models, 'default') ?? { value: name, displayName: name });
 
   const note = ultraActive
-    ? { tone: 'muted' as const, text: 'Ultracode runs Extra high effort with workflow orchestration.' }
+    ? { tone: 'muted' as const, text: `Ultracode runs ${effortChoiceDescription(choice)}.` }
     : effort.supported.length === 0
       ? { tone: 'muted' as const, text: `${modelName} has no effort setting.` }
       : effort.capped
@@ -66,7 +64,7 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
         : effort.loweredForModel && effort.requested && effort.effective
           ? { tone: 'warning' as const, text: `${effortLabel(effort.requested)} isn't available for ${modelName}; ${effortLabel(effort.effective)} is used.` }
           : effort.effective
-            ? { tone: 'muted' as const, text: effortDescription(effort.effective) }
+            ? { tone: 'muted' as const, text: effortChoiceDescription(effort.effective) }
             : { tone: 'muted' as const, text: effort.applied ? `The model's default (${effortLabel(effort.applied)}).` : "The model's default effort." };
 
   return (
@@ -181,14 +179,14 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
           )}
         </div>
         <div className="flex flex-col gap-2 border-t border-border px-3.5 pt-2.5 pb-3" data-testid="session-effort">
-          <div className="type-section">Effort</div>
+          {/* The control draws the section row itself: "Effort" on the left, the current choice's full name on the right. */}
           <EffortControl
             aria-label="Effort"
-            value={effortValue}
+            value={choice}
             supported={effort.supported}
             modelName={modelName}
             defaultHint={effort.applied && effort.requested === null ? `The model's default (${effortLabel(effort.applied)})` : undefined}
-            onChange={(level) => void setEffort(conversationId, level)}
+            onChange={(picked) => void setEffortChoice(conversationId, picked)}
           />
           <p
             role={note.tone === 'warning' ? 'status' : undefined}
@@ -198,20 +196,6 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
           >
             {note.text}
           </p>
-        </div>
-        <div className="border-t border-border px-3.5 pt-2.5 pb-3" data-testid="session-ultracode">
-          <Tooltip content="Needs an xhigh-capable model" side="bottom" disabled={ultra.supported}>
-            <div className="min-w-0">
-              <Switch
-                checked={ultra.on}
-                disabled={!ultra.supported}
-                onCheckedChange={(on) => void setUltracode(conversationId, on)}
-                label="Ultracode"
-                description="xhigh effort + workflow orchestration"
-                aria-label="Ultracode"
-              />
-            </div>
-          </Tooltip>
         </div>
       </PopoverContent>
     </Popover>

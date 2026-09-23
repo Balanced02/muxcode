@@ -67,6 +67,16 @@ export class PromptHistory {
     return historyOrder(this.o.store.get().entries, projectId, conversationId);
   }
 
+  /**
+   * Drops one removed session's entries (conversations.remove with `transcripts`): the messages sent from its composer are that
+   * session's content, so they go when its transcripts do. The project's other sessions keep theirs.
+   */
+  forgetConversation(projectId: string, conversationId: string): void {
+    const matches = (e: PromptHistoryEntry) => e.projectId === projectId && e.conversationId === conversationId;
+    if (!this.o.store.get().entries.some(matches)) return;
+    this.o.store.update((f) => ({ ...f, entries: f.entries.filter((e) => !matches(e)) }));
+  }
+
   /** Drops a removed project's entries. */
   forgetProject(projectId: string): void {
     if (!this.o.store.get().entries.some((e) => e.projectId === projectId)) return;

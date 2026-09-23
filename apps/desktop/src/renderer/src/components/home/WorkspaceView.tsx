@@ -1,6 +1,6 @@
 // Project overview (#/w/<projectId>; ARCHITECTURE §6, DESIGN §6.4 pattern, R1 wording): header with path, branch and uncommitted
-// count; its sessions (status mark, title, branch, account monogram, time); sessions found on this Mac to import; project settings
-// (Project default account, allowed accounts) and Remove from MuxCode.
+// count; its sessions (status mark, title, branch, account monogram, time; not the runs of routines, §5.17); sessions found on this
+// Mac to import; project settings (Project default account, allowed accounts) and Remove from MuxCode.
 
 import { ChevronRight, Download, FolderOpen, GitBranch, MessageSquarePlus, Plus, RotateCw, Trash2, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -17,6 +17,7 @@ import { useProject, useProjectsStore } from '../../state/projectsStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
 import { SessionStatusMark } from '../sidebar/SessionStatusMark';
+import { isRoutineSession } from '../sidebar/sidebarModel';
 import { AccountMonogram } from '../ui/Account';
 import { Button } from '../ui/Button';
 import { Checkbox, Switch } from '../ui/Controls';
@@ -94,8 +95,10 @@ function ProjectOverview({ project }: { project: Project }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const now = Date.now();
 
+  // A routine's run sessions are listed on the Routines page's Runs tab, not here (§5.17).
   const sessions = useMemo(
-    () => allSummaries.filter((s) => s.conversation.projectId === project.id).sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt),
+    () => allSummaries.filter((s) => s.conversation.projectId === project.id && !isRoutineSession(s))
+      .sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt),
     [allSummaries, project.id],
   );
   // A worktree session counts its own folder; loading it here also brings its summary up to date (git.status, §5.8).

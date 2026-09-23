@@ -23,9 +23,12 @@ import { createPromptsMock } from './promptsMock';
 import { createRoutinesMock } from './routinesMock';
 import { createBrowserMock } from './browserMock';
 import { createRemoteMock } from './remoteMock';
+import { createStorageMock } from './storageMock';
 
 export type { MockMuxOptions } from './context';
-export { MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID, MOCK_PROJECT_IDS, MOCK_SCENARIOS, isMockScenario, type MockScenario } from './data';
+export {
+  MOCK_ACCOUNT_IDS, MOCK_MAIN_CONVERSATION_ID, MOCK_PROJECT_IDS, MOCK_ROUTINE_CONVERSATION_ID, MOCK_ROUTINE_ID, MOCK_SCENARIOS, isMockScenario, type MockScenario,
+} from './data';
 
 export function createMockMux(o: MockMuxOptions = {}): MuxApi {
   const ctx = createMockContext(o);
@@ -42,6 +45,8 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
         userDataDir: `${ctx.home}/Library/Application Support/MuxCode`, binary: data.binary, settings: data.settings, git: data.git,
       }),
       updateSettings: (patch) => {
+        // `uiScale` round-trips here like any other setting, but nothing actually zooms in the browser build: the scale is a
+        // Chromium page-zoom factor that only the Electron main process can set (ARCHITECTURE §5.10).
         data.settings = { ...data.settings, ...patch };
         return ctx.reply(data.settings);
       },
@@ -174,6 +179,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
     prompts: createPromptsMock(ctx),
     browser: createBrowserMock(ctx),
     terminal: createTerminalMock(ctx),
+    storage: createStorageMock(ctx),
     remote: createRemoteMock(ctx),
 
     onEvent: (cb) => ctx.addListener(cb),

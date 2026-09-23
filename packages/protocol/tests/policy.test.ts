@@ -64,13 +64,18 @@ describe('what a phone may never reach', () => {
       'accounts:previewShellAlias', 'accounts:removeAppOwned', 'accounts:submitLoginCode',
       // A test notification rings on the Mac (§5.8b): firing one from a phone would make a room the device is not in chime.
       'app:copyText', 'app:openExternal', 'app:pickDirectory', 'app:revealPath', 'app:testNotification',
-      'browser:openProfile',
+      // The mirror is that same window as pixels (ARCHITECTURE §5.19a); its events are dropped in the coalescer too.
+      'browser:openProfile', 'browser:unwatch', 'browser:watch',
       // The whole `remote` group: a stolen phone must never pair a second device or grant itself a capability (§1.4).
       'remote:beginPairing', 'remote:confirmPairing', 'remote:devices', 'remote:getState', 'remote:revokeDevice',
       'remote:setCapabilities', 'remote:setEnabled',
       // A routine is the Mac's own timer: one created from a phone would outlive the device that asked for it (§0, §1.4).
       'routines:create', 'routines:update',
       'setup:completeOnboarding', 'setup:importCandidates', 'setup:scan',
+      // The storage review reads EVERY managed profile and then unlinks files no record claims, permanently: both halves stay at the
+      // Mac, where every path can be seen first (§3.3, the same argument as `removeOptions`). `storage:archived` is a record read and
+      // is `allow`, so a phone that archives a session can still find it again.
+      'storage:remove', 'storage:scan',
     ]);
   });
 });

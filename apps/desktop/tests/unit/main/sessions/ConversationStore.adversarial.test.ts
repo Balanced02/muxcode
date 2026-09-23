@@ -132,6 +132,20 @@ describe('conversation patches', () => {
     expect(store.updateConversation(c.id, { title: 'Carer\r\n\thome' }).title).toBe('Carer home');
   });
 
+  it('archivedAt: only a usable instant is stored, and anything else clears it', () => {
+    const c = store.createConversation({ projectId: harbor.id, permissionMode: 'default', origin: 'app' });
+    const patch = (archivedAt: unknown) =>
+      store.updateConversation(c.id, { archived: true, archivedAt } as unknown as Parameters<ConversationStore['updateConversation']>[1]);
+    for (const bad of ['soon', -1, 0, Number.NaN, Number.POSITIVE_INFINITY, null, {}, []]) {
+      expect('archivedAt' in patch(bad)).toBe(false);
+    }
+    expect(patch(9_000).archivedAt).toBe(9_000);
+    // Restoring clears it again rather than leaving a stale instant on a session that is back in the list.
+    const back = store.unarchiveConversation(c.id);
+    expect('archived' in back).toBe(false);
+    expect('archivedAt' in back).toBe(false);
+  });
+
   it('a worktree object passed in is copied, not aliased', () => {
     const wt: WorktreeInfo = { path: '/Users/alex/.muxcode/worktrees/harbor/session-x', branch: 'session/x', baseBranch: 'main', createdByApp: true };
     const c = store.createConversation({ projectId: harbor.id, permissionMode: 'default', origin: 'app' });
@@ -239,6 +253,10 @@ describe('cascade, orphans and duplicates', () => {
     const store = makeStore();
     await store.load();
     expect(store.listAllConversations({ includeArchived: true }).map((c) => c.id)).toEqual(['kept']);
+    // …but a protective check must see them: conversations.remove refuses to unlink a transcript any record still lists, and an
+    // orphan is a record the app can still open, resume and remove (getConversation does not filter either).
+    expect(store.everyConversation().map((c) => c.id)).toEqual(['kept', 'orphan']);
+    expect(store.getConversation('orphan')!.segments[0].claudeSessionId).toBe('sid-orphan');
     expect(store.getConversation('kept')!.segments[0].claudeSessionId).toBe('sid-kept');   // duplicate id: first wins
     expect(store.findBySessionId('sid-orphan')).toBeUndefined();
     expect(store.findBySessionId('sid-kept')!.conversation.id).toBe('kept');

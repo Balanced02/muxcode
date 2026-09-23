@@ -24,13 +24,15 @@ describe('lib/slashCommands', () => {
     expect(activeSlash('/Users/alex/notes.md is wrong', 12)).toBeNull(); // a path, not a command
   });
 
-  it('rankSlashCommands: name prefix, then alias prefix, name substring, description; alphabetical within; /clear never offered', () => {
-    expect(names(rankSlashCommands(COMMANDS, ''))).toEqual(['berth-report', 'code-review', 'compact', 'context', 'usage']);
-    expect(names(rankSlashCommands(COMMANDS, 'co'))).toEqual(['code-review', 'compact', 'context', 'usage']);   // usage via its alias "cost"
+  it('rankSlashCommands: name prefix, then alias prefix, name substring, description; alphabetical within; only /exit stays hidden', () => {
+    // /clear is in the list now: MuxCode implements it (§5.8d), so it is offered like any other command.
+    expect(names(rankSlashCommands(COMMANDS, ''))).toEqual(['berth-report', 'clear', 'code-review', 'compact', 'context', 'usage']);
+    // usage via its alias "cost"; clear last, only because "Clear conversation history…" has "co" in its description.
+    expect(names(rankSlashCommands(COMMANDS, 'co'))).toEqual(['code-review', 'compact', 'context', 'usage', 'clear']);
     expect(names(rankSlashCommands(COMMANDS, 'REV'))).toEqual(['code-review']);
     expect(names(rankSlashCommands(COMMANDS, 'week'))).toEqual(['berth-report']);                              // description
-    expect(names(rankSlashCommands(COMMANDS, 'cle'))).toEqual(['compact']);   // "Clear conversation…" in its description; /clear itself is hidden
-    expect(names(rankSlashCommands(COMMANDS, 'res'))).toEqual([]);
+    expect(names(rankSlashCommands(COMMANDS, 'cle'))).toEqual(['clear', 'compact']);   // the name first, then "Clear conversation…" in compact's description
+    expect(names(rankSlashCommands(COMMANDS, 'res'))).toEqual(['clear']);   // via its alias "reset" — "review" does not start with "res"
   });
 
   it('namesCommand: the full name or an alias, case-insensitive', () => {
@@ -39,15 +41,27 @@ describe('lib/slashCommands', () => {
     expect(namesCommand(COMMANDS[0]!, 'usa')).toBe(false);
   });
 
-  it('nativeSlashAction: /model, /effort and /rename with an argument run through MuxCode; /clear and /exit are refused', () => {
+  it('nativeSlashAction: /model, /effort, /rename and /clear run through MuxCode; only /exit is refused', () => {
     expect(nativeSlashAction('/model claude-opus-4-8')).toEqual({ kind: 'model', model: 'claude-opus-4-8' });
-    expect(nativeSlashAction('  /effort HIGH ')).toEqual({ kind: 'effort', effort: 'high' });
-    expect(nativeSlashAction('/effort default')).toEqual({ kind: 'effort', effort: null });
+    // /effort yields a *choice*, not a level: the composer runs it through setEffortChoice, so a typed level turns ultracode off
+    // exactly as picking that segment does, and "ultracode" is one of the entries (the CLI's own /effort lists it).
+    expect(nativeSlashAction('  /effort HIGH ')).toEqual({ kind: 'effort', choice: 'high' });
+    expect(nativeSlashAction('/effort default')).toEqual({ kind: 'effort', choice: null });
+    expect(nativeSlashAction('/effort auto')).toEqual({ kind: 'effort', choice: null });
+    expect(nativeSlashAction('/effort ultracode')).toEqual({ kind: 'effort', choice: 'ultracode' });
+    expect(nativeSlashAction('/effort ULTRACODE')).toEqual({ kind: 'effort', choice: 'ultracode' });
     expect(nativeSlashAction('/effort turbo')).toMatchObject({ kind: 'refuse', message: expect.stringContaining('Unknown effort level') });
+    expect(nativeSlashAction('/effort turbo')).toMatchObject({ kind: 'refuse', message: expect.stringContaining('ultracode') });
     expect(nativeSlashAction('/rename Berth planner pass')).toEqual({ kind: 'rename', title: 'Berth planner pass' });
-    expect(nativeSlashAction('/clear')).toMatchObject({ kind: 'refuse', message: expect.stringContaining('new session') });
-    expect(nativeSlashAction('/reset')).toMatchObject({ kind: 'refuse' });
+    // /clear used to be refused, because MuxCode's record did not follow a CLI-side clear. It implements the clear itself now (§5.8d).
+    expect(nativeSlashAction('/clear')).toEqual({ kind: 'clear' });
+    expect(nativeSlashAction('/reset')).toEqual({ kind: 'clear' });
+    expect(nativeSlashAction('/new')).toEqual({ kind: 'clear' });
+    // The rest of the line is not an argument to /clear — it is the next message, and it survives the clear (§5.8d).
+    expect(nativeSlashAction('/clear now fix the header')).toEqual({ kind: 'clear', message: 'now fix the header' });
+    expect(nativeSlashAction('/reset  and try again  ')).toEqual({ kind: 'clear', message: 'and try again' });
     expect(nativeSlashAction('/exit')).toMatchObject({ kind: 'refuse' });
+    expect(nativeSlashAction('/quit')).toMatchObject({ kind: 'refuse' });
     // sent to the CLI as typed
     expect(nativeSlashAction('/model')).toBeUndefined();
     expect(nativeSlashAction('/compact keep the API notes')).toBeUndefined();

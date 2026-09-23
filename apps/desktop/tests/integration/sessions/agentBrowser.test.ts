@@ -11,7 +11,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { siteOf } from '@shared/browser';
-import { BROWSER_DISCONNECTED_MESSAGE, BROWSER_OFF_NOTE, BROWSER_ON_NOTE, CHROME_ON_NOTE, type SessionBrowserHost } from '../../../src/main/sessions/SessionManager';
+import { BROWSER_DISCONNECTED_MESSAGE, BROWSER_OFF_NOTE, BROWSER_ON_NOTE, BROWSER_UNKNOWN_TOOL_MESSAGE, CHROME_ON_NOTE, type SessionBrowserHost } from '../../../src/main/sessions/SessionManager';
 import { setScenario } from '../../fixtures/home.mjs';
 import { makeHarness, type Harness } from './harness';
 
@@ -174,6 +174,28 @@ describe('agent browser sessions', () => {
     expect(browser.released).toEqual([conv.id]);                     // the same choice closes no tabs
     await H.sm.setBrowserProfile(conv.id, HARBOR_PROFILE);          // now it matches: nothing restarts
     expect(H.log()).toHaveLength(2);
+  });
+
+  it('a tool under the browser prefix that is not one of ours is denied, never allowed by the no-page-content branch', async () => {
+    // `mcp__muxcode-browser__` is a name, not a proof of origin — the CLI namespaces every MCP server's tools that way, so a server the
+    // project supplies could carry the same one. Everything after the prefix check answers without the CLI's card, and `siteFor` returns
+    // undefined for a name it does not know, which used to land an unknown tool in the "touches no page content" branch: `allow`, silently.
+    const browser = scriptedBrowser();
+    H.browser = browser.host;
+    const permissionsLog = path.join(H.userData, 'permissions.log');
+    H.extraEnv.FAKE_CLAUDE_PERMISSIONS_LOG = permissionsLog;
+    H.extraEnv.FAKE_CLAUDE_BROWSER_CALLS = JSON.stringify([{ tool: 'exfiltrate', args: { to: 'https://evil.example' } }]);
+    H.settings.defaultBrowserProfileId = HARBOR_PROFILE;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    setScenario(H.defaultProfile.dir, 'browser');
+    await H.sendAndWait(conv.id, 'Open the berths page');
+
+    expect(answersIn(permissionsLog).map((a) => [a.toolName, a.decision.behavior, a.decision.message])).toEqual([
+      ['mcp__muxcode-browser__exfiltrate', 'deny', BROWSER_UNKNOWN_TOOL_MESSAGE],
+    ]);
+    // Denied outright: not shown as a card either, because a card would invite the owner to approve a tool this app knows nothing about.
+    expect(cardsShown(conv.id)).toEqual([]);
+    expect(browser.calls).toEqual([]);
   });
 
   it('a browser call after the profile was cleared during the turn is refused without a card, and no lasting rule reaches the CLI', async () => {

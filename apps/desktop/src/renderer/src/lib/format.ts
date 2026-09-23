@@ -85,3 +85,7 @@ export function tildify(path: string, home: string | undefined): string {
   if (path === home) return '~';
   return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 }
+
+/** "812 B", "9.4 KB", "184 KB", "1.2 MB" — file sizes in the editor status bar and the removal dialogs. Shared with the phone's
+ *  Archived list, so both say the same thing about the same file. */
+export { formatBytes } from '@shared/format';

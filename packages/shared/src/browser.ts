@@ -64,6 +64,36 @@ export interface BrowserProfileStatus {
   state: BrowserProfileState;
   tabs: number;
   error?: string;
+  /**
+   * Whether the profile's Chrome window is showing. Undefined when there is none to show: the Chrome is not running, or the profile has
+   * `showWindow: false` and is headless. Not a stored setting — it is what the window is doing now, and it goes back to shown when the
+   * Chrome is next started.
+   */
+  windowVisible?: boolean;
+}
+
+/**
+ * The browser mirror (§5.19a). MuxCode cannot put the agent's Chrome inside its own window — an Electron view would be Electron's
+ * Chromium with its own cookie jar, and the whole point of a profile is the sign-ins that live in Chrome's. So the panel shows a picture
+ * of the real page instead: CDP screencast frames, painted into a canvas. Read-only by design; the owner watches, the agent drives.
+ */
+export interface BrowserView {
+  conversationId: string;
+  /** False when there is nothing to mirror yet: no profile, no Chrome, or the session has opened no tab. */
+  streaming: boolean;
+  url?: string;
+  title?: string;
+  /** The session's own tabs (it never sees another session's), and which of them the mirror is showing. */
+  tabs: number;
+  tabIndex?: number;
+}
+
+/** One mirrored frame: a JPEG and the size it was encoded at. Aspect follows the page's viewport, so the panel can just draw it. */
+export interface BrowserFrame {
+  conversationId: string;
+  width: number;
+  height: number;
+  data: Uint8Array;
 }
 
 /** C0 and C1 controls, and the invisible formatting characters a name could hide behind: bidi marks and overrides, zero-width characters. */

@@ -39,6 +39,11 @@ export interface DialogProps {
   actions?: ReactNode;
   className?: string;
   onOpenAutoFocus?: (e: Event) => void;
+  /**
+   * Radix pass-through. Without a Radix trigger, closing leaves focus nowhere (on <body>); a dialog stacked over another calls
+   * `e.preventDefault()` and focuses a control of the one below (the routine dialog's Project select after New project).
+   */
+  onCloseAutoFocus?: (e: Event) => void;
   /** Radix pass-throughs: call `e.preventDefault()` to keep the dialog open (e.g. an inline rename handles its own Esc). */
   onEscapeKeyDown?: (e: KeyboardEvent) => void;
   /** e.g. the sign-in dialog ignores background clicks while a sign-in is waiting. */
@@ -48,7 +53,7 @@ export interface DialogProps {
 
 export function Dialog({
   open, onOpenChange, title, description, showTitle, width = 620, placement = 'palette', children, footerLabel, hints, actions, className, onOpenAutoFocus,
-  onEscapeKeyDown, onPointerDownOutside, onInteractOutside,
+  onCloseAutoFocus, onEscapeKeyDown, onPointerDownOutside, onInteractOutside,
 }: DialogProps) {
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -64,6 +69,7 @@ export function Dialog({
         >
           <RadixDialog.Content
             onOpenAutoFocus={onOpenAutoFocus}
+            onCloseAutoFocus={onCloseAutoFocus}
             onEscapeKeyDown={onEscapeKeyDown}
             onPointerDownOutside={onPointerDownOutside}
             onInteractOutside={onInteractOutside}

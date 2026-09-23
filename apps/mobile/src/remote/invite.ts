@@ -109,14 +109,19 @@ export function pairingFailureCopy(cause: LostCause): RefusalCopy {
       };
     case 'refused':
       return {
-        title: 'Nothing is listening at that address',
-        detail: 'Check that remote control is still switched on in Settings › Remote control on your Mac, then show a new code.',
+        title: 'That connection failed straight away',
+        // React Native hands over one error with no reason in it, so this cannot be narrowed further on the phone
+        // (`REFUSED_WITHIN_MS`). Naming the possibilities is the honest form; asserting the first of them is what sent this bug
+        // report to the wrong machine. Do not say the connection never reached the Mac either: a reset from a Mac that is there
+        // and not listening is itself a round trip, so that clause would rule out the very cause it then goes on to list.
+        detail:
+          'This phone is told only that it failed, never why. Nothing may be listening at that address — check that remote control is still switched on in Settings › Remote control on your Mac, and scan the code it shows now. Or this phone may not have opened the connection at all: check its Wi-Fi, and on an iPhone that MuxCode is allowed to use the local network in Settings.',
       };
     case 'unreachable':
       return {
         title: 'Your Mac could not be reached',
         detail:
-          'This phone and your Mac have to be on the same Wi-Fi, and some networks stop devices from seeing each other at all. If you are on the right network, check that MuxCode is allowed to use the local network in iOS Settings — the first time it asks is the only time.',
+          'Nothing answered before this phone gave up. This phone and your Mac have to be on the same Wi-Fi, and some networks stop devices from seeing each other at all. It can also be that remote control was switched off at the Mac, if the answer was slow in coming. If you are on the right network and this is an iPhone, check that MuxCode is allowed to use the local network in Settings — the first time it asks is the only time.',
       };
     case 'version':
       return {

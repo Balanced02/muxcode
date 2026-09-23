@@ -82,6 +82,8 @@ class FakeLocator {
   async setInputFiles(files: unknown, o: unknown) { this.record('setInputFiles', files, o); }
 }
 
+let nextTargetId = 0;
+
 /** A tab: navigation emits framenavigated on its main frame; `onAction` lets a test open a dialog or a new tab mid-action. */
 class FakePage extends EventEmitter {
   readonly calls: { name: string; selector?: string; args: unknown[] }[] = [];
@@ -91,6 +93,8 @@ class FakePage extends EventEmitter {
   onAction: (name: string) => Promise<void> | void = () => undefined;
   readonly frame = { url: () => this.currentUrl, parentFrame: () => null };
   readonly keyboard = { press: async (key: string) => { this.calls.push({ name: 'keyboard.press', args: [key] }); await this.onAction('keyboard.press'); } };
+  /** What `Target.createTarget` answers with and `Target.getTargetInfo` reports: how a background tab is matched to its page (§5.19). */
+  readonly targetId = `target-${(nextTargetId += 1)}`;
   constructor(private readonly owner: FakeContext, private currentUrl = 'about:blank') {
     super();
   }
@@ -105,6 +109,34 @@ class FakePage extends EventEmitter {
     this.emit('close', this);
   }
   locator(selector: string) { return new FakeLocator(this, selector); }
+  /** Playwright's Screencast, enough of it for §5.19a: one start at a time, frames on demand, and a record of the calls. */
+  readonly cast = { started: false, stopped: 0, actions: 0, frame: undefined as ((f: { data: Buffer }) => void) | undefined };
+  readonly screencast = {
+    start: async (o?: { onFrame?: (f: { data: Buffer }) => void }) => {
+      if (this.cast.started) throw new Error('Screencast is already started');
+      this.cast.started = true;
+      this.cast.frame = o?.onFrame;
+      return { [Symbol.dispose]: () => undefined };
+    },
+    stop: async () => {
+      this.cast.started = false;
+      this.cast.frame = undefined;
+      this.cast.stopped += 1;
+    },
+    showActions: async () => {
+      this.cast.actions += 1;
+    },
+    hideActions: async () => undefined,
+  };
+  /** The primer's source (§5.19a): a still page produces no screencast frames, so a mirror takes one screenshot itself. */
+  async screenshot() {
+    this.calls.push({ name: 'screenshot', args: [] });
+    return Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x05, 0x00, 0x09, 0x01, 0x01, 0x11, 0x00]);
+  }
+  /** A 1x1 JPEG: a real SOF0 segment, so the size the panel draws at is read the way it is in production. */
+  emitFrame() {
+    this.cast.frame?.({ data: Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x07, 0x00, 0x0b, 0x01, 0x01, 0x11, 0x00]) });
+  }
   async bringToFront() {}
   async waitForLoadState() {}
   async ariaSnapshot() {
@@ -137,18 +169,56 @@ class FakePage extends EventEmitter {
 
 class FakeContext extends EventEmitter {
   readonly opened: FakePage[] = [];
+  /** Every `Target.createTarget` MuxCode sent, so a test can prove tabs are made in the background. */
+  readonly created: { url?: string; background?: boolean }[] = [];
+  /** Set when `context.newPage()` was used, which for a tab would mean Chrome came to the front. */
+  usedNewPage = false;
   newPageGate?: Promise<void>;
-  cdp?: EventEmitter & { send(method: string): Promise<unknown> };
+  cdp?: EventEmitter & { send(method: string, params?: unknown): Promise<unknown> };
   async newPage(): Promise<Page> {
+    this.usedNewPage = true;
     if (this.newPageGate) await this.newPageGate;
     const page = new FakePage(this);
     this.opened.push(page);
     return page as unknown as Page;
   }
   pages() { return this.opened; }
-  async newCDPSession() {
-    if (!this.cdp) throw new Error('no DevTools session in this fake');
-    return this.cdp;
+  /**
+   * The browser-level DevTools session MuxCode asks for the download folder and for background tabs (§5.19). `Target.createTarget`
+   * makes the tab and announces it on 'page' a tick later, like Chrome does: the code under test must not assume the event has
+   * already arrived when the command answers, nor that it has not.
+   */
+  browser() {
+    return {
+      newBrowserCDPSession: async () => ({
+        send: async (method: string, params?: { url?: string; background?: boolean }) => {
+          if (method !== 'Target.createTarget') return {};
+          this.created.push({ url: params?.url, background: params?.background });
+          if (this.newPageGate) await this.newPageGate;
+          const page = new FakePage(this, params?.url ?? 'about:blank');
+          this.opened.push(page);
+          setTimeout(() => this.emit('page', page), 0);
+          return { targetId: page.targetId };
+        },
+        detach: async () => undefined,
+      }),
+    };
+  }
+  /** Answers `Target.getTargetInfo` from the page itself; everything else is the session a test installed, events included. */
+  async newCDPSession(page?: FakePage) {
+    const delegate = this.cdp;
+    const session = {
+      send: async (method: string, params?: unknown) => {
+        if (method === 'Target.getTargetInfo') return { targetInfo: { targetId: page?.targetId } };
+        if (!delegate) throw new Error('no DevTools session in this fake');
+        return delegate.send(method, params);
+      },
+      detach: async () => undefined,
+      on: (event: string, listener: (...a: unknown[]) => void) => { delegate?.on(event, listener); return session; },
+      once: (event: string, listener: (...a: unknown[]) => void) => { delegate?.once(event, listener); return session; },
+      off: (event: string, listener: (...a: unknown[]) => void) => { delegate?.off(event, listener); return session; },
+    };
+    return session;
   }
   async close() {
     this.emit('close');
@@ -436,6 +506,83 @@ describe('browser tools', () => {
     page.titleText = 'Berths';
     return { browser, context, session, page, run, launches };
   }
+
+  it('mirrors the current tab while watched, follows tab changes, and really stops on unwatch (§5.19a)', async () => {
+    const { browser, context, session } = await onPage();
+    const frames: { width: number; height: number; conversationId: string }[] = [];
+    const views: { streaming: boolean; tabs: number; tabIndex?: number }[] = [];
+    browser.on('frame', (f) => frames.push(f));
+    browser.on('view', (v) => views.push(v));
+
+    const first = context.opened[0]!;
+    expect(await browser.watch('conv-harbor')).toMatchObject({ streaming: true, tabs: 1, tabIndex: 0 });
+    expect(first.cast.started).toBe(true);
+    expect(first.cast.actions).toBe(1);   // the pointer that shows where each action lands
+
+    // Watching primes a frame by hand — a screenshot — because the screencast only emits when the page paints, so a mirror opened on a
+    // page that has finished loading and is sitting still would show nothing at all.
+    await vi.waitFor(() => expect(first.calls.map((c) => c.name)).toContain('screenshot'));
+    await vi.waitFor(() => expect(frames).toEqual([{ conversationId: 'conv-harbor', width: 9, height: 5, data: expect.any(Uint8Array) }]));
+    frames.length = 0;
+
+    // The primer counts against the ceiling like any other frame, so one arriving in the same instant is dropped.
+    first.emitFrame();
+    expect(frames).toHaveLength(0);
+
+    await new Promise((resolve) => setTimeout(resolve, 80));   // past MIRROR_FPS's gap
+    first.emitFrame();
+    expect(frames).toEqual([{ conversationId: 'conv-harbor', width: 11, height: 7, data: expect.any(Uint8Array) }]);
+
+    // Above MIRROR_FPS the extra frames are dropped rather than sent: what costs is the trip to the renderer.
+    first.emitFrame();
+    first.emitFrame();
+    expect(frames).toHaveLength(1);
+
+    // A second tab becomes current, so the mirror moves to it and lets the first one go.
+    await session.openTab();
+    const second = context.opened[1]!;
+    await vi.waitFor(() => expect(second.cast.started).toBe(true));
+    expect(first.cast.started).toBe(false);
+    expect(first.cast.stopped).toBe(1);
+    expect(views.at(-1)).toMatchObject({ streaming: true, tabs: 2, tabIndex: 1 });
+    // Moving to it primes a frame too, so the panel shows the new tab at once rather than when it next paints.
+    await vi.waitFor(() => expect(second.calls.map((c) => c.name)).toContain('screenshot'));
+    // ...and the tab MuxCode is no longer mirroring cannot push frames into the panel.
+    const afterSwap = frames.length;
+    first.emitFrame();
+    expect(frames).toHaveLength(afterSwap);
+
+    // Watching again is a no-op rather than playwright's "Screencast is already started" — but it still primes a frame, or a second
+    // surface opening onto an already-running mirror (the dock beside the tab) would stare at nothing until the page next painted.
+    frames.length = 0;
+    await expect(browser.watch('conv-harbor')).resolves.toMatchObject({ streaming: true });
+    expect(second.cast.stopped).toBe(0);
+    await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
+
+    await browser.unwatch('conv-harbor');
+    expect(second.cast.started).toBe(false);
+    expect(second.cast.stopped).toBe(1);
+    second.emitFrame();
+    expect(frames).toHaveLength(1);
+  });
+
+  it('stops mirroring when the session is released, so no screencast outlives the pages it was on', async () => {
+    const { browser, context } = await onPage();
+    await browser.watch('conv-harbor');
+    const page = context.opened[0]!;
+    expect(page.cast.started).toBe(true);
+    await browser.releaseConversation('conv-harbor');
+    expect(page.cast.started).toBe(false);
+  });
+
+  it('opens tabs in the background, so working the browser never pulls Chrome in front of the owner', async () => {
+    const { context } = await onPage();
+    // Made by raw CDP with `background: true` — `context.newPage()` has no such flag, and Chrome raises the tab it makes.
+    expect(context.created).toEqual([{ url: 'about:blank', background: true }]);
+    expect(context.usedNewPage).toBe(false);
+    // The start URL carries no marker: one with a fragment makes Chrome attach a second frame, and every aria-ref gains an `f1`.
+    expect(context.created[0]!.url).toBe('about:blank');
+  });
 
   it('page tools refuse a session without tabs (opening none) and a tab that is not a web page; that call has no site', async () => {
     const profile = await harbor();

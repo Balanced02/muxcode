@@ -46,7 +46,7 @@ conversation hits a usage limit, the user picks another account and the conversa
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit`.
-- CLI: `@anthropic-ai/claude-agent-sdk@0.3.273` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.273) and the types.
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.280` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.280) and the types.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
 - Packaging: electron-builder, mac arm64 dmg, unsigned (personal use). `node-pty` and the claude binary are `asarUnpack`ed.
@@ -353,6 +353,47 @@ export interface WorktreeRemovalPreview {
   ignoredTruncated: boolean;       // more ignored entries than listed (IGNORED_LIST_MAX 200)
 }
 
+/** The changed/ignored lists a confirmation showed, handed back with the request so main can refuse when the worktree has moved on. */
+export interface ReviewedWorktreeLists {
+  changedFiles: string[];
+  ignoredFiles: string[];
+  ignoredTruncated?: boolean;      // the reviewed ignored list ended in "…and more", so any ignored entry is covered
+}
+
+/**
+ * What removing a conversation should destroy beyond the app's own record (conversations.remove, §5.8). Absent, or every field absent,
+ * is the record-only removal: nothing on disk is touched. These options never travel: the `removeOptions` guard refuses them from a
+ * remote caller (REMOTE.md §3.3).
+ */
+export interface RemoveConversationOptions {
+  transcripts?: boolean;                        // the session's whole footprint under every managed profile (TF 3.1; see §5.8)
+  worktree?: { expected: ReviewedWorktreeLists };  // the app-created worktree WITH the lists the owner reviewed; there is deliberately no `worktree: true`
+}
+
+/** Why one thing a removal was asked to destroy is still on disk. Only a surviving `transcript` means the session can still be resumed. */
+export interface RemovalObstacle {
+  what: string;                    // absolute path (the worktree's path for kind 'worktree')
+  reason: string;                  // one sentence, written for a person
+  kind: 'transcript' | 'file-history' | 'worktree' | 'other';
+}
+
+/** conversations.previewRemove: what a full removal would destroy, so the dialog can name it before the owner agrees. Read-only. */
+export interface RemoveConversationPreview {
+  transcripts: { path: string; accountAlias: string; sizeBytes: number }[];   // oldest segment first: each <sid>.jsonl AND each <sid>.jsonl.superseded-* verbatim copy of it
+  fileHistory: { path: string; fileCount: number }[];   // file-history/<sid>/ — pre-edit copies of the owner's OWN source files, named apart from the conversation
+  otherPaths: string[];                                 // the rest of the footprint that goes with them (the <sid>/ sidecar, the small <sid>.* sidecars, tasks/, session-env/, debug/, the tmp mirror)
+  worktree?: WorktreeRemovalPreview;                    // the app-created worktree's own lists (git.previewRemoveWorktree); absent when there is none the app may remove — then it is in `blocked`
+  blocked: RemovalObstacle[];                           // everything that will be left behind, each with a reason a person can read
+}
+
+/** conversations.remove: what it really did. `Promise<void>` cannot say that an unwritable file left the conversation on disk (§5.8). */
+export interface RemoveConversationResult {
+  removed: boolean;                // the app record is gone; always true when remove resolves (see §5.8)
+  deleted: string[];               // every path really deleted, the worktree included; [] for a record-only removal
+  worktreeRemoved: boolean;
+  blocked: RemovalObstacle[];      // everything still on disk, same shape and reasons as the preview's. Empty = the removal did everything it said
+}
+
 /** How a segment was started from the previous one (DESIGN §6.3). */
 export type HandoffMode = 'full_history' | 'summary' | 'clean';
 
@@ -366,6 +407,7 @@ export interface Segment {
   forkedFromSegmentId?: string;
   firstTurnCacheCreationTokens?: number;
   handoffMode?: HandoffMode;       // undefined for the first segment (and v1 data = full_history)
+  cleared?: true;                  // §5.8d: this segment began because the owner cleared the context, not because the account changed. Carries `handoffMode: 'clean'` and the SAME accountId as the segment before it, which no handoff can produce
 }
 
 export interface Conversation {
@@ -374,15 +416,17 @@ export interface Conversation {
   createdAt: number; updatedAt: number;
   model?: string; permissionMode: PermissionMode;
   effort?: EffortLevel | null;     // reasoning effort ('low'|'medium'|'high'|'xhigh'|'max'); null/undefined = the model's default. Clamped per model at use (shared/effort.ts); §5.8 setEffort
-  ultracode?: boolean;             // session ultracode (xhigh effort + standing workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode); §5.8 setUltracode
+  ultracode?: boolean;             // session ultracode (xhigh effort + standing workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode); §5.8 setUltracode. The UI offers it as the last choice of the effort control (EffortChoice, §5.8), never as an effort level on the wire
   chrome?: boolean;                // Claude in Chrome: every chat and Claude-terminal spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome; §5.8 setChrome
   browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId while that profile exists; §5.8 setBrowserProfile
   segments: Segment[];
   origin: 'app' | 'imported';
-  archived?: boolean;
+  archived?: boolean;              // put away: out of every other list, read-only (send/scheduleResumeAtReset/continueOn refuse), nothing on disk touched; §5.8c
+  archivedAt?: number;             // epoch ms, when it was archived; cleared with `archived` by conversations.unarchive. Orders Settings › Storage › Archived — `updatedAt` cannot stand in for it
   initialAccountId?: AccountId;    // account picked at creation; used until the first segment exists
   worktree?: WorktreeInfo;
   titleSource?: 'auto' | 'user';   // §9.4: undefined = 'auto' (SessionManager may update the title); 'user' = renamed, never auto-titled
+  routineId?: string;              // the routine whose run created it (§5.17); set only in main (SessionManager.create's `internal`, the startup backfill, which gives a gone routine's runs `removed:<name>`, §5.17), never by a patch. Listed on the Routines page's Runs tab, not in its project's groups (§6)
 }
 
 export interface DiscoveredSession {
@@ -562,6 +606,7 @@ export interface AppSettings {
   warnThresholdPct: number;        // default 85
   confirmCrossOrgSwitch: boolean;  // default true
   theme: 'system' | 'light' | 'dark';
+  uiScale?: number;                // default 1: app-wide UI scale, snapped to ZOOM_STEPS (0.9-1.5, shared/zoom.ts). The window's Chromium page-zoom factor, applied by main (§5.10) - never a CSS transform
   newAccountDirPrefix: string;     // default "<home>/.claude-" (absolute, resolved at use)
   defaultPermissionMode: PermissionMode;  // default 'default' (only default|acceptEdits|plan|auto are valid; permissionModes.isDefaultableMode)
   allowBypassPermissions?: boolean;       // opt-in launch gate for bypassPermissions mode; undefined = false (off). See §5.3 / §5.8, TF 5.9
@@ -654,7 +699,7 @@ export interface RoutineRun {
   scheduledFor?: number;             // the slot a scheduled or catch-up run is for
   status: 'started' | 'skipped' | 'failed';
   reason?: string;                   // why it was skipped or failed
-  conversationId?: string;           // the session a run created
+  conversationId?: string;           // the session a run created (it carries Conversation.routineId)
 }
 export interface Routine {
   id: string; name: string; prompt: string; projectId: string; accountId: AccountId;
@@ -719,7 +764,9 @@ export type ChatItem =
       markdown?: boolean }   // the text is Markdown: a local slash command's output (/context, /usage; TF 5.6)
   | { kind: 'compact_boundary'; id: string; ts: number; preTokens?: number; segmentIndex: number }
   | { kind: 'limit'; id: string; block: import('./models').LimitBlock; ts: number; segmentIndex: number }
-  | { kind: 'account_switch'; id: string; fromAccountId: string; toAccountId: string; ts: number; segmentIndex: number; cacheCreationTokens?: number;
+  // `cleared`: the seam is a context clear, not a handoff (§5.8d). Both accounts are the same one; every renderer reads the flag
+  // rather than comparing them, so the divider says "Context cleared" instead of naming a switch that did not happen.
+  | { kind: 'account_switch'; id: string; fromAccountId: string; toAccountId: string; ts: number; segmentIndex: number; cacheCreationTokens?: number; cleared?: true;
       handoffMode?: import('./models').HandoffMode }
   | { kind: 'turn_result'; id: string; durationMs?: number; costUsd?: number; isError: boolean; ts: number; segmentIndex: number };
 ```
@@ -863,7 +910,10 @@ export interface ShellAliasPreview { aliasName: string; line: string; file: stri
 /** conversations.create options. `worktree` creates `git worktree add -b <branch> … <baseBranch ?? current branch>` first. */
 export interface CreateConversationOptions {
   accountId: AccountId; model?: string; permissionMode?: PermissionMode; title?: string;
+  effort?: EffortLevel | null;     // undefined = settings.defaultEffort; null = the model's default. Clamped to the account's model
   worktree?: { branch: string; baseBranch?: string };
+  // No `ultracode`: an Ultracode pick in the New session popover is `effort: 'xhigh'` here plus `conversations.setUltracode(id, true)`
+  // right after create, before the session ever spawns (§5.8 EffortChoice, §6).
 }
 
 /** conversations.continueOn options (DESIGN §6.3). `package` is the (edited) summary for mode 'summary'. */
@@ -934,13 +984,15 @@ export interface MuxApi {
     summaries(): Promise<SessionSummary[]>;                            // every non-archived session (home, sidebar, mission control)
   };
   conversations: {
-    create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;
+    create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;   // never a routine's run: only main passes SessionManager.create's `internal` (§5.17)
     importDiscovered(projectId: string, session: DiscoveredSession): Promise<Conversation>;
     open(id: string, opts?: { limit?: number }): Promise<OpenConversationResult>;   // limit: newest page only (window.ts historyWindow)
     loadEarlier(id: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>;   // the page before an item
     rename(id: string, title: string): Promise<Conversation>;
-    archive(id: string): Promise<void>;
-    remove(id: string): Promise<void>;                                  // app record only: stops the session; transcripts/worktrees stay
+    archive(id: string): Promise<void>;                                 // stops it, drops its queued messages, closes its terminals and browser tabs, clears its badge, sets archived + archivedAt. Nothing on disk is touched (§5.8c)
+    unarchive(id: string): Promise<void>;                               // the exact inverse: clears archived/archivedAt and NOTHING else. No process, terminal or agent browser is started, no scheduled resume re-armed, and the messages dropped at archive time do not come back
+    previewRemove(id: string): Promise<RemoveConversationPreview>;      // what a full removal would destroy: the transcripts (path, account alias, size), file-history/<sid>/ on its own, the rest of the footprint, the app-created worktree's WorktreeRemovalPreview, and `blocked` — everything that will survive, each with a reason a person can read (§5.8)
+    remove(id: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult>;  // no opts: app record only, nothing on disk is touched. With opts, in this order: the app-created worktree (forced, against the lists the owner reviewed), then the session's whole per-profile footprint, then the record. A transcript another conversation also lists, or one outside every managed profile, is never unlinked. The result says what really went and what stayed
     send(id: string, text: string, opts?: SendOptions): Promise<void>;  // SendOptions { interrupt?: boolean }. While a turn runs the message is QUEUED (LiveSessionState.queuedMessages) and sent when the turn ends; interrupt: true interrupts the turn and sends it first (§5.8)
     dequeue(id: string, messageId?: string): Promise<string[]>;        // takes one queued message (every one when omitted) back out of the queue; returns the texts, oldest first ([] when none)
     interrupt(id: string): Promise<void>;
@@ -1004,7 +1056,7 @@ export interface MuxApi {
     history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, ≤ 100
     record(conversationId: string, entry: PromptHistoryInput): Promise<void>;   // a message sent from the composer; unknown session -> "Unknown session: <id>"
   };
-  browser: {                                                           // §5.19 (browser 8): the agent browser's Chrome profiles
+  browser: {                                                           // §5.19 (browser 9): the agent browser's Chrome profiles
     chrome(): Promise<ChromeInstall>;                                  // the installed Google Chrome, looked up again each call
     profiles(): Promise<BrowserProfile[]>;
     statuses(): Promise<BrowserProfileStatus[]>;                       // one per profile
@@ -1013,6 +1065,7 @@ export interface MuxApi {
     removeProfile(id: string): Promise<void>;                          // quits its Chromes, clears it from sessions (archived too) and settings, deletes its folder and caches; a Chrome MuxCode didn't start on the folder refuses
     openProfile(id: string, url?: string): Promise<void>;              // the profile in a normal Chrome window (no DevTools pipe) to sign in to sites; its agent Chrome closes first; again while signing in: reopens a window
     stopProfile(id: string): Promise<void>;                            // closes the profile's agent Chrome and quits a sign-in Chrome ("Done signing in")
+    setWindowVisible(id: string, visible: boolean): Promise<void>;     // minimises or restores the running Chrome's window; a stopped or headless profile has none and this is a no-op
   };
   terminal: {
     open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
@@ -1020,6 +1073,12 @@ export interface MuxApi {
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
   };
+  storage: {                                                           // §5.8c, DESIGN §6.16 — what MuxCode still holds on disk
+    archived(): Promise<ArchivedSession[]>;                            // every archived session, newest archivedAt first: the ONLY list one appears in, and so the only way back. The record, its project's name, and one stat per segment transcript — no directory walk
+    scan(): Promise<StaleScan>;                                        // read-only: every Claude session on disk under every managed profile that no record claims (by path, dev:ino or session id) and that no live CLI holds, with exactly what deleting each would unlink. Carries its own counts (onDisk/claimed/liveSkipped/truncated/unreadable) so an empty list is never read as an empty disk. `never` remotely
+    remove(reviewed: ReviewedStaleSessions): Promise<RemoveStaleResult>;  // deletes ONLY the paths of that scan the owner ticked (the fresh footprint intersected with them). Refuses the WHOLE call when a row gained a path, became claimed, or is now live. `never` remotely
+  };
+
   remote: {                                                            // §5.20, docs/REMOTE.md — every channel is `never` remotely
     getState(): Promise<RemoteState>;
     setEnabled(on: boolean): Promise<RemoteState>;                     // the master switch: binds or unbinds the listening socket
@@ -1055,15 +1114,21 @@ export type MuxEvent =
   | { type: 'browser.status'; status: BrowserProfileStatus }           // a profile's Chrome started, stopped, failed, or its tabs changed
   | { type: 'remote.state'; state: RemoteState }                        // §5.20: the listener, the pairing window and the paired devices
   | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
+  | { type: 'routines.open'; routineId?: string }                      // a routine's notification with no session was clicked: show Routines › Runs, that routine's runs (§5.8b)
   | { type: 'menu'; action: MenuAction };                                // native application menu item (§5.10)
 
 // native application menu (§5.10)
 export type MenuAction =
-  | 'settings' | 'newSession' | 'newProject' | 'addProject'
+  | 'settings' | 'newSession' | 'newProject' | 'addProject' | 'closeTab'
   | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl' | 'commandPalette' | 'toggleTheme'
+  | 'zoomIn' | 'zoomOut' | 'zoomReset'
   | 'switchAccount' | 'interruptSession' | 'renameSession';
 export const MENU_ACTIONS: readonly MenuAction[];              // every action; a compile-time check fails if one is missing
-export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>>;   // accelerators the menu owns (⌘, ⌘⇧N ⌘N ⌘⇧C ⌘J ⌘O ⌘K ⌘⇧A)
+export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>>;   // accelerators the menu owns (⌘, ⌘⇧N ⌘N ⌘W ⌘⇧C ⌘J ⌘O ⌘K ⌘+ ⌘− ⌘0 ⌘⇧A)
+// A second accelerator for the same action needs a second (hidden) menu item, because Electron's `Plus` token is the *shifted* `=`
+// key: `CmdOrCtrl+Plus` alone would miss a plain ⌘=, which is how most people press "zoom in". The numpad keys are separate physical
+// keys again. zoomIn ⌘= ⌘numadd · zoomOut ⌘numsub · zoomReset ⌘0 on the numpad (§5.10 builds the companion items).
+export const MENU_ALT_ACCELERATORS: Readonly<Partial<Record<MenuAction, readonly string[]>>>;
 
 // channel helpers (also in src/shared/ipc.ts)
 export const EVENT_CHANNEL = 'mux:event';
@@ -1187,7 +1252,7 @@ export class JsonStore<T> {
 ### 5.1c `settings.ts` (implemented)
 ```ts
 export function defaultSettings(home: string, exists: (p: string) => boolean): AppSettings;
-// onboardingComplete false, claudeBinary 'bundled', idlePollMinutes 10, warnThresholdPct 85, confirmCrossOrgSwitch true, theme 'system',
+// onboardingComplete false, claudeBinary 'bundled', idlePollMinutes 10, warnThresholdPct 85, confirmCrossOrgSwitch true, theme 'system', uiScale 1,
 // newAccountDirPrefix '<home>/.claude-', defaultPermissionMode 'default', worktreesRoot '<home>/.muxcode/worktrees',
 // reposRoots defaultReposRoots(home, exists), rightPanelOpen true, offerShellAliases true (defaultAccountId unset),
 // notifications { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' } (§5.8b)
@@ -1196,7 +1261,9 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
 ```
 The settings store is `new JsonStore<AppSettings>({ path: <userData>/settings.json, defaults: () => defaultSettings(home, existsSync),
 migrate: (raw) => migrateSettings(raw, defaultSettings(home, existsSync)) })`. Path settings (`newAccountDirPrefix`, `worktreesRoot`,
-`reposRoots[]`, `customBinaryPath`) must be absolute (`/…`; `~`, `$HOME` and relative values fall back to the default).
+`reposRoots[]`, `customBinaryPath`) must be absolute (`/…`; `~`, `$HOME` and relative values fall back to the default). `uiScale` is
+not merely range-checked but **snapped**: `migrateSettings` runs it through `nearestZoomStep` (`shared/zoom.ts`), so a hand-edited `3`
+becomes `1.5` and `"big"`/`NaN` fall back to 1 — a hand-edited settings.json can never launch the app at a size nothing was designed for.
 `app.updateSettings(patch)` stores `migrateSettings({ ...current, ...patch }, defaults)`, so a patch is validated the same way and a
 key set to `undefined` clears an optional setting. **`notifications` is the one exception:** `updateSettings` merges the patch's
 group over the current one first (`{ ...current.notifications, ...patch.notifications }`), so the renderer can flip one switch
@@ -1760,9 +1827,10 @@ export function readBackgroundDisk(o: {
 export interface ProjectsFile { version: 1; projects: Project[] }
 export interface ConversationsFile { version: 1; conversations: Conversation[] }
 export type { ProjectPatch } from '@shared/ipc';   // Partial<Pick<Project, 'name' | 'defaultAccountId' | 'allowedAccountIds' | 'lastOpenedAt'>>
-export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'initialAccountId' | 'worktree'>>;
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree'>>;
 export interface NewConversationInput { projectId: string; cwd?: string /* default worktree?.path ?? project path */; title?: string /* "New session" */;
-  model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo }
+  model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
+  routineId?: string /* §5.17: the routine whose run creates it (SessionManager.create's `internal`); stored only when non-empty */ }
 export type NewSegmentInput = Omit<Segment, 'id' | 'index'>;
 export interface ConversationStoreOptions { dir: string /* userData */; debounceMs?: number; now?: () => number; newId?: () => string;
   realpath?: (p: string) => Promise<string> }
@@ -1781,10 +1849,13 @@ export class ConversationStore extends EventEmitter {  // emits 'conversation' (
   listAllConversations(o?: { includeArchived?: boolean }): Conversation[];                  // every project, newest updatedAt first (summaries)
   getConversation(id: string): Conversation | undefined;
   createConversation(input: NewConversationInput): Conversation;          // conversations.create / importDiscovered (no segments until first send)
+  tagRoutineRuns(pairs: ReadonlyArray<{ conversationId: string; routineId: string }>): number;   // startup backfill (§5.17): tags only untagged records, never overwrites, skips unknown ids and blank routine ids; updatedAt untouched; one save, 'conversation' per change; returns the count
   updateConversation(id: string, patch: ConversationPatch): Conversation; // bumps updatedAt; a key present with undefined clears the field
   renameConversation(id: string, title: string): Conversation;            // conversations.rename (sets titleSource 'user', §9.4)
   setAutoTitle(id: string, title: string): Conversation | undefined;      // additive (§9.4): only while titleSource !== 'user'; undefined (no event) when unchanged
-  archiveConversation(id: string): Conversation;                          // conversations.archive
+  archiveConversation(id: string): Conversation;                          // conversations.archive (sets archived + archivedAt)
+  unarchiveConversation(id: string): Conversation;                        // conversations.unarchive: clears BOTH keys, so a restored record is byte-identical to one never archived
+  listArchivedConversations(): Conversation[];                            // storage.archived: every archived conversation, newest archivedAt first — the only list one appears in
   removeConversation(id: string): void;                                   // additive: conversations.remove (app record + segments only; no event; unknown id throws)
   findBySessionId(claudeSessionId: string): { conversation: Conversation; segment: Segment } | undefined;  // DiscoveredSession.linkedConversationId
   // segments
@@ -1819,7 +1890,7 @@ export interface SessionManagerOptions {
 }
 export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, conversation.updated, summaries.changed, notice)
   constructor(o: SessionManagerOptions);
-  create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;   // conversations.create
+  create(projectId: string, opts: CreateConversationOptions, internal?: { routineId?: string }): Promise<Conversation>;   // conversations.create (the handler passes two args); `internal` is main-only: RoutineService tags its runs (§5.17)
   open(conversationId: string, opts?: { limit?: number }): Promise<OpenConversationResult>;   // limit: historyWindow page + earlier
   send(conversationId: string, text: string, opts?: SendOptions): Promise<void>;   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile); queues while a turn runs (message queue below)
   dequeue(conversationId: string, messageId?: string): Promise<string[]>;         // message queue: takes one queued message (all when omitted) back out, texts oldest first
@@ -1849,7 +1920,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   notifications?: SessionNotifications;                                // the notifications service (§5.8b); none = the app says nothing
   rename(conversationId: string, title: string): Promise<Conversation>;              // conversations.rename (§9.4)
   importDiscovered(projectId: string, session: DiscoveredSession): Promise<Conversation>;   // conversations.importDiscovered (§9.4 titles; re-scans, see below)
-  remove(conversationId: string): Promise<void>;                     // conversations.remove: stop like `stop`, drop the live entry, store.removeConversation
+  remove(conversationId: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult>;   // conversations.remove: refuse (nothing stops), stop like `stop`, drop the live entry, plan, then the worktree and the footprint, then store.removeConversation
+  previewRemove(conversationId: string): Promise<RemoveConversationPreview>;        // conversations.previewRemove; read-only
   liveState(conversationId: string): LiveSessionState | undefined;    // integration: copy of the live state (usage.rankFor's session model); no I/O
   refreshHistory(conversationId: string): Promise<void>;              // a loaded idle session re-reads a changed history (reset) and syncs its idle state; never rejects
   loadEarlier(conversationId: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>;   // conversations.loadEarlier
@@ -1904,7 +1976,9 @@ export interface SessionNotifications {
   idempotent: an ended segment is returned unchanged without an event (a later `closed` cannot overwrite `limit_5h`; correct with
   `updateSegment`). Unknown ids throw (`removeProject` is a no-op). Lists are newest `updatedAt` first. Conversations whose project is
   missing (a crash between the two debounced writes) are hidden from `listAllConversations`/`findBySessionId` but kept on disk; on load a
-  duplicate id keeps its first entry.
+  duplicate id keeps its first entry. `routineId` (§5.17) is written only by `createConversation` and `tagRoutineRuns`: it is not a
+  `ConversationPatch` key, so no patch, rename, archive or unarchive sets, changes or clears it, and on load one that is not a non-empty
+  string is dropped. `tagRoutineRuns` leaves `updatedAt` alone: tagging is not activity, and the session order must not change.
 - `diffProfiles(a, b)` lists only differences, as `Label: <a> → <b>`: `Model`, `Hooks` (event names), `Allowed permission rules`,
   `CLAUDE.md`, `MCP servers`, `Policy limits`, `Enabled plugins`, `Output style`. It never outputs hook commands, MCP env/URLs or rule text.
 - `ActivityLog.load` drops malformed entries, sorts by ts and trims to `max`; `add` keeps ts order (an explicit older `ts` is inserted in
@@ -1913,6 +1987,8 @@ export interface SessionNotifications {
 **create.** `permissionMode` defaults to `settings.defaultPermissionMode`. With `worktree`, `GitService.addWorktree({ repo: project.path,
 branch, baseBranch: baseBranch ?? current branch, root: settings.worktreesRoot })` runs first and the result is stored on the conversation;
 `cwd = worktree.path`. `initialAccountId = opts.accountId`. Logs `session_created`. No process starts until the first send.
+`internal.routineId` is stored as `Conversation.routineId` (§5.17). Nothing inside `opts` is read for it and the `conversations.create`
+handler passes two arguments, so neither the renderer nor a phone can make a session a routine's run.
 
 **Loading history.** Build items per segment from that segment's own transcript with `itemsFromRecords`. For segment k>0, drop records whose
 uuid appears in segment k-1's transcript (fork duplicates; a `full_history` segment's transcript starts with the copied chain). Concatenate,
@@ -1935,14 +2011,22 @@ with `handoffMode` → `account_switch` item → log `account_switched` ("Switch
   re-apply the title with `rename_session`.
 - `summary`: stop the source, start a NEW session on the target (`--session-id <uuid>`, no resume). The first user frame is
   `renderHandoffSummary(o.package ?? built package, o.message)`.
-- `clean`: a new session on the target whose first user frame is `message`, else `"Let's continue working on this project."` (the target
-  process starts right away, which also confirms the account works; TF 3.5 step 5).
+- `clean`: a new session on the target whose first user frame is `message` — and with no message, **nothing is sent at all**: the target
+  spawns idle. §5.8d rule 6 holds across accounts too; a prompt MuxCode wrote would be the first thing inside a context the owner asked to
+  be empty. What that gives up is TF 3.5 step 5's incidental proof that the target account still works, which used to arrive as the first
+  assistant frame; `assertCanContinueOn` has already refused a target that is disconnected, limited or blocked by project policy, and the
+  owner's own first message surfaces anything those cached checks missed.
 
 **summaries().** One `SessionSummary` per non-archived conversation, newest first: `status = missionStatus(live, { lastTurnOk,
 hasUncommittedChanges: the cwd has uncommitted changes && lastTurnMadeEdits(items) })` (only the session whose last turn edited files is
 "Ready to review"; the others sharing that folder stay idle), `activity = missionActivity(items, live)` (items of loaded conversations only), `accountId` =
 `store.currentAccountId`, `branch` = worktree branch else `GitService.status(cwd).branch`, `changes` from that status (one call per
-distinct cwd, cached 15 s and dropped on `git.changed`). Emits `summaries.changed`, debounced ~500 ms, when a phase, item or git state changes.
+distinct cwd, cached 15 s and dropped on `git.changed`). Emits `summaries.changed` when a phase, item or git state changes, throttled to one
+recompute per ~500 ms **with a leading edge**: the first change in a quiet window goes at once. Without one the typical case was the worst
+case — a lone status change always paid the full half second, which is precisely the case a phone parked on the Sessions list is in
+(docs/REMOTE.md §2.4 step 2). Two guards on the way out: only the newest recompute may emit (two can be in flight, they await a real
+`git status`, and the slower one resolving last would roll a list back, since the event is a full replace), and an array byte-identical to
+the last one is not emitted at all — so a trigger that moved nothing a summary carries costs no listener a frame.
 `noteGitStatus(cwd, status)` (called by the `git.status` handler) makes a status the renderer loaded the cached one, and schedules
 `summaries.changed` when a session in that folder would show other counts or another branch (not when they are the same): the toolbar's
 Git count, Mission Control and the palette follow what the Changes panel, the Git tab, Home and Mission Control's watches load, also for a
@@ -1956,6 +2040,58 @@ must be in it ("The worktree changed since you reviewed it (src/late.ts). Review
 ignored list was truncated covers any ignored entry, and a reviewed path that is gone is fine. Files written inside an ignored folder entry
 (`dist/`) are covered by that entry. Then: stop the session, the same check again (the stopping process may have written files), then
 `GitService.removeWorktree(project.path, worktree.path, { force })`, clear `worktree` and set `cwd` back to the project path.
+
+**Removing a session.** `conversations.remove(id)` with no options is what it always was: stop the session like `stop`, drop the live
+entry, `store.removeConversation` — the transcripts and any worktree stay exactly where they are. `RemoveConversationOptions` makes it a
+real removal, and then the order is fixed: **refuse, stop, plan, the worktree, the footprint, the record** — so a refusal changes nothing,
+the plan cannot miss a segment, and a failure part-way never leaves a record pointing at files that are already gone.
+- **`previewRemove(id)`** is what the confirmation shows, and it is read-only. `transcripts` holds every file with this session's
+  conversation text in it, oldest segment first, because one conversation is several transcripts: every account handoff appends a segment
+  with its own `claudeSessionId`, `configDir` and absolute `transcriptPath` (TF 3.1) — and beside each `.jsonl` the CLI may leave
+  `<sid>.jsonl.superseded-*`, a **verbatim copy** of the same text, so those are transcripts too and not support files. `fileHistory` is
+  `file-history/<sid>/` and is reported apart from them because it holds pre-edit copies of the owner's **own source files**, not chat, and
+  the dialog has to name it as such. `otherPaths` is the rest. `worktree` is `previewRemoveWorktree`'s own lists. Everything that will
+  survive goes in `blocked`, each entry with a `kind` and a reason a person can read.
+- **The per-session footprint** (`history.ts sessionFootprint`) is TF 3.1's storage inventory read together with TF 3.7's description of
+  the CLI's **own retention sweep**, which is the reference for retiring a session. Per config dir:
+  `projects/<slug>/<sid>.jsonl`, `projects/<slug>/<sid>.jsonl.superseded-*`, `projects/<slug>/<sid>/` (subagents, tool-results, workflow
+  snapshots, custom-title), `projects/<slug>/<sid>.{desktop-released,ccr-tip,precompact,dir-sync}.json`, `<sid>.cast`,
+  `<sid>.jsonl.compact.tmp.*`, `file-history/<sid>/`, `tasks/<sid>/`, `session-env/<sid>/`, `debug/<sid>.txt`, and the tmp mirror
+  `<tmpdir>/claude-<uid>/<slug>/<sid>`. The `projects/<slug>/` entries are found by reading the directory, not by guessing suffixes, so
+  whatever the CLI appends to a tmp or superseded name is covered. Deliberately **not** in it: `projects/<slug>/memory/` (the project's
+  auto memory, shared by every session in that cwd), `history.jsonl`, `.claude.json` and `sessions/<pid>.json`.
+- **What is never deleted**, each named in `blocked` rather than skipped quietly:
+  - a worktree `createdByApp !== true` (§0: never delete what the app did not create);
+  - a worktree git **cannot inspect right now** (a stale `index.lock`, a damaged `.git`): `previewRemove` and `remove` take that decision
+    in one place (`worktreeDecision`) so they can never disagree — MuxCode does not force-remove a worktree whose contents it could not
+    show the owner first;
+  - a transcript **another conversation on record also lists**, compared by `dev:ino` of the stat'd file rather than by path, because two
+    profiles can reach one file through a shared or symlinked `projects/` (TF 3.7) and unlinking it would destroy an unrelated session;
+    by resolved path and by `claudeSessionId` too, since the rest of the footprint is keyed by that id. The list comes from
+    `store.everyConversation()`, not `listAllConversations`, which hides a record whose project row is missing: a protective check must
+    not be narrower than the records the app can still act on;
+  - any **symlinked** entry — never followed, never unlinked, which is also what the CLI's own sweep does under `projects/`;
+  - a file that is already gone, and a path outside every managed profile's `projects/`.
+  Two segments of the *same* conversation that reach one file are deleted once.
+- **`opts.worktree`** means "including uncommitted changes and ignored files", which is what the confirmation said, so it reuses
+  `removeWorktree` with `force` — and `expected` is the list **the owner reviewed**, carried in the option itself. It is compared once
+  before anything stops (so a refusal leaves the session running and every file where it was, exactly as the "Remove worktree…" dialog
+  behaves) and again after the stop. When it no longer matches, `remove` rejects with "The worktree changed since you reviewed it" and the
+  dialog re-reads the preview and asks again. There is no `worktree: true`: a removal that generated its own `expected` would be comparing
+  a list against itself, and a file an agent wrote after the dialog was read would be deleted unseen.
+- **`opts.transcripts`** deletes the footprint above, transcripts first. Per path it reports which of the two happened: the path is checked
+  again after the `rm`, so a swallowed error over a file still on disk becomes a `blocked` entry instead of silence.
+- **The record goes even when a file could not be deleted**, and that is a decision. Keeping it would mean one locked file makes the
+  owner's "delete" do nothing at all, would put the session back in the sidebar they just removed it from, and would make every retry hit
+  the same file. Instead the record goes and `RemoveConversationResult` names every path that survived, so the notice says so, the owner can
+  deal with them in Finder, and `conversations.importDiscovered` can still find the session if they want it back. What must never happen is
+  the silent version: dropping the record **and** reporting success over a transcript still on disk (DESIGN §0 R1).
+- **The plan is made after the stop.** A segment only reaches the store once `initialize` has returned, so a plan frozen before
+  `waitStarting` missed the transcript a starting spawn was about to write and `claude --resume <newsid>` still opened it.
+- **What else the app holds for a session** goes with it: its background counts, its notification state (both already cleared by the
+  record-only removal) and, with `transcripts`, its composer messages (`prompts.forgetConversation`). What does **not**: an agent browser
+  profile, which the owner created and other sessions share (§5.19); a routine's run history, which is the routine's own record (§5.17);
+  and the tool-image cache, which is content-addressed, shared between sessions and pruned by its own cap.
 
 **SessionManager (implemented).**
 - **Spawn** (lazy, on send or continueOn): every spawn first checks `lock` (a holder `terminal:<id>` → "This session is open in a terminal")
@@ -2012,10 +2148,31 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   - `setEffort(id, effort)` stores `Conversation.effort` (null = the model's default); when a process is live, `syncEffort` clamps the level
     to what the model accepts (`shared/effort.ts`) and sends `apply_flag_settings { settings: { effortLevel } }` (null resets it), then
     `get_settings` reads `applied.effort` back into `live.state.effort.applied` (org caps, model downgrades; unknown when the CLI omits it).
+    The two flags are **coupled in the CLI** (TF 5.10, verified on 2.1.280): that request also turns ultracode OFF for every level but
+    `'xhigh'`, `null` (the model's default) included. **`syncEffort` follows that truth rather than leaving it stale.** When a request is
+    actually sent (a changed level, or `force`) *and* ultracode was on — `live.state.ultracode.requested` or the stored
+    `Conversation.ultracode` — a level other than `'xhigh'` clears `live.state.ultracode.requested`, and (for an explicit pick, `force`)
+    the stored `Conversation.ultracode` with it, and the
+    same `get_settings` that reads the applied level reads `applied.ultracode` beside it (`readAppliedEffort(live, proc, { ultracode })`,
+    sharing `setAppliedUltracode` with `readAppliedUltracode`), so the pair costs **one** round-trip and the ordinary case — ultracode already
+    off, which is what the ordered pick sends first — is byte for byte the old plain readback. `conversations:setEffort` is a channel of its
+    own (and a REMOTE.md `allow` entry), so a bare call from the phone or a typed `/effort low` cannot leave a stored ultracode the CLI has
+    dropped and quietly bring it back on the next spawn. Callers still send the **pair in the order below**: that
+    is about the half-done state, not about the readback. With **no live process** nothing was applied, so nothing is cleared — there is no
+    CLI truth to follow yet, and the next spawn re-applies the stored pair.
+    Only an **explicit pick** replaces the preference. `setModel` re-clamps the effort through the same `syncEffort` (no `force`), so moving a
+    session that is running ultracode onto a model without `'xhigh'` sends the clamped level and the CLI drops the flag — the readback reports
+    that honestly — but `Conversation.ultracode` is left alone, so the next start brings it back and moving to a capable model again does not
+    cost the owner their choice. It is the model that cannot run ultracode, not a decision they made. That matches the **spawn** rule:
+    re-applying a stored preference onto an account that cannot run ultracode keeps it and only marks it inactive.
   - `setUltracode(id, on)` mirrors it: it stores `Conversation.ultracode` (a plain boolean via `updateConversation`) and, on a live process,
     `syncUltracode(live, on, { force: true })` sends `apply_flag_settings { settings: { ultracode: on ? true : null } }` — `null` turns
     ultracode OFF while **keeping the current effort** (TF 5.10) — then reads `live.state.ultracode.applied` back from `get_settings`
-    (optimistically `= requested` when `get_settings` does not report `ultracode`); `emitState` follows. A model **supports ultracode** iff it
+    (optimistically `= requested` when `get_settings` does not report `ultracode`); `emitState` follows. Turning it **on** is the other half of
+    the coupling: the CLI runs the session at xhigh whatever the level said, so the stored `Conversation.effort` moves to `'xhigh'` and the same
+    `get_settings` reads `applied.effort` back beside the flag (`readAppliedUltracode(live, proc, { effort: true })`, sharing `setAppliedEffort`
+    with `readAppliedEffort`) — again one round-trip, and again so a bare `conversations:setUltracode` cannot leave the record naming a level the
+    session is not running. A model **supports ultracode** iff it
     is xhigh-capable (`supportedEffortLevels` includes `'xhigh'`, `shared/effort.ts supportsUltracode`).
   - **Revert on unavailable:** when the `control_response` for `apply_flag_settings { ultracode: true }` is `subtype:"error"` whose text
     matches "ultracode is not available" (code `ultracode_unavailable`, TF 5.10 — the account has workflows disabled or the model is not
@@ -2024,6 +2181,26 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   - **Carry across spawns:** ultracode is a session flag, not a launch argument, so every spawn re-applies it — after `initialize` the manager
     syncs model → effort → ultracode, calling `syncUltracode(live, conv.ultracode)` so a resume / `continueOn` / respawn (including a bypass
     respawn) restores it.
+  - **One control, two pieces of state (`shared/effort.ts`, pure; DESIGN §4 · §6.17).** The UI offers ultracode as the last *choice* of the
+    effort control rather than a switch beside it, so `EffortChoice = EffortLevel | 'ultracode' | null` describes a pick:
+    `ULTRACODE_CHOICE`, `isUltracodeChoice`, `effortChoiceLabel` ("Default" … "Max", "Ultracode"), `effortChoiceDescription`,
+    `effortChoiceState(choice)` → `{ effort, ultracode }` (ultracode → `{ effort: 'xhigh', ultracode: true }`, because the CLI runs ultracode
+    at xhigh and a level that agrees with it survives turning ultracode off; anything else → that level with ultracode off) and
+    `effortChoiceOf({ effort, ultracode, supported })` → `'ultracode'` only when it is on AND the model is xhigh-capable, else the clamped
+    level. `'ultracode'` is a UI value only: it is stored as `Conversation.effort` + `Conversation.ultracode` and never sent as
+    `--effort` / `apply_flag_settings.effortLevel`, which keep `EFFORT_LEVELS`. `EFFORT_LEVELS`, `effortLabel`, `effortDescription`,
+    `supportedLevels`, `supportsUltracode` and `clampEffort` are unchanged — they describe the CLI's levels.
+    **A pick is ordered**, because of the coupling above: ultracode → `setEffort('xhigh')` then `setUltracode(true)`; a level or Default →
+    `setUltracode(false)` first (only when it is on: `{ ultracode: null }` keeps the current effort) then `setEffort(level)`. The half-done
+    state of either order is the weaker setting, never "ultracode on at low effort". The renderer's `state/sessionStore.setEffortChoice` and
+    the phone's `session/controls.effortPickSteps` both implement exactly that.
+    **A typed `/effort` is the same pick.** `shared/slashCommands.ts`'s `NativeSlash` effort variant is `{ kind: 'effort'; choice:
+    EffortChoice }` — a *choice*, not `{ effort: EffortLevel | null }` — so `/effort ultracode` (case-insensitive, as the CLI's own `/effort`
+    list has it) is the Ultracode choice, `default`/`auto` is the model's default, and an unknown word refuses with "Unknown effort level
+    “x”. Use low, medium, high, xhigh, max, ultracode or default." Both composers run it through the ordered pick above — the desktop's
+    through `sessionStore.setEffortChoice`, the phone's through `effortPickSteps` — so typing a level turns ultracode off exactly as picking
+    that stop does. The shared file stays pure: it knows the words, not the model, so `/effort ultracode` parses on any model and the main
+    side's clamp + the CLI's "ultracode is not available" rejection (with its revert and warn notice) decide what happens.
 - **Claude in Chrome (TF 5.13; DESIGN §6.13).** A launch flag carried on the conversation.
   - `create` stores `Conversation.chrome: true` when `settings.claudeInChrome` is on. Every chat spawn (send, resume, `continueOn`) passes
     `--chrome` when the stored choice is on, re-read at spawn; the Claude terminal (`terminalArgs`) and `terminalCommand` too.
@@ -2070,6 +2247,13 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   - **Per-site permission.** With a host, MuxCode answers every `can_use_tool` for `mcp__muxcode-browser__<tool>` itself; the CLI's own card
     would offer "Always allow", a lasting `addRules` for the tool that skips every later site check (TF 5.14), so the CLI's
     `permission_suggestions` and `blocked_path` are never shown for these tools.
+    - **A name under the prefix is not a proof of origin.** The CLI namespaces every MCP server's tools as `mcp__<server>__<tool>`, so a
+      server the project supplies could also be called `muxcode-browser`. The tool is therefore checked against the host's real
+      `tools()` list FIRST, and an unrecognised one is denied with `BROWSER_UNKNOWN_TOOL_MESSAGE` — not shown as a card, because a card
+      would invite the owner to approve a tool this app knows nothing about. This check is load-bearing rather than defensive tidiness:
+      every branch below answers without the CLI's card, and `siteFor` returns `undefined` for a name it does not know, which put an
+      unknown tool straight into the "no page content" branch and answered it `allow`, silently. CLI 2.1.274+ carries
+      `mcp_server.source` on the request, which is the authoritative discriminator; until MuxCode reads it, the name check is the guard.
     - Without `state.browser` (the profile was cleared or deleted while the process still has the tools): deny at once with
       `BROWSER_DISCONNECTED_MESSAGE`, no card.
     - `siteFor` names the site the call reads or acts on (a thrown error counts as none: the tool refuses a non-web URL itself). No site
@@ -2236,14 +2420,17 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   transcript share one call, and the linked-session check runs again right before the record is created, so one Claude session never gets
   two conversations (also through a copied transcript with the same session id).
 - **remove** rejects while a switch is in flight; it cancels a scheduled resume, stops the process (interrupting a running turn), forgets
-  the live entry and removes the app record. Transcripts, the Claude session and an app-created worktree stay on disk. The IPC glue closes
-  the conversation's claude terminals first (TerminalManager single-writer lock).
+  the live entry and removes the app record. Without `RemoveConversationOptions` that is all it does: the transcripts, the Claude session
+  and an app-created worktree stay on disk. With them it also deletes the session's per-profile footprint and the app-created worktree, and
+  returns a `RemoveConversationResult` saying what really went and what stayed — the full rules, the order and what is never deleted are in
+  "Removing a session" above. The IPC glue closes the conversation's claude terminals first (TerminalManager single-writer lock).
 - **Titles (§9.4):** the first prompt titles a conversation still named "New session"; after every turn (and on `open`) the newest
   `ai-title` record in the last 64 KB of the transcript (or an `ai-title` frame) is applied with `store.setAutoTitle`. `create` with a
   non-blank `title` and `rename` make the title `'user'`; `importDiscovered` does so when the transcript has a `custom-title`.
 - **summaries():** git status is cached per cwd for 15 s and dropped on `git 'changed'`; sessions without loaded items take their activity
-  from the latest transcript's tail (cached by size + mtime), including limit items. `summaries.changed` is debounced 500 ms after state
-  changes, store `'conversation'`/`'projects'` events and git changes.
+  from the latest transcript's tail (cached by size + mtime), including limit items. `summaries.changed` is throttled to one recompute per
+  500 ms after state changes, store `'conversation'`/`'projects'` events and git changes — leading-edge, so the first change in a quiet
+  window is not delayed, and suppressed entirely when the recomputed array is byte-identical to the last one sent.
 - **terminalCommand:** `cd <cwd> && [CLAUDE_CONFIG_DIR=<dir>] claude [--resume <sid>]`, POSIX-quoted where needed.
 - **dispose:** interrupts running turns, closes stdin, waits (SIGTERM after 2 s, SIGKILL 2 s later), clears every timer and listener; later
   calls that would spawn reject ("MuxCode is shutting down").
@@ -2271,12 +2458,148 @@ ignored list was truncated covers any ignored entry, and a reviewed path that is
   `backgroundDisk` check (newest few workflows/agents, gated on `parentAlive` from `findLiveHolders` / the pty pid) so an idle session with a
   running terminal workflow still reports it. The status is `running` while any background task runs (mission rule, §3).
 
+### 5.8d Clearing the context (`/clear`, `conversations.clearContext`)
+
+A fresh Claude context in the **same** session, on the **same** account — what `/clear` means everywhere else, expressed in this app's
+domain model. A Conversation is what the owner named, archived, gave a cwd/worktree/model/effort/permission mode/Chrome/browser profile
+and sees in the sidebar; a **Segment is one Claude CLI session**. "A fresh context with the same settings" is therefore, exactly, a new
+Segment on the same account — and "the same settings" costs nothing, because they are not copied: they stay where they live, on the
+Conversation the new Segment belongs to.
+
+`/clear` used to be refused. That refusal was right at the time and is worth remembering: the CLI's own `/clear` starts a new session
+*inside the running process*, and MuxCode's record did not follow, so the app went on believing in a session id that had been replaced.
+The command is implemented rather than forwarded for that reason — the record has to follow, and only MuxCode can make it.
+
+**What it does.** `SessionManager.clearContext(id)` is `continueOn`'s clean handoff minus every account-change step:
+1. **Refuse first, with no side effects** (`assertCanClearContext`, re-checked after the awaits): archived, a switch already in flight,
+   a turn running (`CLEAR_BUSY_MESSAGE`) or messages queued (`CLEAR_QUEUED_MESSAGE`). The queue check is the one that is not obvious: a
+   clear would interrupt the turn and then hand the queue an emptied context, and those messages were written for what is on screen now.
+   A **limited** account is deliberately NOT refused — clearing makes no API call, and someone waiting out a limit is exactly who wants
+   the next turn to start from an empty context.
+2. Cancel a scheduled resume: it would otherwise send "Continue from where you left off." into the context just emptied.
+3. `stopProcess` → `assertNoHolders` (§0 rule 6) → `spawnProcess` with `sessionArgs({ …, sessionId: <new uuid> })` and **no `--resume`**,
+   so the CLI's context really is empty. cwd, model, effort, permission mode (via `spawnPermissionMode`, which preserves bypass and can
+   never grant it) and Chrome are re-passed from the record rather than inherited from the dying process.
+4. Append the segment `{ handoffMode: 'clean', cleared: true }`; end the previous one `manual` **only after the spawn resolved**, so a
+   failed clear leaves the old segment open and resumable.
+5. Write one `account_switch` item with `cleared: true` as the seam, reset `contextTokens`/`autoCompactPct`/`costUsd`/`warning` (a fresh
+   context really is zero) while **keeping** `limit` and `contextWindow` (neither was ever a fact about the context), and re-apply a user
+   title with `rename_session` (TF 3.5 step 6: a new CLI session has no custom title).
+6. **Invent nothing.** A prompt MuxCode wrote would be the first thing inside a context the owner asked to be empty. A clean `continueOn`
+   holds the same line (§5.16), so neither path writes a first message. `pendingCost` is not armed for a clear either — re-caching an empty
+   context is not a switch cost worth naming — whereas a clean `continueOn` does arm it, because the *other* account really does re-cache
+   the system prompt and CLAUDE.md, and that is a switch cost. It simply lands on the owner's first turn instead of seconds after the switch.
+7. **But carry what they wrote.** `opts.message` is the rest of the line typed after `/clear`, and it is sent into the fresh context as
+   the owner's own first message (`autoTitle: true`, §9.4 — unlike a prompt a handoff invents, these are their words). It is written
+   here rather than by the caller so nothing else can reach the fresh context in between, and after the `rename_session` so a turn that
+   starts at once cannot race it. A blank or whitespace-only message is no message.
+
+**`/clear` is a prefix, not a command with an argument.** "`/clear now fix the header`" means both things: clear, then do that. So the
+remainder rides through as the message above, **and its attachments ride with it** — which makes `/clear` the one native command a
+composer does not gate on an empty chip list. That gate is right for the others ("`@src/app.ts /model opus`" is a message, not a
+command), but applied to `/clear` it sent the whole line to the CLI verbatim, clearing the CLI's context while MuxCode's record did not
+follow: precisely the drift this section exists to prevent.
+
+**Nothing is deleted.** The previous segment, its transcript on disk and every item above the seam stay; `loadConversationItems` already
+concatenates them, because it emits a divider for any segment carrying a `handoffMode` and already exempts `'clean'` from fork dedupe.
+
+**`cleared` is a flag, not a `HandoffMode` value.** A new mode would be a value `continueOn` can never be passed, would fall out of the
+no-dedupe set `'clean'` already sits in, and would touch every exhaustive switch over the union. It is written by **two** builders that
+must stay in step: `SessionManager.clearContext` (live) and `history.switchItem` (reload). They already differ in other small ways, so a
+field added to one and not the other turns "Context cleared" into "Continued with <the alias it was already on>" after a restart.
+
+**Both clients.** `nativeSlashAction` returns `{ kind: 'clear' }` for `/clear`, `/reset` and `/new` (an argument is ignored — the command
+takes none), and `/clear` leaves the `HIDDEN` set, so it is offered in the "/" menu like any other command. `conversations:clearContext`
+is `allow` for a paired phone with `SLOW_TIMEOUT_MS`: it is `conversations:continueOn` — already `allow` — minus every extra, and it
+cannot even change account. Not `cap: 'write'`, which REMOTE.md §3.2 scopes to changing files and history; a clear unlinks nothing and
+drops no record.
+
+### 5.8c Storage: archive, and the sessions nobody claims (`sessions/StaleSessions.ts`, `sessions/footprintDelete.ts`)
+
+Two things MuxCode used to keep and never show. Both live in **Settings › Storage** (DESIGN §6.16).
+
+**Archive is a state of the record, and it is reversible.** `conversations.archive` stops the session, closes its terminals, drops the
+messages it was holding for a turn that will not run now, releases its agent browser tabs, clears its badge, and writes
+`{ archived: true, archivedAt: now }`. Not one byte on disk is touched — the transcripts, the `.superseded-*` copies, `file-history/`, the
+rest of the footprint, the worktree, the branch and the prompt history all stay. `conversations.unarchive` clears both keys, so a restored
+record is byte-identical to one that was never archived, and it starts **nothing**: no process, no terminal, no re-armed resume, and the
+dropped messages do not come back.
+
+Archived also means **read-only**, not merely hidden: `send`, `scheduleResumeAtReset` and `continueOn` refuse with `ARCHIVED_MESSAGE`
+("This session is archived. Restore it before using it again."), which closes the hole where a phone could prompt a session that appears in
+no list on the Mac. `open`, `rename`, `tasks`, `previewRemove` and `remove` deliberately keep working: an archived session must stay
+readable and deletable, which is the whole point of having a list of them. `storage.archived()` is that list — the ONLY list an archived
+session appears in, and therefore the only route back to one. It is cheap by contract: the records, their project names, and one `stat` per
+segment transcript. The exact footprint is a directory walk and belongs to `previewRemove`.
+
+**The census (`storage.scan`).** Every Claude session on disk, under every profile MuxCode manages, that no record claims and nothing is
+writing. Three rules decide what it may offer:
+- **"Stale" means unreachable, never old.** A row is offered because nothing leads back to it, tested by all three keys a record can hold:
+  the resolved path, the file's `dev:ino` (two profiles can reach one file through a shared or symlinked `projects/`, TF 3.7), and
+  `sid:<claudeSessionId>`. The keys come from `store.everyConversation()`, not `listAllConversations` — for the same reason `removalPlan`
+  uses it: a check whose job is to stop a deletion must not be narrower than the records the app can still act on. **An archived session is
+  a record, so it is never stale.** The review's "older than 30 days" control is a filter on the view; age is never a criterion.
+- **Liveness is asked of the disk.** `index.findLiveHolders(sessionId)` reads the CLI's own per-profile registry, because the in-memory
+  `LiveLock` only knows processes this app started while a `claude` in Terminal.app appends to the same transcript. Held sessions are
+  counted in `liveSkipped` and never listed.
+- **An empty answer must not read as "nothing there".** Every filesystem error is swallowed per directory, so the scan carries its own
+  counts: `onDisk`, `claimed`, `liveSkipped`, `truncated` (more than `STALE_MAX_SESSIONS` = 300) and `unreadable`.
+
+`reason` is `'no-record'` (the transcript is there, nothing lists it) or `'sidecar-only'` (the transcript is already gone and the files keyed
+to its id are not — what the CLI's own uneven sweep leaves, TF 3.7, found by `orphanFootprint`). The `'sidecar-only'` test misses on purpose
+when an `agent-<sid>.jsonl` or a `<sid>.jsonl.superseded-*` exists anywhere in that profile, or an agent run's edit history would be called
+an orphan while its conversation is still on disk.
+
+**The deletion (`storage.remove`).** **Refuse, delete, report** — one step shorter than a session removal, and the reason is stated rather
+than assumed: no record names these sessions, so there is no live entry, no terminal and no agent browser to stop first.
+1. Every `configDir` is mapped through `index.profileRoots()`; one that is not a managed profile root refuses the whole call before a single
+   path is built ("That profile is not one MuxCode manages."), as does a session id that is not a usable path segment.
+2. Every row is re-derived and re-classified (the three claim keys, `findLiveHolders`, symlink, containment). A row that is now claimed, now
+   live, or whose fresh footprint holds a path the owner never saw refuses the **whole** call: partial obedience to a request whose premise
+   has changed is the one outcome a reviewed deletion must not have.
+3. The deleter is given `fresh.entries` **intersected** with the reviewed paths. It never iterates the caller's list and unlinks.
+4. `RemoveStaleResult` names every path really deleted, the bytes really freed, and every survivor with its reason.
+
+`ReviewedStaleSessions` is `ReviewedWorktreeLists`' argument applied to transcripts, and for the same reason. There is deliberately no
+"delete everything stale": a removal that generated its own `expected` would be comparing a list against itself.
+
+**One deleter (`sessions/footprintDelete.ts`).** `deleteFootprintEntries` is the single place a footprint is unlinked, shared by
+`conversations.remove` and `storage.remove` so the two can never verify differently: transcripts first, `recursive` only for a directory,
+never following a symlink, and `existsSync` again after the `rm` so a swallowed error over a file still on disk becomes a blocked entry
+instead of a silent success. `fsp.rm`, never the Trash — every dialog above it says so. `sessions/history.ts` stays read-only.
+
+Both `storage:scan` and `storage:remove` are `never` for a phone (REMOTE.md §3.3): the scan reads every managed profile, which is
+materially wider than the `previewRemove` precedent, and an irreversible deletion of files no record claims cannot join `write`.
+`storage:archived` is `allow` — a record read no wider than `projects:summaries`, and the pair of `conversations:unarchive`, so a phone that
+archives a session can still find it again.
+
 ### 5.8b Notifications (`sessions/notifier.ts`)
 
 What MuxCode says out loud when the owner is not watching the window, so a session that needs them does not sit waiting. The module
 has no `electron` import (SessionManager and its tests load it in plain node): `index.ts` passes the Electron pieces in as
 `electronNotificationHost({ Notification, BrowserWindow, dock: app.dock })`, and `services.ts` builds the service with the same
 `settings()` everything else reads.
+
+**The build must sign the app, or none of this works.** macOS keys notification permission to the **code-signing identifier**,
+not to `CFBundleIdentifier`, and it will not register an app whose signature does not verify. `mac.identity: null` in
+`electron-builder.yml` means "do not sign", which leaves the bundle carrying the stock Electron binary's own linker signature:
+`Identifier=Electron`, `Info.plist=not bound`, `Sealed Resources=none`, and `codesign --verify` fails outright. Such a build launches
+and runs normally and **cannot deliver a single notification** — `Notification.isSupported()` still answers true, `note.show()` still
+returns, and nothing appears. The Settings sound preview dies with it, because a notification's sound is played by the notification, so
+a suppressed banner is a silent one. `afterPack: build/sign.cjs` signs the packed bundle with `codesign --force --deep
+--timestamp=none --sign <identity>` and then *verifies* it and checks the identifier came out as `appId`, because the failure mode this
+prevents is silent at runtime. Any valid signature satisfies the notification daemon, ad-hoc included — no Apple Developer account and no
+notarization are needed. But **which** identity decides how often macOS asks: privacy grants (TCC: Documents, Desktop, Downloads) and
+keychain item ACLs (safeStorage's "MuxCode Safe Storage", §4c) are keyed to the code's designated requirement, and an ad-hoc signature's
+requirement is its `cdhash`, which changes with every build — so every rebuild is a new app to macOS and asks for every folder again. A
+certificate's requirement names the identifier and the certificate, which survive rebuilds. So the hook signs with
+`MUXCODE_SIGN_IDENTITY` when it is set (`-` forces ad-hoc), else this Mac's first valid "Developer ID Application" identity, else its
+first "Apple Development" one (both found with `security find-identity -v -p codesigning`, used by hash, so no name is written into the
+repo), else ad-hoc. Local builds only: no hardened runtime and no secure timestamp.
+
+Note what `show()` can and cannot report. It returns `false` only when `Notification.isSupported()` is false, which is a platform with
+no notifications at all; it cannot see a Mac that has them and is discarding ours. So the "Test" button's error is real but narrow, and
+an unsigned build reaches it, returns true, and shows nothing.
 
 ```ts
 export const TURN_DONE_BODY: 'Claude finished this turn';
@@ -2287,7 +2610,13 @@ export function notificationSettings(s: AppSettings): Required<NotificationSetti
 export function kindEnabled(kind: NotifyKind, s: AppSettings): boolean;
 export function shouldNotify(kind: NotifyKind, s: AppSettings, focused: boolean): boolean;
 export function soundFor(kind: NotifyKind, s: AppSettings): string | null;  // null = silent
-export interface ShownNotification { kind: NotifyKind; conversationId: string; title: string; body: string; sound: string | null }
+export interface ShownNotification { kind: NotifyKind; conversationId: string; title: string; body: string; sound: string | null; routineId?: string }
+export type NotificationTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
+export function notificationTarget(n: Pick<ShownNotification, 'conversationId' | 'routineId'>): NotificationTarget | undefined;   // the session, else Runs for a routine's notice
+export function notificationId(target: NotificationTarget | undefined, unique: string): string;   // "muxcode:session:<id>:<u>" | "muxcode:routines:<routineId>:<u>" | "muxcode:app:<u>"
+export function targetFromNotificationId(id: string): NotificationTarget | undefined;              // the inverse; undefined for another app's or an "app" id
+export function notificationGroup(target: NotificationTarget): string;                             // "session:<id>" | "routine:<routineId>": the Notification Center thread
+export function launchNotificationTarget(launchInfo: unknown): NotificationTarget | undefined;     // app 'ready' launchInfo → the click that launched the app
 export type NotificationHost = Pick<NotificationServiceOptions, 'focused' | 'show' | 'badge' | 'bounce'>;
 export interface NotificationService extends SessionNotifications {
   test(): void;            // Settings › Notifications "Test": the real path, ignoring the `approvals` switch alone
@@ -2296,7 +2625,8 @@ export interface NotificationService extends SessionNotifications {
   dispose(): void;         // clears the badge (the quit sequence)
 }
 export function createNotificationService(o: NotificationServiceOptions): NotificationService;
-export function electronNotificationHost(electron: ElectronNotificationApi, onClick?: (conversationId: string) => void): NotificationHost;
+export function electronNotificationHost(electron: ElectronNotificationApi, onClick?: (target: NotificationTarget) => void,
+  newId?: () => string): NotificationHost & { restore(): void; retained(): number };   // NotificationHost now includes clear(conversationId)
 // shared/notifications.ts (pure, the renderer's pickers read it too):
 export const SYSTEM_SOUNDS: readonly ['Basso','Blow','Bottle','Frog','Funk','Glass','Hero','Morse','Ping','Pop','Purr','Sosumi','Submarine','Tink'];
 export const DEFAULT_NEEDS_YOU_SOUND: 'Glass'; export const DEFAULT_DONE_SOUND: 'Tink';
@@ -2345,7 +2675,31 @@ down the real path with the real sound; it is `never` in the remote policy, as i
 must not decide what a Mac it is not sitting at chimes about.
 
 **Clicking one** shows the window and sends `{ type: 'session.open', conversationId }` to it, queued by `index.ts` until the page has
-loaded (a window re-created by the click starts empty).
+loaded (a window re-created by the click starts empty); `index.ts` `openNotificationTarget` does it for every path below. A routine's
+notice with no session (skipped, or failed before its session existed, §5.17) carries `SessionNotification.routineId` and sends
+`{ type: 'routines.open', routineId }`: the renderer sets the Runs tab's filter to that routine (a filter left from earlier must not hide
+the run) and shows Routines › Runs, where the run is listed with its reason. The Settings "Test" sample has neither and only focuses the
+app. The renderer closes the palette, the account switcher and the New session popover before it navigates (they would cover the
+session); sign-in and New project stay, as they hold work in progress. A `session.open` for a session missing from the loaded summaries
+(archived or deleted since) opens nothing and says "That session is no longer open in MuxCode" instead; before the summaries have loaded
+(a click that launched the app) it just opens.
+- **Held until clicked.** Electron forgets a `Notification` object's `click` once the object is garbage collected — the notification can
+  stay in Notification Center, and clicking it then only brings the app forward. `electronNotificationHost` holds every notification it
+  shows until it is clicked or fails, with no cap and no release on `close`: on macOS `close` is not emitted for a banner that times out
+  or is cleared (it needs a custom-dismiss category these notifications don't have), and Electron keeps each native notification until
+  its click anyway.
+- **Cleared with their session.** `forget(conversationId)` — called by archive and by `conversations.remove` — also calls the host's
+  `clear`, which drops that session's held notifications and `Notification.removeGroup('session:<id>')` (macOS), so a notification can
+  no longer open a session that is in no list.
+- **Ids carry the target.** Each notification's `id` (macOS: its request identifier) is `notificationId(target, randomUUID())`, and its
+  `groupId` (macOS: the thread) is `notificationGroup(target)`, so Notification Center groups a session's notifications. Once onboarding
+  is complete, `index.ts` calls the host's `restore()` after the services start: `Notification.getHistory()` (macOS, Electron 44; an
+  unsigned build gets an empty list) and every delivered notification whose id `targetFromNotificationId` reads is held and wired up, so
+  one left in Notification Center from before a restart or an update still opens its session. Not earlier: reading the history creates
+  macOS's notification presenter, which asks for notification permission, and that must not interrupt setup.
+- **A click that launches the app.** macOS does not deliver it as a click: Electron hands it over once, as the `launchInfo` of app
+  `'ready'`. `index.ts` listens with `app.once('ready')` before `whenReady`, reads the target with `launchNotificationTarget` (a plain
+  click, `com.apple.UNNotificationDefaultActionIdentifier`, on a MuxCode id) and opens it once the main window exists.
 
 ### 5.9 Terminal (`terminal/TerminalManager.ts`)
 ```ts
@@ -2479,6 +2833,9 @@ export interface Services {
   dispose(): Promise<void>;                                    // quit sequence (remote first, so every phone gets a `bye`; the dock badge is cleared), idempotent
 }
 export async function createServices(o: CreateServicesOptions): Promise<Services>;
+export type BackfillRoutine = Pick<Routine, 'id' | 'name' | 'projectId' | 'createdAt' | 'runs'>;          // a RoutineView is one
+export type BackfillActivityEntry = Pick<ActivityEntry, 'kind' | 'ts' | 'text' | 'projectId' | 'conversationId'>;
+export function backfillRoutineRuns(store: Pick<ConversationStore, 'tagRoutineRuns' | 'everyConversation'>, routines: () => ReadonlyArray<BackfillRoutine>, activity?: () => ReadonlyArray<BackfillActivityEntry>, titlesBefore?: number): number;   // §5.17; never throws (logged, 0; a failing activity or title source only loses its own share)
 
 // ipc/handlers.ts
 export function createHandlers(deps: HandlerDeps, scope: HandlerScope, terminalOwners: TerminalOwners): MuxHandlers;   // `satisfies MuxHandlers`
@@ -2519,7 +2876,9 @@ terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: se
                             onBlock: usage.ingestBlock + activity limit_hit }
 routines = RoutineService{ JsonStore routines.json, sessions (create / send / liveState), accounts.list, store.listProjects, usage.getAll,
                            activity, notifier: notifications.notify (kind 'alert') }   → load(); start() in Services.start(); stop() + flush() in dispose()
-prompts  = PromptHistory{ JsonStore prompt-history.json }   → load(); flush() in dispose(); projects.remove → forgetProject(id)
+                           → right after load(): backfillRoutineRuns(store, () => routines.list(), () => activity.list(Number.MAX_SAFE_INTEGER), routines.taggedSince())   (§5.17: tags the sessions of earlier runs)
+prompts  = PromptHistory{ JsonStore prompt-history.json }   → load(); flush() in dispose(); projects.remove → forgetProject(id);
+                                                             conversations.remove{transcripts} → forgetConversation(projectId, id)
 remote   = RemoteService{ userData, appVersion, settings, updateSettings, crypto: electron.encryptSecret/decryptSecret, handlers:
                           handlersFor, releaseOwner, scopeFor, onEvent, emit: send, notice, activity, toolImageFile }   (§5.20)
                           → start() in Services.start() (never awaited: a listener that cannot bind must not hold up the window);
@@ -2570,8 +2929,14 @@ walks `IPC_CHANNELS`):
 | `projects.sessions` | `{ conversations: store.listConversations(id), discovered }`: `index.scanProject` of the project path and of every app worktree path of its conversations, deduped by `transcriptPath`, newest first, `linkedConversationId` from `store.findBySessionId` |
 | `projects.recentRepos` / `projects.summaries` | `repos.list()` / `sessions.summaries()` |
 | `projects.clone` | `store.addProject(await git.clone(url, parent))` + activity `workspace_created` "Cloned project <name>" |
-| `conversations.archive` | close its terminals, `await sessions.stop(id)`, `sessions.releaseBrowser(id)`, `store.archiveConversation(id)` |
-| `conversations.remove` | close its terminals, `await sessions.remove(id)`, `sessions.releaseBrowser(id)` |
+| `conversations.create` | `sessions.create(projectId, opts)` — two arguments, never `internal`: a session made over IPC (the renderer or a phone) can't be tagged as a routine's run, and a `routineId` inside `opts` is ignored (§5.17) |
+| `conversations.archive` | close its terminals, `await sessions.stop(id)`, `await sessions.dequeue(id)`, `sessions.releaseBrowser(id)`, `notifications.forget(id)`, `store.archiveConversation(id)` |
+| `conversations.clearContext` | `sessions.clearContext(id)` — §5.8d: stop the process, assert no holders, spawn a new session id with no `--resume`, append a `cleared` segment, end the old one `manual`, write the seam, send nothing |
+| `conversations.unarchive` | `store.unarchiveConversation(id)` and nothing else: nothing was deleted, so nothing has to be rebuilt, and nothing is restarted (§5.8c) |
+| `storage.archived` | `sessions.archivedSessions()`: the records, their project names and one `stat` per segment transcript (§5.8c) |
+| `storage.scan` / `storage.remove` | `stale.scan()` / `stale.remove(reviewed)` — a filesystem sweep lives behind a service, never inline in a handler (§5.8c) |
+| `conversations.previewRemove` | `sessions.previewRemove(id)` (unknown id → "Unknown session: <id>") |
+| `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`; with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content. Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), a routine's runs are the routine's record, and the tool-image cache is content-addressed and shared (§5.8) |
 | `conversations.setBrowserProfile` | `sessions.setBrowserProfile(id, a string profile id or null)` |
 | `conversations.continueOn` | `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` + activity `account_switched`; other modes → `sessions.assertCanContinueOn` first (a refused handoff closes nothing), then close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
 | every other `conversations.*` | SessionManager method of the same name (sync `scheduleResumeAtReset`, `cancelScheduledResume`, `terminalCommand` wrapped) |
@@ -2620,9 +2985,28 @@ walks `IPC_CHANNELS`):
 **File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Tab ⌘W (`closeTab`: the Files tab's active file, else the window), Close
 Window ⌘⇧W (role)) · **Edit** (roles: undo, redo, cut, copy, paste, pasteAndMatchStyle,
 delete, selectAll; text inputs need them) · **View** (Toggle Sidebar, Toggle Right Panel ⌘⇧C, Toggle Terminal ⌘J, Mission Control ⌘O,
-Command Palette… ⌘K, Toggle Theme, dev only: Reload, Force Reload, Toggle Developer Tools; Enter Full Screen) · **Session** (Switch
+Command Palette… ⌘K, Toggle Theme, Zoom In ⌘+, Zoom Out ⌘−, Actual Size ⌘0, then one hidden companion item per alternate accelerator;
+dev only: Reload, Force Reload, Toggle Developer Tools; Enter Full Screen) · **Session** (Switch
 Account… ⌘⇧A, Interrupt, Rename…) · **Window** (role) · **Help** (Claude Code Documentation). Items that are app actions send one `menu`
-event (§4); the accelerators are `MENU_ACCELERATORS`.
+event (§4); the accelerators are `MENU_ACCELERATORS`, and every item carries its action as its `id`, which is how the zoom items are
+greyed at the ends of the ladder. `MENU_ALT_ACCELERATORS` adds the companion items (`label: ''`, `visible: false`,
+`acceleratorWorksWhenHidden: true`, same `click`): a menu item holds exactly one accelerator, so ⌘= and the numpad keys need their own.
+
+**UI scale** (`index.ts`): main owns it. `AppSettings.uiScale` is applied as the window's **Chromium page-zoom factor**
+(`webContents.setZoomFactor`), never as a CSS transform — the renderer states its sizes in px (arbitrary Tailwind values,
+`--mux-titlebar-height`, `--mux-sidebar-width`, icon sizes), and page zoom is the only mechanism that moves all of them together.
+`applyUiScale(win, scale)` zooms one window; `applyUiScaleEverywhere(raw)` snaps with `nearestZoomStep` first (`setZoomFactor` takes
+whatever it is given, so an unsnapped value would leave the window and `AppSettings` disagreeing), applies it to every window, and
+greys **Zoom In** / **Zoom Out** at the ends of the ladder (`Menu.getApplicationMenu()` by item id). Three call sites: `createMainWindow`
+**before the page loads**, so the first paint is already scaled — it uses `services.settings()` when they exist and otherwise
+`savedUiScale()`, which reads `<userData>/settings.json` straight off disk, because `startServices` probes the CLI binary before it
+resolves and waiting for it would paint at 100 % and then visibly jump on every launch; `startServices`, once the settings are real;
+and `onSettingsChanged`, for every live change. Because the title bar is part of the page and grows with the zoom while the macOS
+traffic lights are native and do not, every application of the scale re-centres them with `win.setWindowButtonPosition({ x: 14 * scale,
+y: (40 * scale − 14) / 2 })` (`setTrafficLightPosition` no longer exists in Electron 44). `MIN_WINDOW_SIZE` is deliberately **not**
+scaled: at 1.5 a minimum-size window is still 1002 / 1.5 = 668 CSS px wide, which the layout already handles by shedding the sidebar
+and the right panel exactly as it does when dragged narrow. **No new IPC channel:** the renderer writes the setting through the
+existing `app.updateSettings`, and main reacts to it like any other settings change.
 
 **Git binary** (`git/gitBinary.ts`): candidates are the captured login-shell `PATH` entries in order, then `/opt/homebrew/bin`,
 `/usr/local/bin`, `/usr/bin`; the first executable `git` that is not Apple's `/usr/bin/git` stub (also through a symlink) wins. With only
@@ -2784,7 +3168,10 @@ export function defaultReposRoots(home: string, exists: (p: string) => boolean):
 Scans each root to `maxDepth` for dirs containing `.git` (never descending into a repo, `node_modules`, `Library`, dot-dirs or symlinked
 dirs, nor into a bare repository, which is not listed; at most 20 000 dirs and 10 s per scan across all roots), ranks by the newest mtime of `.git/HEAD` / `.git/index` (a `.git` file follows its `gitdir:`), keeps the
 top `limit`, then reads branch (`GitService.branches`) and `lastCommit`. `name` is the dir basename. Missing or relative roots are skipped;
-overlapping roots are deduped. The cache is also dropped when `roots()` changes; concurrent callers with the same roots share one scan. Read-only.
+overlapping roots are deduped. Each root is realpath'd once (on failure it stays `path.resolve(root)`). Since symlinks below a root are
+never followed, every `RecentRepo.path` is a realpath, the form `projects.add` stores, so a repo under a symlinked projects folder (or
+macOS /var → /private/var) matches its project; symlinked roots naming the same folder dedupe. `discover().reposRoot` stays the root as
+configured. The cache is also dropped when `roots()` changes; concurrent callers with the same roots share one scan. Read-only.
 
 ### 5.14 Shell aliases (`accounts/shellAlias.ts`) and MCP servers (`accounts/mcp.ts`)
 ```ts
@@ -2909,9 +3296,9 @@ Implemented behaviour (additive exports: `HANDOFF_PREAMBLE`, `regeneratePrompt(p
 
 ### 5.17 Routines (`routines/RoutineService.ts`)
 ```ts
-export interface RoutinesFile { version: 1; routines: Routine[] }                  // <userData>/routines.json
+export interface RoutinesFile { version: 1; routines: Routine[]; taggedSince?: number }   // <userData>/routines.json; taggedSince: see Startup backfill
 export interface RoutineSessions {                                                  // SessionManager
-  create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;
+  create(projectId: string, opts: CreateConversationOptions, internal: { routineId: string }): Promise<Conversation>;   // tags the session as the run's
   send(conversationId: string, text: string): Promise<void>;
   liveState(conversationId: string): LiveSessionState | undefined;
 }
@@ -2924,7 +3311,8 @@ export interface RoutineServiceOptions {
 export const ROUTINE_CHECK_MS = 30_000;
 export class RoutineService extends EventEmitter {   // emits 'changed' (RoutineView[]) -> routines.changed
   constructor(o: RoutineServiceOptions);
-  load(): Promise<void>;                             // drops entries it can't read (lenient: bad mode -> default, bad runs dropped)
+  load(): Promise<void>;                             // drops entries it can't read (lenient: bad mode -> default, bad runs dropped); stamps a missing or bad taggedSince with now
+  taggedSince(): number;                             // when this MuxCode began tagging runs at creation (the backfill's title cut-off)
   start(): void;                                     // check() now and every checkEveryMs (unref'd timer)
   stop(): void;                                      // no more checks or runs
   flush(): Promise<void>;
@@ -2950,12 +3338,39 @@ MuxCode watches the clock itself, like Claude Code Desktop's local scheduled tas
   disconnected ("<alias> needs to be connected again") or limited ("<alias> is limited · resets …", `accountAvailability`), or — for a
   scheduled or catch-up run, not Run now — the previous started run's session is still `starting` / `running` / `requires_action` ("The
   previous run is still in progress"). Otherwise `sessions.create(projectId, { accountId, permissionMode, title: "<name> · Sep 17", model?,
-  effort? })` then `sessions.send(id, prompt)`: recorded `started` with the session, activity `routine_ran` "Ran routine “<name>” in
+  effort? }, { routineId })` then `sessions.send(id, prompt)`: recorded `started` with the session, activity `routine_ran` "Ran routine “<name>” in
   <project>", notification "Routine “<name>” started" (body "<project> · <alias>[ · catching up a missed run]"). A throw records `failed`
   with its message (and the session when one was created) and notifies "Routine “<name>” didn't start"; a skip notifies "Routine “<name>”
-  skipped". Runs are kept newest first, at most 20.
+  skipped". Both carry the routine's id (`routineId`), so a click opens the session when there is one and Routines › Runs, showing that routine's runs, otherwise (§5.8b). Runs
+  are kept newest first, at most 20.
 - **Unattended:** a run that meets a permission prompt waits for an answer like any session (the per-routine permission mode decides how
   often); the session's own notifications apply.
+- **A run's session is tagged** with `Conversation.routineId` (the third argument of `sessions.create`; a run that failed after its session
+  was created is tagged too). The renderer lists tagged sessions on the Routines page's Runs tab, not in their project's groups (§6). Only
+  main tags: `conversations.create` can't (§5.8 create). Archive, unarchive and remove leave the tag alone, and deleting a routine leaves
+  its sessions tagged — they stay on the Runs tab as a deleted routine's ("Sessions from earlier runs stay").
+- **Startup backfill:** `services.ts` calls `backfillRoutineRuns(store, () => routines.list(), () => activity.list(Number.MAX_SAFE_INTEGER),
+  routines.taggedSince())` right after `routines.load()`, so sessions started before the tag existed move to the Runs tab. Three sources make
+  `{ conversationId, routineId }` pairs for one `store.tagRoutineRuns` call, and the first source to name a session wins. (1) Every run
+  record with a `conversationId`, failed ones included. There are at most 20 per routine, and skipped runs use slots too. (2) Every
+  `routine_ran` activity entry the log still keeps (at most `ACTIVITY_MAX` = 500 of all kinds). The entry maps to the routine whose exact
+  name its text "Ran routine “<name>”[ in <project>]" carries, in the entry's `projectId`, created at or before the entry. If several fit,
+  the longest name wins, then the newest. If none fits (the routine was deleted, renamed or moved to another project since), it gets the
+  synthetic id `removed:<name>`. (3) For a routine that still exists, the title its runs gave their sessions: an untagged session with
+  `origin: 'app'`, `titleSource: 'user'`, the routine's `projectId`, `createdAt` at or after the routine's, and a title of exactly
+  `<name> · <Mon D>` (RoutineService's title, whitespace collapsed like any stored title), created before `taggedSince` — the first
+  load without that field in `routines.json` stamps it with now, so every run since was tagged at creation and a later session with such a
+  title is the user's own. A user's own session with another title, one in another project, one created before the routine, or one
+  created after `taggedSince` is never tagged by title. The backfill is idempotent (a tagged session is left alone,
+  `updatedAt` untouched) and never fatal: a throw is logged with the `[muxcode]` prefix and startup goes on. A failing activity or title
+  source loses only its own share; routines that can't be read tag nothing, so no session is wrongly called a deleted routine's. An
+  archived run session is tagged too, so on unarchive it comes back on the Runs tab.
+- **`removed:<name>`** is the backfill's id for the runs of a routine that is gone. It can never name a real routine (RoutineService ids
+  are random UUIDs, which have no colon). The renderer treats it like any routine id it doesn't know: the Runs tab lists those sessions
+  under "Deleted routine" (`DELETED_ROUTINE_NAME`). This also covers a routine renamed before the upgrade: its runs older than its kept
+  run records keep the old name, so only the activity log names them.
+- **The phone** (§5.20) receives `routineId` with every summary, but `apps/mobile` does not read it yet: its session list still shows a
+  run under its project.
 
 ### 5.18 Prompt history (`prompts/PromptHistory.ts`, `shared/promptHistory.ts`)
 The CLI records prompt history only for its own terminal UI (`<configDir>/history.jsonl`), never for SDK / stream-json sessions (TF 5.12), so
@@ -2978,6 +3393,7 @@ export class PromptHistory {
   record(entry: { projectId: string; conversationId: string; text: unknown; attachments?: unknown }): void;
   list(projectId: string, conversationId: string): PromptHistoryEntry[];   // historyOrder, copies
   forgetProject(projectId: string): void;
+  forgetConversation(projectId: string, conversationId: string): void;   // additive: conversations.remove with `transcripts` — that session's messages go with its transcripts
 }
 ```
 - **record:** the text is trimmed; skipped when it has no text and no attachments, is longer than `PROMPT_HISTORY_MAX_CHARS`, or repeats the
@@ -2986,7 +3402,8 @@ export class PromptHistory {
 - **list / historyOrder:** of the project's newest 100 entries, this session's first (newest first), then the other sessions' (newest
   first) — the CLI's order.
 - **IPC** (`handlers.ts`): `prompts.history(id)` / `prompts.record(id, entry)` resolve the conversation (`conversationOrThrow`) for its
-  project; `projects.remove` calls `forgetProject`. Messages sent by routines (§5.17) are not recorded: only the composer records.
+  project; `projects.remove` calls `forgetProject`, and `conversations.remove` with `transcripts` calls `forgetConversation`. Messages sent
+  by routines (§5.17) are not recorded: only the composer records.
 
 ### 5.19 Agent browser (`browser/*`, `shared/browser.ts`)
 Chrome profiles MuxCode creates for agents. The user signs in to their tools once in a profile; a session given the profile drives it through
@@ -3065,9 +3482,15 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
   `Contents/MacOS/<CFBundleExecutable>` (a plain file name only). `tooOld` below `MIN_CHROME_MAJOR`. Looked up again at every launch
   (Chrome updates in place) and for every `browser.chrome` call. A failing lookup step counts as not found.
 - **Flags** (`agentChromeArgs`): `--user-data-dir=<dir>`, `--remote-debugging-pipe`, `--no-first-run`, `--no-default-browser-check`,
-  `--headless=new` when the profile has no window, `about:blank`. Never `--use-mock-keychain` / `--password-store` (a profile opened with
+  `--no-startup-window`, and when the profile has no window `--headless=new` + `--window-size=1280,900`. No start URL.
+  `--no-startup-window` and the absent start page are what keep a launch from taking the owner's focus: macOS activates an app when it
+  opens its first window, and a Chrome that opens none never comes forward. It costs nothing, because every tab is made in the background
+  (**Tabs** below). The window size is headless-only — Chrome's headless default is 800×600, which used to leave agents reading pages
+  through a 756×469 viewport, narrow enough to trip sites into their mobile layout; a visible window keeps whatever size the owner last
+  gave it. Never `--use-mock-keychain` / `--password-store` (a profile opened with
   another keychain mode loses its sign-ins), `--disable-extensions`, `--no-sandbox`, `--enable-automation` or a debugging port.
-  `signInChromeArgs` is the same folder without the pipe (and the URL when it is http(s)). Tests only
+  `signInChromeArgs` is the same folder without the pipe or `--no-startup-window` (and the URL when it is http(s)) — signing in is the one
+  case that wants a window, in front. Tests only
   (`AgentBrowserOptions.mockKeychain`: services sets it when the app's home is not the real account's home, or
   `MUXCODE_BROWSER_MOCK_KEYCHAIN=1`): both add `--use-mock-keychain`, so a temp HOME with no login keychain raises no macOS "A keychain cannot
   be found to store “Chrome”" dialog (whose "Reset To Defaults" would rewrite the user's keychain list). Real profiles never get it.
@@ -3084,10 +3507,21 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
   being deleted.") reject with a sentence for the model. One launch per
   profile at a time (`starting` is shared). `launchPersistentContext(dir, { executablePath, headless, ignoreDefaultArgs: true, args,
   viewport: null, env: buildChildEnv(baseEnv, {configDir: null}, {home}), handleSIG*: false, timeout: 60 s })`, then
-  `Browser.setDownloadBehavior {behavior: 'default'}`. A failure is `state: 'error'` with its message until the next attempt. `touch` marks
+  `Browser.setDownloadBehavior {behavior: 'default'}` on a **browser-level** session (`context.browser().newBrowserCDPSession()`): with no
+  startup window there is no page to carry the question, and making one to carry it is exactly what used to pull Chrome in front. A failure is `state: 'error'` with its message until the next attempt. `touch` marks
   the profile used. The context's `close` (the user quit that Chrome) forgets every session's tabs. Chrome exits with MuxCode (the pipe).
   One context-level `dialog` listener keeps Playwright from answering dialogs itself: a session's tab waits for `handle_dialog`; any other
   tab's dialog stays up for the user in a visible window, and headless gets Playwright's usual answer (beforeunload accepted, others dismissed).
+- **Tabs** (`openTab`): made by raw CDP — `Target.createTarget {url: 'about:blank', background: true}` on a browser-level session — not
+  `context.newPage()`, which reaches the same command without the flag so Chrome raises the new tab and macOS activates Chrome to show it.
+  That was the second of the two moments MuxCode took the owner's focus. The tab is matched back to Playwright's `page` event by target id
+  (`Target.getTargetInfo`), not by a marker in its start URL: a start URL carrying a fragment makes Chrome attach a second frame, and every
+  `aria-ref` in the agent's snapshots then gains an `f1` prefix. "Whichever page is new" would not do either, since one Chrome is shared by
+  every session using the profile and a site opening a popup in the same moment would be taken for this tab. The listener goes on before the
+  command (the event can land first), and the pages already seen are re-checked once the id is known; 15 s then "Chrome did not open the
+  tab." `select_tab` deliberately does **not** `bringToFront()`: it makes the tab current for the *session*, and every tool works on a tab
+  that is neither Chrome's active one nor in a visible window.
+- **The mirror** (§5.19a below): a Browser panel can watch a session's current tab. Nothing about the agent's Chrome changes for it.
 - **Sign-in** (`openForSignIn`): stops the profile's agent Chrome, refuses a folder in use, spawns Chrome detached with `signInChromeArgs`
   and the same env; `signing_in` until that process exits. Closing its last window doesn't quit Chrome on macOS, so `stop` (the UI's "Done
   signing in") sends it SIGTERM (it saves cookies and quits), SIGKILL after 10 s. Signing in again while signing in spawns Chrome once more,
@@ -3134,6 +3568,53 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
   reload action wins); `tabs`, `select_tab`, `close_tab`, `open_tab` without a URL → none; every page tool → the current tab's top-level site
   (none without a tab or on a non-web page, where the tool refuses to run). Approval is per top-level site, like Claude in Chrome: an approved
   page's cross-site iframes and the requests its scripts make are covered by that approval.
+
+---
+
+### 5.19a The browser mirror (`browser/AgentBrowser.ts`, `session/browser/BrowserView.tsx`, DESIGN §5, §6.14)
+
+The page the agent is on, inside MuxCode: as the Browser tab (⌘7) or as a dock in the right panel (⌘⇧J), one component `variant`
+apart like `TerminalView`. Both can be open on one session at once.
+
+**Why it is a picture and not a browser.** An embedded Electron `WebContentsView` renders in an Electron session partition with its own
+cookie jar; the agent's pages live in the installed Google Chrome, under the profile folder that holds the owner's sign-ins — which are
+encrypted with a Chrome Safe Storage key MuxCode may not read (§0 rule 2, TF 5.14). An embedded view would therefore be signed in to
+nothing, and Google refuses OAuth from embedded user agents besides. It would also cost the Playwright tool surface, which is what
+`browserTools.ts` is built on. So the panel mirrors the real Chrome instead, and the real Chrome stays exactly as §5.19 describes it.
+
+- **Frames.** `page.screencast.start({ quality: 55, size: 1000×1000, onFrame })` — playwright-core's own API, so MuxCode acks no frames
+  itself. `size` is a MAXIMUM BOX and Chrome keeps the page's aspect inside it (a 1280×813 viewport comes back 1000×635), which is why the
+  panel can draw a frame knowing nothing about the viewport. The frame's own pixel size is read from the JPEG's SOF segment (`jpegSize`);
+  the screencast reports the *viewport*, which is a different number. Measured: ~55 fps offered on a moving page, ~6 KB a frame.
+- **The ceiling is MuxCode's.** `MIRROR_FPS` 15, enforced by dropping frames in `onFrame` rather than asking Chrome for fewer: what costs
+  is the trip to the renderer, not the encode.
+- **It follows the session, not a tab.** `refreshWatch` re-attaches whenever `BrowserSession` announces a change — which is why `openTab`
+  sets `current` before `track`, and why `selectTab` announces at all. Navigation does not change the session's tabs, so the watched page's
+  own `domcontentloaded` / `framenavigated` (main frame only) re-emit the view; otherwise the address would stay on whatever was showing
+  when the mirror attached.
+- **`showActions({cursor:'pointer'})`** draws an animated pointer per Playwright action. Verified not to reach the agent's own
+  `screenshot` (byte-identical with and without), so what the model sees is still the page and nothing of MuxCode's.
+- **Every attach primes a frame.** A screencast only emits when the compositor paints, so attaching to a page that has finished loading
+  and is sitting still yields *nothing* — a mirror opened to watch an idle page would be a blank rectangle until the agent moved it.
+  `primeFrame` takes one `page.screenshot({type:'jpeg'})` and emits it as a frame. It runs on a fresh attach **and** on the
+  already-attached path, because a second surface (the dock opening beside the tab) has the same problem. Its size may differ from the
+  screencast's box; the panel follows whatever arrives. It counts against `MIRROR_FPS` like any other frame.
+- **Visibility is a call, not a flag.** `browser.watch` / `browser.unwatch`; each surface calls them as it mounts and unmounts, so a
+  panel nobody is looking at runs no screencast. Watching twice is a no-op — playwright refuses a second `start()` on one page, and a
+  re-rendering panel would otherwise throw. A released conversation, a stopped Chrome and `dispose` all drop their mirrors
+  (`dropWatchesOn`), so no screencast outlives the pages it was on.
+- **Two surfaces, one screencast.** `browserStore.watch` / `unwatch` are reference counted, and the stop is held for `STOP_GRACE_MS`
+  (250 ms). Moving between the tab and the dock unmounts one surface and mounts the other, and React runs the cleanup *before* the new
+  effect — so for an instant nothing is watching. Stopping on that instant would tear the screencast down and build it again, and since
+  `watch` and `unwatch` are separate IPC channels the two can cross, leaving main stopped after the new surface asked it to start.
+- **Events.** `browser.view` (what is showing: url, title, tab count and index, streaming) on change; `browser.frame` per frame. The
+  renderer routes frames past its stores (`lib/browserFrames.ts`) straight to a canvas — 15 a second through zustand would re-render the
+  session on every one — and `createImageBitmap` decodes them off the main thread, one at a time, dropping any that arrive mid-decode.
+- **Never remote.** Both channels are `never` in the policy table and both events are dropped in `coalesce.ts`: these frames are the
+  pixels of a Chrome signed in to the owner's sites, which is exactly what `browser:openProfile` is refused for (REMOTE.md §1.4).
+- **Read-only, deliberately.** The screencast captures the page viewport only — never Chrome's tab strip, a native `<select>` popup, a
+  file picker or a JS dialog — and one live writer per session is a §0 rule. Forwarding clicks would need MuxCode to draw those missing
+  surfaces itself and would let a human act into a page mid-action. If it is ever wanted it is its own decision, not a flag on this.
 
 ---
 
@@ -3201,7 +3682,11 @@ export class RemoteService {
 - **`server.ts`** — binds `::` with an ephemeral fallback when the port is taken, refuses any peer that is not on a private address
   **before** the handshake, writes the connection id that both prologues bind to, and closes with the codes of REMOTE.md §2.2.
 - **`RemoteSession.ts`** — one live connection: `hello`/`welcome`, the subscription, the event pipeline, the request path with its
-  token buckets and `msgId` replay, blob chunks, and `bye`.
+  token buckets and `msgId` replay, blob chunks, and `bye`. The pipeline runs **two flush clocks** (REMOTE.md §2.4 step 2): the `live`
+  lane at `FLUSH_LIVE_MS` whatever is on screen — it carries every badge, list and status frame — and `bulk`/`term` at the focused or
+  slow cadence. Each is armed only when its own lanes have something pending, so an idle link schedules nothing; a `sub` that shortens
+  the stream cadence re-arms that clock so the first update after a session opens is not left waiting out the interval the phone just
+  left behind.
 - **`RemoteService`** — the only place policy meets crypto: which psk is live, which static keys are enrolled, and what an unknown
   key is told (nothing).
 
@@ -3215,7 +3700,7 @@ that was lost, the 30-days-idle sweep) **and** an activity entry for the three t
 
 **How it is tested.** `tests/integration/remote/*` drives the real service over a real socket with `tools/remote-probe.ts` — the
 headless phone the owner can run — as the device, on an injectable clock where a deadline is tens of seconds; the E2E journey
-`14-remote-pairing.spec.ts` pairs that same probe against the built app through the UI.
+`15-remote-pairing.spec.ts` pairs that same probe against the built app through the UI.
 
 ---
 
@@ -3232,11 +3717,12 @@ Views and routes (hash router):
 | `#/onboarding` | First launch discovery → import detected accounts (aliases) → connect more accounts (OAuth sign-in + Name this account + optional shell alias) | A `AmE5L`, B `eXacd`, B `ry65w`, B `GFAXV` |
 | `#/home` | Workspace home (greeting, workspaces, recent projects, drop zone, accounts, recent activity) | A `J0H63` |
 | `#/w/<projectId>` | Workspace overview (its sessions, git summary, default account) | A `J0H63` pattern |
-| `#/s/<conversationId>[/<tab>]` | Active session: tabs `chat` · `files` · `git` · `tasks` · `agents` · `terminal` (⌘1 chat … ⌘4 tasks; Terminal keeps ⌘5, Agents is ⌘6), right panel Changes + commit + terminal dock | A `SrMh4`, B `smqda` |
+| `#/s/<conversationId>[/<tab>]` | Active session: tabs `chat` · `files` · `git` · `tasks` · `agents` · `terminal` · `browser` (⌘1 chat … ⌘4 tasks; Terminal keeps ⌘5, Agents is ⌘6, Browser is ⌘7), right panel Changes + commit + terminal dock | A `SrMh4`, B `smqda` |
 | `#/s/<conversationId>/handoff/<toAccountId>` | Continue with another account (full history · summary · clean) | A `LRtDc` |
 | `#/mission` | Mission Control board | C `HnVxs` |
 | `#/accounts` | Accounts management | C `GGacX`, B `SPkXQ` |
-| `#/routines` | Routines: scheduled prompts, each run a new session (§5.17) | (design language, DESIGN §6.11) |
+| `#/routines` | Routines: scheduled prompts, each run a new session (§5.17); the Routines tab | (design language, DESIGN §6.11) |
+| `#/routines/runs` | Routines page, Runs tab: every routine's runs, whatever the project (§5.17) | (design language, DESIGN §6.11) |
 | `#/settings` | Settings | (design language) |
 | `#/gallery` | Primitive gallery for visual QA | — |
 
@@ -3253,9 +3739,55 @@ Renderer data rules (v2):
   once summaries have loaded, so the sidebar and the session's panels have it before `summaries.changed`.
 - The drop zone gets a folder path with `window.mux.pathForFile(file)` and then calls `projects.add`; "paste a Git URL" calls `projects.clone`.
 - The handoff screen is `conversations.handoffPreview` → (optional `regenerateHandoffSummary`) → `continueOn({ mode, package, … })`.
-- Routines page (DESIGN §6.11): the sidebar's "Routines" row (after Accounts; trailing count of active routines) and the palette's
-  "Routines" command open `#/routines`; `routines.list` fills it and `routines.changed` keeps it current. The mock (`mock/routinesMock.ts`)
-  has one weekday routine with a started and a skipped run; its Run now creates a mock session; it does not watch the clock.
+- Routines page (DESIGN §6.11): the sidebar's "Routines" row (after Accounts) and the palette's "Routines" command open `#/routines`;
+  `routines.list` fills it and `routines.changed` keeps it current.
+  - **Tabs:** a page-level tablist under the header, Routines (`#/routines`) and Runs (`#/routines/runs`), each with its count; Runs also
+    carries `RoutineRunsMark`. ←/→, Home and End switch them. A switch navigates like the session tabs: `uiStore.setLocation` does not
+    record it, so Back from a session opened on the Runs tab returns to `#/routines/runs`.
+  - **Runs tab** (`routines/RunsTab`), fed by the pure `routines/routinesModel.ts`
+    `buildRunRows({ routines, summaries, summariesReady?, routineId? })` → `{ live, earlier }`. Rows are the union of every non-archived
+    summary whose conversation has a `routineId`, joined with the run record that names it (`trigger`, `at`), and every run record with no
+    listed session: `skipped`, `failed` without a session, or `gone` (a started run whose session was archived or removed). With
+    `summariesReady: false` such a run is left out instead, because it can't be judged yet. RoutinesView passes `summariesReady =
+    status.summaries === 'ready' || summaries.length > 0`, calls `loadSummaries()` on mount when summaries are idle, and hides the Runs
+    count and the cards' "All runs (N)" until they are ready. RunsTab shows a skeleton until then, or on `status.summaries === 'error'`
+    the error with Try again (`loadSummaries`). A run whose session is listed but not tagged yet still gets its session row. A session
+    row's state is sidebarModel's `sessionMark` (an idle worktree session is `idle`). `live` holds awaiting, then limited, then running
+    rows, newest first within each; `earlier` holds the rest, newest first. The filter is `routinesStore.runsFilter`, kept in the store so
+    it survives opening a run and coming Back; a card's "All runs (N)" sets it and opens the Runs tab. The module also exports
+    `routineRunsActivity(summaries)` → `{ awaiting, running }` (the sidebar row's and the Runs tab's mark), `runCountsByRoutine`,
+    `RUN_STATE_LABEL`, `TRIGGER_LABEL`, `DELETED_ROUTINE_NAME` and `isLiveRun`. A row with a session has the sidebar row's menu.
+    `sidebar/Sidebar.tsx` exports `SessionMenuItems` and `renameSession(conversation, title)` (the inline rename's optimistic save, shared
+    with the sidebar row) next to `archiveSession` / `removeSession` / `copyResumeCommand`. RunsTab hosts a `PointerMenu` ("Session
+    actions", from the row's ⋯, right-click, Shift+F10) and the `RemoveSessionDialog` / `RemoveWorktreeDialog`. Archive and delete
+    therefore go through `forgetSessionLocally`, which sends the routine session on screen to `#/routines/runs`.
+  - **Sidebar row:** selected on `#/routines*` and on a session or handoff route whose conversation has a `routineId`. Its trailing slot is
+    the amber awaiting mark, else the green running mark (`RoutineRunsMark`: "1 routine run awaiting you", "2 routine runs running"), else
+    the number of active routines. Only awaiting and running count: a limited run is under "Running now" but not on the mark. Archiving or
+    deleting the routine session on screen goes to the Runs tab rather than the project overview.
+  - **Dialog project select** (`routines/RoutineDialog`): MuxCode's projects, then "On this Mac" (`projectsStore.recentRepos`, loaded on
+    open when idle or failed; paths already added are left out, at most 8; label the folder name, description the tildified path), then
+    the actions "Choose a folder…" (`app.pickDirectory`) and "Clone a repository…". A folder waits in the form's `newProjectPath` and is
+    added only on Create / Save, through `projectActions.addProjectPath` (`projects.add` + `upsertProject`); the routine is then created or
+    updated with the new project's id. A failed add is the "Couldn't add the project" notice: the dialog stays open and nothing is created.
+    A folder that already is a project (matched by path) selects it. "Clone a repository…" stacks `home/NewWorkspaceDialog` with
+    `initialMode="clone"`, `lockMode` (no Add a folder tab, so a folder is still added only on Create / Save) and `onCreated`: the clone
+    becomes the routine's project and nothing navigates; its `onCloseAutoFocus` puts focus back on the Project select
+    (`Select.triggerRef`). While a save runs, Cancel and the Project select (its actions) are disabled and Esc and outside clicks are
+    ignored. If the dialog is closed meanwhile (by the parent), an open-generation ref makes the save stop before its next request, and a
+    late answer leaves a reopened form, its `busy` state and `onClose` alone; when the folder was already added, a warn notice "Added
+    <project>, but the routine wasn't created" (or "saved") says the routine was not.
+  - **Mock** (`mock/routinesMock.ts`): one weekday routine with a started and a skipped run. The started run's session is its own mock
+    conversation, `MOCK_ROUTINE_CONVERSATION_ID` (`conv-routine-pr-summary` in `data.ts`: Harbor, claude-work, idle, tagged
+    `routine-pr-summary`, "Morning PR summary · <date>"). Run now creates a mock session titled the way RoutineService titles one and sets
+    `routineId` on the mock's record itself (`conversations.create` can't); the mock does not watch the clock. Scenarios without Harbor
+    (`empty`, `onboarding`) have no sample routine.
+- Routine sessions stay out of the project lists (§5.17): a session with `Conversation.routineId` is listed on the Runs tab only.
+  `sidebarModel.isRoutineSession` keeps it out of `buildGroups` (so sidebar search doesn't find it either), `mostRecentProjectId` (a routine
+  that runs every hour must not make New session default to its project), homeModel `projectActivities` (Home's project rows and their
+  counts) and the project overview's session list (`WorkspaceView`). Mission Control and the command palette are unchanged: Mission Control
+  is the cross-project live board, and a run waiting on a permission must show there. Home's subline ("Last session … as <account>") names
+  homeModel `latestOwnSession`: the newest session that is neither archived nor a routine's run.
 - Accounts page: an `Account.needsNaming` account shows a "Name <alias>" banner (`openSignIn({ namingAccountId })`); the row menu's
   "Add shell alias…" (`accounts/ShellAliasDialog`, `canAddShellAlias`: no `shellAlias` and not the default profile) confirms the exact
   `previewShellAlias` line before `installShellAlias` (offered regardless of `offerShellAliases`, which only governs the sign-in suggestion).
@@ -3273,22 +3805,22 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | Module | Contents |
 |---|---|
 | `lib/api.ts` | `api` (window.mux or the mock), `hasBridge`, `isMock`, `mockScenario`, `errorMessage(err)` |
-| `lib/router.ts` | `Route` union + `SessionTab`, `parseHash`, `formatRoute`, `navigate(route, { replace?, query? })`, `subscribeLocation`, `readLocation` |
+| `lib/router.ts` | `Route` union + `SessionTab` + `RoutinesTab` (`'runs'`: `{ name: 'routines'; tab?: RoutinesTab }`, `#/routines/<other>` is notFound), `parseHash`, `formatRoute`, `navigate(route, { replace?, query? })`, `subscribeLocation`, `readLocation` |
 | `lib/events.ts` | the single `api.onEvent` subscription: `onMuxEvent(cb)`, `onMuxEventType(type, cb)` (use these, never `api.onEvent`) |
-| `lib/shortcuts.ts` | DESIGN §7 registry: `SHORTCUTS`, `shortcutGlyph(id)`, `useShortcut(id, handler)` / `registerShortcutHandler` (LIFO override; return `false` to fall through; a throwing handler is logged and falls through), `installGlobalShortcuts`. Every entry is a ⌘-combo (fires in text inputs too); keys match by the typed Latin character, by physical `code` only for other layouts; while `signIn` is open the default actions pause (event not prevented). R3: `back` (⌘[) → `goBack()`; ⌘O on Mission Control goes back instead of re-opening it; `handleBackEscape(e)` (bubble-phase listener) goes back on `BACK_ROUTES` when no overlay, focused input/terminal, open dialog/menu/listbox or already-prevented Esc. ⌘J on a session (not its Terminal tab) whose right panel is hidden reveals the panel with the dock open; otherwise it toggles `terminalOpen`. ⌘⇧N: route project, else the selection, else `mostRecentProjectId`. Integration: `runShortcut(id, e?)` (view overrides → sign-in pause → default; handlers get `undefined` when the menu triggered it); `MENU_OWNED_SHORTCUTS` (palette, switcher, newSession, newWorkspace, terminal, rightPanel, mission, settings = `MENU_ACCELERATORS`, kept equal by a test) pass through `handleShortcutEvent` untouched once `setNativeMenuShortcuts(true)` (bootstrap, with the Electron bridge), except their key repeats, which are swallowed |
-| `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, `toggleSidebar`, `toggleTheme`, `interruptSession` (session/handoff route), `renameSession` → `uiStore.requestRename`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
+| `lib/shortcuts.ts` | DESIGN §7 registry: `SHORTCUTS`, `shortcutGlyph(id)`, `useShortcut(id, handler)` / `registerShortcutHandler` (LIFO override; return `false` to fall through; a throwing handler is logged and falls through), `installGlobalShortcuts`. Every entry is a ⌘-combo (fires in text inputs too); keys match by the typed Latin character, by physical `code` only for other layouts; while `signIn` is open the default actions pause (event not prevented). R3: `back` (⌘[) → `goBack()`; ⌘O on Mission Control goes back instead of re-opening it; `handleBackEscape(e)` (bubble-phase listener) goes back on `BACK_ROUTES` when no overlay, focused input/terminal, open dialog/menu/listbox or already-prevented Esc. ⌘J on a session (not its Terminal tab) whose right panel is hidden reveals the panel with the dock open; otherwise it toggles `terminalOpen`. ⌘⇧N: route project, else the selection, else `mostRecentProjectId`. Integration: `runShortcut(id, e?)` (view overrides → sign-in pause → default; handlers get `undefined` when the menu triggered it); `MENU_OWNED_SHORTCUTS` (palette, switcher, newSession, newWorkspace, terminal, rightPanel, mission, settings, zoomIn, zoomOut, zoomReset = every `MENU_ACCELERATORS` action that maps to a registry shortcut, `closeTab` being the menu's own; kept equal by a test) pass through `handleShortcutEvent` untouched once `setNativeMenuShortcuts(true)` (bootstrap, with the Electron bridge), except their key repeats, which are swallowed. Zoom (⌘+ / ⌘− / ⌘0 → `appStore.stepUiScale(±1)` / `setUiScale(DEFAULT_UI_SCALE)`): `KeyCombo` gained `keys` (extra characters), `codes` (extra physical codes, for the numpad) and `anyShift`, because ⌘+ is typed as ⌘⇧= — only the zoom combos tolerate shift, and `REGISTRY_KEY_RE` widened to `/^[a-z0-9,[+=_-]$/` so `+`, `=`, `-` and `_` match by character like the rest. No layout-guessed codes (⌘] on QWERTZ, ⌘/ on AZERTY would then zoom). `REPEATABLE_SHORTCUTS` (zoomIn, zoomOut) lets a held key keep stepping instead of being swallowed after the first press; `stepZoom` clamps at the ends, and a step that changes nothing writes nothing at all |
+| `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id: settings, newSession, newProject → newWorkspace, toggleRightPanel → rightPanel, toggleTerminal → terminal, missionControl → mission, commandPalette → palette, switchAccount → switcher, and `zoomIn` / `zoomOut` / `zoomReset` → the shortcut ids of the same name), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, `toggleSidebar`, `toggleTheme`, `interruptSession` (session/handoff route), `renameSession` → `uiStore.requestRename`, `closeTab` → the Files tab's active file (`editorStore.requestClose`, which asks about unsaved edits) or `window.close()`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
 | `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else family + `[1m]` suffix, else family), `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), `DEFAULT_MODEL_VALUE` |
 | `lib/back.ts` | R3: `goBack()` = `uiStore.back(routeUsable)`; `routeUsable(route)` (false for a session no longer in `summaries` or a removed project, once those lists loaded); `backTarget()` (the route goBack opens, undefined = home) |
 | `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)` |
 | `lib/format.ts`, `lib/diff.ts`, `lib/highlight.ts`, `lib/accountColor.ts`, `lib/cn.ts` | display formatters (`timeAgo`, `formatLineStats`, …; `formatResetTime` / `formatDuration` / `formatPct` delegate to `shared/usage/format`, `windowPct(w, now)` = `effectiveUsedPct`), patch/string diff rows (hunks read by their declared line counts; the patch parser itself is `@shared/diff`, only `diffStrings` needs the `diff` package), lazy shiki tokens (CodeBlock skips > `MAX_HIGHLIGHT_CHARS`), account tints, `cn` |
-| `state/appStore.ts` | `appInfo`, `settings`, `updateSettings`, resolved `theme`, `toggleTheme`, `notices` / `pushNotice` / `dismissNotice` |
+| `state/appStore.ts` | `appInfo`, `settings`, `updateSettings`, resolved `theme`, `toggleTheme`, `setUiScale(scale)` / `stepUiScale(±1)` (both snap through `nearestZoomStep`; a step at either end of the ladder writes nothing), `notices` / `pushNotice` / `dismissNotice` |
 | `state/accountsStore.ts` | `accounts`, `loginAttempts` (login.changed), `refresh(id?)`, `setDefault(id \| null)`, `update`; `useAccount(id)` |
 | `state/usageStore.ts` | `states` by account id (usage.changed), `refresh(id?)`, `rankFor(conversationId, { force? })` (30 s cache, cleared on usage.changed); `useUsage(id)` |
 | `state/setupStore.ts` (renderer-onboarding) | `useSetupStore` (step `discover → import → connect`, `startScan({ force? })`, per-candidate `drafts {alias, import}` (a rescan keeps only the fields the user `edited`), `importSelected`, `importOne` (both no-ops while `importing`), `finish` → `setup.completeOnboarding` + settings), `useSignInStore` (SignInDialog flow `intro → waiting → naming → success`, `error`; subscribes to `login.changed` itself and applies only the current attempt's events, never moving it backwards or dropping a known URL; one `beginLogin` at a time; the dialog cancels a running attempt when closed, re-targeted or unmounted; an alias line is installed only when the checkbox is on, `offerShellAliases` is set and a preview of the alias being saved says it is not defined yet), **resume** (additive; nothing in either store advances or closes a step by itself: only user actions and the dialog's `open`/`reloginAccountId`/`namingAccountId` props change it): `useSetupStore` mirrors `step`, `scan`, `scanRevealed` (DiscoveryStep's checkmarks were shown once; `markScanRevealed`), `drafts`, `edited` and `advancedOpen` into sessionStorage `ONBOARDING_STORAGE_KEY` (`muxcode.onboarding`, try/catch; removed at the start of the flow and after `finish`) and starts from it, so a renderer reload resumes at the same step without a rescan or a second reveal (`parseOnboardingSnapshot` / `readOnboardingSnapshot` / `writeOnboardingSnapshot`: lenient, `import` without a scan falls back to `discover`, drafts only for that scan's candidates); `useSignInStore.reset({ namingAccountId })` opens straight at Name this account for a connected account, `saveName` calls `accounts.confirmNaming` when the alias stayed the same, `skipNaming()` (Skip, or closing on that step) keeps the proposal through `accounts.confirmNaming` (optimistic, never throws); `pendingNamingAccount(accounts)` is the first `needsNaming` account the step was not shown for in this page load (`resetNamingPrompts()` for tests), which OnboardingView opens with `openSignIn({ namingAccountId })` whenever no sign-in dialog is open, pure `validateAlias(alias, taken)`, `emailHintError(hint)` (mirrors main's `isValidEmailHint`), `defaultImport` / `importDefaults`, `draftErrors`, `originLabel`, `candidateStatus`, `stepForLogin`, `tildify` |
-| `state/routinesStore.ts` | `routines` (`routines.changed` → `applyRoutines`), `status`, `load()`, `create` / `update` / `remove` / `runNow` (each failure is an error notice and resolves `undefined` / `false`; a skipped or failed Run now adds a warn notice with the reason) |
+| `state/routinesStore.ts` | `routines` (`routines.changed` → `applyRoutines`), `status`, `load()`, `create` / `update` / `remove` / `runNow` (each failure is an error notice and resolves `undefined` / `false`; a skipped or failed Run now adds a warn notice with the reason), `runsFilter` / `setRunsFilter(routineId \| undefined)` (the Runs tab's routine filter; kept in the store so it survives Back) |
 | `state/projectsStore.ts` | `projects`, `summaries`, `recentRepos`, `activity` (projects/summaries/activity/conversation events), `status` + `errors` per resource, `selectedProjectId` / `selectedConversationId` (from the route); `groupSummariesByProject`, `useProject`, `useSummary` |
-| `state/uiStore.ts` | `route`, R3 back stack (`backStack` (previous routes, oldest first, `BACK_STACK_MAX` 20; `setLocation` records the previous route except onboarding/notFound, a route equal to it and tab changes inside one session), `canGoBack`, `previousSessionId`, `back(usable?)` (pops to the newest usable route that differs from the current one, else home; the resulting location change does not push), `BACK_ROUTES` mission/accounts/routines/settings), `commitFocusRequest` / `focusCommitMessage()` (palette "Commit changes"), `renameRequest` / `requestRename(conversationId)` (menu Session › Rename…: the session header's title starts editing), overlays (`paletteOpen`, `switcher {conversationId?}`, `signIn {reloginAccountId?, namingAccountId?}`, `newSession {projectId?}`, `newWorkspaceOpen`; palette / switcher / New session / New workspace replace each other, sign-in closes the first three and stacks over New workspace), `sidebarOpen`, `rightPanelOpen` (+ `selectRightPanelVisible`: auto-hidden < 1180 px), `terminalOpen` / `terminalHeight`, `searchFocusRequest` (⌘F), `setSessionTab`; R2 pane sizes: `sidebarWidth` / `setSidebarWidth(w, persist?)`, `rightPanelWidth` / `setRightPanelWidth(w, persist?)`, `setTerminalHeight(h, persist?)` (preferences clamped to `PANE_SIZES`, persisted as `muxcode.pane.<key>`), `PANE_SIZES` (`sidebar` 200–420/248 collapse < 160, `rightPanel` 280–640/360 hide < 220, `terminalDock` 120–75 %/336, `listPreview` 220–520/300), `MAIN_MIN_WIDTH` 520, `paneStorageKey` / `readPaneSize` / `writePaneSize` (try/catch) |
-| `components/ui/*` | DESIGN §4 primitives (barrel `components/ui/index.ts`); `#/gallery` shows every one and its states. `Dialog` passes `onEscapeKeyDown` / `onPointerDownOutside` / `onInteractOutside` through to Radix (the switcher's inline rename keeps the modal open on Esc; the sign-in dialog ignores background clicks while waiting and on Name this account) |
+| `state/uiStore.ts` | `route`, R3 back stack (`backStack` (previous routes, oldest first, `BACK_STACK_MAX` 20; `setLocation` records the previous route except onboarding/notFound, a route equal to it, tab changes inside one session and switches between the Routines page's two tabs), `canGoBack`, `previousSessionId`, `back(usable?)` (pops to the newest usable route that differs from the current one, else home; the resulting location change does not push), `BACK_ROUTES` mission/accounts/routines/settings), `commitFocusRequest` / `focusCommitMessage()` (palette "Commit changes"), `renameRequest` / `requestRename(conversationId)` (menu Session › Rename…: the session header's title starts editing), overlays (`paletteOpen`, `switcher {conversationId?}`, `signIn {reloginAccountId?, namingAccountId?}`, `newSession {projectId?}`, `newWorkspaceOpen`; palette / switcher / New session / New workspace replace each other, sign-in closes the first three and stacks over New workspace), `sidebarOpen`, `rightPanelOpen` (+ `selectRightPanelVisible`: auto-hidden < 1180 px), `terminalOpen` / `terminalHeight`, `searchFocusRequest` (⌘F), `setSessionTab`; R2 pane sizes: `sidebarWidth` / `setSidebarWidth(w, persist?)`, `rightPanelWidth` / `setRightPanelWidth(w, persist?)`, `setTerminalHeight(h, persist?)` (preferences clamped to `PANE_SIZES`, persisted as `muxcode.pane.<key>`), `PANE_SIZES` (`sidebar` 200–420/248 collapse < 160, `rightPanel` 280–640/360 hide < 220, `terminalDock` 120–75 %/336, `listPreview` 220–520/300), `MAIN_MIN_WIDTH` 520, `paneStorageKey` / `readPaneSize` / `writePaneSize` (try/catch) |
+| `components/ui/*` | DESIGN §4 primitives (barrel `components/ui/index.ts`); `#/gallery` shows every one and its states. `Dialog` passes `onEscapeKeyDown` / `onPointerDownOutside` / `onInteractOutside` / `onCloseAutoFocus` through to Radix (the switcher's inline rename keeps the modal open on Esc; the sign-in dialog ignores background clicks while waiting and on Name this account; with no Radix trigger, closing would leave focus on <body>, so the routine dialog's stacked New project uses `onCloseAutoFocus` to hand focus back to its Project select). `SelectOption` takes an optional `group` (consecutive options with the same group sit under one section label, with a separator between runs) and `onSelect` (an action row: choosing it from the open list runs `onSelect`, never `onValueChange`, and never becomes the value; Radix typeahead on the closed trigger never runs an action and leaves the value unchanged; a Select with actions is always controlled, and closing it after an action that moved focus elsewhere does not pull focus back to its trigger). `SelectProps.triggerRef?: Ref<HTMLButtonElement>` exposes the trigger button (the routine dialog focuses its Project select through it); options without either render as before |
 | `components/layout/*` | `BackButton {className?}` (R3 "← Back to <session title>" / "Back to Mission Control|Accounts|Routines|Settings" / "Back to sessions", tooltip with esc and ⌘[; on Mission Control's toolbar, Accounts and Settings), `AppShell {sidebar?, rightPanel?, titleCenter?, titleBar?}` (resizable side panes, see below), `TitleBar {center?, variant?, right?, sidebarToggle?, rightPanelToggle?}` (R1: no project selector, no connection status), `TitleBarSessionTitle` (default centre: "<session title> · <project>" in text-3 for session/handoff routes), `TitleBarCenter` (a view replaces the title-bar centre while mounted), `ResizablePanes` (`SplitPane`, `ResizeHandle`, `paneRange`, `HANDLE_PX`), `shellLayout` (`computeShellLayout`), `Placeholder` |
 | `components/ui/ResizeHandle.tsx` | R2 handle: 1 px `border` line, 6 px hit area, col-/row-resize cursor, `primary` 40 % on hover/drag, double-click reset, `role="separator"` with `aria-valuenow/min/max`, arrows ±10 px, Home/End; pointer capture, one update per animation frame, no text selection while dragging |
 
@@ -3471,16 +4003,42 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     `openProfile` keeps `signing_in` until `stopProfile`; `conv-calendar-import` uses Harbor tools with an idle connected process, an approved
     site and a browser turn with a screenshot (`sessionMock` `agentBrowserShowcase`); `conversations.setBrowserProfile` answers as main does
     (an unknown profile rejects; the mock connects at once).
-- **Model & effort popover / Ultracode toggle (renderer-session; `session/ModelEffortPicker` + `session/EffortControl`, `lib/effort.ts`,
-  `state/sessionStore.ts`; §5.8 · DESIGN §5 · §6.1).** The session-header model pill ("Opus (1M context) · High") opens a popover listing the
-  account's CLI models (with descriptions) and an Effort control (the levels the model accepts, others disabled with a tooltip, plus Default).
-  Below the Effort control it shows an **Ultracode** row: the shared switch/`Checkbox`, labelled "Ultracode" with a one-line description
-  ("xhigh effort + workflow orchestration"). It is DISABLED with the reason tooltip "Needs an xhigh-capable model" when the session's model is
-  not xhigh-capable (`shared/effort.ts supportsUltracode` false). Flipping it calls `sessionStore.setUltracode(conversationId, on)` →
-  `api.conversations.setUltracode`, optimistically updating the live/conversation ultracode like `setEffort`. While ultracode is ON the Effort
-  control reflects the effective/applied xhigh (ultracode forces it) rather than fighting the user. The command palette's "Toggle ultracode"
-  command is gated the same way. The mock (`mock/sessionMock.ts` + `mock/data.ts`) implements `setUltracode` (a model without xhigh support
-  errors like the real CLI) and includes an xhigh-capable model so the toggle is exercisable.
+- **Model & effort popover / Ultracode choice (renderer-session; `session/ModelEffortPicker` + `session/EffortControl`, `lib/effort.ts`,
+  `state/sessionStore.ts`; §5.8 · DESIGN §4 · §6.1).** The session-header model pill ("Opus (1M context) · High", and "… · Ultracode" while
+  ultracode is on) opens a popover listing the account's CLI models (with descriptions) and an Effort control. The control is a **dragger**:
+  one `role="slider"` thumb over seven stops — **Default · Low · Medium · High · Extra high · Max · Ultracode** — whose `value`/`onChange`
+  are an `EffortChoice` (§5.8); there is no separate Ultracode switch. `EffortControlProps` is `{ value, supported, onChange, modelName?,
+  defaultHint?, disabled?, heading?, 'aria-label'?, className? }`: `supported` is the model's `EffortLevel[]` (`[]` = no effort setting),
+  `modelName` names the model in a dimmed stop's tooltip, `defaultHint` is Default's ("The model's default (High)"), and `heading` replaces
+  the section label at the left of the row the control draws above the track — the New session popover passes its `FieldLabel`, the session
+  popover takes the default "Effort". The right of that row always names the **current choice in full** (`effortChoiceLabel`), which is why
+  nothing is abbreviated any more: "Med"/"X-high"/"Ultra" are gone, and only "Default" and "Ultracode" are printed under the track's ends.
+  A choice the model does not accept stays visible as a **dimmed tick the thumb skips**, its tooltip naming it over its reason —
+  "Max isn't available for Haiku", and **Ultracode**'s "Needs an xhigh-capable model" when the session's model is not xhigh-capable
+  (`shared/effort.ts supportsUltracode` false). `supported: []` or `disabled` makes the whole control inert (`aria-disabled`).
+  **A11y and input:** the thumb is the single tab stop; `aria-label` "Effort", `aria-valuemin`/`aria-valuenow`/`aria-valuemax` count the
+  **enabled** stops only (a three-level model announces 0…3, not 0…6) and `aria-valuetext` is the choice's full name. ←/↓ and →/↑ move one
+  enabled stop, Home/End to the first/last enabled one, and a slider's ends are ends — **no wrap**, unlike the radiogroup this replaced.
+  `pointerdown` on the track jumps to the nearest enabled stop, focuses the thumb and starts a drag under `setPointerCapture` (taken only for
+  a trusted event: a synthetic pointer has no active id, and jsdom has no pointer capture), which `pointerup`/`pointercancel` release — so a
+  drag that leaves the popover keeps tracking, and one that runs past an end parks on it. The geometry is a **pure helper**,
+  `session/effortTrack.ts` (`stopFraction`, `stopAtPoint`, `stepStop`, `edgeStop`): pointer x + the track's rect + the thumb's inset → the
+  nearest enabled stop, clamped past either end, an exact tie keeping the lower stop. It is tested without a DOM.
+  **The Ultracode stop is the one animated state in the app:** while it is the current choice the fill, the thumb and the value label carry
+  the `sheen-fill` / `sheen-text` gradient sweep (`globals.css`, `mux-sheen`), which `prefers-reduced-motion` freezes into a static gradient
+  rather than clamping to a 1 ms flicker (DESIGN §4 · §7).
+  Picking calls `sessionStore.setEffortChoice(conversationId, choice)`, which stores both pieces of state in the order §5.8 fixes
+  (`setEffort` / `setUltracode`, each optimistic as before; the ultracode call is skipped only when this window positively knows ultracode is
+  already in the wanted state — a session that is not open here sends both rather than guess). What the control shows as selected is
+  `lib/effort.ts effortChoice(effortView, ultracodeView)`: both views already prefer the running CLI's applied state, then what was sent, then
+  the stored request, so a stored ultracode preference on an xhigh-incapable model renders as its plain level and never as a thumb parked on
+  Ultracode. The command palette lists `set-effort:ultracode` ("Set effort: Ultracode") beside the level commands, gated the same way
+  (disabled, meta "Not available for <model>"); turning ultracode off is picking a level or Default. The **New session popover** carries an
+  `EffortChoice` too: `CreateConversationOptions` carries the level (`effort: 'xhigh'` for Ultracode) but has no `ultracode` field, so an
+  Ultracode pick also calls `conversations.setUltracode(newId, true)` right after `conversations.create` — before the session ever spawns, so
+  the first spawn applies it like any other — and a refusal there raises an error notice and keeps the session.
+  The mock (`mock/sessionMock.ts` + `mock/data.ts`) implements `setUltracode` (a model without xhigh support errors like the real CLI) and
+  includes an xhigh-capable model so the choice is exercisable.
   - **"Use a specific model…" row** (bottom of the model list): reveals a small text input (helper "e.g. claude-opus-4-8"); a non-empty,
     trimmed id calls `sessionStore.setModel(conversationId, id)` (passed to `--model` verbatim), so a session can run a model the CLI accepts
     but does not advertise. A chosen model is labelled by its EXACT catalog entry, else shown as the id typed (`lib/models.ts` `modelLabel` /
@@ -3503,9 +4061,11 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   never offers `/clear` (reset, new) or `/exit`. Rows show `/name` in mono, the argument hint dimmed and the description. ↑↓ move; Tab
   completes the highlighted entry to "/name "; ↵ completes it when its name or alias starts with what is typed (or it was arrowed to) and
   otherwise sends what is typed, so a fully typed name runs and "/clear" never turns into "/compact". Esc closes the menu, which then stays
-  closed until the text changes. On send, `nativeSlashAction` intercepts `/model <id>` (`sessionStore.setModel`), `/effort <level|default>`
-  (`setEffort`) and `/rename <title>` (`rename`), so the header and the stored session agree with the CLI, and refuses `/clear` and `/exit`
-  with a `warn` notice (draft kept). Everything else goes to the CLI as typed; local command output shows as notes (§3). The mock lists a
+  closed until the text changes. On send, `nativeSlashAction` intercepts `/model <id>` (`sessionStore.setModel`),
+  `/effort <level|ultracode|default>` (`sessionStore.setEffortChoice` — the **ordered pick** of §5.8, so a typed level turns ultracode off
+  exactly as dragging to that stop does, and `/effort ultracode` is that stop) and `/rename <title>` (`rename`), so the header and the stored
+  session agree with the CLI; `/clear` (`/reset`, `/new`) clears the context in place (§5.8d) and `/exit` is refused with a `warn` notice
+  (draft kept). Everything else goes to the CLI as typed; local command output shows as notes (§3). The mock lists a
   sample catalogue.
 - **Composer message queue (renderer-session; `session/Composer`; §5.8 · DESIGN §4).** While a turn runs the textarea stays usable: ↵ (or the
   Queue button, which joins Stop once something is typed) sends with no options, which main queues; ⌘↵ sends with `{ interrupt: true }`.
@@ -3596,9 +4156,11 @@ Component ownership and final props. `App.tsx` routes to them and mounts the ove
 | `home/HomeView` | none | renderer-home |
 | `home/WorkspaceView` | `{ projectId: string }` | renderer-home |
 | `home/NewSessionPopover` | `{ projectId: string; open; onOpenChange(o) }` | renderer-home |
-| `home/NewWorkspaceDialog` | `{ open; onOpenChange(o) }` | renderer-home |
+| `home/NewWorkspaceDialog` | `{ open; onOpenChange(o); initialMode?: 'folder' \| 'clone'; onCreated?(project: Project); lockMode?: boolean; onCloseAutoFocus?(e: Event) }` (`initialMode` defaults to `'folder'`, a pasted-URL draft still opens on clone; with `onCreated` it hands back the added or cloned project, already upserted, instead of navigating to it — the routine dialog's "Clone a repository…"; `lockMode` keeps it on `initialMode`: no Add a folder / Clone from Git URL switch, and the description names only that mode ("Clone a repository to this Mac." / "Add a folder that's already on this Mac."). When locked to folder, a pasted-URL draft is left for the next New project; `onCloseAutoFocus` is the Dialog pass-through) | renderer-home |
 | `accounts/AccountsView` | none | renderer-home |
-| `routines/RoutinesView` | none | renderer-home |
+| `routines/RoutinesView` | none (the tab comes from the route) | renderer-home |
+| `routines/RunsTab` | `{ routines: RoutineView[]; rows: RunRows; onNewRoutine(): void }` | renderer-home |
+| `routines/RoutineRunsMark` | `{ activity: RoutineRunsActivity; className? }` (+ `routineRunsLabel(activity)`) | renderer-home |
 | `routines/RoutineDialog` | `{ open: boolean; routine?: RoutineView; onClose(): void }` | renderer-home |
 | `settings/SettingsView` | none | renderer-home |
 | `session/SessionView` | `{ conversationId: string; tab: 'chat' \| 'files' \| 'git' \| 'tasks' \| 'agents' \| 'terminal' }` | renderer-session |
@@ -3621,14 +4183,20 @@ the CLI 2.1.273 lineup, the Team account (claude-work) has no Fable, "Availabili
 window.
 
 Mock fidelity (gate): `usage.rankFor` is the shared `rankAccounts` (one candidate per account, the current one last), tasks are
-`tasksFromItems`, window labels follow `windowLabel` ("Session", "Weekly"), `conversations.remove` drops the record, `regenerateHandoffSummary`
-rejects a policy block or an unacknowledged org crossing, a clean `continueOn` without a message sends "Let's continue working on this
-project.", `beginLogin` rejects an unusable email hint, and `installShellAlias` rejects an alias name another account's alias already uses.
+`tasksFromItems`, window labels follow `windowLabel` ("Session", "Weekly"), `conversations.previewRemove` lists the session's transcripts and
+`conversations.remove` drops the record (and, with options, reports what it deleted), `regenerateHandoffSummary`
+rejects a policy block or an unacknowledged org crossing, a clean `continueOn` without a message sends nothing (the new segment starts
+empty), `beginLogin` rejects an unusable email hint, and `installShellAlias` rejects an alias name another account's alias already uses.
 Like AccountService, a mock sign-in creates its account with `needsNaming`, which `accounts.update` (alias), `accounts.confirmNaming` and a
 re-import clear.
 The renderer's handoff store blocks Regenerate until the org notice is acknowledged (`regenerateBlocker(target, usage, now?, { crossOrg,
-acknowledged })`) and passes `{ acknowledgeCrossOrg: true }`. The sidebar's "Remove from MuxCode" calls `conversations.remove`; archive and
-remove also close the session's terminals (`terminalStore.closeAll`). A session with an app-created worktree has "Remove worktree…" in its
+acknowledged })`) and passes `{ acknowledgeCrossOrg: true }`. The sidebar's row menu ends in "Delete session and transcripts…", which opens
+`sidebar/RemoveSessionDialog`: it loads `conversations.previewRemove` first and the confirm button stays disabled until that preview is on
+screen, names every transcript with its account and size, `file-history/<sid>/` as copies of the owner's own files, the app-created worktree
+and everything under "Left behind", then calls `conversations.remove(id, { transcripts: true, worktree: { expected: preview.worktree } })` —
+the lists it showed travel with the request. The lead paragraph and the empty state say only what the preview reports, and a rejected
+removal (the worktree changed since those lists were drawn) re-reads the preview and asks again. Archive and
+remove also close the session's terminals (`terminalStore.closeAll`). A session with an app-created worktree also has "Remove worktree…" in its
 row menu: `sidebar/RemoveWorktreeDialog` loads `git.previewRemoveWorktree`, lists the uncommitted changes and the ignored files that are
 deleted, and removes with `force` only when those lists were shown non-empty ("Delete files and remove"; a clean one "Remove worktree").
 `ConfirmDialog` gains `confirmDisabled`. `BackButton` names a project overview target ("Back to Harbor"), and Settings shows it while its
@@ -3644,7 +4212,9 @@ usage.rankFor) renderer-switching.
 ## 7. Fake CLI for tests (`tests/fixtures/fake-claude.mjs`)
 
 This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of CLI 2.1.273 MuxCode uses.
-Its header comment is the full reference (every env var and control file). Summary:
+Its header comment is the full reference (every env var and control file). It still reports `2.1.273` and the 2.1.273 model lineup after the
+pin moved to 2.1.280 — nothing MuxCode does reads the version string, and the lineup's `value`s did not change (TF 5.6) — while the
+behaviours it emulates track the pinned binary (the effort/ultracode coupling below was re-verified on 2.1.280). Summary:
 - **Profile resolution** as TF 1.1: `CLAUDE_CONFIG_DIR` (non-empty) else `$HOME/.claude`; global config `<dir>/.config.json` if present, else
   `$HOME/.claude.json` (default) or `<dir>/.claude.json` (custom). "Logged in" = `oauthAccount` present and no `<dir>/.fake-logged-out` marker.
 - **Safety guard:** exits 3 before touching anything if the profile dir or global config resolves to the real `~/.claude*` or `~/.claude.json`
@@ -3691,7 +4261,11 @@ Its header comment is the full reference (every env var and control file). Summa
 - **Stream-json mode** (TF 5.6): `initialize` → `account {email, organization, subscriptionType: "Claude Max"…, apiProvider}` + models (default:
   the CLI 2.1.273 lineup `default` "Default (recommended)", `opus[1m]` "Opus (1M context)", `claude-fable-5-1[1m]` "Fable", `sonnet`, `haiku`
   with the real descriptions; `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. a Team profile without Fable);
-  `get_usage` → TF 4.3 shape (writes `cachedUsageUtilization` at most every 5 min); `interrupt`, `set_model`, `set_permission_mode`,
+  `get_usage` → TF 4.3 shape (writes `cachedUsageUtilization` at most every 5 min); `apply_flag_settings` + `get_settings` carry the session's
+  effort and ultracode with the **coupling the real CLI has** (TF 5.10, verified on 2.1.280): `{ ultracode: true }` forces `applied.effort`
+  to `'xhigh'`, `{ ultracode: null|false }` turns it off keeping the level, `{ effortLevel: X }` for any valid X but `'xhigh'` — `null`
+  included — turns ultracode off, an unknown level changes neither, and ultracode wins when one request carries both. `interrupt`,
+  `set_model`, `set_permission_mode`,
   `get_context_usage`, `rename_session` (writes `custom-title`), `list_models`, `mcp_status` → success; unknown subtype →
   `Unsupported control request subtype: <x>` and the process keeps running. `sessions/<pid>.json` is written at startup and removed on
   exit/SIGTERM (143)/SIGINT; closing stdin while idle exits 0.
@@ -4017,3 +4591,142 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   renderer's two sound pickers read as well.
 - **Remote:** `app:testNotification` is `never` and the whole `notifications` settings group is in `SETTINGS_NEVER` — a phone must not
   decide what a Mac it is not sitting at chimes about (REMOTE.md §3.3).
+
+### 9.15 A dark theme that stops biting, and app-wide zoom (⌘+ / ⌘− / ⌘0)
+- **The dark ramp is re-tuned** (owner feedback: "color contrast isn't that great, a bit biting in the eyes"), which is two moves at
+  once. The **floor rises**: `text-3` measured 3.78 / 3.57 / 3.34 on bg / surface / surface-2 and `text-4` 2.71 / 2.56 / 2.39, under
+  the bar the light theme already met, and `border` was 1.33:1 on bg — which is why dividers read as absent. Every surface lifts off
+  near-black (bg #0D0E10 → #16181C, surface #141518 → #202226, surface-2 #1A1C20 → #26282D, surface-3 #212328 → #2B2E33, terminal
+  #0A0B0D → #101216, and the chrome trio with them), the text ramp with it (#F3F3F2 / #96989D / #6B6E74 / #55585E → #E3E3E2 /
+  #AFB1B6 / #95989E / #7B7E84) and the borders furthest of all (`border` #27292E → #4F5156, `input-border` #3C4046 → #787C82). Measured
+  after: text-2 ≥ 6.15:1, text-3 ≥ 4.56:1, text-4 ≥ 3.24:1 and `input-border` ≥ 3.14:1 on **every** dark surface a token can land on —
+  bg, surface, surface-2, surface-3, chrome, chrome-hover and chrome-selected. And the **ceiling softens**: near-white on near-black
+  measured 17.39:1, which is what glares; `text` on `bg` is now 13.84 and on `terminal` 14.60. The dark focus ring goes from `primary`
+  at 60 % (2.66–2.91:1, under WCAG 1.4.11) to 78 % (3.12:1 at its worst, on surface-hover), and `diff-gutter` becomes
+  `var(--mux-text-4)` — the structure the light theme already used, so the two themes stay identically shaped. `primary`,
+  `primary-hover`, `primary-text`, `on-primary`, the status hues themselves, the `*-text` tones and the account palette are
+  **unchanged** — only the `-soft` tints lift with the surfaces they tint (`primary-soft`, `success-soft`, `warning-soft` /
+  `warning-border`, `error-soft`, `diff-add` / `diff-del`) and dark `on-primary-2` darkens to 4.62:1 on `primary` (was 2.36): the app
+  still looks like itself.
+- **Two light-theme corrections**, because the file's own comments were provably false. The light focus ring claimed "≥ 3:1" at
+  `primary` 85 % and measured 2.57:1 on chrome-selected — even 100 % `primary` only reaches 3.05:1 at its worst — so it is now
+  `primary-text` at 90 %: 3.80:1 worst, 4.69:1 on white, in the same hue. Light `on-primary-2` #5A2F18 → #241104 (2.89:1 on `primary`,
+  under even the large-text floor → 4.62:1). Light `input-border` / `border-strong` stay **below** 3:1 on every light surface
+  (1.66 / 1.50 on white, lower on the tinted chrome): pre-existing, and re-tuning the light control palette is its own change — so
+  it is asserted in the test rather than quietly left out.
+- **The budget is arithmetic now, not prose.** A new case in `apps/desktop/tests/unit/renderer/foundation/review.contracts.test.tsx`
+  parses `globals.css` and computes WCAG 2.1 ratios: the three text tones on every surface of each theme (dark on all seven, light on
+  the four its DESIGN bullets name), `input-border` at ≥ 3:1 on each dark surface (light is exempt there, with the two measured light
+  ratios written into the assertion's comment), the anti-glare ceiling (`text` on `bg` and on `terminal` ≤ 15:1), that the
+  surface ladder is still a ladder (each rung > 1.02 off the one below), and both focus-ring recipes. The old ramp shipped with
+  text-3 at 3.34:1 and borders at 1.17:1 on surface-2 and nothing in the suite objected; it cannot drift back silently again.
+- **App-wide zoom.** New pure module `packages/shared/src/zoom.ts` (`ZOOM_STEPS` [0.9 … 1.5], `DEFAULT_UI_SCALE`, `MIN_UI_SCALE`,
+  `MAX_UI_SCALE`, `nearestZoomStep`, `stepZoom`, `zoomPercent`) is the one ladder main, the renderer and the phone all read. It is a
+  **page-zoom factor applied by main**, not a CSS scale: the renderer states its font sizes in px (hundreds of `text-[13px]` Tailwind
+  arbitrary values), plus fixed `--mux-titlebar-height` / `--mux-sidebar-width` and icon sizes, so page zoom is the only mechanism
+  that moves all of them together. Nothing downstream ever sees a value off the ladder, and a step at either end writes nothing at all.
+- **§2** `AppSettings.uiScale`; **§4** the `MenuAction`s `zoomIn` / `zoomOut` / `zoomReset` and the new `MENU_ALT_ACCELERATORS` (Electron's
+  `Plus` token is the shifted `=`, so ⌘= needs a hidden companion item of its own); **§5.1c** the default and the snap `migrateSettings`
+  does, so a hand-edited settings.json cannot launch the app at a size nothing was designed for; **§5.10** the View menu's three items and
+  main's `applyUiScale` / `applyUiScaleEverywhere` / `savedUiScale` — the three call sites, the traffic-light re-centring
+  (`setWindowButtonPosition`; `setTrafficLightPosition` is gone in Electron 44), Zoom In / Zoom Out greyed at the ends of the ladder,
+  and `MIN_WINDOW_SIZE` deliberately left unscaled; **§6.1** the three registry shortcuts (`KeyCombo.keys` / `codes` / `anyShift`, the widened
+  `REGISTRY_KEY_RE`, `REPEATABLE_SHORTCUTS`) and the `MENU_SHORTCUT` mappings. Also Settings › Appearance's "Text size" row and the
+  palette's Increase / Decrease text size and Actual size. **No new IPC channel:** the renderer writes it through `app.updateSettings`.
+  The §4 transcription was also stale in a way this change had to fix: it omitted `closeTab`.
+- **Remote:** `uiScale` is in `SETTINGS_FREE` — cosmetic, visible only on the Mac's own screen and instantly reversible there, exactly
+  like `theme` (REMOTE.md §3.3).
+
+### 9.16 Routine runs get their own tab; a routine can add a project
+- **Runs leave their project.** Owner feedback: runs that ran or are running should have their own tab, not be scoped to a project.
+  A run's session used to be an ordinary session of its project; it is now tagged and listed on the Routines page's own **Runs** tab,
+  whatever its project. §2 `Conversation.routineId`; §4 `conversations.create` can't tag; §5.8 `NewConversationInput.routineId`, `tagRoutineRuns`,
+  the load-time cleanup, `routineId` kept out of `ConversationPatch`, and `SessionManager.create`'s main-only `internal`; §5.10
+  `backfillRoutineRuns` (run records, `routine_ran` activity entries, run titles) after `routines.load()` and the `conversations.create`
+  handler row; §5.17 `RoutineSessions.create`'s `{ routineId }`, the tag, the startup backfill (and its `removed:<name>` id) and what
+  deleting a routine leaves; §6 the `#/routines/runs` route (`RoutinesTab`), the page tabs, `RunsTab` and the pure `routinesModel`,
+  `RoutineRunsMark` and the sidebar's Routines row, `routinesStore.runsFilter`, the back stack skipping tab switches, `isRoutineSession`
+  in the sidebar, Home and project overview lists (Mission Control unchanged), and the mock's dedicated routine conversation. DESIGN R1
+  and §6.11.
+- **A routine can add a project.** The dialog's Project select offers the recent repositories that are not projects yet ("On this Mac"),
+  "Choose a folder…" and "Clone a repository…"; a folder is added only when the routine is created or saved. §6 the dialog's project
+  select, `SelectOption.group` / `onSelect` (open list only), `Select.triggerRef`, `Dialog.onCloseAutoFocus`, and `NewWorkspaceDialog`'s
+  `initialMode` / `onCreated` / `lockMode` / `onCloseAutoFocus`; §5.13 recent repositories are realpaths. DESIGN §6.11.
+- **No new IPC channel**, and the phone is untouched: `apps/mobile` still lists a run under its project (§5.17).
+
+### 9.17 Ultracode is one of the effort choices, and the CLI pin moves to 2.1.280
+- **Ultracode joins the list it belongs to.** Owner feedback: ultracode should be an option among the effort levels, not a switch beside
+  them. The effort control is now one control of seven choices — Default · Low · Medium · High · Extra high · Max · **Ultracode** — on the
+  Mac and on the phone alike (a segmented radiogroup at the time; §9.18 made the Mac's a dragger). Nothing underneath changed: a pick is still the pair `Conversation.effort` + `Conversation.ultracode`, and
+  `'ultracode'` is never sent as an effort level. §2 the `ultracode` field's note; §5.8 the pure `EffortChoice` helpers in `shared/effort.ts`
+  (`ULTRACODE_CHOICE`, `isUltracodeChoice`, `effortChoiceLabel`, `effortChoiceDescription`, `effortChoiceState`, `effortChoiceOf`), the
+  CLI's effort/ultracode coupling and the **ordered pick** it forces (ultracode → xhigh then on; a level → off first, then the level); §6 the
+  Model & effort popover's Ultracode choice, `sessionStore.setEffortChoice`, `lib/effort.effortChoice`, the palette's `set-effort:ultracode`
+  in place of "Toggle ultracode", and the New session popover's pick (`effort` on `create` plus `setUltracode` for Ultracode); §7 the fake
+  CLI now reproduces the coupling instead of treating the two flags as independent. The phone's half is
+  `apps/mobile/src/session/controls.ts` (`currentEffortChoice`, `effortOptions`, `effortPickSteps`) feeding `EffortSheet` /
+  `SessionControls`. DESIGN §4 · §6.17, REMOTE.md §9. **No new IPC channel:** the same `conversations.setEffort` and
+  `conversations.setUltracode`, in a defined order.
+- **The pinned CLI moves 2.1.273 → 2.1.280** (`@anthropic-ai/claude-agent-sdk` 0.3.273 → 0.3.280) for Opus 5.5. No app code needed
+  changing: the CLI's five selectable model `value`s are unchanged, so Opus 5.5 arrives as `resolvedModel` / `description` content on the
+  `default` and `opus[1m]` rows, and MuxCode takes its model list from the initialize probe. §1 the version line. technical-findings.md says
+  which facts were re-verified on 2.1.280 and which still stand on 2.1.273; TF 5.10 is promoted to [R] and gains the coupling, TF 5.6 gains
+  the 2.1.280 `initialize` keys, capabilities and new subtypes, and TF 4.3 the now-required `limits[].severity` / `is_active`.
+
+### 9.18 The effort control becomes a dragger, and the CLI's coupling is read back
+- **Effort is a scale, so it gets a scale.** Owner feedback on §9.17: "we can also use a dragger instead of pills for the stuff", and "for
+  ultra, why can't we have a nice animation or ui for that bit? similar to how Claude Code does for its own?" — Claude Code's own CLI lists
+  ultracode among the effort levels and shimmers the keyword. The seven pills are now
+  one `role="slider"` thumb over seven stops (`renderer/src/components/session/EffortControl.tsx`, same export, both callers unchanged in
+  their contract), with the snapping arithmetic in a pure helper, `session/effortTrack.ts` (`stopFraction`, `stopAtPoint`, `stepStop`,
+  `edgeStop`), tested without a DOM. Pointer drag with `setPointerCapture`, arrows/Home/End over the **enabled** stops with no wrap, one tab
+  stop, `aria-value*` counted over the enabled stops and `aria-valuetext` the choice's full name; levels the model lacks are dimmed ticks the
+  thumb skips, each naming its reason on hover. Nothing is abbreviated any more — the control draws its own header row (`heading` prop) with
+  the current choice's full name opposite the label, and only the track's two ends are printed — so "Med" / "X-high" / "Ultra" are gone.
+  §6 the control's props and a11y; DESIGN §4, §6.4 (the New session popover uses the same control with its `FieldLabel` as `heading`).
+- **Ultracode is the one thing in the app that animates.** While it is the current choice the filled track, the thumb and the value label
+  carry `mux-sheen` through the new `sheen-fill` / `sheen-text` utilities (`renderer/src/styles/globals.css`): a `primary` → `purple`
+  gradient swept 3.2 s linear infinite, the `-text` tones clipped to the glyphs for the label. The base `prefers-reduced-motion` rule clamps
+  every animation to 1 ms, which would make an infinite sweep flicker, so an unlayered media rule drops `animation-name` and pins
+  `background-position` — the result is a legible static gradient, never a blank clipped label. DESIGN §2 (the one two-hue paint), §4, §7.
+- **The phone keeps its list.** A bottom sheet is thumb-sized rows; a 4 px rail is not. `EffortSheet` / `session/controls.ts` are unchanged
+  in shape — same seven choices, same order, same `effortPickSteps`. DESIGN §6.17, REMOTE.md §7.
+- **`syncEffort` now follows the CLI's coupling instead of going stale.** A sent `apply_flag_settings { effortLevel }` at any level but
+  `'xhigh'` turns session ultracode off (TF 5.10), so when the request is made while ultracode was on, `SessionManager` clears
+  `Conversation.ultracode` + `live.state.ultracode.requested` and reads `applied.ultracode` out of the **same** `get_settings` that reads the
+  applied level (`readAppliedEffort(live, proc, { ultracode })` sharing `setAppliedUltracode` with `readAppliedUltracode`) — one round-trip,
+  and byte for byte the old path when ultracode was already off. §5.8 the `setEffort` bullet. **No new IPC channel.**
+- **`/effort` is the same pick as the control.** `shared/slashCommands.ts`'s `NativeSlash` effort variant carries an `EffortChoice`, so
+  `/effort ultracode` is accepted (as the CLI's own `/effort` list has it) and a typed level runs the ordered pick: the desktop composer
+  through `sessionStore.setEffortChoice`, the phone through `effortPickSteps`. The phone also hands `EffortSheet` the applied ultracode
+  (`live.ultracode.applied`) beside the applied effort. §5.8, §6 the composer bullet; DESIGN §4; REMOTE.md §7.
+- **Two version words caught up with the 2.1.280 pin:** `shared/protocol.ts`'s `apply_flag_settings` comment no longer claims a `response {}`
+  reply (the success reply carries no `response` member — read what it applied with `get_settings`, TF 5.6), and CLAUDE.md's TF line names
+  2.1.280.
+- **A clean continuation now starts empty.** `continueOn`'s `clean` mode no longer invents `"Let's continue working on this project."` when
+  the owner typed nothing: `firstText` is `string | undefined`, the target spawns idle and `CLEAN_START_PROMPT` is gone. The mode promised
+  "don't pass any previous conversation context" while MuxCode wrote the first line of it; §5.8d rule 6 always said why that was wrong, and
+  it now applies across accounts as well as within one. Two things move with it: `continueOn` emits state itself after the spawn (nothing
+  else does, once `writeUser` may not run), and `rename_session` goes out **before** any first message rather than after — the race
+  `clearContext` was already written to avoid, closed for all three modes. `CONTINUE_PROMPT` is untouched: it is a different constant with
+  two live jobs (a fork's resume frame, and the scheduled resume after a limit) plus synthetic-message detection in the shared reducer.
+  §5.8d rule 6, §5.16.
+- **The agent browser stops taking the owner's focus.** Chrome used to come to the front twice per session — once when it launched, once
+  per tab — which made the agent browser unusable next to anything else on the Mac. §5.19 now launches with `--no-startup-window` and no
+  start page, asks for the download folder on a browser-level CDP session instead of making a page to carry it, creates every tab with
+  `Target.createTarget {background: true}` matched back by target id, and drops `select_tab`'s `bringToFront()`. Measured on Chrome 153:
+  the frontmost app is unchanged through launch, tab creation and navigation, in both headless and headed profiles. Headless profiles also
+  gain `--window-size=1280,900`, fixing a 756×469 viewport they had been browsing with. No change to the profile folder, the keychain mode
+  or any flag that carries the owner's sign-ins (TF 5.14).
+- **A Browser tab, so the agent's pages are visible without a Chrome in the way.** §5.19a: `browser.watch` / `browser.unwatch` start and
+  stop a CDP screencast of the session's current tab, and `browser.view` / `browser.frame` carry it to a canvas in the new Browser tab
+  (⌘7). It is a mirror, not an embedded browser — the sign-ins that make the agent browser worth having live in the real Chrome's profile,
+  and an Electron view would have none of them. Read-only in this phase, and never sent to a paired device (REMOTE.md §1.4). Two ordering
+  bugs surfaced building it and are fixed: `BrowserSession.openTab` set `current` after `track` announced the change, and `selectTab` never
+  announced at all — so anything following "which tab is current" was one step behind, or not told.
+- **The mirror gets a right-panel dock (⌘⇧J), beside the terminal's.** §5.19a, §6.1: `RightPanel` nests a second vertical `SplitPane`
+  so Changes, the browser dock and the terminal dock stack, each collapsing to its own header row and each stepping aside on its own
+  session tab. `BrowserTab` became `BrowserView` with a `variant`, like `TerminalView`. Two defects surfaced building it, both now fixed
+  and both about the same thing — a screencast has no "send me the current picture": attaching to a still page produced no frame at all,
+  and a second surface opening onto an already-running mirror produced none either. Every attach now primes one with a screenshot.
+  `browserStore`'s watch is reference counted with a 250 ms grace, so a tab-to-dock handover does not stop the stream.

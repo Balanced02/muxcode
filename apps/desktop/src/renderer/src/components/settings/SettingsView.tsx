@@ -2,7 +2,7 @@
 // Claude Code binary (source, versions, warning) · usage polling + warning threshold · safety (cross-organisation confirmation) ·
 // defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · browser ·
 // notifications (DESIGN §6.16, settings.notifications) ·
-// remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance ·
+// remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance (theme, text size) ·
 // about (version, data folder) + re-run setup.
 
 import { FolderOpen, FolderPlus, RefreshCw, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
@@ -10,6 +10,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { AppSettings, PermissionMode } from '@shared/models';
 import { CHROME_EXTENSION_URL } from '@shared/chrome';
 import { ALL_MODES, DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
+import { DEFAULT_UI_SCALE, ZOOM_STEPS, zoomPercent } from '@shared/zoom';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { tildify } from '../../lib/format';
@@ -29,6 +30,7 @@ import { BackButton } from '../layout/BackButton';
 import { BrowserProfilesSection } from './BrowserProfilesSection';
 import { NotificationsSection } from './NotificationsSection';
 import { RemoteSection } from './RemoteSection';
+import { StorageSection } from './StorageSection';
 
 const FIRST_AVAILABLE = '__first_available__';
 
@@ -157,6 +159,8 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
 
         <RemoteSection />
 
+        <StorageSection />
+
         <Section title="Appearance">
           <Row label="Theme" description="System follows the macOS appearance. Light and Dark keep MuxCode in one theme.">
             <SegmentedControl<AppSettings['theme']>
@@ -168,6 +172,15 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
                 { value: 'light', label: 'Light' },
                 { value: 'dark', label: 'Dark' },
               ]}
+            />
+          </Row>
+          <Row label="Text size" description="Scales the whole interface, not just the text. ⌘+ and ⌘− step it; ⌘0 returns to 100%.">
+            <Select
+              className="w-[180px]"
+              aria-label="Text size"
+              value={String(settings.uiScale ?? DEFAULT_UI_SCALE)}
+              onValueChange={(v) => void useAppStore.getState().setUiScale(Number(v))}
+              options={withCurrent(ZOOM_STEPS, settings.uiScale ?? DEFAULT_UI_SCALE).map((s) => ({ value: String(s), label: zoomPercent(s) }))}
             />
           </Row>
         </Section>

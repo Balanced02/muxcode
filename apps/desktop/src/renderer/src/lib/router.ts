@@ -2,7 +2,7 @@
 // Query params live after '?' inside the hash (`#/home?mock=limited&theme=light`); a plain `?mock=` in location.search is read too.
 // `mock` and `theme` are sticky: navigate() keeps them so a reload stays on the same scenario/theme.
 
-export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'agents', 'terminal'] as const;
+export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'agents', 'terminal', 'browser'] as const;
 export type SessionTab = (typeof SESSION_TABS)[number];
 
 export type Route =
@@ -13,12 +13,15 @@ export type Route =
   | { name: 'handoff'; conversationId: string; toAccountId: string }
   | { name: 'mission' }
   | { name: 'accounts' }
-  | { name: 'routines' }
+  | { name: 'routines'; tab?: RoutinesTab }
   | { name: 'settings' }
   | { name: 'gallery' }
   | { name: 'notFound'; path: string };
 
 export type RouteName = Route['name'];
+
+/** The Routines page's second tab (§6): `#/routines` is the Routines tab, `#/routines/runs` the Runs tab. */
+export type RoutinesTab = 'runs';
 
 /** Query params after '?'. Known keys are typed; anything else is kept as a string. */
 export interface RouteQuery {
@@ -99,9 +102,11 @@ function matchParts(parts: string[], raw: string): Route {
       if (b === 'handoff' && c && rest.length === 0) return { name: 'handoff', conversationId: a, toAccountId: c };
       return notFound(raw);
     }
+    case 'routines':
+      if (parts.length === 1) return { name: 'routines' };
+      return parts.length === 2 && a === 'runs' ? { name: 'routines', tab: 'runs' } : notFound(raw);
     case 'mission':
     case 'accounts':
-    case 'routines':
     case 'settings':
     case 'gallery':
       return parts.length === 1 ? { name: head } : notFound(raw);
@@ -122,7 +127,8 @@ export function formatRoute(route: Route, query?: RouteQuery): string {
     case 'workspace': path = `/w/${e(route.projectId)}`; break;
     case 'session': path = route.tab === 'chat' ? `/s/${e(route.conversationId)}` : `/s/${e(route.conversationId)}/${route.tab}`; break;
     case 'handoff': path = `/s/${e(route.conversationId)}/handoff/${e(route.toAccountId)}`; break;
-    case 'mission': case 'accounts': case 'routines': case 'settings': case 'gallery': path = `/${route.name}`; break;
+    case 'routines': path = route.tab === 'runs' ? '/routines/runs' : '/routines'; break;
+    case 'mission': case 'accounts': case 'settings': case 'gallery': path = `/${route.name}`; break;
     case 'notFound': path = route.path.startsWith('/') ? route.path : `/${route.path}`; break;
   }
   return `#${path}${formatQuery(query)}`;

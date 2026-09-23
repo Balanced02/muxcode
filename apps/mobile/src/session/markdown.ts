@@ -2,8 +2,11 @@
 //
 // The renderer has a full Markdown component built on remark and shiki. Neither belongs on a phone: shiki ships megabytes of
 // grammars and remark's plugin chain costs more per delta than the layout it feeds. What the transcript actually uses is a
-// short list — headings, fenced code, bullets, numbered steps, quotes, rules, and inline code and emphasis — so this is a
-// block splitter for exactly that, and everything it does not know stays plain text rather than being mangled.
+// short list — headings, fenced code, bullets, numbered steps, quotes, rules, tables, and inline code and emphasis — so this is
+// a block splitter for exactly that, and everything it does not know stays plain text rather than being mangled.
+//
+// Tables are here because "stays plain text" was the wrong answer for them: a GFM table that is not parsed does not degrade to
+// prose, it degrades to a screenful of pipes and dashes, which is how it looked on the phone until this was written.
 //
 // The one rule that matters for a streaming reply: an **unclosed** fence is still a code block. Claude writes the opening
 // ``` several hundred milliseconds before the closing one, and a splitter that waited for the pair would reflow the whole
@@ -17,7 +20,11 @@ export type MarkdownBlock =
   | { kind: 'bullet'; marker: string; spans: InlineSpan[]; depth: number }
   | { kind: 'quote'; spans: InlineSpan[] }
   | { kind: 'code'; language?: string; text: string; open: boolean }
+  | { kind: 'table'; align: Align[]; header: InlineSpan[][]; rows: InlineSpan[][][] }
   | { kind: 'rule' };
+
+/** A table column's alignment, from the colons in the `|:--:|` row. */
+export type Align = 'left' | 'center' | 'right';
 
 export type InlineSpan =
   | { kind: 'text'; text: string }
@@ -110,10 +117,71 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
       continue;
     }
 
+    // A GFM table: a header row, then a `|---|` row with the same number of columns. It has to be tested before the paragraph
+    // fallback below, which is what used to swallow the pipes and render them literally.
+    if (line.includes('|') && i + 1 < lines.length) {
+      const align = parseAlignRow(lines[i + 1]!);
+      const header = splitRow(line);
+      if (align && header.length > 0 && align.length === header.length) {
+        flush();
+        const rows: InlineSpan[][][] = [];
+        let j = i + 2;
+        for (; j < lines.length; j++) {
+          const next = lines[j]!;
+          if (next.trim() === '' || !next.includes('|')) break;
+          const cells = splitRow(next);
+          // Short rows are padded and long ones truncated: GFM says so, and it is what keeps the grid rectangular on a phone,
+          // where a ragged row would read as a rendering bug rather than as the author's.
+          rows.push(Array.from({ length: align.length }, (_, k) => parseInline(cells[k] ?? '')));
+        }
+        i = j - 1;
+        blocks.push({ kind: 'table', align, header: header.map((c) => parseInline(c)), rows });
+        continue;
+      }
+    }
+
     paragraph.push(line);
   }
   flush();
   return blocks;
+}
+
+/** Splits a table row on unescaped pipes, dropping the empty cell a leading or trailing pipe produces. */
+function splitRow(line: string): string[] {
+  const cells: string[] = [];
+  let cur = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === '\\' && line[i + 1] === '|') {
+      cur += '|';            // `\|` is a literal pipe in a cell, not a column break
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur);
+  if (cells.length > 0 && cells[0]!.trim() === '') cells.shift();
+  if (cells.length > 0 && cells[cells.length - 1]!.trim() === '') cells.pop();
+  return cells.map((c) => c.trim());
+}
+
+/** The `|---|:--:|` row, which is what makes the line above it a header rather than a sentence with pipes in it. */
+function parseAlignRow(line: string): Align[] | undefined {
+  if (!line.includes('-')) return undefined;
+  const cells = splitRow(line);
+  if (cells.length === 0) return undefined;
+  const align: Align[] = [];
+  for (const cell of cells) {
+    const m = /^(:?)-+(:?)$/.exec(cell);
+    if (!m) return undefined;
+    align.push(m[1] && m[2] ? 'center' : m[2] ? 'right' : 'left');
+  }
+  return align;
 }
 
 function depthOf(indent: string): number {

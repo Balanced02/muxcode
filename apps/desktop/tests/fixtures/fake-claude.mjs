@@ -48,9 +48,13 @@
 //   carries no effort field on stream-json (like the real CLI).
 //
 // Ultracode (SDK Settings.ultracode = xhigh effort + standing workflow orchestration; session-scoped): control request
-//   apply_flag_settings { settings: { ultracode } } (true = on; null = off keeping the current effort). Enabling it is rejected with a
+//   apply_flag_settings { settings: { ultracode } } (true = on; null/false = off keeping the current effort). Enabling it is rejected with a
 //   control_response error, text "ultracode is not available" (code ultracode_unavailable), when FAKE_CLAUDE_ULTRACODE_UNAVAILABLE is set
 //   (workflows/model not allowed on the account); turning it off always succeeds. get_settings reports applied.ultracode = the current state.
+//   The two flags are COUPLED, verified on 2.1.280: ultracode *is* xhigh, so enabling it forces the session level to xhigh (whatever
+//   --effort or an earlier request set), and applying any other valid effortLevel — including null, the model default — turns ultracode
+//   off. effortLevel 'xhigh' leaves it on, an unknown level changes neither, and { ultracode: true } in the same request wins over an
+//   effortLevel beside it. Hosts therefore order a pick: ultracode → xhigh then on; a level → off then the level (ARCHITECTURE §5.8).
 //   .fake-subscription  subscription type string
 //   .fake-logged-out    marker: treat the profile as signed out
 //
@@ -2455,19 +2459,24 @@ function streamJsonMode(args) {
       case 'apply_flag_settings': {
         const settings = req.settings && typeof req.settings === 'object' ? req.settings : {};
         recordFlagSettings(settings);   // FAKE_CLAUDE_FLAGS_LOG: capture the exact wire shape (e.g. { ultracode: true } vs { ultracode: null })
-        if ('effortLevel' in settings) {
-          if (settings.effortLevel === null) S.effortLevel = null;
-          else if (isEffort(settings.effortLevel)) S.effortLevel = settings.effortLevel;   // an unknown value is ignored (2.1.273)
-        }
         if ('ultracode' in settings) {
-          // Session ultracode (SDK Settings.ultracode = xhigh effort + workflow orchestration): true enables, null turns it off keeping
-          // the current effort. Enabling is rejected ("ultracode is not available", code ultracode_unavailable) when the account/workflows
-          // don't allow it (FAKE_CLAUDE_ULTRACODE_UNAVAILABLE), matching the real CLI; turning it off always succeeds.
+          // Session ultracode (SDK Settings.ultracode = xhigh effort + workflow orchestration): true enables, null/false turns it off
+          // keeping the current effort. Enabling is rejected ("ultracode is not available", code ultracode_unavailable) when the
+          // account/workflows don't allow it (FAKE_CLAUDE_ULTRACODE_UNAVAILABLE), matching the real CLI; turning it off always succeeds.
           if (settings.ultracode === true) {
             if ((env.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE || '').trim()) return failure(id, 'ultracode is not available');
             S.ultracode = true;
+            S.effortLevel = 'xhigh';   // ultracode IS xhigh: enabling it raises the session level whatever it was (2.1.280)
           } else {
             S.ultracode = false;   // null (or false) = off
+          }
+        }
+        // Ultracode enabled in THIS request wins over an effortLevel beside it (2.1.280); otherwise a valid level applies, and any
+        // level but 'xhigh' — including null, the model default — also turns ultracode off. An unknown value changes neither.
+        if ('effortLevel' in settings && settings.ultracode !== true) {
+          if (settings.effortLevel === null || isEffort(settings.effortLevel)) {
+            S.effortLevel = settings.effortLevel === null ? null : settings.effortLevel;
+            if (settings.effortLevel !== 'xhigh') S.ultracode = false;
           }
         }
         return success(id, {});

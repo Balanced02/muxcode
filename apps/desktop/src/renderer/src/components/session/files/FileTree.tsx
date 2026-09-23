@@ -469,7 +469,7 @@ function FileRow({ entry, depth, expanded, loading, selected, showDir, decoratio
       className={cn(
         'flex h-[26px] w-full min-w-0 items-center gap-1.5 rounded-[6px] pr-2 text-left text-[12.5px] transition-colors duration-150',
         selected ? 'bg-surface-3 text-text' : 'text-text-2 hover:bg-surface-2 hover:text-text',
-        entry.ignored && 'opacity-55',
+        entry.ignored && 'opacity-70',
       )}
       style={{ paddingLeft: 6 + depth * 14 }}
     >

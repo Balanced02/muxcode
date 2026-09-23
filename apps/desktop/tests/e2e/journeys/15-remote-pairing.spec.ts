@@ -189,6 +189,8 @@ async function showACode(from: 'button' | 'again'): Promise<{ url: string; attem
   await expect(page.getByTestId('remote-pair-dialog')).toBeVisible();
   await expect(page.getByTestId('remote-qr').locator('svg')).toBeVisible();
   const url = await pairingUrlFromQr(page);
+  // The copyable fallback and the QR are one string, so the owner can never paste a link the camera would not have read.
+  expect((await page.getByTestId('remote-pair-url').textContent())?.trim()).toBe(url);
   const state = await remoteState();
   expect(state.pairing?.attemptId).toBeTruthy();
   return { url, attemptId: state.pairing!.attemptId };

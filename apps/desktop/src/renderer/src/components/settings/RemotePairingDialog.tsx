@@ -1,6 +1,8 @@
 // Settings › Remote control › Pair a device (docs/REMOTE.md §4.1–§4.2, DESIGN §6.15).
 //
-// Two steps, and the split between them is the whole security argument. Step 1 shows a QR of the invite and a 90-second countdown.
+// Two steps, and the split between them is the whole security argument. Step 1 shows a QR of the invite, a 90-second countdown, and
+// the same invite as a copyable link for a camera that cannot read the code — a link, never a bare address, because pairing needs the
+// Mac's static key and the one-time psk and those exist only in the link (§4.1).
 // Step 2 comes when a device has driven the pairing handshake to completion: the Mac shows **who is asking** — the name, the
 // platform and the address it connected from — and asks the owner to **type** the six digits their phone is displaying.
 //
@@ -14,13 +16,14 @@
 // which ends the window, since §4.1 only allows one while the owner is standing at the Mac with this open.
 
 import { QRCodeSVG } from 'qrcode.react';
-import { ShieldAlert, TriangleAlert } from 'lucide-react';
+import { Check, Copy, ShieldAlert, TriangleAlert } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { api } from '../../lib/api';
 import { useRemoteStore } from '../../state/remoteStore';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
 import { Spinner } from '../ui/Spinner';
-import { addressLabel, formatCountdown, pairingUrlFor, useNow } from './remoteModel';
+import { formatCountdown, pairingUrlFor, useNow } from './remoteModel';
 
 export const SAS_LENGTH = 6;
 /** DESIGN §6.15: about 240 px, with the four-module quiet zone the spec requires, on white in both themes so it always scans. */
@@ -137,7 +140,7 @@ export function RemotePairingDialog({ open, onOpenChange }: { open: boolean; onO
             onSubmit={() => void confirm()}
           />
         ) : (
-          <QrStep url={pairingUrlFor(invite.url, host, port)} address={addressLabel(host, port)} remaining={remaining} />
+          <QrStep url={pairingUrlFor(invite.url, host, port)} remaining={remaining} />
         )}
       </div>
     </Dialog>
@@ -146,7 +149,37 @@ export function RemotePairingDialog({ open, onOpenChange }: { open: boolean; onO
 
 // ---- steps ---------------------------------------------------------------------------------------------------------------------
 
-function QrStep({ url, address, remaining }: { url: string; address: string; remaining: number }) {
+/** How long "Copied" stays on the button. Long enough to be read, short enough that the dialog is not still claiming it later. */
+const COPIED_FOR_MS = 1_800;
+
+/**
+ * Step 1. The QR is the path; the link under it is the fallback for a camera that cannot read the code — and it is the *same*
+ * string, `pairingUrlFor` called once above, so what the owner copies and what the camera reads can never drift apart.
+ *
+ * It is a link and not an address on purpose. An address alone cannot pair: the handshake needs this Mac's static key (which the
+ * phone pins, and which is what makes a machine in the middle pointless) and the one-time psk, and both of those live only in the
+ * link. The phone's manual entry refuses a bare `host:port` for exactly that reason, so offering one here would send the owner
+ * down a path the phone will close. The address on its own belongs to the already-paired case, and it is on screen behind this
+ * dialog, on the listener's state line.
+ */
+function QrStep({ url, remaining }: { url: string; remaining: number }) {
+  // 'failed' is a real outcome: a clipboard write can be refused, and a button that says "Copied" when nothing was copied sends
+  // the owner to paste an old link into their phone.
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const copy = async () => {
+    clearTimeout(timer.current);
+    try {
+      await api.app.copyText(url);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
+    timer.current = setTimeout(() => setCopyState('idle'), COPIED_FOR_MS);
+  };
+
   return (
     <>
       <div className="flex flex-col items-center gap-3">
@@ -158,14 +191,36 @@ function QrStep({ url, address, remaining }: { url: string; address: string; rem
           Scan it with MuxCode on your phone. This code works for <span className="tabular font-medium text-text">{formatCountdown(remaining)}</span>.
         </p>
       </div>
-      {address && (
-        <p className="text-center text-[11.5px] text-text-3">
-          Or type <span className="selectable font-mono text-[11.5px] text-text-2">{address}</span> into the app on your phone.
+      <div data-testid="remote-pair-link" className="flex flex-col gap-2 rounded-control border border-border-soft bg-surface-2 px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[12px] font-medium text-text-2">If the camera can't read it</span>
+          <Button
+            data-testid="remote-copy-link"
+            variant="ghost"
+            size="sm"
+            icon={copyState === 'copied' ? Check : Copy}
+            onClick={() => void copy()}
+          >
+            {copyState === 'copied' ? 'Copied' : copyState === 'failed' ? "Couldn't copy" : 'Copy link'}
+          </Button>
+        </div>
+        <p className="text-[11.5px] leading-relaxed text-text-3">
+          Paste this link into MuxCode on your phone, under <span className="font-medium text-text-2">Pair a device › Enter the code's
+          link</span>. It is the same code the camera reads, written out. An address on its own cannot pair — that field is in the
+          phone's Settings, for moving a phone you have already paired to a new address.
         </p>
-      )}
+        <code
+          data-testid="remote-pair-url"
+          className="selectable block max-h-[76px] overflow-y-auto rounded-control border border-border bg-inset px-2 py-1.5 font-mono text-[11px] leading-[17px] break-all text-text-2"
+        >
+          {url}
+        </code>
+      </div>
       <p className="rounded-control border border-border-soft bg-surface-2 px-3 py-2.5 text-[11.5px] leading-relaxed text-text-3">
         Don't show this code on a screen share, and don't pair on a network you don't control. It only works on this network, and only
-        for the next minute and a half.
+        for the next minute and a half. The link carries this Mac's key and a one-time secret, so copying it hands both to the
+        clipboard, where every app on this Mac can read them — copy it when the phone is ready to paste, and it is spent either way
+        when the code runs out.
       </p>
     </>
   );

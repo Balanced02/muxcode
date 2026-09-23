@@ -147,7 +147,7 @@ describe('losing the Mac', () => {
       await settle(20);
     }
     expect(dead.store.getState().machine.phase).toBe('offline');
-    expect(dead.store.getState().copy.title).toMatch(/not listening|not on this network/i);
+    expect(dead.store.getState().copy.title).toMatch(/failed straight away|could not be reached/i);
     expect(dead.store.getState().copy.detail).toBeTruthy();
   });
 
@@ -288,5 +288,35 @@ describe('the stream', () => {
     expect(signals).toContain('items');
     // The subscription is per-connection state on the Mac, so the phone re-sends it rather than assuming it survived.
     expect(mac.last?.received.some((f) => f.t === 'sub' && f.focus === 'c1')).toBe(true);
+  });
+
+  it('announces `welcome`, which is the only thing that starts a cold sync', async () => {
+    const signals: string[] = [];
+    const mac = new FakeMac();
+    const h = harness({ mac, deps: { onSignal: (s) => signals.push(s.type) } });
+    await paired(h);
+
+    // The regression this pins: the connection raises `welcome` during the handshake, while `connection` is still the socket this one
+    // is replacing, so `onSignal`'s dying-socket guard drops it — correctly, and every time. It has to be announced from
+    // `adoptConnection` instead. Without it `dataStore.sync()` never runs, `projects.summaries()` is never called, and the Sessions
+    // list has no populating path but a `summaries.changed` that a quiet Mac never sends.
+    expect(signals).toContain('welcome');
+    // ...and it is announced only once the link is usable, so a listener that calls straight back finds one.
+    expect(h.store.getState().api()).toBeDefined();
+  });
+
+  it('announces it again on a reconnect, so a phone that dropped rebuilds its lists', async () => {
+    const signals: string[] = [];
+    const mac = new FakeMac();
+    const h = harness({ mac, deps: { onSignal: (s) => signals.push(s.type) } });
+    await paired(h);
+    signals.length = 0;
+
+    mac.last?.close(REMOTE_CLOSE.IDLE);
+    await settle(10);
+    h.timers.run();
+    await settle(30);
+
+    expect(signals).toContain('welcome');
   });
 });

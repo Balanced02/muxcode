@@ -1,4 +1,5 @@
 // Pure sidebar logic (DESIGN §0 R1): session status marks, search across projects, per-group sort and the "Show N more" slice.
+// A routine's run sessions (`Conversation.routineId`, §5.17) are listed on the Routines page's Runs tab, never in their project's group.
 // Kept free of React so the rules are unit-tested directly (tests/unit/renderer/home/sidebarModel.test.ts).
 
 import type { Account, Project, SessionSummary } from '@shared/models';
@@ -38,6 +39,12 @@ export function sessionMark(s: SessionSummary): SessionMarkKind {
 }
 
 const MARK_RANK: Readonly<Record<SessionMarkKind, number>> = { awaiting: 0, limited: 1, running: 2, worktree: 3, idle: 3 };
+
+/**
+ * A session a routine's run created (§5.17). It is listed on the Routines page's Runs tab (routines/routinesModel.ts), not in its
+ * project's group, the project overview or Home's project list, and it never makes its project the default for New session.
+ */
+export const isRoutineSession = (s: SessionSummary): boolean => !!s.conversation.routineId;
 
 /** Lower-cased, whitespace-separated search tokens ('' → none). */
 export function queryTokens(query: string): string[] {
@@ -83,14 +90,14 @@ export interface BuildGroupsInput {
 
 /**
  * Project groups in store order (stable: projects are listed in the order they were added). While searching, groups without a match
- * are dropped; otherwise every project is listed, even without sessions.
+ * are dropped; otherwise every project is listed, even without sessions. Archived and routine sessions are never in a group.
  */
 export function buildGroups({ projects, summaries, accounts, query = '', groupQueries = {}, sorts = {} }: BuildGroupsInput): SidebarGroup[] {
   const tokens = queryTokens(query);
   const alias = (id: string | undefined) => accounts.find((a) => a.id === id)?.alias ?? '';
   const byProject = new Map<string, SessionSummary[]>();
   for (const s of summaries) {
-    if (s.conversation.archived) continue;
+    if (s.conversation.archived || isRoutineSession(s)) continue;
     const list = byProject.get(s.conversation.projectId) ?? [];
     list.push(s);
     byProject.set(s.conversation.projectId, list);
@@ -118,13 +125,16 @@ export function visibleSessions(sessions: SessionSummary[], o: { expanded?: bool
   return { shown, hidden: sessions.length - shown.length };
 }
 
-/** The project a bare "New session" should use: the selected one, else the one with the latest session activity. */
+/**
+ * The project a bare "New session" should use: the selected one, else the one with the latest session activity. A routine's run is
+ * not the owner's activity: a routine running every hour must not make its project the default.
+ */
 export function mostRecentProjectId(projects: Project[], summaries: SessionSummary[], selectedProjectId?: string): string | undefined {
   if (selectedProjectId && projects.some((p) => p.id === selectedProjectId)) return selectedProjectId;
   let best: { id: string; at: number } | undefined;
   for (const p of projects) {
     let at = p.lastOpenedAt ?? p.addedAt;
-    for (const s of summaries) if (s.conversation.projectId === p.id) at = Math.max(at, s.conversation.updatedAt);
+    for (const s of summaries) if (s.conversation.projectId === p.id && !isRoutineSession(s)) at = Math.max(at, s.conversation.updatedAt);
     if (!best || at > best.at) best = { id: p.id, at };
   }
   return best?.id;

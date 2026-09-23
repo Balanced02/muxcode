@@ -73,9 +73,14 @@ describe('preload window.mux', () => {
     await mux.conversations.continueOn('conv-1', 'acc-claude', { mode: 'summary', acknowledgeCrossOrg: true });
     expect(electron.invoke).toHaveBeenLastCalledWith('conversations:continueOn', 'conv-1', 'acc-claude', { mode: 'summary', acknowledgeCrossOrg: true });
     // the agent browser group (§5.19) is a group like the others
-    expect(Object.keys(mux.browser).sort()).toEqual(['chrome', 'createProfile', 'openProfile', 'profiles', 'removeProfile', 'statuses', 'stopProfile', 'updateProfile']);
+    expect(Object.keys(mux.browser).sort()).toEqual([
+      'chrome', 'createProfile', 'openProfile', 'profiles', 'removeProfile', 'setWindowVisible', 'statuses', 'stopProfile', 'unwatch',
+      'updateProfile', 'watch',
+    ]);
     await mux.browser.createProfile({ name: 'Harbor tools', showWindow: false });
     expect(electron.invoke).toHaveBeenLastCalledWith('browser:createProfile', { name: 'Harbor tools', showWindow: false });
+    await mux.browser.setWindowVisible('profile-1', false);
+    expect(electron.invoke).toHaveBeenLastCalledWith('browser:setWindowVisible', 'profile-1', false);
     await mux.conversations.setBrowserProfile('conv-1', null);
     expect(electron.invoke).toHaveBeenLastCalledWith('conversations:setBrowserProfile', 'conv-1', null);
   });

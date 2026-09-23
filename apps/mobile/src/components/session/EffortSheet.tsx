@@ -1,24 +1,20 @@
-// Reasoning effort, and ultracode (ARCHITECTURE §5.8 effort, @shared/effort).
+// Reasoning effort, ultracode included (ARCHITECTURE §5.8 effort, DESIGN §6.1, @shared/effort).
 //
-// The two share a sheet because they are one decision: ultracode *is* xhigh effort plus standing workflow orchestration, so a
-// model that cannot do xhigh cannot do ultracode either. `supportsUltracode` is the shared check, not a phone-side guess.
+// One list rather than a list and a switch under it: ultracode *is* xhigh effort plus standing workflow orchestration, so it is
+// the last choice beside the levels and not a second setting to keep in step with them. A pick still moves the two values the
+// app stores and travels the two channels the wire has — `session/controls` plans that (`effortOptions`, `effortPickSteps`),
+// which is where the rules are asserted too, since this runner does not render React Native.
 //
 // The levels offered are the ones the session's own model accepts (`supportedLevelsFor`), so the sheet never shows a level the
 // CLI would silently downgrade — which on a phone would look like a control that did not take.
 
-import { useState } from 'react';
-import { StyleSheet, Switch, View } from 'react-native';
-
-import {
-  DEFAULT_MODEL_VALUE, effortDescription, effortLabel, findModelInfo, supportedLevelsFor, supportsUltracode,
-} from '@shared/effort';
+import { effortLabel, supportedLevelsFor, type EffortChoice } from '@shared/effort';
 import type { AccountModel, EffortLevel } from '@shared/models';
 
-import { useTheme } from '../../theme';
 import { Text } from '../Text';
 import { CapabilityNote, OptionRow } from '../sheets/OptionRow';
 import { Sheet } from '../sheets/Sheet';
-import type { ControlState } from '../../session/controls';
+import { effortOptions, effortPickSteps, type ControlState } from '../../session/controls';
 
 export interface EffortSheetProps {
   open: boolean;
@@ -31,6 +27,8 @@ export interface EffortSheetProps {
   /** `LiveSessionState.effort.applied`: what the CLI says it actually sends, after org caps and model downgrades. */
   applied?: EffortLevel | null;
   ultracode?: boolean;
+  /** `LiveSessionState.ultracode.applied`: the ultracode the CLI reports, which beats the stored request when it is known. */
+  appliedUltracode?: boolean;
   effortControl: ControlState;
   ultracodeControl: ControlState;
   onPickEffort(level: EffortLevel | null): Promise<void>;
@@ -39,19 +37,23 @@ export interface EffortSheetProps {
 }
 
 export function EffortSheet({
-  open, onClose, models, model, effort, applied, ultracode, effortControl, ultracodeControl, onPickEffort, onSetUltracode, onNotice,
+  open, onClose, models, model, effort, applied, ultracode, appliedUltracode, effortControl, ultracodeControl, onPickEffort,
+  onSetUltracode, onNotice,
 }: EffortSheetProps) {
-  const theme = useTheme();
-  const [saving, setSaving] = useState(false);
-  const levels = supportedLevelsFor(models, model);
-  const row = findModelInfo(models, model ?? DEFAULT_MODEL_VALUE);
-  const ultracodeCapable = supportsUltracode(row);
+  const options = effortOptions({ models, model, effort, applied, ultracode, appliedUltracode, effortControl, ultracodeControl });
+  const noLevels = supportedLevelsFor(models, model).length === 0;
 
-  const run = (work: () => Promise<void>) => {
-    setSaving(true);
-    work()
-      .catch((e: unknown) => onNotice(e instanceof Error ? e.message : 'That did not take effect.'))
-      .finally(() => setSaving(false));
+  // The sheet closes on the press, so the calls run behind it — and a refusal from the Mac ("ultracode is not available") comes
+  // back as a notice on the session screen rather than as a row that quietly stayed where it was.
+  const pick = (choice: EffortChoice) => {
+    const steps = effortPickSteps(choice, { ultracode });
+    const apply = async () => {
+      for (const step of steps) {
+        if (step.kind === 'effort') await onPickEffort(step.level);
+        else await onSetUltracode(step.on);
+      }
+    };
+    apply().catch((e: unknown) => onNotice(e instanceof Error ? e.message : 'That did not take effect.'));
   };
 
   // `Conversation.effort` is what was asked for; `LiveSessionState.effort.applied` is what the CLI says it actually sends after
@@ -72,58 +74,23 @@ export function EffortSheet({
     >
       {!effortControl.enabled && effortControl.reason ? <CapabilityNote reason={effortControl.reason} /> : null}
 
-      <OptionRow
-        title="Model default"
-        description="Send no effort setting and let the model decide."
-        selected={effort === null || effort === undefined}
-        {...(effortControl.enabled ? {} : { unavailable: effortControl.reason ?? 'Not available from this phone.' })}
-        onPress={() => {
-          onClose();
-          run(() => onPickEffort(null));
-        }}
-      />
-      {levels.length === 0 ? (
-        <Text variant="secondary">This model takes no effort setting, so there is nothing to choose.</Text>
-      ) : (
-        levels.map((level) => (
-          <OptionRow
-            key={level}
-            title={effortLabel(level)}
-            description={effortDescription(level)}
-            selected={effort === level}
-            {...(effortControl.enabled ? {} : { unavailable: effortControl.reason ?? 'Not available from this phone.' })}
-            onPress={() => {
-              onClose();
-              run(() => onPickEffort(level));
-            }}
-          />
-        ))
-      )}
-
-      <View style={[styles.ultracode, { borderTopColor: theme.colours.border }]}>
-        <View style={styles.ultracodeBody}>
-          <Text variant="ui">Ultracode</Text>
-          <Text variant="secondary">
-            {ultracodeCapable
-              ? 'Extra-high effort with standing workflow orchestration. Slower, and it uses the most allowance.'
-              : "This session's model cannot do extra-high effort, so ultracode is not available for it."}
-          </Text>
-        </View>
-        <Switch
-          value={!!ultracode}
-          disabled={!ultracodeCapable || !ultracodeControl.enabled || saving}
-          onValueChange={(on) => run(() => onSetUltracode(on))}
-          accessibilityLabel="Ultracode"
-          {...(ultracodeControl.enabled ? {} : { accessibilityHint: ultracodeControl.reason })}
-          trackColor={{ true: theme.colours.primary, false: theme.colours.surface3 }}
+      {options.map((option) => (
+        <OptionRow
+          key={option.choice ?? 'default'}
+          title={option.label}
+          description={option.description}
+          selected={option.selected}
+          {...(option.unavailable !== undefined ? { unavailable: option.unavailable } : {})}
+          onPress={() => {
+            onClose();
+            pick(option.choice);
+          }}
         />
-      </View>
-      {!ultracodeControl.enabled && ultracodeControl.reason ? <CapabilityNote reason={ultracodeControl.reason} /> : null}
+      ))}
+
+      {noLevels ? (
+        <Text variant="secondary">This model takes no effort setting, so there is nothing to choose.</Text>
+      ) : null}
     </Sheet>
   );
 }
-
-const styles = StyleSheet.create({
-  ultracode: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 14, marginTop: 4, borderTopWidth: StyleSheet.hairlineWidth },
-  ultracodeBody: { flex: 1, minWidth: 0, gap: 2 },
-});

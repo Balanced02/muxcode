@@ -5,7 +5,7 @@
 // applied when no event has changed the profile since the call started.
 
 import { create } from 'zustand';
-import type { BrowserProfile, BrowserProfilePatch, BrowserProfileStatus, ChromeInstall } from '@shared/browser';
+import type { BrowserProfile, BrowserProfilePatch, BrowserProfileStatus, BrowserView, ChromeInstall } from '@shared/browser';
 import { api, errorMessage } from '../lib/api';
 import { useAppStore, type LoadStatus } from './appStore';
 
@@ -14,6 +14,8 @@ export interface BrowserState {
   /** By profile id; a profile without an entry is stopped. */
   statuses: Record<string, BrowserProfileStatus>;
   chrome?: ChromeInstall;
+  /** §5.19a: what each watched session's mirror is showing, by conversation id. Frames do NOT come through here (lib/browserFrames.ts). */
+  views: Record<string, BrowserView>;
   status: LoadStatus;
   error?: string;
   load(): Promise<void>;
@@ -27,9 +29,30 @@ export interface BrowserState {
   /** Opens the profile in a normal Chrome window to sign in to sites. */
   openToSignIn(id: string): Promise<boolean>;
   stop(id: string): Promise<boolean>;
+  /** Minimises or restores the profile's Chrome window (§5.19). Nothing to do when it is stopped or headless. */
+  setWindowVisible(id: string, visible: boolean): Promise<boolean>;
+  applyView(view: BrowserView): void;
+  /**
+   * Starts / stops the mirror for a session (§5.19a). Every surface showing it calls these as it mounts and unmounts, and they are
+   * REFERENCE COUNTED: the Browser tab and the right-panel dock can both be open on one session, and the first to unmount must not stop
+   * the other's stream.
+   */
+  watch(conversationId: string): Promise<void>;
+  unwatch(conversationId: string): Promise<void>;
 }
 
 const fail = (message: string, err: unknown) => useAppStore.getState().pushNotice({ level: 'error', message, detail: errorMessage(err) });
+
+/** How many surfaces are showing each session's mirror. Module state, not store state: nothing renders from it. */
+const watchers = new Map<string, number>();
+const stopTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/**
+ * Moving the mirror between the Browser tab and the right-panel dock unmounts one surface and mounts the other, and React runs the
+ * cleanup BEFORE the new effect — so for an instant nothing is watching. Stopping on that instant would tear the screencast down and
+ * build it again, and because `watch` and `unwatch` are separate IPC channels the two can even cross, leaving main stopped after the
+ * new surface asked it to start. The gap is long enough for a handover and short enough that a closed panel stops promptly.
+ */
+const STOP_GRACE_MS = 250;
 
 /** A profile's status (stopped when none is known). */
 export function statusOf(statuses: Record<string, BrowserProfileStatus>, profileId: string): BrowserProfileStatus {
@@ -39,6 +62,7 @@ export function statusOf(statuses: Record<string, BrowserProfileStatus>, profile
 export const useBrowserStore = create<BrowserState>()((set, get) => ({
   profiles: [],
   statuses: {},
+  views: {},
   status: 'idle',
 
   async load() {
@@ -126,4 +150,59 @@ export const useBrowserStore = create<BrowserState>()((set, get) => ({
       return false;
     }
   },
+
+  async setWindowVisible(id, visible) {
+    try {
+      await api.browser.setWindowVisible(id, visible);
+      return true;
+    } catch (err) {
+      fail(visible ? "Couldn't show the Chrome window" : "Couldn't hide the Chrome window", err);
+      return false;
+    }
+  },
+
+  applyView(view) {
+    set((s) => ({ views: { ...s.views, [view.conversationId]: view } }));
+  },
+
+  async watch(conversationId) {
+    const pending = stopTimers.get(conversationId);
+    if (pending !== undefined) {
+      clearTimeout(pending);
+      stopTimers.delete(conversationId);
+    }
+    watchers.set(conversationId, (watchers.get(conversationId) ?? 0) + 1);
+    try {
+      get().applyView(await api.browser.watch(conversationId));
+    } catch (err) {
+      // Not a notice: opening the panel on a session whose Chrome has not started is ordinary, and the panel says so itself.
+      get().applyView({ conversationId, streaming: false, tabs: 0 });
+      void err;
+    }
+  },
+
+  async unwatch(conversationId) {
+    const left = (watchers.get(conversationId) ?? 1) - 1;
+    if (left > 0) {
+      watchers.set(conversationId, left);
+      return;   // another surface is still showing it
+    }
+    watchers.delete(conversationId);
+    if (stopTimers.has(conversationId)) return;
+    stopTimers.set(conversationId, setTimeout(() => {
+      stopTimers.delete(conversationId);
+      if (watchers.has(conversationId)) return;   // a handover, not a close
+      void api.browser.unwatch(conversationId).catch(() => undefined);   // one that failed to stop stops when its Chrome does
+      set((s) => {
+        const views = { ...s.views };
+        delete views[conversationId];
+        return { views };
+      });
+    }, STOP_GRACE_MS));
+  },
 }));
+
+/** One session's mirror state; a session with no panel open has none. */
+export function useBrowserView(conversationId: string): BrowserView | undefined {
+  return useBrowserStore((s) => s.views[conversationId]);
+}

@@ -41,9 +41,9 @@ export type ConnectionPhase =
  * which is the entire reason the close codes are the Mac's own (§2.2).
  */
 export type LostCause =
-  /** The connect never completed: a different network, client isolation, a full-tunnel VPN, or iOS's Local Network permission. */
+  /** The connect ran and never completed: a different network, client isolation, or a full-tunnel VPN. */
   | 'unreachable'
-  /** The connect was refused: something is at that address and nothing is listening on that port. */
+  /** The connect failed at once: refused at the address, no route off this phone, or blocked before it left it (§5.3). */
   | 'refused'
   /** `bye{reason:'sleep'}` — `powerMonitor` suspend on the Mac. */
   | 'asleep'
@@ -257,15 +257,22 @@ export function causeFromClose(code: number, bye?: ByeReason): LostCause {
 }
 
 /**
- * How long a connect may fail in and still be read as *refused* rather than *unreachable*.
+ * How long a connect may fail in and still be read as *immediate* rather than as nothing answering.
  *
  * This is a heuristic and has to be named as one: React Native's WebSocket reports a failure as one opaque error, with no errno,
- * so the phone cannot see ECONNREFUSED. What it can see is the clock. A host that is there and not listening answers with a TCP
- * reset in a round trip — a millisecond or two on a LAN — while a host that is not on this network, is behind client isolation, or
- * is being blocked by an unanswered Local Network prompt produces silence until something times out. The gap between those is
- * about three orders of magnitude, so the split is safe well away from either end.
+ * so the phone cannot see ECONNREFUSED — or anything else. What it can see is the clock, and the clock separates two groups, not
+ * two causes. **Fast** is a rejection: a TCP reset from a host that is there and not listening (a round trip on a LAN, a
+ * millisecond or two), "no route to host" when the radio is off, or the platform refusing to open the socket at all — Android
+ * blocks cleartext to a LAN address unless the app declares it, and a denied Local Network permission on iOS behaves the same way.
+ * None of those ever leaves the phone for long, and the app cannot tell them apart, so `refused` names a *shape* of failure and
+ * the copy has to name the possibilities rather than pick one. **Slow** is silence: the wrong network, client isolation or a
+ * full-tunnel VPN, ending in a timeout.
+ *
+ * The gap between the two is about three orders of magnitude, so the split belongs near the fast end rather than in the middle:
+ * 250 ms is an order of magnitude above a Wi-Fi round trip and two below the shortest silence worth waiting through. The 1500 ms
+ * this used to be sat in the empty middle, and dressed a *slow* failure up as a confident "nothing is listening".
  */
-export const REFUSED_WITHIN_MS = 1_500;
+export const REFUSED_WITHIN_MS = 250;
 
 /** The cause for a connect that never opened. */
 export function causeFromConnectFailure(o: { elapsedMs: number; timedOut?: boolean }): LostCause {
@@ -289,14 +296,15 @@ export interface ConnectionCopy {
 
 const CAUSE_COPY: Readonly<Record<LostCause, { title: string; detail: string; tone: ConnectionTone }>> = Object.freeze({
   unreachable: {
-    title: 'Your Mac is not on this network',
+    title: 'Your Mac could not be reached',
     detail:
-      'Remote control works only while this phone and your Mac are on the same Wi-Fi. Some networks also stop devices from seeing each other — a café, a hotel, or a guest network — and a VPN on either device routes the Mac out of reach. If you are on the right network, check that MuxCode is allowed to use the local network in iOS Settings.',
+      'Nothing answered before this phone gave up. Most often that is the network: remote control works only while this phone and your Mac are on the same Wi-Fi, some networks stop devices from seeing each other at all — a café, a hotel, a guest network — and a VPN on either device routes the Mac out of reach. It can also be MuxCode being closed or remote control switched off, if the answer was slow in coming. On an iPhone, a refused Local Network permission looks exactly like this too.',
     tone: 'warning',
   },
   refused: {
-    title: 'Your Mac is not listening',
-    detail: 'Something answers at that address, but nothing is on that port. MuxCode may be closed, or remote control switched off in Settings › Remote control.',
+    title: 'That connection failed straight away',
+    detail:
+      'This phone is told only that it failed, never why, so what follows is the short list rather than an answer. Nothing may be listening at that address, because MuxCode is closed or remote control is switched off in Settings › Remote control. This phone may have no working network. Or this phone may not be letting MuxCode open a connection on the local network at all — on an iPhone that is the Local Network permission, in this phone’s own settings.',
     tone: 'warning',
   },
   asleep: {

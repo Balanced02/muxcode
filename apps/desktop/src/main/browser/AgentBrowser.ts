@@ -5,9 +5,10 @@
 // The agent Chrome exits when MuxCode quits (the pipe closes).
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { BrowserContext, ConsoleMessage, Dialog, Frame, Page } from 'playwright-core';
-import { siteOf, type BrowserProfileState, type BrowserProfileStatus, type ChromeInstall } from '@shared/browser';
+import { siteOf, type BrowserFrame, type BrowserProfileState, type BrowserProfileStatus, type BrowserView, type ChromeInstall } from '@shared/browser';
 import type { BrowserProfiles } from './BrowserProfiles';
 import { agentChromeArgs, profileInUse, signInChromeArgs } from './chrome';
 
@@ -45,11 +46,98 @@ async function defaultLaunch(o: LaunchRequest): Promise<BrowserContext> {
     handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, timeout: 60_000,
   });
   // Playwright sends downloads to a temporary folder it deletes: agents' and the user's downloads go where Chrome normally puts them.
-  const page = context.pages()[0] ?? (await context.newPage());
-  const cdp = await context.newCDPSession(page);
-  await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' }).catch(() => undefined);
-  await cdp.detach().catch(() => undefined);
+  // Asked on a BROWSER-level session, not a page's: `--no-startup-window` means there is no page yet, and making one to carry this
+  // question is exactly what used to pull Chrome in front of the owner (§5.19).
+  const browser = context.browser();
+  if (browser) {
+    const cdp = await browser.newBrowserCDPSession();
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' }).catch(() => undefined);
+    await cdp.detach().catch(() => undefined);
+  }
   return context;
+}
+
+/**
+ * The pixel size of a JPEG, read from its SOF segment. The screencast reports the page's VIEWPORT, which is not the size of the image it
+ * sent (a 1280×813 viewport inside a 1000×1000 box comes back as 1000×635), and the panel needs the image's own size to draw it.
+ */
+function jpegSize(buf: Buffer): { width: number; height: number } | undefined {
+  for (let i = 2; i + 9 < buf.length;) {
+    if (buf[i] !== 0xff) {
+      i += 1;
+      continue;
+    }
+    const marker = buf[i + 1]!;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+    }
+    i += 2 + buf.readUInt16BE(i + 2);
+  }
+  return undefined;
+}
+
+/** How long Chrome gets to hand back the tab `Target.createTarget` just made before `open_tab` gives up. */
+const TAB_OPEN_MS = 15_000;
+
+/**
+ * The CDP target id behind a Playwright page, so a tab made by raw CDP can be matched to the `Page` Playwright hands back.
+ *
+ * A marker in the tab's start URL would be simpler and is wrong: a start URL carrying a fragment makes Chrome attach a second frame, and
+ * every `aria-ref` in the agent's snapshots then gains an `f1` prefix (measured on Chrome 153 — `about:blank` gives `e2`, `about:blank#x`
+ * gives `f1e2`).
+ */
+async function targetIdOf(context: BrowserContext, page: Page): Promise<string | undefined> {
+  const cdp = await context.newCDPSession(page).catch(() => undefined);
+  if (!cdp) return undefined;
+  try {
+    return (await cdp.send('Target.getTargetInfo')).targetInfo.targetId;
+  } catch {
+    return undefined;
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+}
+
+/**
+ * A new tab that does not bring Chrome forward.
+ *
+ * `context.newPage()` reaches CDP `Target.createTarget` without its `background` flag, so Chrome shows the new tab — and macOS activates
+ * Chrome to show it. That was the second of the two moments MuxCode took the owner's focus; the first is the launch, which
+ * `--no-startup-window` removes (chrome.ts). The flag is only on the raw command, so the tab is made there and matched back by target id.
+ *
+ * "Whichever page is new" would not do: one Chrome is shared by every session using the profile (§5.19), so a site opening a popup in the
+ * same moment would be taken for this tab. The listener goes on before the command because the page event can land first — and for the
+ * same reason the pages already seen are re-checked once the id is known.
+ */
+async function openBackgroundPage(context: BrowserContext): Promise<Page> {
+  const browser = context.browser();
+  if (!browser) return context.newPage();   // no browser-level session to ask: a tab that takes the focus beats no tab at all
+  const cdp = await browser.newBrowserCDPSession();
+  const seen: Page[] = [];
+  let wanted: string | undefined;
+  let found: ((page: Page) => void) | undefined;
+  const check = async (page: Page): Promise<void> => {
+    if (wanted !== undefined && (await targetIdOf(context, page)) === wanted) found?.(page);
+  };
+  const onPage = (page: Page): void => {
+    seen.push(page);
+    void check(page);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  context.on('page', onPage);
+  try {
+    const arrived = new Promise<Page>((resolve, reject) => {
+      found = resolve;
+      timer = setTimeout(() => reject(new Error('Chrome did not open the tab.')), TAB_OPEN_MS);
+    });
+    wanted = (await cdp.send('Target.createTarget', { url: 'about:blank', background: true })).targetId;
+    for (const page of seen) void check(page);
+    return await arrived;
+  } finally {
+    if (timer) clearTimeout(timer);
+    context.off('page', onPage);
+    await cdp.detach().catch(() => undefined);
+  }
 }
 
 function defaultSpawnSignIn(executablePath: string, args: string[], env: Record<string, string>): ChildProcess {
@@ -64,12 +152,38 @@ interface Instance {
   error?: string;
 }
 
-export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserProfileStatus)
+/** One mirrored session (§5.19a): the page being cast, and when its last frame went out. */
+interface Watch {
+  page?: Page;
+  stop?: () => Promise<void>;
+  lastFrameAt: number;
+  view?: BrowserView;
+}
+
+/**
+ * The mirror's ceiling. Chrome offers frames as fast as the page paints — 55 fps measured on a moving page — and a browser being watched
+ * out of the corner of an eye does not need them. Frames above this are dropped in the callback rather than throttled at the CDP end,
+ * because what costs is the trip to the renderer, not the encode.
+ */
+const MIRROR_FPS = 15;
+const MIRROR_MIN_GAP_MS = Math.floor(1000 / MIRROR_FPS);
+/**
+ * A maximum box, not a size: Chrome preserves the page's aspect inside it (a 1280×813 viewport comes back as 1000×635), so the panel can
+ * draw the frame without knowing anything about the viewport. ~6 KB a frame at this quality.
+ */
+const MIRROR_BOX = { width: 1000, height: 1000 };
+const MIRROR_QUALITY = 55;
+
+export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserProfileStatus), 'view' (BrowserView), 'frame' (BrowserFrame)
   private readonly instances = new Map<string, Instance>();
   private readonly sessions = new Map<string, BrowserSession>();
   private readonly signIns = new Map<string, ChildProcess>();
   /** Profiles whose sign-in Chrome is being quit: signing in again waits for it, so no untracked Chrome is handed the folder. */
   private readonly quitting = new Map<string, Promise<void>>();
+  /** Profiles whose window the owner has minimised (§5.19). Not persisted: a Chrome that starts again starts showing. */
+  private readonly hidden = new Set<string>();
+  /** Conversations whose browser is mirrored into the Browser panel (§5.19a), by conversation id. */
+  private readonly watches = new Map<string, Watch>();
   private readonly removing = new Set<string>();
   private disposed = false;
 
@@ -86,7 +200,13 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     else if (inst?.error) state = 'error';
     let tabs = 0;
     for (const s of this.sessions.values()) if (s.profileId === profileId) tabs += s.tabCount();
-    return { profileId, state, tabs, ...(state === 'error' && inst?.error ? { error: inst.error } : {}) };
+    // Only a running, non-headless Chrome has a window to report on; anything else has nothing to show or hide.
+    const hasWindow = state === 'running' && this.o.profiles.get(profileId)?.showWindow !== false;
+    return {
+      profileId, state, tabs,
+      ...(hasWindow ? { windowVisible: !this.hidden.has(profileId) } : {}),
+      ...(state === 'error' && inst?.error ? { error: inst.error } : {}),
+    };
   }
 
   statuses(): BrowserProfileStatus[] {
@@ -100,7 +220,11 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     if (existing) void existing.close();
     const s = new BrowserSession(conversationId, profileId, {
       context: () => this.contextFor(profileId),
-      changed: () => this.emitStatus(profileId),
+      changed: () => {
+        this.emitStatus(profileId);
+        // A tab opened, closed, was selected or navigated: the mirror follows whatever is current now (§5.19a).
+        if (this.watches.has(conversationId)) void this.refreshWatch(conversationId).catch(() => undefined);
+      },
     });
     this.sessions.set(conversationId, s);
     return s;
@@ -138,6 +262,7 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
       context.on('close', () => {
         if (current.context === context) current.context = undefined;
         for (const s of this.sessions.values()) if (s.profileId === profileId) s.forgetAll();
+        this.dropWatchesOn(profileId);
         this.emitStatus(profileId);
       });
       // With no listener Playwright answers every dialog itself, even in a tab the user opened in the window. A session's tab waits for
@@ -216,6 +341,162 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     await Promise.all([this.stopAgent(profileId), this.endSignIn(profileId)]);
   }
 
+  /**
+   * Minimises or restores the profile's Chrome window (§5.19). `Browser.setWindowBounds` alone does it: no Apple Events entitlement, no
+   * consent prompt, and no AppleScript that would have to name a bundle id the owner's own Chrome shares.
+   *
+   * A minimised Chrome keeps serving every tool — measured on Chrome 153, a screenshot of a minimised window takes ~40 ms and returns the
+   * same bytes as a restored one — so hiding the window never costs the agent anything. Restoring deliberately does not activate Chrome:
+   * the owner asked to see the window, not to be taken out of what they were doing.
+   *
+   * A stopped or headless profile has no window, and this is a no-op rather than an error: the UI offers it from a status that may be one
+   * event out of date.
+   */
+  async setWindowVisible(profileId: string, visible: boolean): Promise<void> {
+    if (visible) this.hidden.delete(profileId);
+    else this.hidden.add(profileId);
+    const context = this.instances.get(profileId)?.context;
+    const page = context?.pages().find((p) => !p.isClosed());
+    if (!page) {
+      this.emitStatus(profileId);
+      return;
+    }
+    const cdp = await context!.newCDPSession(page).catch(() => undefined);
+    if (cdp) {
+      try {
+        const { windowId } = await cdp.send('Browser.getWindowForTarget');
+        await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: visible ? 'normal' : 'minimized' } });
+      } catch {
+        // A window that went away between the status and the click: the flag still stands for the next one.
+      } finally {
+        await cdp.detach().catch(() => undefined);
+      }
+    }
+    this.emitStatus(profileId);
+  }
+
+  /**
+   * Starts mirroring a session's current tab into the Browser panel (§5.19a), and keeps mirroring whatever becomes current.
+   *
+   * Repeating it on the same page is a no-op rather than an error: playwright's screencast refuses a second `start()` on one page, and
+   * the panel may ask again after a re-render.
+   */
+  async watch(conversationId: string): Promise<BrowserView> {
+    if (this.disposed) throw new Error('MuxCode is quitting');
+    if (!this.watches.has(conversationId)) this.watches.set(conversationId, { lastFrameAt: 0 });
+    await this.refreshWatch(conversationId);
+    return this.watches.get(conversationId)?.view ?? { conversationId, streaming: false, tabs: 0 };
+  }
+
+  /** Stops mirroring. The screencast really stops, so a closed panel costs nothing — that is why visibility is a call and not a flag. */
+  async unwatch(conversationId: string): Promise<void> {
+    const watch = this.watches.get(conversationId);
+    this.watches.delete(conversationId);
+    await watch?.stop?.().catch(() => undefined);
+  }
+
+  /** Attaches the screencast to whatever tab is current, detaching from the last one. Called again whenever the session's tabs change. */
+  private async refreshWatch(conversationId: string): Promise<void> {
+    const watch = this.watches.get(conversationId);
+    if (!watch) return;
+    const session = this.sessions.get(conversationId);
+    const page = session?.currentPage();
+    if (page === watch.page) {
+      // Already mirroring this page. Still prime a frame: a second surface (the dock opening while the tab is up, or a re-mount) would
+      // otherwise stare at nothing until the page next painted — the screencast has no notion of "send me the current picture".
+      if (page) {
+        this.emitView(conversationId);
+        void this.primeFrame(conversationId, page);
+      }
+      return;
+    }
+    const previous = watch.stop;
+    watch.page = page;
+    watch.stop = undefined;
+    await previous?.().catch(() => undefined);
+    if (!page || page.isClosed() || !this.watches.has(conversationId)) {
+      this.emitView(conversationId);
+      return;
+    }
+    try {
+      await page.screencast.start({
+        quality: MIRROR_QUALITY,
+        size: MIRROR_BOX,
+        onFrame: ({ data }) => {
+          const live = this.watches.get(conversationId);
+          if (!live || live.page !== page) return;
+          const now = Date.now();
+          if (now - live.lastFrameAt < MIRROR_MIN_GAP_MS) return;   // see MIRROR_FPS: dropped here, not asked for less
+          live.lastFrameAt = now;
+          const size = jpegSize(data);
+          const frame: BrowserFrame = { conversationId, width: size?.width ?? 0, height: size?.height ?? 0, data: new Uint8Array(data) };
+          this.emit('frame', frame);
+        },
+      });
+      // The animated pointer that shows where each action lands. Verified not to reach the agent's own `screenshot` (byte-identical
+      // with and without), so what the model sees is still the page and nothing of MuxCode's.
+      await page.screencast.showActions({ cursor: 'pointer' }).catch(() => undefined);
+      // The session only announces itself when its TABS change, so without this the panel's URL would stay on whatever the tab was
+      // showing when the mirror attached. `framenavigated` is filtered to the main frame, or an ad iframe would rewrite the address.
+      const onNavigated = (frame?: Frame): void => {
+        if (frame && frame !== page.mainFrame()) return;
+        this.emitView(conversationId);
+      };
+      page.on('domcontentloaded', () => onNavigated());
+      page.on('framenavigated', onNavigated);
+      watch.stop = async () => {
+        page.off('framenavigated', onNavigated);
+        await page.screencast.hideActions().catch(() => undefined);
+        await page.screencast.stop().catch(() => undefined);
+      };
+      // One frame, taken by hand, so the panel has a picture at once. The screencast only emits when the compositor paints, so
+      // attaching to a page that has finished loading and is sitting still yields NOTHING until the agent moves it — which for a
+      // mirror opened to watch an idle page means a blank rectangle. Its size may differ from the screencast's box; the panel follows
+      // whatever arrives.
+      void this.primeFrame(conversationId, page);
+    } catch {
+      // A tab that closed while we were attaching, or a Chrome that went away: the view says it is not streaming and the next tab change
+      // tries again.
+      watch.page = undefined;
+    }
+    this.emitView(conversationId);
+  }
+
+  /** The first frame of a mirror: a screenshot, because a still page produces no screencast frames to wait for. */
+  private async primeFrame(conversationId: string, page: Page): Promise<void> {
+    const shot = await page.screenshot({ type: 'jpeg', quality: MIRROR_QUALITY }).catch(() => undefined);
+    const live = this.watches.get(conversationId);
+    if (!shot || !live || live.page !== page) return;
+    const size = jpegSize(shot);
+    live.lastFrameAt = Date.now();
+    this.emit('frame', { conversationId, width: size?.width ?? 0, height: size?.height ?? 0, data: new Uint8Array(shot) });
+  }
+
+  private emitView(conversationId: string): void {
+    const watch = this.watches.get(conversationId);
+    if (!watch) return;
+    const session = this.sessions.get(conversationId);
+    const page = watch.page && !watch.page.isClosed() ? watch.page : undefined;
+    const view: BrowserView = {
+      conversationId,
+      streaming: !!page && !!watch.stop,
+      tabs: session?.tabCount() ?? 0,
+      ...(page ? { url: page.url() } : {}),
+      ...(session?.currentTabIndex() !== undefined ? { tabIndex: session.currentTabIndex() } : {}),
+    };
+    watch.view = view;
+    this.emit('view', view);
+    // The title is a round trip, so it follows the view rather than holding it up.
+    if (page) {
+      void page.title().then((title) => {
+        const live = this.watches.get(conversationId);
+        if (!live || live.view !== view || !title) return;
+        live.view = { ...view, title };
+        this.emit('view', live.view);
+      }).catch(() => undefined);
+    }
+  }
+
   isSigningIn(profileId: string): boolean {
     return this.signIns.has(profileId);
   }
@@ -235,6 +516,7 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     const context = inst.context ?? (inst.starting ? await inst.starting.catch(() => undefined) : undefined);
     this.instances.delete(profileId);
     for (const s of this.sessions.values()) if (s.profileId === profileId) s.forgetAll();
+    this.dropWatchesOn(profileId);
     if (context) await context.close().catch(() => undefined);
     this.emitStatus(profileId);
   }
@@ -270,6 +552,7 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
 
   /** The conversation's tabs close (archive, removal, a profile change). */
   async releaseConversation(conversationId: string): Promise<void> {
+    await this.unwatch(conversationId);   // its pages are about to close; a screencast on one of them would outlive them
     const s = this.sessions.get(conversationId);
     if (!s) return;
     this.sessions.delete(conversationId);
@@ -279,6 +562,7 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    await Promise.all([...this.watches.keys()].map((id) => this.unwatch(id)));
     for (const child of this.signIns.values()) child.removeAllListeners();
     this.signIns.clear();
     await Promise.all([...this.instances.keys()].map((id) => this.stop(id)));
@@ -286,6 +570,16 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
 
   private emitStatus(profileId: string): void {
     if (!this.disposed) this.emit('status', this.status(profileId));
+  }
+
+  /** A Chrome that stopped takes every mirror on it with it: the pages are gone, so the panels say so rather than freezing on a still. */
+  private dropWatchesOn(profileId: string): void {
+    for (const [conversationId, watch] of this.watches) {
+      if (this.sessions.get(conversationId)?.profileId !== profileId) continue;
+      watch.page = undefined;
+      watch.stop = undefined;
+      this.emitView(conversationId);
+    }
   }
 }
 
@@ -308,6 +602,12 @@ export class BrowserSession {
     return this.pages.length;
   }
 
+  /** Where the current tab sits in `tabs()`'s numbering, for the mirror's tab line (§5.19a). */
+  currentTabIndex(): number | undefined {
+    const at = this.pages.filter((pg) => !pg.isClosed()).indexOf(this.currentPage() as Page);
+    return at < 0 ? undefined : at;
+  }
+
   /** The current tab (a new one when the session has none). */
   async page(): Promise<Page> {
     return this.currentPage() ?? this.openTab();
@@ -327,18 +627,19 @@ export class BrowserSession {
     return page ? siteOf(page.url()) : undefined;
   }
 
-  /** A new blank tab, made current. */
+  /** A new blank tab, made current. Opened in the background, so the agent working never pulls Chrome in front of the owner (§5.19). */
   async openTab(): Promise<Page> {
     if (this.released) throw new Error(RELEASED);
     const context = await this.host.context();
     if (this.released) throw new Error(RELEASED);
-    const page = await context.newPage();
+    const page = await openBackgroundPage(context);
     if (this.released) {
       await page.close().catch(() => undefined);
       throw new Error(RELEASED);
     }
-    this.track(page);
+    // Current BEFORE track: `track` announces the change, and anything listening (the mirror, §5.19a) asks which tab is current.
     this.current = page;
+    this.track(page);
     return page;
   }
 
@@ -353,6 +654,7 @@ export class BrowserSession {
     const page = this.pages.filter((p) => !p.isClosed())[index];
     if (!page) throw new Error(`There is no tab ${index}. Call tabs to list this session's tabs.`);
     this.current = page;
+    this.host.changed();   // which tab is current is a change like any other: the mirror follows it (§5.19a)
     return page;
   }
 

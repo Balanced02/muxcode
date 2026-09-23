@@ -482,6 +482,12 @@ export function createConnectionStore(deps: ConnectionDeps): RemoteStore {
     });
     // A subscription is per-connection state on the Mac, so it is re-sent on every connection rather than remembered there.
     live.subscribe(subscription);
+    // The welcome has to be announced from HERE, not from `onSignal`. The connection raises it during the handshake, while `connection`
+    // is still the socket this one is replacing, so `onSignal`'s dying-socket guard drops it — correctly, and every time. The effect was
+    // that `dataStore.sync()`, the only caller of `projects.summaries()`, never ran on a device: the Sessions list had no populating path
+    // except a `summaries.changed` that a quiet Mac never sends, so a fresh launch sat on "Getting your sessions…" indefinitely.
+    // Announced after `connection` is assigned and after `subscribe`, so a listener that calls straight back finds a live link.
+    deps.onSignal?.({ type: 'welcome', welcome });
   }
 
   /**

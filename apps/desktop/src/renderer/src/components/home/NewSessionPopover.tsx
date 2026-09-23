@@ -7,9 +7,9 @@
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, GitBranch, Info, SquarePlus } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { EffortLevel, McpServerInfo, PermissionMode } from '@shared/models';
+import type { McpServerInfo, PermissionMode } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
-import { effortLabel } from '@shared/effort';
+import { ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceOf, effortChoiceState, effortLabel, isUltracodeChoice, type EffortChoice } from '@shared/effort';
 import { DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { effortView } from '../../lib/effort';
 import { EffortControl } from '../session/EffortControl';
@@ -73,8 +73,8 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const [repo, setRepo] = useState<{ ok: boolean; reason?: string } | null>(null);
   const [accountId, setAccountId] = useState<string>();
   const [model, setModel] = useState<string>();
-  /** The effort picked in this popover; undefined = settings.defaultEffort (null = the model's default). */
-  const [effortPick, setEffortPick] = useState<EffortLevel | null | undefined>();
+  /** The effort choice picked in this popover; undefined = settings.defaultEffort (null = the model's default, 'ultracode' = xhigh + orchestration). */
+  const [effortPick, setEffortPick] = useState<EffortChoice | undefined>();
   const settings = useAppStore((s) => s.settings);
   /** Permission mode for the new session; starts from settings.defaultPermissionMode. */
   const [modePick, setModePick] = useState<PermissionMode>('default');
@@ -165,7 +165,12 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const chosenModel = model && model !== DEFAULT_MODEL_VALUE ? model : undefined;
   const chosenModelName = chosenModel ? modelOptionName(findModelOption(selectedModels, chosenModel) ?? { value: chosenModel }) : undefined;
   // Effort: settings.defaultEffort until picked here (null = the model's default), clamped to the chosen model on the chosen account.
-  const effort = effortView({ models: selectedModels, model: chosenModel, requested: effortPick === undefined ? settings?.defaultEffort : effortPick });
+  // Ultracode is one of the choices (xhigh + workflow orchestration): it stores xhigh as the level and the flag beside it (§5.8), and it
+  // only counts on a model that can run it — changing the model to an xhigh-incapable one leaves the clamped level behind, not ultracode.
+  const effortRequest = effortPick === undefined ? settings?.defaultEffort : effortChoiceState(effortPick).effort;
+  const effort = effortView({ models: selectedModels, model: chosenModel, requested: effortRequest });
+  const ultracode = isUltracodeChoice(effortPick) && effort.supported.includes('xhigh');
+  const effortValue = effortChoiceOf({ effort: effort.effective, ultracode, supported: effort.supported });
   const effortModelName = chosenModelName ?? modelOptionName(findModelOption(selectedModels, DEFAULT_MODEL_VALUE) ?? { value: 'the default model' });
   const branchError = worktree ? branchNameError(branch.trim(), branches?.local ?? []) : undefined;
   const selectable = selected ? accountSelectable(selected, usage[selected.id], project).ok : false;
@@ -208,6 +213,13 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
         title: name.trim().replace(/\s+/g, ' ') || undefined,
         worktree: worktree ? { branch: branch.trim(), baseBranch: base } : undefined,
       });
+      // Ultracode is a session flag, not a create option (§4 CreateConversationOptions): the fresh conversation gets it before it ever
+      // spawns, which re-applies it like any other spawn (§5.8). A refusal must not lose the session just created — it notices instead.
+      if (ultracode) {
+        await api.conversations.setUltracode(conversation.id, true).catch((err: unknown) => {
+          useAppStore.getState().pushNotice({ level: 'error', message: "Couldn't turn on ultracode for the new session", detail: errorMessage(err) });
+        });
+      }
       created.current = true;
       onOpenChange(false);
       navigate({ name: 'session', conversationId: conversation.id, tab: 'chat' });
@@ -363,10 +375,11 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
             </div>
 
             <div className="flex flex-col gap-1.5" data-testid="new-session-effort">
-              <FieldLabel as="div">Effort</FieldLabel>
               <EffortControl
                 aria-label="Effort"
-                value={effort.effective}
+                // The control draws the field's own label row, with the current choice's full name opposite it.
+                heading={<FieldLabel as="div">Effort</FieldLabel>}
+                value={effortValue}
                 supported={effort.supported}
                 modelName={effortModelName}
                 disabled={!selected}
@@ -374,6 +387,8 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
               />
               {effort.supported.length === 0 ? (
                 <p className="text-[11px] leading-snug text-text-3">{effortModelName} has no effort setting.</p>
+              ) : ultracode ? (
+                <p className="text-[11px] leading-snug text-text-3">Ultracode runs {effortChoiceDescription(ULTRACODE_CHOICE)}.</p>
               ) : effort.loweredForModel && effort.requested && effort.effective ? (
                 <p role="status" className="text-[11px] leading-snug text-warning-text">
                   {effortLabel(effort.requested)} isn't available for {effortModelName}; {effortLabel(effort.effective)} is used.

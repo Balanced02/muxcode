@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Account, Conversation, LiveSessionState, Project, SessionSummary } from '@shared/models';
 import {
-  buildGroups, mostRecentProjectId, sessionMark, sortSessions, visibleSessions, SESSIONS_PER_GROUP,
+  buildGroups, isRoutineSession, mostRecentProjectId, sessionMark, sortSessions, visibleSessions, SESSIONS_PER_GROUP,
 } from '../../../../src/renderer/src/components/sidebar/sidebarModel';
 import { createMockContext } from '../../../../src/renderer/src/mock/context';
 
@@ -98,6 +98,26 @@ describe('buildGroups', () => {
     archived.conversation.archived = true;
     expect(buildGroups({ projects, summaries: [...summaries, archived], accounts })[0]!.sessions.map((s) => s.conversation.id)).not.toContain('old');
   });
+
+  it("a routine's run sessions are never in a group, so search doesn't find them either (they are on the Routines page's Runs tab)", () => {
+    const run = summary('pr-run', 'harbor', 'Morning PR summary · Sep 21', { updatedAt: 99, accountId: 'acc-work' });
+    run.conversation.routineId = 'routine-pr-summary';
+    expect(isRoutineSession(run)).toBe(true);
+    expect(isRoutineSession(summaries[0]!)).toBe(false);
+    const all = [...summaries, run];
+    expect(buildGroups({ projects, summaries: all, accounts })[0]!.sessions.map((s) => s.conversation.id)).toEqual(['carer', 'routine']);
+    expect(buildGroups({ projects, summaries: all, accounts, query: 'morning pr' })).toEqual([]);
+    expect(buildGroups({ projects, summaries: all, accounts, query: 'harbor' })[0]!.sessions.map((s) => s.conversation.id)).toEqual(['carer', 'routine']);
+    expect(buildGroups({ projects, summaries: all, accounts, groupQueries: { harbor: 'summary' } })[0]!.sessions).toEqual([]);
+  });
+
+  it('the mock: the sample routine\'s run is not in Harbor\'s group', () => {
+    const ctx = createMockContext();
+    const groups = buildGroups({ projects: ctx.data.projects, summaries: ctx.summaries(), accounts: ctx.data.accounts });
+    const harbor = groups.find((g) => g.project.id === 'proj-harbor')!;
+    expect(harbor.sessions.map((s) => s.conversation.title)).toEqual(['Carer home layout pass', 'Availability sync fix', 'Routine editor work', 'Onboarding copy pass']);
+    expect(ctx.summaries().some((s) => s.conversation.routineId && s.conversation.projectId === 'proj-harbor')).toBe(true);
+  });
 });
 
 describe('sortSessions', () => {
@@ -141,5 +161,13 @@ describe('mostRecentProjectId', () => {
     expect(mostRecentProjectId(projects, summaries, 'a')).toBe('a');
     expect(mostRecentProjectId(projects, summaries, 'gone')).toBe('b');
     expect(mostRecentProjectId([], [])).toBeUndefined();
+  });
+
+  it("ignores a routine's runs: a routine running every hour doesn't make its project the default", () => {
+    const projects = [project('a', 'A', { lastOpenedAt: 5 }), project('b', 'B', { lastOpenedAt: 1 })];
+    const hourly = summary('hourly', 'b', 'Hourly check · Sep 21', { updatedAt: 500 });
+    hourly.conversation.routineId = 'routine-hourly';
+    expect(mostRecentProjectId(projects, [hourly])).toBe('a');
+    expect(mostRecentProjectId(projects, [hourly, summary('x', 'b', 'X', { updatedAt: 50 })])).toBe('b');
   });
 });

@@ -54,7 +54,9 @@ export const remoteStore: RemoteStore = createConnectionStore({
 // switcher, a notification shade, an incoming call — is deliberately **not** backgrounded: it is usually a half-second, and
 // tearing the connection down for it would make switching apps feel like losing the Mac.
 AppState.addEventListener('change', (next) => {
-  remoteStore.getState().setActive(next === 'active');
+  // `next !== 'background'` rather than `next === 'active'`: the comment above has always said `inactive` is not a backgrounding, but
+  // the test did make it one, so opening Control Center or taking a call tore the socket down and cost a reconnect on the way back.
+  remoteStore.getState().setActive(next !== 'background');
 });
 
 /**

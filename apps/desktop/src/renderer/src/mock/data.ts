@@ -45,6 +45,13 @@ export const isMockScenario = (s: string): s is MockScenario => (MOCK_SCENARIOS 
 
 export const MOCK_PROJECT_IDS = { harbor: 'proj-harbor', tempo: 'proj-tempo', lumen: 'proj-lumen', nimbus: 'proj-nimbus' } as const;
 export const MOCK_MAIN_CONVERSATION_ID = 'conv-carer-home';
+/** The sample routine (routinesMock) and the session its latest run started: listed on the Routines page's Runs tab, not under Harbor. */
+export const MOCK_ROUTINE_ID = 'routine-pr-summary';
+export const MOCK_ROUTINE_CONVERSATION_ID = 'conv-routine-pr-summary';
+export const MOCK_ROUTINE_PROMPT = 'Summarise the pull requests opened since yesterday morning and flag anything that needs my review.';
+/** A routine run's session title, as RoutineService words it (§5.17): "Morning PR summary · Sep 17". */
+export const routineRunTitle = (name: string, at: number): string =>
+  `${name} · ${new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
 /** Browsers whose Claude in Chrome extension is signed in to the mock's client account (conv-onboarding-copy). */
 export const MOCK_CHROME_BROWSERS: ChromeBrowser[] = [
   { deviceId: 'chrome-client-work', name: 'Chrome · Client work', osPlatform: 'macOS', isLocal: true },
@@ -119,6 +126,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     warnThresholdPct: 85,
     confirmCrossOrgSwitch: true,
     theme: 'dark',
+    uiScale: 1,
     newAccountDirPrefix: `${HOME}/.claude-`,
     defaultPermissionMode: 'default',
     defaultAccountId: A.claude,
@@ -265,9 +273,21 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     conv('conv-pr-review', P.lumen, 'PR review and merge', A.client, 20),
     conv('conv-expo-sdk', P.lumen, 'Expo SDK bump', A.client, 4 * 24 * 60),
     conv('conv-household-split', P.nimbus, 'Household service split', A.claude, 5 * 24 * 60),
+    // The session the sample routine's run started 3 hours ago (routinesMock): tagged with the routine, so it is listed on the Runs tab.
+    conv(MOCK_ROUTINE_CONVERSATION_ID, P.harbor, routineRunTitle('Morning PR summary', t0 - 3 * HOUR), A.work, 150, {
+      routineId: MOCK_ROUTINE_ID, permissionMode: 'default',
+    }),
+    // Archived: invisible to summaries, to projects.sessions and to the sidebar, and visible only in Settings › Storage › Archived.
+    conv('conv-shift-swap', P.harbor, 'Shift swap rules', A.work, 9 * 24 * 60, { archived: true, archivedAt: t0 - 8 * 24 * 60 * MIN }),
+    conv('conv-legacy-import', P.tempo, 'Legacy importer spike', A.claude, 40 * 24 * 60, { archived: true, archivedAt: t0 - 30 * 24 * 60 * MIN }),
   ];
   const items = new Map<string, ChatItem[]>();
   items.set(MOCK_MAIN_CONVERSATION_ID, mockCarerHomeItems(t0));
+  items.set(MOCK_ROUTINE_CONVERSATION_ID, mockShortItems(
+    t0, MOCK_ROUTINE_PROMPT,
+    'Three pull requests opened since yesterday morning. #412 (carer home header) is waiting on your review; #409 and #411 are green and approved.',
+    150,
+  ));
   for (const c of conversations) {
     if (items.has(c.id)) continue;
     items.set(c.id, mockShortItems(t0, `Let's work on: ${c.title.toLowerCase()}.`, `Done a first pass on ${c.title.toLowerCase()}.`, Math.max(1, Math.round((t0 - c.updatedAt) / MIN))));

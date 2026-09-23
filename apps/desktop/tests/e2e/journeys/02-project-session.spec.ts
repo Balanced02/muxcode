@@ -178,3 +178,48 @@ test('double-click renames the session; the title survives a reload', async () =
   // The transcript is still there after the reload.
   await expect(assistantReply(page, 'Echo: Remember the codeword PAPAYA-42')).toBeVisible();
 });
+
+test('/clear starts a fresh context in the same session: the seam appears, the history stays, the row does not move', async () => {
+  const { page } = s;
+  await page.getByTestId('sidebar').locator(`[data-session-row="${mainSession.id}"]`).click();
+  await expect(assistantReply(page, 'Echo: Remember the codeword PAPAYA-42')).toBeVisible();
+  const rowsBefore = await page.getByTestId('sidebar').locator('[data-session-row]').count();
+
+  // Typed and sent, which is the guaranteed route: the "/" menu only exists once the session has reported its commands.
+  await sendMessage(page, '/clear');
+
+  // The seam, worded for what happened — not "Continued with claude-work", which is the account it was already on.
+  const seam = page.getByTestId('cleared-divider');
+  await expect(seam).toBeVisible({ timeout: 20_000 });
+  await expect(seam).toContainText('Context cleared');
+  await expect(seam).not.toContainText('Continued with');
+
+  // Everything above it stays: a clear is not a deletion.
+  await expect(assistantReply(page, 'Echo: Remember the codeword PAPAYA-42')).toBeVisible();
+  // ...and it is the same session, in the same row, with the title it was given.
+  await expect(page.getByTestId('session-title')).toHaveText('Codeword handoff test');
+  expect(await page.getByTestId('sidebar').locator('[data-session-row]').count()).toBe(rowsBefore);
+
+  // The record followed the CLI, which is the whole reason /clear used to be refused: one conversation, two segments, one account.
+  const conv = await mux<{ conversation: { segments: { accountId: string; cleared?: boolean; handoffMode?: string }[] } }>(
+    page, 'conversations.open', mainSession.id,
+  );
+  const segments = conv.conversation.segments;
+  expect(segments.length).toBeGreaterThanOrEqual(2);
+  expect(segments.at(-1)).toMatchObject({ cleared: true, handoffMode: 'clean' });
+  expect(segments.at(-1)!.accountId).toBe(segments.at(-2)!.accountId);
+  await shoot(page, w, '06-context-cleared');
+
+  // A clear is a prefix: what follows it is the next message, carried into the fresh context rather than swallowed by the command.
+  await sendMessage(page, '/clear Say READY');
+  await expect(assistantReply(page, 'Echo: Say READY')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('cleared-divider')).toHaveCount(2);   // two clears, two seams
+  await expect(composer(page)).toHaveValue('');
+  await page.reload();
+  await page.waitForLoadState('domcontentloaded');
+  // Both seams come back from disk, worded as clears — `switchItem` carries `cleared` on the reload path too, or a restart would
+  // turn them into "Continued with claude-work", the account the session never left.
+  await expect(page.getByTestId('cleared-divider')).toHaveCount(2, { timeout: 20_000 });
+  await expect(page.getByTestId('cleared-divider').first()).toContainText('Context cleared');
+  await expect(assistantReply(page, 'Echo: Remember the codeword PAPAYA-42')).toBeVisible();
+});

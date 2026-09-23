@@ -72,6 +72,27 @@ describe('reading a close', () => {
     expect(causeFromConnectFailure({ elapsedMs: REFUSED_WITHIN_MS + 1 })).toBe('unreachable');
     expect(causeFromConnectFailure({ elapsedMs: 1, timedOut: true })).toBe('unreachable');
   });
+
+  it('keeps the split near the fast end, where the two groups actually are', () => {
+    // A reset or a platform-level rejection is over in a millisecond or two; silence ends in seconds. The threshold this used to
+    // carry (1500 ms) sat in the empty middle and called a slow failure "nothing is listening", which is the bug this is from.
+    expect(REFUSED_WITHIN_MS).toBeLessThanOrEqual(300);
+    expect(REFUSED_WITHIN_MS).toBeGreaterThan(50);
+    expect(causeFromConnectFailure({ elapsedMs: 1_200 })).toBe('unreachable');
+  });
+
+  it('names the possibilities for an instant failure instead of asserting one', () => {
+    // The phone is handed one opaque error, so it cannot know which of these it was — including the platform refusing to open a
+    // local connection at all, which is what a release APK without the Android cleartext declaration did (docs/REMOTE.md §5.3).
+    const copy = describeConnection({ ...initialMachineState, phase: 'offline', cause: 'refused' });
+    expect(copy.detail).toMatch(/listening/i);        // nothing at that address
+    expect(copy.detail).toMatch(/network/i);          // no working network on the phone
+    expect(copy.detail).toMatch(/local network/i);    // the phone refusing to open the socket
+    expect(copy.title).not.toMatch(/not listening/i);
+    // And it must not open by ruling out the round trip a TCP reset actually is: a Mac that is there and not listening answers
+    // in a millisecond or two, so "it never reached your Mac" would disqualify the very possibility listed first.
+    expect(copy.detail).not.toMatch(/never reached|too quickly to have reached|reached your Mac at all/i);
+  });
 });
 
 describe('starting', () => {
@@ -116,7 +137,7 @@ describe('losing the connection', () => {
     // The wording changes from "Reconnecting…" to the named state; the retrying itself does not stop.
     const past = run([{ type: 'lost', cause: 'unreachable' }], { ...connected, attempt: RETRY_PATIENCE });
     expect(past.state.phase).toBe('offline');
-    expect(describeConnection(past.state).title).toMatch(/not on this network/i);
+    expect(describeConnection(past.state).title).toMatch(/could not be reached|not on this network/i);
     expect(describeConnection(past.state).retrying).toBe(true);
   });
 

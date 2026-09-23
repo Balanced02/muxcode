@@ -1,5 +1,6 @@
 // Routines (ARCHITECTURE §5.17 · §6): the list from routines.list, kept current by `routines.changed` (lib/bootstrap.ts). Every action
-// reports its own failure as a notice and resolves undefined / false.
+// reports its own failure as a notice and resolves undefined / false. `runsFilter` is the Runs tab's routine filter: kept here, not in
+// the route, so it survives opening a run's session and coming Back.
 
 import { create } from 'zustand';
 import type { RoutineInput, RoutineRun, RoutineView } from '@shared/routines';
@@ -10,6 +11,9 @@ export interface RoutinesState {
   routines: RoutineView[];
   status: LoadStatus;
   error?: string;
+  /** The Runs tab shows only this routine's runs; undefined = all routines. */
+  runsFilter?: string;
+  setRunsFilter(routineId: string | undefined): void;
   load(): Promise<void>;
   applyRoutines(routines: RoutineView[]): void;
   create(input: RoutineInput): Promise<RoutineView | undefined>;
@@ -24,6 +28,10 @@ const fail = (message: string, err: unknown) => useAppStore.getState().pushNotic
 export const useRoutinesStore = create<RoutinesState>()((set, get) => ({
   routines: [],
   status: 'idle',
+
+  setRunsFilter(runsFilter) {
+    set({ runsFilter });
+  },
 
   async load() {
     set({ status: get().routines.length ? 'ready' : 'loading', error: undefined });

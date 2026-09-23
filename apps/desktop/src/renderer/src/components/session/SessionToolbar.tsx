@@ -1,4 +1,4 @@
-import { Bot, Folder, GitBranch, ListChecks, MessageSquare, SquareTerminal, type LucideIcon } from 'lucide-react';
+import { AppWindowMac, Bot, Folder, GitBranch, ListChecks, MessageSquare, SquareTerminal, type LucideIcon } from 'lucide-react';
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { SESSION_TABS, type SessionTab } from '../../lib/router';
 import { TAB_SHORTCUTS, shortcutGlyph } from '../../lib/shortcuts';
@@ -25,9 +25,17 @@ export const TAB_META: Record<SessionTab, { label: string; icon: LucideIcon }> =
   tasks: { label: 'Tasks', icon: ListChecks },
   agents: { label: 'Agents', icon: Bot },
   terminal: { label: 'Terminal', icon: SquareTerminal },
+  browser: { label: 'Browser', icon: AppWindowMac },
 };
 
-/** Toolbar 36 (DESIGN §5; A SrMh4): Chat / Files / Git N / Tasks N / Agents N / Terminal (⌘1…6) and the MCP indicator on the right. */
+/**
+ * Toolbar 36 (DESIGN §5; A SrMh4): Chat / Files / Git N / Tasks N / Agents N / Terminal / Browser (⌘1…7) and the MCP indicator on the right.
+ *
+ * Seven labelled tabs measure about 520 px and the browser chip + MCP indicator about 290, so they stop fitting long before the main
+ * column reaches its 520 px floor (DESIGN §5 size limits). Below 860 px of toolbar every tab but the selected one drops to its icon;
+ * the selected one keeps its label, because a row of unlabelled icons naming nothing is a worse trade than a narrow row that at least
+ * says where you are.
+ */
 export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCount, right }: SessionToolbarProps) {
   const refs = useRef<Partial<Record<SessionTab, HTMLButtonElement | null>>>({});
   const counts: Partial<Record<SessionTab, number | undefined>> = { git: gitCount, tasks: taskCount, agents: agentCount };
@@ -46,7 +54,7 @@ export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCou
   };
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-3.5" data-testid="session-toolbar">
+    <div className="@container/tabs flex h-9 shrink-0 items-center gap-1 border-b border-border px-3.5" data-testid="session-toolbar">
       <div role="tablist" aria-label="Session views" className="flex min-w-0 items-center gap-1" onKeyDown={onKeyDown}>
         {SESSION_TABS.map((t) => {
           const { label, icon: Icon } = TAB_META[t];
@@ -73,7 +81,8 @@ export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCou
                 )}
               >
                 <Icon size={13} strokeWidth={2} aria-hidden className={selected ? 'text-text' : 'text-text-3'} />
-                <span>{label}</span>
+                {/* `sr-only`, never `hidden`: the label is the tab's accessible name, and an icon-only tab that has lost its name is unusable. */}
+                <span className={selected ? undefined : '@max-[860px]/tabs:sr-only'}>{label}</span>
                 {count !== undefined && count > 0 && <span className="font-mono text-[10px] font-normal text-text-4 tabular">{count}</span>}
               </button>
             </Tooltip>
