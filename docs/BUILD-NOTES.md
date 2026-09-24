@@ -261,14 +261,14 @@ npm run check:native        # node-pty under Electron's ABI
 npm run typecheck           # tsc node + web
 npm test                    # vitest unit (+ integration)
 npm run build               # electron-vite build -> out/
-npm run test:e2e            # builds (pretest:e2e), then Playwright _electron on the real backend (temp HOME + fake CLI): smoke + 8 journeys; screenshots test-results/smoke*.png, test-results/e2e/<journey>/*-{dark,light}.png
+npm run test:e2e            # builds (pretest:e2e), then Playwright _electron on the real backend (temp HOME + fake CLI): smoke + the journeys in tests/e2e/journeys (17 at the time of writing); screenshots test-results/smoke*.png, test-results/e2e/<journey>/*-{dark,light}.png
 npm run dev                 # Electron + Vite dev server (HMR)
 npm run dev:web             # renderer only, plain browser, mock backend (http://localhost:5174)
 VITE_CACHE_DIR=node_modules/.vite-<you> npx vite --config vite.renderer.config.ts --port <port> --strictPort   # parallel dev servers (own optimizer cache each)
 node tests/ui/shoot.mjs --url 'http://localhost:<port>/#/…' --out test-results/ui/<area>/x.png [--theme light] [--actions '<json>']   # screenshots (click/type/press/hover/wait/scroll/mousedown/mousemove/mouseup)
 npm run check:terminal      # fake claude TUI through real node-pty under Electron's ABI (new session, resume, fork into a second profile)
 npm run build:web           # renderer only -> out/renderer-web (not packaged)
-npm run dist                # builds (predist), then unsigned arm64 dmg in dist/
+npm run dist                # builds (predist), then an arm64 dmg in dist/, signed ad hoc or with a local identity by build/sign.cjs and not notarized
 npm run test:live                  # opt-in real-account check (tests/live/realSetup.test.ts): scan, probes, 3 haiku turns (new session,
                                    # full-history fork, summary handoff) in a scratch git repo, then deletes the scratch slug dirs.
                                    # MUXCODE_LIVE_CWD=<empty scratch dir>, MUXCODE_LIVE_LOG_DIR=<dir outside the repo> (diagnostics hold real data)
@@ -324,7 +324,7 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
 - **Menu accelerators in E2E:** Electron offers a key event to the native menu only when the renderer left it unhandled *and* it carries a
   native NSEvent. Keys injected over CDP (`page.keyboard.press`) carry none, so an E2E run cannot press ⌘K into the menu: the smoke test
   checks that the renderer ignores the combo and clicks the menu item programmatically instead.
-- **E2E journeys** (`tests/e2e/journeys/01…08-*.spec.ts`, harness `tests/e2e/support/harness.ts`): onboarding + sign-in, project + session
+- **E2E journeys** (`tests/e2e/journeys/01…08-*.spec.ts` are the eight described here; later ones are listed by file name in that directory. Harness `tests/e2e/support/harness.ts`): onboarding + sign-in, project + session
   (worktree, streaming, rename), permission, limit + full-history switch, summary/clean handoff, git/files/tasks, terminal dock, navigation.
   Each spec builds its own world: temp HOME with the default profile (alex@example.com, Max) and `~/.claude-work` (work@example.com, Team,
   Acme Ltd, alias line and a neutral zsh `PROMPT` in `~/.zshrc`), `.fake-usage.json` per profile, a `harbor` repo under `~/Projects` (3 commits,
@@ -334,7 +334,7 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
   (`setup.*`). Menu-owned ⌘ shortcuts are clicked in the native menu (`clickMenu`); ⌘[ and Esc are real key presses. Screenshots go to
   `test-results/e2e/<journey>/<name>-{dark,light}.png` through the `?theme=` hash override. One journey against the current `out/`:
   `npx playwright test tests/e2e/journeys/04-limit-switch.spec.ts` (build first); `E2E_KEEP=1` keeps the temp world. The fake CLI's `todo`
-  scenario feeds the Tasks journey. 44 tests (8 journeys + smoke) take about a minute.
+  scenario feeds the Tasks journey. That was 44 tests (8 journeys + smoke) and about a minute; the suite has grown to 17 journeys since.
 - **Renderer screenshots:** `npx playwright install chromium` timed out twice during renderer-foundation. `tests/ui/shoot.mjs` uses
   `SHOOT_CHROMIUM_PATH` first, then Playwright's bundled Chromium, then the newest cached `~/Library/Caches/ms-playwright/chromium-*`
   (revision 1237 on this machine). Screenshots go under `test-results/` (gitignored).

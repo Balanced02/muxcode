@@ -2105,10 +2105,10 @@ Known quirks if that OAuth code is ever reused [S]:
 - No explicit clause about holding multiple accounts.
 
 **Press, February 2026.** [D]
-- [PiunikaWeb](https://piunikaweb.com/2026/02/19/anthropic-claude-max-ban-agent-sdk-clarification/) quotes Anthropic's Thariq Shihipar:
+- [PiunikaWeb](https://piunikaweb.com/2026/02/19/anthropic-claude-max-ban-agent-sdk-clarification/) quotes an Anthropic employee:
   - "It's not against terms of service to have multiple MAX accounts".
   - Local development and experimentation with the Agent SDK and `claude -p` are encouraged, while building a business on it needs an API key.
-- [The Register](https://www.theregister.com/2026/02/20/anthropic_clarifies_ban_third_party_claude_access/) quotes him:
+- [The Register](https://www.theregister.com/2026/02/20/anthropic_clarifies_ban_third_party_claude_access/) quotes the same person:
   - "Third-party harnesses using Claude subscriptions create problems for users and are prohibited by our Terms of Service."
   - It also quotes an earlier legal-page wording: "Using OAuth tokens obtained through Claude Free, Pro, or Max accounts in any other product, tool, or service — including the Agent SDK — is not permitted."
   - The multiple-Max-accounts quote appears only in PiunikaWeb.

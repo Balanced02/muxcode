@@ -8,7 +8,9 @@ answer a permission request, send a prompt, switch accounts when one hits a limi
 over the same Wi-Fi. There is no hosted relay, no server to deploy, no account anywhere and no monthly bill — and, as the honest
 price of that, no access away from home and no push notifications (§5, §6, §9).
 
-**This document is the contract.** Phases 0–5 (§8) are built: the wire envelope is `ARCHITECTURE.md` §4c, the `remote` IPC group is in §4,
+**This document is the contract.** Phases 0–5 (§8) are built, with two exceptions: the phone's sealed offline cache (§0, §2.5, §4.4) and its local
+notifications (§6) are specified here and **not built yet**, and the phone has three tabs (Sessions, Approvals and Settings), not the four §7 lists.
+Where the code lives: the wire envelope is `ARCHITECTURE.md` §4c, the `remote` IPC group is in §4,
 `RemoteService` is §5.20 and Settings › Remote is `DESIGN.md` §6.15. Later phases are open. Section numbers like (TF 8.2) point into
 `docs/technical-findings.md`, as everywhere else.
 
@@ -39,7 +41,7 @@ CLI process, owns every credential, and makes every decision. The phone sends `M
   permanently unreachable from a phone (§1.4). No OAuth material ever crosses the wire, and nothing in this feature reads the
   keychain.
 - **Not unattended automation.** Nothing schedules work because a phone asked it to; routines stay the Mac's own timer.
-- **Not offline-capable beyond reading.** The phone caches what it has seen so it renders instantly, labelled with a last-synced
+- **Not offline-capable beyond reading.** The phone is meant to cache what it has seen (not built yet) so it renders instantly, labelled with a last-synced
   time. Every mutating control is disabled while disconnected.
 
 ---
@@ -336,7 +338,7 @@ binding constraint now, not bandwidth (§9), and Phase 2 measures which.
 
 **Resumption is resync-always: there is no replay buffer, on either side.** A ring buffer's only win is avoiding a refetch after a
 lock-screen blip, and it costs correctness, because append-deltas are per-connection state and replaying them into a fresh connection
-corrupts the transcript. Instead: handshake → `hello` → `welcome` → the phone renders its encrypted cache immediately under "Last
+corrupts the transcript. Instead: handshake → `hello` → `welcome` → the phone renders its encrypted cache (not built yet) immediately under "Last
 synced 14:31" → one pipelined cold sync of calls that all already exist (`app.getInfo`, `accounts.list`, `usage.getAll`,
 `projects.list`, `projects.summaries`, `activity.list`, `routines.list`, `browser.profiles`), then `conversations.open(id, { limit:
 60 })` for the focused session and `conversations.backgroundTasks`. Git status, file contents, models and slash commands are fetched
@@ -574,7 +576,7 @@ refusing — and an automatic revoke after 30 days with no handshake.
   authentication failure.
 - **Phone.** Static private key, the pinned Mac static key, and the last-known host and port in `expo-secure-store`
   (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`, `requireAuthentication: true`). Never `AsyncStorage`. The address is not a secret, but it is kept
-  beside the key so the two cannot be edited apart. The offline cache is sealed with XChaCha20-Poly1305 under a key held in the secure
+  beside the key so the two cannot be edited apart. The offline cache (not built yet) is sealed with XChaCha20-Poly1305 under a key held in the secure
   store, so a device backup or a filesystem extraction yields nothing.
 
 ---
@@ -724,7 +726,7 @@ would be a buzz and a dead end.
 
 What exists instead:
 
-- **Local notifications while connected.** The Mac's event stream already tells the phone everything a push would have said, so the
+- **Local notifications while connected (not built yet).** The Mac's event stream already tells the phone everything a push would have said, so the
   phone posts a **local** notification (`expo-notifications`, scheduled on the device — no push token, no APNs entitlement, no server)
   for the same six kinds: a session needs approval, Claude has a question, an account hit its usage limit, a turn finished, a session
   stopped with an error, a routine failed. Because it is local, the body is simply the real one — "Harbor · Bash: rm -rf build — needs
@@ -841,8 +843,8 @@ Phase 1 briefly carried is gone.
 The mobile app follows `DESIGN.md`'s system — the same tokens, Geist Sans and Geist Mono, dark-first — ported into a React Native
 token module; the renderer's Tailwind, Radix and Monaco stack does not cross over. It may look **richer** than the desktop:
 `expo-glass-effect` (57.0.3) for iOS 26 glass surfaces, with `expo-blur` as the fallback on older systems. Screens are deliberately a
-*subset* with an explicit "Do this on the Mac" affordance rather than a half-finished clone; the tabs are Sessions, Approvals,
-Accounts and Settings, and the Approvals inbox — every `pendingPermissions` from every live session in one list — is the screen the
+*subset* with an explicit "Do this on the Mac" affordance rather than a half-finished clone; the tabs are Sessions, Approvals
+and Settings (an Accounts tab is planned and not built), and the Approvals inbox — every `pendingPermissions` from every live session in one list — is the screen the
 app exists for.
 
 **Running it on a device.** `ios/` and `android/` are gitignored (§11.2), so the native projects are generated on demand:
@@ -870,7 +872,7 @@ true is a self-hosted update server — and that is the form to revisit, not the
 
 ## 8. Phases
 
-Each phase is shippable on its own and each ends with something the owner can try. Phases 0–5 are built; the later ones are open.
+Each phase is shippable on its own and each ends with something the owner can try. Phases 0–5 are built apart from the two items named at the top of this document; the later ones are open.
 
 | Phase | Delivers |
 |---|---|
@@ -878,8 +880,8 @@ Each phase is shippable on its own and each ends with something the owner can tr
 | **1** | **Crypto.** Noise XXpsk0 and IK in pure TS, the record layer, SAS derivation. Done when the published test vectors pass and property tests reject a tampered byte, a reorder, a replay, a stale counter, an unknown or revoked static key, a spliced `connId` and a wrong psk. Cost of sealing measured on a phone-class engine. |
 | **2** | **The LAN server, and the headless probe.** `server.ts` (bind, the private-address check, `connId`, the pre-handshake state machine, close codes, the ws ping plus the app-level ping, the idle close) and `RemoteService` / `RemoteSession` end to end: both handshakes, the event pipeline, acks and backpressure, the `msgId` LRU, the 90 s owner grace. Done when the probe pairs against a SAS typed in the harness, watches a fake-CLI turn stream, reconnects after a forced close, cold-syncs, is revoked, and is **refused from a non-private address**; plus the frame cap, the connection caps, and a log with no plaintext in it. **The numbers the mobile experience hangs on are measured here, not assumed**: bytes and round-trip time for a long streaming turn over Wi-Fi, with and without the pipeline, and the phone-side decode cost that is now the binding constraint instead of bandwidth. |
 | **3** | **Pairing, and Settings › Remote.** The `remote` IPC group (all `never` remotely), the `remote.state` event, two new `ActivityKind`s, the master switch, the port setting, the address shown as the phone will use it, the QR with a live address, the two-step pairing dialog with the typed SAS, the devices list with per-capability switches and countdowns, manual-address help, `powerMonitor` suspend/resume, `before-quit`, and re-rendering the QR when an interface changes. `ARCHITECTURE.md` §4/§4c/§5.10/§5.20 and `DESIGN.md` §6.15 land in this same change. |
-| **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device, and on Android the cleartext declaration without which a release build cannot connect at all (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache, Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac asleep", a connect that failed and "permission denied" each shown correctly rather than as a spinner. Note the phone never claims "the Mac is not listening": React Native hands it one opaque error, so a failed connect names its possibilities instead of asserting a cause (§9). |
-| **5** | **The write path and the Approvals inbox:** composer, send/interrupt/queue, permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6. Adversarial tests over the wire. |
+| **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device, and on Android the cleartext declaration without which a release build cannot connect at all (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache (not built yet), Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac asleep", a connect that failed and "permission denied" each shown correctly rather than as a spinner. Note the phone never claims "the Mac is not listening": React Native hands it one opaque error, so a failed connect names its possibilities instead of asserting a cause (§9). |
+| **5** | **The write path and the Approvals inbox:** composer, send/interrupt/queue, permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6 (not built yet). Adversarial tests over the wire. |
 | **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. |
 | **7** | **Terminal behind `shell`:** the headless-xterm bridge, the network-less xterm WebView, the accessory key bar, snapshot-on-reattach. |
 | **8** | **Hardening and TestFlight:** control-lane padding, the elevated-action counter and audit entries, the `powerSaveBlocker` with its honest closed-lid copy, a **hostile-LAN simulator** (an on-path proxy, an ARP-spoofed address, a wrong static key, a replayed handshake, a peer that holds the socket open and drops frames), the lost-phone drill, the privacy decision about the Expo prebuild artefacts, TestFlight, and **this document revised against what actually shipped**. |
