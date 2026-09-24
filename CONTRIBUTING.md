@@ -3,7 +3,9 @@
 Thanks for helping. MuxCode is a small project, so a few rules carry a lot of weight. They exist because the app sits next to
 people's Claude accounts and the repository is public. Please read this page before you open a pull request.
 
-For anything bigger than a small fix, open an issue first so we can agree on the approach before you write the code.
+Looking for something to work on? See [CONTRIBUTIONS.md](CONTRIBUTIONS.md). For anything bigger than a small fix, open an issue
+first, with a short design note ([how to propose work](CONTRIBUTIONS.md#how-to-propose-work)), so we can agree on the approach before
+you write the code.
 
 ## Set up
 

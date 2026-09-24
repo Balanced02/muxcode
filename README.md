@@ -31,6 +31,7 @@ every session, background agents, git, a terminal, an agent browser and a compan
 - [Development](#development)
 - [Project layout](#project-layout)
 - [Documentation](#documentation)
+- [Help build MuxCode](#help-build-muxcode)
 - [Contributing](#contributing)
 - [Security](#security)
 - [Licence](#licence)
@@ -439,12 +440,48 @@ docs                contracts, specs and verified CLI behaviour
 - [`docs/technical-findings.md`](docs/technical-findings.md): verified facts about the Claude Code CLI (keychain naming, the
   environment recipe, resume and fork, rate-limit frames, the control protocol).
 - [`docs/REMOTE.md`](docs/REMOTE.md): the remote-control contract, covering the wire protocol, the policy and capabilities,
-  pairing, the LAN transport and the threat model. Phases 0 to 5 are built; the later phases are still open.
+  pairing, the LAN transport and the threat model. Phases 0 to 5 are built, apart from the phone's offline cache and local notifications; the later phases are still open.
 - [`docs/BUILD-NOTES.md`](docs/BUILD-NOTES.md): versions, including the pinned CLI, and build quirks.
+
+## Help build MuxCode
+
+MuxCode is early, and there is a lot to do. Code, design, documentation, testing and ideas are all welcome. You don't need a Claude
+account for most of it, because the tests run against a fake CLI and the UI runs on a mock backend. [CONTRIBUTIONS.md](CONTRIBUTIONS.md)
+lists what is wanted, what already exists to build on and where to start, and [CONTRIBUTING.md](CONTRIBUTING.md) is the how-to. For
+anything larger than a small fix, open an issue with a short design note first.
+
+### The big idea: a team of agents (not built)
+
+The largest open idea is an orchestration layer for a whole team of agents. You hand a product manager agent a feature. It writes the
+requirements, engineering writes the technical design, a scrum master turns that into tickets, engineers are started and assigned to
+build them, and other engineers review the work. You can pause every session at any time so that the agents bring their questions back
+to you, and between them the agents message, query and hold standups with one another, even when their sessions run on different
+accounts. MuxCode would relay the messages without moving any credential, and each role would run on an account that you assign.
+
+**None of this exists today, and there is no settled design.** [CONTRIBUTIONS.md](CONTRIBUTIONS.md#a-team-of-agents-not-built) has the
+plan in small steps, each useful on its own, and [docs/TEAM-OF-AGENTS.md](docs/TEAM-OF-AGENTS.md) has the evidence, the open questions
+and the constraints proposed for it: that you assign every account, that nothing moves work between accounts on its own, and that no
+agent approves another agent's permission request. Running agents unattended, on one account or several, would be a use that
+[the note on Anthropic's terms](#a-note-on-anthropics-terms) does not cover, so check those terms first.
+
+### Also wanted
+
+- **A release people can download,** without redistributing the Claude Code binary.
+  [Distribution and platforms](CONTRIBUTIONS.md#distribution-and-platforms)
+- **Windows, Linux and Intel Macs.** The repository has no record of a run there, so what breaks is unknown.
+- **A fuller phone app:** an offline cache, notifications while connected, a usage screen, files, git, a terminal, and reaching your Mac
+  away from home. [The phone](CONTRIBUTIONS.md#the-phone)
+- **A review queue for session worktrees, and git push, pull request and CI status.**
+  [Sessions, git, review and usage](CONTRIBUTIONS.md#sessions-git-review-and-usage)
+- **Session templates, export and full-text search,** and usage history with forecasts and budgets.
+- **Continuous integration, an accessibility audit and localisation.**
+  [Quality, tooling and reach](CONTRIBUTIONS.md#quality-tooling-and-reach)
+
+New here? Pick from the [good first contributions](CONTRIBUTIONS.md#good-first-contributions). Each has a "done when".
 
 ## Contributing
 
-Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It covers setup, the checks to run, and the rules every
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and see [Help build MuxCode](#help-build-muxcode) for what is wanted. It covers setup, the checks to run, and the rules every
 change follows: no personal data, tests that never touch real profiles, and contracts that change together with the code.
 
 ## Security
