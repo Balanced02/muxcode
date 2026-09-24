@@ -4,6 +4,13 @@
   "version": "0.1.0",
   "private": true,
   "description": "Run Claude Code sessions across several Claude accounts and continue conversations when one hits its usage limit.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Balanced02/muxcode.git",
+    "directory": "apps/desktop"
+  },
+  "homepage": "https://github.com/Balanced02/muxcode#readme",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",

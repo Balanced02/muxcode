@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "description": "The MuxCode Remote wire contract: frames, the channel policy, the argument guards and the event pipeline, shared by the desktop app and the mobile app.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Balanced02/muxcode.git",
+    "directory": "packages/protocol"
+  },
+  "homepage": "https://github.com/Balanced02/muxcode#readme",
   "type": "module",
   "exports": {
     "./*": "./src/*.ts"

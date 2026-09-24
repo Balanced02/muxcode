@@ -2,7 +2,14 @@
   "name": "@muxcode/mobile",
   "version": "0.1.0",
   "private": true,
-  "description": "MuxCode Remote for iOS: pair with the Mac over the LAN, watch sessions and read transcripts (docs/REMOTE.md phase 4).",
+  "description": "MuxCode Remote: the phone companion for MuxCode (iOS and Android). Pair with the Mac over the LAN, watch sessions, approve requests, send prompts and switch accounts.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Balanced02/muxcode.git",
+    "directory": "apps/mobile"
+  },
+  "homepage": "https://github.com/Balanced02/muxcode#readme",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",

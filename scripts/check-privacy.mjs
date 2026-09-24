@@ -17,8 +17,8 @@
 //   - UUIDs that are not one of this repo's fixtures (CLAUDE.md bans real ones: they identify sessions and accounts)
 //   - credentials: sk-ant-…, GitHub tokens, AWS key ids, Slack tokens, private keys, JWTs, bearer headers, npm _authToken
 //
-// Findings are printed masked. This also runs in CI, and a log that echoed the matched value would publish the very
-// string the check exists to keep private; the location is enough to fix it.
+// Findings are printed masked: a log that echoed the matched value (in a terminal scrollback, a CI job or a pasted bug report)
+// would publish the very string the check exists to keep private; the location is enough to fix it.
 //
 // Usage: node scripts/check-privacy.mjs [--quiet] [--worktree-only] [--allow-missing-denylist]
 //   MUXCODE_DENYLIST_FILE=<path>   read the denylist from <path> instead of <repo>/.personal-denylist
@@ -360,11 +360,18 @@ let gitIdentityFindings = 0;
  */
 const publishedEmail = (insideRepo ? git(['config', '--get', 'user.email'])?.trim() : '')?.toLowerCase();
 
-function scanIdentity(value, where) {
+function scanIdentity(value, where, { noreplyIsFine = false } = {}) {
   if (!value) return;
   // The repo's own commit address is on every commit by choice, so the email rule would only repeat the obvious. Every
   // other rule still applies to it, and so does the email rule wherever the address turns up in a FILE.
-  const skipRules = publishedEmail && value.toLowerCase() === publishedEmail ? new Set(['email']) : undefined;
+  //
+  // In a commit's author/committer fields a GitHub noreply address is fine for anyone, not only for the configured one:
+  // it is the address GitHub itself gives an author who keeps their email private, and a fork or a fresh clone carries the
+  // maintainers' addresses in `git log` while its own `user.email` says something else. Without this, the first contributor
+  // to run the check would fail it on somebody else's commits.
+  const isOwn = publishedEmail && value.toLowerCase() === publishedEmail;
+  const isCommitNoreply = noreplyIsFine && /@users\.noreply\.github\.com$/i.test(value);
+  const skipRules = isOwn || isCommitNoreply ? new Set(['email']) : undefined;
   for (const f of scanText(value, where, { withLines: false, ...(skipRules ? { skipRules } : {}) })) {
     gitIdentityFindings += 1;
     addFinding(f.where, 'git identity', f.detail);
@@ -379,7 +386,7 @@ if (insideRepo && !worktreeOnly) {
   const identities = new Set(
     (git(['log', '--all', '--format=%an%n%ae%n%cn%n%ce']) ?? '').split('\n').map((l) => l.trim()).filter(Boolean),
   );
-  for (const value of identities) scanIdentity(value, 'git log (author/committer identity)');
+  for (const value of identities) scanIdentity(value, 'git log (author/committer identity)', { noreplyIsFine: true });
 
   for (const line of (git(['config', '--get-regexp', '^remote\\..*\\.url']) ?? '').split('\n')) {
     if (!line.trim()) continue;

@@ -24,6 +24,16 @@ coverage/
 *.pem
 *.p12
 *.key
+# Mobile signing material and service configs (Apple, Google, EAS). None belongs in a public tree.
+*.jks
+*.keystore
+*.p8
+*.mobileprovision
+*.provisionprofile
+credentials.json
+.credentials.json
+google-services.json
+GoogleService-Info.plist
 
 # Local Claude Code state: settings.local.json records absolute paths and per-machine permissions.
 # Nothing under .claude/ is tracked; if a shared config is ever wanted, unignore that one file explicitly.

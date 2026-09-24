@@ -1,4 +1,4 @@
-# Claude Harness: Technical Reference
+# MuxCode: Technical Reference
 
 > **Project note (MuxCode):** The project owner chose **Electron + React + TypeScript** over the SwiftUI recommendation in section 9 and in summary item 10. The Electron app follows the section 9.2 guidance for option (a): build the child `env` fully, speak the stream-json protocol directly instead of the SDK's `query()`, never send `systemPrompt`, always pass `--permission-mode`, pin the binary, and never use the SDK session helpers or `sessionStore`. Any Swift snippets below are for reference only; port them to TS. See `docs/ARCHITECTURE.md`.
 

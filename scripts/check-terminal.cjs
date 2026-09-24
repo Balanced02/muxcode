@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the interactive fake CLI (tests/fixtures/fake-claude-interactive.mjs) through the real node-pty, the way TerminalManager's
+// Runs the interactive fake CLI (apps/desktop/tests/fixtures/fake-claude-interactive.mjs) through the real node-pty, the way TerminalManager's
 // kind 'claude' does (docs/ARCHITECTURE.md §5.9): terminalArgs-style argv, a terminal env without any CLAUDE*/ANTHROPIC_* key,
 // a new session on the default profile, then a fork of that transcript into a second profile (TF 3.5). Prints the banners.
 // Temp HOME only (never the real profiles); removed at the end.
@@ -10,8 +10,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const root = path.resolve(__dirname, '..');
-const FAKE = path.join(root, 'tests', 'fixtures', 'fake-claude.mjs');
+const desktop = path.resolve(__dirname, '..', 'apps', 'desktop');
+const FAKE = path.join(desktop, 'tests', 'fixtures', 'fake-claude.mjs');
 const SETTINGS = ['--settings', '{"autoContinueAtUsageLimit":false}'];
 const TIMEOUT_MS = 15000;
 
@@ -99,7 +99,7 @@ async function main() {
   const nodeDir = findNodeDir();
   if (!nodeDir) fail('no `node` on PATH (the fake CLI is a node script)');
 
-  const fixtures = await import(pathToFileURL(path.join(root, 'tests', 'fixtures', 'home.mjs')).href);
+  const fixtures = await import(pathToFileURL(path.join(desktop, 'tests', 'fixtures', 'home.mjs')).href);
   const h = fixtures.makeTempHome({ prefix: 'muxcode-check-terminal-' });
   try {
     fixtures.writeDefaultProfile(h.home, { account: { email: 'alex@example.com', orgType: 'claude_max' } });

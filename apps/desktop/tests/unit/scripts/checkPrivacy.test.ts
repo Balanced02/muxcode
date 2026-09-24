@@ -20,6 +20,8 @@ const REAL_UUID = ['7f3c9a12', 'b4d5', '4e6f', '9a2b', 'c1d2e3f40506'].join('-')
 const FIXTURE_UUID = ['00000000', '0000', '4000', '8000', '000000000001'].join('-');
 const CLIENT_ID = ['9d1c250a', 'e61b', '44d9', '88ed', '5944d1962f5e'].join('-'); // public OAuth client id
 const NOREPLY_EMAIL = ['maintainer', 'users.noreply.github.com'].join('@');
+// Built at run time so the literal address is not in this file: the check would (rightly) flag it, and no real address belongs here.
+const PERSONAL_EMAIL = ['someone.real', 'mail.invalid'].join('@');
 const LOWER_HOME = ['/users', 'bob', 'notes.txt'].join('/');
 
 const dirs: string[] = [];
@@ -178,7 +180,7 @@ describe('where it runs', () => {
 describe('what the scan leaves out', () => {
   it('reports every skipped path with its reason', async () => {
     const dir = await fixture({
-      'assets/logo.icns': 'icon binary\n',
+      'assets/logo.icns': 'icon\0binary\n',
       'designs/exports/frame.txt': `${TERM} would be ignored here\n`,
     });
     const { status, out } = run(dir);
@@ -203,6 +205,32 @@ describe('the git passes', () => {
     expect(out).not.toContain(TERM);
     expect(out).not.toContain(NOREPLY_EMAIL);
     expect(out).toMatch(/fresh\n?\s*history|git checkout --orphan/);
+  });
+
+  it("accepts a GitHub noreply address on somebody else's commits, so a fork or a fresh clone passes", async () => {
+    const dir = await fixture({ 'README.md': 'clean prose\n' });
+    scratchRepo(dir, { name: 'Maintainer', email: NOREPLY_EMAIL });
+    commitAll(dir, 'the maintainer commits');
+    // A contributor's clone: their own address is configured, the maintainer's is still in `git log`.
+    git(dir, ['config', 'user.name', 'Contributor']);
+    git(dir, ['config', 'user.email', 'contributor@example.com']);
+
+    const { status, out } = run(dir);
+    expect(status).toBe(0);
+    expect(out).toContain('clean');
+    expect(out).not.toContain(NOREPLY_EMAIL);
+  });
+
+  it('still rejects a real, non-noreply address in a commit', async () => {
+    const dir = await fixture({ 'README.md': 'clean prose\n' });
+    scratchRepo(dir, { name: 'Maintainer', email: PERSONAL_EMAIL });
+    commitAll(dir, 'a commit under a real address');
+    git(dir, ['config', 'user.email', 'contributor@example.com']);
+
+    const { status, out } = run(dir);
+    expect(status).toBe(1);
+    expect(out).toContain('git log (author/committer identity)');
+    expect(out).not.toContain('someone.real');
   });
 
   it('catches a term that was committed and then deleted, and --worktree-only skips that pass', async () => {

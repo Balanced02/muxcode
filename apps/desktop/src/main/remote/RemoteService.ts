@@ -609,7 +609,7 @@ function deviceInfo(payload: Uint8Array): RemoteDeviceInfo | undefined {
   // become a primary key on this side.
   return {
     id: '',
-    name: typeof o.name === 'string' ? o.name.slice(0, 64).replace(/[ -]/g, ' ').trim() : '',
+    name: typeof o.name === 'string' ? o.name.slice(0, 64).replace(/[\x00-\x1f]/g, ' ').trim() : '',
     platform,
     app: typeof o.app === 'string' ? o.app.slice(0, 32) : '',
   };
