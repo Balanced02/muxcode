@@ -38,7 +38,12 @@ class FakeWebContents extends EventEmitter {
   /** What loadURL does for a page; default: request the main frame through the session and resolve. */
   onLoad?: (url: string, wc: FakeWebContents) => Promise<void>;
   image: FakeImage = new FakeImage(1280, 800);
+  /** The renderer process of the page, and those of its frames (cross-site frames have their own). */
+  osPid = 0;
+  framePids: number[] = [];
   constructor(public ses: FakeSession) { super(); }
+  getOSProcessId() { return this.osPid; }
+  get mainFrame() { return { framesInSubtree: this.framePids.map((osProcessId) => ({ osProcessId })) }; }
   setAudioMuted(v: boolean) { this.audioMuted = v; }
   setWindowOpenHandler(h: Listener) { this.openHandler = h; }
   setFrameRate(n: number) { this.frameRates.push(n); }
@@ -546,6 +551,53 @@ describe('captures', () => {
     finishReset!();
     expect(await next).toMatchObject({ ok: true });
     expect(wc.loads.slice(0, 3)).toEqual(['https://a.example.com/', 'about:blank', 'https://b.example.com/']);
+  });
+
+  it('a PDF as the page is not a page: its response is cancelled from the headers, and an HTML one goes on', async () => {
+    const { c } = make();
+    const answered: { cancel?: boolean; responseHeaders?: Record<string, string[]> }[] = [];
+    let type = 'application/pdf';
+    FakeWindow.onCreate.push((w) => {
+      w.webContents.onLoad = async (url, wc) => {
+        const r = await wc.ses.request(wc, url, 'mainFrame');
+        const answer = await new Promise<{ cancel?: boolean }>((resolve) => wc.ses.web.headersReceived!({
+          id: r.id, url, resourceType: 'mainFrame', webContentsId: wc.id, statusCode: 200,
+          responseHeaders: { 'Content-Type': [`${type}; charset=binary`], 'Set-Cookie': ['a=1'] },
+        }, (x: { cancel?: boolean }) => { answered.push(x); resolve(x); }));
+        if (answer.cancel) throw Object.assign(new Error('ERR_BLOCKED_BY_CLIENT (-20)'), { code: 'ERR_BLOCKED_BY_CLIENT' });
+      };
+    });
+    expect(await c.capture('https://example.com/rates', opts())).toEqual({ ok: false, reason: 'not-page' });
+    expect(answered[0]).toEqual({ cancel: true });
+    type = 'text/html';
+    expect(await c.capture('https://example.com/rates', opts())).toMatchObject({ ok: true });
+    expect(answered[1]).toEqual({ responseHeaders: { 'Content-Type': ['text/html; charset=binary'] } });
+  });
+
+  it('a page whose renderers together pass the memory cap is stopped as an error and its window destroyed', async () => {
+    const { c, app } = make({ memoryMaxKb: 1_000 });
+    // The page's process and a cross-site frame's count; the app's own renderer (pid 7) does not.
+    const used = new Map<number, number>([[41, 600], [42, 300], [7, 5_000_000]]);
+    (app as unknown as { getAppMetrics(): unknown }).getAppMetrics = () => [...used].map(([pid, kb]) => ({ pid, type: 'Tab', memory: { workingSetSize: kb } }));
+    FakeWindow.onCreate.push((w) => {
+      w.webContents.osPid = 41;
+      w.webContents.framePids = [41, 42];
+      w.webContents.onLoad = () => new Promise(() => undefined);
+    });
+    // Under the cap: the page runs to its timeout and what painted is the picture.
+    expect(await c.capture('https://example.com/', opts({ timeoutMs: 600 }))).toMatchObject({ ok: true });
+    expect(FakeWindow.all[0]!.destroyed).toBe(false);
+    // Over it (the cross-site frame inflates): stopped well before the timeout, the window and its processes gone.
+    used.set(42, 500);
+    const t0 = Date.now();
+    expect(await c.capture('https://example.com/bomb', opts({ timeoutMs: 5_000 }))).toEqual({ ok: false, reason: 'error' });
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    expect(FakeWindow.all[0]!.destroyed).toBe(true);
+    expect(c.owns(FakeWindow.all[0]!.webContents)).toBe(false);
+    // The next capture gets a new window.
+    used.set(42, 100);
+    expect(await c.capture('https://example.com/', opts({ timeoutMs: 400 }))).toMatchObject({ ok: true });
+    expect(FakeWindow.all).toHaveLength(2);
   });
 
   it('a crash ends the capture and destroys the window; the next capture builds a new one', async () => {

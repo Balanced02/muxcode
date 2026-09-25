@@ -2636,7 +2636,16 @@ desktop only.
     One colour only (16 × 10 samples within 6 of the first) is `blank` (no scripts: a single-page app paints nothing). The picture is
     the top of the page at 1024 px wide (1024 × 640 for a 1280 × 800 viewport), JPEG 72 (50 when too big, refused past 400 KB). A crashed
     or unresponsive renderer ends the capture as `crashed` and its window is destroyed; the next capture makes a new one. Afterwards the
-    window goes back to `about:blank` at 1 fps (10 while loading).
+    window goes back to `about:blank` at 1 fps (10 while loading);
+  - **a memory cap:** every `MEMORY_CHECK_MS` (250 ms) of a capture, the working set of every renderer process the page uses — its main
+    frame's (`getOSProcessId()`) and each cross-site frame's (`mainFrame.framesInSubtree[].osProcessId`), from `app.getAppMetrics()` —
+    is summed, and past `SNAPSHOT_MEMORY_MAX_KB` (1 GB) the capture fails as `error` and its window is destroyed, taking those processes
+    and their memory with it (measured in Electron 44.4.1: a gzip-compressed page of ~10 MB that inflates to gigabytes of markup took
+    one renderer to 4 GB within the 8 s before the cap, and is stopped at ~1.3 GB after ~1.2 s with it; three such frames from three
+    sites at ~1.3 GB after 0.5 s; an ordinary page's renderers use ~110 MB);
+  - **a PDF is not a page:** a main-frame response whose `Content-Type` is `application/pdf` is cancelled in `onHeadersReceived` and the
+    capture ends `not-page` at once (Chromium would otherwise hand it to its PDF viewer extension, which the session refuses, and the
+    capture read as `blank`).
 - **The pin** (`startSnapshotProxy({ resolve?, allowLoopback(), onRefused? })`, node only, on 127.0.0.1 at a free port): favicons.ts'
   resolve-and-pin (§5.19a), applied to a browser whose sockets are Chromium's. An https page arrives as `CONNECT host:port`, a plain
   http one as an absolute-form GET. The proxy refuses a local name or literal outright (403 to a CONNECT; a plain request just gets its
@@ -2657,7 +2666,7 @@ desktop only.
   scheme is handled on the default session only, so a page inside the snapshot partition can never reach it (onBeforeRequest refuses
   the scheme there anyway). The activity carries the URL, never bytes.
 - **Read windows** (`readWindow({ file, root, startLine?, maxBytes? })`, never throws), in this order, each step final: a secret-looking
-  name (`isSecretPath`, case-insensitive: `.env*`, `.envrc`, keys and certificates `*.pem .key .p12 .pfx .jks .keystore .kdbx .p8 .ppk`,
+  name (`isSecretPath`, case-insensitive: `.env*` and `*.env`, `.envrc`, `.dev.vars`, `kubeconfig`, `.s3cfg`, `.boto`, keys and certificates `*.pem .key .p12 .pfx .jks .keystore .kdbx .p8 .ppk`,
   `*.tfvars`, `*.tfstate`, keychains, `id_rsa*`-style keys, anything named `*credential*` or `*secret*`, `.npmrc`, `.netrc`, `.pypirc`,
   `.pgpass`, `.htpasswd`, `.dockercfg`, `.git-credentials`, `.claude.json`, `service-account*.json`, token files, and anything under
   `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.password-store` or `keychains`) is `secret` and never opened; the path must
@@ -6445,12 +6454,36 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
     reported the call denied (`system/permission_denied`). Two integration tests (a denied prompt; auto mode) fail without it.
   - **Hardening:** a server certificate that does not verify is refused for a snapshot page by an explicit `certificate-error` handler
     (Chromium's default already refused it: ERR_CERT_AUTHORITY_INVALID, measured), so no later app-wide handler can trust one there.
+  - **A second review, against the real capturer in Electron 44.4.1** (a throwaway harness driving `createOffscreenCapturer` with a
+    server on the Mac's own LAN address, which nothing may reach even under the loopback override, and stubbed DNS). Held: a rebinding
+    name as the page (http and https), as a redirect target and as an image; a redirect to the LAN, to 169.254.169.254 and to `file:`; a
+    meta refresh to the LAN and to `file:`; `<link rel=preconnect|dns-prefetch|prefetch|stylesheet>`, CSS `@import` and backgrounds,
+    `<img>` by name, IPv4-mapped IPv6 and hex forms, `file:` images and frames, a LAN frame, a `srcdoc` frame's script and refresh,
+    `<object>`, `<embed>`, `<video>`, `<a ping>`, SVG `<image>` — the LAN server saw no request at all; no script ran, no cookie was
+    sent; a download was `not-page` in 10 ms, HTTP auth was cancelled without a hang, a self-signed certificate was refused, a page
+    that never ends was cut at 8 s, a 200 MB page was cut by the proxy after 29 MB, a crash mid-load read `crashed` and the next capture
+    got a new window. Fixed:
+    - **Memory.** A ~10 MB gzip-compressed page that inflates to gigabytes of markup took one snapshot renderer to **4 GB** within the
+      8 s limit, and a page can multiply that with cross-site frames (each its own process). Now the renderers a capture uses are summed
+      every 250 ms and past 1 GB the capture fails and its window is destroyed (`SNAPSHOT_MEMORY_MAX_KB`, §5.8f): the same page stops at
+      ~1.3 GB after ~1.2 s, three of them in frames from three sites at ~1.3 GB after 0.5 s. A unit test (a cross-site frame's process
+      counted, the app's own renderer not) fails without it.
+    - **A PDF read as `blank`.** Chromium hands a PDF to its viewer extension, which the session refuses, and the capture saw one colour.
+      The contract says `not-page`: a main-frame PDF is now cancelled from its response headers (6 ms instead of 300). Negative-checked.
+    - **Secret names.** A dotenv file by another name (`prod.env`, `app.env`: compose's `env_file`) showed its lines, e.g. a database
+      password no credential rule knows. `isSecretPath` now also hides `*.env`, `.dev.vars`, `kubeconfig` and `.s3cfg` / `.boto`;
+      look-alikes (`env.d.ts`, `kubeconfig.ts`, `boto.py`) still show. Negative-checked.
+    - Pinned by tests: a worst-case web preview stays under 4.6 K characters, a web search under 7 K, a read window under 40 lines of
+      160 (the events are broadcast); and journey 24 now probes the image protocol from the app's own page — `..`, `%2e%2e`, an
+      uppercase id, `.png`, an extra segment and an unknown id all fail to load, the real picture loads.
   - **Checked and holding:** loopback, LAN, CGNAT, link-local and the metadata address, in every IPv4 notation WHATWG URL accepts and in
     IPv6 (mapped, compatible, NAT64, 6to4, unique- and link-local), by name, by redirect and by subresource; non-http schemes; downloads;
-    popups; permission, auth and client-certificate prompts; a huge or endless page (the 8 s limit, the byte cap); a renderer crash (the
-    window is replaced); memory (two windows destroyed when idle, 40 pictures ≤ 16 MB); the E2E override (dead code when packaged,
-    loopback only); phones; the Read guard (`..`, symlinks, case variants of secret names, binary, oversized files, FIFOs); traversal on
-    the image protocol (`..`, `%2e%2e`, uppercase, other extensions: 404). Known limits are listed in §5.8f.
+    popups; permission, auth and client-certificate prompts; the E2E override (the built bundle keeps the runtime `app.isPackaged`
+    check; loopback only); phones (projection on every event and the `watchAgents` reply, and a snapshot URL can never become a blob
+    ref); the Read guard (`..`, symlinks, case variants of secret names, binary, oversized files, FIFOs); the `null` origin the built app
+    sends (the renderer has no frames, and its CSP allows none). The approval gate: the pinned CLI emits `system/permission_denied`
+    with the sub-agent's `tool_use_id` for every denial decided before a prompt (rules, modes, an async agent's `avoid_prompts`, hooks),
+    well inside the 1 s grace. Known limits are listed in §5.8f.
 - **Visual pass:** the states without a picture or without lines were still a large empty page with one grey line — exactly the
   complaint. They are now a **placard** (DESIGN §6.1): an icon on a disc, the host (or the reason), the notice (or the range), and the
   rule behind it in one line, over a taller sheet with what Claude asked or found; a hidden read keeps its editor tab over one. The

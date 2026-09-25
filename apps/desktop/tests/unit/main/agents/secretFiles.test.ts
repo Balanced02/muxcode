@@ -8,7 +8,8 @@ const ROOT = '/Users/alex/Projects/harbor';
 describe('isSecretPath', () => {
   it('flags env files, keys, certificates, credential stores and token files, in any case', () => {
     for (const name of [
-      '.env', '.env.local', '.env.production', '.ENV', '.Env.Local', '.envrc',
+      '.env', '.env.local', '.env.production', '.ENV', '.Env.Local', '.envrc', 'prod.env', 'App.ENV', '.dev.vars', 'kubeconfig',
+      'kubeconfig.yaml', '.s3cfg', '.boto',
       'server.pem', 'server.key', 'server.KEY', 'cert.p12', 'cert.pfx', 'store.jks', 'app.keystore', 'vault.kdbx', 'AuthKey_ABC.p8',
       'putty.ppk', 'prod.tfvars', 'terraform.tfstate', 'login.keychain', 'login.keychain-db',
       'id_rsa', 'id_rsa.pub', 'Id_Rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa',
@@ -36,6 +37,7 @@ describe('isSecretPath', () => {
     for (const name of [
       'env.ts', 'environment.md', 'src/env/index.ts', 'keyboard.ts', 'keys.ts', 'monkey.ts', 'tokens.css', 'design-tokens.ts', 'tokenizer.ts',
       'README.md', 'src/berths.ts', 'id.ts', 'pem.md', 'package.json', '.envelope', 'dotenv.config.ts', 'ssh.ts', 'docs/aws.md',
+      'env.d.ts', 'prod.env.example.md', 'kubeconfig.ts', 'vars.ts', 'boto.py',
     ]) {
       expect(isSecretPath(`${ROOT}/${name}`), name).toBe(false);
     }

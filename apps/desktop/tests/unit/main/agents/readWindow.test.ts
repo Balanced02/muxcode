@@ -65,6 +65,13 @@ describe('readWindow', () => {
     expect(await readWindow({ file: write('narrow.ts', 'short\n'), root })).not.toHaveProperty('truncated');
   });
 
+  it('stays small whatever the file: at most READ_WINDOW_LINES lines of READ_LINE_CHARS (a broadcast event carries it)', async () => {
+    const file = write('src/wide.ts', Array.from({ length: 1_200 }, (_, i) => `${i} ${'w'.repeat(3_000)}`).join('\n'));
+    const r = await readWindow({ file, root, startLine: 600 });
+    expect(r).toMatchObject({ state: 'lines', truncated: true, totalLines: 1_200 });
+    expect(JSON.stringify(r).length).toBeLessThan(READ_WINDOW_LINES * (READ_LINE_CHARS + 4) + 200);
+  });
+
   it('refuses paths out of the project: .., an absolute path elsewhere, a symlink out (file or folder), a missing file outside', async () => {
     const away = write('notes.md', 'far away\n', outside);
     expect(await readWindow({ file: path.join(root, '..', 'elsewhere', 'notes.md'), root })).toEqual({ state: 'hidden', reason: 'outside' });

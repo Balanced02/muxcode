@@ -284,6 +284,30 @@ test('a web fetch: MuxCode loads the page itself (loading, then its picture), CO
   expect(header[1]!, `header pixel ${header}`).toBeLessThan(140);
   expect(Math.min(...below), `background pixel ${below}`).toBeGreaterThan(200);   // not the script's red: scripts never ran
 
+  // The image protocol serves /<32 lowercase hex>.jpg of a ready picture and nothing else: traversal, other names and unknown ids fail.
+  const id = /snapshot\/([0-9a-f]{32})\.jpg$/.exec(src)![1]!;
+  const probes = await page.evaluate(async (urls) => {
+    const g = globalThis as unknown as { Image: new () => { crossOrigin: string; src: string; decode(): Promise<void> } };
+    const out: Record<string, boolean> = {};
+    for (const u of urls) {
+      const i = new g.Image();
+      i.crossOrigin = 'anonymous';
+      i.src = u;
+      out[u] = await i.decode().then(() => true, () => false);
+    }
+    return out;
+  }, [
+    src,
+    'muxcode-image://snapshot/../tool/x.png',
+    'muxcode-image://snapshot/%2e%2e%2f%2e%2e%2fetc%2fhosts',
+    `muxcode-image://snapshot/..%2f${id}.jpg`,
+    `muxcode-image://snapshot/${id.toUpperCase()}.jpg`,
+    `muxcode-image://snapshot/${id}.png`,
+    `muxcode-image://snapshot/${id}.jpg/x`,
+    `muxcode-image://snapshot/${'0'.repeat(32)}.jpg`,
+  ]);
+  expect(Object.entries(probes).filter(([, ok]) => ok).map(([u]) => u)).toEqual([src]);
+
   // What reached the server: the page and its stylesheet, no cookie ever (Set-Cookie is dropped), no script ran, a plain Chrome UA.
   expect(requests('/berths')).toBe(1);
   expect(requests('/style.css')).toBeGreaterThanOrEqual(1);

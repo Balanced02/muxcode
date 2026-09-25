@@ -578,6 +578,24 @@ describe('Grep mode and the read window', () => {
     expect(readWindowRange(0, 5)).toEqual({ first: 1, last: 5 });
   });
 
+  it('a worst-case web or web-search preview stays small: activity events are broadcast to every window (and a watching phone)', () => {
+    const long = (c: string, n: number) => c.repeat(n);
+    const web = fold([
+      prompt(0), call(1, 'toolu_wf', 'WebFetch', { url: `https://example.com/${long('a', 20_000)}`, prompt: long('p', 20_000) }),
+      result(2, 'toolu_wf', Array.from({ length: 200 }, (_, i) => `${i} ${long('r', 2_000)}`).join('\n')),
+    ]);
+    const webSize = JSON.stringify(previewOf(web, 'web')).length;
+    expect(webSize).toBeLessThan(4_600);
+    const hits = Array.from({ length: 200 }, (_, i) => ({ title: long('t', 5_000), url: `https://h${i}.example.com/${long('u', 5_000)}` }));
+    const search = fold([
+      prompt(0),
+      call(1, 'toolu_ws', 'WebSearch', { query: long('q', 20_000), allowed_domains: Array.from({ length: 50 }, (_, i) => `${long('d', 500)}${i}.example.com`) }),
+      result(2, 'toolu_ws', `Web search results for query: "q"\n\nLinks: ${JSON.stringify(hits)}\n\n`),
+    ]);
+    const searchSize = JSON.stringify(previewOf(search, 'websearch')).length;
+    expect(searchSize).toBeLessThan(7_000);
+  });
+
   it('the fold never holds a page picture or a file\'s lines', () => {
     const f = fold([
       prompt(0), call(1, 'toolu_wf', 'WebFetch', { url: 'https://example.com', prompt: 'p' }), result(2, 'toolu_wf', 'ok'),

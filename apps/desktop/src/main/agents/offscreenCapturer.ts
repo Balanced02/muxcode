@@ -14,7 +14,11 @@
 //   - every permission denied, downloads cancelled (`not-page`), popups denied, HTTP auth cancelled, no client certificate ever
 //     chosen (app 'select-client-certificate': Electron's default would pick the first one from the login keychain), and a bad server
 //     certificate always refused (app 'certificate-error', whatever another handler might decide for the app's own windows);
-//   - a hard timeout, after which whatever painted is the picture; a crash ends the capture and the window is replaced.
+//   - a hard timeout, after which whatever painted is the picture; a crash ends the capture and the window is replaced;
+//   - a memory cap: the renderer processes a capture uses (the page's, and one per cross-site frame) are checked every
+//     MEMORY_CHECK_MS, and past SNAPSHOT_MEMORY_MAX_KB together the capture fails and its window is destroyed (a compressed page that
+//     inflates to gigabytes of markup took one renderer to 4 GB in 8 s before this);
+//   - a PDF is `not-page` from its response headers, before any viewer is involved.
 // At most SNAPSHOT_CONCURRENCY windows exist, reused between captures and destroyed after idleMs without one. index.ts filters these
 // windows out of everything that counts the app's windows (appWindows()).
 //
@@ -49,6 +53,10 @@ export const SNAPSHOT_DNS_TIMEOUT_MS = 2_000;
 const DOWNLOAD_GRACE_MS = 200;
 /** How long a reused window may take to finish its reset to about:blank before the next page loads anyway. */
 const RESET_WAIT_MS = 1_000;
+/** The working set (KB) the renderers of one capture may use together before it is stopped and its window destroyed. */
+export const SNAPSHOT_MEMORY_MAX_KB = 1024 * 1024;
+/** How often a running capture's memory is checked (a page inflating fast overshoots the cap by at most this much growth). */
+export const MEMORY_CHECK_MS = 250;
 /** Frames per second while a page loads, and between captures. */
 const LOADING_FPS = 10;
 const IDLE_FPS = 1;
@@ -56,7 +64,8 @@ const IDLE_FPS = 1;
 export interface OffscreenElectron {
   BrowserWindow: typeof BrowserWindow;
   session: typeof electronSession;
-  app: Pick<App, 'on' | 'off'>;
+  /** getAppMetrics: the memory cap (a fake without it has none). */
+  app: Pick<App, 'on' | 'off'> & Partial<Pick<App, 'getAppMetrics'>>;
 }
 
 export interface OffscreenCapturerOptions {
@@ -72,6 +81,8 @@ export interface OffscreenCapturerOptions {
   settleMs?: number;
   /** Test seam: default SNAPSHOT_DNS_TIMEOUT_MS. */
   dnsTimeoutMs?: number;
+  /** Test seam: default SNAPSHOT_MEMORY_MAX_KB. */
+  memoryMaxKb?: number;
 }
 
 /** app.userAgentFallback without the "Electron/x" and "MuxCode/x" tokens: what a page sees is a plain Chrome on a Mac. */
@@ -128,6 +139,16 @@ async function defaultLookup(host: string): Promise<string[]> {
   return answers.map((a) => a.address);
 }
 
+/** A main-frame response that is a PDF (Content-Type, any case): not a web page, and no viewer is ever started for it. */
+function isPdf(headers: Record<string, string[] | string> | undefined): boolean {
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    if (k.toLowerCase() !== 'content-type') continue;
+    const type = String(Array.isArray(v) ? v[0] ?? '' : v).split(';')[0]!.trim().toLowerCase();
+    if (type === 'application/pdf' || type === 'application/x-pdf') return true;
+  }
+  return false;
+}
+
 /** Removes the named headers (any case) from a header record; the record is copied. */
 function withoutHeaders<T extends Record<string, unknown>>(headers: T | undefined, names: readonly string[]): T {
   const out = { ...(headers ?? {}) } as Record<string, unknown>;
@@ -140,6 +161,7 @@ export function createOffscreenCapturer(electron: OffscreenElectron, o: Offscree
   const idleMs = o.idleMs ?? SNAPSHOT_IDLE_MS;
   const settleMs = o.settleMs ?? SNAPSHOT_SETTLE_MS;
   const dnsTimeoutMs = o.dnsTimeoutMs ?? SNAPSHOT_DNS_TIMEOUT_MS;
+  const memoryMaxKb = o.memoryMaxKb ?? SNAPSHOT_MEMORY_MAX_KB;
   const slots: Slot[] = [];
   const waiters: ((slot: Slot | undefined) => void)[] = [];
   let ses: Session | undefined;
@@ -243,6 +265,13 @@ export function createOffscreenCapturer(electron: OffscreenElectron, o: Offscree
       callback({ requestHeaders: withoutHeaders(details.requestHeaders, ['cookie', 'authorization']) });
     });
     s.webRequest.onHeadersReceived((details: OnHeadersReceivedListenerDetails, callback: (r: HeadersReceivedResponse) => void) => {
+      // A PDF as the page itself: not a web page (Chromium would hand it to its PDF viewer, an extension this session refuses anyway).
+      const cap = details.resourceType === 'mainFrame' ? slotOf(details.webContentsId)?.current : undefined;
+      if (cap && cap.requests.has(details.id) && isPdf(details.responseHeaders)) {
+        cap.end(fail('not-page'));
+        callback({ cancel: true });
+        return;
+      }
       callback({ responseHeaders: withoutHeaders(details.responseHeaders, ['set-cookie']) });
     });
     // The address each response came from: a redirect's (documented) and every response's (Electron sets `ip` on the details of
@@ -437,6 +466,27 @@ export function createOffscreenCapturer(electron: OffscreenElectron, o: Offscree
     }
   }
 
+  /** The working set (KB) of every renderer process the slot's page uses: its main frame's and each cross-site frame's. */
+  function memoryKb(slot: Slot): number {
+    const metrics = electron.app.getAppMetrics?.();
+    if (!metrics || slot.dead || slot.win.isDestroyed()) return 0;
+    const contents = slot.win.webContents;
+    const pids = new Set<number>();
+    try {
+      pids.add(contents.getOSProcessId());
+    } catch {
+      /* no process yet */
+    }
+    try {
+      for (const frame of contents.mainFrame?.framesInSubtree ?? []) pids.add(frame.osProcessId);
+    } catch {
+      /* frames gone */
+    }
+    let kb = 0;
+    for (const m of metrics) if (pids.has(m.pid)) kb += m.memory?.workingSetSize ?? 0;
+    return kb;
+  }
+
   function frameRate(slot: Slot, fps: number): void {
     try {
       if (!slot.dead && !slot.win.isDestroyed()) slot.win.webContents.setFrameRate(fps);
@@ -541,6 +591,18 @@ export function createOffscreenCapturer(electron: OffscreenElectron, o: Offscree
       stopQuietly(slot);
     };
     o2.signal.addEventListener('abort', onAbort, { once: true });
+    // The memory cap: past it the capture fails and the window goes, taking its renderer processes (and their memory) with it.
+    const memory = electron.app.getAppMetrics
+      ? setInterval(() => {
+        if (cap.outcome || slot.dead) return;
+        const kb = memoryKb(slot);
+        if (kb <= memoryMaxKb) return;
+        console.warn(`[page-snapshots] a page used ${Math.round(kb / 1024)} MB: stopped`);
+        cap.end(fail('error'));
+        destroy(slot);
+      }, MEMORY_CHECK_MS)
+      : undefined;
+    memory?.unref?.();
     frameRate(slot, LOADING_FPS);
     const load = contents.loadURL(url).then(() => 'loaded' as const, (err: unknown) => loadFailed(err, cap));
     try {
@@ -556,6 +618,7 @@ export function createOffscreenCapturer(electron: OffscreenElectron, o: Offscree
       return cap.outcome ?? picture;   // ended meanwhile (a late local response, a crash): no picture is kept
     } finally {
       if (timer) clearTimeout(timer);
+      if (memory) clearInterval(memory);
       o2.signal.removeEventListener('abort', onAbort);
     }
   }

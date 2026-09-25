@@ -9,7 +9,11 @@ const SECRET_DIRS: ReadonlySet<string> = new Set(['.ssh', '.gnupg', '.aws', '.az
 /** Basenames (lowercased) of files that hold credentials. */
 const SECRET_NAMES: readonly RegExp[] = [
   /^\.env(\..*)?$/,
+  /\.env$/,                                                   // prod.env, app.env: dotenv files by another name (compose env_file)
   /^\.envrc$/,
+  /^\.dev\.vars$/,                                            // Cloudflare Workers' local secrets
+  /^kubeconfig(\.(ya?ml|json|conf))?$/,                        // a cluster's certificates and tokens, outside ~/.kube
+  /^\.(s3cfg|boto)$/,                                          // S3 and gsutil keys
   /\.(pem|key|p12|pfx|jks|keystore|kdbx|p8|ppk|tfvars|tfstate|keychain|keychain-db)$/,
   /^id_(rsa|dsa|ecdsa|ed25519)/,
   /credential/,
@@ -22,7 +26,8 @@ const SECRET_NAMES: readonly RegExp[] = [
 
 /**
  * Whether a path names a secrets file: any segment is a credentials directory (.ssh, .aws, …), or the file name matches a secrets
- * pattern (.env*, *.pem, *.key, id_rsa*, *credential*, *secret*, .npmrc, .netrc, …). Case-insensitive; `/` and `\` both separate.
+ * pattern (.env*, *.env, *.pem, *.key, id_rsa*, *credential*, *secret*, .npmrc, .netrc, kubeconfig, …). Case-insensitive; `/` and `\` both
+ * separate.
  */
 export function isSecretPath(p: string): boolean {
   if (typeof p !== 'string' || p === '') return false;
