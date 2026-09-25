@@ -3324,7 +3324,7 @@ walks `IPC_CHANNELS`):
   `beforeunload`, all windows at once → each window closes as its page agrees → the last one closed → `will-quit` → `quit`. A page that
   refuses (UnsavedChangesGuard with unsaved edits: "Save your changes before closing?") makes its webContents emit `will-prevent-unload`,
   and Electron calls the whole quit off there: no `will-quit`, and the next `app.quit()` starts again at `before-quit`. An `app.quit()`
-  while a quit is under way does nothing at all, not even `before-quit`; with no window open, `will-quit` follows `before-quit` at once.
+  while a quit is under way does nothing at all, not even `before-quit`; with no window open, `will-quit` follows `before-quit` at once. The off-screen page-snapshot windows (§5.8f) close with the rest (and are destroyed with any window that never answers) but are never saved as window state: `onAsk` goes through `appWindows()`, which leaves them out.
   So the veto lands after `before-quit` and before `will-quit`. (Stopping the services at `before-quit`, as the app once did, left a
   called-off quit with a window open on sessions, terminals, the agent browser and the remote listener that were all gone.) Phases:
   - `before-quit` (`asking`): save the window state; arm the answer bound, `QUIT_ANSWER_TIMEOUT_MS` = 5 s. A `will-prevent-unload` while
