@@ -42,7 +42,9 @@
 //                             then a stepper APPENDS its transcript (subagents/agent-<id>.jsonl, isSidechain records, tool_use ids
 //                             toolu_mon_<n>) in 13 steps: 1 WebSearch "harbor berth pricing", 2 its result (TF 5.16 text, three Links),
 //                             3 WebFetch FAKE_CLAUDE_MONITOR_URL (default https://example.com/berths), 4 its markdown result, 5 a thinking
-//                             block + Read <cwd>/src/berths.ts offset 6 limit 3 + the real lines, 6 Read <cwd>/.env + a placeholder line,
+//                             block + Read <cwd>/src/berths.ts offset 6 limit 3 + the real lines, 6 an MCP call
+//                             (mcp__harbor_docs__lookup_berth_rates, a name longer than the ACTIVITY tool column) + its result, then
+//                             Read <cwd>/.env + a placeholder line,
 //                             7 Grep freeBerths in <cwd>/src (content, -n) + the real matches, 8 Glob src/**/*.ts + the real files,
 //                             9 WebFetch FAKE_CLAUDE_MONITOR_URL2 (default https://example.org/fees), 10 its result, 11 WebFetch
 //                             http://192.168.1.1/admin, 12 its tool_use_error, 13 the final text (end_turn), then a `completed`
@@ -2310,6 +2312,8 @@ function writeMonitorStep(st, n) {
       break;
     }
     case 6:
+      call('toolu_mon_6m', 'mcp__harbor_docs__lookup_berth_rates', { length: '12 m' });
+      result('toolu_mon_6m', 'A 12 m berth: 42 per night in high season.');
       call('toolu_mon_6', 'Read', { file_path: path.join(st.cwd, '.env') });
       result('toolu_mon_6', '     1\tHARBOR_MODE=placeholder');
       break;

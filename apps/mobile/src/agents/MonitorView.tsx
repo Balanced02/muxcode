@@ -248,7 +248,7 @@ function ActivityLine({ row }: { row: ActivityRow }) {
       ) : (
         <CircleX size={12} strokeWidth={2.4} color={theme.colours.errorText} />
       )}
-      <Text variant="ui" style={styles.tool} numberOfLines={1}>{row.tool}</Text>
+      <Text variant="ui" style={styles.tool} numberOfLines={1} ellipsizeMode="tail">{row.tool}</Text>
       <Text variant="mono" style={[styles.grow, styles.mono11]} numberOfLines={1} ellipsizeMode="middle">{row.target}</Text>
       <Text variant="meta" style={styles.age}>{row.age}</Text>
     </View>
@@ -307,7 +307,8 @@ const styles = StyleSheet.create({
   mono11: { fontSize: 11 },
   activity: { flexDirection: 'row', alignItems: 'center', gap: 9, minHeight: 32, borderBottomWidth: StyleSheet.hairlineWidth },
   spinner: { width: 12, height: 12, transform: [{ scale: 0.6 }] },
-  tool: { width: 44, fontSize: 12 },
+  // The desktop's ACTIVITY column (RecentCalls.tsx) at 12 pt: NotebookEdit and ExitPlanMode fit whole; an MCP name ends in "…".
+  tool: { width: 80, fontSize: 12 },
   age: { minWidth: 34, textAlign: 'right' },
   detail: { flexDirection: 'row', alignItems: 'center', minHeight: 30 },
   detailLabel: { width: 84 },

@@ -144,7 +144,10 @@ function fakeProxyStarter(fail = 0) {
       failures--;
       throw new Error('EADDRINUSE');
     }
-    const p: FakeProxy = { host: '127.0.0.1', port: 4999 + started.length, options, closed: 0, close: async () => { p.closed++; } };
+    const p: FakeProxy = {
+      host: '127.0.0.1', port: 4999 + started.length, credentials: { username: 'muxcode-snapshots', password: `secret-${started.length}` },
+      options, closed: 0, close: async () => { p.closed++; },
+    };
     started.push(p);
     return p;
   });
@@ -222,7 +225,7 @@ describe('the session and the window', () => {
     expect(c.owns({ id: -1 })).toBe(false);
   });
 
-  it('navigations: only http(s) to public hosts; webviews refused; HTTP auth cancelled', async () => {
+  it('navigations: only http(s) to public hosts; webviews refused; a site\'s HTTP auth cancelled', async () => {
     const { c } = make();
     await c.capture('https://example.com/', opts());
     const wc = FakeWindow.all[0]!.webContents;
@@ -242,9 +245,32 @@ describe('the session and the window', () => {
     expect(webview.preventDefault).toHaveBeenCalled();
     const login = { preventDefault: vi.fn() };
     const callback = vi.fn();
-    wc.emit('login', login, {}, {}, callback);
+    wc.emit('login', login, {}, { isProxy: false, scheme: 'basic', host: 'example.com', port: 443, realm: 'Harbor' }, callback);
     expect(login.preventDefault).toHaveBeenCalled();
     expect(callback).toHaveBeenCalledWith();
+  });
+
+  it('the pinning proxy\'s challenge, and only that, gets its credential; nothing else is ever handed it', async () => {
+    const { c, app, proxies } = make();
+    await c.capture('https://example.com/', opts());
+    const wc = FakeWindow.all[0]!.webContents;
+    const p = proxies.started[0]!;
+    const answer = (auth: unknown, contents: EventEmitter = wc) => {
+      const event = { preventDefault: vi.fn() };
+      const callback = vi.fn();
+      contents.emit('login', event, { url: 'https://example.com/' }, auth, callback);
+      return { prevented: event.preventDefault.mock.calls.length > 0, args: callback.mock.calls };
+    };
+    const proxyAuth = { isProxy: true, scheme: 'basic', host: p.host, port: p.port, realm: 'muxcode-page-snapshots' };
+    expect(answer(proxyAuth)).toEqual({ prevented: true, args: [['muxcode-snapshots', 'secret-0']] });
+    // Another proxy, another port, a site asking (even one on the proxy's address): cancelled.
+    for (const auth of [
+      { ...proxyAuth, host: 'proxy.example.com' }, { ...proxyAuth, port: p.port + 1 }, { ...proxyAuth, isProxy: false }, {}, undefined,
+    ]) expect(answer(auth), JSON.stringify(auth)).toEqual({ prevented: true, args: [[]] });
+    // The capturer answers on its own windows only: it has no app-wide 'login' listener, so another window's challenge is not its.
+    expect(app.listenerCount('login')).toBe(0);
+    const stranger = new EventEmitter();
+    expect(answer(proxyAuth, stranger)).toEqual({ prevented: false, args: [] });
   });
 
   it('never chooses a client certificate for a snapshot page (and leaves the app\'s own windows alone)', async () => {

@@ -9,9 +9,11 @@
 //   - every connection goes through snapshotProxy.ts on 127.0.0.1 (loopback included: `<-loopback>`), which resolves each name again,
 //     checks every address, and connects to exactly the address it checked — so a name that answers differently the second time (DNS
 //     rebinding) is refused there, and never reached. A page whose own host the proxy refuses ends as `local`. Chromium itself resolves
-//     nothing; no capture starts until the proxy is set;
+//     nothing; no capture starts until the proxy is set. The proxy answers only requests carrying its random per-start credential,
+//     which these windows' `login` handler gives Chromium for that proxy's own challenge and nothing else (no other webContents ever
+//     sees it), so no other process on the Mac can use it as an open proxy;
 //   - no Cookie or Authorization header goes out, no Set-Cookie comes in;
-//   - every permission denied, downloads cancelled (`not-page`), popups denied, HTTP auth cancelled, no client certificate ever
+//   - every permission denied, downloads cancelled (`not-page`), popups denied, a site's HTTP auth cancelled, no client certificate ever
 //     chosen (app 'select-client-certificate': Electron's default would pick the first one from the login keychain), and a bad server
 //     certificate always refused (app 'certificate-error', whatever another handler might decide for the app's own windows);
 //   - a hard timeout, after which whatever painted is the picture; a crash ends the capture and the window is replaced;
@@ -419,9 +421,13 @@ export function createOffscreenCapturer(electron: OffscreenElectron, o: Offscree
     contents.on('will-redirect', (event) => httpOnly(event, event.isMainFrame !== false));
     contents.on('will-frame-navigate', (event) => httpOnly(event, event.isMainFrame === true));
     contents.on('will-attach-webview', (event) => event.preventDefault());
-    contents.on('login', (event, _details, _auth, callback) => {
+    // The pinning proxy's own challenge (a 407 from its address and port) gets its credential; anything else — a site's HTTP auth, any
+    // other proxy — is cancelled. The credential is handed out here only: this listener is on the snapshot windows alone.
+    contents.on('login', (event, _details, auth, callback) => {
       event.preventDefault();
-      callback();
+      const p = proxy;
+      if (p && auth?.isProxy === true && auth.host === p.host && auth.port === p.port) callback(p.credentials.username, p.credentials.password);
+      else callback();
     });
     contents.on('paint', (_event, _dirty, image) => {
       if (slot.current) slot.lastPaint = image;

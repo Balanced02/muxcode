@@ -95,6 +95,38 @@ async function snap(name: string): Promise<void> {
   for (const f of readdirSync(w.shots).filter((x) => x.startsWith(`${name}-`))) copyFileSync(path.join(w.shots, f), path.join(EXPORT_DIR, f));
 }
 
+/**
+ * The ACTIVITY rows' tool column, measured in the real layout (the panel's side column or the Office close-up): one left edge and one
+ * width for every name, each built-in name whole (WebSearch never runs into its target), the MCP tool's long name cut with an ellipsis,
+ * and the target after the same gap in every row.
+ */
+async function expectToolColumn(list: Locator): Promise<void> {
+  const rows = await list.getByTestId('recent-call').evaluateAll((els) => els.map((li) => {
+    type Box = { left: number; right: number; width: number };
+    type El = { textContent: string | null; scrollWidth: number; clientWidth: number; getBoundingClientRect(): Box; querySelector(q: string): El };
+    const g = globalThis as unknown as { getComputedStyle(e: El): { textOverflow: string; whiteSpace: string } };
+    const row = li as unknown as El;
+    const tool = row.querySelector('[data-testid="recent-call-tool"]');
+    const target = row.querySelector('[data-testid="recent-call-target"]');
+    const t = tool.getBoundingClientRect();
+    const style = g.getComputedStyle(tool);
+    return {
+      name: tool.textContent ?? '', left: t.left, width: t.width, cut: tool.scrollWidth > tool.clientWidth,
+      ellipsis: style.textOverflow === 'ellipsis' && style.whiteSpace === 'nowrap', gap: target.getBoundingClientRect().left - t.right,
+    };
+  }));
+  const names = rows.map((r) => r.name);
+  expect(names).toEqual(expect.arrayContaining(['WebSearch', 'WebFetch', 'mcp__harbor_docs__lookup_berth_rates']));
+  for (const r of rows) {
+    expect(Math.abs(r.left - rows[0]!.left), r.name).toBeLessThan(0.5);
+    expect(Math.abs(r.width - rows[0]!.width), r.name).toBeLessThan(0.5);
+    expect(Math.abs(r.gap - rows[0]!.gap), r.name).toBeLessThan(0.5);
+    expect(r.gap, r.name).toBeGreaterThanOrEqual(6);
+    expect(r.ellipsis, r.name).toBe(true);
+    expect(r.cut, r.name).toBe(r.name.startsWith('mcp__'));
+  }
+}
+
 /** The Graph card's mini monitor (the panel closed for the shot, then opened again). */
 async function cardSnap(name: string, check: (mini: Locator) => Promise<void>): Promise<void> {
   const { page } = s;
@@ -386,6 +418,9 @@ test('a Read shows the file\'s lines from disk with the range highlighted; a .en
   await expect(hidden).toHaveText('Contents hidden: this looks like a secrets file');
   await expect(large).toHaveAttribute('data-read', 'hidden:secret');
   await expect(page.locator('body')).not.toContainText('HARBOR_MODE');
+  // ACTIVITY: WebSearch, WebFetch and the MCP tool's long name in one column, each target after the same gap.
+  await expect(panel.getByTestId('monitor-recent')).toContainText('mcp__harbor_docs__lookup_berth_rates');
+  await expectToolColumn(panel.getByTestId('monitor-recent'));
   await snap('08-read-secret-panel');
   await cardSnap('08b-read-secret-card', async (c) => {
     await expect(c.locator('[data-read="hidden:secret"]')).toContainText('Contents hidden: this looks like a secrets file');
@@ -395,6 +430,7 @@ test('a Read shows the file\'s lines from disk with the range highlighted; a .en
     await expect(stage.locator('[data-read="hidden:secret"] [data-part="placard-disc"]')).toBeVisible();
     await expect(stage).toContainText('Files that look like keys, tokens or .env files are never shown.');
     await expect(stage).not.toContainText('HARBOR_MODE');
+    await expectToolColumn(page.getByTestId('office-closeup-recent'));
   });
 });
 

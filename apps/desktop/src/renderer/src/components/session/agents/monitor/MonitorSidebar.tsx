@@ -3,14 +3,12 @@
 // test run only when the agent's output carried a runner's summary, and the task's own facts. The sample's Steps, Files, "Next:
 // Review" card and context meter are not here — there is no data for them.
 
-import { CircleCheck, CircleX, Ban } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { formatClock, formatElapsed } from '@shared/format';
-import type { AgentToolStatus } from '@shared/transcript/agentActivity';
 import { cn } from '../../../../lib/cn';
 import { Chip } from '../../../ui/Chip';
-import { Spinner } from '../../../ui/Spinner';
 import { agoText, formatAgentTokens, shownAgentType, testText, type AgentNode } from '@shared/agents/viewModel';
+import { CallStatusIcon, RecentCallList } from './RecentCalls';
 
 export interface MonitorSidebarProps {
   node: AgentNode;
@@ -29,13 +27,6 @@ function Section({ title, aside, children }: { title: string; aside?: ReactNode;
       {children}
     </section>
   );
-}
-
-function StatusIcon({ status }: { status: AgentToolStatus }) {
-  if (status === 'running') return <Spinner size={12} className="text-primary" />;
-  if (status === 'ok') return <CircleCheck size={12} aria-label="done" className="text-success" />;
-  if (status === 'denied') return <Ban size={12} aria-label="denied" className="text-warning" />;
-  return <CircleX size={12} aria-label="failed" className="text-error" />;
 }
 
 export function MonitorSidebar({ node, now, stacked }: MonitorSidebarProps) {
@@ -64,7 +55,7 @@ export function MonitorSidebar({ node, now, stacked }: MonitorSidebarProps) {
         <div className="rounded-card border border-border-soft bg-surface p-3 text-[12px] light:border-border">
           {current && node.live ? (
             <div className="flex items-start gap-2">
-              <span className="mt-0.5 shrink-0"><StatusIcon status={current.status} /></span>
+              <span className="mt-0.5 shrink-0"><CallStatusIcon status={current.status} /></span>
               <span className="min-w-0 font-mono text-[11.5px] break-words text-text-2">{current.text}</span>
             </div>
           ) : node.screen.kind === 'prose' ? (
@@ -82,16 +73,7 @@ export function MonitorSidebar({ node, now, stacked }: MonitorSidebarProps) {
         {recent.length === 0 ? (
           <p className="text-[11.5px] text-text-4">{act ? 'No tool calls yet.' : 'No transcript seen for this agent yet.'}</p>
         ) : (
-          <ul className="flex flex-col gap-1.5" data-testid="monitor-recent">
-            {recent.map((c) => (
-              <li key={c.toolUseId} className="flex min-w-0 items-center gap-2 text-[11.5px]">
-                <span className="shrink-0"><StatusIcon status={c.status} /></span>
-                <span className="shrink-0 font-medium text-text-2">{c.tool}</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-3" title={c.target}>{c.target}</span>
-                <span className="shrink-0 font-mono text-[10px] text-text-4 tabular">{agoText(c.endedAt ?? c.at, now)}</span>
-              </li>
-            ))}
-          </ul>
+          <RecentCallList calls={recent} now={now} testId="monitor-recent" />
         )}
       </Section>
 

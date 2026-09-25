@@ -9,6 +9,8 @@ import type { AgentToolPreview } from '@shared/transcript/agentActivity';
 import { buildAgentsView, type ScreenModel } from '@shared/agents/viewModel';
 import { AgentMonitorPanel } from '../../../../../src/renderer/src/components/session/agents/monitor/AgentMonitorPanel';
 import { MonitorScreen, type MonitorSize } from '../../../../../src/renderer/src/components/session/agents/monitor/MonitorScreen';
+import { TOOL_COLUMN_PX } from '../../../../../src/renderer/src/components/session/agents/monitor/RecentCalls';
+import { OfficeCloseup } from '../../../../../src/renderer/src/components/session/agents/office/hud/OfficeCloseup';
 import {
   PLACARD_DISC, READ_PLACARD_H, READ_PLACARD_TOP, WEB_BARE_SHEET_H, WEB_CHROME_H, WEB_PAGE_H, WEB_SHEET_H, placardLayout,
 } from '../../../../../src/renderer/src/components/session/agents/monitor/screenGeometry';
@@ -336,5 +338,45 @@ describe('the panel\'s large monitor for reads', () => {
     const reading = panelFor({ kind: 'read', path: 'src/berths.ts', startLine: 6, endLine: 8 }, 'running');
     expect(reading.textContent).toContain('Reading…');
     expect(within(reading).queryByTestId('read-hidden')).toBeNull();
+  });
+});
+
+describe('ACTIVITY rows: one tool-name column in the panel and the Office close-up', () => {
+  const task = { id: 'ag', kind: 'agent' as const, status: 'running' as const, background: true, title: 'Research berth pricing', source: 'live' as const, startedAt: NOW - 60_000 };
+  const tools = ['WebSearch', 'NotebookEdit', 'mcp__harbor_docs__lookup_berth_rates', 'Read'];
+  const scope = buildAgentsView({
+    tasks: [task], now: NOW,
+    activity: [{
+      agentId: 'ag', state: 'thinking', updatedAt: NOW - 1_000,
+      recent: tools.map((tool, i) => ({ toolUseId: `t${i}`, tool, target: 'harbor berth pricing', status: 'ok' as const, at: NOW - 9_000 + i })),
+    }],
+  }).scope!;
+  const node = scope.byKey.ag!;
+
+  const rowsOf = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-testid="recent-call-tool"]')];
+  const expectColumn = (names: HTMLElement[]) => {
+    // Newest first; every name in the same fixed column, cut with an ellipsis when longer, whole on hover.
+    expect(names.map((n) => n.textContent)).toEqual([...tools].reverse());
+    for (const n of names) {
+      expect(n.style.width, n.textContent!).toBe(`${TOOL_COLUMN_PX}px`);
+      expect(n.className).toMatch(/\bshrink-0\b/);
+      expect(n.className).toMatch(/\btruncate\b/);
+      expect(n.title).toBe(n.textContent);
+    }
+  };
+
+  it('the panel\'s side column and the close-up draw the same rows', () => {
+    render(<AgentMonitorPanel conversationId="conv-1" node={node} now={NOW} width={1400} onClose={() => undefined} onStop={async () => undefined} />);
+    expectColumn(rowsOf(screen.getByTestId('monitor-recent')));
+    cleanup();
+    render(
+      <div className="mux-stage relative">
+        <OfficeCloseup
+          node={node} scope={scope} quad={[[300, 120], [890, 170], [860, 560], [310, 470]]} settled now={NOW}
+          onBack={() => undefined} onOpenTranscript={() => undefined} onStop={async () => undefined}
+        />
+      </div>,
+    );
+    expectColumn(rowsOf(screen.getByTestId('office-closeup-recent')));
   });
 });

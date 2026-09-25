@@ -5,7 +5,7 @@ import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  LOCAL_ADDRESS, pinnedLookup, startSnapshotProxy, type SnapshotProxy, type SnapshotResolver,
+  LOCAL_ADDRESS, SNAPSHOT_PROXY_REALM, SNAPSHOT_PROXY_USER, pinnedLookup, startSnapshotProxy, type SnapshotProxy, type SnapshotResolver,
 } from '../../../../src/main/agents/snapshotProxy';
 
 const closers: (() => Promise<void> | void)[] = [];
@@ -51,13 +51,17 @@ async function proxyWith(o: { resolve: SnapshotResolver; allowLoopback?: boolean
   return { p, refused };
 }
 
-/** CONNECT through the proxy: the status line, and (on 200) the tunnel's socket. */
-function connect(p: SnapshotProxy, authority: string): Promise<{ status: number; socket: net.Socket }> {
+/** The Proxy-Authorization header of the proxy's own credential (what Chromium sends once the snapshot window's login answered). */
+const basic = (user: string, password: string) => `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
+const authOf = (p: SnapshotProxy) => ({ 'Proxy-Authorization': basic(p.credentials.username, p.credentials.password) });
+
+/** CONNECT through the proxy (with its credential unless `headers` is given): the status line, its headers, and the tunnel's socket. */
+function connect(p: SnapshotProxy, authority: string, headers: Record<string, string> = authOf(p)): Promise<{ status: number; headers: http.IncomingHttpHeaders; socket: net.Socket }> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: p.host, port: p.port, method: 'CONNECT', path: authority });
+    const req = http.request({ host: p.host, port: p.port, method: 'CONNECT', path: authority, headers });
     req.on('connect', (res, socket) => {
       closers.push(() => void socket.destroy());
-      resolve({ status: res.statusCode ?? 0, socket });
+      resolve({ status: res.statusCode ?? 0, headers: res.headers, socket });
     });
     req.on('error', reject);
     req.end();
@@ -72,10 +76,12 @@ function roundTrip(socket: net.Socket, line: string): Promise<string> {
   });
 }
 
-/** An absolute-form GET through the proxy (what Chromium sends for an http page): the response, or 'dropped' when the proxy closed. */
-function proxiedGet(p: SnapshotProxy, url: string, headers: Record<string, string> = {}, method = 'GET'): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string } | 'dropped'> {
+/** An absolute-form GET through the proxy (what Chromium sends for an http page), with the proxy's credential unless `auth` is false
+ *  (a Proxy-Authorization in `headers` wins): the response, or 'dropped' when the proxy closed. */
+function proxiedGet(p: SnapshotProxy, url: string, headers: Record<string, string> = {}, method = 'GET', auth = true): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string } | 'dropped'> {
   return new Promise((resolve) => {
-    const req = http.request({ host: p.host, port: p.port, method, path: url, headers, agent: false }, (res) => {
+    const all = { ...(auth ? authOf(p) : {}), ...headers };
+    const req = http.request({ host: p.host, port: p.port, method, path: url, headers: all, agent: false }, (res) => {
       let body = '';
       res.on('data', (d) => { body += d; });
       res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
@@ -191,8 +197,9 @@ describe('absolute-form http (plain http pages)', () => {
       r.end('<p>berths</p>');
     });
     const { p } = await proxyWith({ resolve: async () => at('127.0.0.1'), allowLoopback: true });
+    // The request carries the proxy's credential (Proxy-Authorization): it is the proxy's, and never reaches the site.
     const res = await proxiedGet(p, `http://pinned.example:${site.port}/berths?x=1`, {
-      Cookie: 'a=1', Authorization: 'Basic x', 'Proxy-Authorization': 'Basic y', 'Proxy-Connection': 'keep-alive', 'User-Agent': 'UA',
+      Cookie: 'a=1', Authorization: 'Basic x', 'Proxy-Connection': 'keep-alive', 'User-Agent': 'UA',
     });
     expect(res).toMatchObject({ status: 200, body: '<p>berths</p>' });
     expect((res as { headers: http.IncomingHttpHeaders }).headers['set-cookie']).toBeUndefined();
@@ -222,5 +229,77 @@ describe('absolute-form http (plain http pages)', () => {
     expect(await proxiedGet(p, `http://pinned.example:${site.port}/form`, {}, 'POST')).toMatchObject({ status: 400 });
     expect(await proxiedGet(p, `http://pinned.example:${site.port}/ws`, { Connection: 'Upgrade', Upgrade: 'websocket' })).toBe('dropped');
     expect(site.seen).toHaveLength(0);
+  });
+});
+
+describe('only the snapshot windows may use it: the per-start credential', () => {
+  it('a credential is random per start, 64 hex characters, under a fixed user name', async () => {
+    const a = await proxyWith({ resolve: async () => at('93.184.216.34') });
+    const b = await proxyWith({ resolve: async () => at('93.184.216.34') });
+    expect(a.p.credentials.username).toBe(SNAPSHOT_PROXY_USER);
+    expect(a.p.credentials.password).toMatch(/^[0-9a-f]{64}$/);
+    expect(b.p.credentials.password).not.toBe(a.p.credentials.password);
+  });
+
+  it('a CONNECT without it, or with a wrong one, gets 407 and a Basic challenge: no lookup, no connection, nothing reported', async () => {
+    const echo = await echoServer();
+    const resolve = vi.fn(async () => at('127.0.0.1'));
+    const { p, refused } = await proxyWith({ resolve, allowLoopback: true });
+    const other = await proxyWith({ resolve, allowLoopback: true });
+    const wrong: Record<string, string>[] = [
+      {},
+      { 'Proxy-Authorization': basic(SNAPSHOT_PROXY_USER, 'guess') },
+      { 'Proxy-Authorization': basic('someone', p.credentials.password) },
+      { 'Proxy-Authorization': basic(other.p.credentials.username, other.p.credentials.password) },   // another start's
+      { 'Proxy-Authorization': `Bearer ${p.credentials.password}` },
+      { 'Proxy-Authorization': `Basic ${p.credentials.password}` },
+      { Authorization: basic(p.credentials.username, p.credentials.password) },   // not the proxy's header
+    ];
+    for (const headers of wrong) {
+      const t = await connect(p, `pinned.example:${echo.port}`, headers);
+      expect(t.status, JSON.stringify(headers)).toBe(407);
+      expect(t.headers['proxy-authenticate']).toBe(`Basic realm="${SNAPSHOT_PROXY_REALM}"`);
+    }
+    // A local target without the credential is not even judged (no onRefused: an outsider cannot end a capture).
+    expect((await connect(p, '169.254.169.254:80', {})).status).toBe(407);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(refused).toEqual([]);
+    expect(echo.connections()).toBe(0);
+    // With it, the same tunnel opens.
+    const ok = await connect(p, `pinned.example:${echo.port}`);
+    expect(ok.status).toBe(200);
+    expect(await roundTrip(ok.socket, 'hello')).toBe('echo:hello');
+  });
+
+  it('a plain http request without it gets 407 and the site sees nothing; origin-form is a 400 with no challenge', async () => {
+    const site = await httpServer();
+    const resolve = vi.fn(async () => at('127.0.0.1'));
+    const { p, refused } = await proxyWith({ resolve, allowLoopback: true });
+    const res = await proxiedGet(p, `http://pinned.example:${site.port}/berths`, {}, 'GET', false);
+    expect(res).toMatchObject({ status: 407, body: '' });
+    expect((res as { headers: http.IncomingHttpHeaders }).headers['proxy-authenticate']).toBe(`Basic realm="${SNAPSHOT_PROXY_REALM}"`);
+    expect(await proxiedGet(p, `http://pinned.example:${site.port}/`, { 'Proxy-Authorization': basic(SNAPSHOT_PROXY_USER, 'guess') })).toMatchObject({ status: 407 });
+    expect(await proxiedGet(p, 'http://169.254.169.254/latest/meta-data/', {}, 'GET', false)).toMatchObject({ status: 407 });
+    expect(await proxiedGet(p, `http://pinned.example:${site.port}/form`, {}, 'POST', false)).toMatchObject({ status: 407 });
+    const origin = await proxiedGet(p, '/berths', {}, 'GET', false);
+    expect(origin).toMatchObject({ status: 400 });
+    expect((origin as { headers: http.IncomingHttpHeaders }).headers['proxy-authenticate']).toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(refused).toEqual([]);
+    expect(site.seen).toHaveLength(0);
+    // With it, the page comes back.
+    expect(await proxiedGet(p, `http://pinned.example:${site.port}/berths`)).toMatchObject({ status: 200, body: 'ok' });
+    expect(site.seen).toHaveLength(1);
+  });
+
+  it('a site answering 407 cannot pass as the proxy asking again: it becomes a 502 with no challenge', async () => {
+    const site = await httpServer((_q, r) => {
+      r.writeHead(407, { 'proxy-authenticate': 'Basic realm="phish"' });
+      r.end();
+    });
+    const { p } = await proxyWith({ resolve: async () => at('127.0.0.1'), allowLoopback: true });
+    const res = await proxiedGet(p, `http://pinned.example:${site.port}/`);
+    expect(res).toMatchObject({ status: 502 });
+    expect((res as { headers: http.IncomingHttpHeaders }).headers['proxy-authenticate']).toBeUndefined();
   });
 });

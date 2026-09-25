@@ -631,7 +631,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     path, "Lines 40–70 of 212", a range meter in the agent's colour and "Reading. The file's contents are not shown here.", a search as its
     pattern and matches, anything else as its screen — beside a 290 px column (stacked under the monitor, all of it scrolling, when the
     panel is under 1100 px): NOW (the call on screen and its status, or the CLI's prose and its age, or the state), ACTIVITY (recent calls
-    newest first — status, tool, target, age — headed "12 tool calls" from the task), TESTS (only with a test summary: framework, counts,
+    newest first — status, tool, target, age — headed "12 tool calls" from the task; the tool name 11.5/500 in a 76 px column, wide
+    enough for the longest built-in name (NotebookEdit, ExitPlanMode), so every target starts after the same 8 px gap; a longer name,
+    an MCP tool's, ends in "…" and is whole on hover), TESTS (only with a test summary: framework, counts,
     a passed / failed / skipped bar, its age) and DETAILS (type, model, phase, attempt, worktree branch chip, started clock, elapsed,
     tokens). **Transcript:** the agent's read-only transcript (the drawer's body), fetched on open, on Refresh, and once when the agent
     stops being live — never polled. Footer 40 px: "Read-only · watching live" (or "Read-only"), the elapsed time, and "esc Back to graph".
@@ -697,7 +699,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     **Stop agent** behind "Stop agent?", then the esc key cap. Under 820 px of stage it is compact: the breadcrumb shows only the agent,
     Open transcript and Stop are icon buttons, and the esc hint goes. The bar is a `group` named "Close-up: <name>", not a toolbar: its
     controls are separate Tab stops and ← → step desks, which is not the ARIA toolbar pattern. Bottom right, ACTIVITY (380 px): the last
-    five calls (status, tool, target, age), "N tool calls" from the task, a tests line only from the test summary, and the tokens.
+    five calls (status, tool, target, age: the panel's rows and tool column), "N tool calls" from the task, a tests line only from the test summary, and the tokens.
   - **Keys and focus** (§7): arrows, Home and End move between tags, ↵ / Space open the close-up; in the close-up ← → step desks (a glide
     or a cut), but only for keys from the stage itself — never from a layer over it such as "Stop agent?", whose confirmation belongs to the
     agent it was opened for and closes if the desk changes. Opening from the room puts focus on "← Office"; stepping keeps it where it was,
@@ -1465,7 +1467,7 @@ full-width call to action and 44 pt in a row of them.
   counts. A live tile is ringed in `primary` at 45 %; the lead's request in `warning-border`; a queued agent is a ghost — 62 % opacity and a
   dashed ring in its colour. **The monitor full screen**: the header with a 32 pt mark, the pill, LIVE and a mono meta line, a two-segment
   control (Live monitor | Transcript) on `surface-2`, the monitor in a `terminal` frame (a 34 pt path bar with LIVE, the hunk at 11.5/18 with
-  30 pt gutters, a 32 pt foot "Edit · +5 −1" and "writing…"), Activity rows of 32 and Details rows of 30; page dots and "3 of 6 · swipe for
+  30 pt gutters, a 32 pt foot "Edit · +5 −1" and "writing…"), Activity rows of 32 (the tool name in an 80 pt column, an MCP name ending in "…") and Details rows of 30; page dots and "3 of 6 · swipe for
   Update the booking copy" at the foot. Agent marks are circles so an agent never reads as an account, which is a square.
 - **Transcript.** A user turn is a `surface-2` bubble; an assistant turn is bare `transcript` text on the background, and that contrast is the column's
   whole rhythm. Rows sit a uniform 18 apart. An account handoff is a centred caption between two hairlines — a seam, not a message.

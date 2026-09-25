@@ -8,18 +8,17 @@
 // when its output carried a runner's summary, and its tokens. The sample's "Follow edits", context meter and "next: hand off" have
 // no data behind them and are not here. Esc (useEscapeToClose, in OfficeView) and "← Office" return to the room.
 
-import { ArrowLeft, Ban, ChevronLeft, ChevronRight, CircleCheck, CircleStop, CircleX, MessagesSquare } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, CircleStop, MessagesSquare } from 'lucide-react';
 import { useState, type Ref } from 'react';
-import type { AgentToolStatus } from '@shared/transcript/agentActivity';
 import { cn } from '../../../../../lib/cn';
 import { ConfirmDialog } from '../../../../home/ConfirmDialog';
 import { Button } from '../../../../ui/Button';
 import { IconButton } from '../../../../ui/IconButton';
 import { Kbd } from '../../../../ui/Kbd';
-import { Spinner } from '../../../../ui/Spinner';
-import { agoText, formatAgentTokens, lineText, testText, type AgentNode, type AgentsScope } from '@shared/agents/viewModel';
+import { formatAgentTokens, lineText, testText, type AgentNode, type AgentsScope } from '@shared/agents/viewModel';
 import { NodeMonogram, StateDot, StatePill, agentStyle } from '../../graph/agentVisuals';
 import { MonitorScreen } from '../../monitor/MonitorScreen';
+import { RecentCallList } from '../../monitor/RecentCalls';
 import { SCREEN_H, SCREEN_ROWS, SCREEN_W } from '../../monitor/screenGeometry';
 import { screenLines } from '../../monitor/screenLines';
 import { tagClock } from '../officeModel';
@@ -37,13 +36,6 @@ const TONE_TEXT: Record<AgentNode['tone'], string> = {
 
 /** Keeps a path's end (its file name): "…/berths/schedule.ts". */
 const startEllipsis = (s: string, n: number) => (s.length > n ? `…${s.slice(s.length - n + 1)}` : s);
-
-function CallStatus({ status }: { status: AgentToolStatus }) {
-  if (status === 'running') return <Spinner size={12} className="text-primary" />;
-  if (status === 'ok') return <CircleCheck size={12} aria-label="done" className="text-success" />;
-  if (status === 'denied') return <Ban size={12} aria-label="denied" className="text-warning" />;
-  return <CircleX size={12} aria-label="failed" className="text-error" />;
-}
 
 /** Screens whose title bar names what they work on (a path, a command, a pattern, a domain, a query), as the texture does. */
 const TITLED: ReadonlySet<AgentNode['screen']['kind']> = new Set(['edit', 'bash', 'read', 'search', 'tool', 'web', 'websearch']);
@@ -189,16 +181,7 @@ export function OfficeCloseup({ node, scope, quad, settled, now, onBack, onPrev,
         {recent.length === 0 ? (
           <p className="text-[11.5px] text-text-4">{act ? 'No tool calls yet.' : node.screen.kind === 'prose' ? node.screen.text : 'No transcript seen for this agent yet.'}</p>
         ) : (
-          <ul className="flex flex-col gap-1.5">
-            {recent.map((c) => (
-              <li key={c.toolUseId} className="flex min-w-0 items-center gap-2 text-[11.5px]">
-                <span className="shrink-0"><CallStatus status={c.status} /></span>
-                <span className="w-[52px] shrink-0 font-medium text-text-2">{c.tool}</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-text-3" title={c.target}>{c.target}</span>
-                <span className="shrink-0 font-mono text-[10px] text-text-4 tabular">{agoText(c.endedAt ?? c.at, now)}</span>
-              </li>
-            ))}
-          </ul>
+          <RecentCallList calls={recent} now={now} testId="office-closeup-recent" />
         )}
         {(node.test || node.counters.tokens != null) && (
           <div className="flex items-center justify-between gap-3 border-t border-border-soft pt-2 font-mono text-[10.5px] text-text-3">
