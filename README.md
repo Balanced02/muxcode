@@ -3,8 +3,8 @@
 **Run Claude Code across several Claude accounts. When one hits its usage limit, continue the same conversation on another.**
 
 MuxCode is an open-source macOS app for people who use more than one Claude account, such as a personal Pro plan and a work Team seat.
-It drives the real `claude` CLI, one config directory per account, and builds a desktop workspace around it: projects, a board of
-every session, background agents, git, a terminal, an agent browser and a companion phone app.
+It drives the real `claude` CLI, one config directory per account, and builds a desktop workspace around it: projects, one inbox for
+everything that needs you, background agents, git, a terminal, a browser for agents and a companion phone app.
 
 > **Status:** early. macOS on Apple Silicon only. There are no pre-built releases yet, so you build it from source
 > ([Getting started](#getting-started)).
@@ -44,14 +44,17 @@ every session, background agents, git, a terminal, an agent browser and a compan
   conversation to another account with its full history, an editable summary, or a clean start.
 - **[Usage you can see.](#bring-the-accounts-you-already-have)** 5-hour, weekly and per-model usage for every account, kept current
   without spending a model request.
-- **[Mission Control.](#mission-control)** Every session across every project and account on one board: Running, Awaiting you,
-  Ready to review, Idle.
-- **[Background work in view.](#the-agents-view)** The Agents tab shows sub-agents, workflows and background tasks as they run. You
-  can open an agent's own transcript, and stop background work in a live chat session.
+- **[Mission Control.](#mission-control)** One keyboard-first queue of everything that needs you, across every project and
+  account. Approve, answer, commit or continue on another account without opening the session.
+- **[Background work in view.](#the-agents-view)** The Agents tab draws sub-agents and workflows as a live graph with a monitor for
+  each agent at work, as an office at night, or as a list. You can open an agent's own transcript, and stop background work in a
+  live chat session.
 - **[Your phone, on your Wi-Fi.](#your-phone-on-your-wi-fi)** Watch sessions, answer approvals, send prompts and switch accounts
   from your phone. LAN-only and Noise-encrypted, with no relay and no cloud service.
 - **[A full workspace.](#the-session-workspace)** Chat, Files, Git, Tasks, Terminal, Agents and Browser tabs, a ⌘K command palette,
   all six permission modes and scheduled routines.
+- **[A browser you can use too.](#the-agent-browser)** The agent's Chrome, signed in to your tools, runs inside MuxCode: watch Claude
+  work, or take over with tabs, an address bar, the mouse and the keyboard.
 - **[Your credentials stay with Claude Code.](#privacy-and-security)** MuxCode never reads, stores or refreshes your tokens.
 
 ## Feature tour
@@ -96,30 +99,44 @@ fails over on its own. It works for chat sessions and for the Claude TUI running
 
 ### Mission Control
 
-**⌘O** opens a board of every session across every project and account, sorted into four columns:
+**⌘O** opens an inbox of your sessions across every project and account, with whatever needs you at the top, so you can act on a
+session without opening it. Permission requests, plans and questions come first, then usage limits, then errors, each oldest first;
+below them are sessions ready to review, running and idle. The selected item fills the right side: what Claude last said, the
+request itself, a reply box and what the session has been doing. The toolbar shows each account's 5-hour usage.
 
-- **Running**: a turn or a background task is in progress.
-- **Awaiting you**: a permission request, a question, or an account at its limit.
-- **Ready to review**: the session is idle, and its last turn edited files and left uncommitted changes.
-- **Idle**: everything else.
+It is made for the keyboard. **j** and **k** move, **a** allows a request or approves a plan, **d** denies, the number keys answer a
+question, **r** replies (or writes the note that goes with a denial), **c** goes to the commit box of a session with changes, and
+**o** opens the session. A limited session can continue on another account or resume when its limit resets. Decision keys wait a
+moment after a card appears and ignore key repeat, so a held key can't approve three things. Each decision moves the item to Cleared
+today and selects the next one; **?** lists every key.
 
-Each card shows its project and branch, its account, what the session is doing right now, running background agents and diff stats.
-Click a card to open the session. You can also group the board by project or by account. The footer lists account alerts (limits,
-accounts to reconnect) and the state of your worktrees.
+The board is one toggle away: every session in the columns Running, Awaiting you, Ready to review and Idle.
 
 <p align="center">
-  <img src="docs/images/desktop-mission-control.png" alt="Mission Control: 11 sessions across 4 projects in the columns Running, Awaiting you, Ready to review and Idle, with a status bar showing account limits." width="100%">
+  <img src="docs/images/desktop-mission-control.png" alt="Mission Control's inbox: five sessions need you, a Bash request first, then an edit, a question, a usage limit and an error, above one ready to review, two running and one idle. The selected request, Berth allocator overhaul, shows what Claude last said, an Allow, Always allow and Deny card for npm run migrate:berths, a reply box that denies with a note, and the session's latest tool calls. The toolbar shows each account's 5-hour usage, and the status bar the keys." width="100%">
 </p>
 
 ### The Agents view
 
-**⌘6** shows a session's sub-agents, workflows and background tasks, live. Each agent shows its type, model, elapsed time, tokens and
-tool uses. A workflow opens out into its phases and the agents in each. Click an agent to read its own transcript in a read-only
-drawer, or stop it (with a confirmation) in a live chat session. A header pill and badges in the sidebar and on Mission Control
-cards show when background work is still running after the main turn has finished.
+**⌘6** shows a session's sub-agents, workflows and background tasks, live, in one of three views:
+
+- **Graph**, the default: a workflow's phases as columns, each agent at work as a card with a small live monitor of what it is doing
+  (the edit, the command's output, the test result), and a timeline underneath. Click a card for a full monitor with its activity
+  feed and the agent's transcript.
+- **Office**: the same agents at their desks in an office at night, lit by their monitors. Click a monitor to look over the agent's
+  shoulder. It is 3D, loads only when you open it, and falls back to the graph on a Mac without hardware WebGL 2.
+- **List**: every agent, workflow and task as a row with its type, model, elapsed time, tokens and tool uses.
+
+Settings › Appearance picks the view a session opens with. An agent's own transcript is read-only, and in a live chat session you
+can stop an agent (with a confirmation). A header pill and badges in the sidebar and in Mission Control show when background work is
+still running after the main turn has finished.
 
 <p align="center">
-  <img src="docs/images/desktop-agents.png" alt="The Agents tab: two running sub-agents (Explore and general-purpose) with model, tokens and tool uses, and a workflow expanded into its Plan, Implement and Verify phases. Each running item has a Stop button." width="100%">
+  <img src="docs/images/desktop-agents.png" alt="The Agents tab's graph: a lead session, then the workflow's Plan, Implement and Verify phases as columns. Agents at work are cards with live monitors, two of them showing the diff they are writing to src/lib/repeat.ts and one a search; queued agents are dashed, a failed typecheck is marked, and a timeline runs underneath." width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/desktop-agents-office.png" alt="The Agents tab's Office view: the same workflow as agents at desks in a dark office at night, lit by their monitors, with a city beyond the glass. Queued agents stand in beams of light, each agent has a tag with its task, state and time, and a strip at the bottom shows the three phases." width="100%">
 </p>
 
 ### Your phone, on your Wi-Fi
@@ -172,8 +189,9 @@ have one.
 The screenshot at the top of this page shows a session: Claude Code's conversation, with a workspace around it.
 
 - **Transcript:** markdown, grouped tool rows, diffs for edits, Bash output, task checklists and screenshots from browser tools.
-- **Composer:** `@` file mentions, attachments and drag-and-drop, the `/` menu with your project's own commands and skills, prompt
-  history on ↑, and a queue while Claude works (⌘↵ interrupts and sends).
+- **Composer:** `@` file mentions, attachments, the `/` menu with your project's own commands and skills, prompt history on ↑, and a
+  queue while Claude works (⌘↵ interrupts and sends). The whole chat column takes a drop, including images dragged from a web page
+  and pasted screenshots, and a key typed anywhere on the Chat tab lands in the composer.
 - **Model and effort:** the model list comes from the account's CLI. Effort runs from Low to Max, plus Ultracode where the model
   supports it.
 - **Permissions:** all six modes (Ask, Accept edits, Plan, Auto, Don't ask and Bypass). ⇧Tab cycles them as in the CLI; Don't ask
@@ -203,11 +221,17 @@ Each run starts a new session.
 MuxCode can give a session a Chrome of its own: a Chrome profile that MuxCode creates and only agents use. Sign in to your tools in
 it once, and every session that uses the profile opens pages already signed in. Anything you sign in to in that profile, an agent
 using it can act on, on the sites you approve. The browser tools (navigate, snapshot, click, type, screenshot and more) come from an
-MCP server that runs inside MuxCode, and you approve each site once per session. The Browser tab (⌘7) and dock (⌘⇧J) show a live,
-read-only mirror of the page the agent is on, while Chrome itself stays in the background.
+MCP server that runs inside MuxCode, and you approve each site once per session.
+
+That Chrome runs without a window by default, and you use it inside MuxCode. The Browser tab (⌘7) and the dock (⌘⇧J) show the
+session's pages at the panel's own size and sharpness, and take the mouse, the keyboard, the clipboard and page dialogs, with tabs,
+back, forward, reload and an address bar. You and Claude share the pages: the view follows Claude from tab to tab until you use it,
+the agent can't close a tab you opened, and on a site Claude may use it can read what you type there. For a site that refuses a
+browser without a window, turn on **Show window** for that profile in Settings › Browser.
 
 Separately, a per-session switch turns on Claude in Chrome (`--chrome`), so Claude can use your own Chrome through Anthropic's
-extension. The agent browser needs Google Chrome 136 or later, and works in chat sessions but not in the Claude TUI.
+extension; a chat session with an agent browser leaves it off, so Claude has one browser to use. The agent browser needs Google
+Chrome 136 or later, and works in chat sessions but not in the Claude TUI.
 
 ## How it works
 
@@ -325,7 +349,7 @@ until you confirm. Use **Add account** to sign in another account.
 `npm run dev` suits UI work, but hot reload resets the renderer's state. To try real flows end to end, use a packaged build
 ([Building the app](#building-the-app)). For UI work without Electron, `npm run dev:web` serves the renderer in a plain browser on
 the mock backend at `http://localhost:5174` (Vite prints the URL if that port is taken). Add a scenario to the route to see other states, for example
-`http://localhost:5174/#/home?mock=limited` (other scenarios include `running`, `plan` and `onboarding`).
+`http://localhost:5174/#/home?mock=limited` (other scenarios include `inbox`, `running`, `plan` and `onboarding`).
 
 ## Building the app
 
@@ -410,8 +434,8 @@ npm run clean            # removes build output, packaged apps, the generated ap
 `npm run check:privacy -- --allow-missing-denylist`, or create the file as
 [CONTRIBUTING.md](CONTRIBUTING.md#1-no-personal-data-anywhere) describes.
 
-At the time of writing `npm test` runs about 3,500 tests across desktop, mobile and protocol, and `test:e2e` runs a smoke test plus
-17 journeys.
+At the time of writing `npm test` runs about 4,250 tests across desktop, mobile and protocol, and `test:e2e` runs a smoke test plus
+21 journeys.
 
 Tests never touch real profiles. They run against a fake CLI (`apps/desktop/tests/fixtures/fake-claude.mjs`) with temporary
 `MUXCODE_HOME` and `MUXCODE_USER_DATA` directories and a fake keychain. Real-account tests live in `apps/desktop/tests/live` and run

@@ -27,6 +27,8 @@ export interface MockMuxOptions {
   /** Artificial latency for every call. Default 0. */
   latencyMs?: number;
   now?: () => number;
+  /** `?agents=crowd`: the main session also runs a 30-agent workflow (the Agents views' stress case, backgroundMock.ts). */
+  agents?: 'crowd';
 }
 
 export interface MockContext {
@@ -203,7 +205,12 @@ export function createMockContext(o: MockMuxOptions = {}): MockContext {
       } else if (l?.phase === 'running') activity = { kind: 'tool', text: 'read RoutineEditor.tsx', at: now() - 12_000 };
       else if (l?.phase === 'limited') {
         const alias = ctx.accountById(l.accountId)?.alias ?? 'account';
-        activity = { kind: 'limited', text: `${alias} limited · resets soon`, at: c.updatedAt };
+        activity = { kind: 'limited', text: `${alias} limited · resets soon`, at: l.limit?.observedAt ?? c.updatedAt };
+      } else if (l?.phase === 'error' || (lastResult?.kind === 'turn_result' && lastResult.isError)) {
+        // Like missionActivity: a failed turn is the session's latest activity, timed by that turn (the inbox's "waiting 25m").
+        const note = [...items].reverse().find((i) => i.kind === 'system_note' && i.level === 'error');
+        const text = l?.lastError ?? (note?.kind === 'system_note' ? note.text : undefined) ?? 'error';
+        activity = { kind: 'error', text: text.split('\n')[0]!.trim() || 'error', at: lastResult?.ts ?? c.updatedAt };
       } else if (lastTurnOk) activity = { kind: 'finished', text: 'finished · all checks green', at: c.updatedAt };
       return {
         conversation: c, live: l, status: mission, accountId: ctx.currentAccountId(c), branch: c.worktree?.branch ?? status.branch, activity,

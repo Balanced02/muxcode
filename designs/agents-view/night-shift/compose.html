@@ -1,0 +1,244 @@
+<!doctype html>
+<!--
+  Night shift: post pass (bloom, vignette, grain) over the Blender render, plus the app HUD.
+  render.mjs injects window.__RAW (the render as a data URL), window.__ANCHORS (projected points
+  from scene.py) and window.__VIEW ("overview" | "closeup"), then screenshots at 1600x1000.
+  Tokens: docs/DESIGN.md section 2 (dark). Placeholder content only.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Geist"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist/400Regular/Geist_400Regular.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist/500Medium/Geist_500Medium.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist/600SemiBold/Geist_600SemiBold.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist-mono/400Regular/GeistMono_400Regular.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist-mono/500Medium/GeistMono_500Medium.ttf"); }
+  :root {
+    --bg: #16181C; --surface: #202226; --surface-2: #26282D; --surface-3: #2B2E33; --border: #4F5156; --border-soft: #42444A;
+    --text: #E3E3E2; --text-2: #AFB1B6; --text-3: #95989E; --text-4: #7B7E84; --primary: #D97757; --primary-text: #E09878;
+    --success: #4E9F72; --error: #D65C5C; --warning: #C99A45; --purple: #8C7AE6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1600px; height: 1000px; overflow: hidden; background: #0b0c0f; }
+  body { font-family: "Geist", sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+  canvas { position: absolute; inset: 0; }
+  #hud { position: absolute; inset: 0; }
+  .glass {
+    background: rgba(22, 24, 28, 0.74); border: 1px solid rgba(100, 103, 109, 0.55); border-radius: 12px;
+    backdrop-filter: blur(14px) saturate(1.1); box-shadow: 0 10px 40px -12px rgba(0,0,0,0.7);
+  }
+  .bar { position: absolute; left: 16px; right: 16px; top: 14px; height: 46px; display: flex; align-items: center; gap: 12px; padding: 0 10px 0 16px; }
+  .title { font-size: 14px; font-weight: 600; }
+  .muted { color: var(--text-3); font-size: 12px; }
+  .mono { font-family: "Geist Mono"; }
+  .vsep { width: 1px; height: 20px; background: var(--border-soft); }
+  .chip { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: 8px; background: var(--surface-2);
+    border: 1px solid var(--border-soft); font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c); box-shadow: 0 0 8px var(--c); flex: none; }
+  .ring { width: 8px; height: 8px; border-radius: 50%; border: 1.5px dashed var(--text-3); flex: none; }
+  .spacer { flex: 1; }
+  .seg { display: flex; background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg span { font-size: 12px; font-weight: 500; padding: 4px 12px; border-radius: 6px; color: var(--text-3); }
+  .seg span.on { background: var(--surface-3); color: var(--text); box-shadow: inset 0 0 0 1px var(--border); }
+  .kbd { font-family: "Geist Mono"; font-size: 10.5px; color: var(--text-3); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+  .badge { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 10.5px; font-weight: 600; flex: none;
+    background: color-mix(in srgb, var(--c) 18%, transparent); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); color: var(--c); }
+
+  /* station tags */
+  .tag { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; }
+  .pill { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px 0 4px; border-radius: 9px; white-space: nowrap;
+    background: rgba(22, 24, 28, 0.78); border: 1px solid rgba(100, 103, 109, 0.5); backdrop-filter: blur(10px); }
+  .pill .role { font-size: 12px; font-weight: 600; color: var(--text); }
+  .pill .state { font-size: 11.5px; font-weight: 500; color: var(--c); display: flex; align-items: center; gap: 6px; }
+  .pill .meta { font-family: "Geist Mono"; font-size: 10.5px; color: var(--text-3); }
+  .stem { width: 1px; height: var(--h, 14px); background: linear-gradient(color-mix(in srgb, var(--c) 70%, transparent), transparent); }
+  .tag.hot .pill { border-color: color-mix(in srgb, var(--primary) 75%, transparent); box-shadow: 0 0 0 3px rgba(217,119,87,0.18), 0 8px 30px -8px rgba(217,119,87,0.5); }
+  .tag.idle .pill { border-style: dashed; background: rgba(22, 24, 28, 0.6); }
+  .hint { margin-bottom: 6px; font-size: 11px; color: var(--primary-text); display: flex; align-items: center; gap: 6px; }
+
+  /* workflow strip */
+  .flow { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+  .phase { display: flex; flex-direction: column; gap: 6px; min-width: 250px; }
+  .phase .lbl { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); display: flex; gap: 8px; align-items: center; }
+  .phase .lbl b { color: var(--text); font-weight: 600; }
+  .phase .row { display: flex; align-items: center; gap: 6px; }
+  .phase .prog { flex: 1; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; margin-left: 6px; }
+  .phase .prog i { display: block; height: 100%; background: var(--c); }
+  .arrow { color: var(--text-4); font-size: 16px; padding: 0 4px; }
+
+  /* closeup */
+  .crumb { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-3); }
+  .crumb b { color: var(--text); font-weight: 600; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-radius: 8px; background: var(--surface-2);
+    border: 1px solid var(--border); font-size: 12.5px; font-weight: 500; color: var(--text); white-space: nowrap; }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #1C0E07; font-weight: 600; }
+  .toggle { width: 28px; height: 16px; border-radius: 8px; background: var(--primary); position: relative; }
+  .toggle::after { content: ""; position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+  .card { position: absolute; padding: 14px 16px; }
+  .sect { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
+  .act { display: grid; grid-template-columns: 16px 44px 1fr auto; align-items: center; gap: 6px; font-family: "Geist Mono"; font-size: 11.5px; line-height: 22px; color: var(--text-2); }
+  .act .ok { color: #7FC79E; } .act .tool { color: var(--text); font-weight: 500; } .act .t { color: var(--text-4); font-size: 10.5px; }
+  .act.now { color: var(--text); }
+  .foot { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border-soft); display: flex; gap: 14px; font-family: "Geist Mono"; font-size: 10.5px; color: var(--text-3); }
+  .live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #E8A48A; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1600" height="1000"></canvas>
+<svg id="fx" width="1600" height="1000" style="position:absolute;inset:0"></svg>
+<div id="hud"></div>
+<script>
+const VIEW = window.__VIEW || "overview";
+const A = (window.__ANCHORS || {})[VIEW] || {};
+const COL = { A: "#D97757", B: "#6A9BCC", C: "#7FB069", D: "#C58AF9", E: "#E3B341", F: "#4FB3BF" };
+
+async function post() {
+  const img = new Image();
+  img.src = window.__RAW;
+  await img.decode();
+  const W = 1600, H = 1000;
+  const c = document.getElementById("c"), g = c.getContext("2d");
+  g.drawImage(img, 0, 0, W, H);
+  // bright pass
+  const src = g.getImageData(0, 0, W, H);
+  const bp = new ImageData(W, H);
+  const th = 0.6;
+  for (let i = 0; i < src.data.length; i += 4) {
+    const r = src.data[i] / 255, gg = src.data[i + 1] / 255, b = src.data[i + 2] / 255;
+    const l = Math.max(r, gg, b);
+    const k = Math.max(0, l - th) / (1 - th);
+    const s = k * k;
+    bp.data[i] = r * 255 * s; bp.data[i + 1] = gg * 255 * s; bp.data[i + 2] = b * 255 * s; bp.data[i + 3] = 255;
+  }
+  const bc = document.createElement("canvas"); bc.width = W; bc.height = H;
+  bc.getContext("2d").putImageData(bp, 0, 0);
+  const bloom = (radius, alpha) => {
+    const t = document.createElement("canvas"); t.width = W; t.height = H;
+    const tg = t.getContext("2d"); tg.filter = `blur(${radius}px)`; tg.drawImage(bc, 0, 0);
+    g.save(); g.globalCompositeOperation = "lighter"; g.globalAlpha = alpha; g.drawImage(t, 0, 0); g.restore();
+  };
+  bloom(6, 0.35); bloom(22, 0.4); bloom(60, 0.35);
+  // vignette
+  const v = g.createRadialGradient(W / 2, H * 0.5, H * 0.45, W / 2, H * 0.5, H * 1.0);
+  v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(3,4,8,0.42)");
+  g.fillStyle = v; g.fillRect(0, 0, W, H);
+  // grain
+  const n = g.getImageData(0, 0, W, H);
+  let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < n.data.length; i += 4) {
+    const d = (rnd() - 0.5) * 7;
+    n.data[i] += d; n.data[i + 1] += d; n.data[i + 2] += d;
+  }
+  g.putImageData(n, 0, 0);
+}
+
+const hud = document.getElementById("hud");
+const fx = document.getElementById("fx");
+const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return hud.appendChild(t.content.firstChild); };
+
+function overview() {
+  el(`<div class="bar glass">
+    <span class="title">Agents</span>
+    <span class="chip"><span class="mono" style="color:var(--text)">Harbor</span><span style="color:var(--text-4)">·</span>berth schedule refactor</span>
+    <span class="chip">Workflow <span style="color:var(--text)">review → verify</span></span>
+    <div class="spacer"></div>
+    <span class="chip" style="--c:#8C7AE6"><span class="dot"></span>3 working</span>
+    <span class="chip" style="--c:#5B8DEF"><span class="dot"></span>1 starting</span>
+    <span class="chip" style="--c:#4E9F72"><span class="dot"></span>1 done</span>
+    <span class="chip"><span class="ring"></span>1 seat free</span>
+    <div class="vsep"></div>
+    <div class="seg"><span class="on">Office</span><span>List</span></div>
+  </div>`);
+
+  const tags = {
+    A: { role: "writer", state: "Writing code", meta: "02:14", hot: true },
+    B: { role: "reviewer", state: "Reviewing", meta: "2 notes" },
+    C: { role: "tester", state: "Running tests", meta: "8✓ 1✗" },
+    D: { role: "verifier", state: "Spawning", meta: "00:03" },
+    E: { role: "security review", state: "Done", meta: "4m 12s", done: true },
+    F: { role: "seat free", state: "queued · perf check", idle: true },
+  };
+  // place nearest stations first; lift a tag until it clears every tag already placed
+  const order = Object.keys(tags).filter((k) => A[k]).sort((p, q) => A[p].monitorTop[2] - A[q].monitorTop[2]);
+  const placed = [];
+  for (const k of order) {
+    const t = tags[k], a = A[k];
+    const [x, y] = a.monitorTop;
+    const stateHtml = t.done
+      ? `<span class="state" style="--c:#7FC79E">✓ ${t.state}</span>`
+      : t.idle ? `<span class="state" style="color:var(--text-3)">${t.state}</span>`
+      : `<span class="state"><span class="dot"></span>${t.state}</span>`;
+    const node = el(`<div class="tag ${t.hot ? "hot" : ""} ${t.idle ? "idle" : ""}" style="left:${x}px;top:${y + 2}px;--c:${COL[k]};--h:14px">
+      ${t.hot ? `<div class="hint">Click to watch <span class="kbd">↵</span></div>` : ""}
+      <div class="pill"><span class="badge">${k}</span><span class="role">${t.role}</span>${stateHtml}${t.meta ? `<span class="meta">${t.meta}</span>` : ""}</div>
+      <div class="stem"></div></div>`);
+    const hit = (r) => placed.some((o) => !(r.right + 8 < o.left || r.left - 8 > o.right || r.bottom + 6 < o.top || r.top - 6 > o.bottom));
+    const box = () => {
+      const r = node.querySelector(".pill").getBoundingClientRect();
+      const hint = node.querySelector(".hint");
+      return hint ? { left: r.left, right: r.right, bottom: r.bottom, top: hint.getBoundingClientRect().top } : r;
+    };
+    let h = 12;
+    while (hit(box()) && h < 200) { h += 4; node.style.setProperty("--h", h + "px"); }
+    placed.push(box());
+  }
+  // hover ring around A's screen
+  const q = A.A && A.A.screen;
+  if (q) {
+    const pts = q.map((p) => p[0] + "," + p[1]).join(" ");
+    fx.innerHTML = `<defs><filter id="gl" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="5"/></filter></defs>
+      <polygon points="${pts}" fill="none" stroke="#D97757" stroke-width="5" opacity="0.55" filter="url(#gl)" stroke-linejoin="round"/>
+      <polygon points="${pts}" fill="none" stroke="#E09878" stroke-width="1.6" stroke-linejoin="round"/>`;
+  }
+  el(`<div class="flow glass">
+    <div class="phase" style="--c:#4E9F72">
+      <div class="lbl">Phase 1 <b>Review</b><span class="spacer"></span><span style="letter-spacing:0;text-transform:none;font-weight:500">1 of 3 done</span></div>
+      <div class="row"><span class="badge" style="--c:#D97757">A</span><span class="badge" style="--c:#6A9BCC">B</span><span class="badge" style="--c:#E3B341">E</span>
+        <div class="prog"><i style="width:48%"></i></div></div>
+    </div>
+    <span class="arrow">→</span>
+    <div class="phase" style="--c:#C58AF9">
+      <div class="lbl">Phase 2 <b>Verify</b><span class="spacer"></span><span style="letter-spacing:0;text-transform:none;font-weight:500">starting</span></div>
+      <div class="row"><span class="badge" style="--c:#7FB069">C</span><span class="badge" style="--c:#C58AF9">D</span><span class="badge" style="--c:#4FB3BF;opacity:.55">F</span>
+        <div class="prog"><i style="width:14%"></i></div></div>
+    </div>
+  </div>`);
+}
+
+function closeup() {
+  el(`<div class="bar glass">
+    <span class="btn">← Office</span>
+    <div class="crumb">Harbor <span>/</span> Phase 1 · Review <span>/</span></div>
+    <span class="badge" style="--c:#D97757">A</span><span class="title" style="font-size:13.5px">writer</span>
+    <span class="chip" style="--c:#D97757;color:var(--primary-text)"><span class="dot"></span>Writing code</span>
+    <span class="muted mono">02:14</span>
+    <div class="spacer"></div>
+    <span class="live"><span class="dot" style="--c:#D97757"></span>LIVE</span>
+    <div class="vsep"></div>
+    <span class="chip" style="gap:9px">Follow edits <span class="toggle"></span></span>
+    <span class="btn">Open transcript <span class="kbd">⌘↵</span></span>
+    <span class="btn">Stop agent</span>
+    <span class="kbd">esc</span>
+  </div>`);
+  el(`<div class="card glass" style="right:18px;bottom:18px;width:392px">
+    <div class="sect">Activity <span class="spacer" style="flex:1"></span><span class="mono" style="letter-spacing:0;text-transform:none;font-weight:400">11 tool calls</span></div>
+    <div class="act"><span class="ok">✓</span><span class="tool">Read</span><span>src/time/ranges.ts</span><span class="t">0:41</span></div>
+    <div class="act"><span class="ok">✓</span><span class="tool">Grep</span><span>"overlaps(" · 4 hits</span><span class="t">1:05</span></div>
+    <div class="act"><span class="ok">✓</span><span class="tool">Read</span><span>src/berths/schedule.ts</span><span class="t">1:20</span></div>
+    <div class="act now"><span style="color:#D97757">●</span><span class="tool">Edit</span><span>src/berths/schedule.ts <span style="color:#7FC79E">+6</span> <span style="color:#E08A8A">−3</span></span><span class="t" style="color:var(--primary-text)">now</span></div>
+    <div class="foot"><span>next: hand off to Verify</span><span class="spacer" style="flex:1"></span><span>ctx 42%</span><span>18.2k tok</span></div>
+  </div>`);
+}
+
+(async () => {
+  await document.fonts.ready;
+  await post();
+  if (VIEW === "overview") overview(); else closeup();
+  await new Promise((r) => setTimeout(r, 300));
+  await document.fonts.ready;
+  window.__READY = true;
+})();
+</script>
+</body>
+</html>

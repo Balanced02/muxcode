@@ -63,7 +63,14 @@ export function McpIndicator({ account, cwd, liveServers }: McpIndicatorProps) {
           className="inline-flex h-[26px] min-w-0 shrink items-center gap-1.5 rounded-[7px] border border-border px-2 transition-colors duration-150 hover:bg-surface-2 data-[state=open]:bg-surface-2"
         >
           <Plug size={12} aria-hidden className="shrink-0 text-text-3" />
-          <span className="shrink-0 text-[11px] leading-none text-[color-mix(in_srgb,var(--mux-text-2)_90%,var(--mux-text-3))]">{label}</span>
+          {/* In a narrow session toolbar (a small window with the right panel open) only the count shows, beside the plug: with seven tabs
+              and the browser chip the words no longer fit, and the button's label still says them. */}
+          <span className="shrink-0 text-[11px] leading-none text-[color-mix(in_srgb,var(--mux-text-2)_90%,var(--mux-text-3))] @max-[700px]/tabs:hidden">{label}</span>
+          {!loading && (
+            <span aria-hidden className="hidden shrink-0 font-mono text-[11px] leading-none text-[color-mix(in_srgb,var(--mux-text-2)_90%,var(--mux-text-3))] tabular @max-[700px]/tabs:inline">
+              {count}
+            </span>
+          )}
           {account && <span className="min-w-0 truncate text-[10.5px] leading-none text-text-4 max-[1180px]:hidden">from {account.alias}</span>}
           <ChevronDown size={11} aria-hidden className="shrink-0 text-text-4" />
         </button>

@@ -14,6 +14,11 @@ export interface SessionToolbarProps {
   taskCount?: number;
   /** Running background agents/workflows ("Agents 2"). */
   agentCount?: number;
+  /**
+   * B9: the agent browser's live state for the Browser tab's dot — `live` while Claude is using it, `waiting` while a page waits for the
+   * owner (it wins). A dot says "happening now", never a count (DESIGN §5 gives the Browser tab no count). Hidden on the Browser tab itself.
+   */
+  browserState?: 'live' | 'waiting';
   /** Right side (McpIndicator). */
   right?: ReactNode;
 }
@@ -36,7 +41,9 @@ export const TAB_META: Record<SessionTab, { label: string; icon: LucideIcon }> =
  * the selected one keeps its label, because a row of unlabelled icons naming nothing is a worse trade than a narrow row that at least
  * says where you are.
  */
-export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCount, right }: SessionToolbarProps) {
+const BROWSER_STATE_NAME = { live: ', Claude is using the browser', waiting: ', a page is waiting for you' } as const;
+
+export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCount, browserState, right }: SessionToolbarProps) {
   const refs = useRef<Partial<Record<SessionTab, HTMLButtonElement | null>>>({});
   const counts: Partial<Record<SessionTab, number | undefined>> = { git: gitCount, tasks: taskCount, agents: agentCount };
 
@@ -80,9 +87,25 @@ export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCou
                     : 'font-medium text-[color-mix(in_srgb,var(--mux-text-2)_90%,var(--mux-text-3))] hover:bg-surface-2 hover:text-text',
                 )}
               >
-                <Icon size={13} strokeWidth={2} aria-hidden className={selected ? 'text-text' : 'text-text-3'} />
+                {t === 'browser' && browserState && !selected ? (
+                  <span className="relative inline-flex shrink-0">
+                    <Icon size={13} strokeWidth={2} aria-hidden className="text-text-3" />
+                    <span
+                      aria-hidden
+                      data-testid="session-tab-browser-dot"
+                      data-state={browserState}
+                      className={cn(
+                        'absolute -top-[3px] -right-[3px] size-1.5 rounded-full ring-2 ring-bg',
+                        browserState === 'waiting' ? 'bg-warning' : 'mux-live-pulse bg-primary',
+                      )}
+                    />
+                  </span>
+                ) : (
+                  <Icon size={13} strokeWidth={2} aria-hidden className={selected ? 'text-text' : 'text-text-3'} />
+                )}
                 {/* `sr-only`, never `hidden`: the label is the tab's accessible name, and an icon-only tab that has lost its name is unusable. */}
                 <span className={selected ? undefined : '@max-[860px]/tabs:sr-only'}>{label}</span>
+                {t === 'browser' && browserState && !selected && <span className="sr-only">{BROWSER_STATE_NAME[browserState]}</span>}
                 {count !== undefined && count > 0 && <span className="font-mono text-[10px] font-normal text-text-4 tabular">{count}</span>}
               </button>
             </Tooltip>

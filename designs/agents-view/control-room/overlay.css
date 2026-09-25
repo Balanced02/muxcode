@@ -1,0 +1,41 @@
+/* Shared HUD styling for the "Command deck" composites (DESIGN.md §2 tokens, Geist). */
+@font-face { font-family: "Geist"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist/400Regular/Geist_400Regular.ttf"); }
+@font-face { font-family: "Geist"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist/500Medium/Geist_500Medium.ttf"); }
+@font-face { font-family: "Geist"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist/600SemiBold/Geist_600SemiBold.ttf"); }
+@font-face { font-family: "Geist"; font-weight: 700; src: url("../../../node_modules/@expo-google-fonts/geist/700Bold/Geist_700Bold.ttf"); }
+@font-face { font-family: "Geist Mono"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist-mono/400Regular/GeistMono_400Regular.ttf"); }
+@font-face { font-family: "Geist Mono"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist-mono/500Medium/GeistMono_500Medium.ttf"); }
+
+:root {
+  --bg: #16181C; --surface: #202226; --surface-2: #26282D; --surface-3: #2B2E33; --term: #101216;
+  --border: #4F5156; --border-soft: #42444A; --border-strong: #64676D;
+  --text: #E3E3E2; --text-2: #AFB1B6; --text-3: #95989E; --text-4: #7B7E84;
+  --primary: #D97757; --primary-text: #E09878; --primary-soft: #3D2820;
+  --success: #4E9F72; --success-text: #6FC495; --warning: #C99A45; --error: #D65C5C; --error-text: #E88080;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1600px; height: 1000px; overflow: hidden; background: var(--bg); }
+body { font-family: "Geist", sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; position: relative; }
+.mono { font-family: "Geist Mono", monospace; }
+.base { position: absolute; inset: 0; width: 1600px; height: 1000px; }
+.abs { position: absolute; }
+
+.card { background: rgb(32 34 38 / .94); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px -8px rgb(0 0 0 / .6); backdrop-filter: blur(6px); }
+.kbd { font-family: "Geist Mono"; font-size: 10.5px; color: var(--text-3); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: rgb(38 40 45 / .94); border: 1px solid var(--border); font-size: 12px; font-weight: 500; color: var(--text-2); }
+.chip .n { font-family: "Geist Mono"; font-weight: 500; color: var(--text); }
+.badge { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font-size: 10.5px; font-weight: 700; flex: none;
+         color: var(--c); background: color-mix(in srgb, var(--c) 18%, var(--surface)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); }
+.badge.lg { width: 30px; height: 30px; border-radius: 8px; font-size: 14px; }
+.label { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); }
+.spin { width: 11px; height: 11px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--primary) 28%, transparent); border-top-color: var(--primary); border-right-color: var(--primary); flex: none; }
+.ok { color: var(--success-text); }
+.hollow { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--text-3); flex: none; }
+.dashed { width: 11px; height: 11px; border-radius: 50%; border: 1.5px dashed #4FB3BF; flex: none; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 32px; padding: 0 13px; border-radius: 8px; font-size: 13px; font-weight: 600;
+       background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--text-2); }
+.seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); }
+.seg span { height: 26px; padding: 0 11px; display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; font-size: 12.5px; font-weight: 500; color: var(--text-3); }
+.seg span.on { background: var(--surface-3); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
+svg.i { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }

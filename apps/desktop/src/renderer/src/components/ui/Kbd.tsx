@@ -54,3 +54,43 @@ export function KeyHint({ keys, label, className }: KeyHintProps) {
     </span>
   );
 }
+
+const ARIA_KEY_NAMES: Record<string, string> = { '↵': 'Enter', esc: 'Escape', '⎋': 'Escape', '↑': 'ArrowUp', '↓': 'ArrowDown', '←': 'ArrowLeft', '→': 'ArrowRight', '?': '?' };
+const ARIA_MODIFIERS: Record<string, string> = { '⌘': 'Meta', '⇧': 'Shift', '⌥': 'Alt', '⌃': 'Control' };
+
+/**
+ * A shortcut glyph as an `aria-keyshortcuts` value, so assistive tech announces the key a button answers to: 'a' → 'A',
+ * '⇧A' → 'Shift+A', '↵' → 'Enter', 'esc' → 'Escape', '⌘↵' → 'Meta+Enter'; digits are unchanged.
+ */
+export function ariaKeyShortcuts(glyph: string): string {
+  const mods: string[] = [];
+  let rest = glyph;
+  while (rest.length > 1 && ARIA_MODIFIERS[rest[0]!]) {
+    mods.push(ARIA_MODIFIERS[rest[0]!]!);
+    rest = rest.slice(1);
+  }
+  const key = ARIA_KEY_NAMES[rest] ?? (rest.length === 1 ? rest.toUpperCase() : rest);
+  return [...mods, key].join('+');
+}
+
+/**
+ * A key cap inside a button (Mission Control's inbox: "Allow [a]", "Deny [d]"). On a primary fill it takes an on-primary tint instead of
+ * the surface pill. Hidden from screen readers: the button carries aria-keyshortcuts.
+ */
+export function ButtonKey({ children, onPrimary }: { children: ReactNode; onPrimary?: boolean }) {
+  return (
+    <kbd
+      aria-hidden
+      className={cn(
+        'inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-[5px] border px-1 text-[10.5px] leading-none font-medium whitespace-nowrap',
+        // Single letters in Geist Sans: Geist Mono's slab-footed "r" reads as "I" at 10 px.
+        /^[a-z]$/.test(String(children)) ? 'font-sans text-[11px]' : 'font-mono',
+        onPrimary
+          ? 'border-[color-mix(in_srgb,var(--mux-on-primary)_28%,transparent)] bg-[color-mix(in_srgb,var(--mux-on-primary)_16%,transparent)] text-on-primary-2'
+          : 'border-border bg-surface-2 text-text-3',
+      )}
+    >
+      {children}
+    </kbd>
+  );
+}

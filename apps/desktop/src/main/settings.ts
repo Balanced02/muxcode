@@ -33,6 +33,7 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     remoteEnabled: false,            // remote control is off until the owner turns it on; the socket is not bound at all (REMOTE.md §5.1)
     remotePort: REMOTE_DEFAULT_PORT,
     notifications: { ...NOTIFICATION_DEFAULTS },   // all three events on, badge on, Glass / Tink (§5.8b)
+    agentsView: 'graph',             // the Agents tab opens on the phase graph (DESIGN §6.1 "Agents view styles")
   };
 }
 
@@ -98,5 +99,6 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   // Never a privileged port: a listener below 1024 would need root, and REMOTE.md §2.2 rules the whole range out.
   if (num(r.remotePort) && Number.isInteger(r.remotePort) && r.remotePort >= 1024 && r.remotePort <= 65535) out.remotePort = r.remotePort;
   out.notifications = migrateNotifications(r.notifications, defaults.notifications ?? NOTIFICATION_DEFAULTS);
+  if (r.agentsView === 'graph' || r.agentsView === 'office' || r.agentsView === 'list') out.agentsView = r.agentsView;
   return out;
 }

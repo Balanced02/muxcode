@@ -110,12 +110,15 @@ function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map
           )}
         </span>
       )}
-      {expandable && (
+      {/* Every row keeps the chevron's slot, so "212 lines" on an expandable Read lines up with "+14 −2" on an Edit that is not. */}
+      {expandable ? (
         <ChevronRight
           size={11}
           aria-hidden
           className={cn('-mr-0.5 shrink-0 text-text-4 transition-transform duration-150', expanded ? 'rotate-90' : 'opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100')}
         />
+      ) : (
+        <span aria-hidden className="-mr-0.5 w-[11px] shrink-0" />
       )}
     </>
   );

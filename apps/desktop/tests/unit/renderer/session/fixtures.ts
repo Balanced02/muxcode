@@ -7,6 +7,16 @@ import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore
 
 export const HARBOR = '/Users/alex/Projects/harbor';
 
+/**
+ * This thread's CPU time in ms (user + system), for cost budgets. Unlike the wall clock it leaves out the time the thread waits for a
+ * core, which under the full suite (every core busy with other test workers) can be most of it.
+ */
+export function threadCpuMs(): number {
+  const p = process as NodeJS.Process & { threadCpuUsage?: () => NodeJS.CpuUsage };
+  const u = p.threadCpuUsage ? p.threadCpuUsage() : process.cpuUsage();
+  return (u.user + u.system) / 1000;
+}
+
 /** jsdom gaps Radix and the transcript touch. */
 export function installDomShims(): void {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

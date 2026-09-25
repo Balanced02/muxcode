@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { accountAvailability } from '@shared/accounts';
 import { MOCK_SCENARIOS, createMockMux, isMockScenario } from '../../../../src/renderer/src/mock/mockMux';
+import { buildInbox } from '../../../../src/renderer/src/components/mission/inbox/inboxModel';
 
 const availability = async (mux: ReturnType<typeof createMockMux>) => {
   const [accounts, usage] = await Promise.all([mux.accounts.list(), mux.usage.getAll()]);
@@ -10,7 +11,7 @@ const availability = async (mux: ReturnType<typeof createMockMux>) => {
 
 describe('mock scenarios', () => {
   it('lists the scenario names', () => {
-    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan']);
+    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox']);
     expect(isMockScenario('limited')).toBe(true);
     expect(isMockScenario('plan')).toBe(true);
     expect(isMockScenario('nope')).toBe(false);
@@ -54,6 +55,27 @@ describe('mock scenarios', () => {
     const summary = (await mux.projects.summaries()).find((s) => s.conversation.id === 'conv-carer-home');
     expect(summary).toMatchObject({ status: 'running', activity: { kind: 'tool', text: 'bash npm test -- CarerHome' } });
     expect((await availability(mux))['claude-work']).toBe('available');
+  });
+
+  it('inbox: nine sessions in Harbor and Tempo, five needing the owner in urgency order, claude-ops signed in', async () => {
+    const mux = createMockMux({ scenario: 'inbox' });
+    const summaries = await mux.projects.summaries();
+    expect(summaries).toHaveLength(9);
+    expect((await mux.projects.list()).map((p) => p.name)).toEqual(['Harbor', 'Tempo']);
+    expect(await availability(mux)).toEqual({ claude: 'available', 'claude-work': 'limited', 'claude-ops': 'available' });
+    const [accounts, usage] = await Promise.all([mux.accounts.list(), mux.usage.getAll()]);
+    const model = buildInbox({
+      summaries, liveOverrides: {}, accounts, usage: Object.fromEntries(usage.map((u) => [u.accountId, u])), dismissedErrors: new Set(), now: Date.now(),
+    });
+    expect(model.sections.map((s) => s.items.map((i) => i.conversationId))).toEqual([
+      ['conv-berth-allocator', 'conv-pontoon-form', 'conv-tide-import', 'conv-invoice-export', 'conv-schedule-export'],
+      ['conv-onboarding-pass'],
+      ['conv-rate-limiter', 'conv-dues-report'],
+      ['conv-docs-cleanup'],
+    ]);
+    expect(model.sections[0]!.items.map((i) => i.kind)).toEqual(['permission', 'permission', 'question', 'limit', 'error']);
+    // Real ages: PermissionRequest.createdAt, the limit's observedAt, the failed turn.
+    expect(model.sections[0]!.items.map((i) => Math.round((Date.now() - i.since!) / 60_000))).toEqual([6, 3, 1, 12, 25]);
   });
 
   it('plan: the main session is paused on an ExitPlanMode request offering both setMode answers, with bypass enabled', async () => {

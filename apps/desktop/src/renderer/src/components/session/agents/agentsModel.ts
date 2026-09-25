@@ -102,17 +102,26 @@ export function workflowStatsLine(task: BackgroundTask): string {
   return bits.join(' · ');
 }
 
-/** State dot colour for a workflow agent (queued / running / done / cached / error). */
-export function agentDotClass(a: WorkflowAgentView): string {
+/** A workflow agent whose result was reused from the cache: a done agent that did no work this run. */
+export function isCachedAgent(a: WorkflowAgentView): boolean {
+  return a.state === 'done' && !!a.cached;
+}
+
+/**
+ * The state dot of a workflow agent row (DESIGN §6.1 List view): queued a hollow `text-3` ring, done `success`, error `error`, running
+ * `primary` (the row draws a spinner for it; this dot is the fallback). A cached agent has no dot — its mark is a `text-3` "cached"
+ * tag (isCachedAgent) — so this returns undefined for it.
+ */
+export function agentDotClass(a: WorkflowAgentView): string | undefined {
   switch (a.state) {
     case 'error':
       return 'bg-error';
     case 'running':
-      return 'bg-success animate-pulse';
+      return 'bg-primary animate-pulse';
     case 'done':
-      return a.cached ? 'bg-[color-mix(in_srgb,var(--mux-success)_50%,var(--mux-text-4))]' : 'bg-success';
+      return a.cached ? undefined : 'bg-success';
     default:
-      return 'bg-text-4';
+      return 'border-[1.5px] border-text-3 bg-transparent';
   }
 }
 

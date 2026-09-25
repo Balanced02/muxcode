@@ -13,7 +13,7 @@ import { parseUnifiedPatch } from '../../../../src/renderer/src/lib/diff';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { emitLocalMuxEvent } from '../../../../src/renderer/src/lib/events';
 import { ensureSessionEvents, useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
-import { resetSessionStore, text, tool, user } from './fixtures';
+import { resetSessionStore, text, threadCpuMs, tool, user } from './fixtures';
 
 beforeEach(() => resetSessionStore());
 afterEach(() => vi.restoreAllMocks());
@@ -76,12 +76,13 @@ describe('streaming throughput', () => {
     await useSessionStore.getState().open(CONV);
     ensureSessionEvents();
     let body = '';
-    const started = performance.now();
+    // Costs are this thread's CPU time: under the full suite the wall clock also counts the wait for a core.
+    const started = threadCpuMs();
     for (let i = 0; i < 5000; i++) {
       body += 'word ';
       emitLocalMuxEvent({ type: 'session.items', conversationId: CONV, items: [text('msg_stream:0', body, { streaming: true })] });
     }
-    const storeMs = performance.now() - started;
+    const storeMs = threadCpuMs() - started;
     const items = useSessionStore.getState().sessions[CONV]!.items;
     expect(items).toHaveLength(3001);
     expect(new Set(ids(items)).size).toBe(3001);
@@ -89,9 +90,10 @@ describe('streaming throughput', () => {
     expect(storeMs).toBeLessThan(3_000);
 
     // The transcript model is rebuilt per render: keep it cheap for a 3k-item session.
-    const t = performance.now();
+    const t = threadCpuMs();
     for (let i = 0; i < 50; i++) buildTranscript(items);
-    expect((performance.now() - t) / 50).toBeLessThan(20);
+    const perBuild = (threadCpuMs() - t) / 50;
+    expect(perBuild).toBeLessThan(20);
   });
 });
 
@@ -201,14 +203,18 @@ describe('tool output hygiene', () => {
     const original = `${Array.from({ length: n }, (_, i) => `const a${i} = ${i};`).join('\n')}\n`;
     const content = `${Array.from({ length: n }, (_, i) => `let b${i} = "${i * 7}";`).join('\n')}\n`;
     const write = tool('w1', 'Write', { file_path: 'src/big.ts', content }, 'done', { result: { text: '', isError: false, structured: { originalFile: original } } });
-    const t = performance.now();
+    // Both costs are this thread's CPU time: under the full suite the wall clock mostly measured the wait for a core (20 cached reads
+    // took 52 ms of wall time for about 2 ms of work), while a hang or a missing cache is work.
+    const c = threadCpuMs();
     const stats = patchStats(editHunks(write));
-    expect(performance.now() - t).toBeLessThan(800);
+    const diffCpu = threadCpuMs() - c;
+    expect(diffCpu).toBeLessThan(800);
     expect(stats).toEqual({ additions: n, deletions: n });
-    // Cached per item: rendering the row again does not diff again.
-    const t2 = performance.now();
+    // Cached per item: rendering the row again does not diff again. Twenty re-renders cost less than the one diff they would redo
+    // (about 2 ms against 80–100 ms; without the cache they cost about 1.3 s).
+    const c2 = threadCpuMs();
     for (let i = 0; i < 20; i++) toolMeta(write);
-    expect(performance.now() - t2).toBeLessThan(50);
+    expect(threadCpuMs() - c2).toBeLessThan(diffCpu);
   });
 });
 

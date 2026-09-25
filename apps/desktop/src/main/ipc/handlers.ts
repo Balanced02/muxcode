@@ -5,12 +5,16 @@
 import type { AgentBrowser } from '../browser/AgentBrowser';
 import type { BrowserProfiles } from '../browser/BrowserProfiles';
 import { findChrome, profileInUse } from '../browser/chrome';
+import {
+  BROWSER_ADDRESS_MAX, isBrowserClipboardAction, isBrowserInputEvent, isBrowserNavAction, isBrowserPromptAnswer, isBrowserSurfaceSize,
+} from '@shared/browser';
 import path from 'node:path';
 import type { MuxHandlers } from '@shared/ipc';
 import type { AppSettings, BinaryInfo, DiscoveredSession, RemoteCaps } from '@shared/models';
 import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
 import type { ActivityLog } from '../activity/ActivityLog';
+import type { AttachmentStore } from '../files/AttachmentStore';
 import type { FileService } from '../files/FileService';
 import type { GitService } from '../git/GitService';
 import type { RecentRepos } from '../repos/RecentRepos';
@@ -20,6 +24,7 @@ import type { ElectronBindings } from '../services';
 import type { RemoteService } from '../remote/RemoteService';
 import type { ConversationStore } from '../sessions/ConversationStore';
 import type { NotificationService } from '../sessions/notifier';
+import type { AgentActivityWatcher } from '../sessions/agentActivity';
 import type { SessionManager } from '../sessions/SessionManager';
 import type { TranscriptIndex } from '../sessions/TranscriptIndex';
 import type { StaleSessions } from '../sessions/StaleSessions';
@@ -44,6 +49,8 @@ export interface HandlerDeps {
   /** Settings › Storage (§5.8c). A filesystem sweep lives behind a service, never inline in a handler. */
   stale: StaleSessions;
   sessions: SessionManager;
+  /** conversations.watchAgents / unwatchAgents: live per-agent activity, only while a view watches (sessions/agentActivity.ts). */
+  agentActivity: AgentActivityWatcher;
   terminals: TerminalManager;
   routines: RoutineService;
   prompts: PromptHistory;
@@ -51,6 +58,8 @@ export interface HandlerDeps {
   agentBrowser: AgentBrowser;
   /** Remote control (docs/REMOTE.md). Every channel of the `remote` group is `never` for a phone, so these only ever run for a window. */
   remote: RemoteService;
+  /** conversations.saveAttachment: dropped or pasted media with no path on disk, in MuxCode's own folder (files/AttachmentStore.ts). */
+  attachments: AttachmentStore;
   /** Notifications (§5.8b): `app.testNotification` is the only handler that touches it. Absent in a headless graph. */
   notifications?: NotificationService;
 }
@@ -61,6 +70,15 @@ export interface HandlerScope {
   released: boolean;
   /** cwd -> git.watch refs this owner took (unwatch never goes below them, so another window's watch is never dropped). */
   watches: Map<string, number>;
+  /** conversationId -> conversations.watchAgents refs this owner took (released with it, like `watches`). */
+  agentWatches: Map<string, number>;
+  /**
+   * §5.19a: the conversations whose in-app browser this owner watches, and its surfaces' ids per conversation. A window that reloads or
+   * crashes never sends unwatch / setViewport(null): without this its screencast would run on, and its last size would stay on every tab
+   * (and keep deciding the viewport, the largest surface wins) until the owner happened to close the panel again.
+   */
+  browserWatches: Set<string>;
+  browserSurfaces: Map<string, Set<string>>;
   terminals: Set<string>;
   handlers: MuxHandlers | undefined;
 }
@@ -95,8 +113,12 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 const isPlainPatch = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** A Chrome target id, a prompt id or a surface id from the renderer: a short non-empty string. */
+const isTabId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 128;
+const isSurfaceId = isTabId;
+
 export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwners: TerminalOwners): MuxHandlers {
-  const { accounts, activity, agentBrowser, browserProfiles, git, files, prompts, routines, sessions, store, terminals, usage } = d;
+  const { accounts, activity, agentActivity, agentBrowser, browserProfiles, git, files, prompts, routines, sessions, store, terminals, usage } = d;
 
   /**
    * cwd guard (§4, §5.10): git.*, files.* and accounts.mcpServers(…, cwd) only run in a known Project.path or Conversation.cwd
@@ -301,10 +323,14 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         await closeTerminalsOf(id);
         const result = await sessions.remove(id, opts);
         await sessions.releaseBrowser(id);   // once the process has stopped, like archive
-        // The messages sent from this session's composer are its content too, so they go with its transcripts. Nothing else the app
+        // The messages sent from this session's composer are its content too, so they go with its transcripts, and so do the files
+        // dropped or pasted into it (saveAttachment: the transcripts' @-mentions are all that pointed at them). Nothing else the app
         // holds is the session's alone: an agent browser profile is the owner's and is shared between sessions (§5.19), a routine's
         // run history is the routine's record of what it did, and the tool-image cache is content-addressed and shared (§5.8).
-        if (opts?.transcripts === true) prompts.forgetConversation(conversation.projectId, id);
+        if (opts?.transcripts === true) {
+          prompts.forgetConversation(conversation.projectId, id);
+          await d.attachments.removeConversation(id).catch((err: unknown) => console.warn('[attachments] could not remove', id, err));
+        }
         return result;
       },
       send: (id, text, opts) => sessions.send(id, text, { interrupt: opts?.interrupt === true }),
@@ -356,6 +382,26 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       backgroundTasks: (id) => sessions.backgroundTasks(id),
       stopBackgroundTask: (id, taskId) => sessions.stopBackgroundTask(id, taskId),
       agentTranscript: (id, opts) => sessions.agentTranscript(id, opts),
+      async watchAgents(id) {
+        const c = conversationOrThrow(id);
+        if (scope.released) return [];
+        // The ref is taken before the seed is read, so a window that goes away meanwhile releases it (releaseOwner).
+        scope.agentWatches.set(c.id, (scope.agentWatches.get(c.id) ?? 0) + 1);
+        return agentActivity.watch(c.id);
+      },
+      async unwatchAgents(id) {
+        // Never guarded (the session may be gone) and never below this owner's own refs, so another window's watch is never dropped.
+        if (typeof id !== 'string') return;
+        const n = scope.agentWatches.get(id) ?? 0;
+        if (n === 0) return;
+        if (n === 1) scope.agentWatches.delete(id);
+        else scope.agentWatches.set(id, n - 1);
+        agentActivity.unwatch(id);
+      },
+      async saveAttachment(id, file) {
+        const c = conversationOrThrow(id);
+        return d.attachments.save(c.id, file);
+      },
     },
 
     git: {
@@ -431,9 +477,15 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       updateProfile: async (id, patch) => {
         const before = browserProfiles.get(id);
         const updated = browserProfiles.update(id, isPlainPatch(patch) ? patch : {});
-        // Showing or hiding the window is a launch flag: the profile's running Chrome restarts on its next use. A sign-in window stays open
-        // (no agent Chrome runs meanwhile, and stop would quit it).
-        if (before && before.showWindow !== updated.showWindow && !agentBrowser.isSigningIn(id)) await agentBrowser.stop(id);
+        // Showing or hiding the window is a launch flag: the profile's running Chrome closes now and starts the new way on its next use. Not
+        // while a browser tool runs for any session on it (closing Chrome would cut that tool off): then it keeps its mode until it next
+        // starts, and its status says which it runs as (windowVisible). A sign-in window stays open too (no agent Chrome runs meanwhile,
+        // and stop would quit it). Nor when the running Chrome already runs the new way (the setting was turned the other way while a tool
+        // ran, then back): closing it would only close its tabs.
+        if (before && before.showWindow !== updated.showWindow && !agentBrowser.isSigningIn(id) && !agentBrowser.agentActiveOn(id)
+          && agentBrowser.launchedWithWindow(id) !== updated.showWindow) {
+          await agentBrowser.stop(id);
+        }
         return updated;
       },
       async removeProfile(id) {
@@ -462,8 +514,71 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       openProfile: (id, url) => agentBrowser.openForSignIn(id, typeof url === 'string' ? url : undefined),
       stopProfile: (id) => agentBrowser.stop(id),
       setWindowVisible: (id, visible) => agentBrowser.setWindowVisible(id, visible === true),
-      watch: (conversationId) => agentBrowser.watch(conversationOrThrow(conversationId).id),
-      unwatch: (conversationId) => agentBrowser.unwatch(conversationId),
+      async watch(conversationId) {
+        const id = conversationOrThrow(conversationId).id;
+        // A window that went away starts nothing; the ref is taken before the watch starts, so one leaving meanwhile releases it.
+        if (scope.released) return agentBrowser.view(id);
+        scope.browserWatches.add(id);
+        return agentBrowser.watch(id);
+      },
+      async unwatch(conversationId) {
+        if (typeof conversationId === 'string') scope.browserWatches.delete(conversationId);
+        await agentBrowser.unwatch(conversationId);
+      },
+      // §5.19a, the in-app browser. Each validates with the @shared guards first, then the session, then acts. None of them is ever
+      // reachable from a phone (policy.ts `never`).
+      async setViewport(conversationId, surfaceId, size) {
+        // A surface unmounting says null, also for a session deleted meanwhile: that must never throw.
+        if (size === null) {
+          if (typeof conversationId === 'string' && typeof surfaceId === 'string') {
+            const mine = scope.browserSurfaces.get(conversationId);
+            mine?.delete(surfaceId);
+            if (mine?.size === 0) scope.browserSurfaces.delete(conversationId);
+            agentBrowser.setViewport(conversationId, surfaceId, null);
+          }
+          return;
+        }
+        if (!isBrowserSurfaceSize(size) || !isSurfaceId(surfaceId)) throw new Error('Bad browser viewport');
+        const id = conversationOrThrow(conversationId).id;
+        if (scope.released) return;   // a gone window's late report must not size the tabs for nobody
+        let mine = scope.browserSurfaces.get(id);
+        if (!mine) scope.browserSurfaces.set(id, (mine = new Set()));
+        mine.add(surfaceId);
+        agentBrowser.setViewport(id, surfaceId, size);
+      },
+      // Synchronous up to the enqueue (no await before it), so two input calls can never overtake each other (ordered like the IPC).
+      async input(conversationId, tabId, event) {
+        if (!isBrowserInputEvent(event) || !isTabId(tabId)) throw new Error('Bad browser input');
+        agentBrowser.input(conversationOrThrow(conversationId).id, tabId, event);
+      },
+      async clipboard(conversationId, tabId, action) {
+        if (!isBrowserClipboardAction(action) || !isTabId(tabId)) throw new Error('Bad browser input');
+        await agentBrowser.clipboard(conversationOrThrow(conversationId).id, tabId, action);
+      },
+      async navigate(conversationId, tabId, action) {
+        if (!isBrowserNavAction(action) || !isTabId(tabId)) throw new Error('Bad browser input');
+        await agentBrowser.navigate(conversationOrThrow(conversationId).id, tabId, action);
+      },
+      async openTab(conversationId, input) {
+        if (input !== undefined && (typeof input !== 'string' || input.length > BROWSER_ADDRESS_MAX)) throw new Error('Bad browser input');
+        return agentBrowser.openUserTab(conversationOrThrow(conversationId).id, input);
+      },
+      async closeTab(conversationId, tabId) {
+        if (!isTabId(tabId)) throw new Error('Bad browser input');
+        await agentBrowser.closeUserTab(conversationOrThrow(conversationId).id, tabId);
+      },
+      async selectTab(conversationId, tabId) {
+        if (!isTabId(tabId)) throw new Error('Bad browser input');
+        return agentBrowser.selectViewedTab(conversationOrThrow(conversationId).id, tabId);
+      },
+      async setFollow(conversationId, follow) {
+        return agentBrowser.setFollow(conversationOrThrow(conversationId).id, follow === true);
+      },
+      async answer(conversationId, tabId, promptId, answer) {
+        if (!isBrowserPromptAnswer(answer) || !isTabId(tabId) || !isTabId(promptId)) throw new Error('Bad browser input');
+        await agentBrowser.answer(conversationOrThrow(conversationId).id, tabId, promptId, answer);
+      },
+      activities: async () => agentBrowser.activities(),
     },
     prompts: {   // §5.18: the session's project decides the history; PromptHistory validates the entry
       history: async (conversationId) => {

@@ -14,7 +14,7 @@ Machine: Apple M4 Max, macOS 27, Node 26.5.0, npm 11.17.0, Xcode 27 beta CLT, Py
 | electron-vite | 5.0.0 | ^5.0.0 | peers on `vite ^5 \|\| ^6 \|\| ^7` |
 | vite | 7.3.6 | ^7.3.6 | **not 8**: electron-vite 5 does not accept vite 8 |
 | @vitejs/plugin-react | 5.2.0 | ^5.2.0 | 6.x peers on `vite ^8` only |
-| react / react-dom | 19.3.0 | ^19.3.0 | |
+| react / react-dom | 19.3.0 | **19.3.0 (exact)** | was `^19.3.0`; pinned because `@react-three/fiber` 9.8 peers on `>=19 <19.4` (§2, §11) |
 | typescript | 6.0.3 | ~6.0.3 | see §2 |
 | tailwindcss / @tailwindcss/vite | 4.3.3 | ^4.3.3 | `@tailwindcss/vite` accepts vite 5–8 |
 | zustand | 5.0.15 | ^5.0.15 | |
@@ -38,6 +38,9 @@ Machine: Apple M4 Max, macOS 27, Node 26.5.0, npm 11.17.0, Xcode 27 beta CLT, Py
 | @electron/rebuild | 4.2.0 | ^4.2.0 | electron-builder also bundles it and prints a "consider removing" note; kept because it was asked for |
 | @types/node | 24.13.5 | ^24.13.5 | matches Electron 44's Node 24 (`electron` itself depends on `@types/node ^24.9`) |
 | @types/react / @types/react-dom | 19.3.0 | ^19.3.0 | |
+| three | 0.186.0 | ~0.186.0 | the Agents tab's Office view (§11); bundled into its lazy chunk only |
+| @react-three/fiber | 9.8.0 | ^9.8.0 | React renderer for three (§11); peers `react` / `react-dom` `>=19 <19.4`, `three >=0.156` |
+| @types/three | 0.186.0 | ~0.186.0 | kept on three's minor, like three itself |
 
 `dependencies` holds only `node-pty` and `@anthropic-ai/claude-agent-sdk`: these are the packages electron-vite externalizes for main
 and electron-builder packages. Everything else, including renderer libraries (bundled by Vite), is in `devDependencies`.
@@ -60,6 +63,12 @@ and electron-builder packages. Everything else, including renderer libraries (bu
 - **Electron 44 downloads its binary lazily.** The `electron` package no longer has a postinstall step. The first `electron` CLI run or
   `require('electron')` from Node downloads it (or run `node node_modules/electron/install.js`). It was downloaded once during setup.
 - **`postinstall`: `electron-builder install-app-deps`**, which runs @electron/rebuild for node-pty against Electron 44.4.1/arm64.
+- **React is pinned to exactly 19.3.0 for three.js.** `@react-three/fiber` 9.8 declares `react` and `react-dom` `>=19 <19.4` as peers.
+  With `^19.3.0` the first React 19.4 on npm would make a plain `npm install` fail on the peer range (or tempt a `--legacy-peer-deps`,
+  which this repo does not use), so react and react-dom stay at 19.3.0 until R3F widens its range; `npm ls` resolves both to 19.3.0.
+  three and `@types/three` use `~0.186.0` (three's minors carry breaking changes). **No drei:** `@react-three/drei`'s `<Text>` needs
+  `eval`, which the CSP forbids, and its defaults load from CDNs; the few helpers the Office needs are written in the scene. No CSP
+  change was needed for any of it (§11).
 
 ## 3. Native module: node-pty
 
@@ -261,7 +270,7 @@ npm run check:native        # node-pty under Electron's ABI
 npm run typecheck           # tsc node + web
 npm test                    # vitest unit (+ integration)
 npm run build               # electron-vite build -> out/
-npm run test:e2e            # builds (pretest:e2e), then Playwright _electron on the real backend (temp HOME + fake CLI): smoke + the journeys in tests/e2e/journeys (17 at the time of writing); screenshots test-results/smoke*.png, test-results/e2e/<journey>/*-{dark,light}.png
+npm run test:e2e            # builds (pretest:e2e), then Playwright _electron on the real backend (temp HOME + fake CLI): smoke + the journeys in tests/e2e/journeys (21 at the time of writing); screenshots test-results/smoke*.png, test-results/e2e/<journey>/*-{dark,light}.png
 npm run dev                 # Electron + Vite dev server (HMR)
 npm run dev:web             # renderer only, plain browser, mock backend (http://localhost:5174)
 VITE_CACHE_DIR=node_modules/.vite-<you> npx vite --config vite.renderer.config.ts --port <port> --strictPort   # parallel dev servers (own optimizer cache each)
@@ -334,7 +343,7 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
   (`setup.*`). Menu-owned ⌘ shortcuts are clicked in the native menu (`clickMenu`); ⌘[ and Esc are real key presses. Screenshots go to
   `test-results/e2e/<journey>/<name>-{dark,light}.png` through the `?theme=` hash override. One journey against the current `out/`:
   `npx playwright test tests/e2e/journeys/04-limit-switch.spec.ts` (build first); `E2E_KEEP=1` keeps the temp world. The fake CLI's `todo`
-  scenario feeds the Tasks journey. That was 44 tests (8 journeys + smoke) and about a minute; the suite has grown to 17 journeys since.
+  scenario feeds the Tasks journey. That was 44 tests (8 journeys + smoke) and about a minute; the suite has grown to 21 journeys since.
 - **Renderer screenshots:** `npx playwright install chromium` timed out twice during renderer-foundation. `tests/ui/shoot.mjs` uses
   `SHOOT_CHROMIUM_PATH` first, then Playwright's bundled Chromium, then the newest cached `~/Library/Caches/ms-playwright/chromium-*`
   (revision 1237 on this machine). Screenshots go under `test-results/` (gitignored).
@@ -385,3 +394,51 @@ Gate results (same day): `npm run typecheck` ✔ (node + web), `npm test` 125 fi
 Integration results (same day): `npm run typecheck` ✔ (node + web), `npm test` 132 files / 1972 tests ✔, `node tests/fixtures/fake-claude.smoke.mjs`
 17/17 ✔, `npm run build` ✔, `npm run test:e2e` 6 ✔ (real backend, no mock), `npm run check:native` ✔, `npm run check:terminal` ✔,
 `npm run check:privacy` clean.
+
+## 11. Agents views: three.js and the Office assets (2026-09-24)
+
+The Agents tab's Office view ("Night shift", ARCHITECTURE §6, DESIGN §6.1) is the one part of the renderer that uses WebGL. The rest of
+the tab (the Graph, the List) is DOM and SVG and added no dependency.
+
+- **Dependencies** (§1, §2): `three` 0.186.0, `@react-three/fiber` 9.8.0 and `@types/three` 0.186.0, all devDependencies (Vite bundles
+  them); React pinned to 19.3.0 for R3F's peer range; no drei. One `npm install` from the root, no `--force` or `--legacy-peer-deps`;
+  `npm run typecheck` confirms R3F's JSX augmentation compiles under TS 6.
+- **Kept out of the entry bundle.** The Office is a lazy chunk (`office/OfficeSlot.tsx` → `React.lazy(() => import('./OfficeView'))`),
+  and only `import type` crosses into it. `tests/unit/rendererChunks.test.ts` builds the renderer into a temp dir (about 17 s on an
+  idle machine; 84 s in the docs check, with other suites running beside it) and fails when the entry script or a `modulepreload`
+  contains `WebGLRenderer` or an inlined GLB, when `OfficeView-*.js` is not its own unpreloaded chunk, when three is not reached through
+  that chunk, or when a GLB or PNG was inlined rather than emitted as a file. The OfficeView chunk is 1.29 MB (three, R3F and the
+  scene; 1,288,354 bytes in the docs check's build).
+- **Asset pipeline.** `designs/agents-view/night-shift-realtime/` rebuilds the `night-shift` still as real-time assets with headless
+  Blender (Cycles, Metal when present): `node designs/agents-view/night-shift-realtime/build.mjs [stages]` runs city → room → desk → agent,
+  one `Blender --background --factory-startup --python <stage>.py` each, then writes `manifest.json`. A full build takes five to eight
+  minutes on an M-series GPU and fails past 3 MB of assets; `NSRT_FAST=1` is an eighth of the samples and marks the manifest
+  (`fastStages`) so the asset test fails until those stages are rebuilt; `NSRT_ASSETS` / `NSRT_WORK` redirect the output. Intermediates
+  (`.blend` snapshots, which store absolute paths, the raw EXR, `build-info.json`) go to the gitignored
+  `designs/exports/agents-view/night-shift-realtime/`. The output, about 2.2 MB in
+  `apps/desktop/src/renderer/src/components/session/agents/office/assets/`, is three GLBs (room, desk, agent), five PNGs (room and desk
+  lightmaps, the desk glow, the floor shadows, the city plate) and `manifest.json`, the binding contract. The folder's README has the
+  details.
+- **Why the files look the way they do.** The renderer CSP has `connect-src 'self'`: three's GLTFLoader loads an image embedded in a GLB
+  by `fetch()`ing a `blob:` URL, which that blocks — the texture is dropped with only a `console.error`. So no GLB carries a texture;
+  every image is its own PNG, loaded by `TextureLoader` (an `<img>`, allowed by `img-src 'self'`) and bound by material name as the
+  manifest says. Each GLB and PNG is imported with Vite's `?url&no-inline`, so it is emitted as a file and never inlined as a `data:`
+  URL into a chunk (which `connect-src` would block too). No Draco, KTX2 or meshopt (each needs a bundled decoder). glTF UVs bind with
+  `flipY = false`, lightmaps on TEXCOORD_1. No custom properties are exported, and `check:privacy` reads every GLB's JSON chunk; the PNGs
+  carry no text chunks. `tests/unit/renderer/session/office/officeAssets.test.ts` pins all of it.
+- **Dev server only: about 1.4 MB kept per Office visit.** React Refresh's runtime (`window.__registerBeforePerformReactRefresh` →
+  `helpersByRoot`) keeps each closed Office's R3F root reachable while `npm run dev` / `dev:web` serve. A production build (`vite
+  preview` under the strict CSP) retained no Office scene after 25 open/close cycles in heap snapshots; the WebGL contexts were
+  collected. Do not chase the dev number. (The production cleanliness depends on `releaseGpuCopies`, ARCHITECTURE §6.)
+- **A console warning that is not ours:** R3F 9.8 creates a `THREE.Clock`, so every Office mount logs "THREE.Clock: This module has been
+  deprecated". It goes with an R3F update; nothing in the app uses `Clock`.
+- **Screenshots:** `node apps/desktop/tools/agents-shots.mjs [baseUrl]` (default `http://localhost:5174/`; start `npm run dev:web`
+  first) drives the installed Chrome with playwright-core, a throwaway user-data-dir and the mock only (`#/s/conv-carer-home/agents?mock=
+  default`), and writes the Graph at main-column widths 520, 832, 990 and 1352 (logging the density each got), the monitor panel, the
+  Sub-agents scope in Graph and Office, the Office overview and close-up, a close-up on an Edit, and the List, in both themes, to
+  `designs/exports/agents-view/app/` (gitignored). `THEMES=dark,light`, `CROWD=1` (also `&agents=crowd`),
+  `ONLY=graph,panel,office,edit,subagents,list`, `CHROME=<path>`, `DSF=<scale>`. Office needs WebGL 2 on the GPU, so Chrome is launched with `--use-angle=metal --enable-gpu
+  --ignore-gpu-blocklist`; without them headless Chrome falls back to software GL, the probe refuses it, and Office stays disabled.
+  Measured during the build with the same flags, by throwaway scripts outside the repo (Apple M4 Max, ANGLE/Metal): Office ready in 0.8–4.5 s, 30 fps animating, 2.7–3.0 fps under emulated reduced
+  motion, 0 fps for a finished room; 20 Office ↔ Graph round trips left one canvas and no "too many WebGL contexts" warning. Not yet
+  checked: the Electron app with macOS Reduce Motion switched on.

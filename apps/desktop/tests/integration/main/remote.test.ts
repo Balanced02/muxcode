@@ -18,6 +18,7 @@ import { DeltaEncoder, DeltaExpander } from '@protocol/deltas';
 import type { SessionItemsEvent } from '@protocol/coalesce';
 import { CAP_TTL_MS, REMOTE_POLICY, capMessage, noCaps, type RemoteCap, type RemoteCaps } from '@protocol/policy';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
+import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createRemoteDispatch, remoteOwner, type RemoteDispatch, type RemoteDispatchDevice } from '../../../src/main/remote/dispatch';
@@ -73,6 +74,7 @@ function electron(): ElectronBindings {
       fs.rmSync(p, { recursive: true, force: true });
     },
     ...fakeSecretCrypto(),
+    ...fakeBrowserBindings(),
   };
 }
 
@@ -382,6 +384,9 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
   'conversations:backgroundTasks': { mode: 'equal', a: () => [f.convId] },
   'conversations:stopBackgroundTask': { mode: 'reach', a: () => [f.convId, 'task-1'] },
   'conversations:agentTranscript': { mode: 'equal', a: () => [f.convId, { taskId: 'task-1' }] },
+  // A watch per owner (the phone's and the window's), each released by its own unwatch; this session has run no sub-agent, so both are [].
+  'conversations:watchAgents': { mode: 'equal', a: () => [f.convId] },
+  'conversations:unwatchAgents': { mode: 'equal', a: () => [f.convId] },
 
   // ---- git ---------------------------------------------------------------------------------------------------------------------
   'git:status': { mode: 'equal', a: () => [f.projectPath] },

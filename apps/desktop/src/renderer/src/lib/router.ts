@@ -25,7 +25,7 @@ export type RoutinesTab = 'runs';
 
 /** Query params after '?'. Known keys are typed; anything else is kept as a string. */
 export interface RouteQuery {
-  /** Mock scenario (lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running. Forces the mock. */
+  /** Mock scenario (lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running | plan | inbox. Forces the mock. */
   mock?: string;
   /** Theme override for screenshots: light | dark. */
   theme?: 'light' | 'dark';

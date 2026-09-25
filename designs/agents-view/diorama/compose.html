@@ -1,0 +1,304 @@
+<!doctype html>
+<!-- Composes the Blender renders (build/*_raw.png under designs/exports/agents-view/diorama/, gitignored) with crisp in-app UI: the Agents tab header, per-agent chips anchored to
+     projected 3D points (build/labels.json), the hover state on A's monitor, and the "watching A" panel for the closeup.
+     render.mjs loads this page as compose.html#overview or #closeup and calls window.draw(labels). -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Geist"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist/400Regular/Geist_400Regular.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist/500Medium/Geist_500Medium.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist/600SemiBold/Geist_600SemiBold.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist-mono/400Regular/GeistMono_400Regular.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist-mono/500Medium/GeistMono_500Medium.ttf"); }
+  :root {
+    --bg: #16181C; --surface: #202226; --s2: #26282D; --s3: #2B2E33; --term: #101216;
+    --border: #4F5156; --soft: #42444A; --strong: #64676D; --text: #E3E3E2; --t2: #AFB1B6; --t3: #95989E; --t4: #7B7E84;
+    --primary: #D97757; --primary-text: #E09878; --success: #4E9F72; --warning: #C99A45; --error: #D65C5C;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1600px; height: 1000px; overflow: hidden; background: var(--bg); color: var(--text); font-family: "Geist", sans-serif; -webkit-font-smoothing: antialiased; }
+  #stage { position: absolute; inset: 0; overflow: hidden;
+           background: radial-gradient(ellipse 70% 62% at 52% 50%, #22252B 0%, #1A1C21 45%, #131519 78%, #0F1114 100%); }
+  #halo { position: absolute; border-radius: 50%; filter: blur(70px); background: radial-gradient(closest-side, rgba(217,119,87,.10), rgba(217,119,87,0)); }
+  #shadow { position: absolute; border-radius: 50%; filter: blur(38px); background: rgba(0,0,0,.55); }
+  #render { position: absolute; left: 0; top: 0; width: 1600px; height: 1000px; }
+  svg#fx { position: absolute; inset: 0; width: 1600px; height: 1000px; pointer-events: none; }
+
+  .mono { font-family: "Geist Mono", monospace; }
+  .kicker { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--t3); }
+
+  /* header: the Agents tab of a session */
+  #head { position: absolute; left: 28px; top: 24px; display: flex; flex-direction: column; gap: 10px; }
+  .tabs { display: flex; gap: 2px; align-items: center; padding: 3px; border-radius: 10px; background: rgba(32,34,38,.82); border: 1px solid var(--soft); width: max-content; }
+  .tab { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; color: var(--t3); padding: 6px 10px; border-radius: 8px; }
+  .tab svg { width: 15px; height: 15px; }
+  .tab.on { background: var(--s2); color: var(--text); }
+  .tab .n { color: var(--t3); font-weight: 400; }
+  .title { display: flex; align-items: baseline; gap: 12px; margin-top: 6px; }
+  .title h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .title .meta { font-family: "Geist Mono"; font-size: 11.5px; color: var(--t3); }
+  .phases { display: flex; gap: 8px; }
+  .phase { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--t2); padding: 5px 10px 5px 8px; border-radius: 8px; background: rgba(32,34,38,.82); border: 1px solid var(--soft); }
+  .phase b { font-weight: 600; color: var(--text); }
+  .phase .mono { color: var(--t3); font-size: 11px; }
+  .dots { display: flex; gap: 4px; }
+  .dots i { width: 8px; height: 8px; border-radius: 50%; display: block; }
+
+  #seg { position: absolute; right: 28px; top: 24px; display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: rgba(32,34,38,.82); border: 1px solid var(--soft); }
+  #seg div { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: var(--t3); padding: 6px 12px; border-radius: 8px; }
+  #seg div.on { background: var(--s3); color: var(--text); }
+  #seg svg { width: 14px; height: 14px; }
+
+  /* agent chips, anchored to 3D points */
+  .chip { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; }
+  .card { display: flex; align-items: center; gap: 9px; padding: 7px 11px 7px 8px; border-radius: 10px; white-space: nowrap;
+          background: rgba(32,34,38,.9); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 26px -8px rgba(0,0,0,.6); backdrop-filter: blur(6px); }
+  .card .txt { display: flex; flex-direction: column; gap: 2px; }
+  .card .nm { font-size: 12.5px; font-weight: 600; display: flex; gap: 6px; align-items: baseline; }
+  .card .nm .mono { font-size: 10.5px; font-weight: 400; color: var(--t3); }
+  .card .act { font-family: "Geist Mono"; font-size: 11px; color: var(--t2); }
+  .mono-badge { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; font-weight: 600; flex: none; }
+  .stem { width: 1px; height: 18px; background: linear-gradient(var(--border), rgba(79,81,86,.2)); }
+  .pin { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--border); background: var(--surface); margin-top: -1px; }
+  .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(217,119,87,.28); border-top-color: var(--primary); flex: none; }
+  .st-done { width: 14px; height: 14px; border-radius: 50%; background: var(--success); display: grid; place-items: center; flex: none; }
+  .st-q { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--t3); flex: none; }
+  .st-boot { width: 12px; height: 12px; border-radius: 50%; border: 2px dashed #C58AF9; flex: none; }
+  .card.hover { border-color: rgba(217,119,87,.75); box-shadow: 0 0 0 3px rgba(217,119,87,.16), 0 10px 26px -8px rgba(0,0,0,.6); }
+  .card.dim { background: rgba(32,34,38,.72); }
+  .card.dim .nm { color: var(--t2); }
+
+  .tip { position: absolute; transform: translate(-50%, 0); font-size: 12px; font-weight: 500; padding: 6px 10px; border-radius: 8px; white-space: nowrap;
+         background: var(--s2); border: 1px solid var(--strong); box-shadow: 0 12px 32px -10px rgba(0,0,0,.7); display: flex; gap: 8px; align-items: center; }
+  .kbd { font-family: "Geist Mono"; font-size: 10.5px; color: var(--t3); padding: 1px 6px; border-radius: 6px; background: var(--s2); border: 1px solid var(--border); }
+  #cursor { position: absolute; width: 22px; height: 26px; }
+
+  .pinw { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; }
+  .pinb { position: relative; width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; font-size: 12.5px; font-weight: 600;
+          box-shadow: 0 6px 16px -6px rgba(0,0,0,.8); backdrop-filter: blur(4px); }
+  .pinb .s { position: absolute; right: -6px; top: -6px; width: 14px; height: 14px; border-radius: 50%; background: #202226; display: grid; place-items: center; }
+  .pinb .s .spin { width: 10px; height: 10px; border-width: 2px; }
+  .pinb .s .st-done { width: 12px; height: 12px; }
+  .pinb .s .st-q { width: 9px; height: 9px; }
+  .pinb .s .st-boot { width: 10px; height: 10px; }
+  .pinw .stem2 { width: 1.5px; height: 12px; border-radius: 1px; }
+  .pinb.hot { outline: 2px solid #E08565; outline-offset: 2px; }
+  #roster { position: absolute; left: 28px; bottom: 24px; width: 304px; border-radius: 12px; background: rgba(32,34,38,.9); border: 1px solid var(--border);
+            box-shadow: 0 1px 3px rgba(0,0,0,.4), 0 24px 64px -12px rgba(0,0,0,.6); padding: 6px; backdrop-filter: blur(8px); }
+  #roster .rh { display: flex; justify-content: space-between; align-items: center; padding: 7px 8px 6px; }
+  #roster .r { display: grid; grid-template-columns: 16px 22px 1fr auto; gap: 8px; align-items: center; padding: 5px 8px; border-radius: 8px; }
+  #roster .r.on { background: var(--s3); box-shadow: inset 0 0 0 1px rgba(217,119,87,.45); }
+  #roster .r .n { font-size: 12.5px; font-weight: 500; color: var(--text); }
+  #roster .r .a { font-family: "Geist Mono"; font-size: 10.5px; color: var(--t3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #roster .r .e { font-family: "Geist Mono"; font-size: 10.5px; color: var(--t4); align-self: start; margin-top: 2px; }
+  #roster .r.q .n { color: var(--t2); }
+  #roster .foot { font-size: 11px; color: var(--t4); padding: 7px 8px 5px; border-top: 1px solid var(--soft); margin-top: 4px; display: flex; gap: 6px; align-items: center; }
+  #legend { position: absolute; left: 28px; bottom: 22px; display: flex; gap: 16px; font-size: 11.5px; color: var(--t3); align-items: center; }
+  #legend span { display: flex; align-items: center; gap: 6px; }
+
+  /* closeup: the watch view */
+  #back { position: absolute; left: 28px; top: 24px; display: flex; align-items: center; gap: 10px; }
+  .btn { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 500; padding: 7px 12px 7px 10px; border-radius: 8px;
+         background: rgba(38,40,45,.92); border: 1px solid var(--border); color: var(--text); }
+  .btn svg { width: 15px; height: 15px; }
+  .crumb { font-size: 13px; color: var(--t3); display: flex; gap: 8px; align-items: center; padding: 7px 12px; border-radius: 8px; background: rgba(32,34,38,.8); border: 1px solid var(--soft); }
+  .crumb b { color: var(--text); font-weight: 500; }
+  .live { display: flex; align-items: center; gap: 6px; font-family: "Geist Mono"; font-size: 11px; color: var(--primary-text); }
+  .live i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 3px rgba(217,119,87,.22); }
+
+  #panel { position: absolute; right: 28px; top: 24px; width: 356px; border-radius: 12px; background: rgba(32,34,38,.94);
+           border: 1px solid var(--border); box-shadow: 0 1px 3px rgba(0,0,0,.4), 0 24px 64px -12px rgba(0,0,0,.7); display: flex; flex-direction: column; overflow: hidden; backdrop-filter: blur(10px); }
+  #panel .hd { padding: 16px 16px 14px; border-bottom: 1px solid var(--soft); display: flex; flex-direction: column; gap: 8px; }
+  #panel .row1 { display: flex; align-items: center; gap: 10px; }
+  #panel .row1 .nm { font-size: 15px; font-weight: 600; }
+  #panel .row1 .sp { flex: 1; }
+  #panel .metaline { font-family: "Geist Mono"; font-size: 11px; color: var(--t3); }
+  .chipx { font-family: "Geist Mono"; font-size: 11px; color: var(--t2); padding: 2px 8px; border-radius: 6px; background: var(--s2); border: 1px solid var(--border); display: inline-flex; gap: 6px; align-items: center; }
+  #panel .sec { padding: 14px 16px 6px; }
+  #panel .now { margin: 0 16px; padding: 10px 12px; border-radius: 10px; background: var(--s2); border: 1px solid var(--soft); display: flex; flex-direction: column; gap: 6px; }
+  #panel .now .l1 { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
+  #panel .now .l2 { font-family: "Geist Mono"; font-size: 11.5px; color: var(--t2); display: flex; gap: 8px; align-items: center; }
+  .add { color: #8FD4AC; } .del { color: #D99A9A; }
+  .steps { list-style: none; padding: 4px 8px; display: flex; flex-direction: column; }
+  .steps li { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: center; padding: 7px 8px; border-radius: 8px; font-size: 12.5px; color: var(--t2); }
+  .steps li .p { font-family: "Geist Mono"; font-size: 11px; color: var(--t3); display: block; margin-top: 2px; }
+  .steps li .t { font-family: "Geist Mono"; font-size: 10.5px; color: var(--t4); }
+  .steps li.cur { background: var(--s3); color: var(--text); }
+  .steps svg { width: 15px; height: 15px; color: var(--t3); }
+  #panel .msg { margin: 0 16px; padding: 10px 12px; border-left: 2px solid rgba(217,119,87,.6); font-size: 12.5px; line-height: 1.5; color: #D2D3D4; background: rgba(38,40,45,.6); border-radius: 0 8px 8px 0; }
+  #panel .msg code { font-family: "Geist Mono"; font-size: 11.5px; color: var(--text); background: var(--s3); padding: 0 5px; border-radius: 5px; }
+  #panel .foot { margin-top: 8px; padding: 12px 16px 16px; border-top: 1px solid var(--soft); display: flex; gap: 8px; }
+  #panel .foot .btn { flex: 1; justify-content: center; background: var(--s2); }
+  #panel .foot .note { font-size: 11px; color: var(--t3); }
+
+  #edge { position: absolute; top: 0; right: 0; width: 460px; height: 1000px; pointer-events: none; backdrop-filter: blur(9px);
+          -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 55%); mask-image: linear-gradient(90deg, transparent 0%, #000 55%); }
+  #vig { position: absolute; inset: 0; pointer-events: none;
+         background: radial-gradient(ellipse 80% 78% at 36% 44%, rgba(12,13,16,0) 58%, rgba(12,13,16,.5) 100%); }
+  #strip { position: absolute; left: 50%; bottom: 22px; transform: translateX(calc(-50% - 190px)); display: flex; gap: 6px; padding: 5px; border-radius: 12px;
+           background: rgba(32,34,38,.9); border: 1px solid var(--border); box-shadow: 0 12px 32px -10px rgba(0,0,0,.7); align-items: center; }
+  #strip .it { display: flex; align-items: center; gap: 7px; padding: 5px 9px 5px 6px; border-radius: 8px; font-size: 12px; color: var(--t3); }
+  #strip .it.on { background: var(--s3); color: var(--text); box-shadow: inset 0 0 0 1px rgba(217,119,87,.5); }
+  #strip .mono-badge { width: 20px; height: 20px; font-size: 10.5px; }
+  #strip .hint { font-size: 11px; color: var(--t4); padding: 0 8px 0 6px; display: flex; gap: 6px; align-items: center; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="halo"></div>
+  <div id="shadow"></div>
+  <img id="render">
+  <svg id="fx"></svg>
+</div>
+
+<script>
+const AG = {
+  A: { col: "#D97757", name: "schedule-fix", type: "general-purpose", act: "Editing schedule.ts · +6 −4", st: "run" },
+  B: { col: "#6A9BCC", name: "review-tides", type: "code-reviewer", act: "Reviewing tide.ts · 1 note", st: "run" },
+  C: { col: "#7FB069", name: "run-tests", type: "Bash", act: "npm test · 1 of 6 failed", st: "run" },
+  D: { col: "#C58AF9", name: "verify-types", type: "haiku", act: "Starting…", st: "boot" },
+  E: { col: "#E3B341", name: "tide-units", type: "done", act: "Done · 4m 12s · +24 −9", st: "done" },
+  F: { col: "#7B7E84", name: "Queued", type: "", act: "Waits for Build to finish", st: "queued" },
+};
+const ICON = {
+  bot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>',
+  git: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>',
+  files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>',
+  term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-6-6-6M12 19h8"/></svg>',
+  cube: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>',
+  list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h.01M3 18h.01M3 6h.01M8 12h13M8 18h13M8 6h13"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7M19 12H5"/></svg>',
+  read: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.4 3.6a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  transcript: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="5" y="5" rx="2"/></svg>',
+  check: '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="#0F2A1C" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+};
+const badge = (k, sz) => { const c = AG[k].col; return `<div class="mono-badge" style="background:${c}2e;border:1px solid ${c}73;color:${c}">${k}</div>`; };
+const status = (st) => st === "run" ? '<div class="spin"></div>' : st === "done" ? `<div class="st-done">${ICON.check}</div>` : st === "boot" ? '<div class="st-boot"></div>' : '<div class="st-q"></div>';
+const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; };
+const stage = () => document.getElementById("stage");
+
+function header() {
+  stage().append(el(`<div id="head">
+    <div class="tabs">
+      <div class="tab">${ICON.chat}Chat</div><div class="tab">${ICON.files}Files</div><div class="tab">${ICON.git}Git<span class="n">9</span></div>
+      <div class="tab on">${ICON.bot}Agents<span class="n">4</span></div><div class="tab">${ICON.term}Term</div>
+    </div>
+    <div class="title"><h1>berth-overlap-fix</h1><span class="meta">workflow · 6 agents · 3 running · 1 starting</span></div>
+    <div class="phases">
+      <div class="phase"><b>01 Build</b><div class="dots"><i style="background:#4E9F72"></i><i style="background:#D97757"></i><i style="background:#D97757"></i></div><span class="mono">1/3</span></div>
+      <div class="phase"><b>02 Verify</b><div class="dots"><i style="background:#D97757"></i><i style="border:1.5px dashed #C58AF9"></i><i style="border:1.5px solid #7B7E84"></i></div><span class="mono">0/3</span></div>
+    </div>
+  </div>`));
+  stage().append(el(`<div id="seg"><div class="on">${ICON.cube}Office</div><div>${ICON.list}List</div></div>`));
+}
+
+function chip(k, p, opt = {}) {
+  const a = AG[k];
+  const nm = k === "F" ? `<span style="color:var(--t2)">Empty desk</span>` : `${a.name}<span class="mono">${a.type}</span>`;
+  const c = el(`<div class="chip"><div class="card ${opt.cls || ""}">${status(a.st)}${badge(k)}<div class="txt"><div class="nm">${nm}</div><div class="act">${a.act}</div></div></div><div class="stem" style="height:${opt.stem ?? 18}px"></div><div class="pin"></div></div>`);
+  c.style.left = (p[0] + (opt.dx || 0)) + "px";
+  c.style.top = (p[1] + (opt.dy || 0)) + "px";
+  if (opt.dx) c.querySelector(".stem").style.transform = "none";
+  stage().append(c);
+  return c;
+}
+
+function overview(L) {
+  const o = L.overview;
+  const sb = o.slab_bottom;
+  const cx = sb.reduce((s, p) => s + p[0], 0) / 4, cy = Math.max(...sb.map(p => p[1]));
+  Object.assign(document.getElementById("shadow").style, { left: (cx - 520) + "px", top: (cy + 10) + "px", width: "1040px", height: "70px" });
+  Object.assign(document.getElementById("halo").style, { left: (cx - 700) + "px", top: "120px", width: "1400px", height: "760px" });
+  header();
+  const EL = { A: "2m 14s", B: "1m 50s", C: "0m 41s", D: "0m 03s", E: "4m 12s", F: "" };
+  for (const k of "EFABCD") {
+    const p = o[k === "F" ? "F_head" : k + "_head"];
+    const a = AG[k];
+    const w = el(`<div class="pinw"><div class="pinb ${k === "A" ? "hot" : ""}" style="${k === "F" ? "background:rgba(32,34,38,.9);border:1.5px dashed #95989E;color:#C9CBCF" : `background:${a.col}40;border:1px solid ${a.col}b0;color:#F4F1EA`}">${k}<div class="s">${status(a.st)}</div></div><div class="stem2" style="background:${a.col}99"></div></div>`);
+    // pins sit left of each screen: the agents sit left of their monitors, F's pin marks its empty stool, and D's stands on the
+    // floor just left of the spawn ring (higher up it covered D's booting monitor, or C's desk corner and read as C's)
+    const [dx, dy] = { A: [-10, 0], B: [-10, 0], C: [-16, 0], D: [-98, 92], F: [-54, 44] }[k] || [0, 0];
+    if (k === "D") w.querySelector(".stem2").style.visibility = "hidden";
+    w.style.left = (p[0] + dx) + "px"; w.style.top = (p[1] - 4 + dy) + "px";
+    stage().append(w);
+  }
+  const rows = "ABCDEF".split("").map(k => { const a = AG[k];
+    const nm = k === "F" ? "Empty desk" : a.name;
+    return `<div class="r ${k === "A" ? "on" : ""} ${k === "F" ? "q" : ""}">${status(a.st)}${badge(k)}<div style="min-width:0"><div class="n">${nm}</div><div class="a">${a.act}</div></div><span class="e">${EL[k]}</span></div>`; }).join("");
+  stage().append(el(`<div id="roster"><div class="rh"><span class="kicker">In this office</span><span class="kicker" style="color:var(--t4)">6 desks</span></div>${rows}
+    <div class="foot">Click a monitor to watch that agent · <span class="kbd">⌘6</span></div></div>`));
+  // hover state on A's monitor: primary outline + tooltip + pointer
+  const q = o.A_screen.map(p => p.slice(0, 2));
+  const pad = 5, c0 = q.reduce((s, p) => [s[0] + p[0] / 4, s[1] + p[1] / 4], [0, 0]);
+  const pts = q.map(([x, y]) => { const dx = x - c0[0], dy = y - c0[1], l = Math.hypot(dx, dy); return [x + dx / l * pad, y + dy / l * pad]; });
+  document.getElementById("fx").innerHTML = `
+    <defs><filter id="gl" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter></defs>
+    <polygon points="${pts.map(p => p.join(",")).join(" ")}" fill="none" stroke="#D97757" stroke-width="5" opacity=".45" filter="url(#gl)" stroke-linejoin="round"/>
+    <polygon points="${pts.map(p => p.join(",")).join(" ")}" fill="rgba(217,119,87,.06)" stroke="#E08565" stroke-width="2" stroke-linejoin="round"/>`;
+  const tipX = (pts[0][0] + pts[1][0]) / 2, tipY = Math.max(pts[0][1], pts[1][1]) + 10;
+  const cur = el(`<svg id="cursor" viewBox="0 0 22 26"><path d="M2 2 L2 20 L7 15.5 L10.5 23 L13.5 21.6 L10 14.3 L17 14.3 Z" fill="#F4F1EA" stroke="#16181C" stroke-width="1.6" stroke-linejoin="round"/></svg>`);
+  const sc = c0;
+  cur.style.left = (sc[0] + 18) + "px"; cur.style.top = (sc[1] + 4) + "px";
+  const tip = el(`<div class="tip">${ICON.transcript.replace('<svg', '<svg width="14" height="14" style="color:#AFB1B6"')}Watch A · schedule-fix<span class="kbd">click</span></div>`);
+  tip.style.left = (pts[3][0] - 58) + "px"; tip.style.top = (pts[3][1] - 44) + "px";
+  stage().append(cur, tip);
+}
+
+function closeup(L) {
+  document.getElementById("stage").style.background = "#16181C";
+  // B's monitor sits at the same focus distance as A's, so the lens alone leaves its code sharp in the sliver right of the panel.
+  // A soft edge blur (the live build's DOF pass would do the same) and a light vignette keep the eye on the watched screen.
+  stage().append(el(`<div id="edge"></div>`), el(`<div id="vig"></div>`));
+  stage().append(el(`<div id="back">
+    <div class="btn">${ICON.back}Office</div>
+    <div class="crumb">berth-overlap-fix <span style="color:var(--t4)">/</span> 01 Build <span style="color:var(--t4)">/</span> <b>A · schedule-fix</b></div>
+    <div class="crumb" style="padding:7px 10px"><span class="live"><i></i>live</span></div>
+  </div>`));
+  const steps = [
+    ["read", "Read", "src/berths/schedule.ts", "1m 58s"],
+    ["search", "Grep", "\"overlaps(\" in src/berths", "1m 41s"],
+    ["read", "Read", "src/berths/types.ts", "1m 30s"],
+    ["edit", "Edit", "src/berths/schedule.ts · hunk 1", "0m 32s"],
+  ];
+  stage().append(el(`<div id="panel">
+    <div class="hd">
+      <div class="row1">${badge("A")}<span class="nm">schedule-fix</span><span class="sp"></span><span class="chipx"><span class="spin" style="width:10px;height:10px"></span>Running</span></div>
+      <div class="metaline">general-purpose · sonnet · 2m 14s · 18.4k tok · 23 tools</div>
+      <div style="font-size:12.5px;color:var(--t2);line-height:1.45">Fix berth assignment so a vessel never lands in a window that overlaps its ETA/ETD.</div>
+    </div>
+    <div class="sec kicker">Now</div>
+    <div class="now">
+      <div class="l1"><span class="spin"></span>Editing</div>
+      <div class="l2">src/berths/schedule.ts <span class="add">+6</span><span class="del">−4</span></div>
+      <div class="l2" style="color:var(--t3)">hunk 2 of 2 · overlaps()</div>
+    </div>
+    <div class="sec kicker" style="padding-top:16px">Latest message</div>
+    <div class="msg">The old check only tested <code>a.start &gt;= b.end</code>, so a window that starts inside another one slipped through. Switching to an interval test against the ship's ETA/ETD, then queueing for the next tide when nothing fits.</div>
+    <div class="sec kicker" style="padding-top:16px">Earlier</div>
+    <ul class="steps">
+      ${steps.map(([ic, t, p, ago]) => `<li>${ICON[ic]}<div>${t}<span class="p">${p}</span></div><span class="t">${ago}</span></li>`).join("")}
+    </ul>
+    <div class="foot">
+      <div class="btn">${ICON.transcript}Open transcript</div>
+      <div class="btn">${ICON.stop}Stop</div>
+    </div>
+  </div>`));
+  const items = "ABCDEF".split("").map(k => `<div class="it ${k === "A" ? "on" : ""}">${status(AG[k].st)}${badge(k)}</div>`).join("");
+  stage().append(el(`<div id="strip">${items}<div class="hint"><span class="kbd">←</span><span class="kbd">→</span>next desk</div></div>`));
+}
+
+window.draw = async (L) => {
+  const shot = (location.hash || "#overview").slice(1);
+  const img = document.getElementById("render");
+  img.src = `../../exports/agents-view/diorama/build/${shot}_raw.png`;  // relative to designs/agents-view/diorama/
+  await img.decode();
+  if (shot === "overview") overview(L); else closeup(L);
+};
+</script>
+</body>
+</html>

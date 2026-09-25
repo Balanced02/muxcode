@@ -1,0 +1,308 @@
+<!doctype html>
+<!--
+  Night shift: the six monitor faces plus the city skyline, rendered to PNG by render.mjs and
+  mapped onto the Blender screens as image textures. ?s=A|B|C|D|E|sky picks the face.
+  Tokens follow docs/DESIGN.md section 2 (dark). Placeholder content only (project Harbor).
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Geist"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist/400Regular/Geist_400Regular.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist/500Medium/Geist_500Medium.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist/600SemiBold/Geist_600SemiBold.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist-mono/400Regular/GeistMono_400Regular.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist-mono/500Medium/GeistMono_500Medium.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist-mono/600SemiBold/GeistMono_600SemiBold.ttf"); }
+
+  :root {
+    --bg: #16181C; --surface: #202226; --surface-2: #26282D; --surface-3: #2B2E33; --term: #101216;
+    --border: #4F5156; --border-soft: #42444A;
+    --text: #E3E3E2; --text-2: #AFB1B6; --text-3: #95989E; --text-4: #7B7E84;
+    --primary: #D97757; --primary-text: #E09878;
+    --success: #4E9F72; --warning: #C99A45; --error: #D65C5C;
+    --add-bg: #16301F; --add-text: #8FD4AC; --del-bg: #2C1519; --del-text: #D99A9A;
+    --kw: #C58AF9; --fn: #6A9BCC; --ty: #4FB3BF; --str: #E3B341; --num: #E07A9E;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1600px; height: 1000px; background: var(--term); overflow: hidden; }
+  body { font-family: "Geist", sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+  .screen { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--term); }
+  .top {
+    height: 84px; flex: none; display: flex; align-items: center; gap: 18px; padding: 0 34px;
+    background: var(--surface); border-bottom: 2px solid var(--border-soft);
+  }
+  .badge {
+    width: 46px; height: 46px; border-radius: 11px; display: grid; place-items: center; font-weight: 600; font-size: 22px;
+    background: color-mix(in srgb, var(--c) 20%, transparent); border: 2px solid color-mix(in srgb, var(--c) 55%, transparent); color: var(--c);
+  }
+  .who { font-size: 27px; font-weight: 600; }
+  .what { font-size: 25px; font-weight: 500; color: var(--c); display: flex; align-items: center; gap: 12px; }
+  .dot { width: 13px; height: 13px; border-radius: 50%; background: var(--c); box-shadow: 0 0 14px var(--c); }
+  .sep { width: 2px; height: 30px; background: var(--border-soft); }
+  .path { font-family: "Geist Mono"; font-size: 24px; color: var(--text-2); }
+  .spacer { flex: 1; }
+  .meta { font-family: "Geist Mono"; font-size: 23px; color: var(--text-3); }
+  .plus { color: #7FC79E; } .minus { color: #E08A8A; }
+  .body { flex: 1; position: relative; overflow: hidden; }
+  .foot {
+    height: 52px; flex: none; display: flex; align-items: center; gap: 22px; padding: 0 34px; font-family: "Geist Mono";
+    font-size: 21px; color: var(--text-3); background: var(--surface); border-top: 2px solid var(--border-soft);
+  }
+  .foot b { font-weight: 500; color: var(--text-2); }
+
+  /* code rows */
+  .code { font-family: "Geist Mono"; font-size: 30px; line-height: 45px; padding-top: 16px; white-space: pre; }
+  .row { display: flex; height: 45px; position: relative; }
+  .ln { width: 84px; text-align: right; color: var(--text-4); padding-right: 18px; flex: none; }
+  .mk { width: 40px; flex: none; text-align: center; color: var(--text-4); }
+  .tx { flex: 1; color: var(--text); }
+  .row.add { background: var(--add-bg); } .row.add .tx, .row.add .mk { color: var(--add-text); }
+  .row.del { background: var(--del-bg); } .row.del .tx, .row.del .mk { color: var(--del-text); }
+  .row.add::before, .row.del::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 7px; }
+  .row.add::before { background: var(--success); } .row.del::before { background: var(--error); }
+  .row.add .ln { color: #5E9E7A; } .row.del .ln { color: #A86B6B; }
+  .k { color: var(--kw); } .f { color: var(--fn); } .t { color: var(--ty); } .s { color: var(--str); } .n { color: var(--num); } .p { color: var(--text-2); } .c { color: var(--text-4); }
+  .cursor { display: inline-block; width: 17px; height: 36px; vertical-align: -6px; background: var(--primary); box-shadow: 0 0 12px var(--primary); }
+  .row.hl { background: rgba(106,155,204,0.16); }
+  .row.hl::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 7px; background: #6A9BCC; }
+  .note {
+    margin: 14px 40px 14px 124px; border: 2px solid color-mix(in srgb, #6A9BCC 55%, var(--border)); border-radius: 16px; background: var(--surface);
+    padding: 22px 28px; font-family: "Geist"; white-space: normal; line-height: 1.45;
+  }
+  .note .nh { display: flex; align-items: center; gap: 14px; font-size: 23px; color: var(--text-2); margin-bottom: 12px; }
+  .chip { font-size: 21px; font-weight: 600; padding: 4px 14px; border-radius: 9px; }
+  .chip.warn { color: #E3B96E; background: rgba(201,154,69,0.18); border: 2px solid rgba(201,154,69,0.5); }
+  .note .nb { font-size: 28px; color: var(--text); }
+  .note code { font-family: "Geist Mono"; font-size: 26px; background: var(--surface-3); padding: 1px 8px; border-radius: 6px; color: var(--text); }
+
+  /* terminal */
+  .term { font-family: "Geist Mono"; font-size: 29px; line-height: 43px; padding: 20px 38px; white-space: pre; color: var(--text-2); }
+  .ok { color: #7FB069; } .bad { color: #E06C6C; } .dim { color: var(--text-4); } .hi { color: var(--text); } .prompt { color: #7FB069; }
+  .failrow { background: rgba(214,92,92,0.14); margin: 0 -38px; padding: 0 38px; border-left: 7px solid var(--error); }
+
+  /* boot + done */
+  .center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px; }
+  .big { font-size: 64px; font-weight: 600; letter-spacing: -0.01em; }
+  .sub { font-size: 29px; color: var(--text-2); }
+  .mono { font-family: "Geist Mono"; }
+  .steps { font-family: "Geist Mono"; font-size: 27px; line-height: 48px; color: var(--text-2); margin-top: 10px; }
+  .bar { width: 640px; height: 12px; border-radius: 6px; background: var(--surface-3); overflow: hidden; }
+  .bar > i { display: block; width: 58%; height: 100%; background: linear-gradient(90deg, #8C7AE6, #C58AF9); box-shadow: 0 0 18px #C58AF9; }
+  .stats { display: flex; gap: 22px; margin-top: 8px; }
+  .stat { font-family: "Geist Mono"; font-size: 25px; color: var(--text-2); padding: 12px 22px; border: 2px solid var(--border-soft); border-radius: 12px; background: var(--surface); }
+  .scan { position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(197,138,249,0.05) 0 2px, transparent 2px 7px); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const s = new URLSearchParams(location.search).get("s") || "A";
+const root = document.getElementById("root");
+const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+function header(c, letter, who, what, right) {
+  return `<div class="top" style="--c:${c}"><div class="badge">${letter}</div><div class="who">${who}</div>
+    <div class="sep"></div><div class="what"><span class="dot"></span>${what}</div><div class="spacer"></div>${right}</div>`;
+}
+function foot(items) { return `<div class="foot">${items}</div>`; }
+
+// crude TS highlighter for context rows
+function hl(src) {
+  let t = esc(src);
+  t = t.replace(/("[^"]*")/g, '<span class="s">$1</span>');
+  t = t.replace(/\b(import|export|function|return|const|type|from|number)\b/g, '<span class="k">$1</span>');
+  t = t.replace(/\b(Berth|Vessel|Window)\b/g, '<span class="t">$1</span>');
+  t = t.replace(/\b(assignBerth|nextFreeWindow|overlaps|duration|shift)\b(?=\()/g, '<span class="f">$1</span>');
+  return t;
+}
+function row(kind, ln, text, extra = "") {
+  const mk = kind === "add" ? "+" : kind === "del" ? "−" : "";
+  const body = kind === "ctx" || kind === "hl" ? hl(text) : esc(text);
+  return `<div class="row ${kind}"><span class="ln">${ln}</span><span class="mk">${mk}</span><span class="tx">${body}${extra}</span></div>`;
+}
+
+if (s === "A") {
+  const rows = [
+    ["ctx", 14, 'import { overlaps, type Window } from "../time/ranges";'],
+    ["ctx", 15, ""],
+    ["ctx", 16, "export function assignBerth("],
+    ["ctx", 17, "  vessel: Vessel,"],
+    ["ctx", 18, "  berths: Berth[],"],
+    ["del", 19, "  eta: number,"],
+    ["add", 19, "  window: Window,"],
+    ["ctx", 20, "): Berth | null {"],
+    ["del", 21, "  const free = berths.filter((b) => !b.busy);"],
+    ["del", 22, "  return free[0] ?? null;"],
+    ["add", 21, "  const fits = berths.filter("],
+    ["add", 22, "    (b) => b.draft >= vessel.draft &&"],
+    ["add", 23, "      !b.bookings.some((w) => overlaps(w, window)),"],
+    ["add", 24, "  );"],
+    ["add", 25, "  fits.sort((a, b) => a.length - b.length);"],
+    ["add", 26, "  return fits[0] ?? null;", '<span class="cursor"></span>'],
+    ["ctx", 27, "}"],
+    ["ctx", 28, ""],
+  ];
+  root.innerHTML = `<div class="screen">
+    ${header("#D97757", "A", "writer", "Writing code", `<span class="path">src/berths/schedule.ts</span><span class="meta"><span class="plus">+6</span> <span class="minus">−3</span></span>`)}
+    <div class="body"><div class="code">${rows.map((r) => row(...r)).join("")}</div></div>
+    ${foot(`<b>Edit</b><span>schedule.ts</span><span>·</span><span>hunk 1 of 2</span><span class="spacer"></span><span>Harbor · main</span><span>02:14</span>`)}
+  </div>`;
+}
+
+if (s === "B") {
+  const pre = [
+    ["ctx", 1, "export type Window = { start: number; end: number };"],
+    ["ctx", 2, ""],
+    ["hl", 3, "export function overlaps(a: Window, b: Window) {"],
+    ["hl", 4, "  return a.start <= b.end && b.start <= a.end;"],
+    ["hl", 5, "}"],
+  ];
+  const post = [
+    ["ctx", 6, ""],
+    ["ctx", 7, "export function duration(w: Window) {"],
+    ["ctx", 8, "  return w.end - w.start;"],
+    ["ctx", 9, "}"],
+    ["ctx", 10, ""],
+    ["ctx", 11, "export function shift(w: Window, by: number): Window {"],
+    ["ctx", 12, "  return { start: w.start + by, end: w.end + by };"],
+    ["ctx", 13, "}"],
+  ];
+  const note = `<div class="note"><div class="nh"><span class="chip warn">Should fix</span><span>B · reviewer · line 4</span></div>` +
+    `<div class="nb">Touching windows count as a clash: a vessel leaving at 14:00 blocks one arriving at 14:00. Compare with <code>&lt;</code>, not <code>&lt;=</code>.</div></div>`;
+  root.innerHTML = `<div class="screen">
+    ${header("#6A9BCC", "B", "reviewer", "Reviewing", `<span class="path">src/time/ranges.ts</span><span class="meta">2 notes</span>`)}
+    <div class="body"><div class="code">${pre.map((r) => row(...r)).join("")}${note}${post.map((r) => row(...r)).join("")}</div></div>
+    ${foot(`<b>Review</b><span>3 of 5 files</span><span class="spacer"></span><span>Harbor · main</span><span>03:40</span>`)}
+  </div>`;
+}
+
+if (s === "C") {
+  const L = [
+    `<span class="prompt">$</span> <span class="hi">npm test</span>`,
+    ``,
+    `<span class="dim">&gt; harbor@0.4.0 test</span>`,
+    `<span class="dim">&gt; vitest run</span>`,
+    ``,
+    ` <span class="ok">✓</span> src/berths/schedule.test.ts <span class="dim">(4)</span>`,
+    `   <span class="ok">✓</span> picks the smallest fitting berth`,
+    `   <span class="ok">✓</span> skips berths with a shallow draft`,
+    `   <span class="ok">✓</span> respects existing bookings`,
+    ` <span class="ok">✓</span> src/berths/tides.test.ts <span class="dim">(2)</span>`,
+    `<div class="failrow"> <span class="bad">✗</span> <span class="hi">src/time/ranges.test.ts</span> <span class="dim">(3)</span></div>`,
+    `<div class="failrow">   <span class="bad">✗ touching windows do not clash</span></div>`,
+    `<div class="failrow">     <span class="dim">AssertionError: expected true to be false</span></div>`,
+    ``,
+    ` <span class="dim">Test Files</span>  <span class="bad">1 failed</span> <span class="dim">|</span> <span class="ok">2 passed</span> <span class="dim">(3)</span>`,
+    `      <span class="dim">Tests</span>  <span class="bad">1 failed</span> <span class="dim">|</span> <span class="ok">8 passed</span> <span class="dim">(9)</span>`,
+    `   <span class="dim">Duration</span>  1.42s`,
+  ];
+  root.innerHTML = `<div class="screen">
+    ${header("#7FB069", "C", "tester", "Running tests", `<span class="path">npm test</span><span class="meta"><span class="plus">8 ✓</span> <span class="minus">1 ✗</span></span>`)}
+    <div class="body"><div class="term">${L.map((l) => (l.startsWith("<div") ? l : `<div>${l || " "}</div>`)).join("")}</div></div>
+    ${foot(`<b>Bash</b><span>vitest run</span><span class="spacer"></span><span>Harbor · main</span><span>00:48</span>`)}
+  </div>`;
+}
+
+if (s === "D") {
+  root.innerHTML = `<div class="screen">
+    ${header("#C58AF9", "D", "verifier", "Spawning", `<span class="meta">00:03</span>`)}
+    <div class="body" style="background: radial-gradient(ellipse at 50% 55%, rgba(140,122,230,0.22), transparent 62%), var(--term);">
+      <div class="center">
+        <svg width="150" height="150" viewBox="0 0 150 150"><circle cx="75" cy="75" r="62" fill="none" stroke="#2B2E33" stroke-width="10"/>
+          <circle cx="75" cy="75" r="62" fill="none" stroke="#C58AF9" stroke-width="10" stroke-linecap="round" stroke-dasharray="230 400" transform="rotate(-90 75 75)" style="filter: drop-shadow(0 0 10px #C58AF9)"/></svg>
+        <div class="big">Starting agent</div>
+        <div class="sub mono">verify · tide edge cases</div>
+        <div class="bar"><i></i></div>
+        <div class="steps"><div><span class="ok">✓</span> forked from session · Harbor</div><div><span class="ok">✓</span> context loaded · 6 files</div><div><span style="color:#C58AF9">●</span> connecting tools…</div></div>
+      </div>
+      <div class="scan"></div>
+    </div>
+    ${foot(`<b>Phase 2</b><span>Verify</span><span class="spacer"></span><span>Harbor · main</span>`)}
+  </div>`;
+}
+
+if (s === "E") {
+  root.innerHTML = `<div class="screen">
+    ${header("#E3B341", "E", "security review", "Finished", `<span class="meta">4m 12s</span>`)}
+    <div class="body" style="background: radial-gradient(ellipse at 50% 45%, rgba(78,159,114,0.20), transparent 60%), var(--term);">
+      <div class="center">
+        <svg width="220" height="220" viewBox="0 0 220 220"><circle cx="110" cy="110" r="96" fill="rgba(78,159,114,0.18)" stroke="#4E9F72" stroke-width="10" style="filter: drop-shadow(0 0 16px #4E9F72)"/>
+          <path d="M66 114 L96 144 L156 80" fill="none" stroke="#8FD4AC" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <div class="big">Done</div>
+        <div class="sub">No blocking issues · 2 notes handed to the writer</div>
+        <div class="stats"><span class="stat">18 tool calls</span><span class="stat">5 files read</span><span class="stat"><span class="plus">0</span> changes</span></div>
+      </div>
+    </div>
+    ${foot(`<b>Result</b><span>sent to lead</span><span class="spacer"></span><span>Harbor · main</span>`)}
+  </div>`;
+}
+
+if (s === "sky") {
+  // A night skyline, pre-blurred into bokeh so it reads as far out of focus.
+  document.documentElement.style.cssText = document.body.style.cssText = "width:2048px;height:768px;background:#000";
+  const cv = document.createElement("canvas"); cv.width = 2048; cv.height = 768; root.appendChild(cv);
+  const g = cv.getContext("2d");
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const H = 768, W = 2048, horizon = 430;
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, "#05070c"); sky.addColorStop(0.42, "#0d1322"); sky.addColorStop(0.56, "#221d2a"); sky.addColorStop(0.62, "#2a1f24");
+  sky.addColorStop(0.75, "#0b0d14"); sky.addColorStop(1, "#06070a");
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  // light-pollution glow at the horizon
+  const glow = g.createRadialGradient(W * 0.55, horizon + 20, 10, W * 0.55, horizon + 20, 900);
+  glow.addColorStop(0, "rgba(217,119,87,0.22)"); glow.addColorStop(0.5, "rgba(120,80,110,0.08)"); glow.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = glow; g.fillRect(0, 0, W, H);
+  // building layers: far (hazy) to near (dark)
+  const layers = [
+    { n: 70, hmin: 20, hmax: 110, col: "#121622", lit: 0.07, win: "rgba(255,214,170,", sz: 2.4 },
+    { n: 46, hmin: 40, hmax: 210, col: "#0b0e16", lit: 0.09, win: "rgba(255,226,190,", sz: 3.4 },
+    { n: 26, hmin: 70, hmax: 330, col: "#07090e", lit: 0.11, win: "rgba(230,240,255,", sz: 4.6 },
+  ];
+  const lights = [];
+  for (const L of layers) {
+    for (let i = 0; i < L.n; i++) {
+      const w = 30 + rnd() * 90 * (1 + layers.indexOf(L) * 0.5);
+      const x = rnd() * (W + 100) - 50;
+      const h = L.hmin + rnd() ** 1.6 * (L.hmax - L.hmin);
+      const top = horizon + 40 - h;
+      g.fillStyle = L.col; g.fillRect(x, top, w, H - top);
+      const cols = Math.max(2, Math.floor(w / (L.sz * 4.2))), rows = Math.floor((H - top) / (L.sz * 4.6));
+      for (let r = 1; r < rows; r++) for (let c = 0; c < cols; c++) {
+        if (rnd() < L.lit * (r < rows * 0.6 ? 1 : 0.55)) {
+          const warm = rnd() < 0.7;
+          lights.push({ x: x + (c + 0.5) * (w / cols), y: top + r * L.sz * 4.6, s: L.sz, a: 0.3 + rnd() * 0.7,
+            c: warm ? L.win : "rgba(190,215,255,", layer: layers.indexOf(L) });
+        }
+      }
+      if (h > 250 && rnd() < 0.8) lights.push({ x: x + w / 2, y: top - 4, s: 3.5, a: 1, c: "rgba(255,70,60,", layer: 3 });
+    }
+  }
+  // soft haze over the lower city
+  const haze = g.createLinearGradient(0, horizon - 60, 0, H);
+  haze.addColorStop(0, "rgba(40,36,52,0)"); haze.addColorStop(0.4, "rgba(40,34,48,0.35)"); haze.addColorStop(1, "rgba(10,10,14,0.2)");
+  g.fillStyle = haze; g.fillRect(0, horizon - 60, W, H);
+  // bokeh: each lit window becomes a soft disc, nearer layers bigger
+  g.globalCompositeOperation = "lighter";
+  for (const p of lights) {
+    const rad = p.s * (p.layer === 3 ? 1.6 : 1.1 + p.layer * 0.35);
+    const gr = g.createRadialGradient(p.x, p.y, 0, p.x, p.y, rad * 1.6);
+    gr.addColorStop(0, p.c + (0.75 * p.a) + ")"); gr.addColorStop(0.55, p.c + (0.55 * p.a) + ")"); gr.addColorStop(1, p.c + "0)");
+    g.fillStyle = gr; g.beginPath(); g.arc(p.x, p.y, rad * 1.6, 0, Math.PI * 2); g.fill();
+  }
+  // a few big street-level bokeh balls in the foreground band
+  for (let i = 0; i < 40; i++) {
+    const x = rnd() * W, y = horizon + 150 + rnd() * 180, r = 8 + rnd() * 16;
+    const warm = rnd() < 0.6, a = 0.05 + rnd() * 0.1;
+    const col = warm ? `rgba(255,190,130,` : `rgba(160,190,255,`;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, col + a + ")"); gr.addColorStop(0.8, col + a * 0.9 + ")"); gr.addColorStop(1, col + "0)");
+    g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+  }
+  g.globalCompositeOperation = "source-over";
+  g.filter = "blur(1.5px)"; g.drawImage(cv, 0, 0); g.filter = "none";
+}
+</script>
+</body>
+</html>

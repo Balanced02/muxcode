@@ -498,6 +498,7 @@ describe('MissionControlView at 0 and 100 sessions', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    window.localStorage.setItem('muxcode.mission.view', 'board');   // the board at 0 and 100 sessions; the inbox has its own tests
     window.location.hash = '#/mission';
     const s = useProjectsStore.getState();
     saved = { summaries: s.summaries, projects: s.projects };

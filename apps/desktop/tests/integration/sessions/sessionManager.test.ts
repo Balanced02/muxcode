@@ -121,12 +121,17 @@ describe('send', () => {
   it('answers permission requests: allow runs the tool, deny marks it denied', async () => {
     setScenario(H.defaultProfile.dir, 'permission');
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    const before = Date.now() + H.clock.offsetMs;
     await H.sm.send(conv.id, 'Create the output file');
     const waiting = await H.waitFor(() => {
       const s = H.state(conv.id);
       return s?.phase === 'requires_action' && s.pendingPermissions.length === 1 ? s : undefined;
     }, 'a permission request');
     const req = waiting.pendingPermissions[0]!;
+    // Stamped when main received it, on the manager's clock (Mission Control's "waiting" and oldest-first order).
+    expect(typeof req.createdAt).toBe('number');
+    expect(req.createdAt!).toBeGreaterThanOrEqual(before);
+    expect(req.createdAt!).toBeLessThanOrEqual(Date.now() + H.clock.offsetMs);
     expect(req.toolName).toBe('Write');
     expect(req.title).toBe('Claude wants to create fake-output.txt');
     expect(req.blockedPath).toBe(path.join(H.repo, 'fake-output.txt'));
@@ -141,6 +146,7 @@ describe('send', () => {
 
     await H.sm.send(conv.id, 'Create it again');
     const second = await H.waitFor(() => H.state(conv.id)?.pendingPermissions[0], 'a second permission request');
+    expect(second.createdAt!).toBeGreaterThanOrEqual(req.createdAt!);
     await H.sm.respondPermission(conv.id, second.requestId, { behavior: 'deny', message: 'Not now' });
     const state = await H.waitFor(() => {
       const s = H.state(conv.id);

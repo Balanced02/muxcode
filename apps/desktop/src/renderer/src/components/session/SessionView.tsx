@@ -9,6 +9,7 @@ import type { SessionTab } from '../../lib/router';
 import { useAccount } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import { useBackgroundRunningCount, useBackgroundStore } from '../../state/backgroundStore';
+import { useBrowserPresence } from '../../state/browserStore';
 import { useGitChangeCount, useGitWatch } from '../../state/gitStore';
 import { useProject, useSummary } from '../../state/projectsStore';
 import { sessionTasks, useSessionEntry, useSessionStore } from '../../state/sessionStore';
@@ -19,7 +20,8 @@ import { BrowserView } from './browser/BrowserView';
 import { TerminalView } from '../terminal/TerminalView';
 import { Button } from '../ui/Button';
 import { EmptyState, Skeleton } from '../ui/Surfaces';
-import { AvailabilityBanner, sessionAvailability, useBannerDismissal } from './AvailabilityBanner';
+import { AvailabilityBanner, composerDisabledReason, sessionAvailability, useBannerDismissal } from './AvailabilityBanner';
+import { ChatSurface } from './ChatSurface';
 import { SessionChatProvider, useNow, userInitialOf, type SessionChatContext } from './chat/SessionContext';
 import { Transcript } from './chat/Transcript';
 import { Composer } from './Composer';
@@ -67,6 +69,8 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   const tasks = useMemo(() => sessionTasks(items, earlier), [items, earlier]);
   const onLoadEarlier = useCallback(() => loadEarlier(conversationId), [loadEarlier, conversationId]);
   const agentCount = useBackgroundRunningCount(conversationId);
+  // B9: the Browser tab's dot — Claude is using the session's agent browser, or a page waits for the owner (that wins).
+  const browserPresence = useBrowserPresence(conversationId);
   const now = useNow(30_000);
   // The toolbar's Git count follows the folder while the session is on screen, with the Changes panel hidden too.
   useGitWatch(conversation?.cwd);
@@ -115,14 +119,12 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   const openTasks = tasks.filter((t) => t.status !== 'completed').length;
   const repoName = (project?.path ?? conversation?.cwd ?? '').replace(/\/+$/, '').split('/').at(-1);
 
-  let disabledReason: string | undefined;
-  if (phase === 'switching') disabledReason = 'Switching account…';
-  else if (availability?.kind === 'disconnected') disabledReason = `${account?.alias ?? 'This account'} needs to be connected again`;
-  else if (availability?.kind === 'limited') disabledReason = `${account?.alias ?? 'This account'} isn't available — switch account to continue`;
+  const disabledReason = composerDisabledReason(phase, availability, account?.alias);
 
   return (
     <SessionChatProvider value={chatContext}>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="session-view">
+      {/* On the Chat tab the whole column is the file drop zone and takes type-to-focus for the composer (ChatSurface). */}
+      <ChatSurface enabled={tab === 'chat'} className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="session-view">
         <SessionHeader conversationId={conversationId} conversation={conversation} items={items} earlier={earlier} live={live} account={account} loading={loadingItems} />
         <SessionToolbar
           tab={tab}
@@ -130,6 +132,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           gitCount={gitCount}
           taskCount={openTasks}
           agentCount={agentCount}
+          browserState={conversation?.browserProfileId ? (browserPresence.waiting ? 'waiting' : browserPresence.live ? 'live' : undefined) : undefined}
           right={(
             <>
               <BrowserIndicator
@@ -199,11 +202,11 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           {tab === 'files' && <FilesTab cwd={conversation?.cwd} />}
           {tab === 'git' && <GitTab cwd={conversation?.cwd} sessionTitle={conversation?.title} />}
           {tab === 'tasks' && <TasksTab tasks={tasks} loading={loadingItems} />}
-          {tab === 'agents' && <AgentsTab conversationId={conversationId} />}
+          {tab === 'agents' && <AgentsTab conversationId={conversationId} account={account} model={live?.model ?? conversation?.model} />}
           {tab === 'terminal' && <TerminalView conversationId={conversationId} kind="shell" variant="tab" />}
           {tab === 'browser' && <BrowserView conversationId={conversationId} variant="tab" />}
         </div>
-      </div>
+      </ChatSurface>
     </SessionChatProvider>
   );
 }

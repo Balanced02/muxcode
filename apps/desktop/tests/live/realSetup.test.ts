@@ -26,6 +26,7 @@ import type { MuxEvent, MuxHandlers } from '@shared/ipc';
 import type { Account, Conversation, LiveSessionState, ScanCandidate, ScanResult } from '@shared/models';
 import { probeAccount } from '../../src/main/claude/probe';
 import { fakeSecretCrypto } from '../setup/fakeSecrets';
+import { fakeBrowserBindings } from '../setup/fakeBrowserBindings';
 import { createServices, type ElectronBindings, type Services } from '../../src/main/services';
 import { projectSlug } from '../../src/main/sessions/jsonl';
 import { snapshotFromGetUsage } from '../../src/main/usage/UsageMonitor';
@@ -70,6 +71,7 @@ function electron(): ElectronBindings {
     copyText: () => undefined,
     trashItem: async () => { throw new Error('the live test never deletes files'); },
     ...fakeSecretCrypto(),
+    ...fakeBrowserBindings(),
   };
 }
 

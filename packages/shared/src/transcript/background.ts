@@ -28,6 +28,7 @@ export interface WorkflowAgentView {
   phaseIndex?: number;
   phaseTitle?: string;
   agentId?: string;
+  agentType?: string;
   state: 'queued' | 'running' | 'done' | 'error';
   cached?: boolean;
   model?: string;
@@ -114,12 +115,24 @@ interface TaskInternal {
   wasPresent: boolean; // seen at least once in a background_tasks_changed level signal
 }
 
+/** What a launch's tool result knows about its task that no task_* frame carries (TF 5.8 "How Agent/Workflow tool calls surface"). */
+interface LaunchFacts {
+  runId?: string;
+  transcriptDir?: string;
+  scriptPath?: string;
+  model?: string;
+}
+
 export interface BackgroundState {
   /* opaque internal maps; not part of the wire */
   tasks: Map<string, TaskInternal>;
   epoch: number; // bumped on every system/init (a new CLI process epoch)
   present: Set<string> | null; // last background_tasks_changed membership (ids); null until the first one arrives
+  launches: Map<string, LaunchFacts>; // launch results that arrived before their task_started, by task id (bounded)
 }
+
+/** Launch results held for a task_started that has not arrived yet. A result whose task never starts is dropped oldest-first. */
+const MAX_HELD_LAUNCHES = 32;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Small local helpers (do not import from reducer.ts — this module is self-contained).
@@ -279,21 +292,24 @@ function upsert(state: BackgroundState, id: string, source: TaskInternal['source
 // ---------------------------------------------------------------------------------------------------------------
 
 export function createBackgroundState(): BackgroundState {
-  return { tasks: new Map(), epoch: 0, present: null };
+  return { tasks: new Map(), epoch: 0, present: null, launches: new Map() };
 }
 
 /**
  * Apply one live stream frame: system task_started / task_updated / task_progress / task_notification,
- * system background_tasks_changed, and system/init (a new process epoch). Returns true when the visible task
- * set or fields changed. Ignores unrelated or unknown frames.
+ * system background_tasks_changed, system/init (a new process epoch), and a `user` frame whose `tool_use_result` is an
+ * Agent or Workflow launch. Returns true when the visible task set or fields changed. Ignores unrelated or unknown frames.
  */
 export function applyBackgroundFrame(state: BackgroundState, frame: unknown, now: number): boolean {
-  if (!isObj(frame) || frame.type !== 'system') return false;
+  if (!isObj(frame)) return false;
+  if (frame.type === 'user') return onLaunchResult(state, frame.tool_use_result);
+  if (frame.type !== 'system') return false;
   switch (frame.subtype) {
     case 'init':
       // A new CLI process epoch: prior-epoch live tasks materialise as `ended`, and the level signal is unknown again.
       state.epoch++;
       state.present = null;
+      state.launches.clear(); // a held result belongs to the process that is gone; its task_started will never come
       return true;
     case 'task_started':
       return onTaskStarted(state, frame, now);
@@ -332,6 +348,11 @@ function onTaskStarted(state: BackgroundState, frame: Obj, now: number): boolean
   if (t.startedAt === undefined) t.startedAt = now;
   t.epoch = state.epoch;
   if (t.kind === 'workflow') ensureWorkflow(t);
+  const held = state.launches.get(id);
+  if (held) {
+    attachLaunch(t, held);
+    state.launches.delete(id);
+  }
   if (!isTerminal(t.status)) t.status = 'running';
   return true;
 }
@@ -405,6 +426,22 @@ function onTasksChanged(state: BackgroundState, frame: Obj): boolean {
 
 function mergeWorkflowProgress(t: TaskInternal, entries: unknown[]): void {
   const wf = ensureWorkflow(t);
+  mergeWorkflowProgressEntries(wf.phases, wf.agents, entries);
+  wf.agentCount = wf.agents.size;
+}
+
+/**
+ * Upsert one `workflow_progress` array into a workflow's phase and agent maps. The live reducer and the disk reader's run snapshots
+ * both use it, so a live run and its snapshot read alike. The rule is the CLI's own (TF 5.8): each entry is keyed `${type}:${index}`,
+ * so a workflow agent is a SLOT, not an agentId. A queued slot has no agentId yet and a retry respawns the slot under a new one; keying
+ * by agentId would leave a frozen twin of the slot behind. Present fields overlay the slot's previous view. `workflow_log` entries never
+ * arrive over the wire, and unknown entry types are ignored.
+ */
+export function mergeWorkflowProgressEntries(
+  phases: Map<number, WorkflowPhaseView>,
+  agents: Map<string, WorkflowAgentView>,
+  entries: readonly unknown[],
+): void {
   for (const entry of entries) {
     if (!isObj(entry)) continue;
     if (entry.type === 'workflow_phase') {
@@ -413,26 +450,42 @@ function mergeWorkflowProgress(t: TaskInternal, entries: unknown[]): void {
       const phase: WorkflowPhaseView = { index, title: str(entry.title) ?? '' };
       const detail = str(entry.detail);
       if (detail !== undefined) phase.detail = detail;
-      wf.phases.set(index, phase);
+      phases.set(index, phase);
     } else if (entry.type === 'workflow_agent') {
       const index = num(entry.index);
       const agentId = str(entry.agentId);
-      const key = agentId ?? `idx:${index ?? ''}`;
-      wf.agents.set(key, buildAgentView(wf.agents.get(key), entry, index, agentId));
+      // `index` is required on the wire; an off-spec entry without one falls back to its agentId rather than sharing one slot.
+      const key = index !== undefined ? `${index}` : `id:${agentId ?? ''}`;
+      agents.set(key, buildAgentView(agents.get(key), entry, index, agentId));
     }
-    // workflow_log entries never arrive over the wire; unknown entry types are ignored.
   }
-  wf.agentCount = wf.agents.size;
 }
 
-/** Overlay the present fields of a workflow_agent entry onto the existing view (copy each field only when present/typed). */
+/**
+ * Settle the agents of a workflow that has finished or whose process is gone. Its last progress can still list agents as `running` or
+ * `queued`: the run was stopped or ended before every agent settled, and none of them will progress again. They are marked `error`,
+ * as the CLI's desktop does (TF 5.8), so a finished run never shows a spinner next to an agent that is not working. Mutates in place.
+ */
+export function settleWorkflowAgents(agents: WorkflowAgentView[]): void {
+  for (const a of agents) if (a.state === 'running' || a.state === 'queued') a.state = 'error';
+}
+
+/** Overlay the present fields of a workflow_agent entry onto the slot's existing view (copy each field only when present/typed). */
 function buildAgentView(
   existing: WorkflowAgentView | undefined,
   entry: Obj,
   index: number | undefined,
   agentId: string | undefined,
 ): WorkflowAgentView {
-  const v: WorkflowAgentView = existing ? { ...existing } : { index: index ?? 0, label: '', state: 'running' };
+  // A retry respawns the slot under a new agentId (the journal re-opens the same key, TF 5.8), and the CLI replaces the slot's entry. The
+  // failed attempt's per-run facts (its error, last tool line, counters, timings) must not linger on the new one, so only what names the
+  // slot is kept before the new entry is overlaid.
+  const respawned = existing?.agentId !== undefined && agentId !== undefined && agentId !== existing.agentId;
+  const v: WorkflowAgentView = !existing
+    ? { index: index ?? 0, label: '', state: 'running' }
+    : respawned
+      ? slotOf(existing)
+      : { ...existing };
   if (index !== undefined) v.index = index;
   const label = str(entry.label);
   if (label !== undefined) v.label = label;
@@ -443,6 +496,8 @@ function buildAgentView(
   const phaseTitle = str(entry.phaseTitle);
   if (phaseTitle !== undefined) v.phaseTitle = phaseTitle;
   if (agentId !== undefined) v.agentId = agentId;
+  const agentType = str(entry.agentType);
+  if (agentType !== undefined) v.agentType = agentType;
   if (typeof entry.cached === 'boolean') v.cached = entry.cached;
   const model = str(entry.model);
   if (model !== undefined) v.model = model;
@@ -469,6 +524,97 @@ function buildAgentView(
   const attempt = num(entry.attempt);
   if (attempt !== undefined) v.attempt = attempt;
   return v;
+}
+
+/** The part of a workflow agent's view that names its slot rather than one attempt at it. */
+function slotOf(a: WorkflowAgentView): WorkflowAgentView {
+  const v: WorkflowAgentView = { index: a.index, label: a.label, state: 'running' };
+  if (a.phaseIndex !== undefined) v.phaseIndex = a.phaseIndex;
+  if (a.phaseTitle !== undefined) v.phaseTitle = a.phaseTitle;
+  return v;
+}
+
+/**
+ * A launch's tool result, from a live `user` frame's `tool_use_result`. It carries facts no task_* frame does (TF 5.8 "How Agent/Workflow
+ * tool calls surface"): a Workflow's runId, transcriptDir and scriptPath, so a workflow agent's transcript resolves without scanning every
+ * run dir, and an Agent's resolved model. They are attached to the live task by id (a Workflow result's `taskId` is the task's `w<8>` id;
+ * an Agent's `agentId` is its task id). A result that arrives before its task_started is held until then, so a result alone never invents
+ * a task. Any other tool result is ignored.
+ */
+function onLaunchResult(state: BackgroundState, result: unknown): boolean {
+  const launch = launchFacts(result);
+  if (!launch) return false;
+  const t = state.tasks.get(launch.id);
+  if (t) return attachLaunch(t, launch.facts);
+  if (state.launches.size >= MAX_HELD_LAUNCHES) {
+    const oldest = state.launches.keys().next().value;
+    if (oldest !== undefined) state.launches.delete(oldest);
+  }
+  state.launches.set(launch.id, launch.facts);
+  return false; // nothing visible yet
+}
+
+function launchFacts(r: unknown): { id: string; facts: LaunchFacts } | undefined {
+  if (!isObj(r) || r.status !== 'async_launched') return undefined;
+  const taskId = str(r.taskId);
+  if (taskId) {
+    const facts = workflowLaunchFacts(r);
+    return facts ? { id: taskId, facts } : undefined;
+  }
+  const agentId = str(r.agentId);
+  const model = str(r.resolvedModel);
+  return agentId && model ? { id: agentId, facts: { model } } : undefined;
+}
+
+/** runId / transcriptDir / scriptPath from a Workflow `async_launched` result; undefined for a failed launch or another task type. */
+function workflowLaunchFacts(r: Obj): LaunchFacts | undefined {
+  if (r.error || (r.taskType !== undefined && r.taskType !== 'local_workflow')) return undefined;
+  const facts: LaunchFacts = {};
+  const runId = str(r.runId);
+  if (runId) facts.runId = runId;
+  const transcriptDir = str(r.transcriptDir);
+  if (transcriptDir) facts.transcriptDir = transcriptDir;
+  const scriptPath = str(r.scriptPath);
+  if (scriptPath) facts.scriptPath = scriptPath;
+  return Object.keys(facts).length > 0 ? facts : undefined;
+}
+
+function attachLaunch(t: TaskInternal, f: LaunchFacts): boolean {
+  if (f.runId !== undefined || f.transcriptDir !== undefined || f.scriptPath !== undefined) {
+    const wf = ensureWorkflow(t);
+    if (f.runId !== undefined) wf.runId = f.runId;
+    if (f.transcriptDir !== undefined) wf.transcriptDir = f.transcriptDir;
+    if (f.scriptPath !== undefined) wf.scriptPath = f.scriptPath;
+  }
+  if (f.model !== undefined) t.model = f.model;
+  return true;
+}
+
+/**
+ * Keep what the disk reader learned about a live agent from its `agent-<id>.meta.json` (TF 5.8): agentType, model, toolUseId, spawnDepth
+ * and worktree. No task_* frame carries a model (unless the launch result had `resolvedModel`) or a worktree, and the disk reader only
+ * surfaces an agent while it can tell it is running (a fresh transcript under a live parent), so a merge alone would drop them again once
+ * the agent finishes, goes quiet for 180 s, falls out of the newest-N cap or its parent exits. Stored on the reducer's task, they stay.
+ * Only these static facts cross over, and only where the live task lacks them; status, title, times and activity stay the frames'.
+ * `disk` is `backgroundDisk()`'s list; a disk agent's id is its agentId, which is a local agent's task id. Returns true when a task changed.
+ */
+export function applyDiskAgentMeta(state: BackgroundState, disk: readonly BackgroundTask[]): boolean {
+  let changed = false;
+  for (const d of disk) {
+    if (d.kind !== 'agent') continue;
+    const t = state.tasks.get(d.id);
+    if (!t || t.kind !== 'agent') continue;
+    const fill: Partial<Pick<TaskInternal, 'agentType' | 'model' | 'toolUseId' | 'spawnDepth' | 'worktree'>> = {};
+    if (t.agentType === undefined && d.agentType !== undefined) fill.agentType = d.agentType;
+    if (t.model === undefined && d.model !== undefined) fill.model = d.model;
+    if (t.toolUseId === undefined && d.toolUseId !== undefined) fill.toolUseId = d.toolUseId;
+    if (t.spawnDepth === undefined && d.spawnDepth !== undefined) fill.spawnDepth = d.spawnDepth;
+    if (t.worktree === undefined && d.worktree !== undefined) fill.worktree = { ...d.worktree };
+    if (Object.keys(fill).length === 0) continue;
+    Object.assign(t, fill);
+    changed = true;
+  }
+  return changed;
 }
 
 /**
@@ -500,9 +646,9 @@ export function applyBackgroundRecord(state: BackgroundState, record: unknown): 
       const name = str(r.workflowName);
       if (name !== undefined) t.name = name;
       if (!t.title) t.title = (name ? cap(name, 120) : undefined) ?? 'Workflow';
-      const wf = ensureWorkflow(t);
-      const runId = str(r.runId);
-      if (runId !== undefined) wf.runId = runId;
+      ensureWorkflow(t);
+      const facts = workflowLaunchFacts(r);
+      if (facts) attachLaunch(t, facts);
       t.source = 'transcript';
       t.background = true;
       t.epoch = state.epoch;
@@ -564,8 +710,9 @@ function matchTag(content: string, tag: string): string | undefined {
 
 /**
  * Materialise the task list. When `parentAlive` is false, tasks still running/queued/paused become `ended`. Tasks from a prior
- * epoch, and backgrounded non-ambient tasks that have dropped out of the level signal, also become `ended`. A real terminal status
- * from a notification already sits in task.status and wins (it is not live). Newest activity first; ambient tasks are included.
+ * epoch, and backgrounded non-ambient tasks that have dropped out of the level signal (a paused one excepted), also become `ended`. A
+ * real terminal status from a notification already sits in task.status and wins (it is not live). A workflow shown with a terminal
+ * status has its leftover running/queued agents settled to `error`. Newest activity first; ambient tasks are included.
  */
 export function backgroundTasks(state: BackgroundState, o: { parentAlive: boolean }): BackgroundTask[] {
   const out = [...state.tasks.values()].map((t) => toPublic(t, displayStatus(state, t, o.parentAlive)));
@@ -589,8 +736,10 @@ export function backgroundTasks(state: BackgroundState, o: { parentAlive: boolea
 
 function displayStatus(state: BackgroundState, t: TaskInternal, parentAlive: boolean): BgStatus {
   if (!isLive(t.status)) return t.status; // a real terminal status wins.
+  // The level signal lists only running and pending tasks (TF 5.8), so a paused workflow leaves it by design; reading that as "gone" would
+  // end the run and settle its agents while it waits to resume.
   const droppedFromLevel =
-    t.wasPresent && state.present !== null && !state.present.has(t.id) && t.background !== false && !t.ambient;
+    t.status !== 'paused' && t.wasPresent && state.present !== null && !state.present.has(t.id) && t.background !== false && !t.ambient;
   if (!parentAlive || t.epoch < state.epoch || droppedFromLevel) return 'ended';
   return t.status;
 }
@@ -611,17 +760,22 @@ function toPublic(t: TaskInternal, status: BgStatus): BackgroundTask {
   if (t.usage && Object.keys(t.usage).length > 0) task.usage = { ...t.usage };
   if (t.worktree !== undefined) task.worktree = { ...t.worktree };
   if (t.ambient !== undefined) task.ambient = t.ambient;
-  if (t.workflow !== undefined) task.workflow = toPublicWorkflow(t.workflow);
+  if (t.workflow !== undefined) task.workflow = toPublicWorkflow(t.workflow, isTerminal(status));
   return task;
 }
 
-function toPublicWorkflow(wf: WorkflowInternal): NonNullable<BackgroundTask['workflow']> {
+/**
+ * `finished` is the DISPLAYED status being terminal (a notification, a terminal task_updated, or `ended` because the process is gone).
+ * The leftover agents are settled on the public copies only, so a late workflow_progress still lands on the reducer's own state.
+ */
+function toPublicWorkflow(wf: WorkflowInternal, finished: boolean): NonNullable<BackgroundTask['workflow']> {
   const phases = [...wf.phases.values()]
     .sort((a, b) => a.index - b.index)
     .map((p) => ({ ...p }));
   const agents = [...wf.agents.values()]
     .sort((a, b) => a.index - b.index)
     .map((a) => ({ ...a }));
+  if (finished) settleWorkflowAgents(agents);
   const out: NonNullable<BackgroundTask['workflow']> = { phases, agents, agentCount: wf.agentCount ?? agents.length };
   if (wf.runId !== undefined) out.runId = wf.runId;
   if (wf.scriptPath !== undefined) out.scriptPath = wf.scriptPath;

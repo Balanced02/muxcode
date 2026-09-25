@@ -1,25 +1,27 @@
 // Toolbar Browser chip (DESIGN §5 toolbar, §6.13, §6.14; ARCHITECTURE §5.19; docs/technical-findings.md TF 5.13, TF 5.14): the two ways a
 // session uses Chrome, in one chip. The agent browser: the Chrome profile MuxCode made for agents that the session drives through its own
 // `muxcode-browser` server; the popover picks the profile (or none), says what its Chrome is doing, lists the sites allowed this session,
-// opens the profile to sign in to sites (again while signing in, to bring back a closed window), ends signing in and closes its Chrome.
+// opens the profile to sign in to sites (again while signing in, to bring back a closed window), ends signing in and closes its Chrome,
+// and opens the session's Browser tab (⌘7). B9: the chip itself shows the session's own open tabs (a count badge), lights up while Claude
+// is using the browser, and dots when a page waits for the owner — from `browser.activity`, whether or not the browser is watched.
 // Claude in Chrome: whether the session lets Claude use Chrome through the extension and, once its process runs, whether a browser signed in
 // to the session's claude.ai account is connected; the popover turns it on or off (a running process restarts, now or when its task
 // finishes), checks the connection again, lists the connected browsers (pick the one to use when there are several) and says how to connect
 // one.
 
-import { AppWindowMac, ChevronDown, Eye, EyeOff, ExternalLink, LogIn, RotateCw } from 'lucide-react';
+import { AppWindowMac, ChevronDown, Eye, EyeOff, ExternalLink, LogIn, PanelsTopLeft, RotateCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { BrowserProfile, BrowserProfileStatus } from '@shared/browser';
+import { browserActionLabel, siteOf, type BrowserProfile, type BrowserProfileStatus } from '@shared/browser';
 import type { Account, AgentBrowserSessionState, ChromeBrowser, ChromeSessionState } from '@shared/models';
 import { CHROME_EXTENSION_URL } from '@shared/chrome';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
-import { statusOf, useBrowserStore } from '../../state/browserStore';
+import { statusOf, useBrowserPresence, useBrowserStore, type BrowserPresence } from '../../state/browserStore';
 import { useUiStore } from '../../state/uiStore';
 import { Button } from '../ui/Button';
 import { Switch } from '../ui/Controls';
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover';
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '../ui/Popover';
 import { Select, type SelectOption } from '../ui/Select';
 import { Spinner } from '../ui/Spinner';
 
@@ -78,15 +80,20 @@ const tabCount = (n: number) => `${n} ${n === 1 ? 'tab' : 'tabs'}`;
 
 /**
  * The agent browser's state for a session with a profile: waiting for a process, or for a restart that declares `muxcode-browser` (its tools
- * are fixed at start, TF 5.14), else what the profile's Chrome is doing (another session may have it open).
+ * are fixed at start, TF 5.14), else what the profile's Chrome is doing (another session may have it open). While it is open, the count is
+ * the SESSION's own tabs (B9: `browser.activity`), not the profile's `status.tabs`, which counts other sessions' tabs too.
  */
-function agentState(status: BrowserProfileStatus, browser: AgentBrowserSessionState | undefined, running: boolean): {
+function agentState(status: BrowserProfileStatus, browser: AgentBrowserSessionState | undefined, running: boolean, sessionTabs: number): {
   tone: Exclude<Tone, 'off'>; aria: string; text: string;
 } {
+  if (status.state === 'running' && sessionTabs > 0) {
+    // The owner's own tabs keep a Chrome open for the session even before its process connects (B7).
+    return { tone: 'ok', aria: `${tabCount(sessionTabs)} open`, text: `Chrome is open · ${tabCount(sessionTabs)} in this session` };
+  }
   if (!running) return { tone: 'idle', aria: 'connects when the session starts', text: 'Connects when the session starts.' };
   if (!browser?.connected) return { tone: 'idle', aria: 'connects when the session restarts', text: 'Connects when the session restarts.' };
   switch (status.state) {
-    case 'running': return { tone: 'ok', aria: `open with ${tabCount(status.tabs)}`, text: `Chrome is open · ${tabCount(status.tabs)}` };
+    case 'running': return { tone: 'ok', aria: 'open', text: 'Chrome is open' };
     case 'starting': return { tone: 'checking', aria: 'opening', text: 'Opening Chrome…' };
     case 'signing_in': return { tone: 'warn', aria: 'open for signing in', text: "Open for signing in. Click Done signing in when you've finished." };
     case 'error': return { tone: 'error', aria: 'error', text: status.error || "Chrome couldn't start." };
@@ -115,13 +122,23 @@ export function BrowserIndicator({ conversationId, chromeEnabled, chrome, browse
   const lastAuto = useRef(0);
 
   const shownChrome = chromeOptimistic ?? chromeEnabled;
+  // An agent profile supersedes Claude in Chrome (§5.19, SessionManager `claudeInChromeFor`): the stored choice is kept, not launched.
+  const superseded = !!browserProfileId;
   const shownProfileId = profileOptimistic === undefined ? browserProfileId : profileOptimistic ?? undefined;
   const profile = shownProfileId ? profiles.find((p) => p.id === shownProfileId) : undefined;
   const profileStatus = profile ? statusOf(statuses, profile.id) : undefined;
-  const agent = profile && profileStatus ? agentState(profileStatus, browser, running) : undefined;
+  const presence = useBrowserPresence(conversationId);
+  // B9 belongs to the session's agent browser: nothing of it shows without a profile, and tabs only while its Chrome runs.
+  const open = profileStatus?.state === 'running';
+  const tabs = profile && open ? presence.tabs : 0;
+  const live = !!profile && open && presence.live;
+  const waiting = !!profile && open && presence.waiting;
+  const agent = profile && profileStatus ? agentState(profileStatus, browser, running, tabs) : undefined;
 
   const tone: Tone = agent ? agent.tone : chromeTone(shownChrome, chrome, running);
-  const agentPart = profile && agent ? `Agent browser: ${profile.name}, ${agent.aria}` : 'Agent browser: off';
+  const agentPart = profile && agent
+    ? `Agent browser: ${profile.name}, ${agent.aria}${live ? ', Claude is using it' : ''}${waiting ? ', a page is waiting for you' : ''}`
+    : 'Agent browser: off';
   const label = `${agentPart}. ${chromeLabel(shownChrome, chrome, running)}`;
   const text = profile ? profile.name : shownChrome ? 'Chrome' : 'Browser';
 
@@ -200,21 +217,36 @@ export function BrowserIndicator({ conversationId, chromeEnabled, chrome, browse
           title={label}
           data-testid="browser-indicator"
           data-state-tone={tone}
+          data-agent-active={live || undefined}
+          data-waiting={waiting || undefined}
           className={cn(
             'mr-1.5 inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-[7px] border border-border px-2 transition-colors duration-150 hover:bg-surface-2 data-[state=open]:bg-surface-2',
             tone === 'off' && 'border-dashed',
+            // B9: Claude is using the browser. The accent stays under reduced motion; only the icon's pulse stops.
+            live && 'border-primary/55 light:border-primary-text/50',
           )}
         >
-          <AppWindowMac size={12} aria-hidden className={cn('shrink-0', tone === 'off' ? 'text-text-4' : 'text-text-3')} />
+          <AppWindowMac
+            size={12}
+            aria-hidden
+            className={cn(
+              'shrink-0',
+              live ? 'mux-live-pulse text-primary light:text-primary-text' : tone === 'off' ? 'text-text-4' : 'text-text-3',
+            )}
+          />
           {profile && <ProfileDot color={profile.color} />}
+          {/* A narrow toolbar (a small window with the right panel open) keeps the chip's dots and badge and drops the name, which the
+              label still says: the seven tabs and the two chips otherwise overlap. */}
           <span
             className={cn(
               'max-w-[140px] truncate text-[11px] leading-[14px]',
+              profile && '@max-[700px]/tabs:hidden',
               tone === 'off' ? 'text-text-3' : 'text-[color-mix(in_srgb,var(--mux-text-2)_90%,var(--mux-text-3))]',
             )}
           >
             {text}
           </span>
+          {tabs > 0 && <TabsBadge count={tabs} waiting={waiting} />}
           {tone !== 'off' && <StatusDot tone={tone} />}
           <ChevronDown size={11} aria-hidden className="shrink-0 text-text-4" />
         </button>
@@ -230,6 +262,7 @@ export function BrowserIndicator({ conversationId, chromeEnabled, chrome, browse
             profile={profile}
             status={profileStatus}
             agent={agent}
+            presence={{ ...presence, live, waiting }}
             sites={browser?.sites ?? []}
             onSelect={(id) => void setProfile(id)}
           />
@@ -239,16 +272,24 @@ export function BrowserIndicator({ conversationId, chromeEnabled, chrome, browse
             <Switch
               label="Claude in Chrome"
               description="Claude can open pages, click, fill forms and take screenshots in Chrome. It asks before acting on a site."
-              checked={shownChrome}
-              disabled={chromeBusy === 'toggle'}
+              checked={shownChrome && !superseded}
+              disabled={chromeBusy === 'toggle' || superseded}
               onCheckedChange={(v) => void toggleChrome(v)}
             />
           </div>
           <div className="flex flex-col gap-2 px-3.5 py-3 text-[12px] text-text-2" data-testid="chrome-status">
-            <ChromeStatusBody
-              enabled={shownChrome} chrome={chrome} running={running} who={who} busy={chromeBusy}
-              onCheck={() => void checkChrome()} onSelect={(b) => void selectChromeBrowser(b)}
-            />
+            {superseded ? (
+              // §5.19: the agent profile supersedes it. Said here rather than hidden, so the choice doesn't seem to have been lost.
+              <p data-testid="chrome-superseded">
+                Paused while this session has an agent browser. Claude in Chrome acts in your own Chrome, which comes to the front; the
+                agent browser works out of sight.{shownChrome ? ' Choose None above and it comes back on.' : ''}
+              </p>
+            ) : (
+              <ChromeStatusBody
+                enabled={shownChrome} chrome={chrome} running={running} who={who} busy={chromeBusy}
+                onCheck={() => void checkChrome()} onSelect={(b) => void selectChromeBrowser(b)}
+              />
+            )}
           </div>
           <div className="border-t border-border bg-elevated-footer px-3.5 py-2 text-[11px] leading-snug text-text-3">
             Chrome connects through the Claude in Chrome extension, signed in with the same Claude account as the session
@@ -260,9 +301,24 @@ export function BrowserIndicator({ conversationId, chromeEnabled, chrome, browse
   );
 }
 
-function AgentBrowserBody({ profiles, profile, status, agent, sites, onSelect }: {
-  profiles: BrowserProfile[]; profile?: BrowserProfile; status?: BrowserProfileStatus; agent?: ReturnType<typeof agentState>; sites: string[];
-  onSelect(profileId: string | null): void;
+/** B9: the session's own open tabs, on the chip; a warning dot on it when a page waits for the owner. */
+function TabsBadge({ count, waiting }: { count: number; waiting: boolean }) {
+  return (
+    <span
+      aria-hidden
+      data-testid="browser-indicator-tabs"
+      className="relative inline-flex h-4 shrink-0 items-center gap-0.5 rounded-[4px] bg-surface-3 px-1 text-text-2"
+    >
+      <PanelsTopLeft size={11} strokeWidth={2} />
+      <span className="font-mono text-[10px] leading-none tabular">{count}</span>
+      {waiting && <span data-testid="browser-indicator-waiting" className="absolute -top-[3px] -right-[3px] size-1.5 rounded-full bg-warning ring-2 ring-bg" />}
+    </span>
+  );
+}
+
+function AgentBrowserBody({ profiles, profile, status, agent, presence, sites, onSelect }: {
+  profiles: BrowserProfile[]; profile?: BrowserProfile; status?: BrowserProfileStatus; agent?: ReturnType<typeof agentState>; presence: BrowserPresence;
+  sites: string[]; onSelect(profileId: string | null): void;
 }) {
   const openToSignIn = useBrowserStore((s) => s.openToSignIn);
   const stop = useBrowserStore((s) => s.stop);
@@ -315,12 +371,40 @@ function AgentBrowserBody({ profiles, profile, status, agent, sites, onSelect }:
             <StatusDot tone={agent.tone} />
             <span className="min-w-0">{agent.text}</span>
           </p>
+          {presence.live && (
+            <p className="flex min-w-0 items-center gap-2" data-testid="agent-browser-using">
+              <span aria-hidden className="mux-live-pulse size-[7px] shrink-0 rounded-full bg-primary" />
+              <span className="min-w-0 truncate">Claude is using it: {browserActionLabel(presence.tool ?? '')}</span>
+              {presence.url && siteOf(presence.url) && (
+                <span className="min-w-0 shrink truncate font-mono text-[11.5px] text-text-3">{new URL(presence.url).host}</span>
+              )}
+            </p>
+          )}
+          {presence.waiting && (
+            <p className="flex items-center gap-2" data-testid="agent-browser-waiting">
+              <span aria-hidden className="size-[7px] shrink-0 rounded-full bg-warning" />
+              A page is waiting for you.
+            </p>
+          )}
           {sites.length > 0 && (
             <p className="text-[11.5px] break-words text-text-3">
               Allowed this session: <span className="font-mono">{sites.join(', ')}</span>
             </p>
           )}
           <div className="flex flex-wrap gap-2">
+            {/* The in-app browser (§5.19a): the session's Browser tab, whatever its Chrome is doing (its empty state says). */}
+            <PopoverClose asChild>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={AppWindowMac}
+                shortcut="⌘7"
+                onClick={() => useUiStore.getState().setSessionTab('browser')}
+                data-testid="browser-indicator-show"
+              >
+                Show browser
+              </Button>
+            </PopoverClose>
             <Button size="sm" variant="secondary" icon={LogIn} loading={busy === 'signin'} disabled={!!busy} onClick={() => void run('signin', profile.id)}>
               Sign in to sites…
             </Button>

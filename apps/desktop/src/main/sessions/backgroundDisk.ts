@@ -14,7 +14,9 @@
 
 import { existsSync, promises as fsp } from 'node:fs';
 import path from 'node:path';
-import type { BackgroundTask, BgStatus, WorkflowAgentView, WorkflowPhaseView } from '@shared/transcript/background';
+import {
+  mergeWorkflowProgressEntries, settleWorkflowAgents, type BackgroundTask, type BgStatus, type WorkflowAgentView, type WorkflowPhaseView,
+} from '@shared/transcript/background';
 import { readJsonlRecords } from './jsonl';
 
 /** Newest-N caps: a long-lived session accumulates thousands of agent/workflow dirs on disk; only the freshest are worth surfacing. */
@@ -45,15 +47,6 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const isLiveStatus = (s: BgStatus): boolean => s === 'running' || s === 'queued' || s === 'paused';
-
-/**
- * When a workflow has finished, its journal/snapshot can still hold agents left in `running`/`queued` (a run that was stopped or
- * ended before every agent settled). The CLI marks those as errored ("Workflow ended before completion", research-agents §1.2), so
- * a finished workflow never renders a spinner next to a sub-agent that will never progress.
- */
-function reconcileTerminalAgents(agents: WorkflowAgentView[]): void {
-  for (const a of agents) if (a.state === 'running' || a.state === 'queued') a.state = 'error';
-}
 
 /** Collapse whitespace and clip to n code points (ellipsis on overflow). */
 function cap(s: string | undefined, n = 200): string | undefined {
@@ -124,21 +117,30 @@ export function sortBackgroundTasks(tasks: BackgroundTask[]): BackgroundTask[] {
 }
 
 /**
- * Merge live-frame tasks (authoritative for the current epoch) with disk tasks, live winning. Agents match by id (a local_agent's
- * task id IS its agentId, research-agents §1.1). A running workflow's live id (`w<8>`) and its disk id (`runId`) differ, so a disk
- * workflow that is still running and whose name matches a live running workflow is dropped as a duplicate.
+ * Merge live-frame tasks (authoritative for the current epoch) with disk tasks, live winning whole. Agents match by id (a local_agent's
+ * task id IS its agentId, research-agents §1.1); a live agent's disk meta facts reach it through `applyDiskAgentMeta` on the reducer
+ * before it is materialised, not here, so they outlive the disk row. A workflow's live id (`w<8>`) and its disk id (`runId`) differ, so a
+ * disk workflow is dropped as a duplicate when its runId is a live workflow's (known once the Workflow tool result arrived) or, for a live
+ * workflow whose runId is unknown, when its name matches.
  */
 export function mergeBackgroundTasks(live: readonly BackgroundTask[], disk: readonly BackgroundTask[]): BackgroundTask[] {
   const byId = new Map<string, BackgroundTask>();
   const liveIds = new Set<string>();
+  const liveWorkflowRuns = new Set<string>();
   const liveWorkflowNames = new Set<string>();
   for (const t of live) {
     byId.set(t.id, t);
     liveIds.add(t.id);
-    // Track EVERY live workflow's name (not only running ones): a workflow's live id (`w<8>`) and its disk id (`runId`) always
-    // differ, so a disk row for the same run must be dropped whether it is still running or has since finished — else a completed
-    // run appears twice (Finished group + inflated `total`).
+    // Track EVERY live workflow (not only running ones): a disk row for the same run must be dropped whether it is still running or
+    // has since finished — else a completed run appears twice (Finished group + inflated `total`). The runId is the exact match, and it
+    // also catches a disk row whose name could not be read (its script meta did not match). The name is only the fallback for a live
+    // run whose runId is unknown: once the runId is known, a name match is a DIFFERENT run of the same workflow (an earlier process's,
+    // on disk only after a respawn) and must stay.
     if (t.kind === 'workflow') {
+      if (t.workflow?.runId) {
+        liveWorkflowRuns.add(t.workflow.runId);
+        continue;
+      }
       const key = (t.name ?? t.title ?? '').trim();
       if (key) liveWorkflowNames.add(key);
     }
@@ -146,6 +148,7 @@ export function mergeBackgroundTasks(live: readonly BackgroundTask[], disk: read
   for (const d of disk) {
     if (liveIds.has(d.id)) continue; // live wins
     if (d.kind === 'workflow') {
+      if (liveWorkflowRuns.has(d.workflow?.runId ?? d.id)) continue; // same run already tracked live
       const key = (d.name ?? d.title ?? '').trim();
       if (key && liveWorkflowNames.has(key)) continue; // same run already tracked live (ids differ: w<8> vs runId)
     }
@@ -252,7 +255,9 @@ async function buildWorkflow(c: WorkflowCandidate, parentAlive: boolean): Promis
     }
     const agentCount = num(snapshot.agentCount);
     workflow.agentCount = agentCount ?? workflow.agents.length;
-    reconcileTerminalAgents(workflow.agents); // a finished run keeps no live agent dots (stopped/ended before every agent settled)
+    // A finished run keeps no live agent dots: agents left running/queued (stopped/ended before every agent settled) are settled the way
+    // the live reducer settles a finished live run (TF 5.8).
+    settleWorkflowAgents(workflow.agents);
     return task;
   }
 
@@ -275,12 +280,12 @@ async function buildWorkflow(c: WorkflowCandidate, parentAlive: boolean): Promis
     task.status = 'ended';
     task.endedAt = c.mtimeMs;
     if (c.birthMs) task.startedAt = c.birthMs;
-    reconcileTerminalAgents(workflow.agents);
+    settleWorkflowAgents(workflow.agents);
   } else {
     task.startedAt = c.birthMs || c.mtimeMs; // the run's start (birthtime), not its last activity — so elapsed is right
     if (!parentAlive) {
       task.endedAt = c.mtimeMs;
-      reconcileTerminalAgents(workflow.agents);
+      settleWorkflowAgents(workflow.agents);
     }
   }
   return task;
@@ -309,81 +314,18 @@ function mapSnapshotPhases(entries: unknown[]): WorkflowPhaseView[] {
   return out;
 }
 
-/** workflow_progress array (same shape live and in a snapshot, research-agents §1.2) -> phases + agents. */
+/**
+ * workflow_progress array (same shape live and in a snapshot, research-agents §1.2) -> phases + agents, through the live reducer's own
+ * merge (keyed by slot index like the CLI, every CLI-written per-agent field kept), so a finished run reads exactly as it did live.
+ */
 function mapWorkflowProgress(entries: unknown[]): { phases: WorkflowPhaseView[]; agents: WorkflowAgentView[] } {
   const phases = new Map<number, WorkflowPhaseView>();
   const agents = new Map<string, WorkflowAgentView>();
-  for (const entry of entries) {
-    if (!isObj(entry)) continue;
-    if (entry.type === 'workflow_phase') {
-      const index = num(entry.index);
-      if (index === undefined) continue;
-      const phase: WorkflowPhaseView = { index, title: str(entry.title) ?? '' };
-      const detail = str(entry.detail);
-      if (detail) phase.detail = detail;
-      phases.set(index, phase);
-    } else if (entry.type === 'workflow_agent') {
-      const index = num(entry.index);
-      const agentId = str(entry.agentId);
-      const key = agentId ?? `idx:${index ?? ''}`;
-      agents.set(key, buildProgressAgent(agents.get(key), entry, index, agentId));
-    }
-    // workflow_log entries and unknown types are ignored.
-  }
+  mergeWorkflowProgressEntries(phases, agents, entries);
   return {
     phases: [...phases.values()].sort((a, b) => a.index - b.index),
     agents: [...agents.values()].sort((a, b) => a.index - b.index),
   };
-}
-
-function progressState(s: string | undefined, entry: Obj): WorkflowAgentView['state'] {
-  switch (s) {
-    case 'start':
-      return entry.startedAt != null ? 'running' : 'queued';
-    case 'progress':
-      return 'running';
-    case 'done':
-      return 'done';
-    case 'error':
-      return 'error';
-    default:
-      return 'running';
-  }
-}
-
-function buildProgressAgent(
-  existing: WorkflowAgentView | undefined,
-  entry: Obj,
-  index: number | undefined,
-  agentId: string | undefined,
-): WorkflowAgentView {
-  const v: WorkflowAgentView = existing ? { ...existing } : { index: index ?? 0, label: '', state: 'running' };
-  if (index !== undefined) v.index = index;
-  const label = str(entry.label);
-  if (label !== undefined) v.label = label;
-  const rawState = str(entry.state);
-  if (rawState !== undefined) v.state = progressState(rawState, entry);
-  const phaseIndex = num(entry.phaseIndex);
-  if (phaseIndex !== undefined) v.phaseIndex = phaseIndex;
-  const phaseTitle = str(entry.phaseTitle);
-  if (phaseTitle !== undefined) v.phaseTitle = phaseTitle;
-  if (agentId !== undefined) v.agentId = agentId;
-  if (typeof entry.cached === 'boolean') v.cached = entry.cached;
-  const model = str(entry.model);
-  if (model !== undefined) v.model = model;
-  const iso = str(entry.isolation);
-  if (iso === 'worktree' || iso === 'remote') v.isolation = iso;
-  const startedAt = num(entry.startedAt);
-  if (startedAt !== undefined) v.startedAt = startedAt;
-  const queuedAt = num(entry.queuedAt);
-  if (queuedAt !== undefined) v.queuedAt = queuedAt;
-  const tokens = num(entry.tokens);
-  if (tokens !== undefined) v.tokens = tokens;
-  const toolCalls = num(entry.toolCalls);
-  if (toolCalls !== undefined) v.toolCalls = toolCalls;
-  const error = str(entry.error);
-  if (error !== undefined) v.error = error;
-  return v;
 }
 
 /**

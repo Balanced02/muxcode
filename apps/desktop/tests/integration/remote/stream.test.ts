@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { WINDOW_BYTES } from '@protocol/frames';
 import type { ChatItem } from '@shared/chat';
+import type { MuxEvent } from '@shared/ipc';
 import { measured, startHarness, seedProject, waitFor, type RemoteHarness } from './harness';
 
 let h: RemoteHarness;
@@ -112,6 +113,43 @@ describe('streaming a turn', () => {
     expect(probe.items(other.id)).toHaveLength(0);
     expect(probe.events.some((e) => e.type === 'session.state' && e.state.conversationId === other.id)).toBe(true);
   }, 60_000);
+
+  it('sends live agent activity only for a conversation the device names in `agents`, not because a Mac window watches it', async () => {
+    await h.startRemote({ clock: 'real' });
+    const { conversationId } = await seedProject(h);
+    const { probe } = await h.pair();
+    probe.subscribe({ focus: conversationId });
+    await h.api.conversations.send(conversationId, 'Plan the layout pass');   // a conversation has a transcript from its first turn
+    const transcript = await waitFor(() => h.services.store.getConversation(conversationId)?.segments.at(-1)?.transcriptPath, 'the transcript');
+    // A sub-agent of the session writing its transcript (TF 5.8 layout), in the temp profile the harness made.
+    const agentFile = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', 'agent-a5555555555555555.jsonl');
+    let n = 0;
+    const write = () => {
+      fs.mkdirSync(path.dirname(agentFile), { recursive: true });
+      fs.appendFileSync(agentFile, `${JSON.stringify({
+        type: 'user', isSidechain: true, agentId: 'a5555555555555555', uuid: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+        timestamp: new Date().toISOString(), cwd: h.repo, message: { role: 'user', content: `Check the layout pass, part ${n}` },
+      })}\n`);
+    };
+    const reached = (events: readonly MuxEvent[]) =>
+      events.some((e) => e.type === 'session.agentActivity' && e.agents.some((a) => a.agentId === 'a5555555555555555'));
+
+    await h.api.conversations.watchAgents(conversationId);   // the window's Agents tab
+    write();
+    await waitFor(() => reached(h.events), "the window's agent activity");
+    await new Promise((r) => setTimeout(r, 400));
+    expect(probe.events.some((e) => e.type === 'session.agentActivity')).toBe(false);
+
+    probe.subscribe({ agents: [conversationId] });
+    expect((await probe.api.conversations.watchAgents(conversationId)).map((a) => a.agentId)).toEqual(['a5555555555555555']);
+    expect(h.services.agentActivity.refs(conversationId)).toBe(2);   // one per owner, one tail
+    write();
+    await waitFor(() => reached(probe.events), "the phone's agent activity");
+
+    await probe.api.conversations.unwatchAgents(conversationId);
+    await h.api.conversations.unwatchAgents(conversationId);
+    expect(h.services.agentActivity.refs(conversationId)).toBe(0);
+  });
 
   it('moves a phone that is on the Sessions list within one live flush, with no conversation focused', async () => {
     await h.startRemote({ clock: 'real' });

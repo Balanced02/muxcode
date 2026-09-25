@@ -74,13 +74,15 @@ test('the session drives the profile: the first action on the site asks once, an
   const img = shot.getByTestId('tool-images').locator('img');
   await expect(img).toHaveAttribute('src', /^muxcode-image:\/\/tool\/[0-9a-f]{64}\.jpg$/);
   await expect.poll(() => img.evaluate((el) => (el as unknown as { naturalWidth: number }).naturalWidth), { timeout: 15_000 }).toBeGreaterThan(100);
-  await expect(chip).toHaveAttribute('aria-label', /Agent browser: Harbor tools, open with 1 tab/, { timeout: 15_000 });
+  // B9: the chip counts the session's own tab (browser.activity), with or without the browser on screen.
+  await expect(chip).toHaveAttribute('aria-label', /Agent browser: Harbor tools, 1 tab open/, { timeout: 15_000 });
+  await expect(chip.getByTestId('browser-indicator-tabs')).toHaveText('1');
   await shoot(page, w, '02-screenshot');
 });
 
-test('the Browser tab mirrors the page the agent is on, and stops casting when it is left', async () => {
+test('the Browser tab shows the page the agent is on, and stops casting when it is left', async () => {
   const { page } = s;
-  // §5.19a: a picture of the real Chrome, because an embedded Electron view would have none of the profile's sign-ins.
+  // §5.19a: the real Chrome's page, because an embedded Electron view would have none of the profile's sign-ins.
   await gotoHash(page, `#/s/${session.id}/browser`);
   const canvas = page.getByTestId('browser-canvas');
   await expect(canvas).toBeVisible({ timeout: 20_000 });
@@ -98,9 +100,11 @@ test('the Browser tab mirrors the page the agent is on, and stops casting when i
       return data ? [...data].some((v, i) => i % 4 !== 3 && v !== 0) : false;
     }), { timeout: 20_000 })
     .toBe(true);   // Chrome's own pixels, not a blank canvas
-  const line = page.getByTestId('browser-page-line');
-  await expect(line).toContainText('Berth desk');
-  await expect(line).toContainText(base);
+  // The tab strip names the tab and the address bar has its URL.
+  const chipTitle = page.getByTestId('browser-tab').getByTestId('browser-tab-chip');
+  await expect(chipTitle).toHaveCount(1);
+  await expect(chipTitle).toContainText('Berth desk');
+  await expect(page.getByTestId('browser-tab').getByTestId('browser-address')).toHaveValue(`${base}/`);
   await shoot(page, w, '03-browser-tab');
 
   // Leaving the tab unwatches, so nothing is being cast at a panel nobody is looking at.
@@ -127,7 +131,8 @@ test('the right-panel dock shows the same page beside the chat, and gives way on
       return data ? [...data].some((v, i) => i % 4 !== 3 && v !== 0) : false;
     }), { timeout: 20_000 })
     .toBe(true);
-  await expect(dock).toContainText(base);
+  await expect(dock.getByTestId('browser-tabs-menu')).toContainText('Berth desk');
+  await expect(dock.getByTestId('browser-address')).toHaveValue(`${base}/`);
   // The chat is still there: watching the browser does not cost the conversation its column.
   await expect(page.getByTestId('session-view')).toBeVisible();
   await shoot(page, w, '04-browser-dock');
@@ -136,7 +141,7 @@ test('the right-panel dock shows the same page beside the chat, and gives way on
   await gotoHash(page, `#/s/${session.id}/browser`);
   await expect(page.getByTestId('browser-dock')).toHaveCount(0);
   await expect(page.getByTestId('browser-dock-collapsed')).toContainText('In the Browser tab');
-  // ...and the tab's own mirror still runs, because the watch is reference counted rather than owned by whichever surface mounted last.
+  // ...and the tab's own view still runs, because the watch is reference counted rather than owned by whichever surface mounted last.
   await expect(page.getByTestId('browser-tab').getByTestId('browser-canvas')).toBeVisible({ timeout: 20_000 });
 
   await gotoHash(page, `#/s/${session.id}/chat`);

@@ -99,7 +99,9 @@ describe('Settings › Storage › sessions nothing claims', () => {
   const openReview = async () => {
     render(<StorageSection />);
     fireEvent.click(await screen.findByRole('button', { name: 'Review…' }));
-    await waitFor(() => expect(screen.getByTestId('stale-sessions')).toBeTruthy());
+    // The review, not just its dialog: the panel opens on a busy skeleton until the scan answers, and every test below reads the
+    // scan's rows, counts and filter at once. Under load the scan could still be pending when the panel first appeared.
+    await waitFor(() => expect(within(screen.getByTestId('stale-sessions')).getByTestId('stale-counts')).toBeTruthy());
     return screen.getByTestId('stale-sessions');
   };
 

@@ -119,6 +119,19 @@ describe('Composer', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('onEscape (Mission Control\'s reply box): esc calls it and never interrupts, even while running; the embedded layout drops the column', () => {
+    const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);
+    const onEscape = vi.fn();
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running layout="embedded" onEscape={onEscape} />);
+    expect(screen.getByTestId('composer').className).toBe('w-full shrink-0');
+    type('Half a thought');
+    const esc = fireEvent.keyDown(textarea(), { key: 'Escape' });
+    expect(esc).toBe(false);                               // claimed: R3 Esc-back does not also run
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('Half a thought');       // the draft stays
+  });
+
   it('shows stop while running and is disabled with the reason as placeholder when the account is limited', () => {
     const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);
     const { rerender } = render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
@@ -159,7 +172,7 @@ describe('Composer', () => {
     }
   });
 
-  it('drops files onto the composer to attach them (de-duped); a non-file drag shows no drop zone (Feature 3)', async () => {
+  it('without a chat column around it (Mission Control), the card is the drop zone: files attach (de-duped); a non-file drag shows none', async () => {
     const path = '/Users/alex/Projects/harbor/src/notes.md';
     vi.spyOn(api, 'pathForFile').mockReturnValue(path);
     render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
@@ -173,7 +186,7 @@ describe('Composer', () => {
     const file = new File(['x'], 'notes.md');
     const fileDrag = { types: ['Files'], files: [file], dropEffect: 'none' };
     fireEvent.dragEnter(card, { dataTransfer: fileDrag });
-    expect(screen.getByTestId('composer-dropzone').textContent).toContain('Drop files to attach');
+    expect(screen.getByTestId('composer-dropzone').textContent).toContain('Drop 1 file to attach');   // the count, when the drag says
 
     // …and dropping attaches the file as a chip carrying the absolute dropped path.
     fireEvent.drop(card, { dataTransfer: fileDrag });
@@ -184,21 +197,24 @@ describe('Composer', () => {
 
     // A second drop of the same path does not double-add (addAttachment de-dupes by path).
     fireEvent.drop(card, { dataTransfer: fileDrag });
+    await act(async () => {});
     expect(screen.getAllByTestId('composer-chip')).toHaveLength(1);
   });
 
-  it('a dropped image gets the image chip, like a picked one; a dropped file with no path on disk is skipped (Feature 3)', async () => {
+  it('a dropped image gets the image chip, like a picked one; a dropped file with no path on disk is saved, then attached', async () => {
     const shot = new File(['png'], 'shot.png', { type: 'image/png' });
     const notes = new File(['x'], 'notes.md');
-    const clip = new File(['y'], 'clip.txt');   // not backed by a file on disk: pathForFile answers ''
+    const clip = new File(['y'], 'clip.txt');   // not backed by a file on disk: pathForFile answers '', so saveAttachment writes it
     const paths = new Map([[shot, '/Users/alex/Desktop/shot.png'], [notes, '/Users/alex/Projects/harbor/notes.md']]);
     vi.spyOn(api, 'pathForFile').mockImplementation((f) => paths.get(f) ?? '');
     render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
     fireEvent.drop(textarea().parentElement!, { dataTransfer: { types: ['Files'], files: [shot, notes, clip], dropEffect: 'none' } });
-    const chips = await screen.findAllByTestId('composer-chip');
+    await waitFor(() => expect(screen.getAllByTestId('composer-chip')).toHaveLength(3));
+    const chips = screen.getAllByTestId('composer-chip');
     expect(chips.map((c) => [c.getAttribute('title'), c.getAttribute('data-kind')])).toEqual([
       ['/Users/alex/Desktop/shot.png', 'image'],
       ['/Users/alex/Projects/harbor/notes.md', 'file'],
+      [expect.stringMatching(new RegExp(`^/Users/alex/\\.muxcode/attachments/${CONV}/[0-9a-f]{16}-clip\\.txt$`)), 'file'],
     ]);
   });
 

@@ -58,14 +58,30 @@ describe('what a phone may never reach', () => {
     for (const ch of expected) expect(ruleFor(ch).mode, ch).toBe('never');
   });
 
+  it('keeps every in-app browser channel at the Mac, with one reason a phone can show', () => {
+    const control: IpcChannel[] = [
+      'browser:setViewport', 'browser:input', 'browser:clipboard', 'browser:navigate', 'browser:openTab', 'browser:closeTab',
+      'browser:selectTab', 'browser:setFollow', 'browser:answer', 'browser:activities',
+    ];
+    for (const ch of control) {
+      expect(ruleFor(ch).mode, ch).toBe('never');
+      expect(denyReason(ch), ch).toBe('The in-app browser is used at your Mac: its pages are signed in to your sites.');
+    }
+  });
+
   it('is exactly the list REMOTE.md §1.4 states, so widening it takes a deliberate edit here', () => {
     expect([...never].sort()).toEqual([
       'accounts:beginLogin', 'accounts:cancelLogin', 'accounts:forget', 'accounts:installShellAlias', 'accounts:openLoginUrl',
       'accounts:previewShellAlias', 'accounts:removeAppOwned', 'accounts:submitLoginCode',
       // A test notification rings on the Mac (§5.8b): firing one from a phone would make a room the device is not in chime.
       'app:copyText', 'app:openExternal', 'app:pickDirectory', 'app:revealPath', 'app:testNotification',
-      // The mirror is that same window as pixels (ARCHITECTURE §5.19a); its events are dropped in the coalescer too.
-      'browser:openProfile', 'browser:unwatch', 'browser:watch',
+      // A profile window, and the in-app browser that shows it as pixels (ARCHITECTURE §5.19a): the owner's input, tabs and prompts on
+      // pages signed in to their sites, and B9's activity (which names the site the agent is on). A phone neither drives nor watches it,
+      // and its events are dropped in the coalescer too.
+      'browser:activities', 'browser:answer', 'browser:clipboard', 'browser:closeTab', 'browser:input', 'browser:navigate', 'browser:openProfile',
+      'browser:openTab', 'browser:selectTab', 'browser:setFollow', 'browser:setViewport', 'browser:unwatch', 'browser:watch',
+      // A dropped or pasted file is written onto the Mac's disk (ARCHITECTURE §4 saveAttachment): a phone must not plant files there.
+      'conversations:saveAttachment',
       // The whole `remote` group: a stolen phone must never pair a second device or grant itself a capability (§1.4).
       'remote:beginPairing', 'remote:confirmPairing', 'remote:devices', 'remote:getState', 'remote:revokeDevice',
       'remote:setCapabilities', 'remote:setEnabled',

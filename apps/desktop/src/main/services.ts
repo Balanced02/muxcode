@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
 import type { ActivityEntry, AppSettings, BinaryInfo } from '@shared/models';
 import type { Routine } from '@shared/routines';
+import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import { AccountService, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
@@ -21,6 +22,7 @@ import { systemKeychain, type KeychainProbe } from './claude/keychain';
 import { accountFromInitialize, mergeModels, modelsFromInitialize, probeAccount } from './claude/probe';
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
+import { AttachmentStore } from './files/AttachmentStore';
 import { FileService } from './files/FileService';
 import { resolveGitBinary, type GitBinaryDeps } from './git/gitBinary';
 import { GitService, type GitServiceOptions } from './git/GitService';
@@ -30,6 +32,7 @@ import { RecentRepos } from './repos/RecentRepos';
 import { ConversationStore } from './sessions/ConversationStore';
 import { limitLabel } from './sessions/history';
 import { createNotificationService, type NotificationHost, type NotificationService } from './sessions/notifier';
+import { AgentActivityWatcher } from './sessions/agentActivity';
 import { SessionManager } from './sessions/SessionManager';
 import { TranscriptIndex } from './sessions/TranscriptIndex';
 import { StaleSessions } from './sessions/StaleSessions';
@@ -66,6 +69,17 @@ export interface ElectronBindings {
    */
   encryptSecret(plain: string): string;
   decryptSecret(cipher: string): string;
+  /**
+   * The in-app browser (§5.19a). Its clipboard is the Mac's, never the agent Chrome's (a headless Chrome's clipboard is its own, and tests
+   * must stay hermetic): ⌘C / ⌘X write the page's selection here, ⌘V reads it. Async because Electron 44's clipboard is (W3C-shaped). Only
+   * these Electron calls: clipboard.readText / read / write and dialog.showOpenDialog, which is what the E2E harness stubs.
+   */
+  readClipboard(): Promise<{ text: string; html: string }>;
+  writeClipboard(c: { text: string; html?: string }): Promise<void>;
+  /** The owner's file chooser in a page: MuxCode's own open panel, a sheet on its window. Cancel → null. */
+  pickFiles(o: { multiple: boolean }): Promise<string[] | null>;
+  /** The largest display's scale factor, rounded and clamped to [1, 2]: the headless Chrome renders at it (TF 5.14). */
+  displayScale(): number;
 }
 
 export interface CreateServicesOptions {
@@ -118,8 +132,12 @@ export interface Services {
   /** Settings › Storage (§5.8c): the Claude sessions on disk that no record claims, and their reviewed deletion. */
   readonly stale: StaleSessions;
   readonly sessions: SessionManager;
+  /** Live per-agent activity (conversations.watchAgents): tails sub-agent transcripts only while a view watches. */
+  readonly agentActivity: AgentActivityWatcher;
   /** Tool-result images (screenshots) served as muxcode-image:// URLs (index.ts registers the protocol). */
   readonly toolImages: ToolImageStore;
+  /** Dropped or pasted media with no path on disk, saved under <home>/.muxcode/attachments/<conversationId>/ (conversations.saveAttachment). */
+  readonly attachments: AttachmentStore;
   /** The agent browser (§5.19): its Chrome profiles and their running Chrome instances. */
   readonly browserProfiles: BrowserProfiles;
   readonly agentBrowser: AgentBrowser;
@@ -137,9 +155,9 @@ export interface Services {
   notice(level: Notice['level'], message: string, o?: { persistent?: boolean }): void;
   /** Persistent notices (missing claude binary, git stub without developer tools) for a freshly loaded window. */
   startupNotices(): Notice[];
-  /** MuxHandlers for one sender (a webContents id): git.watch refs and terminal ids it opens are tracked per owner. */
+  /** MuxHandlers for one sender (a webContents id): git.watch / watchAgents refs and terminal ids it opens are tracked per owner. */
   handlersFor(owner: string): MuxHandlers;
-  /** Releases everything an owner holds (its git watch refs, its terminals): on reload, crash or destroy. Idempotent. */
+  /** Releases everything an owner holds (its git and agent watch refs, its terminals): on reload, crash or destroy. Idempotent. */
   releaseOwner(owner: string): Promise<void>;
   /** Starts usage polling (after the window and IPC exist). */
   start(): void;
@@ -400,6 +418,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   });
   const toolImages = new ToolImageStore({ dir: path.join(userData, 'cache', 'tool-images') });
   void toolImages.prune();
+  // App-owned, next to settings.worktreesRoot's default (<home>/.muxcode/worktrees): a path without spaces, so the @-mention stays unquoted.
+  const attachments = new AttachmentStore({ dir: path.join(home, '.muxcode', 'attachments') });
 
   // agent browser (§5.19): Chrome profiles MuxCode creates, driven through its in-process muxcode-browser MCP server
   const browserProfiles = new BrowserProfiles({
@@ -413,6 +433,15 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     env: () => buildChildEnv(baseEnvFn(), { configDir: null }, { home }),
     // Tests: a HOME that isn't the real account's has no login keychain, so Chrome would ask macOS where to store its key (chrome.ts).
     mockKeychain: process.env.MUXCODE_BROWSER_MOCK_KEYCHAIN === '1' || home !== os.userInfo().homedir,
+    // The in-app browser (§5.19a): a session's profile is its conversation's; its clipboard is the Mac's; a page's file chooser is
+    // MuxCode's own open panel; a headless Chrome renders at the display's scale (TF 5.14).
+    profileFor: (conversationId) => {
+      const id = store.getConversation(conversationId)?.browserProfileId;
+      return id && browserProfiles.get(id) ? id : undefined;
+    },
+    clipboard: { read: () => o.electron.readClipboard(), write: (c) => o.electron.writeClipboard(c) },
+    pickFiles: (opts) => o.electron.pickFiles(opts),
+    deviceScale: () => o.electron.displayScale(),
   });
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
@@ -441,6 +470,14 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     },
   });
   if (notifications) sessions.notifications = notifications;
+  // What each sub-agent is doing now, from its own transcript (§5.8 · TF 5.8): the conversation's latest segment is the one its agents write under.
+  const agentActivity = new AgentActivityWatcher({
+    transcriptFor: (conversationId) => {
+      const segments = store.getConversation(conversationId)?.segments ?? [];
+      const latest = segments.reduce<(typeof segments)[number] | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
+      return latest?.transcriptPath || undefined;
+    },
+  });
 
   // 12. terminals (the SAME lock as the chat sessions: one writer per Claude session id, §0 rule 6)
   const terminals = new TerminalManager({
@@ -468,6 +505,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   store.on('conversation', (conversation) => send({ type: 'conversation.updated', conversation }));
   store.on('projects', (projects) => send({ type: 'projects.changed', projects }));
   sessions.on('event', (e: MuxEvent) => send(e));
+  agentActivity.on('event', (e: MuxEvent) => send(e));
   sessions.on('auth-failed', ({ accountId }: { accountId: string }) => {
     void accounts.refresh(accountId).catch(() => undefined);
   });
@@ -486,9 +524,14 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   routines.on('changed', (list) => send({ type: 'routines.changed', routines: list }));
   browserProfiles.on('changed', (profiles) => send({ type: 'browser.profiles', profiles }));
   agentBrowser.on('status', (status) => send({ type: 'browser.status', status }));
-  // §5.19a: only while a Browser panel is watching, and never onto a paired device — coalesce.ts drops both before the socket.
+  // §5.19a: only while a Browser tab or dock is watching, and never onto a paired device — coalesce.ts drops them all before the socket.
   agentBrowser.on('view', (view) => send({ type: 'browser.view', view }));
   agentBrowser.on('frame', (frame) => send({ type: 'browser.frame', frame }));
+  agentBrowser.on('cursor', (c: { conversationId: string; tabId: string; cursor: BrowserCursor }) => send({ type: 'browser.cursor', ...c }));
+  agentBrowser.on('favicon', (f: { conversationId: string; tabId: string; favicon?: string }) => send({ type: 'browser.favicon', ...f }));
+  // B9: whether a session's agent is using its browser, pushed watched or not (desktop only too).
+  agentBrowser.on('activity', (activity: BrowserActivity) => send({ type: 'browser.activity', activity }));
+  store.on('conversation', (conversation: { id: string }) => agentBrowser.conversationChanged(conversation.id));
 
   // prompt history (§5.18): what the composer's ↑ recalls
   const prompts = new PromptHistory({
@@ -520,7 +563,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const scopes = new Map<string, HandlerScope>();
   const handlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
-    sessions, terminals, routines, prompts, browserProfiles, agentBrowser, remote, ...(notifications ? { notifications } : {}),
+    sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, ...(notifications ? { notifications } : {}),
   };
   const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
   terminals.on('event', (e: MuxEvent) => {
@@ -535,7 +578,10 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const scopeFor = (owner: string): HandlerScope => {
     let scope = scopes.get(owner);
     if (!scope) {
-      scope = { owner, released: false, watches: new Map(), terminals: new Set(), handlers: undefined };
+      scope = {
+        owner, released: false, watches: new Map(), agentWatches: new Map(), browserWatches: new Set(), browserSurfaces: new Map(), terminals: new Set(),
+        handlers: undefined,
+      };
       scope.handlers = createHandlers(handlerDeps, scope, terminalOwners);
       scopes.set(owner, scope);
     }
@@ -549,6 +595,15 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     scope.released = true;
     for (const [cwd, count] of scope.watches) for (let i = 0; i < count; i++) git.unwatch(cwd);
     scope.watches.clear();
+    for (const [conversationId, count] of scope.agentWatches) for (let i = 0; i < count; i++) agentActivity.unwatch(conversationId);
+    scope.agentWatches.clear();
+    // §5.19a: the window's browser surfaces go (their sizes stop deciding the tabs' layout), then its watches, unless another window
+    // still watches that session: the screencast stops and every tab goes back to its own size (AgentBrowser.unwatch).
+    for (const [conversationId, surfaceIds] of scope.browserSurfaces) for (const id of surfaceIds) agentBrowser.setViewport(conversationId, id, null);
+    scope.browserSurfaces.clear();
+    const browserWatches = [...scope.browserWatches].filter((id) => ![...scopes.values()].some((other) => other.browserWatches.has(id)));
+    scope.browserWatches.clear();
+    await Promise.allSettled(browserWatches.map((id) => agentBrowser.unwatch(id)));
     const ids = [...scope.terminals];
     scope.terminals.clear();
     await Promise.allSettled(ids.map((id) => terminals.close(id)));
@@ -558,8 +613,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   let disposing: Promise<void> | undefined;
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
-    accounts, usage: monitor, store, index, stale, sessions, toolImages, browserProfiles, agentBrowser, terminals, routines, prompts, remote,
-    ...(notifications ? { notifications } : {}),
+    accounts, usage: monitor, store, index, stale, sessions, agentActivity, toolImages, attachments, browserProfiles, agentBrowser, terminals, routines,
+    prompts, remote, ...(notifications ? { notifications } : {}),
     electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
@@ -593,6 +648,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         // device watching a connection die without being told why (§9).
         await remote.dispose().catch((err: unknown) => console.error('[muxcode] shutting down remote control failed', err));
         await Promise.allSettled([...scopes.keys()].map((owner) => releaseOwner(owner)));
+        agentActivity.dispose();
         const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose()]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);

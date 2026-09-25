@@ -685,6 +685,17 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
   }
 
   /**
+   * The untracked paths `.gitignore` excludes, relative to cwd (FileService: the tree shows them dimmed rather than hiding them).
+   * `--directory` reports a wholly ignored folder as one `dir/` entry, so `node_modules` costs one line rather than its contents.
+   * Rejects outside a repo.
+   */
+  async listIgnored(cwd: string): Promise<string[]> {
+    const r = await this.run(cwd, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], { maxBuffer: LIST_MAX_BUFFER });
+    if (r.code !== 0) throw new Error(outputError(r, 'git ls-files --ignored'));
+    return [...new Set(r.stdout.split('\0').filter(Boolean))];
+  }
+
+  /**
    * `worktree add -b <branch> -- <root>/<repoName>/<branchSlug> <baseBranch ?? current branch>` in the repo at `repo`.
    * branchSlug = branch with '/' -> '-'; `-2`, `-3`, … is appended when that directory already exists.
    * Returns `{path, branch, baseBranch, createdByApp: true}`.

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,8 +58,9 @@ describe('JsonStore', () => {
     store.update((d) => { d.items.push('b'); });
     expect(store.isDirty).toBe(true);
     expect(await readJsonFile(file)).toBeUndefined();
-    await new Promise((r) => setTimeout(r, 120));
-    expect(await readJsonFile(file)).toEqual({ version: 1, items: ['a', 'b'] });
+    // Polled rather than a fixed 120 ms: a loaded machine (the full suite) can fire the 40 ms timer late and take a while over the
+    // atomic write. It still has to land on its own, with both updates in it.
+    await vi.waitFor(async () => expect(await readJsonFile(file)).toEqual({ version: 1, items: ['a', 'b'] }), { timeout: 5_000, interval: 10 });
     expect(store.isDirty).toBe(false);
   });
 

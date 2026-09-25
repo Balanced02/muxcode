@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { ChromeInstall } from '@shared/browser';
+import type { BrowserFrame, BrowserView, ChromeInstall } from '@shared/browser';
 import { AgentBrowser } from '../../../src/main/browser/AgentBrowser';
 import { BrowserProfiles, type BrowserProfilesFile } from '../../../src/main/browser/BrowserProfiles';
 import { BROWSER_TOOLS, browserToolSite, runBrowserTool, type BrowserToolContext } from '../../../src/main/browser/browserTools';
@@ -274,38 +274,37 @@ describe.skipIf(process.env.MUXCODE_SKIP_CHROME === '1')('agent browser on the i
     }
   }, 120_000);
 
-  it('mirrors the session\'s page into the Browser panel: real frames, following the current tab, stopping on unwatch', async (ctx) => {
+  it('shows the session\'s page in the Browser panel: real frames, following the agent\'s tab, stopping on unwatch (§5.19a)', async (ctx) => {
     if (!chrome.found || chrome.tooOld) ctx.skip();
     const profile = await profiles.create({ name: 'Mirror tools', showWindow: false });
     const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === 'string' && !/^(CLAUDE|ANTHROPIC)/.test(e[0])));
-    const mirrored = new AgentBrowser({ profiles, chrome: async () => chrome, env: () => env, mockKeychain: true });
+    const mirrored = new AgentBrowser({ profiles, chrome: async () => chrome, env: () => env, mockKeychain: true, profileFor: () => profile.id });
     try {
-      const frames: { conversationId: string; width: number; height: number; data: Uint8Array }[] = [];
-      const views: { url?: string; streaming: boolean; tabs: number; tabIndex?: number }[] = [];
-      mirrored.on('frame', (f) => frames.push(f));
-      mirrored.on('view', (v) => views.push(v));
+      const frames: BrowserFrame[] = [];
+      const views: BrowserView[] = [];
+      mirrored.on('frame', (f: BrowserFrame) => frames.push(f));
+      mirrored.on('view', (v: BrowserView) => views.push(v));
       const session = mirrored.session('conv-mirror', profile.id);
       const run = (tool: string, args: Record<string, unknown> = {}) => runBrowserTool(session, tool, args);
+      const urlOf = (v: BrowserView | undefined) => v?.tabs.find((t) => t.id === v.viewedTabId)?.url;
 
-      // Nothing to mirror before the session has a page: the panel says so rather than waiting on a frame that never comes.
-      expect(await mirrored.watch('conv-mirror')).toMatchObject({ conversationId: 'conv-mirror', streaming: false, tabs: 0 });
+      // Nothing to show before the session has a page: the panel says so rather than waiting on a frame that never comes.
+      expect(await mirrored.watch('conv-mirror')).toMatchObject({ conversationId: 'conv-mirror', profileId: profile.id, streaming: false, tabs: [], follow: true });
 
       await run('navigate', { url: `${base}/` });
       await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0), { timeout: 15_000 });
-      // Real JPEGs, with the size the panel draws them at (a max box with the page's aspect kept, not the viewport's size).
       const first = frames[0]!;
       expect(first.conversationId).toBe('conv-mirror');
       expect(Buffer.from(first.data).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
       expect(first.width).toBeGreaterThan(0);
-      expect(first.height).toBeGreaterThan(0);
-      expect(first.width).toBeLessThanOrEqual(1000);
-      expect(views.at(-1)).toMatchObject({ streaming: true, tabs: 1, tabIndex: 0 });
-      await vi.waitFor(() => expect(views.some((v) => v.url === `${base}/`)).toBe(true), { timeout: 15_000 });
+      expect(first.viewportWidth).toBe(1280);   // nobody sized it: Chrome's own viewport
+      await vi.waitFor(() => expect(views.at(-1)).toMatchObject({ streaming: true, agentTabId: first.tabId, viewedTabId: first.tabId }), { timeout: 15_000 });
+      await vi.waitFor(() => expect(urlOf(views.at(-1))).toBe(`${base}/`), { timeout: 15_000 });
 
-      // The mirror follows whatever tab is current, without anyone telling it to.
+      // The view follows whatever tab the agent works in, without anyone telling it to.
       await run('open_tab', { url: `${base}/moorings` });
-      await vi.waitFor(() => expect(views.at(-1)).toMatchObject({ streaming: true, tabs: 2, tabIndex: 1 }), { timeout: 15_000 });
-      await vi.waitFor(() => expect(views.some((v) => v.url === `${base}/moorings`)).toBe(true), { timeout: 15_000 });
+      await vi.waitFor(() => expect(views.at(-1)!.tabs).toHaveLength(2), { timeout: 15_000 });
+      await vi.waitFor(() => expect(urlOf(views.at(-1))).toBe(`${base}/moorings`), { timeout: 15_000 });
 
       // Unwatching really stops the screencast: a closed panel costs nothing on the Chrome side either.
       await mirrored.unwatch('conv-mirror');
@@ -314,9 +313,10 @@ describe.skipIf(process.env.MUXCODE_SKIP_CHROME === '1')('agent browser on the i
       await new Promise((resolve) => setTimeout(resolve, 600));
       expect(frames.length).toBe(settled);
 
-      // ...and watching again works: moving the mirror between the Browser tab and the right-panel dock does exactly this.
-      expect(await mirrored.watch('conv-mirror')).toMatchObject({ streaming: true });
+      // ...and watching again works: moving the view between the Browser tab and the right-panel dock does exactly this.
+      expect(await mirrored.watch('conv-mirror')).toMatchObject({ follow: true });
       await vi.waitFor(() => expect(frames.length).toBeGreaterThan(settled), { timeout: 15_000 });
+      expect(frames.at(-1)!.seq).toBeGreaterThan(frames[settled - 1]!.seq);   // seq never resets
     } finally {
       await mirrored.dispose();
     }

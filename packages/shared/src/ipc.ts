@@ -12,8 +12,15 @@ import type {
 } from './models';
 import type { ChatItem } from './chat';
 import type { RoutineInput, RoutineRun, RoutineView } from './routines';
-import type { BrowserFrame, BrowserProfile, BrowserProfilePatch, BrowserProfileStatus, BrowserView, ChromeInstall } from './browser';
+import type {
+  BrowserActivity, BrowserClipboardAction, BrowserCursor, BrowserFrame, BrowserInputEvent, BrowserNavAction, BrowserProfile, BrowserProfilePatch,
+  BrowserProfileStatus, BrowserPromptAnswer, BrowserSurfaceSize, BrowserTab, BrowserView, ChromeInstall,
+} from './browser';
+import type { AgentActivity } from './transcript/agentActivity';
+import type { AttachmentUpload } from './attachments';
 import type { BackgroundTask } from './transcript/background';
+
+export type { AttachmentUpload } from './attachments';
 
 export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
 
@@ -151,6 +158,9 @@ export interface MuxApi {
     backgroundTasks(id: string): Promise<BackgroundTask[]>;             // sub-agents/workflows/background tasks (live frames + on-disk journals)
     stopBackgroundTask(id: string, taskId: string): Promise<void>;      // chat/live only; sends the stop_task control request
     agentTranscript(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only drawer, capped
+    watchAgents(id: string): Promise<AgentActivity[]>;                 // ref-counted: follow the session's sub-agent transcripts and emit session.agentActivity while watched; resolves with the seed
+    unwatchAgents(id: string): Promise<void>;                          // drops one watch; the last one stops the file watch, so a closed view costs nothing
+    saveAttachment(id: string, file: AttachmentUpload): Promise<string>;   // media with no path on disk (a web-page image, a pasted screenshot) written into <home>/.muxcode/attachments/<id>/ as <content hash>-<sanitised name>; de-duplicated by content, at most 25 MB (shared/attachments). Returns the absolute path the composer attaches
   };
   git: {
     status(cwd: string): Promise<GitStatus>;
@@ -183,7 +193,7 @@ export interface MuxApi {
     remove(id: string): Promise<void>;                                 // past runs' sessions stay
     runNow(id: string): Promise<RoutineRun>;                           // paused or not; resolves the run as recorded (started / skipped / failed)
   };
-  browser: {                                                           // §5.19: the agent browser's Chrome profiles
+  browser: {                                                           // §5.19 / §5.19a (browser 21): the agent browser's Chrome profiles, and the in-app browser
     chrome(): Promise<ChromeInstall>;                                  // the installed Google Chrome (checked again each call)
     profiles(): Promise<BrowserProfile[]>;
     statuses(): Promise<BrowserProfileStatus[]>;
@@ -193,8 +203,18 @@ export interface MuxApi {
     openProfile(id: string, url?: string): Promise<void>;              // a normal Chrome window of the profile, to sign in to sites (its agent Chrome closes)
     stopProfile(id: string): Promise<void>;                            // closes the profile's agent Chrome
     setWindowVisible(id: string, visible: boolean): Promise<void>;     // minimises or restores the running Chrome's window; no window (stopped or headless) is a no-op
-    watch(conversationId: string): Promise<BrowserView>;               // §5.19a: start mirroring the session's current tab into the Browser panel; repeating it is a no-op
-    unwatch(conversationId: string): Promise<void>;                    // stop mirroring; the screencast really stops, so a hidden panel costs nothing
+    watch(conversationId: string): Promise<BrowserView>;               // §5.19a: start showing the session's browser (screencast of the viewed tab); repeating it re-primes a frame
+    unwatch(conversationId: string): Promise<void>;                    // stop; the screencast really stops and the tabs go back to their own size, so a hidden panel costs nothing
+    setViewport(conversationId: string, surfaceId: string, size: BrowserSurfaceSize | null): Promise<void>;   // a surface's size (null: that surface is gone); kept whether or not the session is watched; the largest decides
+    input(conversationId: string, tabId: string, event: BrowserInputEvent): Promise<void>;                   // resolves once queued, never waits for Chrome; dropped for a closed tab or one showing a dialog
+    clipboard(conversationId: string, tabId: string, action: BrowserClipboardAction): Promise<void>;          // ⌘C / ⌘X write the page's selection to the system clipboard; ⌘V pastes it
+    navigate(conversationId: string, tabId: string, action: BrowserNavAction): Promise<void>;                 // resolves once sent; loading shows in the view
+    openTab(conversationId: string, input?: string): Promise<BrowserTab>;                                      // the owner's tab: starts the profile's Chrome when needed, in the background, viewed, follow off
+    closeTab(conversationId: string, tabId: string): Promise<void>;                                            // runs beforeunload (a "Leave site?" prompt may follow); a closed tab resolves
+    selectTab(conversationId: string, tabId: string): Promise<BrowserView>;                                   // the VIEWER's tab (never the agent's); follow off
+    setFollow(conversationId: string, follow: boolean): Promise<BrowserView>;                                 // on: the view jumps to the agent's tab now and from then on
+    answer(conversationId: string, tabId: string, promptId: string, answer: BrowserPromptAnswer): Promise<void>;   // a dialog, file chooser or <select> the page opened; a stale id is a no-op
+    activities(): Promise<BrowserActivity[]>;                                                                  // B9: every session with tabs, a running tool or a waiting prompt (idle sessions are absent)
   };
   prompts: {                                                           // §5.18: the composer's ↑ / ↓ history
     history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, at most 100
@@ -236,6 +256,7 @@ export type MuxEvent =
   | { type: 'session.items'; conversationId: string; items: ChatItem[]; reset?: boolean; removedIds?: string[]; earlier?: EarlierHistory }   // upsert by id (reset = replace all); removedIds (retracted output) go first; earlier: with reset, the history before `items` not sent (loadEarlier)
   | { type: 'session.state'; state: LiveSessionState }
   | { type: 'session.background'; conversationId: string; tasks: BackgroundTask[] }   // sub-agents/workflows/background tasks (replace semantics)
+  | { type: 'session.agentActivity'; conversationId: string; agents: AgentActivity[] }   // what each sub-agent is doing now, while watched (watchAgents); replace semantics, at most 4 a second
   | { type: 'conversation.updated'; conversation: Conversation }
   | { type: 'usage.changed'; states: AccountUsageState[] }
   | { type: 'accounts.changed'; accounts: Account[] }
@@ -248,8 +269,11 @@ export type MuxEvent =
   | { type: 'routines.changed'; routines: RoutineView[] }
   | { type: 'browser.profiles'; profiles: BrowserProfile[] }             // §5.19: the profile list changed
   | { type: 'browser.status'; status: BrowserProfileStatus }             // a profile's Chrome started, stopped, or its tabs changed
-  | { type: 'browser.view'; view: BrowserView }                          // §5.19a: what the mirror is showing changed (a tab, a navigation, streaming stopping)
-  | { type: 'browser.frame'; frame: BrowserFrame }                       // one mirrored frame, at most MIRROR_FPS a second; never sent to a paired device
+  | { type: 'browser.view'; view: BrowserView }                          // §5.19a: a watched session's browser changed (tabs, the viewed tab, follow, loading, a prompt)
+  | { type: 'browser.frame'; frame: BrowserFrame }                       // one frame of the viewed tab, up to 60 a second; never sent to a paired device
+  | { type: 'browser.cursor'; conversationId: string; tabId: string; cursor: BrowserCursor }   // the page's cursor under the owner's pointer changed; desktop only
+  | { type: 'browser.favicon'; conversationId: string; tabId: string; favicon?: string }       // a tab's icon changed: a data:image/… URL ≤ 32 KB; absent: none (the globe)
+  | { type: 'browser.activity'; activity: BrowserActivity }                                     // B9: a session's use of its browser changed, watched or not; desktop only
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
@@ -409,6 +433,9 @@ export const IPC_CHANNELS = [
   'conversations:backgroundTasks',
   'conversations:stopBackgroundTask',
   'conversations:agentTranscript',
+  'conversations:watchAgents',
+  'conversations:unwatchAgents',
+  'conversations:saveAttachment',
 
   'git:status',
   'git:diff',
@@ -446,6 +473,16 @@ export const IPC_CHANNELS = [
   'browser:setWindowVisible',
   'browser:watch',
   'browser:unwatch',
+  'browser:setViewport',
+  'browser:input',
+  'browser:clipboard',
+  'browser:navigate',
+  'browser:openTab',
+  'browser:closeTab',
+  'browser:selectTab',
+  'browser:setFollow',
+  'browser:answer',
+  'browser:activities',
   'prompts:history',
   'prompts:record',
 

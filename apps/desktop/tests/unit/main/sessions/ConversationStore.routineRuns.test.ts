@@ -1,6 +1,6 @@
 // Conversation.routineId (ARCHITECTURE §5.8, §5.17): a routine run's session carries its routine, set at creation or by the startup
 // backfill (tagRoutineRuns), never by a patch. The backfill tags only untagged sessions, never moves one in the list, persists and emits.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Conversation, Project } from '@shared/models';
@@ -141,10 +141,14 @@ describe('ConversationStore.tagRoutineRuns (the startup backfill)', () => {
     expect(store.tagRoutineRuns([])).toBe(0);
     expect(seen).toHaveLength(2);
 
-    // persisted: the debounced save lands without an explicit flush
-    await new Promise((r) => setTimeout(r, 60));
-    const again = makeStore();
-    await again.load();
+    // persisted: the debounced save lands without an explicit flush. Polled with fresh stores (load() never writes) rather than a
+    // fixed 60 ms, which a loaded machine (the full suite) can spend before the atomic write and rename finish.
+    let again!: ConversationStore;
+    await vi.waitFor(async () => {
+      again = makeStore();
+      await again.load();
+      expect(again.getConversation(older.id)?.routineId).toBe('routine-pr-summary');
+    }, { timeout: 5_000, interval: 20 });
     expect(again.getConversation(older.id)).toMatchObject({ routineId: 'routine-pr-summary', updatedAt: 2_000 });
     expect(again.getConversation(newer.id)?.routineId).toBe('routine-pr-summary');
     expect(again.getConversation(tagged.id)?.routineId).toBe('routine-triage');

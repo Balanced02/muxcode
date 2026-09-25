@@ -2,7 +2,7 @@
 // The toolbar Browser chip's agent browser part (ARCHITECTURE §5.19, DESIGN §6.14, TF 5.14) against the mock backend: the chip names the
 // session's profile and its Chrome's state, the popover shows the state and the sites allowed this session, picks another profile or none
 // (optimistic, reverted with a notice on failure), opens the profile to sign in, ends signing in (Done signing in), closes its Chrome, and
-// sends to Settings when there are no profiles. conv-calendar-import drives "Harbor tools" (running, 1 tab); conv-expo-sdk has no profile and
+// sends to Settings when there are no profiles. conv-calendar-import drives "Harbor tools" (running; the session has 2 tabs, B9); conv-expo-sdk has no profile and
 // no Chrome. Its Claude in Chrome part is chrome.test.tsx. Placeholder data only.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -66,16 +66,17 @@ async function chooseProfile(section: HTMLElement, name: string) {
 describe('agent browser in the toolbar Browser chip', () => {
   it('names the profile and its Chrome; the popover shows Chrome open with its tab and the sites allowed this session', async () => {
     await renderSession(BROWSER_CONV);
-    expect(chip().textContent).toBe('Harbor tools');
+    // The name, then B9's badge: the session's own tabs.
+    await waitFor(() => expect(chip().textContent).toBe('Harbor tools2'));
     expect(chip().getAttribute('data-state-tone')).toBe('ok');
-    expect(chipLabel()).toContain('Agent browser: Harbor tools, open with 1 tab');
-    expect(chipLabel()).toBe('Agent browser: Harbor tools, open with 1 tab. Claude in Chrome: off');
+    expect(chipLabel()).toContain('Agent browser: Harbor tools, 2 tabs open');
+    expect(chipLabel()).toBe('Agent browser: Harbor tools, 2 tabs open. Claude in Chrome: off');
 
     const section = await openPopover();
     expect(section.textContent).toContain('Agent browser');
     expect(section.textContent).toContain('A Chrome profile only agents use, signed in to your tools.');
     expect(within(section).getByRole('combobox', { name: 'Agent browser profile' }).textContent).toContain('Harbor tools');
-    expect(within(section).getByTestId('agent-browser-status').textContent).toBe('Chrome is open · 1 tab');
+    expect(within(section).getByTestId('agent-browser-status').textContent).toBe('Chrome is open · 2 tabs in this session');
     expect(section.textContent).toContain('Allowed this session: calendar.example.com');
     // Claude in Chrome keeps its own section under it.
     expect(within(screen.getByTestId('chrome-section')).getByRole('switch', { name: 'Claude in Chrome' }).getAttribute('aria-checked')).toBe('false');
@@ -167,7 +168,7 @@ describe('agent browser in the toolbar Browser chip', () => {
     vi.spyOn(api.conversations, 'setBrowserProfile').mockRejectedValue(new Error('Unknown browser profile'));
     const section = await openPopover();
     await chooseProfile(section, 'Client portal');
-    await waitFor(() => expect(chip().textContent).toBe('Harbor tools'));
+    await waitFor(() => expect(chip().textContent).toBe('Harbor tools2'));
     expect(useAppStore.getState().notices.at(-1)).toMatchObject({ level: 'error', message: "Couldn't change the agent browser", detail: 'Unknown browser profile' });
   });
 
@@ -196,7 +197,7 @@ describe('agent browser in the toolbar Browser chip', () => {
     await act(async () => {
       await api.conversations.setBrowserProfile(BROWSER_CONV, HARBOR_TOOLS);
     });
-    await waitFor(() => expect(chip().textContent).toBe('Harbor tools'));
+    await waitFor(() => expect(chip().textContent).toBe('Harbor tools2'));
   });
 
   it('a session with no profile and no Chrome reads Browser; picking a profile before it starts connects when it starts', async () => {

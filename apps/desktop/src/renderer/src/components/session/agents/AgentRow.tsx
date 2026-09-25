@@ -38,7 +38,7 @@ export function AgentRow({ task, now, onOpenTranscript, onStop }: AgentRowProps)
   const body = (
     <>
       <span aria-hidden className={cn('mt-px flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-surface-2', live ? 'text-text-2' : 'text-text-3')}>
-        {live && task.status === 'running' ? <Spinner size={13} className="text-success" /> : <Icon size={13} strokeWidth={2} />}
+        {live && task.status === 'running' ? <Spinner size={13} className="text-primary" /> : <Icon size={13} strokeWidth={2} />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex min-w-0 items-center gap-2">

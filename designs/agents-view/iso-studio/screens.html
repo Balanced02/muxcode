@@ -1,0 +1,142 @@
+<!doctype html>
+<!-- Monitor textures for the iso-studio sample. render.mjs opens this page with ?s=A..F and screenshots a 1600x1000 frame.
+     Placeholder content only (project Harbor, src/berths/*). Fonts load from the repo's node_modules by relative path. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Geist Mono"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist-mono/400Regular/GeistMono_400Regular.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist-mono/500Medium/GeistMono_500Medium.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist-mono/600SemiBold/GeistMono_600SemiBold.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist/500Medium/Geist_500Medium.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist/600SemiBold/Geist_600SemiBold.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 700; src: url("../../../node_modules/@expo-google-fonts/geist/700Bold/Geist_700Bold.ttf"); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1600px; height: 1000px; overflow: hidden; background: #101216; }
+  body { font-family: "Geist", sans-serif; color: #E3E3E2; -webkit-font-smoothing: antialiased; }
+  .frame { position: absolute; inset: 0; display: flex; flex-direction: column; background: #101216; }
+  .accent { height: 10px; background: var(--c); }
+  .bar { height: 92px; display: flex; align-items: center; gap: 22px; padding: 0 44px; background: #1A1C21; border-bottom: 2px solid #2B2E33; }
+  .dot { width: 26px; height: 26px; border-radius: 50%; background: var(--c); box-shadow: 0 0 18px var(--c); }
+  .who { font-size: 38px; font-weight: 600; letter-spacing: -0.01em; }
+  .what { font-family: "Geist Mono"; font-size: 30px; color: #AFB1B6; }
+  .sp { flex: 1; }
+  .pill { font-family: "Geist Mono"; font-size: 28px; font-weight: 500; padding: 8px 20px; border-radius: 14px; background: #26282D; border: 2px solid #4F5156; color: #AFB1B6; }
+  .body { flex: 1; position: relative; padding: 26px 0 0; font-family: "Geist Mono"; font-size: 33px; }
+  .ln { display: flex; align-items: center; height: 56px; white-space: pre; padding-right: 40px; }
+  .gut { width: 120px; text-align: right; padding-right: 22px; color: #62656B; flex: none; }
+  .sg { width: 44px; flex: none; text-align: center; font-weight: 600; }
+  .add { background: #16301F; color: #8FD4AC; }
+  .add .sg { color: #7FB069; }
+  .add .gut { color: #5E8C6F; background: #1A3824; }
+  .del { background: #2C1519; color: #D99A9A; }
+  .del .sg { color: #D65C5C; }
+  .del .gut { color: #9A6464; background: #34191E; }
+  .ctx { color: #AFB1B6; }
+  .kw { color: #C58AF9; }
+  .fn { color: #E3E3E2; }
+  .caret { display: inline-block; width: 18px; height: 40px; background: var(--c); margin-left: 4px; vertical-align: middle; box-shadow: 0 0 12px var(--c); }
+  .foot { height: 76px; display: flex; align-items: center; gap: 28px; padding: 0 44px; background: #16181C; border-top: 2px solid #2B2E33;
+          font-family: "Geist Mono"; font-size: 27px; color: #95989E; }
+  .foot b { color: #E3E3E2; font-weight: 500; }
+  .hl { background: rgba(106, 155, 204, 0.20); box-shadow: inset 8px 0 0 #6A9BCC; color: #E3E3E2; }
+  .note { position: absolute; left: 700px; top: 330px; width: 830px; padding: 28px 34px; border-radius: 22px; background: #1C2530;
+          border: 3px solid #6A9BCC; font-family: "Geist"; font-size: 32px; line-height: 1.4; color: #E3E3E2; box-shadow: 0 20px 50px rgba(0,0,0,.5); }
+  .note .h { font-family: "Geist Mono"; font-size: 27px; color: #9DC0E3; margin-bottom: 12px; font-weight: 500; }
+  .term { padding: 30px 48px; font-size: 34px; line-height: 64px; }
+  .term .p { color: #95989E; }
+  .ok { color: #7FB069; font-weight: 600; }
+  .bad { color: #D65C5C; font-weight: 600; }
+  .ms { color: #7B7E84; }
+  .center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 30px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const s = new URLSearchParams(location.search).get("s") || "A";
+const C = { A: "#D97757", B: "#6A9BCC", C: "#7FB069", D: "#C58AF9", E: "#E3B341", F: "#4FB3BF" };
+document.documentElement.style.setProperty("--c", C[s]);
+const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const kw = (t) => esc(t).replace(/\b(export|function|const|return|if|import|from|boolean|null)\b/g, '<span class="kw">$1</span>');
+const header = (who, what, pill) =>
+  `<div class="accent"></div><div class="bar"><div class="dot"></div><div class="who">${who}</div><div class="what">${what}</div><div class="sp"></div>${pill ? `<div class="pill">${pill}</div>` : ""}</div>`;
+let html = "";
+if (s === "A") {
+  const rows = [
+    ["ctx", "40", " ", "export function assignBerth(ship: Vessel, win: Window) {"],
+    ["del", "41", "-", "  const free = berths.filter((b) => !b.booked);"],
+    ["add", "41", "+", "  const free = berths.filter("],
+    ["add", "42", "+", "    (b) => !overlaps(b.bookings, win) && b.draft >= ship.draft,"],
+    ["add", "43", "+", "  );"],
+    ["ctx", "44", " ", "  if (free.length === 0) return null;"],
+    ["del", "45", "-", "  return free[0];"],
+    ["add", "45", "+", "  return free.sort(byTurnaround)[0];"],
+    ["ctx", "46", " ", "}"],
+    ["ctx", "47", " ", ""],
+    ["add", "48", "+", "function overlaps(list: Booking[], win: Window): boolean {"],
+    ["add", "49", "+", "  return list.some((b) => b.start < win.end && win.start < b.end);"],
+    ["add", "50", "+", "}", true],
+  ];
+  html = header("Implementer", "src/berths/schedule.ts", '<span style="color:#8FD4AC">+7</span>&nbsp;&nbsp;<span style="color:#D99A9A">−2</span>') +
+    `<div class="body">` +
+    rows.map(([k, n, sg, t, caret]) => `<div class="ln ${k}"><span class="gut">${n}</span><span class="sg">${sg}</span><span>${k === "ctx" ? kw(t) : esc(t)}${caret ? '<span class="caret"></span>' : ""}</span></div>`).join("") +
+    `</div><div class="foot"><span>Edit <b>3 of 4</b></span><span>·</span><span>2m 14s</span><span>·</span><span>18.2k tokens</span><span class="sp"></span><span style="color:${C.A}">● writing</span></div>`;
+} else if (s === "B") {
+  const rows = [
+    ["12", 'import { tides } from "../tides/table";'],
+    ["13", ""],
+    ["14", "export function canDock(ship: Vessel, at: number) {"],
+    ["15", "  const level = tides.levelAt(at);", "hl"],
+    ["16", "  return ship.draft < level + CLEARANCE;", "hl"],
+    ["17", "}"],
+    ["18", ""],
+    ["19", "export function stayWindow(ship: Vessel) {"],
+    ["20", "  return { start: ship.eta, end: ship.eta + ship.stay };"],
+    ["21", "}"],
+    ["22", ""],
+    ["23", "export const CLEARANCE = 0.6;", "hl"],
+  ];
+  html = header("Reviewer", "src/berths/dock.ts", "2 findings") +
+    `<div class="body">` + rows.map(([n, t, h]) => `<div class="ln ctx ${h || ""}"><span class="gut">${n}</span><span class="sg"></span><span>${kw(t)}</span></div>`).join("") +
+    `<div class="note"><div class="h">⚑ dock.ts:15 · should fix</div>Checks the tide only on arrival. A long stay can ground the ship at low water — check the whole stay window.</div>` +
+    `</div><div class="foot"><span>Reviewing <b>4 of 7</b> files</span><span class="sp"></span><span style="color:${C.B}">● reviewing</span></div>`;
+} else if (s === "C") {
+  const L = [
+    '<span class="p">$</span> npm test -- berths',
+    '<span style="color:#1E2024;background:#7FB069;padding:0 12px;border-radius:8px;font-weight:600">PASS</span> <span class="p">src/tides/table.test.ts</span>',
+    '  <span class="ok">✓</span> loads the tide table            <span class="ms">21 ms</span>',
+    '<span style="color:#1E2024;background:#D65C5C;padding:0 12px;border-radius:8px;font-weight:600">FAIL</span> <span class="p">src/berths/schedule.test.ts</span>',
+    '  <span class="ok">✓</span> assigns the first free berth    <span class="ms">12 ms</span>',
+    '  <span class="ok">✓</span> skips booked berths             <span class="ms"> 4 ms</span>',
+    '  <span class="ok">✓</span> respects vessel draft           <span class="ms"> 3 ms</span>',
+    '  <span class="bad">✗ rejects overlapping windows</span>',
+    '      <span style="color:#D99A9A">expected null, received "B-07"</span>',
+    '<span class="p">Tests</span>  <span class="bad">1 failed</span>, <span class="ok">4 passed</span>, 5 total',
+  ];
+  html = header("Test runner", "npm test", "4 / 5") + `<div class="body term">` + L.map((l) => `<div style="white-space:pre">${l}</div>`).join("") + `</div>` +
+    `<div class="foot"><span>Verify · run <b>2</b></span><span class="sp"></span><span style="color:${C.C}">● running tests</span></div>`;
+} else if (s === "D") {
+  html = header("Verifier", "spawning…", "") + `<div class="center">
+    <svg width="230" height="230" viewBox="0 0 230 230"><circle cx="115" cy="115" r="96" fill="none" stroke="#2B2E33" stroke-width="16"/>
+      <circle cx="115" cy="115" r="96" fill="none" stroke="${C.D}" stroke-width="16" stroke-linecap="round" stroke-dasharray="230 700" transform="rotate(-90 115 115)"/>
+      <circle cx="115" cy="115" r="46" fill="${C.D}" opacity=".9"/></svg>
+    <div style="font-size:54px;font-weight:600">Booting agent</div>
+    <div style="font-family:'Geist Mono';font-size:32px;color:#95989E">loading tools 12 / 31 · reading CLAUDE.md</div>
+    <div style="width:760px;height:16px;border-radius:8px;background:#2B2E33;overflow:hidden"><div style="width:39%;height:100%;background:${C.D}"></div></div>
+  </div>`;
+} else if (s === "E") {
+  html = header("Security review", "done", "1m 52s") + `<div class="center">
+    <svg width="300" height="300" viewBox="0 0 300 300"><circle cx="150" cy="150" r="138" fill="#1D3324" stroke="#7FB069" stroke-width="14"/>
+      <path d="M88 154 L132 196 L214 108" fill="none" stroke="#7FB069" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <div style="font-size:64px;font-weight:600">Review complete</div>
+    <div style="font-family:'Geist Mono';font-size:34px;color:#95989E">3 findings · 41.3k tokens · handed to Implementer</div>
+  </div>`;
+} else {
+  html = `<div style="position:absolute;inset:0;background:linear-gradient(135deg,#15171b 0%,#0c0d10 45%,#111317 46%,#0b0c0e 100%)"></div>
+    <div style="position:absolute;right:40px;bottom:30px;width:14px;height:14px;border-radius:50%;background:#2F5F63"></div>`;
+}
+document.getElementById("root").innerHTML = `<div class="frame">${html}</div>`;
+</script>
+</body>
+</html>

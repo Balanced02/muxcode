@@ -6,7 +6,11 @@ export interface SectionLabelProps {
   /** Right-aligned action or meta ("View all", "~/Projects"). */
   action?: ReactNode;
   className?: string;
-  as?: ElementType;
+  /**
+   * The label's element (`h2` in settings sections). Typed by the props it is given, so the three.js intrinsics that
+   * @react-three/fiber adds to JSX (the Agents Office view) are not candidates.
+   */
+  as?: ElementType<{ id?: string; className?: string; children?: ReactNode }>;
   id?: string;
 }
 

@@ -17,10 +17,14 @@
  * #1C0E07 text on primary) are named here so components never hard-code hex.
  */
 
-@custom-variant light (&:where([data-theme='light'], [data-theme='light'] *));
-@custom-variant dark (&:where(:root:not([data-theme='light']), :root:not([data-theme='light']) *));
+/* `.mux-stage` is a dark stage inside either theme (the Agents Office view, DESIGN §6.1 "Agents view styles": a night-time 3D room
+ * and its HUD). It re-declares the dark token block below, and the variants keep zero specificity (:where) while treating
+ * everything inside a stage as dark: `light:` never matches in it, `dark:` always does. */
+@custom-variant light (&:where([data-theme='light']:not(.mux-stage *), [data-theme='light'] *:not(.mux-stage, .mux-stage *)));
+@custom-variant dark (&:where(:root:not([data-theme='light']), :root:not([data-theme='light']) *, .mux-stage, .mux-stage *));
 
-:root {
+:root,
+.mux-stage {
   color-scheme: dark;
 
   /* Surfaces (DESIGN §0 R4). The floor is lifted off near-black: at L ~= 0.005 the +0.05 term in the WCAG formula swamps the
@@ -99,6 +103,9 @@
 
   --mux-shadow-modal: 0 28px 70px -10px rgb(0 0 0 / 0.69);
   --mux-shadow-popover: 0 20px 54px -8px rgb(0 0 0 / 0.66);
+  /* A small control floating on content that is not ours (the in-app browser's agent pill, on a web page — most often a white one):
+     a close contact shadow and a short soft drop. The popover's deep drop reads as a dark smudge on a white page. */
+  --mux-shadow-float: 0 1px 2px rgb(0 0 0 / 0.16), 0 3px 10px -2px rgb(0 0 0 / 0.14);
   /* 60 % primary measured 2.66-2.91:1 across the dark surfaces — below WCAG 1.4.11. 78 % is 3.12:1 on surface-hover (the worst
      case, and the surface keyboard focus actually lands on) and 3.93:1 on bg. */
   --mux-focus: color-mix(in srgb, var(--mux-primary) 78%, transparent);
@@ -185,6 +192,7 @@
   /* Two-layer shadows: a 1 px contact shadow for the edge plus a soft, warm ambient drop. */
   --mux-shadow-modal: 0 1px 3px rgb(20 20 18 / 0.08), 0 24px 64px -12px rgb(20 20 18 / 0.28);
   --mux-shadow-popover: 0 1px 2px rgb(20 20 18 / 0.06), 0 12px 32px -10px rgb(20 20 18 / 0.2);
+  --mux-shadow-float: 0 1px 2px rgb(20 20 18 / 0.06), 0 3px 10px -3px rgb(20 20 18 / 0.1);
   /* `primary` cannot carry the ring here: even at 100 % it is only 3.05:1 on chrome-selected (3.92:1 on white), and 85 % measured
      2.57-3.15:1 across the light surfaces — under WCAG 1.4.11. `primary-text` at 90 % is 3.80:1 at its worst (chrome-selected)
      and 4.69:1 on white, in the same hue. */
@@ -265,6 +273,7 @@
 
   --shadow-modal: var(--mux-shadow-modal);
   --shadow-popover: var(--mux-shadow-popover);
+  --shadow-float: var(--mux-shadow-float);
 
   --animate-pop-in: mux-pop-in 140ms ease-out;
   --animate-pop-out: mux-pop-out 120ms ease-out;
@@ -526,6 +535,30 @@
   }
 }
 
+/* Agents views (DESIGN §6.1 "Agents view styles"): `mux-live-pulse` is the live dot on a working agent's state pill and LIVE badge —
+ * the `mux-shimmer` opacity pulse, the same as the sidebar's running dot — and `mux-ghost-breathe` a shallower, slower breath on a
+ * queued or starting agent's ghost monitor (its content already sits at 55 %). Like the sheen, reduced motion stops both outright
+ * (an unlayered `animation-name: none`, which beats the utility) rather than letting the base 1 ms clamp flicker an infinite loop. */
+@keyframes mux-ghost-breathe {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
+}
+
+@utility mux-live-pulse {
+  animation: mux-shimmer 1.4s ease-in-out infinite;
+}
+
+@utility mux-ghost-breathe {
+  animation: mux-ghost-breathe 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mux-live-pulse,
+  .mux-ghost-breathe {
+    animation-name: none;
+  }
+}
+
 /* ---- shiki / code ----
  * lib/highlight.ts tokenises with both github-dark-default and github-light-default (defaultColor: false), so every token carries
  * --shiki-dark / --shiki-light plus -font-style / -font-weight / -text-decoration variants; the active theme picks its set. The
@@ -541,6 +574,13 @@
   font-style: var(--shiki-light-font-style, inherit);
   font-weight: var(--shiki-light-font-weight, inherit);
   text-decoration: var(--shiki-light-text-decoration, inherit);
+}
+/* A dark stage (`.mux-stage`) keeps the dark token set in the light theme. */
+:root[data-theme='light'] .mux-stage .shiki-token {
+  color: var(--shiki-dark, inherit);
+  font-style: var(--shiki-dark-font-style, inherit);
+  font-weight: var(--shiki-dark-font-weight, inherit);
+  text-decoration: var(--shiki-dark-text-decoration, inherit);
 }
 
 /* ---- xterm / terminal ----

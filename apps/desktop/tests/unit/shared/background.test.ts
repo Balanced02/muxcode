@@ -3,6 +3,7 @@ import type { BackgroundState, BackgroundTask, BgStatus } from '@shared/transcri
 import {
   applyBackgroundFrame,
   applyBackgroundRecord,
+  applyDiskAgentMeta,
   backgroundCounts,
   backgroundTasks,
   createBackgroundState,
@@ -172,6 +173,227 @@ describe('workflow progress', () => {
     expect(t.workflow?.phases).toHaveLength(2);
     expect(t.workflow?.agents).toHaveLength(3);
     expect(t.lastActivity).toBe('still going');
+  });
+
+  it('keys a workflow agent by its slot index, as the CLI does: a queued slot that later gets an agentId is one agent, not two', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'w-00000002', task_type: 'local_workflow', workflow_name: 'Verify' }), 1);
+    // Queued: no agent spawned yet, so no agentId (TF 5.8: `start` with queuedAt and no startedAt).
+    applyBackgroundFrame(state, progress({ task_id: 'w-00000002', workflow_progress: [
+      { type: 'workflow_agent', index: 0, label: 'tester', state: 'start', queuedAt: 10 },
+    ] }), 2);
+    // Spawned: the same slot now carries its agentId and is running.
+    applyBackgroundFrame(state, progress({ task_id: 'w-00000002', workflow_progress: [
+      { type: 'workflow_agent', index: 0, label: 'tester', state: 'progress', queuedAt: 10, startedAt: 20, agentId: 'wf-b1' },
+    ] }), 3);
+    const t = taskById(state, 'w-00000002');
+    expect(t.workflow?.agents).toHaveLength(1); // not a frozen `queued` ghost next to the running agent
+    expect(t.workflow?.agentCount).toBe(1);
+    expect(t.workflow?.agents[0]).toMatchObject({ index: 0, agentId: 'wf-b1', state: 'running', queuedAt: 10, startedAt: 20 });
+  });
+
+  it('a retry that respawns a slot under a new agentId replaces it, dropping the failed attempt’s per-run facts', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'w-00000003', task_type: 'local_workflow', workflow_name: 'Verify' }), 1);
+    applyBackgroundFrame(state, progress({ task_id: 'w-00000003', workflow_progress: [
+      { type: 'workflow_agent', index: 1, label: 'builder', state: 'error', phaseIndex: 0, phaseTitle: 'Build', agentId: 'wf-c1', error: 'stalled',
+        lastToolName: 'Bash', lastToolSummary: 'Ran npm test', durationMs: 180_000, tokens: 900, toolCalls: 4, attempt: 1 },
+    ] }), 2);
+    applyBackgroundFrame(state, progress({ task_id: 'w-00000003', workflow_progress: [
+      { type: 'workflow_agent', index: 1, label: 'builder', state: 'progress', agentId: 'wf-c2', startedAt: 30, attempt: 2 },
+    ] }), 3);
+    const agents = taskById(state, 'w-00000003').workflow?.agents ?? [];
+    expect(agents).toHaveLength(1);
+    const a = agents[0]!;
+    expect(a).toMatchObject({ index: 1, label: 'builder', agentId: 'wf-c2', state: 'running', attempt: 2, startedAt: 30, phaseIndex: 0, phaseTitle: 'Build' });
+    // Nothing of attempt 1 leaks onto attempt 2: no stale error, tool line, duration or counters.
+    for (const k of ['error', 'lastToolName', 'lastToolSummary', 'durationMs', 'tokens', 'toolCalls'] as const) expect(a[k]).toBeUndefined();
+  });
+
+  it('captures agentType and the CLI-written progress fields on a workflow agent', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'w-00000004', task_type: 'local_workflow', workflow_name: 'Verify' }), 1);
+    applyBackgroundFrame(state, progress({ task_id: 'w-00000004', workflow_progress: [
+      { type: 'workflow_agent', index: 0, label: 'reviewer', state: 'progress', agentId: 'wf-d1', agentType: 'workflow-subagent',
+        lastProgressAt: 40, lastToolName: 'Edit', lastToolSummary: 'Edited src/app.ts', durationMs: 5_000, attempt: 1 },
+    ] }), 2);
+    expect(taskById(state, 'w-00000004').workflow?.agents[0]).toMatchObject({
+      agentType: 'workflow-subagent', lastProgressAt: 40, lastToolName: 'Edit', lastToolSummary: 'Edited src/app.ts', durationMs: 5_000, attempt: 1,
+    });
+  });
+});
+
+describe('a finished live workflow settles its leftover agents', () => {
+  const leftover = [
+    { type: 'workflow_agent', index: 0, label: 'done one', state: 'done', agentId: 'wf-e0' },
+    { type: 'workflow_agent', index: 1, label: 'left running', state: 'progress', agentId: 'wf-e1', startedAt: 20 },
+    { type: 'workflow_agent', index: 2, label: 'never started', state: 'start', queuedAt: 10 },
+  ];
+  const launch = (state: BackgroundState, id: string) => {
+    applyBackgroundFrame(state, started({ task_id: id, task_type: 'local_workflow', workflow_name: 'Verify' }), 1);
+    applyBackgroundFrame(state, progress({ task_id: id, workflow_progress: leftover }), 2);
+  };
+  const states = (t: BackgroundTask) => t.workflow?.agents.map((a) => a.state);
+
+  it('marks running/queued agents as error once a task_notification ends the run (as the disk reader does)', () => {
+    const state = createBackgroundState();
+    launch(state, 'w-000f0001');
+    expect(states(taskById(state, 'w-000f0001'))).toEqual(['done', 'running', 'queued']);
+    applyBackgroundFrame(state, notification({ task_id: 'w-000f0001', status: 'stopped' }), 3);
+    expect(states(taskById(state, 'w-000f0001'))).toEqual(['done', 'error', 'error']);
+  });
+
+  it('settles them for a terminal task_updated status and for a run that ended with its process — but not while paused', () => {
+    const state = createBackgroundState();
+    launch(state, 'w-000f0002');
+    applyBackgroundFrame(state, updated('w-000f0002', { status: 'paused' }), 3);
+    expect(states(taskById(state, 'w-000f0002'))).toEqual(['done', 'running', 'queued']); // paused is live: its agents resume
+    applyBackgroundFrame(state, updated('w-000f0002', { status: 'failed' }), 4);
+    expect(states(taskById(state, 'w-000f0002'))).toEqual(['done', 'error', 'error']);
+
+    launch(state, 'w-000f0003');
+    expect(states(taskById(state, 'w-000f0003', false))).toEqual(['done', 'error', 'error']); // parent gone: materialises as `ended`
+    expect(states(taskById(state, 'w-000f0003', true))).toEqual(['done', 'running', 'queued']); // the reducer's own state is untouched
+  });
+
+  it('still shows the final states a late workflow_progress reports after the notification', () => {
+    const state = createBackgroundState();
+    launch(state, 'w-000f0004');
+    applyBackgroundFrame(state, notification({ task_id: 'w-000f0004', status: 'completed' }), 3);
+    applyBackgroundFrame(state, progress({ task_id: 'w-000f0004', workflow_progress: [
+      { type: 'workflow_agent', index: 1, label: 'left running', state: 'done', agentId: 'wf-e1' },
+    ] }), 4);
+    expect(states(taskById(state, 'w-000f0004'))).toEqual(['done', 'done', 'error']);
+  });
+
+  it('keeps a paused workflow paused, agents and all, when it leaves the level signal (which lists only running/pending, TF 5.8)', () => {
+    const state = createBackgroundState();
+    launch(state, 'w-000f0005');
+    applyBackgroundFrame(state, changed(['w-000f0005']), 3);
+    applyBackgroundFrame(state, updated('w-000f0005', { status: 'paused' }), 4);
+    applyBackgroundFrame(state, changed([]), 5); // the CLI's membership drops a paused task by design
+    const paused = taskById(state, 'w-000f0005');
+    expect(paused.status).toBe('paused'); // not `ended`: the run waits to resume
+    expect(states(paused)).toEqual(['done', 'running', 'queued']);
+    expect(backgroundCounts([paused]).running).toBe(1);
+    // Resumed: back in the level signal and running. A paused run whose process is gone still ends.
+    applyBackgroundFrame(state, updated('w-000f0005', { status: 'running' }), 6);
+    applyBackgroundFrame(state, changed(['w-000f0005']), 7);
+    expect(taskById(state, 'w-000f0005').status).toBe('running');
+    applyBackgroundFrame(state, updated('w-000f0005', { status: 'paused' }), 8);
+    expect(taskById(state, 'w-000f0005', false).status).toBe('ended');
+  });
+});
+
+describe('launch tool results (live user frames)', () => {
+  const toolResult = (result: Record<string, unknown>) => ({
+    type: 'user', parent_tool_use_id: null,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'launched' }] },
+    tool_use_result: result,
+  });
+  const workflowLaunch = {
+    status: 'async_launched', taskId: 'w-0000aa01', taskType: 'local_workflow', workflowName: 'Verify', runId: 'wf_00000000-001',
+    transcriptDir: '/Users/alex/.claude/projects/-Users-alex-harbor/sid-1/subagents/workflows/wf_00000000-001',
+    scriptPath: '/Users/alex/.claude/projects/-Users-alex-harbor/sid-1/workflows/scripts/verify-wf_00000000-001.js',
+  };
+
+  it('gives a live workflow its runId, transcriptDir and scriptPath from the Workflow tool result (TF 5.8)', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'w-0000aa01', task_type: 'local_workflow', workflow_name: 'Verify' }), 1);
+    expect(applyBackgroundFrame(state, toolResult(workflowLaunch), 2)).toBe(true);
+    const t = taskById(state, 'w-0000aa01');
+    expect(t.workflow).toMatchObject({ runId: workflowLaunch.runId, transcriptDir: workflowLaunch.transcriptDir, scriptPath: workflowLaunch.scriptPath });
+    expect(t.source).toBe('live'); // still the live task: Stop stays available
+    expect(t.status).toBe('running');
+  });
+
+  it('holds the facts when the tool result arrives before task_started, without inventing a task', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, toolResult(workflowLaunch), 1);
+    expect(backgroundTasks(state, { parentAlive: true })).toEqual([]); // no phantom task from a result alone
+    applyBackgroundFrame(state, started({ task_id: 'w-0000aa01', task_type: 'local_workflow', workflow_name: 'Verify' }), 2);
+    expect(taskById(state, 'w-0000aa01').workflow?.runId).toBe(workflowLaunch.runId);
+  });
+
+  it('gives a live agent its resolved model from the Agent launch result', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'a-00000000000aa002', task_type: 'local_agent', description: 'Review' }), 1);
+    applyBackgroundFrame(state, toolResult({ status: 'async_launched', agentId: 'a-00000000000aa002', description: 'Review', prompt: 'SECRET PROMPT', resolvedModel: 'claude-sonnet-4-6' }), 2);
+    const t = taskById(state, 'a-00000000000aa002');
+    expect(t.model).toBe('claude-sonnet-4-6');
+    expect(JSON.stringify(t)).not.toContain('SECRET PROMPT');
+  });
+
+  it('ignores other user frames and launch results that carry nothing to attach', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'w-0000aa03', task_type: 'local_workflow' }), 1);
+    expect(applyBackgroundFrame(state, { type: 'user', message: { role: 'user', content: 'hello' } }, 2)).toBe(false);
+    expect(applyBackgroundFrame(state, toolResult({ stdout: 'ok', stderr: '' }), 2)).toBe(false);
+    expect(applyBackgroundFrame(state, toolResult({ status: 'async_launched', taskId: 'w-0000aa03', error: 'script failed to parse' }), 2)).toBe(false);
+    expect(taskById(state, 'w-0000aa03').workflow?.runId).toBeUndefined();
+    // Another task type's launch, and an Agent launch with no resolved model, have nothing to attach either.
+    expect(applyBackgroundFrame(state, toolResult({ status: 'async_launched', taskId: 'w-0000aa03', taskType: 'local_bash', runId: 'wf_x' }), 3)).toBe(false);
+    applyBackgroundFrame(state, started({ task_id: 'a-00000000000aa004', task_type: 'local_agent' }), 3);
+    expect(applyBackgroundFrame(state, toolResult({ status: 'async_launched', agentId: 'a-00000000000aa004', description: 'x' }), 4)).toBe(false);
+    expect(taskById(state, 'a-00000000000aa004').model).toBeUndefined();
+  });
+
+  it('holds at most 32 early results (oldest dropped) and forgets them on a new process epoch', () => {
+    const state = createBackgroundState();
+    const id = (i: number) => `w-held${String(i).padStart(4, '0')}`;
+    for (let i = 0; i <= 32; i++) applyBackgroundFrame(state, toolResult({ ...workflowLaunch, taskId: id(i), runId: `wf_run-${i}` }), i);
+    applyBackgroundFrame(state, started({ task_id: id(0), task_type: 'local_workflow' }), 40);
+    applyBackgroundFrame(state, started({ task_id: id(32), task_type: 'local_workflow' }), 40);
+    expect(taskById(state, id(0)).workflow?.runId).toBeUndefined(); // the 33rd result pushed the oldest out
+    expect(taskById(state, id(32)).workflow?.runId).toBe('wf_run-32');
+
+    applyBackgroundFrame(state, toolResult({ ...workflowLaunch, taskId: 'w-0000aa05' }), 41);
+    applyBackgroundFrame(state, init(), 42); // that result's process is gone
+    applyBackgroundFrame(state, started({ task_id: 'w-0000aa05', task_type: 'local_workflow' }), 43);
+    expect(taskById(state, 'w-0000aa05').workflow?.runId).toBeUndefined();
+  });
+});
+
+describe('applyDiskAgentMeta (a live agent keeps its on-disk meta facts)', () => {
+  const diskAgent = (o: Partial<BackgroundTask> & { id: string }): BackgroundTask => ({
+    kind: 'agent', status: 'running', background: true, title: 'Stale disk title', source: 'disk', startedAt: 5, ...o,
+  });
+  const worktree = { path: '/Users/alex/harbor/.claude/worktrees/agent-a5', branch: 'worktree-agent-a5' };
+
+  it('fills model, worktree and the other static facts, and keeps them once the disk row is gone', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'a-00000000000bb001', task_type: 'local_agent', description: 'Review the diff' }), 1);
+    const disk = [diskAgent({ id: 'a-00000000000bb001', model: 'claude-sonnet-4-6', worktree, agentType: 'reviewer', toolUseId: 'toolu_5', spawnDepth: 1 })];
+    expect(applyDiskAgentMeta(state, disk)).toBe(true);
+    expect(applyDiskAgentMeta(state, disk)).toBe(false); // nothing new the second time
+    applyBackgroundFrame(state, notification({ task_id: 'a-00000000000bb001', status: 'completed', summary: 'All good' }), 9);
+    // The disk reader no longer lists a finished agent, so nothing is applied now; the facts stay on the task.
+    applyDiskAgentMeta(state, []);
+    const t = taskById(state, 'a-00000000000bb001', false);
+    expect(t).toMatchObject({ model: 'claude-sonnet-4-6', worktree, agentType: 'reviewer', toolUseId: 'toolu_5', spawnDepth: 1 });
+    // Nothing the frames own came from disk: status, title, times, summary and source stay live.
+    expect(t).toMatchObject({ status: 'completed', title: 'Review the diff', startedAt: 1, endedAt: 9, summary: 'All good', source: 'live' });
+    // The worktree is a copy: the disk list is not aliased into the reducer.
+    expect(t.worktree).not.toBe(disk[0]!.worktree);
+  });
+
+  it('never overrides what the live frames already said, and leaves non-agents and unknown ids alone', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'a-00000000000bb002', task_type: 'local_agent', subagent_type: 'debugger' }), 1);
+    applyBackgroundFrame(state, {
+      type: 'user', tool_use_result: { status: 'async_launched', agentId: 'a-00000000000bb002', resolvedModel: 'claude-opus-4-1' },
+    }, 2);
+    applyBackgroundFrame(state, started({ task_id: 'b-0000bb03', task_type: 'local_bash', description: 'npm test' }), 1);
+    applyDiskAgentMeta(state, [
+      diskAgent({ id: 'a-00000000000bb002', model: 'sonnet', agentType: 'reviewer' }),
+      diskAgent({ id: 'b-0000bb03', model: 'sonnet', worktree }),
+      diskAgent({ id: 'a-00000000000bb0ff', model: 'sonnet' }),
+    ]);
+    expect(taskById(state, 'a-00000000000bb002')).toMatchObject({ model: 'claude-opus-4-1', agentType: 'debugger' });
+    const shell = taskById(state, 'b-0000bb03');
+    expect(shell.model).toBeUndefined();
+    expect(shell.worktree).toBeUndefined();
+    expect(backgroundTasks(state, { parentAlive: true }).map((t) => t.id).sort()).toEqual(['a-00000000000bb002', 'b-0000bb03']); // no task invented
   });
 });
 

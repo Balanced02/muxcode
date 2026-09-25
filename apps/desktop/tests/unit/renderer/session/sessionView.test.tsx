@@ -44,7 +44,9 @@ describe('SessionView', () => {
     expect(within(header).getByRole('button', { name: 'Session account: claude-work' })).toBeTruthy();
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git9', 'Tasks2', 'Agents3', 'Terminal', 'Browser']);
+    // Agents: the mock's running background work (mock/backgroundMock.ts): the verify workflow, two chat sub-agents, a disk-live
+    // sub-agent, a dev-server shell and a deploy monitor.
+    expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git9', 'Tasks2', 'Agents6', 'Terminal', 'Browser']);
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('mcp-indicator').textContent).toContain('3 MCP servers');
     expect(screen.getByTestId('mcp-indicator').textContent).toContain('from claude-work');

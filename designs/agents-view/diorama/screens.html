@@ -1,0 +1,221 @@
+<!doctype html>
+<!-- Monitor textures for the diorama. render.mjs screenshots one screen per id (#A..#E) at 1280x800 CSS px. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Geist Mono"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist-mono/400Regular/GeistMono_400Regular.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist-mono/500Medium/GeistMono_500Medium.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist-mono/600SemiBold/GeistMono_600SemiBold.ttf"); }
+  @font-face { font-family: "Geist Mono"; font-weight: 700; src: url("../../../node_modules/@expo-google-fonts/geist-mono/700Bold/GeistMono_700Bold.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 400; src: url("../../../node_modules/@expo-google-fonts/geist/400Regular/Geist_400Regular.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 500; src: url("../../../node_modules/@expo-google-fonts/geist/500Medium/Geist_500Medium.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 600; src: url("../../../node_modules/@expo-google-fonts/geist/600SemiBold/Geist_600SemiBold.ttf"); }
+  @font-face { font-family: "Geist"; font-weight: 700; src: url("../../../node_modules/@expo-google-fonts/geist/700Bold/Geist_700Bold.ttf"); }
+
+  :root {
+    --bg: #16181C; --surface: #202226; --s2: #26282D; --s3: #2B2E33; --term: #101216;
+    --border: #4F5156; --soft: #42444A; --text: #E3E3E2; --t2: #AFB1B6; --t3: #95989E; --t4: #7B7E84;
+    --primary: #D97757; --success: #4E9F72; --warning: #C99A45; --error: #D65C5C;
+    --addbg: #1A3D27; --addfg: #9BE0B8; --delbg: #3F1C22; --delfg: #E6A6A6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 800px; background: #000; overflow: hidden; }
+  .screen { display: none; width: 1280px; height: 800px; background: var(--term); color: var(--text);
+            font-family: "Geist", sans-serif; position: relative; overflow: hidden; }
+  .screen.on { display: flex; flex-direction: column; }
+  .bar { height: 64px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 28px;
+         background: var(--surface); border-bottom: 1px solid var(--border); }
+  .dot { width: 18px; height: 18px; border-radius: 6px; flex: none; }
+  .who { font-weight: 600; font-size: 24px; letter-spacing: -0.01em; }
+  .meta { font-family: "Geist Mono"; font-size: 18px; color: var(--t3); }
+  .spacer { flex: 1; }
+  .chip { font-family: "Geist Mono"; font-size: 18px; font-weight: 500; padding: 5px 12px; border-radius: 8px;
+          background: var(--s2); border: 1px solid var(--border); color: var(--t2); }
+  .mono { font-family: "Geist Mono"; }
+
+  /* ---------- A: diff ---------- */
+  .path { height: 52px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 28px;
+          font-family: "Geist Mono"; font-size: 19px; color: var(--t2); border-bottom: 1px solid var(--soft); background: #14161A; }
+  .path b { color: var(--text); font-weight: 500; }
+  .add { color: var(--addfg); } .del { color: var(--delfg); }
+  .diff { font-family: "Geist Mono"; font-size: 20px; line-height: 31px; padding: 10px 0; flex: 1; }
+  .row { display: flex; white-space: pre; }
+  .ln { width: 58px; text-align: right; color: var(--t4); flex: none; }
+  .sg { width: 40px; text-align: center; flex: none; }
+  .code { flex: 1; padding-left: 6px; }
+  .row.a { background: var(--addbg); color: var(--addfg); }
+  .row.d { background: var(--delbg); color: var(--delfg); }
+  .row.a .ln, .row.d .ln { color: inherit; opacity: .7; }
+  .row.h { color: #7FA7D9; background: #151C26; }
+  .kw { color: #C58AF9; } .fn { color: #E8B98A; } .str { color: #9FCB84; } .ty { color: #7FC4CE; }
+  .caret { display: inline-block; width: 12px; height: 25px; background: var(--primary); vertical-align: -5px; margin-left: 2px; }
+  .status { height: 50px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 28px; background: var(--surface);
+            border-top: 1px solid var(--border); font-family: "Geist Mono"; font-size: 18px; color: var(--t2); }
+  .spin { width: 20px; height: 20px; border-radius: 50%; border: 3px solid rgba(217,119,87,.25); border-top-color: var(--primary); flex: none; }
+
+  /* ---------- B: review ---------- */
+  .src { font-family: "Geist Mono"; font-size: 21px; line-height: 34px; padding: 14px 0; flex: 1; }
+  .src .row .ln { width: 62px; }
+  .src .row.hl { background: #33291A; box-shadow: inset 5px 0 0 var(--warning); }
+  .note { position: absolute; right: 34px; bottom: 90px; width: 560px; background: var(--surface); border: 1px solid var(--border-strong, #64676D);
+          border-radius: 14px; padding: 22px 24px; box-shadow: 0 20px 60px rgba(0,0,0,.55); }
+  .note .hd { display: flex; align-items: center; gap: 12px; font-size: 20px; font-weight: 600; margin-bottom: 12px; }
+  .badge { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; font-weight: 700; font-size: 17px; }
+  .note p { font-size: 21px; line-height: 1.45; color: var(--text); }
+  .note code { font-family: "Geist Mono"; font-size: 19px; background: var(--s3); padding: 1px 7px; border-radius: 6px; color: #F0C987; }
+
+  /* ---------- C: tests ---------- */
+  .term { font-family: "Geist Mono"; font-size: 26px; line-height: 46px; padding: 22px 34px; flex: 1; color: var(--t2); }
+  .tl, .tr > * { white-space: pre; }
+  .tr { display: grid; grid-template-columns: 46px 1fr 80px; }
+  .tr > :last-child { text-align: right; }
+  /* the pass/fail glyphs are what reads from the overview camera, so they are heavier than the text */
+  .tr > :first-child { font-weight: 700; font-size: 32px; }
+  .ok { color: #6FCB93; } .bad { color: #F07C7C; } .dim { color: var(--t4); } .wh { color: var(--text); }
+  .failrow { background: #4A1A21; margin: 0 -34px; padding: 0 34px; box-shadow: inset 8px 0 0 #D65C5C; }
+
+  /* ---------- D: boot ---------- */
+  .boot { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px;
+          background: radial-gradient(ellipse at 50% 42%, #231D33 0%, #101216 62%); }
+  .ring { width: 150px; height: 150px; border-radius: 50%; border: 12px solid rgba(197,138,249,.18); border-top-color: #C58AF9; border-right-color: #C58AF9; }
+  .boot h1 { font-size: 46px; font-weight: 600; letter-spacing: -0.02em; }
+  .prog { width: 520px; height: 14px; border-radius: 7px; background: #2A2436; overflow: hidden; }
+  .prog i { display: block; width: 38%; height: 100%; background: #C58AF9; border-radius: 7px; }
+  .log { position: absolute; left: 34px; bottom: 28px; font-family: "Geist Mono"; font-size: 19px; line-height: 30px; color: var(--t3); }
+  .scan { position: absolute; inset: 0; background: repeating-linear-gradient(0deg, rgba(255,255,255,.03) 0 2px, transparent 2px 6px); pointer-events: none; }
+
+  /* ---------- E: done ---------- */
+  .done { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+          background: radial-gradient(ellipse at 50% 40%, #173024 0%, #101216 65%); }
+  .done h1 { font-size: 64px; font-weight: 600; letter-spacing: -0.02em; }
+  .done .sub { font-family: "Geist Mono"; font-size: 24px; color: var(--t2); }
+  .pill { display: flex; gap: 18px; font-family: "Geist Mono"; font-size: 22px; padding: 12px 22px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+
+<!-- A: writing code, a live diff -->
+<div class="screen" id="A">
+  <div class="bar">
+    <div class="dot" style="background:#D97757"></div>
+    <div class="who">A · schedule-fix</div>
+    <div class="meta">general-purpose · sonnet</div>
+    <div class="spacer"></div>
+    <div class="chip">Edit</div>
+    <div class="chip"><span class="add">+6</span> <span class="del">−4</span></div>
+  </div>
+  <div class="path">harbor / <b>src/berths/schedule.ts</b></div>
+  <div class="diff">
+    <div class="row h"><span class="ln"></span><span class="sg"></span><span class="code">@@ -36,15 +36,17 @@ function queueForNextTide(ship: Vessel, day: Day) {</span></div>
+    <div class="row"><span class="ln">36</span><span class="sg"> </span><span class="code">}</span></div>
+    <div class="row"><span class="ln">37</span><span class="sg"> </span><span class="code"> </span></div>
+    <div class="row"><span class="ln">38</span><span class="sg"> </span><span class="code"><span class="kw">export function</span> <span class="fn">assignBerth</span>(ship: <span class="ty">Vessel</span>, day: <span class="ty">Day</span>) {</span></div>
+    <div class="row"><span class="ln">39</span><span class="sg"> </span><span class="code">  <span class="kw">const</span> windows = day.windows.<span class="fn">filter</span>((w) =&gt; w.berth.<span class="fn">fits</span>(ship));</span></div>
+    <div class="row d"><span class="ln">40</span><span class="sg">−</span><span class="code">  const free = windows.find((w) =&gt; !w.booked);</span></div>
+    <div class="row d"><span class="ln">41</span><span class="sg">−</span><span class="code">  if (!free) return null;</span></div>
+    <div class="row a"><span class="ln">40</span><span class="sg">+</span><span class="code">  const free = windows.find(</span></div>
+    <div class="row a"><span class="ln">41</span><span class="sg">+</span><span class="code">    (w) =&gt; !w.booked &amp;&amp; !overlaps(w, ship.eta, ship.etd),</span></div>
+    <div class="row a"><span class="ln">42</span><span class="sg">+</span><span class="code">  );</span></div>
+    <div class="row a"><span class="ln">43</span><span class="sg">+</span><span class="code">  if (!free) return queueForNextTide(ship, day);</span></div>
+    <div class="row"><span class="ln">44</span><span class="sg"> </span><span class="code">  free.<span class="fn">book</span>(ship);</span></div>
+    <div class="row"><span class="ln">45</span><span class="sg"> </span><span class="code">  <span class="kw">return</span> free;</span></div>
+    <div class="row"><span class="ln">46</span><span class="sg"> </span><span class="code">}</span></div>
+    <div class="row"><span class="ln">47</span><span class="sg"> </span><span class="code"> </span></div>
+    <div class="row d"><span class="ln">46</span><span class="sg">−</span><span class="code">function overlaps(a: Window, b: Window) {</span></div>
+    <div class="row d"><span class="ln">47</span><span class="sg">−</span><span class="code">  return a.start &gt;= b.end;</span></div>
+    <div class="row a"><span class="ln">48</span><span class="sg">+</span><span class="code">function overlaps(w: Window, eta: number, etd: number) {</span></div>
+    <div class="row a"><span class="ln">49</span><span class="sg">+</span><span class="code">  return eta &lt; w.end &amp;&amp; etd &gt; w.start;<span class="caret"></span></span></div>
+    <div class="row"><span class="ln">50</span><span class="sg"> </span><span class="code">}</span></div>
+  </div>
+  <div class="status"><div class="spin"></div>writing · hunk 2 of 2 · 2m 14s<div class="spacer"></div><span class="dim">18.4k tokens · 23 tools</span></div>
+</div>
+
+<!-- B: reviewing, highlighted lines and a note -->
+<div class="screen" id="B">
+  <div class="bar">
+    <div class="dot" style="background:#6A9BCC"></div>
+    <div class="who">B · review-tides</div>
+    <div class="meta">code-reviewer · opus</div>
+    <div class="spacer"></div>
+    <div class="chip">Review</div>
+  </div>
+  <div class="path">harbor / <b>src/berths/tide.ts</b></div>
+  <div class="src">
+    <div class="row"><span class="ln">22</span><span class="sg"></span><span class="code"><span class="kw">export function</span> <span class="fn">tideWindow</span>(berth: <span class="ty">Berth</span>, at: <span class="ty">number</span>) {</span></div>
+    <div class="row"><span class="ln">23</span><span class="sg"></span><span class="code">  <span class="kw">const</span> high = tables.<span class="fn">nextHigh</span>(berth.port, at);</span></div>
+    <div class="row"><span class="ln">24</span><span class="sg"></span><span class="code">  <span class="kw">const</span> draft = berth.depth - MIN_CLEARANCE;</span></div>
+    <div class="row hl"><span class="ln">25</span><span class="sg"></span><span class="code">  <span class="kw">const</span> slack = berth.slackHours;</span></div>
+    <div class="row hl"><span class="ln">26</span><span class="sg"></span><span class="code">  <span class="kw">return</span> {</span></div>
+    <div class="row hl"><span class="ln">27</span><span class="sg"></span><span class="code">    start: high.at - slack,</span></div>
+    <div class="row"><span class="ln">28</span><span class="sg"></span><span class="code">    end: high.at + slack,</span></div>
+    <div class="row"><span class="ln">29</span><span class="sg"></span><span class="code">    draft,</span></div>
+    <div class="row"><span class="ln">30</span><span class="sg"></span><span class="code">  };</span></div>
+    <div class="row"><span class="ln">31</span><span class="sg"></span><span class="code">}</span></div>
+    <div class="row"><span class="ln">32</span><span class="sg"></span><span class="code"> </span></div>
+    <div class="row"><span class="ln">33</span><span class="sg"></span><span class="code"><span class="kw">export const</span> MIN_CLEARANCE = <span class="str">0.6</span>;</span></div>
+    <div class="row"><span class="ln">34</span><span class="sg"></span><span class="code"> </span></div>
+    <div class="row"><span class="ln">35</span><span class="sg"></span><span class="code"><span class="kw">export function</span> <span class="fn">roundToQuarter</span>(ms: <span class="ty">number</span>) {</span></div>
+    <div class="row"><span class="ln">36</span><span class="sg"></span><span class="code">  <span class="kw">return</span> Math.<span class="fn">round</span>(ms / QUARTER) * QUARTER;</span></div>
+    <div class="row"><span class="ln">37</span><span class="sg"></span><span class="code">}</span></div>
+  </div>
+  <div class="note">
+    <div class="hd"><div class="badge" style="background:rgba(106,155,204,.2);border:1px solid rgba(106,155,204,.55);color:#9DC0E3">B</div>Review note · tide.ts:25</div>
+    <p><code>slackHours</code> is in hours, <code>high.at</code> is epoch ms. Convert before you subtract, or the window collapses to a few ms.</p>
+  </div>
+</div>
+
+<!-- C: running tests -->
+<div class="screen" id="C">
+  <div class="bar">
+    <div class="dot" style="background:#7FB069"></div>
+    <div class="who">C · run-tests</div>
+    <div class="meta">Bash · npm test</div>
+    <div class="spacer"></div>
+    <div class="chip"><span class="bad">1 failed</span></div>
+  </div>
+  <div class="term">
+    <div class="tl wh">$ npm test</div>
+    <div class="tl dim">&gt; harbor@0.4.0 test · vitest run</div>
+    <div class="tl">&nbsp;</div>
+    <div class="tr"><span class="ok">✓</span><span class="nm">berths/schedule <span class="dim">›</span> assigns the first free berth</span><span class="dim">4ms</span></div>
+    <div class="tr"><span class="ok">✓</span><span class="nm">berths/schedule <span class="dim">›</span> queues when all berths book</span><span class="dim">2ms</span></div>
+    <div class="tr"><span class="ok">✓</span><span class="nm">berths/tide <span class="dim">›</span> rounds windows to 15 min</span><span class="dim">1ms</span></div>
+    <div class="tr"><span class="ok">✓</span><span class="nm">crew/roster <span class="dim">›</span> rotates shifts weekly</span><span class="dim">3ms</span></div>
+    <div class="tr failrow"><span class="bad">✗</span><span class="nm wh">berths/schedule › rejects overlapping windows</span><span class="bad">6ms</span></div>
+    <div class="tr failrow"><span></span><span class="nm bad">AssertionError: expected Window{B3} to be null</span><span></span></div>
+    <div class="tr"><span class="ok">✓</span><span class="nm">crew/roster <span class="dim">›</span> skips crew on leave</span><span class="dim">2ms</span></div>
+    <div class="tl">&nbsp;</div>
+    <div class="tl"><span class="wh">Tests</span>  <span class="bad">1 failed</span> <span class="dim">|</span> <span class="ok">5 passed</span> <span class="dim">(6)</span>   <span class="wh">Time</span> <span class="dim">1.84s</span></div>
+    <div class="tl wh">$ <span class="caret" style="background:#7FB069"></span></div>
+  </div>
+</div>
+
+<!-- D: booting -->
+<div class="screen" id="D">
+  <div class="boot">
+    <div class="ring"></div>
+    <h1>Starting agent</h1>
+    <div class="mono" style="font-size:22px;color:#AFB1B6">D · verify-types · haiku</div>
+    <div class="prog"><i></i></div>
+  </div>
+  <div class="log">› reading CLAUDE.md<br>› loading 14 tools<br>› joining workflow Verify…</div>
+  <div class="scan"></div>
+</div>
+
+<!-- E: finished -->
+<div class="screen" id="E">
+  <div class="done">
+    <svg width="190" height="190" viewBox="0 0 190 190"><circle cx="95" cy="95" r="88" fill="#4E9F72"/><path d="M55 97 L83 124 L137 68" stroke="#0F2A1C" stroke-width="17" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <h1>Done</h1>
+    <div class="sub">E · tide-units · 4m 12s</div>
+    <div class="pill"><span>3 files</span><span class="add">+24</span><span class="del">−9</span></div>
+  </div>
+</div>
+
+<script>
+  const id = (location.hash || "#A").slice(1);
+  document.getElementById(id).classList.add("on");
+</script>
+</body>
+</html>

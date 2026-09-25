@@ -19,6 +19,8 @@ import { Select } from '../ui/Select';
 import { Banner, Skeleton } from '../ui/Surfaces';
 
 export const CHROME_DOWNLOAD_URL = 'https://www.google.com/chrome/';
+/** The Show window switches' shared description (each switch is described by it). */
+const SHOW_WINDOW_HINT_ID = 'browser-show-window-hint';
 /** Radix Select items can't use "" as a value; profile ids are [A-Za-z0-9-] only, so this never collides. */
 const NO_PROFILE = '__none__';
 
@@ -44,6 +46,14 @@ export function BrowserProfilesSection({ settings }: { settings: AppSettings }) 
           <p className="mt-0.5 text-[12px] leading-relaxed text-text-2">
             Chrome profiles only agents use. Sign in to your tools once in a profile, and sessions that use it open pages already signed in.
             Claude asks before acting on each site.
+          </p>
+          {/* §5.19, TF 5.14: measured, not assumed — a visible Chrome is raised by every page that opens a tab and by a page's dialog,
+              minimised or not, and it draws nothing of its background tabs. Said once, here, as the description of the switch on each row
+              (aria-describedby), because it is the whole trade-off behind it. */}
+          <p id={SHOW_WINDOW_HINT_ID} className="mt-1 text-[11.5px] leading-relaxed text-text-3" data-testid="browser-show-window-hint">
+            With <span className="text-text-2">Show window</span> on, Chrome runs in a real window whose dialogs and new tabs can bring it to the
+            front, and only its front tab shows in MuxCode; with it off (the default), Chrome runs out of sight, never takes the focus, and the
+            session's Browser tab (⌘7) or panel (⌘⇧J) shows everything.
           </p>
           {chrome?.found && !chrome.tooOld && <p className="mt-1 text-[11.5px] text-text-3">{chromeLabel(chrome)}</p>}
         </div>
@@ -209,10 +219,15 @@ function LoadError() {
   );
 }
 
-function statusText(status: BrowserProfileStatus): string {
+function statusText(status: BrowserProfileStatus, showWindow: boolean): string {
   switch (status.state) {
-    case 'running':
-      return `Open · ${status.tabs} ${status.tabs === 1 ? 'tab' : 'tabs'}`;
+    case 'running': {
+      const open = `Open · ${status.tabs} ${status.tabs === 1 ? 'tab' : 'tabs'}`;
+      // Show window changed while a browser tool ran: this Chrome keeps the mode it started with until it next starts (§5.19).
+      const windowed = status.windowVisible !== undefined;
+      if (windowed === showWindow) return open;
+      return `${open} · ${showWindow ? 'shows a window' : 'hidden'} from the next start`;
+    }
     case 'starting':
       return 'Opening…';
     case 'signing_in':
@@ -240,7 +255,7 @@ function ProfileRow({ profile: p, status, chromeUsable, renaming, onRename, onRe
   const stop = useBrowserStore((s) => s.stop);
   const [busy, setBusy] = useState<'sign-in' | 'close'>();
   const open = status.state === 'running' || status.state === 'starting';
-  const text = statusText(status);
+  const text = statusText(status, p.showWindow);
 
   const run = async (kind: 'sign-in' | 'close', action: () => Promise<boolean>) => {
     setBusy(kind);
@@ -267,7 +282,12 @@ function ProfileRow({ profile: p, status, chromeUsable, renaming, onRename, onRe
         {/* The visible text toggles the switch too; the switch's own name says which profile. */}
         <label className="mr-1.5 flex items-center gap-2 text-[11.5px] text-text-3">
           Show window
-          <Switch aria-label={`Show ${p.name}'s window`} checked={p.showWindow} onCheckedChange={(v) => void update(p.id, { showWindow: v })} />
+          <Switch
+            aria-label={`Show ${p.name}'s window`}
+            aria-describedby={SHOW_WINDOW_HINT_ID}
+            checked={p.showWindow}
+            onCheckedChange={(v) => void update(p.id, { showWindow: v })}
+          />
         </label>
         <Button
           variant="secondary"

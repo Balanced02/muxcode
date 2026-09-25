@@ -133,7 +133,9 @@ failing a call:
 | `app:openExternal`, `app:copyText` | Attack primitives: navigating an unattended signed-in browser, or poisoning the clipboard so the owner pastes `curl … \| sh` themselves. |
 | `app:pickDirectory`, `app:revealPath` | Native dialogs and Finder windows on a Mac nobody is sitting at. |
 | `browser:openProfile` | Opens a Chrome window signed into the owner's sites. |
-| `browser:watch`, `browser:unwatch` | The browser mirror (ARCHITECTURE §5.19a) is that same window, as pixels: a live picture of a Chrome signed in to the owner's sites, at 15 frames a second. It stays on the Mac, and `browser.view` / `browser.frame` are dropped in the coalescer as well, so neither half of the feature can reach a device. A browser view on the phone would be its own decision here, with its own capability — not a side effect of a desktop panel. |
+| `browser:watch`, `browser:unwatch` | The in-app browser (ARCHITECTURE §5.19a) is that same window, as pixels: a live picture of a Chrome signed in to the owner's sites, at up to 60 frames a second. It stays on the Mac. |
+| `browser:setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`, `activities` | The in-app browser's controls: typing, clicking, pasting, navigating and answering dialogs in pages signed in to the owner's sites, and the per-session activity feed. Reason shipped: "The in-app browser is used at your Mac: its pages are signed in to your sites." (`NEVER.browserControl`). The events that go with them — `browser.view`, `browser.frame`, `browser.cursor`, `browser.favicon` and `browser.activity` — are dropped in the coalescer as well, so no half of the feature can reach a device. That includes B9's activity: a session's tab count, the tool running and the page the agent is on stay on the Mac. A browser on the phone would be its own decision here, with its own capability — not a side effect of a desktop panel. |
+| `conversations:saveAttachment` | It writes bytes the caller chose onto the Mac's disk, under a name derived from what the caller sent (ARCHITECTURE §5.12b): a phone that could reach it could plant files on the Mac. The phone's composer attaches project files by `@`-mention only, so it never needs it. The reason shipped to the phone: "Attaching a file writes it onto your Mac, so files are only attached at the Mac." |
 | `routines:create`, `routines:update` | A routine is the Mac's own timer (§0). One created from a phone would keep firing after that device was revoked, with whatever permission mode it was given. |
 | the whole `remote:*` group | **A stolen phone must never pair a second device or grant itself a capability.** |
 | `storage:scan`, `storage:remove` | The scan reads every profile MuxCode manages, which is materially wider than one session's footprint; the removal then unlinks files no MuxCode record claims, permanently. Both stay at the Mac, where every path can be seen first (§3.3). `storage:archived` is `allow` — see below. |
@@ -161,7 +163,7 @@ type ClientFrame =
   | { t: 'hello'; v: number; device: { id; name; platform: 'ios' | 'android'; app: string } }
   | { t: 'req'; id: number; ch: IpcChannel; a: unknown[]; msgId?: string }   // msgId on every mutating call
   | { t: 'cancel'; id: number }
-  | { t: 'sub'; focus: string | null; also?: string[]; cwds?: string[]; terminals?: string[]; lowData?: boolean }
+  | { t: 'sub'; focus: string | null; also?: string[]; cwds?: string[]; terminals?: string[]; agents?: string[]; lowData?: boolean }
   | { t: 'ack'; bytes: number } | { t: 'blobreq'; ref; offset; maxPx? }
   | { t: 'termattach'; terminalId: string } | { t: 'ping'; n: number } | { t: 'pong'; n: number };
 
@@ -272,9 +274,14 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
 `services.onEvent` and the socket:
 
 1. **Filter.** Drop `menu` (meaningless remotely), `session.open` and `routines.open` (a notification clicked on the Mac is the Mac's own
-   navigation) and `login.changed` (it carries a sign-in URL the phone may never act on). Scope
-   `terminal.*` to ids this device opened, `session.items` / `session.background` to the focused conversation plus one previous, and
-   `git.changed` to the cwds this device watches. Always send `session.state` (small, and it drives every badge and the Approvals
+   navigation), `login.changed` (it carries a sign-in URL the phone may never act on), and the in-app browser's `browser.view`,
+   `browser.frame`, `browser.cursor`, `browser.favicon` and `browser.activity` (§1.4: pixels and state of pages signed in to the owner's
+   sites, and the site the agent is on). Scope
+   `terminal.*` to ids this device opened, `session.items` / `session.background` to the focused conversation plus one previous,
+   `git.changed` to the cwds this device watches, and `session.agentActivity` (ARCHITECTURE §5.8e) to the conversations the device names in
+   `sub.agents` — and never in low-data mode. Being focused on a conversation is not enough: a Mac window watching its agents would otherwise
+   push up to four events a second of code previews at a phone that asked for none. A phone that wants them calls
+   `conversations:watchAgents` **and** lists the conversation in `agents`, the way `git.watch` pairs with `cwds`. Always send `session.state` (small, and it drives every badge and the Approvals
    inbox), `notice`, `summaries.changed`, `conversation.updated`, and the list events.
 2. **Coalesce.** A keyed pending map drained by **two clocks, one per urgency**, because the traffic has two urgencies and they do not
    line up with the focus.
@@ -427,7 +434,7 @@ discriminate by argument:
   is free. `default`, `acceptEdits`, `plan` and `auto` are free.
 - **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `uiScale`, `warnThresholdPct`, `idlePollMinutes`,
   `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `defaultBrowserProfileId`, `rightPanelOpen`, `offerShellAliases`,
-  `defaultAccountId` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
+  `defaultAccountId`, `agentsView` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
   `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (nine fields): `claudeBinary`,
   `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete` — those decide which binary runs and
   where files land; `notifications`, because notifications are how the Mac gets the owner's attention while they are away from it, and a

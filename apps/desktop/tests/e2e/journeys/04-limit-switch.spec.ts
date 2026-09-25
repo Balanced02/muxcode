@@ -60,11 +60,13 @@ test('Mission Control shows the session as limited and the claude-work alert', a
   await clickMenu(app, 'View', 'Mission Control');
   const mission = page.getByTestId('mission-control');
   await expect(mission).toBeVisible();
-  const card = mission.locator(`[data-testid="mission-card"][data-conversation-id="${session.id}"]`);
+  // The inbox (Mission Control's default view) lists it under Needs you as a usage limit on claude-work.
+  const card = mission.locator(`[data-testid="inbox-item"][data-conversation-id="${session.id}"]`);
   await expect(card).toBeVisible();
   await expect(card).toContainText('Berth planner');
-  await expect(card).toContainText(/limit/i);
-  await expect(card).toContainText('claude-work');
+  await expect(card).toContainText(/Limited/);
+  await expect(card).toHaveAttribute('data-kind', 'limit');
+  await expect(card).toHaveAttribute('data-account-id', accounts['claude-work']!.id);
   await expect(page.getByTestId('mission-status')).toContainText(/claude-work limited/);
   await expect(page.getByTestId('sidebar').locator(`[data-session-row="${session.id}"] [data-mark]`)).toHaveAttribute('data-mark', 'limited');
   await shoot(page, w, '02-mission-limited');

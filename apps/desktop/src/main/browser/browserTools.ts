@@ -7,8 +7,8 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { Dialog, Locator, Page } from 'playwright-core';
-import { BROWSER_UPLOAD_PATHS_MESSAGE, siteOf, uploadPaths } from '@shared/browser';
-import type { BrowserSession } from './AgentBrowser';
+import { BROWSER_UPLOAD_PATHS_MESSAGE, hostPortPrefix, isLoopbackHost, siteOf, uploadPaths } from '@shared/browser';
+import { OWNER_ORIGIN_MS, type BrowserSession } from './BrowserSession';
 import type { McpContent, McpTool, McpToolResult } from './mcpServer';
 
 export const SNAPSHOT_MAX_CHARS = 60_000;
@@ -27,9 +27,26 @@ export const BROWSER_INSTRUCTIONS = [
   '(click, type, select_option, hover). Take a screenshot when the layout or visuals matter. The user sees each site you act on and approves',
   "it once. upload_file only takes files inside the session's project folder.",
   'Never enter passwords or payment details; ask the user to sign in themselves.',
+  'The user shares this browser: they can watch and use it in MuxCode and open their own tabs (tabs lists them, and the tab they are',
+  'viewing). Notes at the top of a result say what they changed.',
 ].join(' ');
 
 const OPEN_A_WEB_PAGE = 'Open a web page first with navigate or open_tab (with a url).';
+/** The owner closed the tab the agent was working in (§5.19a): it is told, never moved to another tab silently. */
+export const LOST_TAB = 'The user closed the tab you were working in. Use tabs and select_tab, or navigate / open_tab.';
+export const USER_TABS_ONLY = `${OPEN_A_WEB_PAGE} The user's own tabs are listed by tabs; select_tab one to work in it.`;
+export const TABS_CHANGED = 'The user opened or closed tabs since you last listed them, so tab numbers may have changed. Call tabs, then try again.';
+export const USER_DIALOG_WAIT = 'Not done: the user has a dialog open on this tab; they answer it in MuxCode.';
+export const USER_DIALOG_REFUSED = "That dialog came from the user's own action in the browser; they answer it in MuxCode.";
+/** A "Leave site?" on a tab the owner opened: theirs to answer, whoever's action raised it. */
+export const USER_LEAVE_REFUSED = 'That “Leave site?” dialog is on a tab the user opened; only they can answer it, in MuxCode.';
+export const USER_LEAVE_WAITING = 'Not done: this tab was opened by the user and has unsaved changes. A “Leave site?” dialog is waiting for them in MuxCode; the page is left only if they choose Leave. Ask them, or work in your own tab (open_tab).';
+export const USER_STAYED = 'Not done: the user chose to stay on this page (a “Leave site?” dialog on a tab they opened).';
+/** How long an agent action waits for the owner to answer a "Leave site?" on their tab before saying it waits for them. */
+export const LEAVE_CONFIRM_WAIT_MS = 15_000;
+export const navigatedMidCall = (url: string) => `Not done: the user navigated this tab while the call ran (now ${url}). Call it again.`;
+/** Tools that hand page content back: the owner navigating their tab mid-call voids the result (the site check ran when it started). */
+const CONTENT_TOOLS: ReadonlySet<string> = new Set(['snapshot', 'screenshot', 'evaluate', 'console', 'wait_for']);
 
 type Args = Record<string, unknown>;
 
@@ -58,35 +75,52 @@ const REF_SCHEMA = { type: 'string', description: 'The element ref from the late
 const ELEMENT_SCHEMA = { type: 'string', description: 'A short description of the element, for the user (e.g. "Save button").' } as const;
 
 const dialogLine = (dialog: Dialog) => `A ${dialog.type()} dialog is open: “${dialog.message()}”. Answer it with handle_dialog.`;
+/** A dialog the owner's own action opened: theirs to answer, and its text is not the agent's to read (§5.19a). */
+const USER_DIALOG_LINE = 'The user has a dialog open on this tab; they answer it in MuxCode.';
+
+/** A "Leave site?" the owner answers on a tab they opened, whoever's action raised it (BrowserSession). */
+const isOwnerLeave = (session: BrowserSession, page: Page, dialog: Dialog): boolean =>
+  dialog.type() === 'beforeunload' && session.openedByOf(page) === 'user';
+
+/** The line for a tab's open dialog, by whose action opened it. */
+function openDialogLine(session: BrowserSession, page: Page): string | undefined {
+  const entry = session.dialogEntry(page);
+  if (!entry) return undefined;
+  if (entry.from === 'user' && isOwnerLeave(session, page, entry.dialog)) return USER_LEAVE_WAITING;
+  return entry.from === 'user' ? USER_DIALOG_LINE : dialogLine(entry.dialog);
+}
 
 /** "Page: <title> — <url>", plus an open dialog (the page can't be asked for its title while that shows). */
 async function pageLine(session: BrowserSession, page: Page): Promise<string> {
-  const dialog = session.dialogOf(page);
+  const dialog = openDialogLine(session, page);
   const title = dialog ? '' : await page.title().catch(() => '');
   const lines = [`Page: ${title ? `${title} — ` : ''}${page.url()}`];
-  if (dialog) lines.push(dialogLine(dialog));
+  if (dialog) lines.push(dialog);
   return lines.join('\n');
 }
 
-/** Loopback hosts, which get http:// when the scheme is left out (a local dev server rarely has TLS). */
-const LOOPBACK_HOST = /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost|127(\.\d{1,3}){3}|\[::1\])$/i;
-
+/** An http(s) URL for what the agent passed: a host without a scheme gets http:// on loopback (a local dev server rarely has TLS). */
 function webUrl(url: string): string {
   const trimmed = url.trim();
-  // "localhost:3000" and "app.example.com:8443/path" are a host and a port, not a "localhost:" scheme.
-  const hostPort = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+):\d{1,5}(?:[/?#]|$)/i.test(trimmed);
+  // "localhost:3000" and "app.example.com:8443/path" are a host and a port, not a "localhost:" scheme (the address bar reads it the same, D16).
+  const hostPort = hostPortPrefix(trimmed);
   let withScheme = trimmed;
   if (hostPort || !/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
     const host = /^(\[[^\]]*\]|[^/?#:]*)/.exec(trimmed)?.[1] ?? '';
-    withScheme = `${LOOPBACK_HOST.test(host) ? 'http' : 'https'}://${trimmed}`;
+    withScheme = `${isLoopbackHost(host) ? 'http' : 'https'}://${trimmed}`;
   }
   if (!siteOf(withScheme)) throw new Error(`Only web pages (http and https) can be opened: ${url}`);
   return withScheme;
 }
 
-/** The session's current tab when it is a web page (a page tool never opens a tab). */
+/**
+ * The session's current tab when it is a web page (a page tool never opens a tab). After the owner closed the agent's tab there is none,
+ * and the agent is told so rather than moved to another tab; a tab the owner opened is never taken implicitly (B5).
+ */
 function webPage(session: BrowserSession): Page {
   const page = session.currentPage();
+  if (!page && session.lostTabToOwner) throw new Error(LOST_TAB);
+  if (!page && session.openPages().length > 0) throw new Error(USER_TABS_ONLY);
   if (!page || !siteOf(page.url())) throw new Error(OPEN_A_WEB_PAGE);
   return page;
 }
@@ -101,19 +135,39 @@ function refLocator(page: Page, ref: unknown): Locator {
  * Runs a page action that may open an alert, confirm or prompt: the action waits for the dialog's answer, so the call returns as soon as one
  * opens (pageLine then says so and handle_dialog answers it; the action finishes by itself after that). A page loading with an alert in it
  * is the same: its navigation waits for the answer.
+ *
+ * A "Leave site?" the agent's action raised on its own tab was accepted already (BrowserSession). One on a tab the OWNER opened is theirs
+ * too: the action waits up to LEAVE_CONFIRM_WAIT_MS for their answer in MuxCode — Leave lets it finish (measured on Chrome 153: the
+ * navigation then completes), Stay ends it with USER_STAYED (a goto rejects with net::ERR_ABORTED, a click resolves) — and otherwise returns
+ * with the dialog still open, which pageLine reports (USER_LEAVE_WAITING). The action still finishes if they choose Leave later.
  */
-async function withDialog(page: Page, action: () => Promise<unknown>): Promise<void> {
+async function withDialog(session: BrowserSession, page: Page, action: () => Promise<unknown>): Promise<void> {
   let listener: ((d: Dialog) => void) | undefined;
-  const opened = new Promise<'dialog'>((resolve) => {
+  const opened = new Promise<{ kind: 'dialog' } | { kind: 'leave'; dialog: Dialog }>((resolve) => {
     listener = (d: Dialog) => {
-      if (d.type() !== 'beforeunload') resolve('dialog');
+      if (d.type() !== 'beforeunload') resolve({ kind: 'dialog' });
+      // The session's listener ran first (it was added when the tab joined): it kept this one for the owner.
+      else if (session.dialogEntry(page)?.dialog === d && isOwnerLeave(session, page, d)) resolve({ kind: 'leave', dialog: d });
     };
     page.on('dialog', listener);
   });
   const done = action();
   try {
-    const first = await Promise.race([done.then(() => 'done' as const), opened]);
-    if (first === 'dialog') done.catch(() => undefined);
+    const first = await Promise.race([done.then(() => ({ kind: 'done' as const })), opened]);
+    if (first.kind === 'dialog') done.catch(() => undefined);
+    if (first.kind !== 'leave') return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      done.then(() => 'done' as const, (e: unknown) => ({ error: e })),
+      new Promise<'waiting'>((resolve) => { timer = setTimeout(() => resolve('waiting'), LEAVE_CONFIRM_WAIT_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (outcome === 'waiting') {
+      done.catch(() => undefined);   // still open: the caller's pageLine says the user must confirm
+      return;
+    }
+    if (session.ownerAnswerOf(first.dialog) === false) throw new Error(USER_STAYED);
+    if (outcome !== 'done') throw outcome.error;
   } finally {
     if (listener) page.off('dialog', listener);
   }
@@ -161,8 +215,8 @@ async function act(session: BrowserSession, page: Page, action: () => Promise<un
   };
   page.on('popup', onPopup);
   try {
-    await withDialog(page, action);
-    if (session.dialogOf(page)) return [await pageLine(session, page)];
+    await withDialog(session, page, action);
+    if (session.dialogEntry(page)) return [await pageLine(session, page)];
     if (!popup && counter && counter.count > before) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, NEW_TAB_WAIT_MS);
@@ -228,8 +282,10 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: () => undefined,
     async run(session) {
       const tabs = await session.tabs();
+      session.markTabsSeen();
       if (!tabs.length) return ok('No tabs are open. Use navigate or open_tab to open a page.');
-      return ok(...tabs.map((t) => `${t.current ? '*' : ' '} ${t.index}: ${t.title || '(untitled)'} — ${t.url}`));
+      return ok(...tabs.map((t) => `${t.current ? '*' : ' '} ${t.index}: ${t.title || '(untitled)'} — ${t.url}`
+        + `${t.openedBy === 'user' ? ' (opened by the user)' : ''}${t.viewing ? ' (the user is viewing it)' : ''}`));
     },
   },
   {
@@ -248,13 +304,13 @@ export const BROWSER_TOOLS: ToolDef[] = [
       if (action) {
         const page = webPage(session);
         const options = { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS } as const;
-        await withDialog(page, () => (action === 'back' ? page.goBack(options) : action === 'forward' ? page.goForward(options) : page.reload(options)));
+        await withDialog(session, page, () => (action === 'back' ? page.goBack(options) : action === 'forward' ? page.goForward(options) : page.reload(options)));
         return ok(await pageLine(session, page));
       }
       if (!str(args.url)) throw new Error('Pass a url, or an action: back, forward or reload.');
       const url = webUrl(str(args.url));   // before a tab (or Chrome) opens for it
       const page = await session.page();
-      await withDialog(page, () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS }));
+      await withDialog(session, page, () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS }));
       return ok(await pageLine(session, page));
     },
   },
@@ -267,7 +323,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     async run(session, args) {
       const url = str(args.url) ? webUrl(str(args.url)) : undefined;
       const page = await session.openTab();
-      if (url) await withDialog(page, () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS }));
+      if (url) await withDialog(session, page, () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS }));
       return ok(await pageLine(session, page));
     },
   },
@@ -279,6 +335,8 @@ export const BROWSER_TOOLS: ToolDef[] = [
     annotations: { title: 'Switch tab' },
     siteFor: () => undefined,
     async run(session, args) {
+      // Tab numbers the owner changed since the agent last listed them could point at another tab: refused until it lists them again.
+      if (session.tabsChangedByUser()) throw new Error(TABS_CHANGED);
       // Deliberately no `bringToFront()`: this makes the tab current for the SESSION, and every tool works on a tab that is neither
       // Chrome's active one nor in a visible window. Raising it would take the owner's focus mid-turn (§5.19).
       const page = session.selectTab(num(args.index) ?? -1);
@@ -292,6 +350,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     annotations: { title: 'Close a tab', destructiveHint: false },
     siteFor: () => undefined,
     async run(session, args) {
+      if (num(args.index) !== undefined && session.tabsChangedByUser()) throw new Error(TABS_CHANGED);
       await session.closeTab(num(args.index));
       const tabs = await session.tabs();
       return ok('Closed the tab.', tabs.length ? `${tabs.length} tab${tabs.length === 1 ? '' : 's'} left.` : 'No tabs are open.');
@@ -453,9 +512,12 @@ export const BROWSER_TOOLS: ToolDef[] = [
     onPage,
     async run(session, args) {
       const page = webPage(session);
-      const shot = str(args.ref)
-        ? await refLocator(page, args.ref).screenshot({ type: 'jpeg', quality: 80, timeout: ACTION_TIMEOUT_MS })
-        : await page.screenshot({ type: 'jpeg', quality: 80, fullPage: args.fullPage === true, timeout: ACTION_TIMEOUT_MS });
+      // CSS pixels always: a headless Chrome renders at the Mac's display scale (chrome.ts), and a 1000×700 page would otherwise come
+      // back as 2000×1400 (TF 5.14 [E]).
+      // Never alongside a screenshot of the in-app browser's own (BrowserSession.agentScreenshot): together they leave the page's size wrong.
+      const shot = await session.agentScreenshot(page, () => (str(args.ref)
+        ? refLocator(page, args.ref).screenshot({ type: 'jpeg', quality: 80, scale: 'css', timeout: ACTION_TIMEOUT_MS })
+        : page.screenshot({ type: 'jpeg', quality: 80, scale: 'css', fullPage: args.fullPage === true, timeout: ACTION_TIMEOUT_MS })));
       return { content: [text(await pageLine(session, page)), { type: 'image', data: shot.toString('base64'), mimeType: 'image/jpeg' }] };
     },
   },
@@ -498,7 +560,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
       const page = webPage(session);
       if (!str(args.expression).trim()) throw new Error('An expression is required.');
       let value: unknown;
-      await withDialog(page, async () => {
+      await withDialog(session, page, async () => {
         // An indirect eval runs the source in the page's global scope, statement lists ("a; b") included; Playwright's own evaluate of a
         // string would hand back a function uncalled.
         value = await page.evaluate(async (source: string) => {
@@ -506,7 +568,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
           return typeof result === 'function' ? await (result as () => unknown)() : result;
         }, str(args.expression));
       });
-      if (session.dialogOf(page)) return ok('The script opened a dialog before it finished.', await pageLine(session, page));
+      if (session.dialogEntry(page)) return ok('The script opened a dialog before it finished.', await pageLine(session, page));
       let out: string;
       try {
         out = value === undefined ? 'undefined' : JSON.stringify(value, null, 2) ?? String(value);
@@ -566,8 +628,10 @@ export const BROWSER_TOOLS: ToolDef[] = [
     onPage,
     async run(session, args) {
       const page = webPage(session);
-      const dialog = session.dialogOf(page);
-      if (!dialog) throw new Error('No dialog is open in the current tab.');
+      const entry = session.dialogEntry(page);
+      if (!entry) throw new Error('No dialog is open in the current tab.');
+      if (entry.from === 'user') throw new Error(isOwnerLeave(session, page, entry.dialog) ? USER_LEAVE_REFUSED : USER_DIALOG_REFUSED);
+      const dialog = entry.dialog;
       session.clearDialog(page);
       try {
         if (args.accept === true) await dialog.accept(str(args.promptText) || undefined);
@@ -603,17 +667,55 @@ export function browserToolSite(tool: string, args: Args, session: BrowserSessio
 export async function runBrowserTool(session: BrowserSession, tool: string, args: Args = {}, ctx: BrowserToolContext = {}): Promise<McpToolResult> {
   const def = byName.get(tool);
   if (!def) return { content: [text(`Unknown browser tool: ${tool}`)], isError: true };
+  // The viewer shows the owner that a tool runs, and follows the agent's tab (§5.19a) — in parallel: nothing here waits for it.
+  session.agentBegin(tool);
+  const onTab = session.currentPage();
+  const navMark = onTab ? session.navMark(onTab) : 0;
+  const startedAt = session.agentStartedAt;
+  const siteAtStart = onTab ? siteOf(onTab.url()) : undefined;
   try {
-    if (def.onPage?.(args) && tool !== 'handle_dialog') {
-      // A tab showing a dialog runs no script until it is answered: every other page call would only time out.
-      const page = webPage(session);
-      if (session.dialogOf(page)) return ok("Not done: answer the page's dialog first.", await pageLine(session, page));
+    let result: McpToolResult;
+    try {
+      // A tab showing a dialog runs no script until it is answered: every other page call would only time out. A navigate to a URL is
+      // held too while the user's dialog is open on the current tab (a "Leave site?" there is theirs to answer).
+      const checked = def.onPage?.(args) && tool !== 'handle_dialog' ? webPage(session)
+        : tool === 'navigate' ? session.currentPage() : undefined;
+      const entry = checked ? session.dialogEntry(checked) : undefined;
+      if (checked && entry && (entry.from === 'user' || def.onPage?.(args))) {
+        return withNotices(session, entry.from === 'user' && isOwnerLeave(session, checked, entry.dialog)
+          ? ok(USER_LEAVE_WAITING, `Page: ${checked.url()}`)
+          : entry.from === 'user'
+            ? ok(USER_DIALOG_WAIT, await pageLine(session, checked))
+            : ok("Not done: answer the page's dialog first.", await pageLine(session, checked)));
+      }
+      result = await def.run(session, args, ctx);
+    } catch (e) {
+      const message = e instanceof Error ? e.message.split('\n')[0]!.replace(/^[a-zA-Z.]+: /, '') : String(e);
+      const page = session.currentPage();
+      const dialog = page && message !== USER_DIALOG_REFUSED && message !== USER_LEAVE_REFUSED ? openDialogLine(session, page) : undefined;
+      result = { content: [text(dialog ? `${message}\n${dialog}` : message)], isError: true };
     }
-    return await def.run(session, args, ctx);
-  } catch (e) {
-    const message = e instanceof Error ? e.message.split('\n')[0]!.replace(/^[a-zA-Z.]+: /, '') : String(e);
-    const page = session.currentPage();
-    const dialog = page && session.dialogOf(page);
-    return { content: [text(dialog ? `${message}\n${dialogLine(dialog)}` : message)], isError: true };
+    // The owner navigated the tab while a content-returning call ran: what it read may be a site the agent was never approved for, so
+    // the content is dropped and the agent asked to call again (the site check then runs on the new page). The owner's toolbar says so
+    // itself (navMark); a link they clicked does not, so a tab they touched just before or during the call that ends on another site
+    // counts too (their click's navigation can commit after the call's site check ran).
+    const siteNow = onTab && !onTab.isClosed() ? siteOf(onTab.url()) : undefined;
+    const ownerMoved = !!onTab && (session.ownerNavigatedSince(onTab, navMark)
+      || (siteNow !== siteAtStart && session.ownerTouchedSince(onTab, startedAt - OWNER_ORIGIN_MS)));
+    if (CONTENT_TOOLS.has(tool) && onTab && ownerMoved) {
+      result = ok(navigatedMidCall(onTab.isClosed() ? 'closed' : onTab.url()));
+    }
+    return withNotices(session, result);
+  } finally {
+    session.agentEnd();
   }
+}
+
+/** The owner's notes since the agent's last call ("the user navigated…", "…closed the tab…"), at the top of the result, errors too. */
+function withNotices(session: BrowserSession, result: McpToolResult): McpToolResult {
+  const notes = session.takeNotices();
+  if (!notes.length) return result;
+  const [first, ...rest] = result.content;
+  if (first?.type === 'text') return { ...result, content: [{ ...first, text: `${notes.join('\n')}\n${first.text}` }, ...rest] };
+  return { ...result, content: [text(notes.join('\n')), ...result.content] };
 }

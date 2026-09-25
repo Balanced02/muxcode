@@ -1,5 +1,6 @@
 import { ArrowUp, ChevronRight, CircleAlert, FileCode, Hourglass, ImageIcon, Info, RotateCcw, ScrollText, TriangleAlert } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { attachmentLabel } from '@shared/attachments';
 import type { ChatItem } from '@shared/chat';
 import type { TaskItem } from '@shared/models';
 import { cn } from '../../../lib/cn';
@@ -9,7 +10,7 @@ import { useSummary } from '../../../state/projectsStore';
 import { Markdown } from '../../ui/Markdown';
 import { ClaudeMark } from '../../ui/Surfaces';
 import type { TranscriptBlock, TurnPart } from './blocks';
-import { basename, parsePrompt } from './mentions';
+import { parsePrompt } from './mentions';
 import { useNow, useSessionChat } from './SessionContext';
 import { TaskChecklist } from './TaskChecklist';
 import { BashOutputCard, ToolDiffCard } from './ToolBlocks';
@@ -47,7 +48,7 @@ export function FileChip({ path, icon: Icon = FileCode, label }: { path: string;
       title={path}
     >
       <Icon size={11} strokeWidth={2} aria-hidden className="shrink-0 text-text-3" />
-      <span className="truncate">{label ?? basename(path)}</span>
+      <span className="truncate">{label ?? attachmentLabel(path)}</span>
     </span>
   );
 }

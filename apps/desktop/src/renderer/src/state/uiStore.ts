@@ -27,7 +27,7 @@ export const PANE_SIZES = {
   sidebar: { min: 200, max: 420, default: 248, collapseBelow: 160 },
   rightPanel: { min: 280, max: 640, default: 360, collapseBelow: 220 },
   terminalDock: { min: 120, max: '75%', default: 336 },
-  browserDock: { min: 120, max: '75%', default: 300 },
+  browserDock: { min: 180, max: '75%', default: 300 },   // 180: the in-app browser's header, toolbar and a usable page (§6.14)
   listPreview: { min: 220, max: 520, default: 300 },
 } as const;
 /** R2: the main column is never narrower than this; the right panel hides first, then the sidebar. */

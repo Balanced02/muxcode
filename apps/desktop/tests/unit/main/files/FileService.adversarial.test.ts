@@ -156,9 +156,15 @@ describe('gitignore sources', () => {
     const g = new GitService({ baseEnv });
     fx.write(repo, 'notes.swp', 's\n');
     const fs = new FileService({ git: g });
-    const root = (await fs.list(repo)).map((e) => e.path);
-    expect(root).toEqual(['src', '.gitignore', 'important.log', 'keep.log']);
-    expect((await fs.list(repo, 'src')).map((e) => e.path)).toEqual(['src/.gitignore', 'src/app.ts']);
+    // Everything on disk is listed; what git ignores is marked, and every source of ignore rules decides that mark. A tracked file
+    // matching a pattern (keep.log) is not ignored — git tracks it — and a negated one (important.log) is not either.
+    const tagged = (es: { path: string; ignored?: boolean }[]) => es.map((e) => (e.ignored ? `${e.path} (ignored)` : e.path));
+    expect(tagged(await fs.list(repo))).toEqual([
+      'src', '.gitignore', 'debug.log (ignored)', 'important.log', 'keep.log', 'local-only.txt (ignored)', 'notes.swp (ignored)',
+    ]);
+    expect(tagged(await fs.list(repo, 'src'))).toEqual(['src/generated (ignored)', 'src/.gitignore', 'src/app.ts']);
+    // Inside an ignored folder, everything is ignored too: `--directory` reports the folder, never its contents one by one.
+    expect(tagged(await fs.list(repo, 'src/generated'))).toEqual(['src/generated/out.ts (ignored)']);
     const all = (await fs.search(repo, 'o', 100)).map((e) => e.path);
     expect(all).not.toContain('src/generated/out.ts');
     expect(all).not.toContain('local-only.txt');

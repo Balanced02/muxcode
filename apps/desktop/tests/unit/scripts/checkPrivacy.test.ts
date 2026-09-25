@@ -23,8 +23,33 @@ const NOREPLY_EMAIL = ['maintainer', 'users.noreply.github.com'].join('@');
 // Built at run time so the literal address is not in this file: the check would (rightly) flag it, and no real address belongs here.
 const PERSONAL_EMAIL = ['someone.real', 'mail.invalid'].join('@');
 const LOWER_HOME = ['/users', 'bob', 'notes.txt'].join('/');
+// A Windows home path the way a glTF JSON chunk holds it: each backslash written as the two-character escape \\.
+const WINDOWS_HOME_IN_JSON = ['C:', 'Users', 'bob', 'wood.png'].join('\\\\');
 
 const dirs: string[] = [];
+
+/**
+ * A glTF binary (glTF 2.0 §4.4): the 12-byte header, the JSON chunk padded with spaces to 4 bytes, and a BIN chunk
+ * when `bin` is given. `json` is the chunk's text as written, so a test can hand it escapes an exporter would write.
+ */
+function glb(json: string, bin?: Buffer): Buffer {
+  const chunk = (data: Buffer, type: number, pad: number) => {
+    const body = Buffer.concat([data, Buffer.alloc((4 - (data.length % 4)) % 4, pad)]);
+    const head = Buffer.alloc(8);
+    head.writeUInt32LE(body.length, 0);
+    head.writeUInt32LE(type, 4);
+    return Buffer.concat([head, body]);
+  };
+  const chunks = [chunk(Buffer.from(json, 'utf8'), 0x4e4f534a, 0x20)];
+  if (bin) chunks.push(chunk(bin, 0x004e4942, 0));
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x46546c67, 0); // "glTF"
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + chunks.reduce((n, c) => n + c.length, 0), 8);
+  return Buffer.concat([header, ...chunks]);
+}
+const gltfJson = (nodeName: string, extra = '') =>
+  `{"asset":{"version":"2.0","generator":"fixture"},"nodes":[{"name":"${nodeName}"}]${extra}}`;
 
 afterAll(async () => {
   await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
@@ -32,7 +57,7 @@ afterAll(async () => {
 
 /** A temp directory holding a copy of the script plus the given files. `.personal-denylist` is written unless null. */
 async function fixture(
-  files: Record<string, string>,
+  files: Record<string, string | Buffer>,
   denylist: string | null = `${TERM}\n`,
   prefix = 'muxcode-privacy-',
 ): Promise<string> {
@@ -191,6 +216,64 @@ describe('what the scan leaves out', () => {
   });
 });
 
+describe('glTF binaries', () => {
+  it('scans a .glb through its JSON chunk instead of skipping it as binary', async () => {
+    const ok = await fixture({ 'assets/desk.glb': glb(gltfJson('Desk'), Buffer.alloc(64)) });
+    const clean = run(ok);
+    expect(clean.status).toBe(0);
+    expect(clean.out).not.toContain('desk.glb'); // neither skipped nor a finding
+
+    const bad = await fixture({ 'assets/desk.glb': glb(gltfJson(`${TERM} desk`), Buffer.alloc(64)) });
+    const { status, out } = run(bad);
+    expect(status).toBe(1);
+    expect(out).toContain('assets/desk.glb (glTF JSON)');
+    expect(out).toContain('[denylist]');
+    expect(out).not.toContain(TERM);
+  });
+
+  it('decodes the JSON strings, so an escaped name or a Windows path cannot slip past', async () => {
+    // Blender's exporter writes JSON with Python's default ensure_ascii: a non-ASCII name arrives as \u escapes. The
+    // term below is written with its first letter escaped, as such a name would be; the raw text never contains it.
+    const escaped = `\\u${TERM.charCodeAt(0).toString(16).padStart(4, '0')}${TERM.slice(1)}`;
+    const dir = await fixture({ 'assets/desk.glb': glb(gltfJson(escaped)) });
+    const { status, out } = run(dir);
+    expect(status).toBe(1);
+    expect(out).toContain('[denylist]');
+
+    const win = await fixture({ 'assets/desk.glb': glb(gltfJson('Desk', `,"images":[{"uri":"${WINDOWS_HOME_IN_JSON}"}]`)) });
+    const res = run(win);
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('[home path]');
+    expect(res.out).not.toContain('bob');
+
+    // JSON.parse keeps the last of two equal keys, but the first one's bytes still ship in the file.
+    const dup = await fixture({ 'assets/desk.glb': glb(`{"asset":{"version":"2.0"},"nodes":[{"name":"${escaped}","name":"Desk"}]}`) });
+    expect(run(dup).status).toBe(1);
+  });
+
+  it('reports a .glb it cannot read as a finding, not a skip', async () => {
+    const notGltf = await fixture({ 'assets/desk.glb': Buffer.from([0, 1, 2, 3, 0, 0, 0, 0]) });
+    const a = run(notGltf);
+    expect(a.status).toBe(1);
+    expect(a.out).toContain('[unreadable glb]');
+
+    const brokenJson = await fixture({ 'assets/desk.glb': glb(`{"nodes":[{"name":"${TERM}"`) });
+    const b = run(brokenJson);
+    expect(b.status).toBe(1);
+    expect(b.out).toContain('[unreadable glb]');
+    expect(b.out).not.toContain(TERM);
+  });
+
+  it('reads the JSON chunk of a .glb whose vertex data is over the size cap', async () => {
+    const big = glb(gltfJson(`${TERM} desk`), Buffer.alloc(8 * 1024 * 1024 + 16));
+    const dir = await fixture({ 'assets/desk.glb': big });
+    const { status, out } = run(dir);
+    expect(status).toBe(1);
+    expect(out).toContain('[denylist]');
+    expect(out).not.toMatch(/desk\.glb\s+\(over/);
+  });
+});
+
 describe('the git passes', () => {
   it('catches an identity that matches the denylist without printing it', async () => {
     const dir = await fixture({ 'README.md': 'clean prose\n' });
@@ -249,6 +332,20 @@ describe('the git passes', () => {
     const fast = run(dir, ['--worktree-only']);
     expect(fast.status).toBe(0);
     expect(fast.out).toContain('--worktree-only');
+  });
+
+  it('reads the JSON chunk of a .glb that was committed and then deleted', async () => {
+    const dir = await fixture({ 'README.md': 'clean prose\n', 'assets/desk.glb': glb(gltfJson(`${TERM} desk`)) });
+    scratchRepo(dir);
+    commitAll(dir, 'first commit');
+    git(dir, ['rm', '-q', 'assets/desk.glb']);
+    commitAll(dir, 'drop the model');
+
+    const { status, out } = run(dir);
+    expect(status).toBe(1);
+    expect(out).toContain('history assets/desk.glb');
+    expect(out).toContain('[denylist]');
+    expect(out).not.toContain(TERM);
   });
 
   it('catches a deleted file name and a commit message, and skips gitignored files', async () => {

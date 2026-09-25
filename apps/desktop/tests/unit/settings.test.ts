@@ -20,6 +20,8 @@ describe('settings defaults (§5.1c)', () => {
       remoteEnabled: false, remotePort: REMOTE_DEFAULT_PORT,
       // All three events on, badge on, Glass / Tink (§5.8b).
       notifications: { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' },
+      // The Agents tab opens on the phase graph (DESIGN §6.1 "Agents view styles").
+      agentsView: 'graph',
     });
     expect(d.notifications).toEqual(NOTIFICATION_DEFAULTS);
     expect('defaultAccountId' in d).toBe(false);
@@ -130,6 +132,17 @@ describe('settings defaults (§5.1c)', () => {
     for (const bad of ['bypassPermissions', 'dontAsk', 'manual', 'Default', 3, null, {}]) {
       expect(migrateSettings({ defaultPermissionMode: bad }, d).defaultPermissionMode).toBe('default');
     }
+  });
+
+  it('agentsView (DESIGN §6.1): graph, office or list; default graph; anything else falls back; undefined clears it to graph', () => {
+    const d = defaultSettings(HOME, () => false);
+    expect(d.agentsView).toBe('graph');
+    for (const v of ['graph', 'office', 'list'] as const) expect(migrateSettings({ agentsView: v }, d).agentsView).toBe(v);
+    for (const bad of ['Graph', 'office3d', 'night-shift', '', 1, true, null, {}, ['list']]) {
+      expect(migrateSettings({ agentsView: bad }, d).agentsView).toBe('graph');
+    }
+    const set = migrateSettings({ agentsView: 'list' }, d);
+    expect(migrateSettings({ ...set, agentsView: undefined }, d).agentsView).toBe('graph');
   });
 
   it('claudeInChrome (TF 5.13): a boolean, default false, clearable', () => {

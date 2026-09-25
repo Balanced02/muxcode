@@ -8,6 +8,15 @@
 //      A string that was committed and later deleted still ships with a clone, so the working tree alone
 //      says nothing about what a push would carry. Skip this pass with --worktree-only for a fast local loop.
 //
+// Binary files are skipped (and listed as skipped), with one exception: a glTF binary (.glb) is scanned through its
+// JSON chunk, which is where a 3D export keeps its text — node, mesh and material names, `extras`, and image URIs that
+// an exporter can fill with an absolute /Users/<name>/… path. The rules run over the chunk's strings DECODED, not its
+// raw text: Blender writes the chunk with Python's json.dumps defaults, so a non-ASCII name arrives as \u escapes and a
+// Windows path with doubled backslashes, and neither would match. In the working tree only the header and the JSON
+// chunk are read, so the size cap never applies to a .glb there (the history pass still skips any blob over the cap,
+// and lists it). A .glb whose JSON chunk is missing or does not parse is a finding, not a skip: the check cannot vouch
+// for it.
+//
 // Rules, applied to every scanned string:
 //   - substrings from .personal-denylist (local-only, gitignored, one case-insensitive entry per line), plus a few
 //     entries seeded from this machine's user, home directory and host names, so a fresh clone with no denylist
@@ -24,7 +33,7 @@
 //   MUXCODE_DENYLIST_FILE=<path>   read the denylist from <path> instead of <repo>/.personal-denylist
 // Exit codes: 0 clean, 1 findings, 2 the check could not run (no denylist, unknown flag).
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -56,6 +65,49 @@ const RULE_EXEMPTIONS = [{ path: /^package-lock\.json$/, rules: new Set(['email'
 const MAX_BYTES = 8 * 1024 * 1024;
 // Scanned even when the first bytes hold a NUL: source, docs, and designs.pen, which is part binary but holds text.
 const TEXT_EXT = /\.(?:[cm]?[jt]sx?|json|md|css|html|ya?ml|txt|sh|pen)$/i;
+
+// glTF binary layout (glTF 2.0 §4.4): a 12-byte header (magic "glTF", version, total length), then chunks of
+// [u32 length][u32 type][bytes]. The first chunk must be JSON; the BIN chunk after it is vertex data, never text.
+const GLB_EXT = /\.glb$/i;
+const GLB_MAGIC = 0x46546c67; // "glTF", little-endian
+const GLB_CHUNK_JSON = 0x4e4f534a; // "JSON", little-endian
+
+// A JSON string token. Matched left to right over text that parses as JSON, it finds exactly the document's strings.
+const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
+
+/**
+ * Every string token in a .glb's JSON chunk, keys included, decoded and one per line; null when the bytes are not a
+ * glTF binary whose JSON chunk parses. The tokens come from the text, not from the parsed object: JSON.parse keeps only
+ * the last of two equal keys, and the first one's bytes ship all the same. `buf` needs to hold the header and the JSON
+ * chunk; the BIN chunk may be cut off.
+ */
+function glbText(buf) {
+  if (buf.length < 20 || buf.readUInt32LE(0) !== GLB_MAGIC) return null;
+  const length = buf.readUInt32LE(12);
+  if (buf.readUInt32LE(16) !== GLB_CHUNK_JSON || 20 + length > buf.length) return null;
+  const raw = buf.toString('utf8', 20, 20 + length);
+  try {
+    JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return (raw.match(JSON_STRING) ?? []).map((token) => JSON.parse(token)).join('\n');
+}
+
+/** The header and JSON chunk of a .glb on disk, never its BIN chunk (vertex data holds no text). At most MAX_BYTES. */
+function readGlbHead(abs, size) {
+  const fd = openSync(abs, 'r');
+  try {
+    const head = Buffer.alloc(Math.min(20, size));
+    readSync(fd, head, 0, head.length, 0);
+    if (head.length < 20) return head;
+    // A JSON chunk longer than the cap reads short, and glbText then reports the file as unreadable.
+    const buf = Buffer.alloc(Math.min(20 + head.readUInt32LE(12), size, MAX_BYTES));
+    return buf.subarray(0, readSync(fd, buf, 0, buf.length, 0));
+  } finally {
+    closeSync(fd);
+  }
+}
 
 const ALLOWED_HOME_NAMES = new Set(['alex', 'runner', 'user', 'username', 'you', 'example', 'shared', 'name', 'me']);
 // users.noreply.github.com is deliberately absent: that is the shape of the owner's own commit address, and the
@@ -296,6 +348,18 @@ function scanFile(abs, rel) {
     scannedFiles += 1;
     return;
   }
+  if (GLB_EXT.test(rel)) {
+    const text = glbText(readGlbHead(abs, size));
+    if (text === null) {
+      addFinding(rel, 'unreadable glb', 'no glTF JSON chunk that parses, so its names and URIs cannot be checked');
+      return;
+    }
+    scannedFiles += 1;
+    for (const f of scanText(text, `${rel} (glTF JSON)`, { withLines: false, skipRules: rulesSkippedFor(rel) })) {
+      addFinding(f.where, f.kind, f.detail);
+    }
+    return;
+  }
   if (size > MAX_BYTES) {
     skipped.push({ rel, reason: `over ${MAX_BYTES / 1024 / 1024} MiB` });
     return;
@@ -461,6 +525,18 @@ if (insideRepo && !worktreeOnly) {
       const content = buf.subarray(start, start + size);
       off = start + size + 1; // objects are separated by a newline
       const path = pathOf.get(sha) ?? '(unknown path)';
+      if (GLB_EXT.test(path)) {
+        const text = glbText(content);
+        if (text === null) {
+          noteHit(path, 'unreadable glb', 'no glTF JSON chunk that parses, so its names and URIs cannot be checked', sha);
+          continue;
+        }
+        scannedBlobs += 1;
+        for (const f of scanText(text, path, { withLines: false, skipRules: rulesSkippedFor(path) })) {
+          noteHit(path, f.kind, f.detail, sha);
+        }
+        continue;
+      }
       if (content.subarray(0, 8000).includes(0) && !TEXT_EXT.test(path)) {
         skipped.push({ rel: `history ${path}`, reason: 'binary (NUL byte)' });
         continue;

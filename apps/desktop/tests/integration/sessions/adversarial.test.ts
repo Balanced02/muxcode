@@ -182,6 +182,41 @@ describe('control protocol edges (TF 5.5, 5.6)', () => {
     await expect(H.sm.respondPermission(conv.id, 'perm-1', { behavior: 'allow' })).rejects.toThrow(/No pending permission/);
   });
 
+  it('the previous turn\'s trailing idle, crossing the next prompt in the pipes, does not end the new turn or ring "finished" early (TF 5.4)', async () => {
+    // Turn 1's idle comes 300 ms after its result: MuxCode writes the next prompt at the result (a queued message, a quick owner), so
+    // that idle reaches it while turn 2 already runs. Turn 2's text comes after that idle in the stream, and its result 1.5 s later.
+    script([
+      [stateFrame('running'), initFrame(), textFrame('First.'), resultFrame({ result: 'First.' }), { waitMs: 300 }, stateFrame('idle')],
+      [stateFrame('running'), textFrame('Second.'), { waitMs: 1_500 }, resultFrame({ result: 'Second.' }), stateFrame('idle')],
+    ]);
+    const turnPings = () => H.notifications.filter((n) => n.kind === 'turn');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'One');
+    await H.waitFor(() => ofKind(H.items(conv.id), 'turn_result').length === 1, 'the first result');
+    expect(turnPings()).toHaveLength(1);
+    await H.sm.send(conv.id, 'Two');
+    await H.waitFor(() => texts(H.items(conv.id), 'assistant_text').includes('Second.'), 'the second turn\'s text (after the stale idle)');
+    expect(H.state(conv.id)!.phase).toBe('running');
+    expect(turnPings()).toHaveLength(1);                               // not yet: turn 2 is still running
+    await settled(conv.id, 2);
+    expect(turnPings()).toHaveLength(2);                               // and it rings when turn 2 really ends
+  });
+
+  it('a re-sent can_use_tool (same request id) keeps the stamp of its first arrival (Mission Control\'s "waiting", oldest first)', async () => {
+    const ask = (command: string) => ({ frame: { type: 'control_request', request_id: 'perm-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command }, tool_use_id: 'toolu_1' } } });
+    script([[stateFrame('running'), initFrame(), ask('ls'), { waitMs: 400 }, ask('ls -la'), { waitMs: 400 },
+      { frame: { type: 'control_cancel_request', request_id: 'perm-1' } }, stateFrame('running'), textFrame('Never mind.'), resultFrame(), stateFrame('idle')]]);
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    const before = Date.now() + H.clock.offsetMs;
+    await H.sm.send(conv.id, 'List files');
+    const first = await H.waitFor(() => H.state(conv.id)?.pendingPermissions.find((p) => (p.input as { command?: string }).command === 'ls'), 'the request');
+    expect(first.createdAt!).toBeGreaterThanOrEqual(before);
+    const again = await H.waitFor(() => H.state(conv.id)?.pendingPermissions.find((p) => (p.input as { command?: string }).command === 'ls -la'), 'the re-sent request');
+    expect(H.state(conv.id)!.pendingPermissions).toHaveLength(1);
+    expect(again.createdAt).toBe(first.createdAt);
+    await settled(conv.id, 1);
+  });
+
   it('an unexpected exit clears pending permissions, releases the lock and markActive, and redacts secrets in the stderr tail', async () => {
     const secretEnv = 'ghp_fakeSecretValue0123456789';
     H.extraEnv.GITHUB_TOKEN = secretEnv;

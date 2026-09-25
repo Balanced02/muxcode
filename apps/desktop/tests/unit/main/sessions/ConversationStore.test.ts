@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Conversation, Project, WorktreeInfo } from '@shared/models';
@@ -292,10 +292,12 @@ describe('ConversationStore persistence', () => {
     const s = store.appendSegment(c.id, segment({ handoffMode: 'summary' }));
     store.endSegment(c.id, s.id, 'closed', 8_000);
 
-    // Debounced save lands without an explicit flush.
-    await new Promise((r) => setTimeout(r, 60));
-    expect(fs.existsSync(path.join(userData, 'projects.json'))).toBe(true);
-    expect(fs.existsSync(path.join(userData, 'conversations.json'))).toBe(true);
+    // Debounced save lands without an explicit flush. Polled rather than a fixed 60 ms, which a loaded machine (the full suite) can
+    // spend before the atomic writes finish.
+    await vi.waitFor(() => {
+      expect(fs.existsSync(path.join(userData, 'projects.json'))).toBe(true);
+      expect(fs.existsSync(path.join(userData, 'conversations.json'))).toBe(true);
+    }, { timeout: 5_000, interval: 10 });
     await store.flush();
 
     const reloaded = makeStore();

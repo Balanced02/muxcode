@@ -75,6 +75,18 @@ function changeGeneration(git: GitService): { gen: number } {
   return g;
 }
 
+/**
+ * Whether git ignores `p` (cwd-relative): listed itself, or under a folder `listIgnored` reported whole (`dir/`). An ignored folder's
+ * contents are never listed individually by `--directory`, so every ancestor is checked.
+ */
+export function isIgnoredPath(ignored: ReadonlySet<string>, p: string, type: 'file' | 'dir'): boolean {
+  if (ignored.has(type === 'dir' ? `${p}/` : p)) return true;
+  for (let i = p.lastIndexOf('/'); i > 0; i = p.lastIndexOf('/', i - 1)) {
+    if (ignored.has(`${p.slice(0, i)}/`)) return true;
+  }
+  return false;
+}
+
 function byName(a: FileEntry, b: FileEntry): number {
   if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
   return a.name.localeCompare(b.name, 'en', { sensitivity: 'base', numeric: true }) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -109,6 +121,8 @@ export class FileService {
   private readonly realpath: (p: string) => Promise<string>;
   private readonly trash?: (absPath: string) => Promise<void>;
   private readonly listCache = new Map<string, { at: number; gen: number; files: Promise<string[] | null> }>();
+  /** The same reuse rule for `listIgnored`: one git call per folder per change, however many folders are expanded. */
+  private readonly ignoredCache = new Map<string, { at: number; gen: number; set: Promise<Set<string> | null> }>();
   private readonly changes: { gen: number };
 
   constructor(o: FileServiceOptions) {
@@ -142,6 +156,28 @@ export class FileService {
   }
 
   /**
+   * What `.gitignore` excludes under cwd, as a set of cwd-relative paths (a wholly ignored folder as `dir/`), or null outside a work tree.
+   * Only ever used to mark tree entries: an ignored file is shown dimmed, never left out.
+   */
+  private gitIgnored(cwd: string): Promise<Set<string> | null> {
+    const now = Date.now();
+    const gen = this.changes.gen;
+    const hit = this.ignoredCache.get(cwd);
+    if (hit && hit.gen === gen && now - hit.at < LIST_CACHE_MS) return hit.set;
+    const set = (async () => {
+      if (!(await this.git.repoRoot(cwd))) return null;
+      try {
+        return new Set(await this.git.listIgnored(cwd));
+      } catch {
+        return null;   // the tree still lists everything; it just can't say what git ignores
+      }
+    })();
+    this.ignoredCache.set(cwd, { at: now, gen, set });
+    for (const [key, v] of this.ignoredCache) if (v.gen !== gen || now - v.at >= LIST_CACHE_MS) this.ignoredCache.delete(key);
+    return set;
+  }
+
+  /**
    * files.list: direct children of `dir` (cwd-relative, default ''), dirs first then files, each alphabetical.
    * Inside a repo the listing comes from `git ls-files --cached --others --exclude-standard` (ignored files omitted);
    * outside, an fs readdir skipping WALK_SKIP_DIRS. `size` for files only.
@@ -153,40 +189,21 @@ export class FileService {
     if (!st.isDirectory()) throw new Error(`Not a directory: ${dir}`);
     const prefix = rel ? `${rel}/` : '';
 
-    const files = await this.gitFiles(cwd);
-    const entries = files ? await this.gitChildren(files, abs, prefix) : [];
-    // Nothing from git below a subdirectory means a nested repository or submodule (git lists it as one entry): read the disk.
-    if (!files || (entries.length === 0 && rel !== '')) entries.push(...await this.fsChildren(abs, prefix, dir));
+    // The disk decides what is listed; git only decides what is dimmed. Listing from `ls-files` left out everything ignored, which
+    // is more than build output: a folder of design exports, a `repos/` of cloned repositories (each a nested repo the outer one
+    // ignores), `.env`. A folder's children are one readdir however large it is, and they load only when it is opened.
+    const entries = await this.fsChildren(abs, prefix, dir, { tree: true });
+    const ignored = await this.gitIgnored(cwd);
+    if (ignored) for (const e of entries) if (isIgnoredPath(ignored, e.path, e.type)) e.ignored = true;
     return entries.sort(byName);
   }
 
-  /** Immediate children of `prefix` derived from cwd-relative `ls-files` paths. */
-  private async gitChildren(files: string[], abs: string, prefix: string): Promise<FileEntry[]> {
-    const dirs = new Set<string>();
-    const leaves = new Set<string>();
-    for (const f of files) {
-      if (!f.startsWith(prefix)) continue;
-      const rest = f.slice(prefix.length);
-      if (rest === '') continue;   // `nested/` itself when listing inside a nested repository
-      const slash = rest.indexOf('/');
-      if (slash === -1) leaves.add(rest);
-      else if (slash > 0) dirs.add(rest.slice(0, slash));   // `nested/` (a nested repo) lands here too
-    }
-    const entries: FileEntry[] = [...dirs].map((name) => ({ path: prefix + name, name, type: 'dir' }));
-    const stats = await mapLimit([...leaves].filter((n) => !dirs.has(n)), STAT_CONCURRENCY, async (name): Promise<FileEntry | null> => {
-      const full = path.join(abs, name);
-      const s = await fsp.lstat(full).catch(() => null);
-      if (!s) return null;   // tracked but deleted in the working tree
-      if (s.isSymbolicLink()) return symlinkEntry(prefix + name, name, full);
-      if (s.isDirectory()) return { path: prefix + name, name, type: 'dir' };   // submodule
-      return { path: prefix + name, name, type: 'file', size: s.size };
-    });
-    for (const e of stats) if (e) entries.push(e);
-    return entries;
-  }
-
-  /** Immediate children from readdir, skipping WALK_SKIP_DIRS; capped at maxWalkEntries. */
-  private async fsChildren(abs: string, prefix: string, dir: string): Promise<FileEntry[]> {
+  /**
+   * Immediate children from readdir, capped at maxWalkEntries. `.git` and `.DS_Store` never appear. WALK_SKIP_DIRS (node_modules,
+   * dist, ...) are skipped too, except for the tree (`o.tree`), which shows them like any folder: one entry, whose contents load only
+   * when it is opened.
+   */
+  private async fsChildren(abs: string, prefix: string, dir: string, o: { tree?: boolean } = {}): Promise<FileEntry[]> {
     let dirents: Dirent[];
     try {
       dirents = await fsp.readdir(abs, { withFileTypes: true });
@@ -194,7 +211,7 @@ export class FileService {
       throw new Error(`Cannot list ${dir || '.'}: ${e instanceof Error ? e.message : String(e)}`);
     }
     const kept = dirents
-      .filter((d) => !(WALK_SKIP_DIRS.includes(d.name) && (d.isDirectory() || d.isSymbolicLink())) && !WALK_SKIP_FILES.has(d.name))
+      .filter((d) => (o.tree || !(WALK_SKIP_DIRS.includes(d.name) && (d.isDirectory() || d.isSymbolicLink()))) && !WALK_SKIP_FILES.has(d.name))
       .slice(0, this.maxWalkEntries);
     const stats = await mapLimit(kept, STAT_CONCURRENCY, async (d): Promise<FileEntry | null> => {
       const p = prefix + d.name;
@@ -343,6 +360,7 @@ export class FileService {
       await fh.truncate(data.length);
       const after = await fh.stat();
       this.listCache.delete(cwd);
+      this.ignoredCache.delete(cwd);
       return { mtimeMs: after.mtimeMs, size: after.size, hash: sha1(data) };
     } finally {
       await fh.close();
@@ -359,6 +377,7 @@ export class FileService {
     if (kind === 'dir') await fsp.mkdir(target);
     else await (await fsp.open(target, 'wx')).close();
     this.listCache.delete(cwd);
+    this.ignoredCache.delete(cwd);
     const name = path.posix.basename(rel);
     return kind === 'dir' ? { path: rel, name, type: 'dir' } : { path: rel, name, type: 'file', size: 0 };
   }
@@ -380,6 +399,7 @@ export class FileService {
     const target = await this.newEntry(cwd, toRel, true, { allowSameAs: sourceStat });
     await fsp.rename(source, target);
     this.listCache.delete(cwd);
+    this.ignoredCache.delete(cwd);
     return this.entryAt(cwd, toRel);
   }
 
@@ -391,6 +411,7 @@ export class FileService {
     if (!this.trash) throw new Error("Moving files to the Trash isn't available");
     await this.trash(abs);
     this.listCache.delete(cwd);
+    this.ignoredCache.delete(cwd);
   }
 
   /** files.versions: modification time and size of each file (null when missing, not a file, or outside the folder); at most 500 paths. */

@@ -106,6 +106,22 @@ describe('TranscriptTail', () => {
     expect(parse.mock.calls.some(([s]) => typeof s === 'string' && s.includes('filtered'))).toBe(false);
   });
 
+  it('offsets(): right after start() it is where the tail begins in each file present, then how far it has read', async () => {
+    const sub = path.join(file.replace(/\.jsonl$/, ''), 'subagents', 'agent-a0f1e2d3c4b5a6978.jsonl');
+    fs.mkdirSync(path.dirname(sub), { recursive: true });
+    fs.writeFileSync(file, line({ uuid: 'old-1' }));
+    fs.writeFileSync(sub, line({ uuid: 'agent-1' }) + line({ uuid: 'agent-2' }));
+    const { t } = tail();
+    expect(t.offsets()).toEqual(new Map());   // nothing followed before start()
+    t.start();
+    const started = t.offsets();
+    expect(started).toEqual(new Map([[file, fs.statSync(file).size], [sub, fs.statSync(sub).size]]));
+    fs.appendFileSync(sub, line({ uuid: 'agent-3' }));
+    await t.poll();
+    expect(t.offsets().get(sub)).toBe(fs.statSync(sub).size);
+    expect(started.get(sub)).toBeLessThan(fs.statSync(sub).size);   // a copy: the caller's snapshot does not move with the tail
+  });
+
   it('polls when fs.watch is unavailable', async () => {
     vi.spyOn(fs, 'watch').mockImplementation(() => {
       throw new Error('watch unavailable');

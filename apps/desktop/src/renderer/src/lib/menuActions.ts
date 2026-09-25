@@ -8,6 +8,7 @@ import { useAppStore } from '../state/appStore';
 import { useEditorStore } from '../state/editorStore';
 import { useSessionStore } from '../state/sessionStore';
 import { useUiStore } from '../state/uiStore';
+import { activeBrowserSurface } from './browserSurfaces';
 import { runShortcut, type ShortcutId } from './shortcuts';
 
 /** Menu actions that are exactly a registry shortcut. */
@@ -56,6 +57,14 @@ export function runMenuAction(action: MenuAction): void {
       return;
     }
     case 'closeTab': {
+      // With the keyboard in an in-app browser (§5.19a), ⌘W closes its viewed tab — never the window. The browser handles the key itself
+      // and prevents it, which normally keeps the menu from firing at all; this is the backstop for when it fires anyway (or Close Tab
+      // is clicked in the menu), deduplicated so one press never closes two tabs.
+      const surface = activeBrowserSurface();
+      if (surface) {
+        if (!surface.ranRecently('closeTab', 500)) surface.run('closeTab');
+        return;
+      }
       // The Files tab's open file closes (asking first when it has unsaved edits); anywhere else ⌘W closes the window, as before.
       const route = ui.route;
       const cwd = route.name === 'session' && route.tab === 'files' ? useSessionStore.getState().sessions[route.conversationId]?.conversation?.cwd : undefined;

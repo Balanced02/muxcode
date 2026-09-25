@@ -192,6 +192,26 @@ export function runDefaultShortcut(id: ShortcutId): void {
 /** Shortcuts the Files tab's code editor keeps for itself while it has focus (Monaco's find and outdent). */
 export const EDITOR_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['search', 'back']);
 
+/**
+ * The in-app browser (§5.19a, DESIGN §6.14, §7). Its section carries BROWSER_SURFACE_ATTR; the hidden textarea that stands in for the
+ * page (the page's keyboard focus) carries BROWSER_PAGE_ATTR. Anywhere in the section ⌘[ is the browser's Back, not MuxCode's; inside
+ * the page ⌘F and ⌘K are the page's too (a web app's own find and palette). Everything else stays MuxCode's.
+ */
+export const BROWSER_SURFACE_ATTR = 'data-browser-surface';
+export const BROWSER_PAGE_ATTR = 'data-browser-page';
+export const SURFACE_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['back']);
+export const PAGE_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['back', 'search', 'palette']);
+
+/** The target is inside an in-app browser (its chrome or its page). */
+export function inBrowserSurface(target: EventTarget | null | undefined): boolean {
+  return typeof Element !== 'undefined' && target instanceof Element && !!target.closest(`[${BROWSER_SURFACE_ATTR}]`);
+}
+
+/** The target is an in-app browser's page (its keyboard sink). */
+export function inBrowserPage(target: EventTarget | null | undefined): boolean {
+  return typeof Element !== 'undefined' && target instanceof Element && !!target.closest(`[${BROWSER_PAGE_ATTR}]`);
+}
+
 export const MENU_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>([
   'palette', 'switcher', 'newSession', 'newWorkspace', 'terminal', 'rightPanel', 'mission', 'settings',
   'zoomIn', 'zoomOut', 'zoomReset',
@@ -252,13 +272,17 @@ export function handleShortcutEvent(e: KeyboardEvent, mac = isMacPlatform()): bo
   if (e.defaultPrevented || e.isComposing) return false;
   const id = matchShortcut(e, mac);
   if (!id) return false;
+  // Combos that belong to what has the focus stand down BEFORE the repeat rule, or their key repeats would be swallowed here and
+  // never reach the owner (a held ⌘[ in the browser, ⌘F in a page's own find). Inside the code editor its own find (⌘F) and outdent
+  // (⌘[) win over Search sessions and Back; in the in-app browser, Back is the browser's, and inside its page ⌘F / ⌘K are the page's.
+  if (EDITOR_OWNED_SHORTCUTS.has(id) && e.target instanceof Element && e.target.closest('.monaco-editor')) return false;
+  if (SURFACE_OWNED_SHORTCUTS.has(id) && inBrowserSurface(e.target)) return false;
+  if (PAGE_OWNED_SHORTCUTS.has(id) && inBrowserPage(e.target)) return false;
   if (e.repeat && !REPEATABLE_SHORTCUTS.has(id)) {
     e.preventDefault();
     return true;
   }
   if (nativeMenuOwns(id)) return false;
-  // Inside the code editor its own find (⌘F) and outdent (⌘[) win over Search sessions and Back.
-  if (EDITOR_OWNED_SHORTCUTS.has(id) && e.target instanceof Element && e.target.closest('.monaco-editor')) return false;
   const ui = useUiStore.getState();
   // Tab shortcuts only mean something inside a session; elsewhere let the event through.
   if (id.startsWith('tab') && ui.route.name !== 'session' && ui.route.name !== 'handoff' && !overrides.has(id)) return false;
@@ -268,8 +292,15 @@ export function handleShortcutEvent(e: KeyboardEvent, mac = isMacPlatform()): bo
   return true;
 }
 
-const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], .xterm';
-const OPEN_LAYER_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+/** Text entry of any kind: single-letter keys and Esc-back never fire from inside one. */
+export const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], .xterm';
+/**
+ * Marks a listbox that is part of the page (Mission Control's inbox queue, DESIGN §6.8 Inbox), not a popup: it is always there, so
+ * it must not block R3 Esc-back the way an open select or mention list does.
+ */
+export const INLINE_LISTBOX_ATTR = 'data-inline-listbox';
+/** An open overlay that owns the keyboard: a dialog, a menu, an open list (R3 Esc-back and type-to-focus both stand down for one). */
+export const OPEN_LAYER_SELECTOR = `[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]:not([${INLINE_LISTBOX_ATTR}])`;
 
 /**
  * R3: Esc on Mission Control, Accounts and Settings returns to the previous route when no overlay, input or menu is focused.

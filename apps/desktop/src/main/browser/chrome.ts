@@ -96,7 +96,7 @@ const HEADLESS_WINDOW = '--window-size=1280,900';
  * first window, so a Chrome that opens none never comes forward. It costs nothing — `AgentBrowser` creates every tab itself, in the
  * background (§5.19). Playwright only tolerates a context with no pages because `ignoreDefaultArgs` keeps it from waiting for one.
  */
-export function agentChromeArgs(profileDir: string, o: { headless: boolean; mockKeychain?: boolean }): string[] {
+export function agentChromeArgs(profileDir: string, o: { headless: boolean; mockKeychain?: boolean; deviceScale?: number }): string[] {
   return [
     `--user-data-dir=${profileDir}`,
     '--remote-debugging-pipe',
@@ -104,8 +104,21 @@ export function agentChromeArgs(profileDir: string, o: { headless: boolean; mock
     '--no-default-browser-check',
     '--no-startup-window',
     ...(o.headless ? ['--headless=new', HEADLESS_WINDOW] : []),
+    ...(o.headless ? deviceScaleArg(o.deviceScale) : []),
     ...mockKeychainArg(o.mockKeychain),
   ];
+}
+
+/**
+ * A headless Chrome renders at scale 1 unless told otherwise, and the in-app browser's frames would then be upscaled on every Retina panel.
+ * An emulated scale (Emulation.setDeviceMetricsOverride's deviceScaleFactor) does not help: the screencast ignores it and sends frames at
+ * the compositor's real scale, and Playwright's screenshots reset it (TF 5.14 [E]). So the Mac's display scale is a launch flag: pages see
+ * devicePixelRatio 2 like in the owner's own Chrome, and agent screenshots ask for CSS pixels (browserTools.ts). A visible window renders
+ * at its display's scale by itself. Only 2 is passed; 1 is Chrome's default.
+ */
+function deviceScaleArg(scale: number | undefined): string[] {
+  const n = Math.round(scale ?? 1);
+  return n > 1 ? [`--force-device-scale-factor=${Math.min(n, 2)}`] : [];
 }
 
 /** The same profile opened for signing in: no DevTools pipe (sites see a normal browser), the same keychain mode. */

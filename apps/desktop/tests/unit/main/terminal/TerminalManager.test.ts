@@ -1065,12 +1065,14 @@ describe('TerminalManager adversarial: switchAccount and shutdown', () => {
     const transcript = path.join(home, '.claude', 'projects', projectSlug(harbor), `${id(1)}.jsonl`);
     const record = { type: 'user', uuid: 'u-last', sessionId: id(1), cwd: harbor, timestamp: new Date().toISOString(), message: { role: 'user', content: 'last words' } };
     const file = path.join(home, 'writes-on-hup.mjs');
+    // The handler goes in BEFORE "ready": the test sends SIGHUP as soon as it reads "ready", and a child descheduled between the two
+    // statements (a loaded machine) died of the default SIGHUP without writing, which is a legitimately clean start.
     fs.writeFileSync(file, [
       '#!/usr/bin/env node',
       "import fs from 'node:fs';",
       `const transcript = ${JSON.stringify(transcript)};`,
-      "process.stdout.write('ready\\n');",
       `process.on('SIGHUP', () => { if (process.argv.includes(${JSON.stringify(id(1))})) { fs.mkdirSync(${JSON.stringify(path.dirname(transcript))}, { recursive: true }); fs.appendFileSync(transcript, ${JSON.stringify(`${JSON.stringify(record)}\n`)}); } process.exit(129); });`,
+      "process.stdout.write('ready\\n');",
       'setInterval(() => {}, 1000);',
       '',
     ].join('\n'), { mode: 0o755 });

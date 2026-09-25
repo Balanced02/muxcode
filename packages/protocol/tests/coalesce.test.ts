@@ -30,6 +30,21 @@ describe('filterEvent', () => {
     expect(filterEvent({ type: 'login.changed', attempt: { attemptId: 'a1', configDir: '/Users/alex/.claude-tempo', state: 'awaiting_browser', url: 'https://claude.ai/x' } }, sub)).toBeUndefined();
   });
 
+  it('keeps the in-app browser on the Mac: its view, frames, cursor, favicons and activity never reach a device, lowData or not', () => {
+    const browserEvents: MuxEvent[] = [
+      { type: 'browser.view', view: { conversationId: 'conv-1', chrome: 'running', tabs: [], agentActive: false, follow: true, streaming: false } },
+      { type: 'browser.frame', frame: { conversationId: 'conv-1', tabId: 't1', seq: 1, width: 2, height: 2, viewportWidth: 1, viewportHeight: 1, data: new Uint8Array(4) } },
+      { type: 'browser.cursor', conversationId: 'conv-1', tabId: 't1', cursor: 'pointer' },
+      { type: 'browser.favicon', conversationId: 'conv-1', tabId: 't1', favicon: 'data:image/png;base64,AAAA' },
+      { type: 'browser.activity', activity: { conversationId: 'conv-1', tabs: 2, agentActive: true, agentTool: 'click', agentUrl: 'https://harbor.example.com/', waiting: false } },
+    ];
+    for (const e of browserEvents) {
+      expect(filterEvent(e, sub), e.type).toBeUndefined();
+      expect(filterEvent(e, { ...sub, lowData: true }), e.type).toBeUndefined();
+      expect(filterEvent(e, { focus: 'conv-1', agents: ['conv-1'] }), e.type).toBeUndefined();
+    }
+  });
+
   it('scopes transcripts to the conversations this device asked for', () => {
     expect(filterEvent(items('conv-1', []), sub)).toBeDefined();
     expect(filterEvent(items('conv-2', []), sub)).toBeDefined();
@@ -59,6 +74,27 @@ describe('filterEvent', () => {
     expect(filterEvent(items('conv-2', []), low)).toBeUndefined();
     expect(filterEvent({ type: 'terminal.data', terminalId: 'term-mine', data: 'x' }, low)).toBeUndefined();
     expect(filterEvent({ type: 'session.background', conversationId: 'conv-1', tasks: [] }, low)).toBeUndefined();
+  });
+
+  it('sends live agent activity only for the conversations a device names in `agents`, never under lowData', () => {
+    const activity = (conversationId: string): MuxEvent => ({ type: 'session.agentActivity', conversationId, agents: [] });
+    // Focused or warm is not asking for it: a Mac window's Agents tab is what produces it, and the phone may be on the transcript.
+    expect(filterEvent(activity('conv-1'), sub)).toBeUndefined();
+    expect(filterEvent(activity('conv-2'), sub)).toBeUndefined();
+    const watching: Subscription = { ...sub, agents: ['conv-1'] };
+    expect(filterEvent(activity('conv-1'), watching)).toBeDefined();
+    expect(filterEvent(activity('conv-2'), watching)).toBeUndefined();
+    expect(filterEvent(activity('conv-9'), { focus: null, agents: ['conv-9'] })).toBeDefined();
+    expect(filterEvent(activity('conv-1'), { ...watching, lowData: true })).toBeUndefined();
+    // Replace semantics: the newest list for a conversation is all a device needs, on the bulk lane beside the task list.
+    expect(coalesceKey(activity('conv-1'), 1)).toBe(coalesceKey(activity('conv-1'), 2));
+    expect(coalesceKey(activity('conv-1'), 1)).not.toBe(coalesceKey(activity('conv-2'), 1));
+    const c = new EventCoalescer();
+    const first: MuxEvent = { type: 'session.agentActivity', conversationId: 'conv-1', agents: [] };
+    const second: MuxEvent = { type: 'session.agentActivity', conversationId: 'conv-1', agents: [{ agentId: 'a1', state: 'thinking', recent: [], updatedAt: 1 }] };
+    c.add(first);
+    c.add(second);
+    expect(c.flush(['bulk'])).toEqual([second]);
   });
 });
 

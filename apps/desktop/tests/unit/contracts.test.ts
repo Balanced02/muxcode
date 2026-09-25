@@ -10,7 +10,7 @@ import type {
   Account, AccountAvailabilityInfo, AccountFlags, AccountId, AccountIdentity, AccountUsageState, ActivityEntry, AgentBrowserSessionState, AppInfo, AppSettings,
   AuthStatus, BinaryInfo, Conversation, DiscoveredSession, FileEntry, FilePreview, GitBranches, GitCommitResult, GitDiff,
   GitInstallInfo, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, HandoffSections, LimitBlock, LimitWarning,
-  LiveSessionState, McpServerInfo, MissionStatus, PermissionMode, Project, RankedCandidate, RecentRepo, ScanResult, Segment,
+  LiveSessionState, McpServerInfo, MissionStatus, PermissionMode, PermissionRequest, Project, RankedCandidate, RecentRepo, ScanResult, Segment,
   SegmentEndReason, SessionActivity, SessionSummary, ShellAliasInfo, SwitchPreview, TaskItem, UsageSnapshot, UsageWindow,
   RemovalObstacle, RemoveConversationOptions, RemoveConversationPreview, RemoveConversationResult, ReviewedWorktreeLists,
   WorktreeInfo, WorktreeRemovalPreview,
@@ -24,14 +24,24 @@ import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-s
 import type * as Effort from '@shared/effort';
 import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
+import type * as Background from '@shared/transcript/background';
 import type {
-  BrowserFrame, BrowserProfile, BrowserProfilePatch, BrowserProfileState, BrowserProfileStatus, BrowserSiteSuggestion, BrowserView, ChromeInstall,
+  AgentActivity, AgentActivityState, AgentCurrentTool, AgentToolCall, AgentToolPreview, AgentToolStatus,
+} from '@shared/transcript/agentActivity';
+import type * as AgentActivityShared from '@shared/transcript/agentActivity';
+import type { TestFramework, TestSummary } from '@shared/transcript/testSummary';
+import type { Hunk, StringDiff } from '@shared/transcript/tools';
+import type {
+  BrowserActivity, BrowserClipboardAction, BrowserCursor, BrowserFrame, BrowserInputEvent, BrowserMouseButton, BrowserNavAction, BrowserProfile,
+  BrowserProfilePatch, BrowserProfileState, BrowserProfileStatus, BrowserPrompt, BrowserPromptAnswer, BrowserSelectOption, BrowserSiteSuggestion,
+  BrowserSurfaceSize, BrowserTab, BrowserView, BrowserViewport, ChromeInstall,
 } from '@shared/browser';
 import type {
   ContinueOnOptions, CreateConversationOptions, EarlierHistory, IpcChannel, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
   OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, SendOptions, ShellAliasPreview, TerminalOpenOptions,
 } from '@shared/ipc';
 import { IPC_CHANNELS, splitChannel } from '@shared/ipc';
+import type { AttachmentUpload } from '@shared/ipc';
 import type { GetUsageResponse, HostControlRequest, InitializeResponse, SystemInitFrame } from '@shared/protocol';
 
 import type * as SharedAccounts from '@shared/accounts';
@@ -75,6 +85,7 @@ import type * as Stale from '../../src/main/sessions/StaleSessions';
 import type * as Conversations from '../../src/main/sessions/ConversationStore';
 import type * as ConfigDiff from '../../src/main/sessions/configDiff';
 import type * as Lock from '../../src/main/sessions/liveLock';
+import type * as BackgroundDisk from '../../src/main/sessions/backgroundDisk';
 import type * as Sessions from '../../src/main/sessions/SessionManager';
 import type * as Terminal from '../../src/main/terminal/TerminalManager';
 import type * as Register from '../../src/main/ipc/register';
@@ -87,6 +98,9 @@ import type * as Mcp from '../../src/main/accounts/mcp';
 import type * as Activity from '../../src/main/activity/ActivityLog';
 import type * as Handoff from '../../src/main/sessions/handoff';
 import type * as McpServer from '../../src/main/browser/mcpServer';
+import type * as Chrome from '../../src/main/browser/chrome';
+import type * as Keys from '../../src/main/browser/keys';
+import type * as AgentWatch from '../../src/main/sessions/agentActivity';
 
 type Env = Record<string, string | undefined>;
 type ModelEntry = {
@@ -130,6 +144,8 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<Conversation['worktree']>().toEqualTypeOf<WorktreeInfo | undefined>();
     expectTypeOf<Conversation['initialAccountId']>().toEqualTypeOf<AccountId | undefined>();
     expectTypeOf<LiveSessionState['mcpServers']>().toEqualTypeOf<McpServerInfo[] | undefined>();
+    // when main received the can_use_tool request (epoch ms; Mission Control's "waiting" and oldest-first order)
+    expectTypeOf<PermissionRequest['createdAt']>().toEqualTypeOf<number | undefined>();
     // reasoning effort (§2 EffortLevel; the SDK's EffortLevel, `--effort` / apply_flag_settings effortLevel)
     expectTypeOf<EffortLevel>().toEqualTypeOf<SdkEffortLevel>();
     expectTypeOf<EffortLevel>().toEqualTypeOf<'low' | 'medium' | 'high' | 'xhigh' | 'max'>();
@@ -151,6 +167,8 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     // the agent browser (§5.19): the session's profile, the default for new sessions, the running process's connection and approved sites
     expectTypeOf<Conversation['browserProfileId']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<AppSettings['defaultBrowserProfileId']>().toEqualTypeOf<string | undefined>();
+    // the Agents tab's default view (DESIGN §6.1 "Agents view styles"); undefined reads as 'graph'
+    expectTypeOf<AppSettings['agentsView']>().toEqualTypeOf<'graph' | 'office' | 'list' | undefined>();
     expectTypeOf<LiveSessionState['browser']>().toEqualTypeOf<AgentBrowserSessionState | undefined>();
     expectTypeOf<AgentBrowserSessionState>().toEqualTypeOf<{ profileId: string; connected: boolean; sites: string[] }>();
     // context window + auto-compact (EXTRAS_SPEC Feature 1; captured from get_context_usage): both undefined when unknown
@@ -231,7 +249,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 36, git: 8, files: 9, activity: 1, routines: 5, browser: 11, prompts: 2, terminal: 4, storage: 3, remote: 7 });
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 39, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 4, storage: 3, remote: 7 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -283,6 +301,14 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<C['agentTranscript']>().toEqualTypeOf<(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }) => Promise<ChatItem[]>>();
     expectTypeOf<Extract<MuxEvent, { type: 'session.background' }>>().toEqualTypeOf<
       { type: 'session.background'; conversationId: string; tasks: BackgroundTask[] }>();
+    // live per-agent activity (§5.8): a ref-counted watch pair whose answer is the seed, and the throttled replace-semantics event
+    expectTypeOf<C['watchAgents']>().toEqualTypeOf<(id: string) => Promise<AgentActivity[]>>();
+    expectTypeOf<C['unwatchAgents']>().toEqualTypeOf<(id: string) => Promise<void>>();
+    // dropped / pasted media with no path on disk: saved into <home>/.muxcode/attachments/<id>/, the absolute path back (shared/attachments)
+    expectTypeOf<C['saveAttachment']>().toEqualTypeOf<(id: string, file: AttachmentUpload) => Promise<string>>();
+    expectTypeOf<AttachmentUpload>().toEqualTypeOf<{ name: string; type: string; data: Uint8Array }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'session.agentActivity' }>>().toEqualTypeOf<
+      { type: 'session.agentActivity'; conversationId: string; agents: AgentActivity[] }>();
     // "Delete session and transcripts…" can now really delete it: the options are what the confirmation offered, previewRemove is what it
     // listed, and the result is what really happened — there is no `worktree: true`, the reviewed lists travel with the request.
     expectTypeOf<RemoveConversationOptions>().toEqualTypeOf<{ transcripts?: boolean; worktree?: { expected: ReviewedWorktreeLists } }>();
@@ -376,11 +402,25 @@ describe('ARCHITECTURE §4 IPC', () => {
       stopProfile(id: string): Promise<void>;
       setWindowVisible(id: string, visible: boolean): Promise<void>;
       watch(conversationId: string): Promise<BrowserView>;
-      unwatch(conversationId: string): Promise<void> }>();
+      unwatch(conversationId: string): Promise<void>;
+      // §5.19a the in-app browser
+      setViewport(conversationId: string, surfaceId: string, size: BrowserSurfaceSize | null): Promise<void>;
+      input(conversationId: string, tabId: string, event: BrowserInputEvent): Promise<void>;
+      clipboard(conversationId: string, tabId: string, action: BrowserClipboardAction): Promise<void>;
+      navigate(conversationId: string, tabId: string, action: BrowserNavAction): Promise<void>;
+      openTab(conversationId: string, input?: string): Promise<BrowserTab>;
+      closeTab(conversationId: string, tabId: string): Promise<void>;
+      selectTab(conversationId: string, tabId: string): Promise<BrowserView>;
+      setFollow(conversationId: string, follow: boolean): Promise<BrowserView>;
+      answer(conversationId: string, tabId: string, promptId: string, answer: BrowserPromptAnswer): Promise<void>;
+      activities(): Promise<BrowserActivity[]> }>();
     expectTypeOf<Extract<MuxEvent, { type: 'browser.profiles' }>>().toEqualTypeOf<{ type: 'browser.profiles'; profiles: BrowserProfile[] }>();
     expectTypeOf<Extract<MuxEvent, { type: 'browser.status' }>>().toEqualTypeOf<{ type: 'browser.status'; status: BrowserProfileStatus }>();
     expectTypeOf<Extract<MuxEvent, { type: 'browser.view' }>>().toEqualTypeOf<{ type: 'browser.view'; view: BrowserView }>();
     expectTypeOf<Extract<MuxEvent, { type: 'browser.frame' }>>().toEqualTypeOf<{ type: 'browser.frame'; frame: BrowserFrame }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'browser.cursor' }>>().toEqualTypeOf<{ type: 'browser.cursor'; conversationId: string; tabId: string; cursor: BrowserCursor }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'browser.favicon' }>>().toEqualTypeOf<{ type: 'browser.favicon'; conversationId: string; tabId: string; favicon?: string }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'browser.activity' }>>().toEqualTypeOf<{ type: 'browser.activity'; activity: BrowserActivity }>();
     expectTypeOf<RoutineSchedule>().toEqualTypeOf<
       | { kind: 'manual' } | { kind: 'hourly'; minute: number } | { kind: 'daily'; time: string } | { kind: 'weekdays'; time: string }
       | { kind: 'weekly'; time: string; weekday: number } | { kind: 'cron'; expression: string }>();
@@ -824,6 +864,66 @@ describe('ARCHITECTURE §5.9 terminal / §5.10 IPC glue', () => {
   });
 });
 
+describe('ARCHITECTURE §5.8 live agent activity', () => {
+  it('matches', () => {
+    expectTypeOf<AgentActivityState>().toEqualTypeOf<'tool' | 'thinking' | 'idle' | 'done'>();
+    expectTypeOf<AgentToolStatus>().toEqualTypeOf<'running' | 'ok' | 'error' | 'denied'>();
+    expectTypeOf<AgentToolCall>().toEqualTypeOf<{ toolUseId: string; tool: string; target: string; status: AgentToolStatus; at: number; endedAt?: number }>();
+    expectTypeOf<AgentCurrentTool>().toEqualTypeOf<{
+      toolUseId: string; tool: string; target: string; status: AgentToolStatus; at: number; endedAt?: number; text: string; preview?: AgentToolPreview }>();
+    expectTypeOf<AgentToolPreview>().toEqualTypeOf<
+      | { kind: 'edit'; path: string; hunks: Hunk[]; additions: number; deletions: number; truncated?: true }
+      | { kind: 'bash'; command: string; description?: string; output?: string; outputLines?: number; stderr?: true; truncated?: true; test?: TestSummary }
+      | { kind: 'read'; path: string; startLine?: number; endLine?: number; totalLines?: number }
+      | { kind: 'search'; tool: 'Grep' | 'Glob'; pattern: string; glob?: string; path?: string; meta?: string; lines?: string[]; truncated?: true }>();
+    expectTypeOf<AgentActivity>().toEqualTypeOf<{
+      agentId: string; runId?: string; state: AgentActivityState; current?: AgentCurrentTool; recent: AgentToolCall[]; updatedAt: number;
+      testSummary?: TestSummary & { at: number } }>();
+    expectTypeOf<TestFramework>().toEqualTypeOf<'vitest' | 'jest' | 'mocha' | 'pytest' | 'go' | 'cargo' | 'node'>();
+    expectTypeOf<TestSummary>().toEqualTypeOf<{ framework: TestFramework; passed: number; failed: number; skipped?: number; unit?: 'packages' }>();
+    expectTypeOf<typeof AgentActivityShared.createAgentActivityFold>().toEqualTypeOf<(agentId: string, runId?: string) => AgentActivityShared.AgentActivityFold>();
+    expectTypeOf<typeof AgentActivityShared.applyAgentRecord>().toEqualTypeOf<
+      (f: AgentActivityShared.AgentActivityFold, record: unknown, o?: AgentActivityShared.AgentActivityOptions) => boolean>();
+    expectTypeOf<typeof AgentActivityShared.agentActivityView>().toEqualTypeOf<(f: AgentActivityShared.AgentActivityFold, now: number) => AgentActivity>();
+    expectTypeOf<AgentActivityShared.AgentActivityOptions>().toEqualTypeOf<{ stringDiff?: StringDiff }>();
+
+    type W = AgentWatch.AgentActivityWatcher;
+    expectTypeOf<W>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof AgentWatch.AgentActivityWatcher>>().toEqualTypeOf<[o: AgentWatch.AgentActivityWatcherOptions]>();
+    expectTypeOf<AgentWatch.AgentActivityWatcherOptions>().toEqualTypeOf<{
+      transcriptFor(conversationId: string): string | undefined;
+      now?: () => number; throttleMs?: number; seedBytes?: number; seedRecentMs?: number; tickMs?: number; pollMs?: number; stringDiff?: StringDiff }>();
+    expectTypeOf<W['watch']>().toEqualTypeOf<(conversationId: string) => Promise<AgentActivity[]>>();
+    expectTypeOf<W['unwatch']>().toEqualTypeOf<(conversationId: string) => void>();
+    expectTypeOf<W['snapshot']>().toEqualTypeOf<(conversationId: string) => AgentActivity[]>();
+    expectTypeOf<W['refs']>().toEqualTypeOf<(conversationId: string) => number>();
+    expectTypeOf<W['dispose']>().toEqualTypeOf<() => void>();
+  });
+});
+
+describe('ARCHITECTURE §5.8 background work (TF 5.8)', () => {
+  it('matches', () => {
+    expectTypeOf<Background.WorkflowAgentView>().toEqualTypeOf<{
+      index: number; label: string; phaseIndex?: number; phaseTitle?: string; agentId?: string; agentType?: string;
+      state: 'queued' | 'running' | 'done' | 'error'; cached?: boolean; model?: string; isolation?: 'worktree' | 'remote';
+      queuedAt?: number; startedAt?: number; lastProgressAt?: number; tokens?: number; toolCalls?: number; durationMs?: number;
+      lastToolName?: string; lastToolSummary?: string; error?: string; attempt?: number }>();
+    expectTypeOf<typeof Background.createBackgroundState>().toEqualTypeOf<() => Background.BackgroundState>();
+    expectTypeOf<typeof Background.applyBackgroundFrame>().toEqualTypeOf<(state: Background.BackgroundState, frame: unknown, now: number) => boolean>();
+    expectTypeOf<typeof Background.applyBackgroundRecord>().toEqualTypeOf<(state: Background.BackgroundState, record: unknown) => boolean>();
+    expectTypeOf<typeof Background.applyDiskAgentMeta>().toEqualTypeOf<
+      (state: Background.BackgroundState, disk: readonly BackgroundTask[]) => boolean>();
+    expectTypeOf<typeof Background.backgroundTasks>().toEqualTypeOf<(state: Background.BackgroundState, o: { parentAlive: boolean }) => BackgroundTask[]>();
+    expectTypeOf<typeof Background.backgroundCounts>().toEqualTypeOf<(tasks: readonly BackgroundTask[]) => { running: number; total: number }>();
+    expectTypeOf<typeof Background.mergeWorkflowProgressEntries>().toEqualTypeOf<(
+      phases: Map<number, Background.WorkflowPhaseView>, agents: Map<string, Background.WorkflowAgentView>, entries: readonly unknown[]) => void>();
+    expectTypeOf<typeof Background.settleWorkflowAgents>().toEqualTypeOf<(agents: Background.WorkflowAgentView[]) => void>();
+    expectTypeOf<typeof BackgroundDisk.backgroundDisk>().toEqualTypeOf<(o: BackgroundDisk.BackgroundDiskOptions) => Promise<BackgroundTask[]>>();
+    expectTypeOf<typeof BackgroundDisk.mergeBackgroundTasks>().toEqualTypeOf<
+      (live: readonly BackgroundTask[], disk: readonly BackgroundTask[]) => BackgroundTask[]>();
+  });
+});
+
 describe('ARCHITECTURE §5.11 git / §5.12 files / §5.13 repos', () => {
   it('matches', () => {
     expectTypeOf<Git.GitExec>().toEqualTypeOf<(args: string[], o: { cwd: string; input?: string; env: Record<string, string>; maxBuffer?: number; timeoutMs?: number })
@@ -970,10 +1070,52 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
     expectTypeOf<BrowserProfilePatch>().toEqualTypeOf<Partial<Pick<BrowserProfile, 'name' | 'color' | 'showWindow'>>>();
     expectTypeOf<ChromeInstall>().toEqualTypeOf<{ found: boolean; appPath?: string; executablePath?: string; version?: string; tooOld?: boolean }>();
     expectTypeOf<BrowserProfileState>().toEqualTypeOf<'stopped' | 'starting' | 'running' | 'signing_in' | 'error'>();
-    expectTypeOf<BrowserProfileStatus>().toEqualTypeOf<{ profileId: string; state: BrowserProfileState; tabs: number; error?: string; windowVisible?: boolean }>();
-    // §5.19a the mirror
-    expectTypeOf<BrowserView>().toEqualTypeOf<{ conversationId: string; streaming: boolean; url?: string; title?: string; tabs: number; tabIndex?: number }>();
-    expectTypeOf<BrowserFrame>().toEqualTypeOf<{ conversationId: string; width: number; height: number; data: Uint8Array }>();
+    expectTypeOf<BrowserProfileStatus>().toEqualTypeOf<{ profileId: string; state: BrowserProfileState; tabs: number; error?: string; windowVisible?: boolean; agentActive?: boolean }>();
+    // §5.19a the in-app browser
+    expectTypeOf<BrowserSurfaceSize>().toEqualTypeOf<{ width: number; height: number; zoom: number; dpr: number }>();
+    expectTypeOf<BrowserViewport>().toEqualTypeOf<{ width: number; height: number }>();
+    expectTypeOf<BrowserCursor>().toEqualTypeOf<(typeof SharedBrowser.BROWSER_CURSORS)[number]>();
+    expectTypeOf<BrowserSelectOption>().toEqualTypeOf<{ label: string; value: string; disabled: boolean; group?: string }>();
+    expectTypeOf<BrowserPrompt>().toEqualTypeOf<
+      | { kind: 'dialog'; id: string; type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'; message: string; defaultValue?: string; from: 'user' | 'agent' }
+      | { kind: 'files'; id: string; multiple: boolean }
+      | { kind: 'select'; id: string; x: number; y: number; width: number; height: number; options: BrowserSelectOption[]; selectedIndex: number }>();
+    expectTypeOf<BrowserPromptAnswer>().toEqualTypeOf<
+      | { kind: 'dialog'; accept: boolean; promptText?: string } | { kind: 'files'; pick: boolean } | { kind: 'select'; index: number | null }>();
+    expectTypeOf<BrowserTab>().toEqualTypeOf<{
+      id: string; index: number; url: string; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; openedBy: 'agent' | 'user';
+      prompt?: BrowserPrompt; security?: 'secure' | 'insecure' | 'broken'; crashed?: boolean; background?: boolean }>();
+    expectTypeOf<BrowserView>().toEqualTypeOf<{
+      conversationId: string; profileId?: string; chrome: BrowserProfileState; error?: string; tabs: BrowserTab[]; viewedTabId?: string;
+      agentTabId?: string; agentActive: boolean; agentTool?: string; follow: boolean; streaming: boolean; viewport?: BrowserViewport; deviceScale?: number }>();
+    expectTypeOf<BrowserFrame>().toEqualTypeOf<{
+      conversationId: string; tabId: string; seq: number; width: number; height: number; viewportWidth: number; viewportHeight: number; data: Uint8Array }>();
+    expectTypeOf<BrowserActivity>().toEqualTypeOf<{
+      conversationId: string; tabs: number; agentActive: boolean; agentTool?: string; agentUrl?: string; waiting: boolean }>();
+    expectTypeOf<BrowserMouseButton>().toEqualTypeOf<'none' | 'left' | 'middle' | 'right' | 'back' | 'forward'>();
+    expectTypeOf<BrowserInputEvent>().toEqualTypeOf<
+      | { kind: 'mouse'; type: 'move' | 'down' | 'up'; x: number; y: number; button: BrowserMouseButton; buttons: number; clickCount: number; modifiers: number }
+      | { kind: 'wheel'; x: number; y: number; deltaX: number; deltaY: number; modifiers: number }
+      | { kind: 'key'; type: 'down' | 'up'; key: string; code: string; keyCode: number; text?: string; location: 0 | 1 | 2 | 3; repeat: boolean; modifiers: number }
+      | { kind: 'ime'; type: 'update'; text: string; selectionStart: number; selectionEnd: number }
+      | { kind: 'ime'; type: 'commit'; text: string }
+      | { kind: 'ime'; type: 'cancel' }>();
+    expectTypeOf<BrowserClipboardAction>().toEqualTypeOf<'copy' | 'cut' | 'paste'>();
+    expectTypeOf<BrowserNavAction>().toEqualTypeOf<
+      | { kind: 'url'; input: string } | { kind: 'back' } | { kind: 'forward' } | { kind: 'reload'; hard?: boolean } | { kind: 'stop' }>();
+    expectTypeOf<typeof SharedBrowser.isBrowserSurfaceSize>().toEqualTypeOf<(v: unknown) => v is BrowserSurfaceSize>();
+    expectTypeOf<typeof SharedBrowser.clampViewport>().toEqualTypeOf<(s: BrowserSurfaceSize) => BrowserViewport>();
+    expectTypeOf<typeof SharedBrowser.frameBox>().toEqualTypeOf<(s: BrowserSurfaceSize) => { width: number; height: number }>();
+    expectTypeOf<typeof SharedBrowser.pickSurface>().toEqualTypeOf<(sizes: readonly BrowserSurfaceSize[]) => BrowserSurfaceSize | undefined>();
+    expectTypeOf<typeof SharedBrowser.isLoopbackHost>().toEqualTypeOf<(host: string) => boolean>();
+    expectTypeOf<typeof SharedBrowser.hostPortPrefix>().toEqualTypeOf<(input: string) => string | undefined>();
+    expectTypeOf<typeof SharedBrowser.browserAddressTarget>().toEqualTypeOf<(input: string) => { url: string; search: boolean } | undefined>();
+    expectTypeOf<typeof SharedBrowser.isBrowserPromptAnswer>().toEqualTypeOf<(v: unknown) => v is BrowserPromptAnswer>();
+    expectTypeOf<typeof SharedBrowser.viewedTab>().toEqualTypeOf<(view: BrowserView | undefined) => BrowserTab | undefined>();
+    expectTypeOf<typeof SharedBrowser.idleActivity>().toEqualTypeOf<(conversationId: string) => BrowserActivity>();
+    expectTypeOf<typeof SharedBrowser.isBrowserInputEvent>().toEqualTypeOf<(v: unknown) => v is BrowserInputEvent>();
+    expectTypeOf<typeof SharedBrowser.isBrowserNavAction>().toEqualTypeOf<(v: unknown) => v is BrowserNavAction>();
+    expectTypeOf<typeof SharedBrowser.BROWSER_MODIFIERS>().toEqualTypeOf<{ readonly alt: 1; readonly ctrl: 2; readonly meta: 4; readonly shift: 8 }>();
     expectTypeOf<BrowserSiteSuggestion>().toEqualTypeOf<{ type: 'muxcodeBrowserSite'; site: string; destination: 'session' }>();
     expectTypeOf<typeof SharedBrowser.BROWSER_MCP_SERVER>().toEqualTypeOf<'muxcode-browser'>();
     expectTypeOf<typeof SharedBrowser.BROWSER_SITE_SUGGESTION>().toEqualTypeOf<'muxcodeBrowserSite'>();
@@ -982,6 +1124,9 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
     expectTypeOf<typeof SharedBrowser.browserActionLabel>().toEqualTypeOf<(tool: string) => string>();
     expectTypeOf<typeof SharedBrowser.cleanProfileName>().toEqualTypeOf<(name: unknown) => string>();
     expectTypeOf<typeof SharedBrowser.siteOf>().toEqualTypeOf<(url: unknown) => string | undefined>();
+    expectTypeOf<typeof Chrome.agentChromeArgs>().toEqualTypeOf<(profileDir: string, o: { headless: boolean; mockKeychain?: boolean; deviceScale?: number }) => string[]>();
+    expectTypeOf<typeof Keys.cdpKeyParams>().parameters.toEqualTypeOf<[Extract<SharedBrowser.BrowserInputEvent, { kind: 'key' }>, ({ mac?: boolean } | undefined)?]>();
+    expectTypeOf<typeof Keys.macCommandsFor>().toEqualTypeOf<(commandCode: string, modifiers: number) => string[]>();
     // the in-process MCP server a session's process talks to over mcp_message (TF 5.14)
     expectTypeOf<McpServer.McpTool>().toEqualTypeOf<{ name: string; description: string; inputSchema: Record<string, unknown>;
       annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean } }>();
@@ -1017,11 +1162,28 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('@shared/transcript/reducer'), ['createTranscriptState', 'applyFrame', 'applyRecord', 'itemsFromRecords', 'recordUuid', 'isChainRecord', 'takeRemovedIds', 'capStructured'])).toEqual([]);
     expect(fnNames(await import('@shared/transcript/window'), ['historyWindow', 'earlierHistory', 'countMessages', 'taskSeed'])).toEqual([]);
     expect(fnNames(await import('@shared/transcript/mission'), ['lastTurnMadeEdits'])).toEqual([]);
+    const agentActivity = await import('@shared/transcript/agentActivity');
+    expect(fnNames(agentActivity, ['createAgentActivityFold', 'applyAgentRecord', 'agentActivityView'])).toEqual([]);
+    expect([agentActivity.AGENT_RECENT_MAX, agentActivity.AGENT_IDLE_MS, agentActivity.PREVIEW_MAX_LINES, agentActivity.PREVIEW_LINE_CHARS,
+      agentActivity.PREVIEW_OUTPUT_LINES, agentActivity.PREVIEW_RESULT_LINES]).toEqual([12, 180_000, 24, 200, 16, 12]);
+    expect(fnNames(await import('@shared/transcript/testSummary'), ['testSummary'])).toEqual([]);
     expect(fnNames(accounts, ['crossesOrgBoundary'])).toEqual([]);
     const browser = await import('@shared/browser');
-    expect(fnNames(browser, ['isAgentBrowserTool', 'browserActionLabel', 'cleanProfileName', 'siteOf'])).toEqual([]);
+    expect(fnNames(browser, [
+      'isAgentBrowserTool', 'browserActionLabel', 'cleanProfileName', 'siteOf',
+      // §5.19a the in-app browser
+      'browserAddressTarget', 'clampViewport', 'frameBox', 'pickSurface', 'viewedTab', 'isLoopbackHost', 'hostPortPrefix', 'isBrowserSurfaceSize',
+      'isBrowserInputEvent', 'isBrowserNavAction', 'isBrowserPromptAnswer', 'idleActivity',
+    ])).toEqual([]);
     expect([browser.BROWSER_MCP_SERVER, browser.BROWSER_TOOL_PREFIX, browser.BROWSER_SITE_SUGGESTION, browser.MIN_CHROME_MAJOR])
       .toEqual(['muxcode-browser', 'mcp__muxcode-browser__', 'muxcodeBrowserSite', 136]);
+    expect([browser.BROWSER_VIEWPORT_MIN, browser.BROWSER_VIEWPORT_MAX]).toEqual([{ width: 800, height: 400 }, { width: 3840, height: 2400 }]);
+    expect([browser.BROWSER_SEARCH_URL, browser.BROWSER_ADDRESS_REFUSED, browser.BROWSER_TAB_CLOSED, browser.BROWSER_NO_PROFILE]).toEqual([
+      'https://www.google.com/search?q=', 'Only web pages (http and https) can be opened here.', 'That tab is closed.',
+      'This session has no browser profile. Choose one from the browser chip in the toolbar.',
+    ]);
+    expect(browser.BROWSER_MODIFIERS).toEqual({ alt: 1, ctrl: 2, meta: 4, shift: 8 });
+    expect(browser.idleActivity('conv-1')).toEqual({ conversationId: 'conv-1', tabs: 0, agentActive: false, waiting: false });
   });
 
   it('main modules', async () => {
@@ -1089,11 +1251,26 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
       'latestSlotAtOrBefore', 'dueDecision', 'formatTimeOfDay', 'describeSchedule'])).toEqual([]);
     expect([sharedRoutines.ROUTINE_RUNS_KEPT, sharedRoutines.CATCH_UP_WINDOW_MS, sharedRoutines.ON_TIME_GRACE_MS]).toEqual([20, 7 * 24 * 3600_000, 120_000]);
     expect(fnNames(await import('../../src/main/terminal/TerminalManager'), ['TerminalManager'])).toEqual([]);
+    // live agent activity (§5.8): only while a view watches, ≤ 4 events a second, seeded from a bounded tail of recent transcripts
+    const agentWatch = await import('../../src/main/sessions/agentActivity');
+    expect(fnNames(agentWatch, ['AgentActivityWatcher', 'isAgentLine', 'agentOfFile', 'mainStringDiff'])).toEqual([]);
+    expect([agentWatch.AGENT_ACTIVITY_THROTTLE_MS, agentWatch.AGENT_SEED_BYTES, agentWatch.AGENT_SEED_RECENT_MS, agentWatch.AGENT_SEED_MAX_FILES,
+      agentWatch.AGENT_ACTIVITY_MAX_AGENTS, agentWatch.AGENT_ACTIVITY_TICK_MS]).toEqual([250, 64 * 1024, 15 * 60_000, 32, 64, 5_000]);
     // agent browser (§5.19)
     expect(fnNames(await import('../../src/main/browser/BrowserProfiles'), ['BrowserProfiles'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/AgentBrowser'), ['AgentBrowser', 'BrowserSession'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/browserTools'), ['browserToolList', 'browserToolSite', 'runBrowserTool'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/chrome'), ['findChrome', 'agentChromeArgs', 'signInChromeArgs', 'profileInUse'])).toEqual([]);
+    // §5.19a the in-app browser (TF 5.14)
+    expect(fnNames(await import('../../src/main/browser/BrowserSession'), ['BrowserSession', 'openBackgroundPage', 'targetIdOf'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/TabDriver'), ['TabDriver', 'jpegSize', 'buttonFromButtons'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/Viewer'), ['Viewer', 'FrameThrottle', 'newViewerState'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/keys'), ['cdpKeyParams', 'macCommandsFor', 'commandCodeOf', 'isClipboardCombo'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/clipboard'), ['runClipboard', 'focusedFrame'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/favicons'), ['pickIcon', 'fetchIconDataUrl', 'cachedIconFetcher'])).toEqual([]);
+    const agentBrowser = await import('../../src/main/browser/AgentBrowser');
+    const session = await import('../../src/main/browser/BrowserSession');
+    expect(agentBrowser.BrowserSession).toBe(session.BrowserSession);   // re-exported, one class
     expect(fnNames(await import('../../src/main/browser/mcpServer'), ['McpServerSession'])).toEqual([]);
     // integration (§5.10): the service graph, the handlers and the menu load without electron
     expect(fnNames(await import('../../src/main/services'), ['createServices', 'backfillRoutineRuns'])).toEqual([]);

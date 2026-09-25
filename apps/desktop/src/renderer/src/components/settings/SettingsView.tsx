@@ -2,12 +2,13 @@
 // Claude Code binary (source, versions, warning) · usage polling + warning threshold · safety (cross-organisation confirmation) ·
 // defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · browser ·
 // notifications (DESIGN §6.16, settings.notifications) ·
-// remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance (theme, text size) ·
+// remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance (theme, text size,
+// the Agents tab's default view) ·
 // about (version, data folder) + re-run setup.
 
 import { FolderOpen, FolderPlus, RefreshCw, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
-import type { AppSettings, PermissionMode } from '@shared/models';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { AgentsViewKind, AppSettings, PermissionMode } from '@shared/models';
 import { CHROME_EXTENSION_URL } from '@shared/chrome';
 import { ALL_MODES, DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { DEFAULT_UI_SCALE, ZOOM_STEPS, zoomPercent } from '@shared/zoom';
@@ -28,6 +29,7 @@ import { Select } from '../ui/Select';
 import { Banner, EmptyState, Skeleton } from '../ui/Surfaces';
 import { BackButton } from '../layout/BackButton';
 import { BrowserProfilesSection } from './BrowserProfilesSection';
+import { officeAvailability } from '../session/agents/office/officeAvailability';
 import { NotificationsSection } from './NotificationsSection';
 import { RemoteSection } from './RemoteSection';
 import { StorageSection } from './StorageSection';
@@ -183,11 +185,37 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
               options={withCurrent(ZOOM_STEPS, settings.uiScale ?? DEFAULT_UI_SCALE).map((s) => ({ value: String(s), label: zoomPercent(s) }))}
             />
           </Row>
+          <Row
+            label="Agents view"
+            description="What a session's Agents tab opens with. Graph shows phases and live monitors; Office is the 3D night-shift room; List is the plain list."
+          >
+            <AgentsViewSetting value={settings.agentsView ?? 'graph'} onChange={(v) => void updateSettings({ agentsView: v })} />
+          </Row>
         </Section>
 
         <AboutSection home={home} />
       </div>
     </div>
+  );
+}
+
+/**
+ * Only the views that are actually built are offered (DESIGN §6.1 "Agents view styles"): Office is disabled, with the reason as its
+ * tooltip, until its chunk ships or when this Mac cannot run it (WebGL 2 with hardware graphics).
+ */
+function AgentsViewSetting({ value, onChange }: { value: AgentsViewKind; onChange(v: AgentsViewKind): void }) {
+  const office = useMemo(() => officeAvailability(), []);
+  return (
+    <SegmentedControl<AgentsViewKind>
+      aria-label="Agents view"
+      value={value}
+      onValueChange={onChange}
+      options={[
+        { value: 'graph', label: 'Graph' },
+        { value: 'office', label: 'Office', disabledReason: office.ok ? undefined : office.reason },
+        { value: 'list', label: 'List' },
+      ]}
+    />
   );
 }
 

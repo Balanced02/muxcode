@@ -27,7 +27,8 @@ import {
   applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type ToolImageSink, type TranscriptState,
 } from '@shared/transcript/reducer';
 import {
-  applyBackgroundFrame, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState, type BackgroundState, type BackgroundTask,
+  applyBackgroundFrame, applyDiskAgentMeta, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState, type BackgroundState,
+  type BackgroundTask,
 } from '@shared/transcript/background';
 import { orgLabel } from '@shared/accounts';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
@@ -127,6 +128,19 @@ const BG_COUNTS_TTL_MS = 10_000;
 /** The CLI's own rejection text: the reducer recognises it as a denial (§3). */
 /** Why a continueOn stopped by `stop` (archive, project removal, Stop) rejects. */
 export const SWITCH_CANCELLED_MESSAGE = 'The account switch was cancelled because the session was stopped';
+/**
+ * Whether a session launches with Claude in Chrome (`--chrome`, TF 5.13). An agent browser profile supersedes it (§5.19). Both hand the
+ * model a browser, and with both it picks whichever it likes — but Claude in Chrome's is the owner's OWN Chrome, driven through its
+ * extension on their own desktop, where it comes to the front: the one thing the agent browser is built not to do. The stored choice is
+ * kept, so clearing the profile brings Claude in Chrome straight back.
+ *
+ * Chat sessions only. The Claude TUI terminal and the copied terminal command have no agent browser — it is declared in the chat's
+ * `initialize` (TF 5.14) — so there Claude in Chrome is the only browser on offer, and the stored choice stands.
+ */
+export function claudeInChromeFor(conv: Pick<Conversation, 'chrome' | 'browserProfileId'> | undefined): boolean {
+  return conv?.chrome === true && !conv.browserProfileId;
+}
+
 /** An archived session is put away: MuxCode will not start it again until it is restored (§5.8). Re-exported so main's own callers and
  *  its tests keep one import site; the sentence itself is shared with the phone (`@shared/models`). */
 export { ARCHIVED_MESSAGE };
@@ -230,6 +244,13 @@ interface Live {
   turnRunning: boolean;
   /** A prompt of this turn went out and the owner has not been told how it ended: armed by writeUser, spent once (§5.8b). */
   turnNotify?: boolean;
+  /**
+   * A prompt went out (writeUser) and the CLI has not acknowledged it yet: no `running` / `requires_action` and no `result` since. An
+   * `idle` now is the PREVIOUS turn's trailing one, which crossed the prompt in the pipes — the CLI says idle once its queue is empty
+   * (TF 5.4), and MuxCode writes the next prompt the moment a `result` arrives (a queued message, or an owner quick on the keys). Taken
+   * as this turn's end it would mark the running turn idle, flush the queue into it and ring "Claude finished" too early (§5.8b).
+   */
+  awaitingStart?: boolean;
   authFailed: boolean;
   /** A rejected rate_limit_event of the current turn (TF 4.5: the turn's result decides). */
   lastEventBlock?: LimitBlock;
@@ -640,6 +661,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const live = this.lives.get(conversationId);
     if (!live || !this.procAlive(live)) return;
     live.turnNotify = false;   // the owner stopped this turn themselves: they do not need telling it stopped
+    live.awaitingStart = false;   // whatever the CLI answers an interrupt with ends the turn, even before it said it started
     await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS);
     // The CLI withdraws its pending asks (control_cancel_request); drop them here as well.
     if (live.state.pendingPermissions.length) {
@@ -887,18 +909,23 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
-   * The note of the restart the running process needs to match the stored choices, undefined when it matches (or no process runs): Claude
-   * in Chrome (a launch flag, TF 5.13), the agent browser (declared in initialize, TF 5.14), then the bypass gate flag. `mode` is a
+   * The note of the restart the running process needs to match the stored choices, undefined when it matches (or no process runs): the
+   * agent browser (declared in initialize, TF 5.14), Claude in Chrome (a launch flag, TF 5.13), then the bypass gate flag. `mode` is a
    * permission mode about to be stored.
+   *
+   * The agent browser is checked FIRST because it can be the cause of the other: picking a profile also turns Claude in Chrome off
+   * (`claudeInChromeFor`), and the note should name what the owner did, not its side effect. One restart applies both either way.
    */
   private respawnNeeded(live: Live, mode?: PermissionMode): string | undefined {
     const conv = this.o.store.getConversation(live.id);
     if (!conv || !this.procAlive(live)) return undefined;
-    const chrome = conv.chrome === true;
-    if ((live.state.chrome?.launched === true) !== chrome) return chrome ? CHROME_ON_NOTE : CHROME_OFF_NOTE;
     const host = this.o.browser;
     const browser = !!host && !!conv.browserProfileId && host.hasProfile(conv.browserProfileId);
     if (!!live.browserMcp !== browser) return browser ? BROWSER_ON_NOTE : BROWSER_OFF_NOTE;
+    // What the process SHOULD have launched with, not the stored choice: with an agent profile the two differ on purpose, and comparing
+    // against the stored one would restart a process that is already right, forever.
+    const chrome = claudeInChromeFor(conv);
+    if ((live.state.chrome?.launched === true) !== chrome) return chrome ? CHROME_ON_NOTE : CHROME_OFF_NOTE;
     const bypass = (mode ?? conv.permissionMode) === 'bypassPermissions' && this.o.settings().allowBypassPermissions === true;
     return bypass && !live.spawnedWithBypassFlag ? BYPASS_RESTART_NOTE : undefined;
   }
@@ -922,7 +949,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
   /** Whether spawns of this session pass --chrome (the stored choice, re-read so a toggle during a start counts). */
   private chromeFor(live: Live): boolean {
-    return this.o.store.getConversation(live.id)?.chrome === true;
+    return claudeInChromeFor(this.o.store.getConversation(live.id));
   }
 
   /**
@@ -932,8 +959,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   async setChrome(conversationId: string, on: boolean): Promise<void> {
     this.conv(conversationId);
-    const next = on === true;
-    this.o.store.updateConversation(conversationId, { chrome: next });
+    this.o.store.updateConversation(conversationId, { chrome: on === true });
+    // What the process should launch with, which is not always what was just stored: an agent browser profile supersedes it.
+    const next = claudeInChromeFor(this.o.store.getConversation(conversationId));
     const live = this.lives.get(conversationId);
     if (!live) return;
     await this.waitStarting(live);
@@ -1715,9 +1743,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const live = this.lives.get(conversationId);
     if (live) {
       const parentAlive = this.procAlive(live);
-      const liveTasks = materialiseBackground(live.bg, { parentAlive });
       const disk = await this.backgroundDiskFor(conversationId, parentAlive);
-      return mergeBackgroundTasks(liveTasks, disk);
+      applyDiskAgentMeta(live.bg, disk); // an agent's meta facts (model, worktree) stick to its live task, see emitBackground
+      return mergeBackgroundTasks(materialiseBackground(live.bg, { parentAlive }), disk);
     }
     const parentAlive = await this.parentAliveFromDisk(conversationId);
     return this.backgroundDiskFor(conversationId, parentAlive);
@@ -2696,6 +2724,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // have overtaken us) while we awaited, and a late emit must not publish a stale 'running' snapshot as the final state — that would
     // leave the Agents panel showing live tasks with a dead Stop button until the next frame or a refetch.
     const parentAliveNow = this.procAlive(live);
+    // The disk meta's static facts (model, worktree…) go onto the reducer's own task, not just this merge: the disk reader only lists an
+    // agent while it can tell it runs, so a fill at merge time would vanish once the agent finished or went quiet (TF 5.8).
+    applyDiskAgentMeta(live.bg, disk);
     const liveTasks = materialiseBackground(live.bg, { parentAlive: parentAliveNow });
     const tasks = mergeBackgroundTasks(liveTasks, disk);
     // A session that has never had any background task (a plain chat turn; system/init alone bumps the epoch and gets us here) stays
@@ -2856,7 +2887,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const effort = effortForModel(conv.effort, account.models, conv.model);   // clamped to the model on this account (shared/effort.ts)
       await this.spawnProcess(live, {
         account, configDir: account.configDir, cwd: conv.cwd, sessionId: sid, holderIds: [sid], effort,
-        args: sessionArgs({ permissionMode, allowBypass, model: conv.model, effort, sessionId: sid, includePartialMessages: true, chrome: conv.chrome === true }),
+        args: sessionArgs({ permissionMode, allowBypass, model: conv.model, effort, sessionId: sid, includePartialMessages: true, chrome: claudeInChromeFor(conv) }),
         newSegment: {
           accountId: account.id, configDir: account.configDir, claudeSessionId: sid,
           transcriptPath: transcriptPathFor(account.configDir, this.o.home, real, sid), startedAt: this.now(),
@@ -2883,7 +2914,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     await this.spawnProcess(live, {
       account, configDir: latest.configDir, cwd: conv.cwd, sessionId: sid, holderIds: [sid], segment: latest, effort,
       args: sessionArgs({
-        permissionMode, allowBypass, model, effort, includePartialMessages: true, ...(resume ? { resume } : { sessionId: sid }), chrome: conv.chrome === true,
+        permissionMode, allowBypass, model, effort, includePartialMessages: true, ...(resume ? { resume } : { sessionId: sid }), chrome: claudeInChromeFor(conv),
       }),
     });
   }
@@ -3265,6 +3296,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.queueItems(live, changed, true);
     live.turnRunning = true;
     live.turnNotify = true;   // this turn owes the owner one "finished" (§5.8b); a limit, an error or a stop spends it instead
+    live.awaitingStart = true;   // until the CLI acknowledges this prompt, an idle is the previous turn's (onSessionState)
     if (live.segment?.endedAt !== undefined) {
       live.segment = this.o.store.updateSegment(live.id, live.segment.id, { endedAt: undefined, endReason: undefined });
     }
@@ -3332,6 +3364,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     this.unmarkActive(live);
     live.turnRunning = false;
+    live.awaitingStart = false;
     this.finishOpenItems(live);
     live.state.pendingPermissions = [];
     delete live.state.pid;
@@ -3421,6 +3454,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         // §B: task_started/updated/progress/notification/background_tasks_changed and init feed the background reducer. applyBackgroundFrame
         // ignores every other subtype; a task_notification flushes the throttle at once so a completion is not held back up to 250 ms.
         if (applyBackgroundFrame(live.bg, frame, this.now())) this.scheduleBackgroundEmit(live, frame.subtype === 'task_notification');
+        break;
+      case 'user':
+        // §B: a Workflow launch's tool result is the only live source of its runId/transcriptDir/scriptPath, and an Agent launch's of its
+        // resolved model (TF 5.8). applyBackgroundFrame attaches them to the task and ignores every other user frame.
+        if (applyBackgroundFrame(live.bg, frame, this.now())) this.scheduleBackgroundEmit(live, false);
         break;
       case 'assistant':
         if (typeof frame.error === 'string' && !frame.parent_tool_use_id) {
@@ -3512,6 +3550,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (typeof req.blocked_path === 'string') p.blockedPath = req.blocked_path;
     if (Array.isArray(req.permission_suggestions)) p.suggestions = req.permission_suggestions;
     if (req.requires_user_interaction === true) p.requiresUserInteraction = true;
+    // TF 5.5 can_use_tool: when the request arrived, for Mission Control's "waiting 6m" and oldest-first order (DESIGN §6.8 Inbox). A
+    // re-sent request with the same id keeps its first stamp, so re-asking never makes it look newer than it is.
+    p.createdAt = live.state.pendingPermissions.find((x) => x.requestId === requestId)?.createdAt ?? this.now();
     if (browserTool !== undefined) {
       // MuxCode's own wording. The CLI's suggestions are dropped (an addRules for mcp__muxcode-browser__* would skip the site checks for
       // good); the only one is approving the site for the rest of the session, never sent to the CLI, and an upload offers none.
@@ -3647,6 +3688,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   private onSessionState(live: Live, state: unknown): void {
+    if (state === 'running' || state === 'requires_action') live.awaitingStart = false;
+    // The previous turn's trailing idle, arriving after MuxCode already wrote the next prompt (awaitingStart): the new turn is not over.
+    else if (state === 'idle' && live.awaitingStart) return;
     if (state === 'running' || state === 'requires_action') live.turnRunning = true;
     else if (state === 'idle') {
       live.turnRunning = false;
@@ -3674,6 +3718,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   private onResult(live: Live, frame: Record<string, any>): void {
+    live.awaitingStart = false;   // the CLI ran what was written: the idle that follows is this turn's own
     const accountId = live.segment?.accountId ?? live.state.accountId;
     const now = this.now();
     if (typeof frame.total_cost_usd === 'number' && Number.isFinite(frame.total_cost_usd)) live.state.costUsd = frame.total_cost_usd;

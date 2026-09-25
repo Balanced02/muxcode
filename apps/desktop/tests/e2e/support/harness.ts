@@ -230,6 +230,17 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
     clipboard.writeText = ((text: string) => {
       g.__e2e.clipboard.push(text);
     }) as typeof clipboard.writeText;
+    // The in-app browser's clipboard (§5.19a, ElectronBindings readClipboard / writeClipboard): the same stub list, newest last. Electron
+    // 44's clipboard is the W3C-shaped async one (write of ClipboardItems, readText, read), so the stubs are too.
+    type Item = { types: readonly string[]; getType(type: string): Promise<{ text(): Promise<string> }> };
+    const cb = clipboard as unknown as { write(items: Item[]): Promise<void>; readText(): Promise<string>; read(): Promise<Item[]> };
+    cb.write = async (items) => {
+      for (const item of items ?? []) {
+        if (item.types.includes('text/plain')) g.__e2e.clipboard.push(await (await item.getType('text/plain')).text());
+      }
+    };
+    cb.readText = async () => g.__e2e.clipboard.at(-1) ?? '';
+    cb.read = async () => [];
     shell.trashItem = (async (p: string) => {
       g.__e2e.trashed.push(p);
       const proc = process as unknown as { getBuiltinModule(id: 'node:fs'): typeof import('node:fs') };
@@ -253,7 +264,7 @@ export async function relaunch(w: World, current: Launched, env: Record<string, 
   return launch(w, env);
 }
 
-/** The next folder the stubbed "pick a folder" dialog returns (null = cancelled). */
+/** The next folder (or file: the in-app browser's file chooser uses the same stubbed open panel) the stubbed dialog returns (null = cancelled). */
 export async function setPickDirectory(app: ElectronApplication, dir: string | null): Promise<void> {
   await app.evaluate((_electron, d) => {
     (globalThis as unknown as { __e2e: { pickDirectory: string | null } }).__e2e.pickDirectory = d;
@@ -264,6 +275,131 @@ export async function stubbedCalls(app: ElectronApplication): Promise<{ opened: 
   return app.evaluate(() => {
     const e = (globalThis as unknown as { __e2e: { opened: string[]; revealed: string[]; clipboard: string[] } }).__e2e;
     return { opened: [...e.opened], revealed: [...e.revealed], clipboard: [...e.clipboard] };
+  });
+}
+
+/** Puts `text` on the stubbed clipboard (what ⌘V in the in-app browser pastes). Never the real clipboard. */
+export async function setClipboard(app: ElectronApplication, text: string): Promise<void> {
+  await app.evaluate((_electron, t) => {
+    (globalThis as unknown as { __e2e: { clipboard: string[] } }).__e2e.clipboard.push(t);
+  }, text);
+}
+
+/** The last text written to the stubbed clipboard, if any. */
+export async function lastClipboard(app: ElectronApplication): Promise<string | undefined> {
+  return app.evaluate(() => (globalThis as unknown as { __e2e: { clipboard: string[] } }).__e2e.clipboard.at(-1));
+}
+
+/** What recordBrowserCdp saw: DevTools method → times sent, plus the calls that could raise or activate a Chrome tab or window. */
+export interface BrowserCdpLog {
+  methods: Record<string, number>;
+  /** One entry per Target.createTarget: whether it asked for a background tab (§5.19: always, so Chrome never comes to the front). */
+  createTarget: { background: boolean }[];
+  /** Target.activateTarget / Page.bringToFront sent, page.bringToFront() or context.newPage() called (a foreground tab). Must stay empty. */
+  activations: string[];
+}
+
+/**
+ * Records every DevTools command the main process sends to an agent browser's Chrome (the in-app browser's drivers and the agent's tools
+ * alike), for the no-focus-theft rule (§5.19, B6). Call right after launch, before any Chrome starts: playwright-core's
+ * `chromium.launchPersistentContext` is wrapped in the app's own module instance (the same one its `import('playwright-core')` gets), so
+ * every context's page- and browser-level CDP sessions are seen, and so are Playwright's `page.bringToFront()` and `context.newPage()`.
+ * Playwright's server-side internals are not seen; of them only its recorder / inspector ever bring a page to front. Method names and
+ * counts only: never parameters, URLs or page content.
+ */
+export async function recordBrowserCdp(app: ElectronApplication): Promise<void> {
+  await app.evaluate((_electron, entry) => {
+    type Session = { send(method: string, params?: Record<string, unknown>): Promise<unknown> };
+    type PageLike = { bringToFront(): Promise<void> };
+    type Ctx = {
+      newCDPSession(page: unknown): Promise<Session>; newPage(...a: unknown[]): Promise<unknown>; pages(): PageLike[];
+      browser(): { newBrowserCDPSession(): Promise<Session> } | null; on(event: 'page', fn: (p: PageLike) => void): void;
+    };
+    const proc = process as unknown as { getBuiltinModule(id: 'node:module'): typeof import('node:module') };
+    const pw = proc.getBuiltinModule('node:module').createRequire(entry)('playwright-core') as {
+      chromium: { launchPersistentContext(...a: unknown[]): Promise<Ctx> };
+    };
+    const g = globalThis as unknown as {
+      __e2e: {
+        cdp?: { methods: Record<string, number>; createTarget: { background: boolean }[]; activations: string[] };
+        browserContexts?: { ctx: Ctx; rawSession(page: unknown): Promise<Session> }[];
+      };
+    };
+    const log = { methods: {} as Record<string, number>, createTarget: [] as { background: boolean }[], activations: [] as string[] };
+    g.__e2e.cdp = log;
+    g.__e2e.browserContexts = [];
+    const patched = new WeakSet<object>();
+    const watchSession = (s: Session): Session => {
+      const proto = Object.getPrototypeOf(s) as Session;
+      if (!patched.has(proto)) {
+        patched.add(proto);
+        const send = proto.send;
+        proto.send = function (this: Session, method: string, params?: Record<string, unknown>) {
+          log.methods[method] = (log.methods[method] ?? 0) + 1;
+          if (method === 'Target.createTarget') log.createTarget.push({ background: params?.background === true });
+          if (method === 'Target.activateTarget' || method === 'Page.bringToFront') log.activations.push(method);
+          return send.call(this, method, params);
+        };
+      }
+      return s;
+    };
+    const watchPage = (p: PageLike) => {
+      const proto = Object.getPrototypeOf(p) as PageLike;
+      if (patched.has(proto)) return;
+      patched.add(proto);
+      const bringToFront = proto.bringToFront;
+      proto.bringToFront = function (this: PageLike) {
+        log.activations.push('page.bringToFront()');
+        return bringToFront.call(this);
+      };
+    };
+    const launchPersistentContext = pw.chromium.launchPersistentContext.bind(pw.chromium);
+    pw.chromium.launchPersistentContext = async (...a: unknown[]) => {
+      const ctx = await launchPersistentContext(...a);
+      const newCDPSession = ctx.newCDPSession.bind(ctx);
+      // Kept for crashBrowserTab: a session of the test's own, never recorded (it is not main's traffic).
+      g.__e2e.browserContexts!.push({ ctx, rawSession: newCDPSession });
+      ctx.newCDPSession = async (page: unknown) => watchSession(await newCDPSession(page));
+      const newPage = ctx.newPage.bind(ctx);
+      ctx.newPage = async (...x: unknown[]) => {
+        log.activations.push('context.newPage()');
+        return newPage(...x);
+      };
+      const browser = ctx.browser();
+      if (browser) {
+        const newBrowserCDPSession = browser.newBrowserCDPSession.bind(browser);
+        browser.newBrowserCDPSession = async () => watchSession(await newBrowserCDPSession());
+      }
+      ctx.pages().forEach(watchPage);
+      ctx.on('page', watchPage);
+      return ctx;
+    };
+  }, MAIN_ENTRY);
+}
+
+/**
+ * Crashes the agent-browser tab whose page is at `url` — Chrome's "Aw, Snap!" — with Page.crash from a DevTools session of the test's own
+ * (not recorded by recordBrowserCdp; Page.crash never answers, TF 5.14 [E]). Needs recordBrowserCdp, which keeps the Chromes' contexts.
+ */
+export async function crashBrowserTab(app: ElectronApplication, url: string): Promise<void> {
+  await app.evaluate(async (_electron, u) => {
+    type PageLike = { url(): string; isClosed(): boolean };
+    type Ctx = { pages(): PageLike[] };
+    const g = globalThis as unknown as { __e2e: { browserContexts?: { ctx: Ctx; rawSession(page: unknown): Promise<{ send(m: string): Promise<unknown> }> }[] } };
+    const found = (g.__e2e.browserContexts ?? []).flatMap((c) => c.ctx.pages().filter((p) => !p.isClosed() && p.url() === u).map((page) => ({ c, page })));
+    if (found.length !== 1) throw new Error(`crashBrowserTab: ${found.length} open tabs at that URL (want exactly 1; recordBrowserCdp called?)`);
+    const { c, page } = found[0]!;
+    const session = await c.rawSession(page);
+    void session.send('Page.crash').catch(() => undefined);
+  }, url);
+}
+
+/** What recordBrowserCdp has seen so far. */
+export async function browserCdpLog(app: ElectronApplication): Promise<BrowserCdpLog> {
+  return app.evaluate(() => {
+    const log = (globalThis as unknown as { __e2e: { cdp?: BrowserCdpLog } }).__e2e.cdp;
+    if (!log) throw new Error('recordBrowserCdp was not called');
+    return { methods: { ...log.methods }, createTarget: [...log.createTarget], activations: [...log.activations] };
   });
 }
 

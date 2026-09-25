@@ -9,11 +9,20 @@ import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import type { BrowserContext, Page } from 'playwright-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BrowserProfile, BrowserProfileStatus, ChromeInstall } from '@shared/browser';
+import type { BrowserActivity, BrowserCursor, BrowserFrame, BrowserInputEvent, BrowserProfile, BrowserProfileStatus, BrowserView, ChromeInstall } from '@shared/browser';
 import { AgentBrowser, type AgentBrowserOptions, type LaunchRequest } from '../../../../src/main/browser/AgentBrowser';
 import { BrowserProfiles, type BrowserProfilesFile } from '../../../../src/main/browser/BrowserProfiles';
-import { browserToolList, browserToolSite, runBrowserTool, TYPE_SLOWLY_MAX_CHARS } from '../../../../src/main/browser/browserTools';
+import {
+  browserToolList, browserToolSite, LEAVE_CONFIRM_WAIT_MS, LOST_TAB, navigatedMidCall, runBrowserTool, TABS_CHANGED, TYPE_SLOWLY_MAX_CHARS, USER_DIALOG_REFUSED,
+  USER_DIALOG_WAIT, USER_LEAVE_REFUSED, USER_LEAVE_WAITING, USER_STAYED,
+} from '../../../../src/main/browser/browserTools';
+import { USER_TAB_CLOSE_REFUSED } from '../../../../src/main/browser/BrowserSession';
+import { CAST_SIZE_WAIT_MS, VIEWPORT_AGENT_HOLD_MS, VIEWPORT_DEBOUNCE_MS } from '../../../../src/main/browser/Viewer';
+import {
+  CURSOR_PROBE, DEVICE_PIXEL_RATIO, FAVICON_LINKS, FOCUSED_SELECT_PROBE, SELECT_APPLY, SELECT_DESCRIBE, SELECT_PROBE, VISIBILITY_STATE,
+} from '../../../../src/main/browser/pageScripts';
 import { JsonStore } from '../../../../src/main/store/jsonStore';
+import { BACKGROUND_AFTER_MS, REASSERT_AFTER_MS, type CdpLike } from '../../../../src/main/browser/TabDriver';
 import { makeTempDir } from '../../../fixtures/home.mjs';
 
 const CHROME: ChromeInstall = { found: true, appPath: '/Applications/Google Chrome.app', executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', version: '152.0.7977.83' };
@@ -56,17 +65,22 @@ class FakeChild extends EventEmitter {
 class FakeDialog {
   readonly calls: string[] = [];
   acceptError?: Error;
-  constructor(private readonly kind: string, private readonly text: string, private readonly owner: FakePage | null) {}
+  onAccept?: () => void;
+  onDismiss?: () => void;
+  constructor(private readonly kind: string, private readonly text: string, private readonly owner: FakePage | null, private readonly def = '') {}
   type() { return this.kind; }
   message() { return this.text; }
+  defaultValue() { return this.def; }
   page() { return this.owner as unknown as Page | null; }
-  async accept() {
-    this.calls.push('accept');
+  async accept(promptText?: string) {
+    this.calls.push(promptText === undefined ? 'accept' : `accept:${promptText}`);
     if (this.acceptError) throw this.acceptError;
+    this.onAccept?.();
   }
   async dismiss() {
     this.calls.push('dismiss');
     if (this.acceptError) throw this.acceptError;
+    this.onDismiss?.();
   }
 }
 
@@ -80,6 +94,7 @@ class FakeLocator {
   async pressSequentially(value: string, o: unknown) { this.record('pressSequentially', value, o); }
   async press(key: string, o: unknown) { this.record('press', key, o); await this.page.onAction('press'); }
   async setInputFiles(files: unknown, o: unknown) { this.record('setInputFiles', files, o); }
+  async screenshot(o: unknown) { this.record('screenshot', o); return Buffer.from([0xff, 0xd8, 0xff, 0xd9]); }
 }
 
 let nextTargetId = 0;
@@ -91,7 +106,18 @@ class FakePage extends EventEmitter {
   titleText = '';
   gotoError?: Error;
   onAction: (name: string) => Promise<void> | void = () => undefined;
-  readonly frame = { url: () => this.currentUrl, parentFrame: () => null };
+  /** What a main-world script in the page answers (clipboard.ts): by the function's name. */
+  evaluateIn: (name: string, arg: unknown) => unknown = () => undefined;
+  readonly frame = {
+    url: () => this.currentUrl, parentFrame: () => null, childFrames: () => [],
+    evaluate: async (fn: (...a: unknown[]) => unknown, arg?: unknown) => {
+      this.calls.push({ name: `frame.evaluate:${fn.name}`, args: [arg] });
+      return this.evaluateIn(fn.name, arg);
+    },
+  };
+  /** A beforeunload handler: closing with runBeforeUnload raises "Leave site?" instead of closing. */
+  beforeUnload = false;
+  frames() { return [this.frame]; }
   readonly keyboard = { press: async (key: string) => { this.calls.push({ name: 'keyboard.press', args: [key] }); await this.onAction('keyboard.press'); } };
   /** What `Target.createTarget` answers with and `Target.getTargetInfo` reports: how a background tab is matched to its page (§5.19). */
   readonly targetId = `target-${(nextTargetId += 1)}`;
@@ -103,41 +129,38 @@ class FakePage extends EventEmitter {
   mainFrame() { return this.frame; }
   context() { return this.owner; }
   async title() { return this.titleText; }
-  async close() {
+  async close(o?: { runBeforeUnload?: boolean }) {
     if (this.closed) return;
+    this.calls.push({ name: 'close', args: [o] });
+    if (o?.runBeforeUnload && this.beforeUnload) {
+      const dialog = new FakeDialog('beforeunload', '', this);
+      dialog.onAccept = () => {
+        this.closed = true;
+        this.emit('close', this);
+      };
+      this.emit('dialog', dialog);
+      return;
+    }
     this.closed = true;
     this.emit('close', this);
   }
   locator(selector: string) { return new FakeLocator(this, selector); }
-  /** Playwright's Screencast, enough of it for §5.19a: one start at a time, frames on demand, and a record of the calls. */
-  readonly cast = { started: false, stopped: 0, actions: 0, frame: undefined as ((f: { data: Buffer }) => void) | undefined };
+  /** Playwright's action pointer (§5.19a): shown on the viewed tab only, while watched. */
+  readonly cast = { actions: 0, hidden: 0 };
   readonly screencast = {
-    start: async (o?: { onFrame?: (f: { data: Buffer }) => void }) => {
-      if (this.cast.started) throw new Error('Screencast is already started');
-      this.cast.started = true;
-      this.cast.frame = o?.onFrame;
-      return { [Symbol.dispose]: () => undefined };
-    },
-    stop: async () => {
-      this.cast.started = false;
-      this.cast.frame = undefined;
-      this.cast.stopped += 1;
-    },
     showActions: async () => {
       this.cast.actions += 1;
     },
-    hideActions: async () => undefined,
+    hideActions: async () => {
+      this.cast.hidden += 1;
+    },
   };
-  /** The primer's source (§5.19a): a still page produces no screencast frames, so a mirror takes one screenshot itself. */
-  async screenshot() {
-    this.calls.push({ name: 'screenshot', args: [] });
+  /** The agent's screenshot tool (the options are recorded: always CSS pixels, TF 5.14). */
+  async screenshot(o?: unknown) {
+    this.calls.push({ name: 'screenshot', args: [o] });
     return Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x05, 0x00, 0x09, 0x01, 0x01, 0x11, 0x00]);
   }
-  /** A 1x1 JPEG: a real SOF0 segment, so the size the panel draws at is read the way it is in production. */
-  emitFrame() {
-    this.cast.frame?.({ data: Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x07, 0x00, 0x0b, 0x01, 0x01, 0x11, 0x00]) });
-  }
-  async bringToFront() {}
+  async bringToFront() { throw new Error('bringToFront would take the owner\'s focus (§5.19)'); }
   async waitForLoadState() {}
   async ariaSnapshot() {
     this.calls.push({ name: 'ariaSnapshot', args: [] });
@@ -146,6 +169,10 @@ class FakePage extends EventEmitter {
   async evaluate(fn: unknown, arg: unknown) {
     this.calls.push({ name: 'evaluate', args: [fn, arg] });
     return 'evaluated';
+  }
+  async waitForTimeout(ms: number) {
+    this.calls.push({ name: 'waitForTimeout', args: [ms] });
+    await this.onAction('waitForTimeout');
   }
   async goto(url: string) {
     this.calls.push({ name: 'goto', args: [url] });
@@ -173,6 +200,8 @@ class FakeContext extends EventEmitter {
   readonly created: { url?: string; background?: boolean }[] = [];
   /** Set when `context.newPage()` was used, which for a tab would mean Chrome came to the front. */
   usedNewPage = false;
+  /** Every command sent on a browser-level session (the no-focus-theft check reads it). */
+  readonly browserSent: string[] = [];
   newPageGate?: Promise<void>;
   cdp?: EventEmitter & { send(method: string, params?: unknown): Promise<unknown> };
   async newPage(): Promise<Page> {
@@ -192,6 +221,7 @@ class FakeContext extends EventEmitter {
     return {
       newBrowserCDPSession: async () => ({
         send: async (method: string, params?: { url?: string; background?: boolean }) => {
+          this.browserSent.push(method);
           if (method !== 'Target.createTarget') return {};
           this.created.push({ url: params?.url, background: params?.background });
           if (this.newPageGate) await this.newPageGate;
@@ -228,6 +258,10 @@ class FakeContext extends EventEmitter {
 let root: string;
 let profiles: BrowserProfiles;
 let browsers: AgentBrowser[];
+const allCdps: FakeCdp[] = [];
+const allContexts: FakeContext[] = [];
+/** Every DevTools command any tab session sent, in order: a test can tell which of two sessions spoke first. */
+const cdpLog: { cdp: FakeCdp; method: string }[] = [];
 
 beforeEach(async () => {
   root = makeTempDir('muxcode-agent-browser-unit-');
@@ -238,16 +272,23 @@ beforeEach(async () => {
   await profiles.load();
   browsers = [];
   named = 0;
+  allCdps.length = 0;
+  allContexts.length = 0;
+  cdpLog.length = 0;
 });
 
 afterEach(async () => {
   vi.useRealTimers();
+  // No focus theft, ever (§5.19): nothing here may activate a target or bring a page to front, with or without a window.
+  for (const cdp of allCdps) expect(cdp.methods().filter((m) => m === 'Target.activateTarget' || m === 'Page.bringToFront')).toEqual([]);
+  for (const c of allContexts) expect(c.browserSent.filter((m) => m === 'Target.activateTarget' || m === 'Page.bringToFront')).toEqual([]);
   for (const b of browsers) await b.dispose();
   await profiles.flush();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
 function setup({ context = new FakeContext(), ...o }: Partial<AgentBrowserOptions> & { context?: FakeContext } = {}) {
+  allContexts.push(context);
   const launches: LaunchRequest[] = [];
   const children: FakeChild[] = [];
   const spawns: { executablePath: string; args: string[] }[] = [];
@@ -507,74 +548,6 @@ describe('browser tools', () => {
     return { browser, context, session, page, run, launches };
   }
 
-  it('mirrors the current tab while watched, follows tab changes, and really stops on unwatch (§5.19a)', async () => {
-    const { browser, context, session } = await onPage();
-    const frames: { width: number; height: number; conversationId: string }[] = [];
-    const views: { streaming: boolean; tabs: number; tabIndex?: number }[] = [];
-    browser.on('frame', (f) => frames.push(f));
-    browser.on('view', (v) => views.push(v));
-
-    const first = context.opened[0]!;
-    expect(await browser.watch('conv-harbor')).toMatchObject({ streaming: true, tabs: 1, tabIndex: 0 });
-    expect(first.cast.started).toBe(true);
-    expect(first.cast.actions).toBe(1);   // the pointer that shows where each action lands
-
-    // Watching primes a frame by hand — a screenshot — because the screencast only emits when the page paints, so a mirror opened on a
-    // page that has finished loading and is sitting still would show nothing at all.
-    await vi.waitFor(() => expect(first.calls.map((c) => c.name)).toContain('screenshot'));
-    await vi.waitFor(() => expect(frames).toEqual([{ conversationId: 'conv-harbor', width: 9, height: 5, data: expect.any(Uint8Array) }]));
-    frames.length = 0;
-
-    // The primer counts against the ceiling like any other frame, so one arriving in the same instant is dropped.
-    first.emitFrame();
-    expect(frames).toHaveLength(0);
-
-    await new Promise((resolve) => setTimeout(resolve, 80));   // past MIRROR_FPS's gap
-    first.emitFrame();
-    expect(frames).toEqual([{ conversationId: 'conv-harbor', width: 11, height: 7, data: expect.any(Uint8Array) }]);
-
-    // Above MIRROR_FPS the extra frames are dropped rather than sent: what costs is the trip to the renderer.
-    first.emitFrame();
-    first.emitFrame();
-    expect(frames).toHaveLength(1);
-
-    // A second tab becomes current, so the mirror moves to it and lets the first one go.
-    await session.openTab();
-    const second = context.opened[1]!;
-    await vi.waitFor(() => expect(second.cast.started).toBe(true));
-    expect(first.cast.started).toBe(false);
-    expect(first.cast.stopped).toBe(1);
-    expect(views.at(-1)).toMatchObject({ streaming: true, tabs: 2, tabIndex: 1 });
-    // Moving to it primes a frame too, so the panel shows the new tab at once rather than when it next paints.
-    await vi.waitFor(() => expect(second.calls.map((c) => c.name)).toContain('screenshot'));
-    // ...and the tab MuxCode is no longer mirroring cannot push frames into the panel.
-    const afterSwap = frames.length;
-    first.emitFrame();
-    expect(frames).toHaveLength(afterSwap);
-
-    // Watching again is a no-op rather than playwright's "Screencast is already started" — but it still primes a frame, or a second
-    // surface opening onto an already-running mirror (the dock beside the tab) would stare at nothing until the page next painted.
-    frames.length = 0;
-    await expect(browser.watch('conv-harbor')).resolves.toMatchObject({ streaming: true });
-    expect(second.cast.stopped).toBe(0);
-    await vi.waitFor(() => expect(frames.length).toBeGreaterThan(0));
-
-    await browser.unwatch('conv-harbor');
-    expect(second.cast.started).toBe(false);
-    expect(second.cast.stopped).toBe(1);
-    second.emitFrame();
-    expect(frames).toHaveLength(1);
-  });
-
-  it('stops mirroring when the session is released, so no screencast outlives the pages it was on', async () => {
-    const { browser, context } = await onPage();
-    await browser.watch('conv-harbor');
-    const page = context.opened[0]!;
-    expect(page.cast.started).toBe(true);
-    await browser.releaseConversation('conv-harbor');
-    expect(page.cast.started).toBe(false);
-  });
-
   it('opens tabs in the background, so working the browser never pulls Chrome in front of the owner', async () => {
     const { context } = await onPage();
     // Made by raw CDP with `background: true` — `context.newPage()` has no such flag, and Chrome raises the tab it makes.
@@ -764,5 +737,1495 @@ describe('browser tools', () => {
     const readOnly = browserToolList().filter((t) => t.annotations?.readOnlyHint).map((t) => t.name);
     expect(readOnly).toEqual(['tabs', 'snapshot', 'screenshot', 'console']);
     expect(browserToolList().find((t) => t.name === 'evaluate')?.description).toContain('a function such as () => … which is called');
+  });
+});
+
+// ---- the in-app browser (§5.19a, TF 5.14) -----------------------------------------------------------------------------------------------
+
+/** A 10×7 JPEG header (the shape of a 1000×700 page): a real SOF0 segment, so a frame's size is read the way production reads it. */
+const JPEG_11x7 = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x07, 0x00, 0x0a, 0x01, 0x01, 0x11, 0x00]);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A tab's DevTools session: records every command (and its detach), answers what the driver asks, emits what a test tells it to. */
+class FakeCdp extends EventEmitter {
+  readonly sent: { method: string; params?: Record<string, unknown> }[] = [];
+  detached = false;
+  title = '';
+  history = { currentIndex: 0, entries: [{ id: 1, url: 'about:blank' }] };
+  /** Runtime.callFunctionOn answers, by page script: a value, null (no element), or { objectId }. */
+  probe: (fn: string, args: unknown[], objectId?: string) => unknown = () => undefined;
+  /** Holds every Input.* reply while set (the page is busy). */
+  hold?: Promise<void>;
+  /** Holds only mouse presses and releases (the page has not handled the click yet). */
+  holdPress?: Promise<void>;
+  constructor(readonly page: FakePage) {
+    super();
+    allCdps.push(this);
+  }
+  methods() { return this.sent.map((x) => x.method); }
+  of(method: string) { return this.sent.filter((x) => x.method === method).map((x) => x.params); }
+  input() { return this.sent.filter((x) => x.method.startsWith('Input.dispatch') || x.method.startsWith('Input.ime') || x.method === 'Input.insertText'); }
+  /** Delays one command's reply (a slow renderer), by method. */
+  delay: Record<string, number> = {};
+  async send(method: string, params?: Record<string, unknown>) {
+    this.sent.push({ method, ...(params ? { params } : {}) });
+    if (this.delay[method]) await sleep(this.delay[method]);
+    cdpLog.push({ cdp: this, method });
+    if (this.detached) throw new Error('Target closed');
+    switch (method) {
+      case 'Page.getFrameTree': return { frameTree: { frame: { id: 'main', url: this.page.url() } } };
+      case 'Page.getNavigationHistory': return this.history;
+      case 'Target.getTargetInfo': return { targetInfo: { title: this.title, url: this.page.url() } };
+      case 'Runtime.evaluate': return { result: { value: [1280, 813] } };
+      case 'Page.createIsolatedWorld': return { executionContextId: 7 };
+      case 'Runtime.callFunctionOn': {
+        const args = ((params?.arguments ?? []) as { value: unknown }[]).map((a) => a.value);
+        const v = await this.probe(String(params?.functionDeclaration), args, params?.objectId as string | undefined);
+        if (v === null) return { result: { type: 'object', subtype: 'null' } };
+        if (v && typeof v === 'object' && 'objectId' in v) return { result: v };
+        return { result: { type: typeof v, value: v } };
+      }
+      case 'Page.captureScreenshot': return { data: JPEG_11x7.toString('base64') };
+      case 'Page.getLayoutMetrics': return { cssLayoutViewport: { clientWidth: 1280, clientHeight: 813 } };
+      default:
+        if (method.startsWith('Input.') && this.hold) await this.hold;
+        if (method === 'Input.dispatchMouseEvent' && (params?.type === 'mousePressed' || params?.type === 'mouseReleased') && this.holdPress) await this.holdPress;
+        return {};
+    }
+  }
+  async detach() {
+    this.sent.push({ method: 'detach' });
+    this.detached = true;
+  }
+  frame(o: { deviceWidth?: number; deviceHeight?: number; sessionId?: number } = {}) {
+    this.emit('Page.screencastFrame', { data: JPEG_11x7.toString('base64'), sessionId: o.sessionId ?? 1, metadata: { deviceWidth: o.deviceWidth ?? 1000, deviceHeight: o.deviceHeight ?? 700 } });
+  }
+}
+
+async function inApp(o: { profileFor?: () => string | undefined; showWindow?: boolean; onCdp?: (cdp: FakeCdp) => void } = {}) {
+  const profile = await harbor({ showWindow: o.showWindow ?? false });
+  const context = new FakeContext();
+  const cdps = new Map<FakePage, FakeCdp>();
+  const written: { text: string; html?: string }[] = [];
+  const state = { clip: { text: '', html: '' }, picks: [] as (string[] | null)[] };
+  const { browser, launches } = setup({
+    context,
+    profileFor: o.profileFor ?? (() => profile.id),
+    deviceScale: () => 2,
+    openCdp: async (_c, page) => {
+      const cdp = new FakeCdp(page as unknown as FakePage);
+      cdps.set(page as unknown as FakePage, cdp);
+      o.onCdp?.(cdp);
+      return cdp as unknown as CdpLike;
+    },
+    clipboard: { read: async () => ({ ...state.clip }), write: async (c) => void written.push(c) },
+    pickFiles: async () => state.picks.shift() ?? null,
+    fetchIcon: async (url) => `data:image/png;base64,${Buffer.from(url).toString('base64')}`,
+  });
+  const views: BrowserView[] = [];
+  const frames: BrowserFrame[] = [];
+  const cursors: BrowserCursor[] = [];
+  const favicons: { tabId: string; favicon?: string }[] = [];
+  const activities: BrowserActivity[] = [];
+  browser.on('view', (v: BrowserView) => views.push(v));
+  browser.on('frame', (f: BrowserFrame) => frames.push(f));
+  browser.on('cursor', (c: { cursor: BrowserCursor }) => cursors.push(c.cursor));
+  browser.on('favicon', (f: { tabId: string; favicon?: string }) => favicons.push(f));
+  browser.on('activity', (a: BrowserActivity) => activities.push(a));
+  const conv = 'conv-harbor';
+  const session = browser.session(conv, profile.id);
+  const run = (tool: string, args: Record<string, unknown> = {}) => runBrowserTool(session, tool, args);
+  const idOf = (page: FakePage) => page.targetId;
+  const cdpOf = (page: FakePage) => {
+    const c = cdps.get(page);
+    if (!c) throw new Error(`no driver on ${page.targetId}`);
+    return c;
+  };
+  const view = () => browser.view(conv);
+  const input = (page: FakePage, ev: BrowserInputEvent) => browser.input(conv, idOf(page), ev);
+  const down = (page: FakePage, x = 10, y = 20, o: { clickCount?: number; button?: 'left' | 'right' } = {}) => input(page, {
+    kind: 'mouse', type: 'down', x, y, button: o.button ?? 'left', buttons: o.button === 'right' ? 2 : 1, clickCount: o.clickCount ?? 1, modifiers: 0,
+  });
+  const up = (page: FakePage, x = 10, y = 20) => input(page, { kind: 'mouse', type: 'up', x, y, button: 'left', buttons: 0, clickCount: 1, modifiers: 0 });
+  return { profile, context, browser, launches, session, run, conv, cdps, cdpOf, idOf, view, views, frames, cursors, favicons, activities, written, state, input, down, up };
+}
+
+const until = (fn: () => void | Promise<void>, timeout = 2_000) => vi.waitFor(fn, { timeout, interval: 5 });
+
+describe('the in-app browser: drivers and sizes (D1–D3, TF 5.14)', () => {
+  it('attaches to every tab; unsized, each attach heals a leftover size once (set to the page\'s own size, then clear)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.session.openTab();
+    await r.browser.watch(r.conv);
+    expect(r.cdps.size).toBe(2);
+    for (const page of r.context.opened) {
+      const cdp = r.cdpOf(page);
+      expect(cdp.methods()).toEqual(expect.arrayContaining(['Page.enable', 'Emulation.setFocusEmulationEnabled', 'Input.setInterceptDrags']));
+      expect(cdp.of('Input.setInterceptDrags')).toEqual([{ enabled: true }]);
+      // A lone clear from a session that never set a size does nothing: set to the page's size, then clear (TF 5.14 [E]).
+      expect(cdp.of('Emulation.setDeviceMetricsOverride')).toEqual([{ width: 1280, height: 813, deviceScaleFactor: 0, mobile: false }]);
+      expect(cdp.methods().filter((m) => m === 'Emulation.clearDeviceMetricsOverride')).toHaveLength(1);
+    }
+  });
+
+  it('applies a size reported before the watch at the watch, on every tab, with deviceScaleFactor 0 (never an emulated scale)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.session.openTab();
+    r.browser.setViewport(r.conv, 'surface-tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    const view = await r.browser.watch(r.conv);
+    expect(view).toMatchObject({ viewport: { width: 1000, height: 700 }, deviceScale: 2 });
+    for (const page of r.context.opened) {
+      expect(r.cdpOf(page).of('Emulation.setDeviceMetricsOverride')).toEqual([{ width: 1000, height: 700, deviceScaleFactor: 0, mobile: false }]);
+      expect(r.cdpOf(page).methods()).not.toContain('Emulation.clearDeviceMetricsOverride');
+    }
+    // The viewed tab casts, boxed at the surface's device pixels.
+    const viewed = r.context.opened.find((p) => p.targetId === view.viewedTabId)!;
+    expect(r.cdpOf(viewed).of('Page.startScreencast')).toEqual([{ format: 'jpeg', quality: 80, maxWidth: 2000, maxHeight: 1400, everyNthFrame: 1 }]);
+    const other = r.context.opened.find((p) => p !== viewed)!;
+    expect(r.cdpOf(other).methods()).not.toContain('Page.startScreencast');
+  });
+
+  it('lets the largest surface decide, switches when it goes, clears 250 ms after the last one, and holds a resize while a tool runs', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1200, height: 800, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const sizes = () => r.cdpOf(page).of('Emulation.setDeviceMetricsOverride').map((p) => `${p!.width}x${p!.height}`);
+    expect(sizes()).toEqual(['1200x800']);
+    r.browser.setViewport(r.conv, 'dock', { width: 360, height: 300, zoom: 1, dpr: 2 });
+    await sleep(200);
+    expect(sizes()).toEqual(['1200x800']);   // the tab is larger
+    r.browser.setViewport(r.conv, 'tab', null);
+    await until(() => expect(sizes()).toEqual(['1200x800', '800x667']));   // the dock, at least 800 wide, its aspect kept
+    expect(r.cdpOf(page).of('Page.startScreencast').at(-1)).toMatchObject({ maxWidth: 720, maxHeight: 600 });
+    // A tool runs: the new size waits (never mid-action)...
+    r.session.agentBegin('click');
+    r.browser.setViewport(r.conv, 'dock', { width: 1400, height: 900, zoom: 1, dpr: 2 });
+    await sleep(400);
+    expect(sizes()).toHaveLength(2);
+    r.session.agentEnd();
+    await until(() => expect(sizes().at(-1)).toBe('1400x900'));
+    // ...and with no surface left, the tabs go back to Chrome's own size after the handover grace.
+    r.browser.setViewport(r.conv, 'dock', null);
+    await sleep(150);
+    expect(r.cdpOf(page).methods().filter((m) => m === 'Emulation.clearDeviceMetricsOverride')).toHaveLength(0);
+    await until(() => expect(r.cdpOf(page).methods().filter((m) => m === 'Emulation.clearDeviceMetricsOverride')).toHaveLength(1));
+    expect(r.view().viewport).toBeUndefined();
+  });
+
+  it('a resize restarts the viewed tab\'s cast at once even while another tab, held by a JS dialog, has not answered its new size', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.run('open_tab', { url: 'https://harbor.example.com/tides' });
+    const [held, viewed] = r.context.opened;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    expect(r.view().viewedTabId).toBe(viewed!.targetId);
+    r.cdpOf(held!).delay['Emulation.setDeviceMetricsOverride'] = 5_000;   // a dialog holds that tab's renderer
+    r.browser.setViewport(r.conv, 'tab', { width: 1200, height: 800, zoom: 1, dpr: 2 });
+    await until(() => expect(r.cdpOf(viewed!).of('Page.startScreencast').at(-1)).toMatchObject({ maxWidth: 2400, maxHeight: 1600 }), 1_000);
+    expect(r.cdpOf(held!).of('Emulation.setDeviceMetricsOverride').at(-1)).toMatchObject({ width: 1200, height: 800 });   // sent all the same
+  });
+
+  it('clears each tab\'s size BEFORE its session detaches on unwatch (an override outlives its session, TF 5.14 [E])', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.session.openTab();
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    await r.browser.unwatch(r.conv);
+    for (const page of r.context.opened) {
+      const m = r.cdpOf(page).methods();
+      expect(m.at(-1)).toBe('detach');
+      expect(m.lastIndexOf('Emulation.clearDeviceMetricsOverride')).toBeGreaterThan(m.lastIndexOf('Emulation.setDeviceMetricsOverride'));
+      expect(m.lastIndexOf('Emulation.clearDeviceMetricsOverride')).toBeLessThan(m.indexOf('detach'));
+    }
+    // Setting a size for an unknown conversation's surface going away never throws.
+    expect(() => r.browser.setViewport('conv-gone', 'surface', null)).not.toThrow();
+  });
+});
+
+describe('the in-app browser: a panel closed and opened again (unwatch, then watch)', () => {
+  it('the new watch waits for the old drivers to clear their sizes: a late clear would reset the page under the new size (TF 5.14 [E])', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const old = r.cdpOf(page);
+    old.delay['Page.stopScreencast'] = 40;   // a busy renderer: the old session is slow to let go
+    const leaving = r.browser.unwatch(r.conv);
+    r.browser.setViewport(r.conv, 'dock', { width: 1200, height: 800, zoom: 1, dpr: 2 });
+    const view = await r.browser.watch(r.conv);
+    await leaving;
+    const fresh = r.cdpOf(page);
+    expect(fresh).not.toBe(old);
+    expect(view.viewport).toEqual({ width: 1200, height: 800 });
+    const oldClear = cdpLog.findIndex((e) => e.cdp === old && e.method === 'Emulation.clearDeviceMetricsOverride');
+    const freshSet = cdpLog.findIndex((e) => e.cdp === fresh && e.method === 'Emulation.setDeviceMetricsOverride');
+    expect(oldClear).toBeGreaterThanOrEqual(0);
+    expect(freshSet).toBeGreaterThan(oldClear);
+    expect(fresh.of('Emulation.setDeviceMetricsOverride')).toEqual([{ width: 1200, height: 800, deviceScaleFactor: 0, mobile: false }]);
+  });
+
+  it('unwatch, watch, unwatch in quick succession ends unwatched: the watch that waited starts nothing', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    const old = r.cdpOf(page);
+    old.delay['Page.stopScreencast'] = 40;
+    const first = r.browser.unwatch(r.conv);
+    const watching = r.browser.watch(r.conv);
+    const second = r.browser.unwatch(r.conv);
+    await Promise.all([first, watching, second]);
+    await sleep(50);
+    expect(r.cdpOf(page)).toBe(old);   // no new driver: nothing attached, nothing casting
+    expect(r.view().streaming).toBe(false);
+    expect(old.methods().at(-1)).toBe('detach');
+  });
+});
+
+/** A tab's size commands as they went on the wire, in order ('1000x700' for a set, 'clear' for a clear). */
+const sizeWire = (cdp: FakeCdp) => cdp.sent.flatMap((x) => (x.method === 'Emulation.setDeviceMetricsOverride' ? [`${x.params!.width}x${x.params!.height}`]
+  : x.method === 'Emulation.clearDeviceMetricsOverride' ? ['clear'] : []));
+
+describe('the in-app browser: a size asked for while a tab is still being attached (M1)', () => {
+  it('is the size the tab ends at: the attach\'s heal, still probing, issues nothing after it', async () => {
+    // The heal's probe is slow (a busy page): the surface reports its size while the tab is still being attached.
+    const r = await inApp({ onCdp: (cdp) => { cdp.delay['Runtime.evaluate'] = 100; } });
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    const watching = r.browser.watch(r.conv);   // nobody sizes the session yet: the attach heals
+    await until(() => expect(r.cdpOf(page).methods()).toContain('Runtime.evaluate'));
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await watching;
+    await sleep(250);   // the probe answered long ago
+    // Before the fix the heal's set-to-own-size and clear went out AFTER this size, leaving the page at Chrome's own 1280×813 while both
+    // the viewer and the driver believed 1000×700 applied: nothing ever sent it again, and the page was drawn scaled down with bands.
+    expect(sizeWire(r.cdpOf(page))).toEqual(['1000x700']);
+    expect(r.view().viewport).toEqual({ width: 1000, height: 700 });
+    // Asking again for the size it believes applied still sends nothing: the wire and the belief agree.
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await sleep(VIEWPORT_DEBOUNCE_MS + 50);
+    expect(sizeWire(r.cdpOf(page))).toEqual(['1000x700']);
+  });
+
+  it('never lets a size land between the heal\'s set and its clear (they go out back to back)', async () => {
+    // The heal's set answers slowly (its probe did not): a size asked for then must still be the last command.
+    const r = await inApp({ onCdp: (cdp) => { cdp.delay['Emulation.setDeviceMetricsOverride'] = 100; } });
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    const watching = r.browser.watch(r.conv);
+    await until(() => expect(r.cdpOf(page).methods()).toContain('Emulation.setDeviceMetricsOverride'));
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await watching;
+    await sleep(250);
+    expect(sizeWire(r.cdpOf(page))).toEqual(['1280x813', 'clear', '1000x700']);
+  });
+
+  it('a size that went away while its tab answered restarts no cast at its old box', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.delay['Emulation.setDeviceMetricsOverride'] = 300;   // the tab is slow to answer this one
+    r.browser.setViewport(r.conv, 'tab', { width: 1200, height: 800, zoom: 1, dpr: 2 });
+    await until(() => expect(sizeWire(cdp).at(-1)).toBe('1200x800'));
+    cdp.delay['Emulation.setDeviceMetricsOverride'] = 10;   // ...and quick with the next
+    r.browser.setViewport(r.conv, 'dock', { width: 1400, height: 900, zoom: 1, dpr: 2 });
+    await sleep(500);
+    expect(sizeWire(cdp).at(-1)).toBe('1400x900');
+    expect(cdp.of('Page.startScreencast').at(-1)).toMatchObject({ maxWidth: 2800, maxHeight: 1800 });
+  });
+});
+
+describe('the in-app browser: a watch whose surface has not said its size yet', () => {
+  it('casts nothing until the first size, then lays the tab out at it before its first frame (never a frame at Chrome\'s own size)', async () => {
+    // A surface mounted again after its session was let go (the Browser tab returned to): unwatch cleared the sizes and put the tab back
+    // at Chrome's own size, and the surface says its size only once main's view is in. The frame before it was the "screenshot look".
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    await sleep(20);
+    expect(cdp.methods()).not.toContain('Page.startScreencast');
+    expect(cdp.methods()).not.toContain('Page.captureScreenshot');
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await until(() => expect(cdp.of('Page.startScreencast')).toHaveLength(1), 100);
+    expect(cdp.of('Page.startScreencast')[0]).toMatchObject({ maxWidth: 2000, maxHeight: 1400 });
+    const sent = cdp.sent.map((x) => (x.method === 'Emulation.setDeviceMetricsOverride' ? `set ${x.params!.width}x${x.params!.height}` : x.method));
+    expect(sent.indexOf('set 1000x700')).toBeGreaterThan(-1);
+    expect(sent.indexOf('set 1000x700')).toBeLessThan(sent.indexOf('Page.startScreencast'));
+  });
+
+  it('with no size at all it casts at the default box after CAST_SIZE_WAIT_MS; a size reported before the watch casts at once', async () => {
+    expect(CAST_SIZE_WAIT_MS).toBe(250);
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    await sleep(CAST_SIZE_WAIT_MS - 100);
+    expect(r.cdpOf(page).methods()).not.toContain('Page.startScreencast');
+    await until(() => expect(r.cdpOf(page).of('Page.startScreencast')).toEqual([{ format: 'jpeg', quality: 80, maxWidth: 2560, maxHeight: 1800, everyNthFrame: 1 }]), 500);
+    await r.browser.unwatch(r.conv);
+    // The window's return after a hidden release says the sizes before it watches again (browserStore): nothing to wait for.
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const again = r.cdpOf(page);
+    expect(again.of('Page.startScreencast')).toEqual([{ format: 'jpeg', quality: 80, maxWidth: 2000, maxHeight: 1400, everyNthFrame: 1 }]);
+  });
+});
+
+describe('the in-app browser: a size change while a screenshot of the tab is in flight', () => {
+  // Measured on Chrome 153 (TF 5.14 [E]): a Page.captureScreenshot sent while the session has a size set puts that size back when it
+  // answers. A second surface's watch primes a frame with one; the dock opened a moment later then never got its 800 px layout.
+  it('sends the new size only once the screenshot answered, so the screenshot cannot put the old one back', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.delay['Page.captureScreenshot'] = 150;
+    await r.browser.watch(r.conv);   // a second surface: a frame is primed at once, with a screenshot
+    await until(() => expect(cdp.methods()).toContain('Page.captureScreenshot'), 1_000);
+    // The Browser tab hands over to the dock while the screenshot is in flight.
+    r.browser.setViewport(r.conv, 'tab', null);
+    r.browser.setViewport(r.conv, 'dock', { width: 360, height: 240, zoom: 1, dpr: 2 });
+    await sleep(60);
+    expect(sizeWire(cdp)).toEqual(['1000x700']);
+    await until(() => expect(sizeWire(cdp)).toEqual(['1000x700', '800x533']), 500);
+    const sent = cdp.sent.map((x) => (x.method === 'Emulation.setDeviceMetricsOverride' ? `set ${x.params!.width}x${x.params!.height}` : x.method));
+    expect(sent.lastIndexOf('Page.captureScreenshot')).toBeLessThan(sent.indexOf('set 800x533'));
+    // A newer size asked for while the first still waits supersedes it: only the last one goes out.
+    await until(() => expect(cdp.of('Page.startScreencast')).toHaveLength(2));   // the cast restarted at the dock's box
+    await sleep(10);
+    cdp.delay['Page.captureScreenshot'] = 150;
+    await r.browser.watch(r.conv);
+    await until(() => expect(cdp.of('Page.captureScreenshot')).toHaveLength(2), 1_000);
+    r.browser.setViewport(r.conv, 'dock', null);
+    r.browser.setViewport(r.conv, 'tab-2', { width: 1100, height: 720, zoom: 1, dpr: 2 });
+    r.browser.setViewport(r.conv, 'tab-2', null);
+    r.browser.setViewport(r.conv, 'tab-3', { width: 1200, height: 760, zoom: 1, dpr: 2 });
+    await sleep(300);
+    expect(sizeWire(cdp)).toEqual(['1000x700', '800x533', '1200x760']);
+  });
+
+  it('sets the size again when a cast frame shows the page at another one well after it was set (an agent\'s screenshot put it back)', async () => {
+    // Measured on Chrome 153 (TF 5.14 [E]): this session's screenshot overlapping one of Playwright's restores the size it started with
+    // even over a size set after this session's own screenshot answered. The frames say so; the driver answers by setting it again.
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    expect(sizeWire(cdp)).toEqual(['1000x700']);
+    cdp.frame({ deviceWidth: 1280, deviceHeight: 813 });   // right after the set: a frame of the layout before it landed...
+    await sleep(20);
+    cdp.frame({ deviceWidth: 1000, deviceHeight: 700 });   // ...and the page at the size: nothing to do
+    await sleep(REASSERT_AFTER_MS + 30);
+    expect(sizeWire(cdp)).toEqual(['1000x700']);
+    cdp.frame({ deviceWidth: 1280, deviceHeight: 813 });   // put back to Chrome's own size by someone else, well after the set
+    await until(() => expect(sizeWire(cdp)).toEqual(['1000x700', '1000x700']), 200);
+    await sleep(20);
+    cdp.frame({ deviceWidth: 1280, deviceHeight: 813 });   // still not at the size: not again at once (once per REASSERT_AFTER_MS)...
+    await sleep(20);
+    expect(sizeWire(cdp)).toEqual(['1000x700', '1000x700']);
+    // A still page sends no frame after that one: the last frame's word stands, and the size is set again once the wait is over.
+    await until(() => expect(sizeWire(cdp)).toEqual(['1000x700', '1000x700', '1000x700']), 400);
+    expect(r.view().viewport).toEqual({ width: 1000, height: 700 });
+  });
+
+  it('an agent screenshot waits for the viewer\'s own in flight, and the viewer takes none while the agent\'s runs (together they mis-size the page)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    const events: string[] = [];
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'Page.captureScreenshot') events.push('viewer screenshot sent');
+      const answer = await send(method, params);
+      if (method === 'Page.captureScreenshot') events.push('viewer screenshot answered');
+      return answer;
+    };
+    const agentShot = page.screenshot.bind(page);
+    page.screenshot = async (o?: unknown) => {
+      events.push('agent screenshot starts');
+      await sleep(150);
+      events.push('agent screenshot ends');
+      return agentShot(o);
+    };
+    cdp.delay['Page.captureScreenshot'] = 100;
+    await r.browser.watch(r.conv);   // a second surface: a frame primed at once, with a screenshot
+    await until(() => expect(events).toEqual(['viewer screenshot sent']), 1_000);
+    const shot = r.run('screenshot');
+    await until(() => expect(events).toContain('agent screenshot starts'), 1_000);
+    await sleep(10);   // a frame came when the viewer's screenshot answered: a prime asked for in that same millisecond has nothing to do
+    await r.browser.watch(r.conv);   // another prime asked for while the agent's screenshot runs
+    await shot;
+    await until(() => expect(events).toHaveLength(6), 1_000);
+    expect(events).toEqual([
+      'viewer screenshot sent', 'viewer screenshot answered', 'agent screenshot starts', 'agent screenshot ends',
+      'viewer screenshot sent', 'viewer screenshot answered',
+    ]);
+  });
+
+  it('draws no cast frame painted while an agent screenshot of the tab runs (the page at half its size then), and primes one after', async () => {
+    // Measured on Chrome 153 (TF 5.14 [E]): during the agent's CSS-pixel screenshot a cast frame showed the page at 400×267 for 800×533.
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.frame({ deviceWidth: 1000, deviceHeight: 700 });
+    await until(() => expect(r.frames.at(-1)).toMatchObject({ viewportWidth: 1000, viewportHeight: 700 }));
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const agentShot = page.screenshot.bind(page);
+    page.screenshot = async (o?: unknown) => {
+      await held;
+      return agentShot(o);
+    };
+    const shot = r.run('screenshot');
+    await sleep(20);
+    const before = r.frames.length;
+    const captures = cdp.of('Page.captureScreenshot').length;
+    cdp.frame({ deviceWidth: 500, deviceHeight: 350 });   // painted during the agent's screenshot
+    await sleep(120);
+    expect(r.frames.length).toBe(before);
+    expect(cdp.of('Page.captureScreenshot')).toHaveLength(captures);   // and none of the driver's own meanwhile
+    release();
+    await shot;
+    await until(() => expect(r.frames.length).toBeGreaterThan(before), 1_000);   // primed once it is done
+    expect(r.frames.slice(before).every((f) => f.viewportWidth === 1000 && f.viewportHeight === 700)).toBe(true);
+  });
+
+  it('lets a screenshot in flight answer before the clear that ends a watch (else its size would outlive the session)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.delay['Page.captureScreenshot'] = 150;
+    await r.browser.watch(r.conv);
+    await until(() => expect(cdp.methods()).toContain('Page.captureScreenshot'), 1_000);
+    const leaving = r.browser.unwatch(r.conv);
+    await sleep(60);
+    expect(sizeWire(cdp)).toEqual(['1000x700']);   // the screenshot has not answered yet
+    await leaving;
+    expect(sizeWire(cdp)).toEqual(['1000x700', 'clear']);
+    expect(cdp.detached).toBe(true);
+  });
+});
+
+describe('the in-app browser: when a new size applies (M2)', () => {
+  it('a surface that just appeared applies its size at once, even while a tool runs on the viewed tab (the dock opened, the tab returned to)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1200, height: 800, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    expect(r.view().viewedTabId).toBe(page.targetId);   // following the agent: the tab it works on is the one on screen
+    r.session.agentBegin('click');
+    // The Browser tab hands over to the dock: nothing of the dock is on screen yet, so there is nothing to hold for.
+    r.browser.setViewport(r.conv, 'tab', null);
+    r.browser.setViewport(r.conv, 'dock', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await until(() => expect(sizeWire(r.cdpOf(page)).at(-1)).toBe('1000x700'), 100);
+    await until(() => expect(r.cdpOf(page).of('Page.startScreencast').at(-1)).toMatchObject({ maxWidth: 2000, maxHeight: 1400 }), 100);
+    // And back to the Browser tab: at once again.
+    r.browser.setViewport(r.conv, 'dock', null);
+    r.browser.setViewport(r.conv, 'tab', { width: 1300, height: 850, zoom: 1, dpr: 2 });
+    await until(() => expect(sizeWire(r.cdpOf(page)).at(-1)).toBe('1300x850'), 100);
+    r.session.agentEnd();
+  });
+
+  it('a later size waits while a tool runs on the viewed tab, never more than 750 ms; a tool on another tab holds nothing', async () => {
+    expect(VIEWPORT_AGENT_HOLD_MS).toBe(750);
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.run('open_tab', { url: 'https://harbor.example.com/tides' });
+    const [other, agents] = r.context.opened as [FakePage, FakePage];
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    expect(r.view().viewedTabId).toBe(agents.targetId);
+    // A long tool on the viewed tab (a 30 s wait_for): the resize waits for it, but not for all of it.
+    r.session.agentBegin('wait_for');
+    r.browser.setViewport(r.conv, 'tab', { width: 1200, height: 800, zoom: 1, dpr: 2 });
+    await sleep(VIEWPORT_DEBOUNCE_MS + 250);
+    expect(sizeWire(r.cdpOf(agents)).at(-1)).toBe('1000x700');   // held
+    await until(() => expect(sizeWire(r.cdpOf(agents)).at(-1)).toBe('1200x800'), 750);   // well before the 2 s it used to be
+    r.session.agentEnd();
+    // The owner views another tab: a tool on the agent's tab holds nothing there (only the debounce).
+    r.browser.selectViewedTab(r.conv, other.targetId);
+    r.session.agentBegin('click');
+    r.browser.setViewport(r.conv, 'tab', { width: 1300, height: 850, zoom: 1, dpr: 2 });
+    await until(() => expect(sizeWire(r.cdpOf(other)).at(-1)).toBe('1300x850'), VIEWPORT_DEBOUNCE_MS + 150);
+    r.session.agentEnd();
+  });
+});
+
+describe('the in-app browser: unwatched while it starts', () => {
+  it('leaves no title poll running when the unwatch lands while the tabs are still being attached', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const intervals = vi.spyOn(globalThis, 'setInterval');
+    const watching = r.browser.watch(r.conv);
+    const leaving = r.browser.unwatch(r.conv);   // the panel closed before its first frame
+    await Promise.allSettled([watching, leaving]);
+    expect(intervals.mock.calls.filter((c) => c[1] === 1_000)).toEqual([]);
+    intervals.mockRestore();
+  });
+});
+
+describe('the in-app browser: frames (D4)', () => {
+  it('acks first, sends the viewed tab\'s frames with their tab, seq and sizes, ignores other tabs, throttles with a trailing frame, primes a still page', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const first = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(first);
+    // Nothing painted for 200 ms: one screenshot primes the surface.
+    await until(() => expect(cdp.methods()).toContain('Page.captureScreenshot'));
+    await until(() => expect(r.frames).toHaveLength(1));
+    expect(r.frames[0]).toMatchObject({ conversationId: r.conv, tabId: first.targetId, seq: 1, width: 10, height: 7, viewportWidth: 1000, viewportHeight: 700 });
+    await until(() => expect(r.views.at(-1)).toMatchObject({ streaming: true }));
+
+    let acksAtEmit = -1;
+    r.browser.once('frame', () => {
+      acksAtEmit = cdp.of('Page.screencastFrameAck').length;
+    });
+    await sleep(20);
+    cdp.frame({ sessionId: 41, deviceWidth: 1000, deviceHeight: 700 });
+    expect(acksAtEmit).toBe(1);   // acked before the frame went anywhere
+    expect(cdp.of('Page.screencastFrameAck')).toEqual([{ sessionId: 41 }]);
+    // Three at once: the first goes, the middle one is replaced, the last one is never lost.
+    cdp.frame({ sessionId: 42 });
+    cdp.frame({ sessionId: 43, deviceWidth: 999 });
+    expect(r.frames).toHaveLength(2);
+    await until(() => expect(r.frames).toHaveLength(3));
+    expect(r.frames[2]!.viewportWidth).toBe(999);
+    expect(r.frames.map((f) => f.seq)).toEqual([1, 2, 3]);
+    // A frame whose shape does not match its metadata is the old layout's (TF 5.14 [E]): acked, never drawn.
+    await sleep(20);
+    cdp.frame({ sessionId: 44, deviceWidth: 1000, deviceHeight: 400 });
+    await sleep(30);
+    expect(r.frames).toHaveLength(3);
+    expect(cdp.of('Page.screencastFrameAck').at(-1)).toEqual({ sessionId: 44 });
+
+    // Another tab's frames (if any) are acked and dropped.
+    const second = await r.session.openTab({ by: 'user' }) as unknown as FakePage;
+    await until(() => expect(r.cdps.has(second)).toBe(true));
+    r.cdpOf(second).frame({ sessionId: 7 });
+    await sleep(30);
+    expect(r.frames).toHaveLength(3);
+    expect(r.cdpOf(second).of('Page.screencastFrameAck')).toEqual([{ sessionId: 7 }]);
+  });
+
+  it('switches to screenshots while Chrome says the tab is hidden, and back to the screencast when it shows again (capture mode)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(r.context.opened[0]!);
+    cdp.frame();
+    const shots = () => cdp.methods().filter((m) => m === 'Page.captureScreenshot').length;
+    const before = shots();
+    cdp.emit('Page.screencastVisibilityChanged', { visible: false });
+    await until(() => expect(shots()).toBeGreaterThan(before));
+    cdp.emit('Page.screencastVisibilityChanged', { visible: true });
+    const after = shots();
+    await sleep(1_200);
+    expect(shots()).toBe(after);
+  });
+});
+
+describe('the in-app browser: following the agent (D6, D7, C11)', () => {
+  it('follows the agent\'s tab by default; the owner picking a tab or clicking stops it, moves do not; Follow Claude jumps back', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const [a] = r.context.opened;
+    await r.browser.watch(r.conv);
+    expect(r.view()).toMatchObject({ follow: true, viewedTabId: a!.targetId, agentTabId: a!.targetId });
+    await r.run('open_tab', { url: 'https://harbor.example.com/tides' });
+    const b = r.context.opened[1]!;
+    await until(() => expect(r.view().viewedTabId).toBe(b.targetId));
+
+    expect(r.browser.selectViewedTab(r.conv, a!.targetId)).toMatchObject({ follow: false, viewedTabId: a!.targetId, agentTabId: b.targetId });
+    await r.run('open_tab', { url: 'https://harbor.example.com/moorings' });
+    const c = r.context.opened[2]!;
+    await sleep(20);
+    expect(r.view()).toMatchObject({ viewedTabId: a!.targetId, agentTabId: c.targetId });
+
+    expect(r.browser.setFollow(r.conv, true)).toMatchObject({ follow: true, viewedTabId: c.targetId });
+    // The owner's pointer over the page: following goes on, but a jump waits until it has been still for 1.5 s.
+    r.input(c, { kind: 'mouse', type: 'move', x: 5, y: 5, button: 'none', buttons: 0, clickCount: 0, modifiers: 0 });
+    await r.run('tabs');
+    await r.run('select_tab', { index: 0 });
+    expect(r.view()).toMatchObject({ follow: true, viewedTabId: c.targetId, agentTabId: a!.targetId });
+    await until(() => expect(r.view().viewedTabId).toBe(a!.targetId), 2_500);
+
+    // Owner input on a tab views that tab and stops following, whatever was showing (C11).
+    r.down(b);
+    expect(r.view()).toMatchObject({ follow: false, viewedTabId: b.targetId });
+    expect(() => r.browser.selectViewedTab(r.conv, 'gone')).toThrow('That tab is closed.');
+  }, 10_000);
+
+  it('when the viewed tab closes the view moves to its left neighbour, else its right one', async () => {
+    const r = await inApp();
+    for (const u of ['a', 'b', 'c']) await r.run('open_tab', { url: `https://harbor.example.com/${u}` });
+    const [a, b, c] = r.context.opened;
+    await r.browser.watch(r.conv);
+    r.browser.selectViewedTab(r.conv, b!.targetId);
+    await b!.close();
+    await until(() => expect(r.view().viewedTabId).toBe(a!.targetId));
+    await a!.close();
+    await until(() => expect(r.view().viewedTabId).toBe(c!.targetId));
+    await c!.close();
+    await until(() => expect(r.view().tabs).toEqual([]));
+    expect(r.view().viewedTabId).toBeUndefined();
+  });
+
+  it('the owner\'s tab joins the session in the background as theirs, is viewed, and never becomes the agent\'s tab', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const agentTab = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    const tab = await r.browser.openUserTab(r.conv, 'moorings.example.com');
+    expect(tab).toMatchObject({ openedBy: 'user', index: 1 });
+    expect(r.context.created.every((c) => c.background === true && c.url === 'about:blank')).toBe(true);
+    expect(r.context.usedNewPage).toBe(false);
+    const owners = r.context.opened[1]!;
+    expect(r.cdpOf(owners).of('Page.navigate')).toEqual([{ url: 'https://moorings.example.com/' }]);
+    expect(r.view()).toMatchObject({ viewedTabId: tab.id, follow: false, agentTabId: agentTab.targetId });
+    expect(r.views.at(-1)!.viewedTabId).toBe(tab.id);   // announced before the reply
+    owners.titleText = 'Moorings';
+    const tabs = textOf(await r.run('tabs'));
+    expect(tabs).toBe([
+      'Note: the user opened or closed tabs; tab numbers may have changed.',   // told once, at the top of the next result
+      '* 0: (untitled) — https://harbor.example.com/',
+      '  1: Moorings — about:blank (opened by the user) (the user is viewing it)',
+    ].join('\n'));
+    expect(textOf(await r.run('tabs'))).not.toContain('Note:');
+  });
+
+  it('B7: the address bar starts a stopped profile\'s Chrome (headless, at the display scale); no profile or a refused scheme never launches', async () => {
+    const none = await inApp({ profileFor: () => undefined });
+    await expect(none.browser.openUserTab(none.conv, 'harbor.example.com')).rejects.toThrow('This session has no browser profile. Choose one from the browser chip in the toolbar.');
+    expect(none.launches).toHaveLength(0);
+    const r = await inApp();
+    await expect(r.browser.openUserTab(r.conv, 'javascript:alert(1)')).rejects.toThrow('Only web pages (http and https) can be opened here.');
+    await expect(r.browser.openUserTab(r.conv, 'file:///etc/hosts')).rejects.toThrow('Only web pages (http and https) can be opened here.');
+    expect(r.launches).toHaveLength(0);
+    await r.browser.watch(r.conv);
+    const tab = await r.browser.openUserTab(r.conv, 'berth tides');
+    expect(r.launches).toHaveLength(1);
+    expect(r.launches[0]!.headless).toBe(true);
+    expect(r.launches[0]!.args).toContain('--force-device-scale-factor=2');
+    expect(r.cdpOf(r.context.opened[0]!).of('Page.navigate')).toEqual([{ url: 'https://www.google.com/search?q=berth%20tides' }]);
+    expect(r.view()).toMatchObject({ chrome: 'running', viewedTabId: tab.id, deviceScale: 2 });
+    expect(r.view().agentTabId).toBeUndefined();
+  });
+});
+
+describe('the in-app browser: the agent is never moved silently (D8)', () => {
+  it('the owner closing the agent\'s tab leaves it with none: told once, page tools refuse, tab numbers refused until listed, navigate opens a new one', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.run('open_tab', { url: 'https://harbor.example.com/tides' });
+    const [, tides] = r.context.opened;
+    await r.browser.watch(r.conv);
+    await r.browser.closeUserTab(r.conv, tides!.targetId);
+    expect(r.session.currentPage()).toBeUndefined();   // never a silent fallback to the other tab
+    expect(r.view().agentTabId).toBeUndefined();
+    const snap = await r.run('snapshot');
+    expect(snap).toEqual({ isError: true, content: [{ type: 'text', text: `Note: the user closed the tab you were working in (https://harbor.example.com/tides).\n${LOST_TAB}` }] });
+    expect(await r.run('select_tab', { index: 0 })).toEqual({ isError: true, content: [{ type: 'text', text: TABS_CHANGED }] });
+    expect(await r.run('close_tab', { index: 0 })).toMatchObject({ isError: true, content: [{ text: TABS_CHANGED }] });
+    await r.run('tabs');
+    expect((await r.run('select_tab', { index: 0 })).isError).toBeUndefined();
+    await r.browser.closeUserTab(r.conv, r.context.opened[0]!.targetId);
+    await r.run('navigate', { url: 'https://harbor.example.com/moorings' });
+    expect(r.context.opened).toHaveLength(3);
+    expect(r.session.currentPage()).toBe(r.context.opened[2] as unknown as Page);
+  });
+
+  it('a user tab is never taken implicitly: with only the owner\'s tabs, page tools say how to pick one', async () => {
+    const r = await inApp();
+    await r.browser.watch(r.conv);
+    await r.browser.openUserTab(r.conv, 'harbor.example.com');
+    expect(await r.run('snapshot')).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("The user's own tabs are listed by tabs; select_tab one to work in it.") }] });
+  });
+
+  it('tells the agent the owner navigated its tab, and drops what a content call read when the owner navigated mid-call (C18)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    await r.browser.navigate(r.conv, page.targetId, { kind: 'url', input: 'tempo.example.com' });
+    expect(r.cdpOf(page).of('Page.navigate')).toEqual([{ url: 'https://tempo.example.com/' }]);
+    expect(textOf(await r.run('tabs'))).toMatch(/^Note: the user navigated the current tab to https:\/\/tempo\.example\.com\/\.\n/);
+    page.onAction = async (name) => {
+      if (name === 'waitForTimeout') await r.browser.navigate(r.conv, page.targetId, { kind: 'reload' });
+    };
+    expect(await r.run('wait_for', { seconds: 1 })).toEqual({ content: [{ type: 'text', text: navigatedMidCall('https://harbor.example.com/') }] });
+    page.onAction = () => undefined;
+    expect(textOf(await r.run('wait_for', { seconds: 1 }))).toMatch(/^Waited 1 s\./);
+    await expect(r.browser.navigate(r.conv, page.targetId, { kind: 'url', input: 'view-source:https://example.com' })).rejects.toThrow('Only web pages (http and https) can be opened here.');
+    await expect(r.browser.navigate(r.conv, 'gone', { kind: 'reload' })).rejects.toThrow('That tab is closed.');
+  });
+
+  it('drops what a content call read when a link the owner clicked took the agent\'s tab to another site during it, or just before it', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    // The owner clicks a link while the call runs: the site check ran on harbor, the page is now tempo.
+    page.onAction = async (name) => {
+      if (name !== 'waitForTimeout') return;
+      r.down(page);
+      r.up(page);
+      page.navigate('https://tempo.example.com/');
+    };
+    expect(await r.run('wait_for', { seconds: 1 })).toEqual({ content: [{ type: 'text', text: navigatedMidCall('https://tempo.example.com/') }] });
+    // Staying on the site the call started on is the owner using the page, not a reason to drop anything.
+    page.onAction = async (name) => {
+      if (name !== 'waitForTimeout') return;
+      r.down(page);
+      page.navigate('https://tempo.example.com/berths');
+    };
+    expect(textOf(await r.run('wait_for', { seconds: 1 }))).toMatch(/^Waited 1 s\./);
+    // The owner's click came just before the call; its navigation commits during it.
+    r.down(page);
+    r.up(page);
+    page.onAction = async (name) => {
+      if (name === 'waitForTimeout') page.navigate('https://moorings.example.com/');
+    };
+    expect(await r.run('wait_for', { seconds: 1 })).toEqual({ content: [{ type: 'text', text: navigatedMidCall('https://moorings.example.com/') }] });
+  });
+
+  it('never drops a content call for a site change the owner had no hand in (a redirect of the agent\'s own)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    page.onAction = async (name) => {
+      if (name === 'waitForTimeout') page.navigate('https://accounts.example.com/');
+    };
+    expect(textOf(await r.run('wait_for', { seconds: 1 }))).toMatch(/^Waited 1 s\./);
+  });
+
+  it('screenshots are always CSS-sized (a headless Chrome renders at the display scale, TF 5.14)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.run('screenshot');
+    await r.run('screenshot', { fullPage: true });
+    await r.run('screenshot', { ref: 'e2' });
+    expect(page.calls.filter((c) => c.name === 'screenshot').map((c) => (c.args[0] as { scale: string }).scale)).toEqual(['css', 'css', 'css']);
+  });
+});
+
+describe('the in-app browser: prompts (D11, TF 5.14)', () => {
+  it('a dialog after the owner\'s click is theirs: shown in the view, waiting in B9, refused to handle_dialog, answered in MuxCode', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    r.down(page);
+    r.up(page);
+    const dialog = new FakeDialog('prompt', 'Boat name?', page, 'Kestrel');
+    page.emit('dialog', dialog);
+    const prompt = r.view().tabs[0]!.prompt!;
+    expect(prompt).toEqual({ kind: 'dialog', id: expect.any(String), type: 'prompt', message: 'Boat name?', defaultValue: 'Kestrel', from: 'user' });
+    await until(() => expect(r.activities.at(-1)).toMatchObject({ waiting: true }));
+    expect(r.browser.activities()).toEqual([expect.objectContaining({ conversationId: r.conv, waiting: true })]);
+    expect(await r.run('handle_dialog', { accept: true })).toMatchObject({ isError: true, content: [{ text: USER_DIALOG_REFUSED }] });
+    expect(textOf(await r.run('snapshot'))).toBe(`${USER_DIALOG_WAIT}\nPage: https://harbor.example.com/\nThe user has a dialog open on this tab; they answer it in MuxCode.`);
+    // Input to a tab showing a dialog is dropped (Input.* would stall).
+    const sent = r.cdpOf(page).input().length;
+    r.down(page, 30, 30);
+    expect(r.cdpOf(page).input().length).toBe(sent);
+    await r.browser.answer(r.conv, page.targetId, 'stale', { kind: 'dialog', accept: true });
+    expect(dialog.calls).toEqual([]);
+    await r.browser.answer(r.conv, page.targetId, prompt.id, { kind: 'select', index: 0 });   // a kind that does not match
+    expect(dialog.calls).toEqual([]);
+    await r.browser.answer(r.conv, page.targetId, prompt.id, { kind: 'dialog', accept: true, promptText: 'Osprey' });
+    expect(dialog.calls).toEqual(['accept:Osprey']);
+    expect(r.view().tabs[0]!.prompt).toBeUndefined();
+    await until(() => expect(r.activities.at(-1)).toMatchObject({ waiting: false }));
+  });
+
+  it('a dialog an agent action opened stays the agent\'s: handle_dialog answers it and the view drops it at once', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    const dialog = new FakeDialog('confirm', 'Release the berth?', page);
+    page.onAction = () => void page.emit('dialog', dialog);
+    expect(textOf(await r.run('click', { ref: 'e2' }))).toContain('A confirm dialog is open: “Release the berth?”. Answer it with handle_dialog.');
+    expect(r.view().tabs[0]!.prompt).toMatchObject({ kind: 'dialog', from: 'agent' });
+    const before = r.views.length;
+    await r.run('handle_dialog', { accept: false });
+    expect(dialog.calls).toEqual(['dismiss']);
+    await until(() => expect(r.views.length).toBeGreaterThan(before));
+    expect(r.views.at(-1)!.tabs[0]!.prompt).toBeUndefined();
+  });
+
+  it('the agent\'s "Leave site?" never waits; the owner\'s closing a tab with one is theirs, and Leave closes it', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    const agentLeave = new FakeDialog('beforeunload', '', page);
+    page.onAction = () => void page.emit('dialog', agentLeave);
+    await r.run('click', { ref: 'e2' });
+    expect(agentLeave.calls).toEqual(['accept']);
+    page.onAction = () => undefined;
+
+    await r.browser.watch(r.conv);
+    page.beforeUnload = true;
+    await r.browser.closeUserTab(r.conv, page.targetId);
+    expect(page.closed).toBe(false);
+    const leave = r.view().tabs[0]!.prompt!;
+    expect(leave).toMatchObject({ kind: 'dialog', type: 'beforeunload', from: 'user' });
+    await r.browser.answer(r.conv, page.targetId, leave.id, { kind: 'dialog', accept: true });
+    expect(page.closed).toBe(true);
+    expect(r.view().tabs).toEqual([]);
+  });
+
+  it('close_tab never closes a tab the owner opened (M5), by number or as the current tab; the agent\'s own tabs still close', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.browser.watch(r.conv);
+    const mine = await r.browser.openUserTab(r.conv);
+    await r.run('tabs');
+    expect(await r.run('close_tab', { index: 1 })).toMatchObject({ isError: true, content: [{ text: USER_TAB_CLOSE_REFUSED }] });
+    await r.run('select_tab', { index: 1 });   // the agent may work in it, but not close it
+    expect(await r.run('close_tab')).toMatchObject({ isError: true, content: [{ text: USER_TAB_CLOSE_REFUSED }] });
+    expect(r.context.opened.find((p) => p.targetId === mine.id)!.closed).toBe(false);
+    expect(textOf(await r.run('close_tab', { index: 0 }))).toContain('Closed the tab.');
+    expect(r.view().tabs.map((t) => t.id)).toEqual([mine.id]);
+  });
+
+  it('a "Leave site?" the agent raises on a tab the OWNER opened is theirs (M5): shown in MuxCode, never accepted for them; the agent waits for Leave or Stay', async () => {
+    const r = await inApp();
+    await r.browser.watch(r.conv);
+    const tab = await r.browser.openUserTab(r.conv);
+    const page = r.context.opened.find((p) => p.targetId === tab.id)!;
+    page.navigate('https://tempo.example.com/draft');   // their draft, with unsaved changes
+    await r.run('tabs');
+    await r.run('select_tab', { index: 0 });
+    let leave: FakeDialog | undefined;
+    // Playwright's click waits for the page's "Leave site?" to be answered (measured on Chrome 153).
+    page.onAction = () => new Promise<void>((resolve) => {
+      leave = new FakeDialog('beforeunload', '', page);
+      leave.onAccept = () => {
+        page.navigate('https://tempo.example.com/next');
+        resolve();
+      };
+      leave.onDismiss = () => resolve();
+      page.emit('dialog', leave);
+    });
+    const prompt = () => r.view().tabs[0]!.prompt;
+
+    // Leave: the click finishes once the owner chooses it.
+    const clicking = r.run('click', { ref: 'e2' });
+    await until(() => expect(prompt()).toMatchObject({ kind: 'dialog', type: 'beforeunload', from: 'user' }));
+    expect(leave!.calls).toEqual([]);   // never accepted for them
+    expect(r.browser.activities()).toEqual([expect.objectContaining({ waiting: true })]);
+    expect(await r.run('handle_dialog', { accept: true })).toMatchObject({ isError: true, content: [{ text: USER_LEAVE_REFUSED }] });
+    await r.browser.answer(r.conv, tab.id, prompt()!.id, { kind: 'dialog', accept: true });
+    const left = await clicking;
+    expect(left.isError).toBeUndefined();
+    expect(textOf(left)).toBe('Clicked e2.\nPage: https://tempo.example.com/next');
+    expect(leave!.calls).toEqual(['accept']);
+
+    // Stay: the agent is told the user chose to stay.
+    const again = r.run('click', { ref: 'e2' });
+    await until(() => expect(prompt()).toMatchObject({ type: 'beforeunload', from: 'user' }));
+    await r.browser.answer(r.conv, tab.id, prompt()!.id, { kind: 'dialog', accept: false });
+    expect(await again).toMatchObject({ isError: true, content: [{ text: USER_STAYED }] });
+    expect(leave!.calls).toEqual(['dismiss']);
+    expect(page.url()).toBe('https://tempo.example.com/next');
+  });
+
+  it('with nobody answering the owner\'s "Leave site?", the agent\'s call returns after the bounded wait saying the user must confirm; page tools and navigate wait for them', async () => {
+    const r = await inApp();
+    await r.browser.watch(r.conv);
+    const tab = await r.browser.openUserTab(r.conv);
+    const page = r.context.opened.find((p) => p.targetId === tab.id)!;
+    page.navigate('https://tempo.example.com/draft');
+    await r.run('tabs');
+    await r.run('select_tab', { index: 0 });
+    let leave: FakeDialog | undefined;
+    page.onAction = () => new Promise<void>((resolve) => {
+      leave = new FakeDialog('beforeunload', '', page);
+      leave.onAccept = () => {
+        page.navigate('https://tempo.example.com/next');
+        resolve();
+      };
+      page.emit('dialog', leave);
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let settled = false;
+    const clicking = r.run('click', { ref: 'e2' }).finally(() => { settled = true; });
+    await vi.waitFor(() => expect(r.view().tabs[0]!.prompt).toMatchObject({ type: 'beforeunload', from: 'user' }));
+    await vi.advanceTimersByTimeAsync(LEAVE_CONFIRM_WAIT_MS - 1_000);
+    expect(settled).toBe(false);   // still waiting for the owner
+    await vi.advanceTimersByTimeAsync(1_000);
+    const res = await clicking;
+    vi.useRealTimers();
+    expect(res.isError).toBeUndefined();
+    expect(textOf(res)).toBe(`Clicked e2.\nPage: https://tempo.example.com/draft\n${USER_LEAVE_WAITING}`);
+    expect(leave!.calls).toEqual([]);   // still theirs
+    // Meanwhile page tools, and a navigate to another address, wait for the owner (no second navigation behind their dialog).
+    expect(textOf(await r.run('snapshot'))).toBe(`${USER_LEAVE_WAITING}\nPage: https://tempo.example.com/draft`);
+    expect(textOf(await r.run('navigate', { url: 'https://tempo.example.com/other' }))).toBe(`${USER_LEAVE_WAITING}\nPage: https://tempo.example.com/draft`);
+    expect(page.calls.filter((c) => c.name === 'goto')).toEqual([]);
+    // They choose Leave later: the click the agent made goes ahead.
+    await r.browser.answer(r.conv, tab.id, r.view().tabs[0]!.prompt!.id, { kind: 'dialog', accept: true });
+    expect(page.url()).toBe('https://tempo.example.com/next');
+  });
+
+  it('the owner\'s file chooser opens MuxCode\'s own panel; the agent\'s is dropped (it uses upload_file)', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    const chooser = { isMultiple: () => true, setFiles: vi.fn(async () => undefined) };
+    page.onAction = () => void page.emit('filechooser', chooser);
+    await r.run('click', { ref: 'e4' });
+    expect(r.view().tabs[0]!.prompt).toBeUndefined();
+    r.down(page);
+    page.emit('filechooser', chooser);
+    const prompt = r.view().tabs[0]!.prompt!;
+    expect(prompt).toEqual({ kind: 'files', id: expect.any(String), multiple: true });
+    r.state.picks.push(['/Users/alex/Documents/crew.txt', '/Users/alex/Documents/tides.csv']);
+    // A double click on Choose: one open panel, not two.
+    await Promise.all([
+      r.browser.answer(r.conv, page.targetId, prompt.id, { kind: 'files', pick: true }),
+      r.browser.answer(r.conv, page.targetId, prompt.id, { kind: 'files', pick: true }),
+    ]);
+    expect(chooser.setFiles).toHaveBeenCalledTimes(1);
+    expect(chooser.setFiles).toHaveBeenCalledWith(['/Users/alex/Documents/crew.txt', '/Users/alex/Documents/tides.csv']);
+    expect(r.view().tabs[0]!.prompt).toBeUndefined();
+  });
+
+  it('popups: the owner\'s are theirs and shown at once; the agent\'s become its current tab', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    r.down(page);
+    r.up(page);
+    const ownerPopup = new FakePage(r.context, 'https://harbor.example.com/help');
+    page.emit('popup', ownerPopup);
+    await until(() => expect(r.view().viewedTabId).toBe(ownerPopup.targetId));
+    expect(r.view()).toMatchObject({ follow: false, agentTabId: page.targetId });
+    expect(r.view().tabs.find((t) => t.id === ownerPopup.targetId)?.openedBy).toBe('user');
+    const agentPopup = new FakePage(r.context, 'https://harbor.example.com/tides');
+    page.onAction = () => void page.emit('popup', agentPopup);
+    await r.run('click', { ref: 'e2' });
+    expect(r.session.currentPage()).toBe(agentPopup as unknown as Page);
+    await until(() => expect(r.view().tabs.find((t) => t.id === agentPopup.targetId)?.openedBy).toBe('agent'));
+  });
+});
+
+describe('the in-app browser: the owner\'s input (D19, D20, C6, C7, C10)', () => {
+  async function watched() {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.sent.length = 0;
+    return { ...r, page, cdp };
+  }
+
+  it('maps mouse, wheel, keys and IME to CDP: a move carries the held button (drag-select), a press moves there first', async () => {
+    const r = await watched();
+    r.input(r.page, { kind: 'mouse', type: 'move', x: 40, y: 50, button: 'none', buttons: 1, clickCount: 0, modifiers: 0 });
+    r.down(r.page, 60, 70, { clickCount: 2 });
+    r.input(r.page, { kind: 'mouse', type: 'up', x: 60, y: 70, button: 'left', buttons: 0, clickCount: 2, modifiers: 0 });
+    r.input(r.page, { kind: 'wheel', x: 60, y: 70, deltaX: 0, deltaY: 120, modifiers: 2 });
+    r.input(r.page, { kind: 'key', type: 'down', key: 'a', code: 'KeyA', keyCode: 65, text: 'a', location: 0, repeat: false, modifiers: 0 });
+    r.input(r.page, { kind: 'key', type: 'down', key: 'c', code: 'KeyC', keyCode: 67, location: 0, repeat: false, modifiers: 4 });
+    r.input(r.page, { kind: 'ime', type: 'update', text: 'に', selectionStart: 1, selectionEnd: 1 });
+    r.input(r.page, { kind: 'ime', type: 'commit', text: '日本' });
+    r.input(r.page, { kind: 'ime', type: 'cancel' });
+    await until(() => expect(r.cdp.input()).toHaveLength(9));
+    expect(r.cdp.input().map((x) => [x.method, x.params])).toEqual([
+      ['Input.dispatchMouseEvent', { type: 'mouseMoved', x: 40, y: 50, modifiers: 0, pointerType: 'mouse', button: 'left', buttons: 1 }],
+      ['Input.dispatchMouseEvent', { type: 'mouseMoved', x: 60, y: 70, modifiers: 0, pointerType: 'mouse', button: 'none', buttons: 0 }],
+      ['Input.dispatchMouseEvent', { type: 'mousePressed', x: 60, y: 70, modifiers: 0, pointerType: 'mouse', button: 'left', buttons: 1, clickCount: 2 }],
+      ['Input.dispatchMouseEvent', { type: 'mouseReleased', x: 60, y: 70, modifiers: 0, pointerType: 'mouse', button: 'left', buttons: 0, clickCount: 2 }],
+      ['Input.dispatchMouseEvent', { type: 'mouseWheel', x: 60, y: 70, deltaX: 0, deltaY: 120, modifiers: 2, pointerType: 'mouse' }],
+      ['Input.dispatchKeyEvent', expect.objectContaining({ type: 'keyDown', key: 'a', text: 'a' })],
+      // ⌘C never goes to the page as a key: the clipboard channel owns it
+      ['Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 }],
+      ['Input.insertText', { text: '日本' }],
+      ['Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 }],
+    ]);
+    expect(r.view().follow).toBe(false);
+  });
+
+  it('keeps order behind the <select> probe, and opens a single <select> in MuxCode instead of dispatching the click (C7, C10)', async () => {
+    const r = await watched();
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    r.cdp.probe = async (fn, args, objectId) => {
+      if (fn === SELECT_PROBE) {
+        await gate;
+        return (args[0] as number) < 100 ? { objectId: 'select-1', type: 'object' } : null;
+      }
+      if (fn === SELECT_DESCRIBE) {
+        expect(objectId).toBe('select-1');
+        return { x: 40, y: 380, width: 120, height: 28, options: [{ label: 'One', value: 'One', disabled: false }, { label: 'Two', value: 'Two', disabled: false }], selectedIndex: 0 };
+      }
+      if (fn === SELECT_APPLY) return true;
+      return undefined;
+    };
+    r.down(r.page, 50, 390);
+    r.up(r.page, 50, 390);
+    r.input(r.page, { kind: 'key', type: 'down', key: 'x', code: 'KeyX', keyCode: 88, text: 'x', location: 0, repeat: false, modifiers: 0 });
+    await sleep(20);
+    expect(r.cdp.input()).toEqual([]);   // everything behind the probe waits
+    release();
+    await until(() => expect(r.view().tabs[0]!.prompt).toMatchObject({ kind: 'select', x: 40, y: 380, width: 120, height: 28, selectedIndex: 0 }));
+    await until(() => expect(r.cdp.input()).toHaveLength(1));
+    expect(r.cdp.input()[0]!.params).toMatchObject({ type: 'keyDown', key: 'x' });   // the click and its release never reached the page
+    const prompt = r.view().tabs[0]!.prompt!;
+    await r.browser.answer(r.conv, r.page.targetId, prompt.id, { kind: 'select', index: 1 });
+    expect(r.cdp.of('Runtime.callFunctionOn').find((p) => p!.functionDeclaration === SELECT_APPLY)).toMatchObject({ objectId: 'select-1', arguments: [{ value: 1 }] });
+    expect(r.view().tabs[0]!.prompt).toBeUndefined();
+    // A click elsewhere dispatches normally.
+    r.down(r.page, 500, 500);
+    await until(() => expect(r.cdp.input().some((x) => x.params?.type === 'mousePressed')).toBe(true));
+  });
+
+  it('opens a focused <select> on Space, Enter, the arrows or ⌥↓ instead of sending the key', async () => {
+    const r = await watched();
+    r.cdp.probe = (fn) => {
+      if (fn === FOCUSED_SELECT_PROBE) return { objectId: 'select-2', type: 'object' };
+      if (fn === SELECT_DESCRIBE) return { x: 1, y: 2, width: 3, height: 4, options: [{ label: 'One', value: 'One', disabled: false }], selectedIndex: 0 };
+      return undefined;
+    };
+    r.input(r.page, { kind: 'key', type: 'down', key: ' ', code: 'Space', keyCode: 32, text: ' ', location: 0, repeat: false, modifiers: 0 });
+    r.input(r.page, { kind: 'key', type: 'up', key: ' ', code: 'Space', keyCode: 32, location: 0, repeat: false, modifiers: 0 });
+    await until(() => expect(r.view().tabs[0]!.prompt).toMatchObject({ kind: 'select' }));
+    await sleep(20);
+    expect(r.cdp.input()).toEqual([]);
+  });
+
+  it('keys wait until the click before them is handled (the focus moves only then), moves and the wheel do not', async () => {
+    const r = await watched();
+    let handled!: () => void;
+    r.cdp.holdPress = new Promise<void>((res) => { handled = res; });
+    r.down(r.page, 60, 70, { clickCount: 2 });   // no <select> probe on a second click
+    r.input(r.page, { kind: 'mouse', type: 'up', x: 60, y: 70, button: 'left', buttons: 0, clickCount: 2, modifiers: 0 });
+    r.input(r.page, { kind: 'key', type: 'down', key: 'k', code: 'KeyK', keyCode: 75, text: 'k', location: 0, repeat: false, modifiers: 0 });
+    r.input(r.page, { kind: 'ime', type: 'commit', text: 'é' });
+    r.input(r.page, { kind: 'mouse', type: 'move', x: 61, y: 70, button: 'none', buttons: 0, clickCount: 0, modifiers: 0 });
+    await sleep(20);
+    const kinds = () => r.cdp.input().map((x) => (x.method === 'Input.dispatchMouseEvent' ? String(x.params!.type) : x.method === 'Input.dispatchKeyEvent' ? `key:${String(x.params!.key)}` : x.method));
+    expect(kinds()).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);   // the key waits; so does all after it, in order
+    handled();
+    r.cdp.holdPress = undefined;
+    await until(() => expect(kinds()).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased', 'key:k', 'Input.insertText', 'mouseMoved']));
+  });
+
+  it('drops queued input when a dialog opens (in-flight sends stay), and collapses moves while Chrome is busy; downs and keys never drop', async () => {
+    const r = await watched();
+    let release!: () => void;
+    r.cdp.hold = new Promise<void>((res) => { release = res; });
+    const key = (k: string) => r.input(r.page, { kind: 'key', type: 'down', key: k, code: `Key${k.toUpperCase()}`, keyCode: 65, text: k, location: 0, repeat: false, modifiers: 0 });
+    for (const k of 'abcdefgh') key(k);   // 8 in flight
+    for (let x = 0; x < 5; x += 1) r.input(r.page, { kind: 'mouse', type: 'move', x, y: 0, button: 'none', buttons: 0, clickCount: 0, modifiers: 0 });
+    key('i');
+    await sleep(10);
+    expect(r.cdp.input()).toHaveLength(8);
+    release();
+    r.cdp.hold = undefined;
+    await until(() => expect(r.cdp.input()).toHaveLength(10));
+    await sleep(20);
+    expect(r.cdp.input().filter((x) => x.params?.type === 'mouseMoved').map((x) => x.params!.x)).toEqual([4]);   // one move, the last
+    expect(r.cdp.input().at(-1)!.params).toMatchObject({ key: 'i' });
+
+    r.cdp.sent.length = 0;
+    r.cdp.hold = new Promise<void>((res) => { release = res; });
+    for (const k of 'abcdefghij') key(k);   // 8 in flight, 2 queued
+    r.page.emit('dialog', new FakeDialog('alert', 'Tide turning', r.page));
+    release();
+    r.cdp.hold = undefined;
+    await sleep(30);
+    expect(r.cdp.input()).toHaveLength(8);
+  });
+});
+
+describe('the in-app browser: clipboard, cursor, icons (D9, D13, D15)', () => {
+  async function watched() {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    return { ...r, page, cdp: r.cdpOf(page) };
+  }
+
+  it('copy and cut write the page\'s answer to the Mac\'s clipboard; a cut in a field deletes it; nothing selected writes nothing; paste types unless the page takes it', async () => {
+    const r = await watched();
+    let copy = { text: 'Tempo', html: '<b>Tempo</b>', editable: false, prevented: false };
+    let pasted = false;
+    r.page.evaluateIn = (name) => (name === 'COPY_EVENT' ? copy : name === 'PASTE_EVENT' ? pasted : undefined);
+    await r.browser.clipboard(r.conv, r.page.targetId, 'copy');
+    expect(r.written).toEqual([{ text: 'Tempo', html: '<b>Tempo</b>' }]);
+    const keys = r.cdp.of('Input.dispatchKeyEvent');
+    expect(keys.map((k) => [k!.type, k!.key, k!.modifiers, k!.commands])).toEqual([['rawKeyDown', 'c', 4, undefined], ['keyUp', 'c', 4, undefined]]);
+
+    copy = { text: 'Kestrel', html: '', editable: true, prevented: false };
+    r.cdp.sent.length = 0;
+    await r.browser.clipboard(r.conv, r.page.targetId, 'cut');
+    expect(r.written.at(-1)).toEqual({ text: 'Kestrel' });
+    expect(r.cdp.of('Input.dispatchKeyEvent').map((k) => [k!.type, k!.key, k!.commands])).toEqual([
+      ['rawKeyDown', 'x', undefined], ['rawKeyDown', 'Backspace', ['deleteBackward']], ['keyUp', 'Backspace', undefined], ['keyUp', 'x', undefined],
+    ]);
+
+    copy = { text: '', html: '', editable: false, prevented: false };
+    await r.browser.clipboard(r.conv, r.page.targetId, 'copy');
+    expect(r.written).toHaveLength(2);
+
+    r.state.clip = { text: 'Harbor', html: '' };
+    r.cdp.sent.length = 0;
+    await r.browser.clipboard(r.conv, r.page.targetId, 'paste');
+    expect(r.cdp.of('Input.insertText')).toEqual([{ text: 'Harbor' }]);
+    pasted = true;
+    r.cdp.sent.length = 0;
+    await r.browser.clipboard(r.conv, r.page.targetId, 'paste');
+    expect(r.cdp.of('Input.insertText')).toEqual([]);
+    expect(r.page.calls.find((c) => c.name === 'frame.evaluate:PASTE_EVENT')?.args[0]).toEqual({ text: 'Harbor', html: '' });
+  });
+
+  it('sends the page\'s cursor only when it changes, from the allowlist', async () => {
+    const r = await watched();
+    let cursor: unknown = 'pointer';
+    r.cdp.probe = (fn) => (fn === CURSOR_PROBE ? cursor : undefined);
+    const move = (x: number) => r.input(r.page, { kind: 'mouse', type: 'move', x, y: 10, button: 'none', buttons: 0, clickCount: 0, modifiers: 0 });
+    move(1);
+    await until(() => expect(r.cursors).toEqual(['pointer']));
+    move(2);
+    await sleep(100);
+    expect(r.cursors).toEqual(['pointer']);
+    cursor = 'url(x.png), not-a-cursor';
+    move(3);
+    await until(() => expect(r.cursors).toEqual(['pointer', 'default']));
+    cursor = 'text';
+    move(4);
+    await until(() => expect(r.cursors).toEqual(['pointer', 'default', 'text']));
+  });
+
+  it('sends a tab\'s icon once per change, as a data: URL', async () => {
+    const r = await watched();
+    r.cdp.probe = (fn) => (fn === FAVICON_LINKS ? [{ href: 'https://harbor.example.com/icon-32.png', sizes: '32x32', type: 'image/png' }] : fn === DEVICE_PIXEL_RATIO ? 2 : undefined);
+    r.cdp.emit('Page.loadEventFired', {});
+    await until(() => expect(r.favicons.at(-1)).toMatchObject({ tabId: r.page.targetId, favicon: `data:image/png;base64,${Buffer.from('https://harbor.example.com/icon-32.png').toString('base64')}` }));
+    const sent = r.favicons.length;
+    r.cdp.emit('Page.loadEventFired', {});
+    await sleep(50);
+    expect(r.favicons).toHaveLength(sent);
+  });
+});
+
+describe('the in-app browser: the page\'s connection and crashes (M3, M4)', () => {
+  it('carries Chrome\'s own verdict on the connection: a certificate error is broken (never the lock) and shows the address that failed', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    expect(cdp.methods()).toContain('Security.enable');
+    expect(r.view().tabs[0]!.security).toBeUndefined();   // not said yet
+    cdp.emit('Security.visibleSecurityStateChanged', { visibleSecurityState: { securityState: 'secure', securityStateIssueIds: [] } });
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.security).toBe('secure'));
+    // The owner goes to a self-signed site: Chrome commits its interstitial as chrome-error:// with the https address as unreachableUrl
+    // (measured on Chrome 153), and judges it insecure-broken.
+    cdp.emit('Page.frameNavigated', { frame: { id: 'main', url: 'chrome-error://chromewebdata/', unreachableUrl: 'https://tempo.example.com/' } });
+    cdp.emit('Security.visibleSecurityStateChanged', { visibleSecurityState: { securityState: 'insecure-broken', securityStateIssueIds: [] } });
+    await until(() => expect(r.views.at(-1)!.tabs[0]).toMatchObject({ url: 'https://tempo.example.com/', security: 'broken' }));
+    // Plain http (and Chrome's 'neutral': localhost, mixed content) carries no lock; 'unknown' says nothing.
+    cdp.emit('Page.frameNavigated', { frame: { id: 'main', url: 'http://127.0.0.1:8080/' } });
+    cdp.emit('Security.visibleSecurityStateChanged', { visibleSecurityState: { securityState: 'neutral', securityStateIssueIds: ['scheme-is-not-cryptographic'] } });
+    await until(() => expect(r.views.at(-1)!.tabs[0]).toMatchObject({ url: 'http://127.0.0.1:8080/', security: 'insecure' }));
+    cdp.emit('Security.visibleSecurityStateChanged', { visibleSecurityState: { securityState: 'unknown' } });
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.security).toBeUndefined());
+  });
+
+  it('never sends a size to a crashed tab (Chrome 153 dies of it, SIGSEGV): it is held, and applied once a page is back', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.emit('Inspector.targetCrashed', {});
+    await until(() => expect(r.view().tabs[0]!.crashed).toBe(true));
+    r.browser.setViewport(r.conv, 'tab', { width: 1200, height: 800, zoom: 1, dpr: 2 });   // the owner resizes MuxCode meanwhile
+    await sleep(VIEWPORT_DEBOUNCE_MS + 100);
+    expect(sizeWire(cdp)).toEqual(['1000x700']);   // held
+    expect(r.view().viewport).toEqual({ width: 1200, height: 800 });
+    cdp.emit('Inspector.targetReloadedAfterCrash', {});
+    await until(() => expect(sizeWire(cdp)).toEqual(['1000x700', '1200x800']));
+    // A tab that crashed while nothing watched: its driver attaches with no set (and no heal probe), and sizes it once it is back.
+    await r.browser.unwatch(r.conv);
+    page.emit('crash', page);
+    r.browser.setViewport(r.conv, 'tab', { width: 1200, height: 800, zoom: 1, dpr: 2 });   // an unwatch forgets the surfaces
+    await r.browser.watch(r.conv);
+    const fresh = r.cdpOf(page);
+    expect(fresh).not.toBe(cdp);
+    expect(sizeWire(fresh)).toEqual([]);
+    expect(fresh.methods()).not.toContain('Runtime.evaluate');
+    fresh.emit('Inspector.targetReloadedAfterCrash', {});
+    await until(() => expect(sizeWire(fresh)).toEqual(['1200x800']));
+    // What attach enabled is enabled again (it waited on the crashed page and never took), before the size and the cast.
+    const m = fresh.methods();
+    expect(m.lastIndexOf('Page.enable')).toBeLessThan(m.lastIndexOf('Emulation.setDeviceMetricsOverride'));
+    expect(m.filter((x) => x === 'Page.enable')).toHaveLength(2);
+    // Unsized and crashed: the attach's heal only clears (a clear is harmless), with no probe.
+    await r.browser.unwatch(r.conv);
+    page.emit('crash', page);
+    await r.browser.watch(r.conv);
+    expect(sizeWire(r.cdpOf(page))).toEqual(['clear']);
+    expect(r.cdpOf(page).methods()).not.toContain('Runtime.evaluate');
+  });
+
+  it('says a tab crashed ("Aw, Snap!") instead of staying on its last frame; a reload, or any page loading there, clears it', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    const surface = { width: 1000, height: 700, zoom: 1, dpr: 2 };
+    r.browser.setViewport(r.conv, 'tab', surface);   // a surface on screen: the viewed tab casts from the watch on
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    expect(cdp.methods()).toContain('Inspector.enable');
+    expect(r.view().tabs[0]!.crashed).toBeUndefined();
+    cdp.emit('Inspector.targetCrashed', {});
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.crashed).toBe(true));
+    // The owner's reload goes through the viewer's own session (Playwright's page stays dead after a crash): Chrome brings the tab back.
+    await r.browser.navigate(r.conv, page.targetId, { kind: 'reload' });
+    expect(cdp.of('Page.reload')).toEqual([{ ignoreCache: false }]);
+    const casts = cdp.of('Page.startScreencast').length;
+    cdp.emit('Inspector.targetReloadedAfterCrash', {});
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.crashed).toBeUndefined());
+    // The screencast does not come back by itself after a crash (TF 5.14 [E]): it is started again.
+    await until(() => expect(cdp.of('Page.startScreencast')).toHaveLength(casts + 1));
+    expect(cdp.methods().lastIndexOf('Page.stopScreencast')).toBeGreaterThan(cdp.methods().lastIndexOf('Page.reload'));
+    // A crash while nothing watches (Playwright's own event) shows at the next watch; the page loading again clears it and casts again.
+    await r.browser.unwatch(r.conv);
+    page.emit('crash', page);
+    r.browser.setViewport(r.conv, 'tab', surface);
+    expect((await r.browser.watch(r.conv)).tabs[0]!.crashed).toBe(true);
+    const fresh = r.cdpOf(page);
+    expect(fresh).not.toBe(cdp);
+    expect(sizeWire(fresh)).toEqual([]);   // the size is held on the crashed tab (a set would take Chrome down)
+    const freshCasts = fresh.of('Page.startScreencast').length;
+    fresh.emit('Page.frameNavigated', { frame: { id: 'main', url: 'https://harbor.example.com/' } });
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.crashed).toBeUndefined());
+    await until(() => expect(fresh.of('Page.startScreencast')).toHaveLength(freshCasts + 1));
+    expect(sizeWire(fresh)).toEqual(['1000x700']);   // ...and laid out at it once the page is back
+    // An ordinary navigation, with no crash before it, restarts nothing.
+    fresh.emit('Page.frameNavigated', { frame: { id: 'main', url: 'https://harbor.example.com/tides' } });
+    await sleep(50);
+    expect(fresh.of('Page.startScreencast')).toHaveLength(freshCasts + 1);
+  });
+});
+
+describe('the in-app browser: the view and B9 activity (D18)', () => {
+  it('the view carries loading, history, the title Chrome reports, the marker and the scale', async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.emit('Page.frameStartedLoading', { frameId: 'main' });
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.loading).toBe(true));
+    cdp.title = 'Berth desk';
+    cdp.history = { currentIndex: 1, entries: [{ id: 1, url: 'about:blank' }, { id: 2, url: 'https://harbor.example.com/' }, { id: 3, url: 'https://harbor.example.com/b' }] };
+    cdp.emit('Page.frameNavigated', { frame: { id: 'main', url: 'https://harbor.example.com/', urlFragment: '#tides' } });
+    cdp.emit('Page.frameStoppedLoading', { frameId: 'main' });
+    await until(() => expect(r.views.at(-1)!.tabs[0]).toMatchObject({
+      url: 'https://harbor.example.com/#tides', title: 'Berth desk', loading: false, canGoBack: false, canGoForward: true, openedBy: 'agent',
+    }));
+    // A new tab's blank start is not somewhere Back goes; the next entry is.
+    cdp.history = { currentIndex: 2, entries: cdp.history.entries };
+    await r.browser.navigate(r.conv, page.targetId, { kind: 'back' });
+    expect(cdp.of('Page.navigateToHistoryEntry')).toEqual([{ entryId: 2 }]);
+    expect(r.view()).toMatchObject({ agentTabId: page.targetId, deviceScale: 2, chrome: 'running', profileId: r.profile.id });
+    // Titles Chrome makes up from the URL are not titles.
+    cdp.title = 'harbor.example.com';   // what Chrome reports for https://harbor.example.com/ without a <title>
+    cdp.emit('Page.loadEventFired', {});
+    await until(() => expect(r.view().tabs[0]!.title).toBe(''));
+  });
+
+  it('pushes each session\'s activity whether or not anything watches, only when it changes; activities() lists the busy ones; release says idle', async () => {
+    const r = await inApp();
+    let hold!: () => void;
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await until(() => expect(r.activities.at(-1)).toEqual({ conversationId: r.conv, tabs: 1, agentActive: false, agentUrl: 'https://harbor.example.com/', waiting: false }));
+    const page = r.context.opened[0]!;
+    page.onAction = () => new Promise<void>((res) => { hold = res; });
+    const click = r.run('click', { ref: 'e2' });
+    await until(() => expect(r.activities.at(-1)).toMatchObject({ agentActive: true, agentTool: 'click', tabs: 1 }));
+    expect(r.browser.activities()).toEqual([expect.objectContaining({ conversationId: r.conv, agentActive: true })]);
+    hold();
+    await click;
+    await until(() => expect(r.activities.at(-1)).toMatchObject({ agentActive: false }));
+    const count = r.activities.length;
+    await r.run('tabs');   // a quick tool: at most one on / off pair, and nothing when it nets out unchanged
+    await sleep(120);
+    expect(r.activities.length - count).toBeLessThanOrEqual(2);
+    expect(r.activities.at(-1)).toMatchObject({ agentActive: false });
+    expect(r.activities.at(-1)!.agentTool).toBeUndefined();
+    // Another session's tabs never count here.
+    const other = r.browser.session('conv-tempo', r.profile.id);
+    await runBrowserTool(other, 'open_tab', { url: 'https://tempo.example.com/' });
+    await sleep(80);
+    expect(r.activities.filter((a) => a.conversationId === r.conv).at(-1)!.tabs).toBe(1);
+    expect(r.browser.status(r.profile.id).tabs).toBe(2);
+
+    await r.browser.watch(r.conv);
+    await r.browser.releaseConversation(r.conv);
+    expect(r.activities.filter((a) => a.conversationId === r.conv).at(-1)).toEqual({ conversationId: r.conv, tabs: 0, agentActive: false, waiting: false });
+    expect(r.browser.activities().map((a) => a.conversationId)).toEqual(['conv-tempo']);
+    // The viewer stays (its surfaces still watch) and says there is nothing; follow starts over.
+    expect(r.views.at(-1)).toMatchObject({ tabs: [], follow: true, streaming: false });
+  });
+});
+
+describe('the in-app browser: a visible Chrome window (Show window; TF 5.14)', () => {
+  /** A tab of a visible window that is not in front: its page says it is hidden, and a screenshot of it never answers while we look. */
+  const background = (cdp: FakeCdp) => {
+    cdp.delay['Page.captureScreenshot'] = 3_000;
+    cdp.probe = (fn) => (fn === VISIBILITY_STATE ? 'hidden' : undefined);
+  };
+
+  it('calls a viewed tab that Chrome draws nothing of, and whose page says it is hidden, a background tab until a frame of it comes', async () => {
+    const r = await inApp({ showWindow: true, onCdp: background });
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.browser.watch(r.conv);
+    const page = r.context.opened[0]!;
+    const flag = () => r.view().tabs.find((t) => t.id === page.targetId)?.background;
+    await sleep(BACKGROUND_AFTER_MS / 2);
+    expect(flag()).toBeUndefined();   // not before BACKGROUND_AFTER_MS: a page may simply be slow to paint
+    await until(() => expect(flag()).toBe(true), BACKGROUND_AFTER_MS + 1_500);
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.background).toBe(true));   // announced
+    expect(r.cdpOf(page).of('Runtime.callFunctionOn').some((p) => p!.functionDeclaration === VISIBILITY_STATE)).toBe(true);
+    // The owner brought it to the front in Chrome's own window: its frames come again, and the flag goes with the first.
+    r.cdpOf(page).frame();
+    await until(() => expect(flag()).toBeUndefined());
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.background).toBeUndefined());
+    // Nothing was activated to get there (afterEach checks every DevTools session for Target.activateTarget / Page.bringToFront).
+  }, 10_000);
+
+  it('never calls a tab that gets a frame a background tab (a minimised or covered window\'s front tab still screenshots)', async () => {
+    const r = await inApp({ showWindow: true, onCdp: (cdp) => { cdp.probe = (fn) => (fn === VISIBILITY_STATE ? 'hidden' : undefined); } });
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.browser.watch(r.conv);
+    await sleep(BACKGROUND_AFTER_MS + 400);
+    expect(r.frames.length).toBeGreaterThan(0);   // the prime's screenshot
+    expect(r.view().tabs[0]!.background).toBeUndefined();
+  }, 10_000);
+
+  it('never calls a headless Chrome\'s tab a background tab: headless draws every tab (TF 5.14 [E])', async () => {
+    const r = await inApp({ showWindow: false, onCdp: background });
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    await r.browser.watch(r.conv);
+    await sleep(BACKGROUND_AFTER_MS + 400);
+    expect(r.view().tabs[0]!.background).toBeUndefined();
+    expect(r.cdpOf(r.context.opened[0]!).of('Runtime.callFunctionOn').some((p) => p!.functionDeclaration === VISIBILITY_STATE)).toBe(false);
+  }, 10_000);
+
+  it('status says what the RUNNING Chrome is (its launch mode, not the stored setting) and whether a browser tool runs on the profile', async () => {
+    const r = await inApp({ showWindow: true });
+    const statuses: BrowserProfileStatus[] = [];
+    r.browser.on('status', (st: BrowserProfileStatus) => statuses.push(st));
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    expect(r.launches.at(-1)!.headless).toBe(false);
+    expect(r.browser.status(r.profile.id)).toEqual({ profileId: r.profile.id, state: 'running', tabs: 1, windowVisible: true });
+    // Show window turned off while this Chrome runs (handlers leave it running while a tool runs): it still has its window.
+    profiles.update(r.profile.id, { showWindow: false });
+    expect(r.browser.status(r.profile.id).windowVisible).toBe(true);
+
+    // A tool on the profile: the status says so, once per change (another session's tool counts too).
+    statuses.length = 0;
+    r.session.agentBegin('click');
+    expect(r.browser.agentActiveOn(r.profile.id)).toBe(true);
+    expect(statuses).toEqual([expect.objectContaining({ profileId: r.profile.id, agentActive: true })]);
+    const other = r.browser.session('conv-tempo', r.profile.id);
+    other.agentBegin('snapshot');
+    r.session.agentEnd();
+    expect(statuses).toHaveLength(1);   // still busy: nothing new to say
+    other.agentEnd();
+    expect(r.browser.agentActiveOn(r.profile.id)).toBe(false);
+    expect(statuses).toHaveLength(2);
+    expect(statuses[1]!.agentActive).toBeUndefined();
+    expect(r.browser.status(r.profile.id).agentActive).toBeUndefined();
+
+    // A headless launch has no window to report, whatever the stored setting says now.
+    await r.browser.stop(r.profile.id);
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    expect(r.launches.at(-1)!.headless).toBe(true);
+    profiles.update(r.profile.id, { showWindow: true });
+    expect(r.browser.status(r.profile.id).windowVisible).toBeUndefined();
+  });
+
+  it('launchedWithWindow says how the running Chrome was launched (what a Show window change is compared with), nothing when none runs', async () => {
+    const r = await inApp({ showWindow: true });
+    expect(r.browser.launchedWithWindow(r.profile.id)).toBeUndefined();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    expect(r.browser.launchedWithWindow(r.profile.id)).toBe(true);
+    profiles.update(r.profile.id, { showWindow: false });
+    expect(r.browser.launchedWithWindow(r.profile.id)).toBe(true);   // the stored setting is not the launch
+    await r.browser.stop(r.profile.id);
+    expect(r.browser.launchedWithWindow(r.profile.id)).toBeUndefined();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    expect(r.browser.launchedWithWindow(r.profile.id)).toBe(false);
+  });
+
+  it('a session released or moved while its tool runs leaves the profile idle, and the next tool\'s busy turn is still announced', async () => {
+    const r = await inApp({ showWindow: true });
+    const statuses: BrowserProfileStatus[] = [];
+    r.browser.on('status', (st: BrowserProfileStatus) => statuses.push(st));
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+
+    // Released (archived) mid-tool: its agentEnd comes from a session main no longer tracks.
+    r.session.agentBegin('click');
+    expect(statuses.at(-1)).toMatchObject({ state: 'running', agentActive: true });
+    await r.browser.releaseConversation(r.conv);
+    expect(statuses.at(-1)!.agentActive).toBeUndefined();
+    r.session.agentEnd();
+    statuses.length = 0;
+    const other = r.browser.session('conv-tempo', r.profile.id);   // the same Chrome, still running
+    other.agentBegin('snapshot');
+    // Without this event the renderer would think no tool runs and offer Restart Chrome now, which would cut the tool off.
+    expect(statuses).toEqual([expect.objectContaining({ profileId: r.profile.id, agentActive: true })]);
+
+    // Moved to another profile mid-tool: the old profile goes idle at once, and says so.
+    const tempo = await profiles.create({ name: 'Tempo tools', showWindow: false });
+    statuses.length = 0;
+    r.browser.session('conv-tempo', tempo.id);
+    expect(r.browser.agentActiveOn(r.profile.id)).toBe(false);
+    expect(statuses.filter((st) => st.profileId === r.profile.id).at(-1)).toMatchObject({ state: 'running' });
+    expect(statuses.filter((st) => st.profileId === r.profile.id).at(-1)!.agentActive).toBeUndefined();
+    other.agentEnd();
   });
 });

@@ -76,13 +76,15 @@ describe('resolveInside', () => {
 });
 
 describe('list', () => {
-  it('lists git-visible children, dirs first then files, without ignored or deleted files', async () => {
+  it('lists every child on disk, dirs first then files, marking what git ignores; deleted files are gone', async () => {
     const fs = new FileService({ git });
     const root = await fs.list(repo);
-    // Symlinks are listed by name (a link to a directory as a dir); reading through one that escapes is rejected below.
-    expect(root.map((e) => `${e.type}:${e.path}`)).toEqual([
-      'dir:assets', 'dir:docs', 'dir:escape-dir', 'dir:src', 'dir:tests',
-      'file:.gitignore', 'file:escape.txt', 'file:notes.md', 'file:package.json', 'file:readme-link.md', 'file:README.md',
+    // Symlinks are listed by name (a link to a directory as a dir); reading through one that escapes is rejected below. Ignored
+    // entries are listed and marked, not left out: a tree that hides them hides whole folders people work in (§5.12).
+    expect(root.map((e) => `${e.type}:${e.path}${e.ignored ? ' (ignored)' : ''}`)).toEqual([
+      'dir:assets', 'dir:dist (ignored)', 'dir:docs', 'dir:escape-dir', 'dir:src', 'dir:tests',
+      'file:.gitignore', 'file:debug.log (ignored)', 'file:escape.txt', 'file:notes.md', 'file:package.json', 'file:readme-link.md',
+      'file:README.md', 'file:secret.env (ignored)',
     ]);
     const readme = root.find((e) => e.name === 'README.md');
     expect(readme).toEqual({ path: 'README.md', name: 'README.md', type: 'file', size: '# Harbor\n'.length });
@@ -114,10 +116,14 @@ describe('list', () => {
     await expect(fs.list(repo, 'README.md')).rejects.toThrow(/Not a directory/);
   });
 
-  it('walks plain folders with readdir, skipping WALK_SKIP_DIRS', async () => {
+  it('lists plain folders with readdir, dependency and build folders included; never .git or .DS_Store', async () => {
+    // WALK_SKIP_DIRS still bounds search (a fuzzy match inside node_modules is noise), but the tree shows those folders: one entry
+    // each, whose contents load only when opened. Outside a repository nothing is marked ignored — there is no .gitignore to say so.
     expect(WALK_SKIP_DIRS).toEqual(expect.arrayContaining(['node_modules', '.git', 'dist', 'build', 'out']));
     const fs = new FileService({ git });
-    expect((await fs.list(plain)).map((e) => `${e.type}:${e.name}`)).toEqual(['dir:src', 'file:.env', 'file:file.txt']);
+    const listed = await fs.list(plain);
+    expect(listed.map((e) => `${e.type}:${e.name}`)).toEqual(['dir:build', 'dir:dist', 'dir:node_modules', 'dir:src', 'file:.env', 'file:file.txt']);
+    expect(listed.some((e) => e.ignored)).toBe(false);
     expect((await fs.list(plain, 'src'))[0]).toEqual({ path: 'src/main.py', name: 'main.py', type: 'file', size: 2 });
   });
 });
@@ -223,11 +229,25 @@ describe('languageForPath', () => {
 });
 
 describe('repository without visible files', () => {
-  it('falls back to the fs listing (git lists no empty dirs)', async () => {
+  it('lists folders git knows nothing about (git lists no empty dirs)', async () => {
     const empty = fx.initRepo('empty-repo');
     mkdirSync(path.join(empty, 'src'));
     mkdirSync(path.join(empty, 'node_modules'));
     const fs = new FileService({ git });
-    expect((await fs.list(empty)).map((e) => `${e.type}:${e.name}`)).toEqual(['dir:src']);
+    expect((await fs.list(empty)).map((e) => `${e.type}:${e.name}`)).toEqual(['dir:node_modules', 'dir:src']);
+  });
+
+  it('shows nested repositories the outer one ignores, and their contents (a repos/ of clones)', async () => {
+    // The case that surfaced this: a tracked repos/ folder holding a README and clones the outer .gitignore excludes. ls-files lists
+    // the README, so a listing built from git showed repos/ with one file in it and the clones nowhere.
+    const outer = fx.initRepo('workspace', { 'repos/README.md': '# Clones\n', '.gitignore': 'repos/*/\n' });
+    const inner = fx.initRepo('workspace/repos/tempo-app', { 'package.json': '{}\n', 'src/index.ts': 'x\n' });
+    void inner;
+    const fs = new FileService({ git });
+    const tagged = (es: { path: string; ignored?: boolean }[]) => es.map((e) => (e.ignored ? `${e.path} (ignored)` : e.path));
+    expect(tagged(await fs.list(outer, 'repos'))).toEqual(['repos/tempo-app (ignored)', 'repos/README.md']);
+    expect(tagged(await fs.list(outer, 'repos/tempo-app'))).toEqual([
+      'repos/tempo-app/src (ignored)', 'repos/tempo-app/package.json (ignored)',
+    ]);
   });
 });

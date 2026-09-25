@@ -40,7 +40,7 @@ describe('Settings › Browser › Agent browser', () => {
     expect(within(browser).getByText('Google Chrome 152.0.7977.83')).toBeTruthy();
 
     const rows = within(screen.getByTestId('browser-profiles')).getAllByRole('listitem');
-    expect(rows.map((r) => r.textContent)).toEqual([expect.stringMatching(/Harbor tools\s*Open · 1 tab(?!s)/), expect.stringMatching(/Client portal\s*Not open/)]);
+    expect(rows.map((r) => r.textContent)).toEqual([expect.stringMatching(/Harbor tools\s*Open · 2 tabs/), expect.stringMatching(/Client portal\s*Not open/)]);
     expect(within(rows[0]!).getByRole('switch', { name: "Show Harbor tools's window" }).getAttribute('aria-checked')).toBe('true');
     expect(within(rows[1]!).getByRole('switch', { name: "Show Client portal's window" }).getAttribute('aria-checked')).toBe('false');
     expect(within(rows[0]!).getByRole('button', { name: 'Close' })).toBeTruthy();
@@ -124,6 +124,35 @@ describe('Settings › Browser › Agent browser', () => {
     });
     expect(update).toHaveBeenCalledWith(HARBOR_TOOLS, { showWindow: false });
     expect(within(row('Harbor tools')).getByRole('switch', { name: "Show Harbor tools's window" }).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('every Show window switch is described by the trade-off, in one sentence (DESIGN §6.14, TF 5.14)', async () => {
+    render(<SettingsView />);
+    const harbor = within(row('Harbor tools')).getByRole('switch', { name: "Show Harbor tools's window" });
+    const hintId = harbor.getAttribute('aria-describedby');
+    expect(hintId).toBeTruthy();
+    const text = document.getElementById(hintId!)!.textContent!.replace(/\s+/g, ' ').trim();
+    expect(text).toBe(
+      'With Show window on, Chrome runs in a real window whose dialogs and new tabs can bring it to the front, and only its front tab shows '
+      + "in MuxCode; with it off (the default), Chrome runs out of sight, never takes the focus, and the session's Browser tab (⌘7) or panel "
+      + '(⌘⇧J) shows everything.',
+    );
+    expect(text.match(/[.!?](\s|$)/g)).toHaveLength(1);   // one sentence
+    expect(within(row('Client portal')).getByRole('switch', { name: "Show Client portal's window" }).getAttribute('aria-describedby')).toBe(hintId);
+  });
+
+  it('a running Chrome whose Show window changed while a browser tool ran says it keeps its old mode until it next starts', async () => {
+    render(<SettingsView />);
+    const { applyStatus } = useBrowserStore.getState();
+    // Client portal has Show window off, but its Chrome was started with a window.
+    await act(async () => applyStatus({ profileId: CLIENT_PORTAL, state: 'running', tabs: 1, windowVisible: true }));
+    expect(row('Client portal').textContent).toContain('Open · 1 tab · hidden from the next start');
+    // Harbor tools has Show window on, but its Chrome was started headless.
+    await act(async () => applyStatus({ profileId: HARBOR_TOOLS, state: 'running', tabs: 2 }));
+    expect(row('Harbor tools').textContent).toContain('Open · 2 tabs · shows a window from the next start');
+    // As it started: nothing more to say.
+    await act(async () => applyStatus({ profileId: HARBOR_TOOLS, state: 'running', tabs: 2, windowVisible: false }));
+    expect(row('Harbor tools').textContent).not.toContain('from the next start');
   });
 
   it('Sign in… opens the profile; Close stops the running one', async () => {

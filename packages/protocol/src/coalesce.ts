@@ -69,6 +69,12 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
       return (low ? sub.focus === e.conversationId : subscribed(sub, e.conversationId)) ? e : undefined;
     case 'session.background':
       return !low && subscribed(sub, e.conversationId) ? e : undefined;
+    // Produced while ANY view watches (conversations:watchAgents) — a Mac window's Agents tab too — so being subscribed to the
+    // conversation is not asking for it: a device gets it only for the conversations it names in `agents`, as git.changed goes by
+    // `cwds`. Up to 4 a second of previews per conversation, a few hundred KB each at the cap, is not a side effect to put on a
+    // phone's link; and never under lowData, which exists to hold exactly this back.
+    case 'session.agentActivity':
+      return !low && (sub.agents?.includes(e.conversationId) ?? false) ? e : undefined;
 
     case 'terminal.data':
       return !low && (sub.terminals?.includes(e.terminalId) ?? false) ? e : undefined;
@@ -87,8 +93,13 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
     // a Chrome signed in to the owner's sites; these frames ARE that window, as pixels, and a phone asked for none of it. Sending them
     // would also put a megabyte a minute of JPEG on a link sized for transcripts. If the phone ever wants a browser view it is its own
     // decision, in REMOTE.md, with its own capability — not a side effect of the desktop panel.
+    // The in-app browser's cursor, favicons and B9 activity are desktop only too: the activity names the site the agent is on and the
+    // phone asked for none of it (its channels are `never` in policy.ts).
     case 'browser.view':
     case 'browser.frame':
+    case 'browser.cursor':
+    case 'browser.favicon':
+    case 'browser.activity':
       return undefined;
 
     // Always sent: small, and they drive every badge, the Approvals inbox and the session lists.
@@ -122,6 +133,7 @@ export function coalesceKey(e: MuxEvent, seq: number): string {
     case 'session.items':
     case 'session.state':
     case 'session.background':
+    case 'session.agentActivity':   // replace semantics: the newest list for a conversation is all a device needs
       return `${e.type}:${e.type === 'session.state' ? e.state.conversationId : e.conversationId}`;
     case 'conversation.updated':
       return `conversation.updated:${e.conversation.id}`;

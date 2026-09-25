@@ -12,6 +12,7 @@ import { commandsProbeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
+import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import type { ShownNotification } from '../../../src/main/sessions/notifier';
 import {
@@ -61,6 +62,7 @@ function electron(): ElectronBindings {
       fs.rmSync(p, { recursive: true, force: true });
     },
     ...fakeSecretCrypto(),
+    ...fakeBrowserBindings(),
   };
 }
 
@@ -577,18 +579,132 @@ describe('handlers', () => {
     await expect(api.browser.removeProfile(harbor.id)).rejects.toThrow('Unknown browser profile');
   });
 
-  it('browser.updateProfile: changing Show window closes the agent Chrome, but never a sign-in window', async () => {
+  it('browser.updateProfile: changing Show window closes the agent Chrome, but never a sign-in window or a Chrome a browser tool is using', async () => {
     await onboard();
     const harbor = await api.browser.createProfile({ name: 'Harbor tools' });
     const stop = vi.spyOn(s.agentBrowser, 'stop').mockResolvedValue(undefined);
     await api.browser.updateProfile(harbor.id, { name: 'Harbor desk' });
     expect(stop).not.toHaveBeenCalled();
-    await api.browser.updateProfile(harbor.id, { showWindow: false });
+    // A new profile is headless, so turning the window ON is the change (§5.19).
+    await api.browser.updateProfile(harbor.id, { showWindow: true });
     expect(stop).toHaveBeenCalledWith(harbor.id);
     stop.mockClear();
-    vi.spyOn(s.agentBrowser, 'isSigningIn').mockReturnValue(true);
-    expect(await api.browser.updateProfile(harbor.id, { showWindow: true })).toMatchObject({ showWindow: true });
+    // A browser tool runs on the profile: closing Chrome would cut it off, so the change waits for Chrome's next start (DESIGN §6.14).
+    const busy = vi.spyOn(s.agentBrowser, 'agentActiveOn').mockReturnValue(true);
+    expect(await api.browser.updateProfile(harbor.id, { showWindow: false })).toMatchObject({ showWindow: false });
+    expect(busy).toHaveBeenCalledWith(harbor.id);
     expect(stop).not.toHaveBeenCalled();
+    busy.mockReturnValue(false);
+    await api.browser.updateProfile(harbor.id, { showWindow: true });
+    expect(stop).toHaveBeenCalledWith(harbor.id);
+    stop.mockClear();
+    // The running Chrome is headless (Show window went on while a tool ran, so it kept its mode): turning Show window off again matches
+    // that Chrome, and closing it would only close its tabs. Turning it on closes it, as before.
+    const launched = vi.spyOn(s.agentBrowser, 'launchedWithWindow').mockReturnValue(false);
+    expect(await api.browser.updateProfile(harbor.id, { showWindow: false })).toMatchObject({ showWindow: false });
+    expect(launched).toHaveBeenCalledWith(harbor.id);
+    expect(stop).not.toHaveBeenCalled();
+    launched.mockReturnValue(false);
+    await api.browser.updateProfile(harbor.id, { showWindow: true });
+    expect(stop).toHaveBeenCalledWith(harbor.id);
+    stop.mockClear();
+    launched.mockRestore();
+    vi.spyOn(s.agentBrowser, 'isSigningIn').mockReturnValue(true);
+    expect(await api.browser.updateProfile(harbor.id, { showWindow: false })).toMatchObject({ showWindow: false });
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('browser (§5.19a): the in-app browser validates first, then needs a known session; setViewport(null) and activities never throw', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    const size = { width: 1000, height: 700, zoom: 1, dpr: 2 };
+    const move = { kind: 'mouse', type: 'move', x: 1, y: 2, button: 'none', buttons: 0, clickCount: 0, modifiers: 0 } as const;
+    // The guards run before anything is looked up.
+    await expect(api.browser.setViewport(conv.id, 's1', { width: 0, height: 700, zoom: 1, dpr: 2 })).rejects.toThrow('Bad browser viewport');
+    await expect(api.browser.setViewport(conv.id, '', size)).rejects.toThrow('Bad browser viewport');
+    await expect(api.browser.input(conv.id, 't1', { kind: 'mouse' } as never)).rejects.toThrow('Bad browser input');
+    await expect(api.browser.input(conv.id, '', move)).rejects.toThrow('Bad browser input');
+    await expect(api.browser.clipboard(conv.id, 't1', 'print' as never)).rejects.toThrow('Bad browser input');
+    await expect(api.browser.navigate(conv.id, 't1', { kind: 'home' } as never)).rejects.toThrow('Bad browser input');
+    await expect(api.browser.navigate(conv.id, 't1', { kind: 'url', input: 'x'.repeat(8_193) })).rejects.toThrow('Bad browser input');
+    await expect(api.browser.answer(conv.id, 't1', 'p1', { kind: 'select', index: -1 })).rejects.toThrow('Bad browser input');
+    await expect(api.browser.openTab(conv.id, 42 as never)).rejects.toThrow('Bad browser input');
+    // An unknown session rejects every call but two.
+    const gone = 'conv-gone';
+    for (const call of [
+      () => api.browser.setViewport(gone, 's1', size), () => api.browser.input(gone, 't1', move), () => api.browser.clipboard(gone, 't1', 'copy'),
+      () => api.browser.navigate(gone, 't1', { kind: 'back' }), () => api.browser.openTab(gone), () => api.browser.closeTab(gone, 't1'),
+      () => api.browser.selectTab(gone, 't1'), () => api.browser.setFollow(gone, true), () => api.browser.answer(gone, 't1', 'p1', { kind: 'files', pick: false }),
+      () => api.browser.watch(gone),
+    ]) {
+      await expect((async () => call())()).rejects.toThrow(`Unknown session: ${gone}`);
+    }
+    await expect(api.browser.setViewport(gone, 's1', null)).resolves.toBeUndefined();   // a deleted session's surface unmounting
+    await expect(api.browser.unwatch(gone)).resolves.toBeUndefined();
+    expect(await api.browser.activities()).toEqual([]);
+
+    // A known session without a profile: honest answers, nothing launched.
+    await expect(api.browser.openTab(conv.id, 'harbor.example.com')).rejects.toThrow('This session has no browser profile. Choose one from the browser chip in the toolbar.');
+    await expect(api.browser.setViewport(conv.id, 's1', size)).resolves.toBeUndefined();
+    const enqueue = vi.spyOn(s.agentBrowser, 'input');
+    const sent = api.browser.input(conv.id, 'target-x', move);
+    expect(enqueue).toHaveBeenCalledWith(conv.id, 'target-x', move);   // synchronous up to the enqueue: two calls never overtake
+    await expect(sent).resolves.toBeUndefined();   // a tab that is not there: dropped
+    await expect(api.browser.clipboard(conv.id, 'target-x', 'paste')).resolves.toBeUndefined();
+    await expect(api.browser.navigate(conv.id, 'target-x', { kind: 'back' })).rejects.toThrow('That tab is closed.');
+    await expect(api.browser.selectTab(conv.id, 'target-x')).rejects.toThrow('That tab is closed.');
+    await expect(api.browser.closeTab(conv.id, 'target-x')).resolves.toBeUndefined();
+    await expect(api.browser.answer(conv.id, 'target-x', 'p1', { kind: 'dialog', accept: true })).resolves.toBeUndefined();
+    expect(await api.browser.setFollow(conv.id, false)).toMatchObject({ conversationId: conv.id, follow: false, tabs: [], chrome: 'stopped', agentActive: false });
+    expect(await api.browser.watch(conv.id)).toMatchObject({ conversationId: conv.id, tabs: [], chrome: 'stopped', streaming: false });
+    expect((await api.browser.watch(conv.id)).profileId).toBeUndefined();
+    await api.browser.unwatch(conv.id);
+
+    // With a profile, a refused address rejects before Chrome starts.
+    const harbor = await api.browser.createProfile({ name: 'Harbor tools' });
+    await api.conversations.setBrowserProfile(conv.id, harbor.id);
+    const launch = vi.spyOn(s.agentBrowser, 'contextFor');
+    await expect(api.browser.openTab(conv.id, 'javascript:alert(1)')).rejects.toThrow('Only web pages (http and https) can be opened here.');
+    expect(launch).not.toHaveBeenCalled();
+    expect(await api.browser.watch(conv.id)).toMatchObject({ profileId: harbor.id, chrome: 'stopped', tabs: [] });
+    await api.browser.unwatch(conv.id);
+  });
+
+  it('browser (§5.19a): a window that goes away (a reload, a crash) stops its watches and drops its surfaces\' sizes; another window\'s stay', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    const second = await api.conversations.create(project.id, { accountId: personal.id });
+    const size = { width: 1000, height: 700, zoom: 1, dpr: 2 };
+    const watch = vi.spyOn(s.agentBrowser, 'watch');
+    const unwatch = vi.spyOn(s.agentBrowser, 'unwatch');
+    const setViewport = vi.spyOn(s.agentBrowser, 'setViewport');
+    await api.browser.setViewport(conv.id, 'surface-a', size);
+    await api.browser.setViewport(conv.id, 'surface-b', size);
+    await api.browser.setViewport(conv.id, 'surface-b', null);   // unmounted: not this window's any more
+    await api.browser.watch(conv.id);
+    await api.browser.watch(second.id);
+    const other = s.handlersFor('window-2');
+    await other.browser.watch(conv.id);
+    setViewport.mockClear();
+    unwatch.mockClear();
+    watch.mockClear();
+
+    await s.releaseOwner('window-1');   // it never sent unwatch or setViewport(null) itself
+    expect(setViewport.mock.calls).toEqual([[conv.id, 'surface-a', null]]);
+    expect(unwatch.mock.calls).toEqual([[second.id]]);   // window-2 still watches conv
+    await s.releaseOwner('window-1');   // idempotent
+    expect(unwatch).toHaveBeenCalledTimes(1);
+
+    // The gone window's late calls start nothing and size nothing.
+    await api.browser.watch(conv.id);
+    await api.browser.setViewport(conv.id, 'surface-c', size);
+    expect(watch).not.toHaveBeenCalled();
+    expect(setViewport).toHaveBeenCalledTimes(1);
+
+    await s.releaseOwner('window-2');
+    expect(unwatch.mock.calls).toEqual([[second.id], [conv.id]]);
   });
 
   it('browser.removeProfile: a Chrome still on the folder refuses the delete and leaves sessions, settings and the folder alone', async () => {
@@ -684,6 +800,26 @@ describe('handlers', () => {
     expect(unwatched).toHaveLength(3);
     await s.releaseOwner('window-1');                                    // idempotent
     expect(unwatched).toHaveLength(3);
+  });
+
+  it('conversations.watchAgents: refs are per window, never dropped below its own, and released with it', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    await expect(api.conversations.watchAgents('conv-nope')).rejects.toThrow(/Unknown session/);
+    const other = s.handlersFor('window-2');
+    expect(await api.conversations.watchAgents(conv.id)).toEqual([]);   // no transcript yet, so no agents
+    await api.conversations.watchAgents(conv.id);
+    await other.conversations.watchAgents(conv.id);
+    expect(s.agentActivity.refs(conv.id)).toBe(3);
+    await other.conversations.unwatchAgents(conv.id);
+    await other.conversations.unwatchAgents(conv.id);                        // below its own refs: ignored
+    await other.conversations.unwatchAgents(42 as unknown as string);        // never guarded, never thrown
+    expect(s.agentActivity.refs(conv.id)).toBe(2);
+    await s.releaseOwner('window-1');
+    expect(s.agentActivity.refs(conv.id)).toBe(0);
+    await s.releaseOwner('window-1');                                        // idempotent
+    expect(s.agentActivity.refs(conv.id)).toBe(0);
   });
 
   it('terminal: a window\'s terminals close when it is released; archive closes a session\'s terminals', async () => {

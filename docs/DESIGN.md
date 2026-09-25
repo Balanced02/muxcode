@@ -64,7 +64,7 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 **R2: every pane is resizable.**
 - **Sidebar:** width 200–420 px, default 248. Drag its right edge; double-click the edge to reset; dragging below 160 collapses it.
 - **Right panel:** width 280–640 px, default 360. Drag its left edge; dragging below 220 hides it.
-- **Right panel split** between Changes and two docks — the browser mirror above (§6.14; 120 px up to 75% of the panel, default 300, ⌘⇧J) and the terminal below it (120 px up to 75%, default 336, ⌘J). Terminal keeps the bottom so its muscle memory is untouched. Drag either divider; double-click to reset. Each dock collapses to its own 32 px header row (icon, name, the page's URL or the folder, chevron), and each steps aside on its own session tab — "In the Browser tab" / "In the Terminal tab" — rather than showing the same thing twice.
+- **Right panel split** between Changes and two docks — the in-app browser above (§6.14; 180 px up to 75% of the panel, default 300, ⌘⇧J; 180 because its header, toolbar and a usable page need it) and the terminal below it (120 px up to 75%, default 336, ⌘J). Terminal keeps the bottom so its muscle memory is untouched. Drag either divider; double-click to reset. Each dock collapses to its own 32 px header row (icon, name, the page Claude is on or the folder, chevron), and each steps aside on its own session tab — "In the Browser tab" / "In the Terminal tab" — rather than showing the same thing twice.
 - **Git tab and Files tab** (list | preview): list width 220–520, default 300.
 - **Sizes persist per window** (localStorage, wrapped in try/catch).
 - **Handle look:** a 1 px border line, with a 6 px invisible hit area and a `col-resize`/`row-resize` cursor. On hover or drag the line shows in `primary` at 40%. It is keyboard-accessible: focusable, with arrow keys moving it 10 px.
@@ -191,10 +191,17 @@ at ~18% with a 1 px stroke of the account colour at ~45%. Inline alias tags (C):
 - **Elevation:** a light scrim (16%) with two-layer shadows: a 1 px contact shadow plus a soft warm drop.
   - Modal: `0 1px 3px /.08, 0 24px 64px -12px /.28`.
   - Popover: `0 1px 2px /.06, 0 12px 32px -10px /.2`.
+  - Float (`--mux-shadow-float`, Tailwind `shadow-float`): `0 1px 2px /.06, 0 3px 10px -3px /.1` — a small control floating on content
+    that is not ours (the in-app browser's agent pill, on a web page, most often a white one), where the popover's deep drop reads as a
+    dark smudge. Dark: `0 1px 2px rgb(0 0 0 / .16), 0 3px 10px -2px rgb(0 0 0 / .14)`; `.mux-stage` inherits the dark value.
 - **Focus ring:** `primary-text` at 90%, which is at least 3.80:1 on every light surface, `chrome-selected` included (4.69:1 on white).
   `primary` cannot carry the ring here: at 85% it measured 2.57:1 on `chrome-selected`, and even at 100% it only reaches 3.05:1 there.
 - **Warning outlines:** the disconnected-account row and ring use `warning` at 45% mixed into `border`, over `warning-soft`, instead of a
   heavy brown outline.
+- **The dark stage is the one exception.** Inside `.mux-stage` — the Agents tab's Office view, a night-time room (§6.1) — the light theme
+  does not apply: the stage re-declares the dark token set and `color-scheme: dark`, `light:` never matches inside it and `dark:` always
+  does (both at zero specificity), and code on it takes the dark shiki colours. Its canvas, HUD, close-up and the popovers it opens are
+  dark in either theme; the Agents header bar above it follows the app's theme.
 
 **Radii:** 6 (badges, chips, small controls), 8 (buttons, nav rows, account chip, palette rows), 9 (primary/secondary buttons in onboarding,
 inputs), 10–12 (cards, modals, window). **Borders:** always 1 px.
@@ -302,10 +309,33 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     that was typed before comes back. Inside a longer text the arrows move the caret as usual. Edits to a recalled message are kept while
     browsing. While a recalled message is shown unedited, the footer shows "History 3/12" after repo · branch (10.5 text-4, tabular
     figures) and the "/" and @ menus stay closed.
-  - **Drag-to-upload (MuxCode addition; ARCHITECTURE §6):** dragging files over the card reveals a dashed `primary` drop zone filling it, with
-    "Drop files to attach" (13 text-2) centred over a `surface-2` wash (~92% opacity; both themes). Dropped files become **attachment chips** under
-    the textarea — the same chips `@`-mentions use (mono filename, an `x` to remove; an image gets the image glyph, as when picked) — de-duped
-    against existing attachments. The overlay appears only for a file drag, never a text selection.
+  - **Drag-to-upload (MuxCode addition; ARCHITECTURE §6 "The Chat tab as one surface", §5.12b):** on a session's Chat tab the **whole main
+    column** is the drop zone — the header, the tab toolbar, the banners, the transcript, the permission card, the queued messages and the
+    composer — so a file can be let go anywhere over the conversation, not only on the card.
+    - **Overlay:** one for the column. The column dims under a translucent scrim of its own `bg` at 55% with a 3 px backdrop blur, so the
+      conversation stays faintly visible behind it, and a dashed 1 px `primary` zone, radius 12, inset 8 px from the column's edges, carries
+      a 7% `primary` tint. Centred in it, on an `elevated` pill (`border-strong`, popover shadow): a 16 px `primary` paperclip and
+      **"Drop 3 files to attach"** (13/500 `text`) — "Drop 1 file to attach" for one, and "Drop files to attach" when the drag does not say
+      how many. The composer card's own zone (a composer outside a chat column, e.g. Mission Control's reply box) keeps the opaque wash
+      (`primary` 8% into `surface-2`; into `surface` in light). It never takes the pointer. Both themes, tokens only.
+    - **Drop:** every file becomes an **attachment chip** under the textarea — the same chips `@`-mentions use (mono filename, an `x` to
+      remove; an image gets the image glyph, as when picked), de-duped against existing attachments — and the composer takes the focus. A
+      file with no path on disk (an image dragged out of a web page or Chrome) is first saved into MuxCode's own attachments folder and
+      attached by that path; its chip shows the file's own name ("pixel.png"; spaces and other odd characters become "-"), never the
+      content-hash prefix of the saved file, which only the tooltip's full path shows. A file over **25 MB** is refused with an error toast "Couldn't attach <name>" and the detail "“shot.png” is
+      30.0 MB. Attachments can be at most 25 MB."; the other files still attach.
+    - **Paste:** a copied image — a clipboard with an image and no text, such as a screenshot — pasted into the composer attaches the same
+      way. A paste with text is ordinary text, even with a file alongside.
+    - **Ignored:** a text selection dragged around (it still drops into a text field as text), a drag that started inside the app (a
+      transcript image), the right panel (Changes, the terminal and browser docks), the sidebar, and every tab but Chat. A composer that
+      cannot send (the account limited or disconnected, a switch under way) shows no overlay and takes nothing.
+    - **It never sticks:** the overlay goes on a drop anywhere, Esc, the drag leaving the window or moving onto the right panel, the window
+      losing focus, the composer becoming unable to send, and 1.5 s after the drag stops reporting (a cancelled drag that said nothing).
+    - Mission Control's reply box has no chat column, so there the card itself is the zone, with the same look filling the card (label
+      12.5/500, a 14 px paperclip).
+  - **Type to focus (MuxCode addition; §7):** on a session's Chat tab, typing while nothing that takes text has the focus goes to the
+    composer — no click first. The first character lands in it, after the draft (nothing is selected or replaced), and "/" and "@" open
+    their menus as if typed in the box.
 - **Permission mode chip** (MuxCode addition, composer footer left of the AccountLabel; ARCHITECTURE §6, TF 5.9):
   - `surface-2` + `border` pill, radius 6, a 12 px lucide icon plus the mode's short label 11/500 (icon + label from `permissionModes.MODE_META`).
   - Colour by mode: **Ask** (default) muted text-2; **Accept edits** / **Auto** / **Don't ask** in a `warning` tint; **Plan** in `purple`;
@@ -407,9 +437,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 ```
 
 - **Resizing:** follow R2. **Collapsing:** the sidebar collapses with the title-bar toggle. The right panel can be hidden (⌘⇧C) and hides automatically below 1180 px width. That 1180 px is **CSS px**, so it moves with the text size (§3): at 120% a 1360 px window measures 1133 CSS px and the right panel auto-hides. That is intended — it is exactly the layout the window would get if it were dragged that narrow at 100%.
-- **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count. The **Browser** tab (app-window icon, the browser chip's) is last, ⌘7, and carries no count — a tab count would read as unread work when it is only how many pages the agent has open. **Below 860 px of toolbar** every tab but the selected one drops to its icon — the label goes `sr-only`, not away, so the tab keeps its accessible name and its tooltip: seven labelled tabs plus the browser chip and the MCP indicator do not fit a main column near its 520 px floor, and a row that still names where you are beats one that names nothing.
+- **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count. The **Browser** tab (app-window icon, the browser chip's) is last, ⌘7, and carries no count — a tab count would read as unread work when it is only how many pages the agent has open. It does carry a **6 px dot** at its icon's top-right corner (2 px `bg` ring) while something is happening now: `primary` with the live pulse while Claude is using the browser (it lingers 600 ms after a tool ends, so back-to-back tools read as one stretch), `warning` and still while a page waits for the owner (that wins). Hidden while the Browser tab is the selected one. The tab's accessible name gains ", Claude is using the browser" / ", a page is waiting for you". A dot says "happening now", not "how many", so the no-count rule stands. **Below 860 px of toolbar** every tab but the selected one drops to its icon — the label goes `sr-only`, not away, so the tab keeps its accessible name and its tooltip: seven labelled tabs plus the browser chip and the MCP indicator do not fit a main column near its 520 px floor, and a row that still names where you are beats one that names nothing.
 - **MCP indicator** (right of the toolbar): a plug icon, "3 MCP servers", "from claude-work" in text-3, and a chevron that opens a popover listing servers with status.
-- **Browser chip** (MuxCode addition, left of the MCP indicator; §6.13, §6.14): an app-window icon, the label 11 (max 140, truncated), a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style. With an agent browser profile: the profile's 7 px colour dot and its name, the dot for its Chrome; otherwise "Chrome" while Claude in Chrome is on (the dot for its connection) or "Browser", dashed and muted, when both are off.
+- **Browser chip** (MuxCode addition, left of the MCP indicator; §6.13, §6.14): an app-window icon, the label 11 (max 140, truncated), a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style. With an agent browser profile: the profile's 7 px colour dot and its name, the dot for its Chrome; otherwise "Chrome" while Claude in Chrome is on (the dot for its connection) or "Browser", dashed and muted, when both are off. **It makes it obvious the agent is using the browser** (whenever the session is on screen, not only while the browser is watched), and only while the profile's Chrome runs: a **tab badge** after the name whenever the session has a tab open — a panels icon 11 and the count in mono 10 tabular, `h-4 rounded-[4px] px-1 bg-surface-3 text-text-2` — counting the SESSION's own tabs (Claude's and the owner's), never other sessions' on the same profile; while Claude is using it, a `primary` border at 55% (light: `primary-text` at 50%) and the app-window icon in `primary` (light `primary-text`) with the live pulse — reduced motion keeps the colour and stops the pulse; while a page waits for the owner (a dialog or file chooser their own action opened), a 6 px `warning` dot at the badge's top-right. The `aria-label` says it: "Agent browser: Harbor tools, 2 tabs open, Claude is using it." (and ", a page is waiting for you").
 - **Agents pill** (MuxCode addition, left of the MCP indicator): shown whenever any non-ambient background task is running — a small `primary` spinner and mono "3 agents · 1 workflow" (TUI wording), even while the session's main phase is idle. Clicking it opens the Agents tab. Hidden when nothing runs. See §6.1.
 - **Header right:** a model select pill showing the resolved display name from the session account's CLI model list ("Opus (1M context) ⌄"; the .pen file's "Opus 4.5" is a placeholder, never hardcoded), then the Session account chip.
 
@@ -457,26 +487,264 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - Detail: "Session limit resets at 3:45 PM (in 1h 12m). You can wait, or continue this session with another connected account."
   - Buttons: **Switch account** (secondary; opens the switcher) and **View account**, plus a dismiss ×.
   - When the account is disconnected, the button is "Reconnect".
-- **Agents tab (background work — MuxCode addition, not in the .pen file; ARCHITECTURE §5.8 / §6, TF 5.8):** the ⌘6 tab that lists this
-  session's sub-agents, workflows and background tasks (live frames merged with the on-disk journals). Two groups: **Running** and
-  **Finished** (collapsed, newest activity first). Reuses the transcript/tool-card vocabulary from this section; ambient tasks are hidden.
+- **Agents tab (background work — MuxCode addition, not in the .pen file; ARCHITECTURE §5.8 · §5.8e · §6, TF 5.8):** the ⌘6 tab for this
+  session's sub-agents, workflows and background tasks (live frames merged with the on-disk journals). Three views over one view model
+  (ARCHITECTURE §6 `agentsViewModel`): **Graph** (the default — the Live graph style, below), **Office** (the Night shift style) and
+  **List**. Ambient tasks never show. With no other task at all the tab is the EmptyState "No background work" ("Sub-agents and workflows
+  this session launches in the background show up here, with their progress and a Stop button.") and nothing else — no header bar.
+  - **Which view shows.** The header toggle picks for this session for the window run (in memory; a reload forgets it); **Settings ›
+    Appearance › Agents view** (Graph · Office · List: "What a session's Agents tab opens with. Graph shows phases and live monitors; Office
+    is the 3D night-shift room; List is the plain list.") is the one persisted default, and unset reads Graph. First rule that applies:
+    1. Nothing Graph or Office can draw (only shells, monitors or remote tasks) → **List**; Graph and Office are disabled with "Nothing to
+       draw: this session's background work has no sub-agents or workflows."
+    2. Office asked for on a Mac without WebGL 2 on hardware graphics → **Graph** under an info banner "Office isn't available: Office
+       needs WebGL 2 with hardware graphics, which isn't available here. Showing Graph."; Office is disabled with that reason, in the toggle
+       and in Settings.
+    3. Office asked for but it stopped (its chunk or files failed to load, or the graphics context was lost) → **Graph** under "Office
+       stopped: <reason>" with **Try again**. A second lost context in one run is final: no Try again, Office disabled until the app restarts.
+    4. Otherwise what was asked for. A blank canvas is never an outcome.
+
+    A disabled option stays focusable: `aria-disabled`, 40% opacity, `cursor-not-allowed`, a tooltip with the reason and sr-only
+    ", unavailable: <reason>"; picking it does nothing.
+  - **Scope.** Graph and Office draw one scope: one workflow, or **Sub-agents** (every standalone agent, nested ones included). First rule
+    that applies: the scope picked in the header, while the session has it; else **the scope already on screen**, while the session has it
+    (a finished workflow still counts, so the view never jumps away when a workflow ends); else the live workflow with the most live agents
+    (ties: the newest); else Sub-agents when a standalone agent is live; else the newest workflow (by end, else start); else Sub-agents.
+    So live work picks the scope only until one is on screen, and the default returns only when the shown scope disappears. The scope on
+    screen is remembered **per session** for the window run: leaving the Agents tab, or the session, and coming back shows the same scope
+    while the session still has it (a reload forgets it). An explicit pick always wins, lasts for the window run, and closes any open
+    monitor.
+  - **One polite live region** (Graph and Office only) says what changed in the scope on screen — "Schedule writer finished.", "Type
+    checker failed.", "2 agents started." — at most one sentence every 2 s. A scope switch is not announced: the header says it.
+- **Agents header bar (40 px; the Git tab's bar: `border-b`, 16 px sides, 10 px gaps).** Breakpoints are the bar's own content width.
+  - **Left:** the scope icon (13 px text-3: the workflow glyph, or a bot for Sub-agents), then the scope — a pill `Select` "Show agents of"
+    (mono, 132–240 px, keeping its width while the subtitle gives way; each option its name over "5 agents · 2 running" or "4 agents ·
+    finished") when the session has more than one scope, else the name in mono 12/500 — then the subtitle in 11 text-3 ("Workflow · 3
+    phases · started 6 min ago", "5 agents · started 2 min ago") only at ≥ 1080 px and first to shrink, then the **state counts** in mono
+    10.5 text-3 tabular, zero counts left out: ● working (`primary-text`) · ◌ queued · ✓ done (`success-text`) · ✗ failed (`error-text`) ·
+    ⏸ no activity (`warning-text`; "paused" when every one of them is paused). All of them at ≥ 880 px, only working and done from 740 to
+    880, none under 740 (the canvas and its legend still show every state); the counts clip before they push an action off the bar.
+  - **Right:** "N other tasks" (11.5/500 text-3, underlined on hover; shells, monitors and remote tasks) switches to List, shown outside
+    List when there are any; the **Graph | Office | List** `SegmentedControl` (sm, "Agents view"; lucide Network / Armchair / List, labels
+    sr-only under 600 px); and one **Stop workflow** (danger sm) for a stoppable workflow, confirming "Stop workflow?" — "Stopping <name>
+    ends its running agents. Finished work is kept, and the workflow can be resumed later." A live run of a terminal or external session
+    shows "/tasks" (10.5 text-4, tooltip "Stop it from the terminal with /tasks") instead. There is no per-agent Stop in a workflow.
+  - **In List** the left reads "Background work · 2 running · 5 finished" and only the toggle sits on the right.
+- **Live graph (the Graph view; "Agents view styles" below).** DOM + SVG on a dot grid (`text` at 7%, a 20 px pitch that scales with the
+  zoom). No hex anywhere: every tint is a token or the agent's colour.
+  - **Lead** (left; a focusable group, nothing to open): the Claude mark and "Lead session", the session's account alias and model on two
+    mono lines (10.5 text-4), a state pill (Orchestrating · Paused · Finished · Failed · Stopped · Ended), rows Agents ("5 so far" while
+    live), Tokens (the workflow's own; "Agents' tokens" when it is the agents' sum) and Elapsed, and at full density the run's description
+    (11 text-3, three lines). Full 176 × 212, standard 164 × 168, compact 148 × 144 (no Tokens row).
+  - **Columns**, one per phase in index order (a phase an agent names that the list lacks is added; agents with no phase go in a trailing
+    "Agents" column; Sub-agents is one "Agents" column without a number). Header (46 / 42 / 40 px): a mono chip "01", the title 13/600 (its
+    detail as the tooltip), the progress — "1 of 3 done so far" while the run is live, "1 of 3 done" after it, "No agents yet" when empty —
+    inline at full density and on its own line otherwise, a "✓ N ⌃ / ⌄" chip (tooltip and name "Hide N done" / "Show N done") once
+    anything is done, and a 2 px bar split done `success` · live `primary` · failed `error` · queued and stopped `surface-3`.
+  - **Column body:** the "✓ N done" stack first — folded by default when two or more are done and the column still has other work or the
+    scope has 8 or more agents — then the other agents in slot order (start order for Sub-agents), then "+N queued" past the first three
+    queued ghosts. A failed agent never folds. An empty column shows a dashed "No agents yet".
+  - **Density**, from the canvas's measured size (the tab minus the timeline): under 640 px wide the **rail**; otherwise **full** when the
+    whole graph fits at 85% or more, else **standard** at 80% or more, else **compact**, which holds at least 75% and pans sideways rather
+    than shrink. Fit = min(1, (w − 32) / world width, (h − 32) / world height), so tall columns push toward the smaller densities.
+
+    | Density | Cards | Column / gap | Lead |
+    |---|---|---|---|
+    | Full | every agent a 280 × 236 card with a 7-row monitor | 304 / 40 | 176 × 212 |
+    | Standard | agents at work and failed ones a 248 × 168 **monitor card** (4-row monitor); queued, starting, done, cached, stopped, ended and unfinished a 52 px row | 268 / 32 | 164 × 168 |
+    | Compact | every agent a 220 × 64 row | 244 / 32 | 148 × 144 |
+    | Rail | one scrolling column: 52 px rows, 30 px phase rows, a connector line down a 22 px gutter; no zoom | — | a 52 px row |
+
+    A standard graph whose Fit is set by its height widens its cards into the spare width (to 300 px) at the same scale, so names are not
+    cut beside their pills. A scope with a single column (Sub-agents, a one-phase workflow) wraps it into up to four **lanes** — runs in
+    order, split so the tallest is as short as possible, a lane more only when that shows the graph more than 2% bigger; each lane is a
+    keyboard column and gets its spawn edge at the header. A multi-phase workflow never wraps.
+  - **Full card:** a 30 px header (a 28 px circle monogram in the agent's colour, with a 14 px success check once done; the name 13/600;
+    mono meta 10.5 text-4 "Explore · sonnet · worktree · retry 2", the generic `workflow-subagent` type left out; the 20 px state pill), the
+    128 px mini monitor (a 20 px bar: kind icon, path or command, and on the right **LIVE** with a pulsing `primary` dot while the agent
+    is in a call or thinking, or "updated 8s ago" for CLI prose), an 18 px activity line (icon in the agent's colour, verb 12/500, mono
+    target, and on the right +a −d in `success-text` / `error-text`, test counts, or a short text), and a 14 px mono footer ("12 tool calls"
+    · "2m 14s · 18.4k tok"). The monitor is decorative; the card's name says "<name>, <state>, <activity line>".
+  - **Monitor card** (standard): the full card tightened — a 28 px header with a 24 px monogram, a four-row monitor (82 px; a status
+    screen is a 15 px mark over two one-line rows, and prose drops its age row because the bar says it), a 16 px activity line and a 12 px
+    footer. **Row** (standard and compact): 24 px monogram, name 12.5/600, the activity line 11 text-3, a state dot (pulsing while
+    active) and — only while the agent is at work (live, not starting) — a 34 × 24 thumb of three bars hinting its screen (a diff, or a
+    command and its test result); a waiting, finished or failed row gives that room to the name.
+  - **States on a card.** Queued and starting agents are **ghosts**: a dashed border in the agent's colour at 55%, the content at 55%,
+    the monitor breathing (`mux-ghost-breathe`, §7) — "Queued · waiting to start", "for 0:42", or "Starting…". A failed card has an
+    `error`-tinted border and the error on its monitor; stopped, ended and "Didn't finish" cards sit at 70%; a working card's border is
+    tinted `primary`; the agent whose monitor is open has a `primary` ring. Pills: working states in `primary-soft` / `primary-text` with the
+    pulsing dot, named by what the agent does ("Writing", "Running", "Reading", "Searching", "Browsing", "Delegating", "Working",
+    "Thinking", "Starting", "Wrapping up"); "No activity" and "Paused" in `warning`; "Queued" dashed; "Done" `success`; "Cached"
+    `surface-3` with `success-text`; "Failed" `error`; "Stopped", "Ended (process exited)" and "Didn't finish" muted. **Running is
+    `primary` in every Agents view**, List included.
+  - **Identity colours:** six — the browser-profile swatches without `primary` (#6A9BCC, #7FB069, #C58AF9, #E3B341, #4FB3BF, #E07A9E), since
+    an agent coloured `primary` would read as the running or selected one. A workflow agent takes its slot's (slot mod 6, so a retry keeps
+    its colour, card, lane and desk), a standalone agent its rank by start time. Agent monograms are **circles** in the outline style, so an
+    agent never reads as an account (square).
+  - **Edges** (SVG under the cards, decorative): the lead spawns the first phase with agents (and any agent without a phase), or each
+    sub-agent — one edge per card while the column shows four cards or fewer and does not wrap, else one to its header. Phase → phase edges
+    run header to header with a badge at the middle: a check once the earlier phase is done, a dot while the later one runs, dashed while
+    waiting. Active `primary` 1.5 px, done `success`, waiting `text-4` dashed 3/3, failed `error`. Nothing moves along them.
+  - **Timeline** (under the canvas): "TIMELINE", its key (◆ spawned · ● done · ▎ failed · ▎ test failure in `error-text`) and "6m 2s
+    elapsed · 5 agents so far"; one 16 px lane per agent (a 160 px name column: circle monogram, name, "retry 2"), the queued wait dotted
+    and the run a 4 px bar in the agent's colour at 70%, marks at spawn, finish and failure, a test-failure mark only from the agent's own
+    test summary, and a `primary` "now" line while the scope runs. Five ticks in m:ss from the scope's start (the last "now" while live;
+    the end labels sit inside the axis). Height 46 + 16 × lanes, whole lanes only — at most four on a tab 1100 px or wider, three below; the
+    rest scroll, the axis outside the scroll. It collapses to a 28 px "Timeline ▸" row in the rail and on a tab under 560 px tall; the row
+    and the heading toggle it.
+  - **Zoom** (bottom right, a 32 px `elevated` bar): Zoom out · the real percentage (a compact graph held at 75% reads "75%") · Zoom in ·
+    **Fit**. Drag or the wheel pans; ctrl + wheel (a pinch) zooms about the pointer, 50–150%. Fit applies itself on first layout, on a
+    resize, a density or scope change and whenever the graph grows or shrinks, until the user pans or zooms. **Legend** (bottom left):
+    only the states the scope has.
+  - **Expanded monitor panel** (a card clicked, or ↵): the canvas becomes the rail — a 256 px list of every agent beside the panel, hidden
+    under 900 px — and the panel (radius 12, `bg`). Header 62 px: a 32 px monogram, the name 15/600, the state pill, LIVE, a mono meta line
+    (type · model · worktree · retry · "started 2m ago" · tokens); a **Live monitor | Transcript** segmented control (sm, "Monitor");
+    previous / next agent; **Stop** (danger; standalone live chat agents only, "Stop agent?" — "Stopping <name> ends it now. Work it has
+    already finished is kept."); Close ×. **Live monitor:** the call at full size on the left — an edit as a real diff (`DiffView`, "hunk n
+    of n", "writing…" while it runs), a command as `$ command`, its output tail, its test line and a footer "running 0:12", a read as its
+    path, "Lines 40–70 of 212", a range meter in the agent's colour and "Reading. The file's contents are not shown here.", a search as its
+    pattern and matches, anything else as its screen — beside a 290 px column (stacked under the monitor, all of it scrolling, when the
+    panel is under 1100 px): NOW (the call on screen and its status, or the CLI's prose and its age, or the state), ACTIVITY (recent calls
+    newest first — status, tool, target, age — headed "12 tool calls" from the task), TESTS (only with a test summary: framework, counts,
+    a passed / failed / skipped bar, its age) and DETAILS (type, model, phase, attempt, worktree branch chip, started clock, elapsed,
+    tokens). **Transcript:** the agent's read-only transcript (the drawer's body), fetched on open, on Refresh, and once when the agent
+    stops being live — never polled. Footer 40 px: "Read-only · watching live" (or "Read-only"), the elapsed time, and "esc Back to graph".
+  - **Keys and ARIA:** the canvas is one `group` ("Agents graph: <scope>") with one Tab stop; the arrows rove over the lead, the cards and
+    the stack rows (§7). Each column is a `list` ("Phase 1 Implement, 1 of 3 done so far"); each card one `button` named "<name>, <state>,
+    <activity line>" and described by its meta; monitors and edges are `aria-hidden`. Beside the panel the rail is a listbox whose
+    selection follows focus. Esc closes the panel and focus returns to the card that opened it.
+- **Night shift (the Office view; "Agents view styles" below).** A real-time three.js room, loaded only when opened (ARCHITECTURE §6): a dark
+  office lit almost only by its monitors, one desk per agent with a faceless mannequin in the agent's colour, a blurred city beyond the
+  glass, and a DOM HUD over it. The whole body is **`.mux-stage`** — dark in either theme (§2) — while the header bar keeps the app's
+  theme. Loading shows the dark stage with a spinner and "Loading the office…", then "Loading the office… 3 of 8" as its files land; a
+  failed load is rule 3 above. Never a blank canvas.
+  - **Desks.** As many as the stage shows readably: clamp(⌊(width − 48) / 150⌋, 3, 8) — 8 in a 1352 px main column, 6 at 990, 5 at 852,
+    3 below about 650 (8 before the first measurement). Past that, agents go behind "+N more agents"; never a fake, empty or unreadably
+    small desk. 1–3 desks stand on one bench facing the window at the manifest's 1.42 m pitch; 4–8 in two pods of ⌈n/2⌉ and the rest,
+    each run turned 52° toward the middle and growing toward the camera. Seats run left to right as the overview sees them.
+  - **Seating.** The agent open in the close-up always has a desk, and keeps it when it finishes. Otherwise agents at work come first, then
+    queued and starting ones, then failed, then finished, then stopped; among equals one already seated keeps its desk, then display order
+    decides — so a finished agent loses its desk only to a waiting, working or failed one, and equals never swap on an update. A kept agent
+    keeps its seat; freed seats fill in display order; seating starts over with the scope.
+  - **Poses**, from the state: in an edit, command, delegation or other tool → typing; reading, searching, browsing or thinking → reading;
+    wrapping up → leaning back; no activity or paused → reading, held; done or cached → leaning back, held, a dimmer collar; failed →
+    reading, held; stopped, ended, didn't finish → leaning back, held, collar and screen nearly dark. A held clip is paused at frame 0.
+    Clips cross-fade over 0.35 s while motion is allowed.
+  - **Queued and starting agents** stand beside their pushed-in chair as pale see-through holograms (the agent's colour 45% toward white,
+    42% opacity, horizontal scan bands) in a **spawn beam**: a narrow cone from a ceiling spot (0.07 m in radius at the top, 0.34 m at
+    the floor) that fades out before the ceiling, in the agent's colour 35% toward white, over a soft floor pool and a thin ring. The ring
+    breathes only under the animate budget (§7).
+  - **Screens.** Every monitor is a live 1024 × 640 canvas painted with the same rows as the Graph's monitors (Monitor screens, below): a
+    64 px title bar (monogram, name, state dot and label, the path or command), 18 mono rows of 28 px, a 44 px footer ("Edit schedule.ts · +6 −3
+    · hunk 2 of 2", "$ npm test · running 0:12") with the elapsed clock while live, in the stage's dark tokens and Geist Mono. The screen,
+    its glow on the desk and its light on the agent dim with the state; each collar and desk glow takes the agent's colour (the glow mixed
+    35% toward white). A screen repaints only when what it shows changes.
+  - **Camera.** Overview: the manifest's heading from the room's middle toward the window, looking down 10° at 4–6 desks and 12° at 7–8 (a
+    bench keeps the manifest's ~6°, since pods seen that flat collapse into a thin band), aimed at the desks' centre and pulled back, 4–14 m,
+    until every desk, the tags' head room (64 px) and the phase strip's band (96 px) fit; the image centre is lifted clear of the strip.
+    Close-up: the manifest's over-the-shoulder pose in that desk's space (a 14.6° lens, widened only when a narrow stage would crop the
+    screen) with a slightly darker grade and thinner fog and haze; the screens' light drops to 30% and the agent's own collar to 35%, so the
+    agent is a silhouette with a lit collar, and another desk's figure or beam within 0.6 m of the line of sight is hidden. Overview ↔
+    close-up is a 480 ms ease-in-out glide, a cut under reduced motion.
+  - **Tags** — the accessible surface; the canvas is `aria-hidden`. A `list` "Agents at their desks" of glass buttons in seat order, each
+    hanging from its monitor's top edge on a stem ending in a dot in the agent's colour: a 20 px monogram, the name (22 characters), a state
+    dot and label in the tone's colour, and a meta — the elapsed clock while live, "8✓ 1✗" only from the agent's own test summary (failing
+    in `error-text`), the duration once done, how long a queued one has waited. Each is named in full ("Add the repeat helper, Writing,
+    2m 14s so far. Open its monitor."). The nearest tag sits lowest; each farther one climbs 4 px at a time (a 14 px stem, at most 200 px)
+    until it clears those placed, 8 px apart sideways and 6 px vertically, and 8 px inside the stage. Hover or focus lights the tag's
+    border and rings its screen in the agent's colour, and floats "Click to watch ↵" above it — the hint overlays its neighbours and
+    reserves no space, so no tag moves under the pointer. Under 640 px of stage every tag is its monogram and the hovered or focused one
+    draws its label as a card over it (decorative, transparent to the pointer), growing toward the middle. Tags hide while the camera moves.
+    Clicking a monitor in the room opens its close-up too.
+  - **"+N more agents"** (a glass chip, top right) when agents outnumber desks: a popover — "The office has 6 desks. These agents are shown
+    in the Graph and the List." — listing each (monogram, name, state) with **Open in Graph**, which opens the Graph's panel on it. With no
+    agent seated yet: "No agents have started in <scope> yet."
+  - **Phase strip** (glass, bottom centre, scrolling sideways): per phase a 244 px segment — "PHASE 1  IMPLEMENT" and "1 of 3 done so far",
+    up to eight monogram badges (queued at 55%, then "+N") and a done / known bar in `success` — with arrows between phases. Sub-agents is
+    one segment, widened to fit, headed "Agents" and the same state counts the header bar shows — "● 2 working ✓ 3 done ✗ 1 failed", glyphs
+    in their tones — drawn by the same function, so the two cannot disagree. A badge focuses its agent's tag, or opens "+N more" when it
+    has no desk.
+  - **Close-up.** Once the camera settles, a crisp DOM monitor fades in (140 ms) exactly over the screen with a CSS `matrix3d` — the same
+    18 rows as the texture at the texture's geometry, so the hand-over does not shift and no row appears or disappears. Glass chrome, top: "← Office", a breadcrumb (scope /
+    phase / monogram + name; the scope gives way first, then the phase, and the name keeps 4 rem), the state pill, the elapsed clock (live
+    agents only), LIVE, previous / next desk, **Open transcript** (the read-only transcript drawer) and, for a standalone live chat agent,
+    **Stop agent** behind "Stop agent?", then the esc key cap. Under 820 px of stage it is compact: the breadcrumb shows only the agent,
+    Open transcript and Stop are icon buttons, and the esc hint goes. The bar is a `group` named "Close-up: <name>", not a toolbar: its
+    controls are separate Tab stops and ← → step desks, which is not the ARIA toolbar pattern. Bottom right, ACTIVITY (380 px): the last
+    five calls (status, tool, target, age), "N tool calls" from the task, a tests line only from the test summary, and the tokens.
+  - **Keys and focus** (§7): arrows, Home and End move between tags, ↵ / Space open the close-up; in the close-up ← → step desks (a glide
+    or a cut), but only for keys from the stage itself — never from a layer over it such as "Stop agent?", whose confirmation belongs to the
+    agent it was opened for and closes if the desk changes. Opening from the room puts focus on "← Office"; stepping keeps it where it was,
+    unless that control is gone or disabled; a close-up carried over from the Graph opens without moving focus. Esc or "← Office" returns
+    to the room, and focus to that agent's tag (the first tag if its desk is gone). A tag not yet placed stays in the focus order, unseen.
+  - **For screen readers** one sr-only line stands in for the picture — "Office view of Verify the release: 3 working, 1 queued, 1 done.
+    Use the agent tags to open a monitor." (and how many agents have no desk) — and the tab's live region says what changed.
+- **List view** — the original tab, kept for accessibility, narrow widths and the tasks Graph and Office do not draw (shells, monitors,
+  remote agents). It never watches live activity. Two groups: **Running** and **Finished** (collapsed, newest activity first); it reuses
+  the transcript/tool-card vocabulary from this section.
   - **Agent row:** a kind icon (bot for an agent, workflow glyph, terminal for a shell, radar for a monitor, cloud for a remote/cloud agent),
     the title, then a mono meta line in text-3 (`agentType · model · elapsed · tokens · tool uses`), a last-activity line in text-2, and a
-    branch **Chip** when the agent runs in a worktree (opens Git/Files at that path). A running row shows the `primary` spinner; a finished
-    row a success check, a failed row an `error` mark, a stopped/`ended` row a muted dot.
+    branch **Chip** when the agent runs in a worktree (opens Git/Files at that path). A running row shows the `primary` spinner (running is
+    `primary` in every Agents view, as in the Graph); a finished row a success check, a failed row an `error` mark, a stopped/`ended` row a
+    muted dot.
   - **Stop** (secondary, live chat sessions only) sits on a running row and confirms before sending `stopBackgroundTask`. Terminal/external
     (disk-only) rows have no Stop and read "stop from the terminal with /tasks" in text-3; an `ended` row reads "Ended (process exited)".
-  - **Workflow row:** the `name`, its description, and mono "12/20 agents · 3 running". It expands to the phase list (each a small header with
-    its title/detail), then the workflow's agent rows with **state dots**: queued (text-3 hollow), running (`primary` spinner), done
-    (`success`), cached (text-3 "cached" tag), error (`error`). A workflow may show compact phase progress inline in the transcript too.
-  - **Transcript drawer:** clicking an agent (standalone or workflow) row opens a **read-only** drawer over the main column that renders that
-    agent's transcript with the existing ChatItem components (`agentTranscript`, paged/capped, no composer). It never opens a notification
-    `output_file`.
-  - The chat **tool card** for an `Agent`/`Workflow` call whose result is `async_launched` reads "Running in background" with the spinner
-    (instead of a done check) until its task completes.
+  - **Workflow row:** the `name`, its description, and mono "12/20 agents · 3 running" (a running workflow's icon tile shows the `primary`
+    spinner). It expands to the phase list (each a small header with its title/detail), then the workflow's agent rows with **state marks**
+    in one 11 px slot, so the names stay aligned: queued a hollow 7 px ring (1.5 px `text-3` stroke, no fill), running the `primary` spinner,
+    done a filled 7 px `success` dot, error a filled `error` dot, and cached **no dot** but a `text-3` "cached" tag (9.5 px) right after the
+    name. A workflow may show compact phase progress inline in the transcript too.
+- **Monitor screens** (Graph, panel and Office alike): one set of rows, drawn from one state, so no two monitors can disagree. Sizes: the
+  Graph card's **mini** (7 rows, mono 10.5 on 13 px; 4 rows on a monitor card), the panel's **large** (up to 40 rows, mono 12 on 19 px),
+  and the close-up's **stage** (a 1024 × 640 box, a 64 px bar, **18 rows** of mono 20 on 28 px starting 12 px under the bar, a 44 px
+  footer, a 52 px diff gutter, 24 px insets, prose as a 30/42 paragraph of at most six lines, a 96 px status mark over a 32 px title) —
+  the desk texture's geometry, from one set of numbers (ARCHITECTURE §6 `screenGeometry`), so the texture and the crisp overlay show the
+  same rows: a long command output ends on the same line, its test result, on both. Kinds: **edit** (the last hunk's rows from just
+  before its first change, with line numbers and the diff washes; footer "Edit schedule.ts · +6 −3 · hunk 2 of 2"), **command** (`$
+  command`, the output tail, stderr in `error-text`, a ✓ / ✗ test line; "running 0:12", "done" or "error"), **read** (its path and "Lines
+  40–70 of 212"), **search** (Grep / Glob "pattern", its meta and matches), **tool** (any other call: its text and status), **prose** (the
+  CLI's progress report and "updated 8s ago", while no transcript has been seen), **thinking**, **no activity** ("No activity for 4m"),
+  **wrapping up**, **paused**, **queued** ("Queued · waiting to start", "for 0:42"), **starting**, **done** ("Finished in 1m 52s" or
+  "Reused a cached result", calls and tokens, the test line, the agent's summary), **failed** (the error) and **stopped / ended / didn't
+  finish**. States without a call are a centred mark over a line or two; "last: <call>" names the most recent finished call.
+- **Honest data, in every Agents view.** Only what MuxCode has a source for is drawn — the task frames and journals (ARCHITECTURE §5.8) and
+  the agents' own transcripts (§5.8e). Never shown, because nothing reports them: step counts, open slots, handoff arrows or marks,
+  reviewer notes, a per-agent context meter, an edit cursor line, "Follow live" / "Follow edits", "next: hand off", "seat free" or "N
+  notes" tags, a "You" prompt card, a per-agent Stop inside a workflow, a read's file contents, and syntax colours on a monitor. Test counts
+  come only from an agent's own test summary, and only for the call on screen. Counts of a live run read "so far". Waiting agents are
+  ghosts or holograms, never empty desks or placeholder cards.
+- **Transcript drawer:** clicking an agent (standalone or workflow) row in List, or **Open transcript** in the Office close-up, opens a
+  **read-only** drawer over the main column that renders that agent's transcript with the existing ChatItem components (`agentTranscript`,
+  paged/capped, no composer). It never opens a notification `output_file`. The Graph panel's Transcript tab shows the same body.
+- **Agent / Workflow tool card:** the chat tool card for an `Agent`/`Workflow` call whose result is `async_launched` reads "Running in
+  background" with the spinner (instead of a done check) until its task completes.
 - **Running-agents indicator (Mission Control card + sidebar Session row):** when `SessionSummary.backgroundTasks.running > 0`, a small
   bot/workflow icon + count (e.g. "◐ 3") next to the status, and the activity line may read "3 agents running" / "workflow Verify 12/20". A
   session with running background work reads as **running** even when its main turn is idle (ARCHITECTURE §3 mission rule).
+- **Agents view styles (MuxCode addition; `designs/agents-view/`):** six drawn directions for showing the Agents tab's agents at work, each
+  as an overview and the close-up you get by clicking an agent's monitor. **Built:** **Live graph** as the Graph view (the default) and
+  **Night shift** as the Office view — with the List, which is no drawn style, they are the tab's three views and the three choices of
+  Settings › Appearance › Agents view. **Recorded only**, not built, kept for a later style picker in Settings: the other four.
+  - **Live graph** (`graph-2d`, built — the Graph view above): DOM + SVG, no new dependencies. The workflow's phases as columns of agent
+    cards wired lead → agent and phase → phase, each card showing its live diff, command output or test results, over a timeline of
+    spawns, finishes and failures. The sample also drew step counts, open slots, handoff arrows and reviewer notes; MuxCode has no data for
+    any of them, so the built view shows phase progress, queued agents as ghost cards and one Stop per workflow instead. It departs from
+    the sample on purpose in one more way: at ordinary window sizes (the standard density) waiting and finished agents are rows, so the
+    agents at work keep their monitors on screen.
+  - **Night shift** (`night-shift`, built — the Office view above): a dark 3D office lit almost only by the agents' monitors, faceless
+    mannequins in their identity colours, a blurred city behind the glass; the close-up looks over the agent's shoulder at its screen, under
+    a DESIGN-token HUD. The offline still is rebuilt as real-time assets by `designs/agents-view/night-shift-realtime/` (BUILD-NOTES §11).
+    Accepted departures from the plan it was built to: the desk count follows the stage width; pods are seen from 10–12° above instead of
+    the manifest's shallower angle; a tag's hover hint floats instead of reserving space; the watched agent's desk is pinned; the close-up
+    bar is compact under 820 px; and the Graph gained its standard density (monitor cards and lanes) at the same time.
+  - **Isometric studio** (`iso-studio`): round robots at desks on two floor pods, one per workflow phase.
+  - **Floating diorama** (`diorama`): toy bots in a cut-away office block floating in the dark, tilt-shift, with a roster panel.
+  - **Command deck** (`control-room`): a circular mission-control room, consoles around a holographic table whose phase rings are the
+    workflow graph.
+  - **Pixel office** (`pixel-office`): a 2D pixel-art office with status chips and emote bubbles.
+  Each folder holds that style's generator (a Blender `scene.py` and/or HTML pages, plus `render.mjs`). `node designs/agents-view/<key>/render.mjs`
+  redraws it into `designs/exports/agents-view/<key>/` (gitignored); `designs/agents-view/README.md` has the details.
 
 ### 6.2 Account switcher (A `HvNQ4`, ⌘⇧A)
 - **Search header:** "Search accounts for this session…", with a chip on the right showing the session title.
@@ -572,6 +840,48 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Footer:** 🔒 "Credentials are stored in the macOS Keychain by Claude Code. MuxCode never reads or displays tokens."
 
 ### 6.8 Mission Control (C `HnVxs`, ⌘O)
+Two views behind an **Inbox | Board** toggle in the toolbar (the `SegmentedControl`; the Inbox segment reads "Inbox, N need you" to a
+screen reader; it sits right after Back in both toolbars). **Inbox** is the default and is remembered; **Board** is the board below,
+unchanged apart from that toggle.
+
+**Inbox (MuxCode addition; ARCHITECTURE §6 "Mission Control inbox").** Act on sessions without opening them.
+- **Toolbar (48):** Back · Inbox | Board · "5h usage" meters per account (alias, a thin bar in the account colour, %, and a warning chip
+  "limited · resets 6:13 PM" when limited; aliases drop below 1180 px of toolbar, the caption below 1040, the meters below 860) ·
+  **+ New session ⌘⇧N**.
+- **Queue (left; resizable from 300 px to 42% of the body, default 520):** "N need you" with a "✓ M cleared today" line and a progress strip (one segment per
+  item up to 24, then proportional); then sections NEEDS YOU ("blocking first"), READY TO REVIEW ("c commit"), RUNNING ("r queues a
+  reply"), IDLE (8, then "Show N more") and CLEARED TODAY (2, then "newest first · N earlier"). NEEDS YOU orders permissions, plans and
+  questions before limits before errors, each **oldest first** by when it started waiting (a request by when it arrived, a limit by when
+  it was seen, an error by when it happened); an unknown age sorts last and is never guessed. A session is under RUNNING while its
+  live phase is starting, running, switching account or requires-action (a request it shows is under NEEDS YOU first), or while its
+  background agents run; when the
+  window has its live state, that decides, so a session whose turn has ended leaves RUNNING at once instead of waiting for its summary
+  to catch up. Only a session the window has no live state for goes by its summary's status. A row is an icon tile, title + project, a
+  line for its kind, in mono for a tool call or an error ("Bash npm run migrate:berths", "Edit src/forms/pontoon.tsx +12 −3", "Question
+  …", "Limited Session limit · continue on claude, or resume at 6:13 PM", "Error …"), how long it has waited, the
+  account monogram and the keys that act on it. Errors stay 24 h unless dismissed; dismissing is local, and a new error resurfaces.
+- **Detail (right):** a kicker ("NEEDS YOU · PERMISSION"), a "1 of 5" pager with k / j, the title, **Open session o** and a "…" menu (copy
+  the resume command, dismiss an error); a meta row of project · branch · account + mode · "waiting 6m" (each item carries its own dot,
+  so a wrapped line never starts or ends on one); the last thing Claude said; then the **action card** for the item's kind — the
+  session's own permission / plan / question cards in their inbox variant, or a limit card (continue on the best account / resume at the
+  reset), an error card (reply, reconnect, dismiss), a review card (changed files and the real commit box), a scheduled-resume card or a
+  running / idle activity card; a **Reply** area (for a permission it denies and sends the note — "Deny with this note"; for a plan it is
+  feedback; a question has none, its card's Other field is the reply, and neither has a limit; otherwise the real composer, embedded);
+  "In this session" (the latest tool calls and the task list, "waiting on you" in
+  warning); **Up next**; and a session bar (Interrupt, Stop, Continue on another account…, Archive, model · context %).
+- **After a decision** the item moves to CLEARED TODAY, a polite live region says what happened, and the selection advances to the next
+  thing that needs the owner — unless they moved first. A note typed for a request that has since been replaced is marked as written for
+  the previous request: it can be sent as a message, or edited to use it on the request now on screen; it never answers the new one as it
+  stands. When something else resolves the selected item, the detail says so instead of moving on — "This request is no longer
+  waiting." ("The previous request is no longer waiting." when the session has asked again), or "This session is no longer waiting on
+  you." for a limit or an error.
+- **One pane below 820 px:** the queue, then the item with a way back. **Inbox zero:** "Nothing needs you" with the cleared count and
+  **Show the board**.
+- **Status bar:** the key legend for the selected item (always "j k move" and "? all keys"; ⇧ variants drop first as it narrows) and
+  the account alerts, which truncate before the legend does.
+- Tokens only, both themes; light-theme fills step darker, cards are white with a shadow.
+
+**Board:**
 - **Top bar:** filter tabs All / Running / Awaiting you / Ready to review / Idle, each with a count. On the right, "Group by status ⌄" and **+ New session ⌘⇧N**.
 - **Columns:** one per status, with a coloured dot, title, count and `+`.
 - **Session cards:**
@@ -693,7 +1003,9 @@ The Files tab is the session folder's tree beside a code editor (Monaco, VS Code
 - **Tree header (40):** the "Filter files" field, then 24 px icon buttons **New file**, **New folder**, **Collapse folders**.
 - **Tree rows (26):** as before, plus git colours: a modified file's name in `warning-text` with a mono "M" on the right, an added or untracked
   one in `success-text` with "A" / "U" (renamed "R"), a conflicted one in `error-text` with "!"; a folder holding changes takes the colour and a
-  6 px dot. New File / New Folder / Rename show a 22 px field in place of the row (`primary` border; `error` border and an `error-soft` note under
+  6 px dot. **Everything on disk is listed** — `node_modules`, build output, `.env`, nested clones — and what git ignores is shown at 70%
+  opacity rather than hidden, as VS Code does: a tree that leaves ignored files out hides whole folders people work in. Only `.git` and
+  `.DS_Store` never appear. New File / New Folder / Rename show a 22 px field in place of the row (`primary` border; `error` border and an `error-soft` note under
   it for a bad name); ↵ commits, esc cancels. Right-click: Open, New File…, New Folder…, Rename… F2, Move to Trash ⌘⌫ (error colour), Copy Path,
   Copy Relative Path, Reveal in Finder (on empty space: New File…, New Folder…, Reveal in Finder, Refresh). Move to Trash confirms (danger
   dialog "Move “x” to the Trash?").
@@ -741,29 +1053,175 @@ each site.
 Chrome profiles only agents use. The user signs in to their tools once in a profile ("Harbor tools", "Client portal"); a session given the
 profile opens pages already signed in, in its own tabs, and asks once per site. No cookies are imported.
 - **Browser chip (toolbar):** see §5. With a profile, the dot is the profile's Chrome: `text-4` waiting for the session to start or restart
-  (or not open), a 10 px spinner while opening, `success` open, `warning` open for signing in, `error` couldn't start.
+  (or not open), a 10 px spinner while opening, `success` open, `warning` open for signing in, `error` couldn't start. While the Chrome
+  runs, the session's tab badge, the "Claude is using it" accent and the waiting dot (§5).
 - **Popover, first section (340 wide, `border-b`):** "Agent browser" 13/500 and "A Chrome profile only agents use, signed in to your tools."
   12 text-2. A Select (full width) "None" + each profile with its 7 px colour dot. For a profile, 12 text-2:
-  - the status row with the dot: "Connects when the session starts." / "Connects when the session restarts." / "Chrome is open · 2 tabs" /
+  - the status row with the dot: "Connects when the session starts." / "Connects when the session restarts." / "Chrome is open · 2 tabs
+    in this session" (the session's own tabs, Claude's and the owner's; other sessions on the profile are not counted) / "Chrome is open" /
     "Opening Chrome…" / "Open for signing in. Click Done signing in when you've finished." / the error in `error-text` (selectable) /
     "Chrome opens when Claude needs a page.";
+  - while Claude is using the browser, a row with a pulsing 7 px `primary` dot: "Claude is using it: <open pages | read pages | click |
+    …>" and the page's host in mono 11.5 text-3 (truncating); while a page waits for the owner, a 7 px `warning` dot and "A page is
+    waiting for you.";
   - "Allowed this session: `calendar.example.com, staging.harbor.example.com`" 11.5 text-3 (sites mono) when any;
-  - **Sign in to sites…** (secondary sm, log-in icon; while signing in it brings the window back); **Hide window** / **Show window**
+  - **Show browser** (secondary sm, app-window icon, the ⌘7 hint; first in the row, whenever the session has a profile, whatever its
+    Chrome is doing — the Browser tab's own empty state says the rest): opens the session's Browser tab and closes the popover;
+    **Sign in to sites…** (secondary sm, log-in icon; while signing in it brings the window back); **Hide window** / **Show window**
     (secondary sm, eye-off / eye icon) whenever the profile's Chrome is open **and** has a window — a headless profile ("Show window" off in
     Settings) has none, and the button is absent rather than disabled; and, while open, **Close Chrome** (ghost sm), or while signing in
     **Done signing in** (primary sm: quits that Chrome, which keeps running on macOS after its window closes).
   Hiding minimises the window to the Dock; the agent goes on working, unaffected. Showing restores it **without** bringing Chrome to the
   front: the owner asked to see the window, not to be taken out of what they were doing. Neither is stored — a Chrome that starts again
-  starts showing.
-- **Browser tab (⌘7; ARCHITECTURE §5.19a):** the page the agent is on, live, inside MuxCode — so the browser can stay hidden and still be
-  watched. A page line above (app-window icon, the title 12/500, the URL mono 11.5 text-3 truncating, and "tab 2/3" mono 11 text-4 on the
-  right when the session has more than one), then the frame itself: `surface-2` behind it, 12 px of padding, the picture centred with the
-  page's own aspect, a `border` and the card radius. It follows whatever tab the session makes current, and an animated pointer shows where
-  each action lands.
-  It is **read-only** — a picture, not a browser. Nothing in it is clickable, and it says so by never showing a cursor or a hover state.
-  Empty states, both at panel size: no profile → app-window-off, "No agent browser", "Give this session a browser profile from the browser
-  chip in the toolbar, and its pages show up here."; a profile but no page yet → "Nothing to show yet", "This appears as soon as the session
-  opens a page. Chrome starts when Claude first needs one."
+  starts showing. Hiding is not a promise of quiet: a page that opens a tab raises a visible Chrome even from the Dock, and so does a page's
+  dialog (ARCHITECTURE §5.19 **Focus**, TF 5.14), which is why new profiles are headless and Settings and the Browser tab say so.
+- **Popover, Claude in Chrome section, with an agent profile selected:** the switch shows off and disabled, and the status reads "Paused
+  while this session has an agent browser. Claude in Chrome acts in your own Chrome, which comes to the front; the agent browser works out
+  of sight." — plus " Choose None above and it comes back on." when the session's own choice is on. Shown rather than hidden, so the choice
+  doesn't seem to have been lost.
+- **Settings › Browser**, under the section's lead, the description of every row's **Show window** switch (each switch's
+  `aria-describedby`), one sentence: "With **Show window** on, Chrome runs in a real window whose dialogs and new tabs can bring it to the
+  front, and only its front tab shows in MuxCode; with it off (the default), Chrome runs out of sight, never takes the focus, and the
+  session's Browser tab (⌘7) or panel (⌘⇧J) shows everything." 11.5 text-3, with "Show window" in text-2. New profiles stay headless
+  (Show window off); the switch is kept as a fallback for sites that refuse a headless browser.
+- **The in-app browser — the Browser tab (⌘7) and the dock (⌘⇧J); ARCHITECTURE §5.19a:** the session's agent Chrome, inside MuxCode and
+  usable like a normal browser: tabs, Back / Forward / Reload, an address bar, and a page that takes clicks, keys, scrolling and the
+  clipboard. It is the real Chrome profile (its sign-ins are the point), painted from CDP frames — not an embedded web view, which would be
+  signed in to nothing. **The owner and Claude share it, as in Claude in Chrome:** Claude keeps working through its tools, the owner can
+  use any tab at any time, and the owner's own input is never asked about and never approves a site for Claude. Both act on one page, so
+  their actions can interleave, and on a site Claude was approved for it can read what the owner typed there. Both variants are one
+  component, the dock the compact one. All the chrome's styling lives in one file (`BrowserChrome.tsx`), so the strip's direction — pill
+  tabs (built) or Chrome-style attached tabs (samples, owner's pick) — is a one-file change. Tokens only, dark and light.
+  - **Tab strip (Browser tab; shown once the session has a tab):** 36 tall, `chrome` background, a `border` bottom line, `pl-2 pr-1.5`, gap
+    4; it scrolls sideways with no scrollbar, fading at an edge that has more, and keeps the viewed tab in sight. A tab is a 28-tall chip,
+    radius 6, 200 wide by default (96–240): selected `surface` with `text` and an inset `border-soft` ring; others `text-2`,
+    `chrome-hover` on hover. Inside, gap 6: the icon 14 (a 12 px spinner while loading; the site's favicon, radius 3; else a `text-3`
+    globe), the title 12/500 truncating (else the host, else "New tab"), **Claude's marker** on the tab Claude works in (an asterisk 11,
+    `primary`, light `primary-text`, pulsing while a browser tool runs; its label "Claude's tab" or "Claude: <click | type | read pages …>"),
+    a 6 px `warning` dot when the tab has a dialog, file chooser or select waiting, and a 16 px close × (X 11 `text-3`, `surface-3` +
+    `text` on hover) shown on hover, on the selected tab and on keyboard focus. Tooltip: the title, the URL in mono 11 `text-3`, and
+    "Opened by Claude" / "Opened by you" (plus the marker's words). Middle-click closes. ← / → and Home / End move between chips. After
+    the chips a 24 px **+** (plus 14, `text-3`; "New tab ⌘T").
+  - **Toolbar (Browser tab):** 40 tall, `surface`, a `border` bottom line, `px-2`, gap 4: **Back** (⌘[), **Forward** (⌘]) and **Reload**
+    (⌘R) — a **Stop** × while the page loads — as 28 px icon buttons, disabled with nothing to go to; the address bar filling the rest;
+    **Follow Claude**. While the profile is open for signing in the toolbar is disabled.
+  - **Address bar:** 28 tall, radius 8, `px-2.5`, gap 6; dark `surface-2` with a transparent hairline, light `surface` with `input-border`
+    darkening to `text-3` on hover; a `primary` border while focused. The lead is **Chrome's own verdict** on the page (`BrowserTab.security`,
+    never guessed from the URL: a certificate error keeps its https address): a lock 12 `text-3` for an https page; for a page Chrome calls
+    `broken` (a certificate error, its interstitial included), or `insecure` on https, a **"Not secure" chip** instead — TriangleAlert 12 in
+    `warning`, "Not secure" 11.5/500 `warning-text`, then a 1 × 14 `border` divider, gap 6 (the dock shows the icon alone; the words stay
+    for a screen reader and as its tooltip). Plain http keeps its `http://` scheme and the globe (the scheme says it; Chrome would say
+    "Not secure" there, an open question for the owner). While Chrome has not said yet, an https page shows the lock. While typed text
+    will search, a magnifier; else a globe. Mono 12. Unfocused it shows the URL without `https://` (an `http://` scheme stays, in `text-3`),
+    the host in `text` and the rest in `text-3`; focused, the whole URL, all selected (a click that focuses it selects all, as in any
+    browser). Placeholder "Search Google or type a URL" (sans, `text-4`). ↵ opens it — a URL, or a Google search for anything that is not
+    one — in the viewed tab, or in a new tab when there is none, then gives the keyboard back to the page (a 12 px spinner while it is sent).
+    **What was submitted stays in the bar while it loads** (plain mono; the magnifier for a search, else the globe), as a browser keeps the
+    pending URL, until the tab's URL changes or another tab is viewed, its load ends or fails after it started, or 5 s pass without the load
+    starting (`ADDRESS_PENDING_START_MS`: a "Leave site?" answered Stay, a download); from the empty state it goes over to the tab it opens.
+    Esc puts the tab's URL back (a pending address too) and returns to the page. What was typed stays until the viewed tab or its URL
+    changes. Only web pages open:
+    `javascript:`, `file:`, `chrome:` and the like are refused, and the refusal shows as a **one-line error** under the toolbar (28 tall,
+    `px-3`, 11.5 `error-text`, `surface`, a `border-soft` line, selectable) until the address is edited.
+  - **Follow Claude** (Browser tab; 28 tall, `rounded-control`, 12/600): following — `primary-soft` with `primary-text`, an asterisk 12,
+    "Following Claude", pressed; not following — `text-2` (hover `surface-2`), "Follow Claude", plus a 6 px pulsing `primary` dot while
+    Claude works in a tab the owner isn't looking at; disabled (50 %) with the tooltip "Claude hasn't opened a tab yet" before Claude has
+    a tab. Tooltip: "The view jumps to the tab Claude works in. Using the page stops following." Following is **on by default**. Any use of
+    the page — a click, a key, scrolling, a paste, the address bar, Back / Forward / Reload, opening, closing or picking a tab — turns it
+    off; merely moving the pointer does not, but a jump waits until 1.5 s after the pointer last moved over the page, so it never moves
+    under an aimed click. It comes back **only** through Follow Claude (the button, the dock's asterisk, the pill): there is deliberately no
+    idle auto-resume — reading a page produces no input, and a timer would pull the page away mid-read. The owner's own new tab, and a
+    page's popup from their click, are shown at once.
+  - **Show window notice** (the Browser tab and the dock, whenever the session's profile has **Show window** on, Chrome open or not;
+    ARCHITECTURE §5.19a **A visible window**): the in-app browser is designed for a headless Chrome, and a visible one breaks two of its
+    promises (TF 5.14, measured on Chrome 153). A slim row under the toolbar (and the address error), above the page: `warning-soft` with a
+    `warning-border` bottom line, `py-1 pl-3 pr-1`, gap 8; an app-window icon 13 in `warning`; 11.5/17 `text-2` "This profile runs Chrome in
+    a visible window: its dialogs can bring Chrome to the front, and only the tab in front shows here."; at the right **Run hidden** — a
+    22-tall text button, radius 5, 11.5/600 `warning-text`, a 14 % `warning` tint on hover — and a 20 px × ("Dismiss for this session",
+    the same tint on hover). In the dock the action runs on inline at the end of the sentence (19 tall, `px-1`) and × sits at the top
+    right, so the sentence keeps the row's whole width (three lines in a 480-wide dock, not four). Run hidden's tooltip
+    says what will happen: "Show window goes off. Chrome restarts without a window, and its open tabs close." (Chrome open), "Show window
+    goes off. A browser tool is running, so Chrome keeps its window until it next starts." (a tool running on the profile), "Show window
+    goes off. This Chrome already runs without a window, so it stays open." (Show window went on while a tool ran, so the Chrome open now
+    is still headless: nothing closes), or "Show window goes off: Chrome starts without a window from now on." (Chrome not open). It spins until main has answered, then:
+    - no browser tool was running: that Chrome closed, the notice goes, and the stage says "No page open"; the next page opens headless;
+    - a browser tool was running on the profile (any session's): that Chrome keeps its window until it next starts, and the notice says
+      "Hidden from the next start: a browser tool is running, so this Chrome keeps its window until it next starts." — no button: closing
+      Chrome would cut the tool off; once no tool runs, "Hidden from the next start: this Chrome keeps its window until it restarts." with
+      **Restart Chrome now** (tooltip "Closes this Chrome and its tabs now. It starts again without a window when a page is next opened.").
+    × hides it for that session, the tab and the dock alike, until MuxCode quits. Tokens only, dark and light; nothing in it ever brings a
+    window forward.
+  - **Agent pill** (Browser tab only; not following while Claude works in another tab): at the stage's bottom centre, 16 up, clear of a
+    site's own header and account menu and of a page dialog (top centre); 28 tall, at most `min(420, stage − 48)` wide, fully rounded,
+    `surface` with a `border-strong` line and the **float shadow** (`shadow-float`: it sits on the page itself, most often a white one), 11.5
+    `text-2`: a pulsing asterisk 12, "Claude is working in “Tides”" (truncating) and a **Follow** text button (600, `primary-text`,
+    `primary-soft` on hover).
+  - **The page:** fills the stage edge to edge under the toolbar, as in any browser — no padding, no inset card, no radius or shadow (an
+    inset card read as a screenshot). The page sits in a 1 px border, transparent at rest, at the page's own aspect, contained, never
+    stretched and centred; the stage's own colour (`surface-2` on the Browser tab, `surface` in the dock) shows only around a page drawn
+    at another size (a narrow stage scaled down, or a resize not yet applied). The page lays out at the stage's own size at 100 %
+    (MuxCode's text size does not enlarge it: ⌘+ / ⌘− / ⌘0 stay MuxCode's), at least 800 wide — a narrower stage shows the page scaled
+    down — so on a Retina display it is pixel for pixel, never an upscaled picture. The pointer takes the page's cursor (a hand over links,
+    a text beam over text). While the page has the keyboard, that 1 px border takes the focus colour (`--mux-focus`) — on any focus, not
+    only keyboard focus: it says keys go to the page. The first frame shows a shimmer skeleton; switching tabs keeps the old page, dimmed
+    to 60 % with a 12 px spinner in its corner, until the new tab's first frame, so following Claude never flashes. When the **owner**
+    moved the view (a tab picked, + / ⌘T, a tab closed, their own popup; not following), the dimmed page is only a picture of the tab
+    they left: clicks, scrolling and hover on it do nothing until the picked tab draws, and keys, paste and copy go to the picked tab
+    (ARCHITECTURE §5.19a). While following, the page on screen is the one that takes input. Coming back to the Browser tab, opening the
+    dock, or moving between them draws the page at the new stage's own size at once — the first frame after a return is already at it,
+    never a picture of the page at Chrome's own size scaled down with bands; a handover shows the page at the other surface's size only
+    for the moment it takes to lay it out again (under 150 ms measured). E2E journey 20 asserts both, within 500 ms, while Claude works
+    in the page. While MuxCode's window is hidden or
+    minimised for 2 s the page stops streaming; its return shows it again where it was, following or not.
+  - **A crashed page** (Chrome's "Aw, Snap!"; `BrowserTab.crashed`): its last frame must not pass for the page, so the stage (`surface`)
+    shows an empty state instead — `md` in the Browser tab, `sm` in the dock: a frown tile, "This page crashed", "Something went wrong
+    while showing <host in mono>. Reload to try again." and **Reload** (primary sm, rotate-cw icon), which reloads the tab (⌘R works too).
+    Reload takes the keyboard only if the page had it when it crashed. The tab keeps its chip; a reload or any page loading there brings
+    the page back.
+  - **A background tab of a visible window** (`BrowserTab.background`; Show window on): Chrome draws nothing of a tab that is not in front
+    in its window (TF 5.14: 0 frames in 1.5 s), so neither the previous tab's dimmed page nor an empty canvas may pass for it. Over the
+    page, the stage (`surface`) shows an empty state — `md` in the Browser tab, `sm` in the dock: an eye-off tile, "Chrome doesn't draw
+    background tabs of a visible window." and "Bring this tab to the front in Chrome's window to see it here. With Show window off, every tab
+    shows." The tab keeps its chip, and its first frame (the owner brought it to the front in Chrome's own window) replaces the state at
+    once. MuxCode never brings the tab or the window forward itself; a headless profile never shows this.
+  - **What the page asks, drawn by MuxCode** (a screencast cannot show them):
+    - **Dialog card** (alert, confirm, prompt, "Leave site?"): non-modal, 24 from the stage's top, centred, `min(360, stage − 24)` wide,
+      `surface`, a `border-strong` line, radius 12, 16 padding, the popover shadow; the page behind it scrimmed at 50 %, and nothing reaches
+      the page while it shows. "<host> says" 12/500 `text-2`, then the message 13 `text` (line breaks kept, selectable, scrolling past
+      40 % of the window's height); a prompt adds an input (33 tall, default selected). Buttons at the right: OK (primary sm); Cancel
+      (secondary sm) + OK; "Leave site?" 13/600 with "Changes you made may not be saved." 12.5 `text-2` and **Stay** + **Leave**. ↵ is OK,
+      Esc Cancel (for an alert, OK). One Claude's action opened adds "Claude's action opened this; Claude can answer it too." 11
+      `text-3` (the owner can answer any dialog; Claude cannot answer one the owner's action opened). The card takes the keyboard only when
+      the owner was already in the page — one that Claude's action opens never pulls the keys out of the composer.
+    - **File chooser** (the owner's; Claude uploads with its own tool): the same card, a 28 px `surface-2` tile with a file-up icon 14,
+      "<host> wants a file" (or "files") 13/600, "Choose a file from your Mac to give this page." 12 `text-2`, **Cancel** (secondary sm) and
+      **Choose file…** (primary sm, spinning while the panel is open): macOS's open panel, as a sheet on MuxCode's window. Any file on the
+      Mac may be chosen (the project-folder rule is Claude's, not the owner's).
+    - **Select menu:** a click on a page's single `<select>` (or Space, ↵, ↑ / ↓, ⌥↓ on a focused one) opens MuxCode's own menu under it,
+      at least as wide as it (min 120), up to 360 tall then scrolling: 28-tall rows 12.5, group headers 11 `text-3` with their options
+      indented, disabled options dimmed, the current one checked, type-to-find. Choosing sets it on the page; Esc or a click outside leaves
+      it; the keyboard goes back to the page.
+    - A prompt on a tab the owner isn't viewing shows only as that tab's warning dot (and the chip's and toolbar tab's, §5).
+  - **The dock (right panel, compact):** row 1, 32 tall, the terminal header's background, a `border-soft` line, `pl-2.5 pr-1.5`, gap 6:
+    the app-window icon 13; the **tabs menu** filling the row (22 tall, radius 5, `surface-3` on hover or open) showing the viewed tab's
+    icon 12, its title 11.5/600, Claude's marker 10 when it is Claude's tab, the tab count in mono 10.5 `text-4` when there is more than
+    one, and a chevron 11 — its menu (280 wide) lists every tab (icon, title, marker, prompt dot, a close × on hover), the viewed one checked,
+    then **New tab ⌘T**; then **Follow** as a panel icon button (the asterisk, lit while following, with the same 6 px pulsing dot), **+**
+    (New tab ⌘T) and chevron-down (Hide browser ⌘⇧J). Row 2, the toolbar, 30 tall, `surface`, a `border-soft` line, `px-1.5`, gap 2: Back,
+    Forward and Reload / Stop as panel icon buttons and the address bar at 22 tall, radius 5, mono 11; below 300 px of width Forward is
+    dropped. No agent pill: the Follow icon's dot does that job. Collapsed, the dock's header row names the page Claude is on.
+  - **Empty states** (the Browser tab's at panel size, the dock's small):
+    - no profile: no toolbar or tabs at all (the dock keeps its header with "Browser" and Hide) — app-window-off, "No agent browser", "Give
+      this session a browser profile from the browser chip in the toolbar, and its pages show up here.";
+    - a profile but no page: app-window, "No page open", "Type an address above to open a page in “Harbor tools”. Claude's pages show up
+      here too; you share this browser." The toolbar is live: typing an address (or ⌘T) starts the profile's Chrome — out of sight unless
+      **Show window** is on — and opens the page as the session's tab;
+    - starting: a 16 px spinner and "Opening Chrome…" 12.5 `text-2`;
+    - Chrome couldn't start: the error tone, "Chrome couldn't start", the reason in mono 11.5 `text-3` (selectable), and "Type an address
+      above to try again.";
+    - open for signing in: app-window, "“Harbor tools” is open for signing in", "Finish signing in, then click Done signing in." and
+      **Done signing in** (primary sm).
+  - Keys: §7 **Browser keys**.
   No profiles: "No profiles yet." with **Create one in Settings** (secondary sm).
 - **Transcript:** connecting or disconnecting restarts the session with a system note ("Restarting session to connect the agent browser";
   during a task "The agent browser changes when the current task finishes."). Steps are tool rows with the app-window icon, verb "Browser"
@@ -782,7 +1240,9 @@ profile opens pages already signed in, in its own tabs, and asks once per site. 
     again." with **Get Chrome** (external link) and **Check again**; too old: "Google Chrome <version> is too old for the agent browser" /
     "Update Chrome to version 136 or later, then check again."
   - Profiles list (`rounded-control` border, `border-soft` dividers, rows ≥ 46): 8 px colour dot; name 13/500 over the state 11.5 text-3
-    ("Not open" / "Opening…" / "Open · 1 tab" / "Open for signing in" / the error in `error`); right: "Show window" 11.5 text-3 with a
+    ("Not open" / "Opening…" / "Open · 1 tab" / "Open for signing in" / the error in `error`; "Open · 2 tabs · hidden from the next start"
+    or "… · shows a window from the next start" while the running Chrome was started the other way — Show window changed while a browser
+    tool ran); right: "Show window" 11.5 text-3 with a
     switch, **Sign in…** (secondary sm, log-in icon; while signing in it brings the window back), **Close** while open, **Done** (secondary
     sm) while signing in, Rename (pencil) and Delete (trash) icon buttons. Rename edits the
     name in place (22 tall, `primary` border). Delete confirms: "Delete “Harbor tools”?" / "Its Chrome folder and every sign-in in it are
@@ -952,13 +1412,25 @@ both rows are written to the same rule — **say what is on disk, in bytes, befo
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
 - Streaming text appears without layout jumps. Tool rows show a small spinner while running.
-- **The two named loops** are `animate-shimmer` (`mux-shimmer`, an opacity pulse for placeholder and pending states) and **`mux-sheen`**
+- **The named loops** are `animate-shimmer` (`mux-shimmer`, an opacity pulse for placeholder and pending states) and **`mux-sheen`**
   (3.2 s linear infinite): a gradient twice the element's width swept by one image width, so it loops seamlessly. It is offered as two
   utilities, `sheen-fill` for a surface and `sheen-text` for a label (`background-clip: text`), and has exactly one caller: the Ultracode
-  choice of the effort dragger (§4). Nothing else in the app sweeps.
-- **`prefers-reduced-motion`** turns transitions off entirely and clamps every animation to 1 ms. A 1 ms *infinite* sweep would flicker
-  rather than stop, so `sheen-fill` / `sheen-text` are the one exception: an unlayered media rule sets `animation-name: none` and pins
-  `background-position`, leaving a still primary→purple gradient that still reads (a `background-clip: text` label may never go blank).
+  choice of the effort dragger (§4). Nothing else in the app sweeps. The Agents views add two (§6.1): **`mux-live-pulse`** (`mux-shimmer`
+  at 1.4 s) on a working agent's pill dot and LIVE badge, and **`mux-ghost-breathe`** (2.4 s, opacity 0.72 ↔ 1) on a queued or starting
+  agent's ghost monitor.
+- **`prefers-reduced-motion`** turns transitions off entirely and clamps every animation to 1 ms. A 1 ms *infinite* loop would flicker
+  rather than stop, so these are the exceptions: an unlayered media rule sets `animation-name: none` on `sheen-fill` / `sheen-text` and pins
+  `background-position`, leaving a still primary→purple gradient that still reads (a `background-clip: text` label may never go blank),
+  and sets `animation-name: none` on `mux-live-pulse` and `mux-ghost-breathe`.
+- **The Agents views' motion budget** (§6.1; one hook, three levels). **animate** — the Office renders on demand, at most **30 frames a
+  second** and only while something moves (a clip that is not held, a spawn ring's breath, a camera glide, a clip cross-fade), never at
+  the display's rate and never on an idle timer; overview ↔ close-up is a 480 ms ease-in-out glide; the Graph eases the zoom buttons, Fit and
+  the pan to a focused card over 160 ms (drags, the wheel and pinches follow the hand). **still** (`prefers-reduced-motion`) — the camera
+  cuts (the close-up is there in one frame, not after 480 ms), every clip is held at frame 0, the rings hold still, nothing eases, and the
+  Office renders only for data: a changed agent, the once-a-second clock of a live or queued one, a resize — about 3 frames a second in a
+  busy room. **hidden** (the window is not visible) — the frame ticker stops, and the desk screens are not repainted (their clocks do not
+  advance) until the window shows again. At every level, a room of finished work renders nothing between updates: no agent shows a clock, every clip is held, and
+  nothing moves. Measured on a 60 Hz display: 30.0 fps animating, 2.7–3.0 under reduced motion, 0 for a finished room.
 - **Global shortcuts:**
 
   | Shortcut | Action |
@@ -975,13 +1447,91 @@ both rows are written to the same rule — **say what is on disk, in bytes, befo
   | ⌘, | Settings |
   | ⌘+ / ⌘− | Increase / decrease text size — the whole UI, 90%–150% in 7 steps (held down, it keeps stepping; the ladder clamps) |
   | ⌘0 | Actual size (100%) |
-  | ⌘1…6 | Chat / Files / Git / Tasks / Terminal / Agents |
+  | ⌘1…7 | Chat / Files / Git / Tasks / Terminal / Agents / Browser |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
   | ⌘↵ | While a turn runs: interrupt it and send the message |
   | ⌘S | Files tab editor: save the file |
-  | ⌘W | Close the Files tab's open file (the window when no file is open); ⌘⇧W closes the window |
+  | ⌘W | Close the Files tab's open file (the window when no file is open); in a focused browser, its viewed tab (below); ⌘⇧W closes the window |
   | ↑ | In an empty composer: take queued messages back for editing; otherwise, on the first row: the previous message sent (⌃P too) |
   | ↓ | While browsing sent messages, on the last row: the next one, then the draft again (⌃N too) |
   | esc | Interrupt when focused in a running session (queued messages return to the composer) |
+  | any character | On a session's Chat tab with the composer unfocused: type it into the composer (Type to focus, below) |
 - **Focus ring:** 2 px with a 1 px offset — `primary` at 78% in dark (3.12:1 at its worst), `primary-text` at 90% in light (3.80:1 at its
   worst). 60% of `primary` measured under 3:1 on every dark surface, and in light `primary` at 85% measured 2.57:1 on `chrome-selected` (§2).
+
+**Browser keys (§6.14; the Browser tab and the dock).** Scoped to a browser that has the keyboard — its page, its address bar or one of its
+buttons — and nowhere else; outside it every key keeps its app meaning.
+
+| Shortcut | In a focused browser |
+|---|---|
+| ⌘L, F6 / ⇧F6 | The address bar (F6 in the address bar goes back to the page) |
+| ⌘R / ⌘⇧R | Reload / reload without the cache (Stop is the button while a page loads) |
+| ⌘T | New tab, with the address bar focused |
+| ⌘W | Close the viewed tab — never the window; nothing with no tab |
+| ⌘[ / ⌘] | Back / Forward in the page's history (not MuxCode's Back) |
+| ⌘C / ⌘X / ⌘V | The page's selection to the Mac's clipboard / the Mac's clipboard into the page (⌥⇧⌘V too) |
+
+- **The page keeps** every other key while it has the keyboard: letters, ↵, Tab, Esc, the arrows, F-keys, ⌘A, ⌘Z / ⇧⌘Z, ⌘B, and also ⌘K
+  and ⌘F (a web app's own palette and find, as the code editor keeps ⌘F). Held keys repeat in the page; a held ⌘W, ⌘T or ⌘L acts once.
+  IME, the emoji picker and dictation type into the page.
+- **MuxCode keeps** ⌘1–⌘7, ⌘J, ⌘⇧J, ⌘⇧C, ⌘O, ⌘,, ⌘⇧A, ⌘N, ⌘⇧N, ⌘+ / ⌘− / ⌘0 (they zoom MuxCode, never the page), and the system's ⌘Q,
+  ⌘H, ⌥⌘H, ⌘M, ⇧⌘W, ⌃⌘F, ⌘` and ⌃⌘Space.
+- **The way out:** Tab and Esc belong to the page, so the keyboard leaves it with ⌘L or F6 (the page's hidden hint says so to a screen
+  reader: "Keys go to the page. ⌘L goes to the address bar, F6 leaves the page."). Esc anywhere in the browser — the page, the address bar
+  (where it puts the URL back), a tab or a button — stays in it: it never interrupts a turn, goes Back, or answers a waiting permission
+  card. A dialog card owns ↵ and Esc while it has the focus.
+- The Edit menu (Copy, Cut, Paste, Undo, Redo) acts on the page when it has the keyboard, and the File menu's Close Tab closes the viewed
+  browser tab; a key and its menu item never both act.
+
+**Type to focus (§4 Composer; a session's Chat tab only).** A key typed while the composer does not have the focus goes into the
+composer: the key focuses it, and the character itself lands there — after the draft, with nothing selected or replaced — so IME input,
+undo, and the "/" command menu and "@" file list work exactly as if the box had been clicked first. It happens only when **all** of these
+hold:
+- the key is **one printable character other than space** (letters, digits, punctuation, "/", "@", "?"; ⇧ is fine), not a named key
+  (↵, Tab, arrows, Esc, F-keys), a dead key, a control or format character, or any other kind of space;
+- no **⌘, ⌃ or ⌥** is held (those are shortcuts, or ⌥'s special characters);
+- it is not part of an **IME composition**, not a **key held down** (an auto-repeat: a key still held from a shortcut or from a layer
+  that just closed never starts typing), and nothing earlier has already handled the key (a view's own key, a shortcut);
+- neither the key's target nor the focused element is a **text field** — an input, a textarea, a select, anything contenteditable or
+  with the textbox / searchbox role, the terminal, the code editor, or anywhere in an **in-app browser** (its page, address bar or
+  buttons: the browser dock sits on the Chat tab, beside the composer) — or **inside a widget that uses letters itself**: a listbox, tree,
+  menu, menubar, grid, combobox or radio group (a question card's options);
+- **no layer is open**: a dialog or alert dialog, a menu, an open list or select, a popover (a tooltip does not count; an inline list
+  such as Mission Control's queue does not either), the command palette, the account switcher, sign-in, or New session / New project.
+  The permission or question card waiting above the composer is part of the chat column, not a layer: typing still goes to the
+  composer while it waits (feedback on a plan, "no, do X instead"), and its letters answer nothing. A page's dialog card inside the
+  browser dock is not a layer either;
+- the composer can send: not while the account is limited or disconnected or a switch is under way.
+Nowhere else: not on the session's other tabs, not in Mission Control (its inbox keys are single letters, and its reply box is not a
+chat column), not on Home. No existing binding on the Chat tab uses an unmodified character (ARCHITECTURE §6 lists them), so none is
+taken over.
+
+**Mission Control inbox keys (§6.8).** Single keys, on the Inbox only:
+- **j** next, **k** previous; in the queue also **↓ / ↑** and **Home / End** (first / last). **↵ / →** on a row goes to its card (one
+  pane: opens it), and ↵ sends a question's answer when one is already picked.
+- **a** allow (a plan: approve with auto-accept edits) · **⇧A** the request's own suggestion, labelled as the session card labels it (a
+  plan: approve and keep asking before edits) · **d** deny (a plan: keep planning, with the typed feedback if any).
+- **1–9** pick an option of the active question · **s** skip the question. For a limit, **1** continue on the best account and **2** resume
+  at the reset; for a scheduled resume, **1** continue now and **2** cancel; for an error, **1** reconnects a disconnected account or
+  continues on another account when the session's is limited (either replaces **r**).
+- **r** reply (the note, the feedback, the Other field or the composer) · **c** the commit message · **x** dismiss an error · **o** open
+  the session · **?** all keys.
+- **Esc** keeps its R3 meaning (back); at one pane it first returns from the item to the queue, and in a reply field it returns to the
+  queue without interrupting anything. **⌘[** does the same at one pane (back to the queue first), otherwise Back. **⌘↵** in the composer
+  interrupts and sends, as in a session.
+- Single keys never fire while typing or composing, or under a dialog, menu or popup. At one pane with the queue showing only moving,
+  **↵**, **o** and **?** work: no decision from a row whose card you cannot see. Decision and pick keys ignore key-repeat, and a decision
+  key is armed only 350 ms after its card appears, so a held key cannot approve three things. The queue is an inline listbox and does not
+  count as an open layer for Esc.
+
+**Agents view keys (§6.1).** Plain keys, and only inside the view; no ⌘[ / ⌘] (⌘[ is Back) and no ⌘↵ (interrupt and send):
+- **Graph:** one Tab stop for the whole canvas, then the arrows over the lead, cards and stack rows — **↑ / ↓** within a column, **← / →**
+  to the item nearest in height in the next column that has items (the lead first; each lane of a wrapped column is a column), **Home /
+  End** to the first and last; **↵ / Space** open a card's monitor panel or unfold a stack. A focused card is panned into view.
+- **Monitor panel:** the rail beside it is a listbox whose selection follows focus — **↑ / ↓ / Home / End** open the next agent; **← / →**
+  step agents only on the panel's previous / next buttons.
+- **Office:** **← → ↑ ↓ / Home / End** move between the desk tags, **↵ / Space** open the close-up; in the close-up **← / →** step to the
+  previous / next desk, but only for keys from the stage itself, never from a dialog over it ("Stop agent?").
+- **Esc** closes the panel or the close-up and nothing else: it is caught on the window before the session sees it, so it never interrupts
+  a turn or goes Back, and it stands aside for an open dialog, alert dialog, menu or select (the scope picker), a key repeat and an IME
+  composition. Focus returns to the card or tag that opened the monitor.

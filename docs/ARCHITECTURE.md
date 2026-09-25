@@ -44,7 +44,7 @@ conversation hits a usage limit, the user picks another account and the conversa
 ## 1. Stack & layout
 
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
-- Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`).
+- Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit`.
 - CLI: `@anthropic-ai/claude-agent-sdk@0.3.280` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.280) and the types.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
@@ -73,7 +73,10 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     usage/rank.ts             headroom ranking (pure) (TF 4.6)
     usage/format.ts           "resets in 2h 13m · 3:00 PM" etc. (pure)
     chrome.ts                 Claude in Chrome: tool names, connected-browser parsing (pure) (§5.8 · TF 5.13)
-    browser.ts                agent browser: BrowserProfile, statuses, site of a URL, profile names, the site suggestion (pure) (§5.19 · TF 5.14)
+    browser.ts                agent browser: BrowserProfile, statuses, site of a URL, profile names, the site suggestion; the in-app
+                              browser's view, frame, activity, input and prompt types, their IPC guards, sizing and the address bar's
+                              rules (pure) (§5.19 · §5.19a · TF 5.14)
+    attachments.ts            saveAttachment's rules: AttachmentUpload, MAX_ATTACHMENT_BYTES (25 MB), the safe file name, the too-large message, the chip label (pure) (§5.12b)
 packages/protocol/            @muxcode/protocol — the remote-control wire contract, reached through the `@protocol` alias
   src/                        pure TS, no node/electron/react-native (asserted by a test): frames, ArgsOf/ResultOf, REMOTE_POLICY,
                               the argument guards, the event pipeline, the client proxy. Module list: docs/REMOTE.md §7
@@ -132,11 +135,20 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     terminal/TerminalManager.ts node-pty terminals: login shell (default) or interactive claude; transcript tail for limits
     git/GitService.ts         git via execFile: status/diff/commit/branches, worktrees, clone, watch (§5.11)
     files/FileService.ts      Files tab list/read/search and editing (open/write/create/rename/remove) inside a cwd (§5.12)
+    files/AttachmentStore.ts  dropped or pasted media with no path on disk, saved under <home>/.muxcode/attachments/<id>/ (§5.12b)
     repos/RecentRepos.ts      recently used repos under settings.reposRoots (§5.13)
     activity/ActivityLog.ts   activity.json feed, capped at 500 (§5.15)
     browser/chrome.ts         find Google Chrome, the agent / sign-in launch flags, profile-in-use check (§5.19)
     browser/BrowserProfiles.ts agent browser profiles: browser-profiles.json + <userData>/browser-profiles/<id> (§5.19)
-    browser/AgentBrowser.ts   one Chrome per profile (playwright-core), per-session tabs, sign-in windows (§5.19)
+    browser/AgentBrowser.ts   one Chrome per profile (playwright-core), sign-in windows, the in-app browser's public surface and B9
+                              activity (§5.19 · §5.19a)
+    browser/BrowserSession.ts one session's tabs (the agent's and the owner's), the agent's current tab, notices, prompts (§5.19 · §5.19a)
+    browser/Viewer.ts         one watched session: surfaces' sizes, the viewed tab, follow, the frame throttle, cursor, icons (§5.19a)
+    browser/TabDriver.ts      one tab's own DevTools session: layout size, screencast / capture, ordered input, probes, navigation (§5.19a)
+    browser/keys.ts           the owner's keys → Input.dispatchKeyEvent, with the Mac editing-command table (pure) (§5.19a · TF 5.14)
+    browser/pageScripts.ts    the scripts run in a page: isolated-world probes, main-world clipboard events (§5.19a)
+    browser/clipboard.ts      ⌘C / ⌘X / ⌘V against the Mac's clipboard, never Chrome's (§5.19a · TF 5.14)
+    browser/favicons.ts       tab icons: pick, fetch without cookies (≤ 32 KB), LRU (§5.19a)
     browser/mcpServer.ts      McpServerSession: the JSON-RPC side of an in-process (sdk) MCP server (§5.19 · TF 5.14)
     browser/browserTools.ts   the muxcode-browser tools and the site each call acts on (§5.19)
   preload/index.ts            contextBridge: window.mux = MuxApi
@@ -172,6 +184,8 @@ See `docs/BUILD-NOTES.md` for pinned versions, native-module and binary-resoluti
 App data dir: `~/Library/Application Support/MuxCode/` (`app.setName('MuxCode')`), holding `accounts.json`, `projects.json`,
 `conversations.json`, `settings.json`, `activity.json`, `browser-profiles.json`, `browser-profiles/<id>/` (agent browser Chrome folders, §5.19), `cache/tool-images/`, `login/` (per-attempt BROWSER helper scripts + url files), `probe/` (fixed probe cwd), `remote/` (0700; `identity.enc` and `devices.enc`, both encrypted with `safeStorage`, §5.20), and `logs/`.
 Worktrees the app creates live under `settings.worktreesRoot` (default `~/.muxcode/worktrees/<repo>/<branch-slug>`), outside the data dir.
+Attachments with no path on disk (a web-page image dropped on the chat, a pasted screenshot) live beside them, in
+`~/.muxcode/attachments/<conversationId>/` (§5.12b): a path with no spaces, so the composer's `@`-mention of it needs no quotes.
 
 **Naming.** "Project" in the UI (DESIGN §0 R1; earlier designs said "Workspace") is `Project` in code (the route is still `#/w/<projectId>`,
 `name: 'workspace'`, and the activity kind `workspace_created`); "Session" in the UI is `Conversation` in code (a chain of `Segment`s, one per account run).
@@ -445,6 +459,7 @@ export interface PermissionRequest {
   title?: string; description?: string; decisionReason?: string; blockedPath?: string;
   suggestions?: unknown[];
   requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card is the answer (AskUserQuestion, TF 5.5)
+  createdAt?: number;                  // epoch ms MuxCode received it; a re-sent requestId keeps its first stamp (DESIGN §6.8 Inbox sorts on it)
 }
 export interface LiveSessionState {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
@@ -622,7 +637,11 @@ export interface AppSettings {
   remoteEnabled?: boolean;         // default false: the LAN listener is bound only while this is on (§5.20, docs/REMOTE.md §4.3)
   remotePort?: number;             // default 7845; an ephemeral port is used instead when that one is taken (docs/REMOTE.md §2.2)
   notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
+  agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
 }
+
+/** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */
+export type AgentsViewKind = 'graph' | 'office' | 'list';
 
 /** §5.8b. `null` silences a family; an unknown sound name falls back to the default, never to silence. */
 export interface NotificationSettings {
@@ -931,6 +950,9 @@ export interface RemoveWorktreeOptions {
 
 export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */ }
 
+/** conversations.saveAttachment's upload (defined in shared/attachments.ts, re-exported here). `type` is the File's MIME type ('' when unknown). */
+export interface AttachmentUpload { name: string; type: string; data: Uint8Array }
+
 export type ProjectPatch = Partial<Pick<Project, 'name' | 'defaultAccountId' | 'allowedAccountIds' | 'lastOpenedAt'>>;
 
 /** Items before a history page (open `limit`, loadEarlier): count, their message count, their task tool calls (window.ts taskSeed). */
@@ -1020,6 +1042,9 @@ export interface MuxApi {
     backgroundTasks(id: string): Promise<BackgroundTask[]>;            // §5.8 · TF 5.8: live frames merged with on-disk journals (live wins)
     stopBackgroundTask(id: string, taskId: string): Promise<void>;     // chat/live only; sends the stop_task control request
     agentTranscript(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only drawer, capped (default 200)
+    watchAgents(id: string): Promise<AgentActivity[]>;                // §5.8e: follow the session's agents live; resolves with the seeded snapshot. Ref-counted per owner
+    unwatchAgents(id: string): Promise<void>;                          // releases this owner's ref; the last ref overall stops the tail
+    saveAttachment(id: string, file: AttachmentUpload): Promise<string>;   // §5.12b: media with no path on disk (a web-page image, a pasted screenshot) written into <home>/.muxcode/attachments/<id>/ as <16 hex of its sha256>-<sanitised name>; de-duplicated by content; > 25 MB refused (attachmentTooLargeMessage). Returns the absolute path the composer attaches. `never` remotely
   };
   git: {
     status(cwd: string): Promise<GitStatus>;
@@ -1056,16 +1081,29 @@ export interface MuxApi {
     history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, ≤ 100
     record(conversationId: string, entry: PromptHistoryInput): Promise<void>;   // a message sent from the composer; unknown session -> "Unknown session: <id>"
   };
-  browser: {                                                           // §5.19 (browser 9): the agent browser's Chrome profiles
+  browser: {                                                           // §5.19 / §5.19a (browser 21): the agent browser's Chrome profiles, and the in-app browser
     chrome(): Promise<ChromeInstall>;                                  // the installed Google Chrome, looked up again each call
     profiles(): Promise<BrowserProfile[]>;
     statuses(): Promise<BrowserProfileStatus[]>;                       // one per profile
     createProfile(input: { name: string; color?: string; showWindow?: boolean }): Promise<BrowserProfile>;   // a cleaned, unique name (case-insensitive); its folder is made
-    updateProfile(id: string, patch: BrowserProfilePatch): Promise<BrowserProfile>;   // name / color / showWindow; changing showWindow closes its agent Chrome (not a sign-in window)
+    updateProfile(id: string, patch: BrowserProfilePatch): Promise<BrowserProfile>;   // name / color / showWindow; changing showWindow closes its agent Chrome (not a sign-in window, not while a browser tool runs on it: then at Chrome's next start, and not one already running the new way)
     removeProfile(id: string): Promise<void>;                          // quits its Chromes, clears it from sessions (archived too) and settings, deletes its folder and caches; a Chrome MuxCode didn't start on the folder refuses
     openProfile(id: string, url?: string): Promise<void>;              // the profile in a normal Chrome window (no DevTools pipe) to sign in to sites; its agent Chrome closes first; again while signing in: reopens a window
     stopProfile(id: string): Promise<void>;                            // closes the profile's agent Chrome and quits a sign-in Chrome ("Done signing in")
     setWindowVisible(id: string, visible: boolean): Promise<void>;     // minimises or restores the running Chrome's window; a stopped or headless profile has none and this is a no-op
+    // §5.19a, the in-app browser. Every method below is `never` for a paired device (REMOTE.md §1.4); what each rejects: §5.19a **Errors**.
+    watch(conversationId: string): Promise<BrowserView>;               // start showing the session's browser (a driver per tab, the viewed tab's screencast); repeating it re-primes a frame
+    unwatch(conversationId: string): Promise<void>;                    // stop: the screencast really stops and every tab's layout size is cleared, so a hidden surface costs nothing (lenient: no session check)
+    setViewport(conversationId: string, surfaceId: string, size: BrowserSurfaceSize | null): Promise<void>;   // a surface's size (null: it unmounted); kept whether or not the session is watched; the largest decides. null always resolves, even for an unknown session
+    input(conversationId: string, tabId: string, event: BrowserInputEvent): Promise<void>;                   // resolves once queued (synchronously, in order), never waits for Chrome; dropped for a closed tab or one showing a dialog
+    clipboard(conversationId: string, tabId: string, action: BrowserClipboardAction): Promise<void>;          // ⌘C / ⌘X write the page's selection to the Mac's clipboard; ⌘V pastes it. Resolves for a stale tab or an empty selection
+    navigate(conversationId: string, tabId: string, action: BrowserNavAction): Promise<void>;                 // the address bar (URL or Google search), back, forward, reload (hard), stop; resolves once sent
+    openTab(conversationId: string, input?: string): Promise<BrowserTab>;                                      // the owner's tab: starts the profile's Chrome when needed (B7), in the background, viewed, follow off
+    closeTab(conversationId: string, tabId: string): Promise<void>;                                            // runs the page's beforeunload (a "Leave site?" prompt may follow); a closed tab resolves
+    selectTab(conversationId: string, tabId: string): Promise<BrowserView>;                                   // the VIEWER's tab (never the agent's); follow off
+    setFollow(conversationId: string, follow: boolean): Promise<BrowserView>;                                 // on: the view jumps to the agent's tab now and from then on
+    answer(conversationId: string, tabId: string, promptId: string, answer: BrowserPromptAnswer): Promise<void>;   // a dialog, file chooser or <select> the page opened; a stale id or a kind mismatch is a no-op
+    activities(): Promise<BrowserActivity[]>;                                                                  // B9: every session with tabs, a running browser tool or a page waiting for the owner (idle ones are absent); never rejects
   };
   terminal: {
     open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
@@ -1097,6 +1135,7 @@ export type MuxEvent =
   | { type: 'session.items'; conversationId: string; items: ChatItem[]; reset?: boolean; removedIds?: string[]; earlier?: EarlierHistory }   // upsert by id (reset = replace all); removedIds (retracted output, §3) go first; earlier (additive): with reset, the history before `items` that was not sent (loadEarlier pages it)
   | { type: 'session.state'; state: LiveSessionState }
   | { type: 'session.background'; conversationId: string; tasks: BackgroundTask[] }   // sub-agents/workflows/background tasks (replace semantics; §5.8 · TF 5.8)
+  | { type: 'session.agentActivity'; conversationId: string; agents: AgentActivity[] }   // §5.8e: what each agent is doing now (replace; ≤ 4/s; only while watched)
   | { type: 'conversation.updated'; conversation: Conversation }
   | { type: 'usage.changed'; states: AccountUsageState[] }
   | { type: 'accounts.changed'; accounts: Account[] }
@@ -1112,6 +1151,12 @@ export type MuxEvent =
   | { type: 'routines.changed'; routines: RoutineView[] }             // after every change, run and skip (§5.17)
   | { type: 'browser.profiles'; profiles: BrowserProfile[] }           // §5.19: the profile list changed (not for lastUsedAt)
   | { type: 'browser.status'; status: BrowserProfileStatus }           // a profile's Chrome started, stopped, failed, or its tabs changed
+  | { type: 'browser.view'; view: BrowserView }                        // §5.19a: a watched session's browser changed (tabs, the viewed tab, follow, loading, a prompt); only while watched
+  | { type: 'browser.frame'; frame: BrowserFrame }                     // one frame of the viewed tab, up to 60 a second; only while watched
+  | { type: 'browser.cursor'; conversationId: string; tabId: string; cursor: BrowserCursor }   // the page's cursor under the owner's pointer changed; only on change
+  | { type: 'browser.favicon'; conversationId: string; tabId: string; favicon?: string }       // a tab's icon changed: a data:image/… URL ≤ 32 KB; absent: none (the globe)
+  | { type: 'browser.activity'; activity: BrowserActivity }                                     // B9: a session's use of its agent browser changed, watched or not
+                                                                         // (all five are desktop only: coalesce.ts drops them before a paired device)
   | { type: 'remote.state'; state: RemoteState }                        // §5.20: the listener, the pairing window and the paired devices
   | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
   | { type: 'routines.open'; routineId?: string }                      // a routine's notification with no session was clicked: show Routines › Runs, that routine's runs (§5.8b)
@@ -1142,8 +1187,12 @@ export function splitChannel(channel: IpcChannel): { group: MuxApiGroup; method:
 
 The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a method to a `MuxApi` group means adding its channel string
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
-(`MuxLocalKey`) needs preload code. Channel counts: app 6, setup 3, accounts 14, usage 3, projects 8, conversations 27, git 8,
-files 3, activity 1, terminal 4, remote 7. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`, §5.8, and `listModels`, §5.5/§5.8.)
+(`MuxLocalKey`) needs preload code. Channel counts, pinned by `tests/unit/contracts.test.ts` (which fails before this line can drift again):
+app 7, setup 3, accounts 14, usage 3, projects 8, conversations 39, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
+terminal 4, storage 3, remote 7. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`,
+§5.8, `listModels`, §5.5/§5.8, `watchAgents`/`unwatchAgents`, §5.8e, and `saveAttachment`, §5.12b. `browser` gained `watch`/`unwatch`
+and then the in-app browser's `setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`
+and `activities`, §5.19a.)
 
 Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
 `files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
@@ -1255,7 +1304,8 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
 // onboardingComplete false, claudeBinary 'bundled', idlePollMinutes 10, warnThresholdPct 85, confirmCrossOrgSwitch true, theme 'system', uiScale 1,
 // newAccountDirPrefix '<home>/.claude-', defaultPermissionMode 'default', worktreesRoot '<home>/.muxcode/worktrees',
 // reposRoots defaultReposRoots(home, exists), rightPanelOpen true, offerShellAliases true (defaultAccountId unset),
-// notifications { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' } (§5.8b)
+// notifications { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' } (§5.8b),
+// agentsView 'graph' (DESIGN §6.1)
 export function migrateSettings(raw: unknown, defaults: AppSettings): AppSettings;
 // known keys with the right type override the defaults; unknown keys and bad values are dropped; non-objects -> defaults
 ```
@@ -1268,7 +1318,10 @@ becomes `1.5` and `"big"`/`NaN` fall back to 1 — a hand-edited settings.json c
 key set to `undefined` clears an optional setting. **`notifications` is the one exception:** `updateSettings` merges the patch's
 group over the current one first (`{ ...current.notifications, ...patch.notifications }`), so the renderer can flip one switch
 without restating the other five. Inside the group each switch must be a boolean and each sound must be `null` (silent) or one of
-`SYSTEM_SOUNDS`; anything else falls back to the default, never to silence.
+`SYSTEM_SOUNDS`; anything else falls back to the default, never to silence. `agentsView` keeps only `'graph'`, `'office'` or `'list'`;
+anything else falls back to the default. It is a free setting for a paired device (REMOTE.md §3.3, `SETTINGS_FREE`). Whether Office can
+actually run is not a setting: the renderer decides that each run (§6 Agents tab), so a stored `'office'` on a Mac without WebGL 2 opens
+Graph under a banner and stays stored.
 
 ### 5.2 `env/shellEnv.ts`, `env/childEnv.ts`
 ```ts
@@ -2132,8 +2185,15 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   longer in the conversation ("This part of the conversation changed. Open the session again to load it.").
 - **Phases:** `starting` during spawn; `session_state_changed` running/requires_action/idle map directly, but `limited` and `error` are kept
   until the next send, and `switching` while continueOn runs. A `result` also ends the turn (older CLIs without state frames).
-  `can_use_tool` → `pendingPermissions` (+ `requires_action`); other CLI requests get an error response; `control_cancel_request` removes
-  the request; a request's `requires_user_interaction` is kept as `requiresUserInteraction`. `respondPermission` (TF 5.5): allow
+  **A stale idle is ignored:** `writeUser` sets `Live.awaitingStart`, cleared by the CLI's `running` / `requires_action`, any `result`,
+  `interrupt` and the process exiting; an `idle` while it is set is the previous turn's trailing one, which crossed the new prompt in the
+  pipes (the CLI says idle once its queue is empty, TF 5.4, and MuxCode writes the next prompt the moment a `result` arrives). Taken as
+  the new turn's end it would mark a running turn idle, flush the queue into it, and ring "Claude finished" early (§5.8b).
+  `can_use_tool` → `pendingPermissions` (+ `requires_action`), each stamped `createdAt` when it arrives (a re-sent `requestId` keeps its
+  first stamp; `onControlRequest` is the only path that adds a pending permission, so nothing reaches the list unstamped — it is the inbox's
+  source for "waiting 6m" and its oldest-first order; a request without it falls back to the summary's question activity time, its
+  tool_use's transcript time, else unknown); other CLI requests get an error response; `control_cancel_request` removes the request; a
+  request's `requires_user_interaction` is kept as `requiresUserInteraction`. `respondPermission` (TF 5.5): allow
   `{behavior, updatedInput: original input, updatedPermissions?, toolUseID}` — for `AskUserQuestion` the updated input is
   `{...input, answers: sanitizeAnswers(input, decision.answers)}` (`shared/askUserQuestion`: only keys naming an asked question, non-empty
   strings, capped at 8192 characters; `{}` = the user did not answer) — deny
@@ -2436,12 +2496,26 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   calls that would spawn reject ("MuxCode is shutting down").
 - **Background work (sub-agents, workflows, tasks — §5.8 · TF 5.8).** The pure reducer, its state and the task/view types
   (`BackgroundTask`, `BgKind`/`BgStatus`, `WorkflowPhaseView`/`WorkflowAgentView`, `createBackgroundState`, `applyBackgroundFrame`,
-  `applyBackgroundRecord`, `backgroundTasks`, `backgroundCounts`) live in `src/shared/transcript/background.ts` (pure; §2). Each live
+  `applyBackgroundRecord`, `applyDiskAgentMeta`, `mergeWorkflowProgressEntries`, `settleWorkflowAgents`, `backgroundTasks`,
+  `backgroundCounts`) live in `src/shared/transcript/background.ts` (pure; §2). Each live
   session gets a `bg = createBackgroundState()`, reset to a fresh state on **every** process spawn (a new `system/init` epoch; prior-epoch
   still-running tasks materialise as `ended`). In `onFrame`'s `system` branch the manager feeds `task_started`/`task_updated`/`task_progress`
-  (incl. `workflow_progress`)/`task_notification`, `background_tasks_changed` and `init` to `applyBackgroundFrame(bg, frame, now)`; unrelated
-  frames are ignored. When it returns changed, the manager recomputes the list — `backgroundTasks(bg, { parentAlive: true })` merged
-  **live-wins** with `backgroundDisk` results for the same session dirs — sets `live.backgroundTasks = backgroundCounts(tasks)`, and emits
+  (incl. `workflow_progress`)/`task_notification`, `background_tasks_changed` and `init` to `applyBackgroundFrame(bg, frame, now)`, and in
+  its `user` branch the launch tool results (`tool_use_result` with `status:'async_launched'`): a Workflow launch gives the task its
+  `runId`, `transcriptDir` and `scriptPath` (the result's `taskId` is the registered `w…` id), an Agent launch its `resolvedModel`. A launch
+  that arrives before its `task_started` is held (`launches`, capped at 32, cleared on `init`) and never creates a task on its own;
+  unrelated frames are ignored. When it returns changed, the manager recomputes the list: it reads the disk, fills live agents' missing
+  `agentType`/`model`/`toolUseId`/`spawnDepth`/`worktree` from their disk meta with `applyDiskAgentMeta` (onto the reducer's own task, so
+  they survive the disk row disappearing; it never touches status, title, times or activity), then `backgroundTasks(bg, { parentAlive: true })`
+  merged with `backgroundDisk` results for the same session dirs. The merge is **live-wins whole**; a disk workflow is dropped when its
+  runId equals a live one's, and by name only while the live runId is still unknown — once it is known, a same-named disk row with another
+  runId is a different run (the previous process's, after a respawn) and stays. Workflow agents are keyed by **slot index**, the CLI's own
+  `${type}:${index}` upsert rule (TF 5.8), not by agentId: the CLI mints a new agentId per attempt, so an entry with a different agentId in
+  the same slot is a retry and rebuilds that slot rather than adding a second one. A workflow whose displayed status is terminal shows its
+  still-running/queued agents as `error` (`settleWorkflowAgents`, on the public copies only, so a late progress update still lands) — a
+  finished run with agents stuck on "running" is what an animated view would otherwise keep drawing. A `paused` task is exempt from the
+  level-signal drop: `background_tasks_changed` lists only running or pending tasks, so a paused workflow always leaves it and would
+  otherwise read as `ended`. The manager then sets `live.backgroundTasks = backgroundCounts(tasks)`, and emits
   `session.background { conversationId, tasks }` (replace semantics), throttled to ≤ 4/s and flushed at once on a `task_notification`. When
   the running count changes it also emits `summaries.changed` (so the sidebar / Mission Control indicator and the mission status follow).
   Ambient / `skip_transcript` tasks are carried in the list (the UI filters them) but excluded from the non-ambient `total` and from the
@@ -2457,6 +2531,46 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
 - **summaries()** sets `SessionSummary.backgroundTasks` from the same counts: the live count for a session with a process, else a **bounded**
   `backgroundDisk` check (newest few workflows/agents, gated on `parentAlive` from `findLiveHolders` / the pty pid) so an idle session with a
   running terminal workflow still reports it. The status is `running` while any background task runs (mission rule, §3).
+
+### 5.8e Live agent activity (`sessions/agentActivity.ts`, `shared/transcript/agentActivity.ts`, `shared/transcript/testSummary.ts`)
+
+What each of a session's agents is doing **now**, structured — the diff it is writing, the command it ran and its output, the file it is
+reading — for the Agents views (DESIGN §6.1, "Agents view styles"). `session.background` cannot carry it: a workflow agent's only activity
+there is the CLI's `lastToolName`/`lastToolSummary` prose, up to 10 s stale (TF 5.8), and the transcript drawer fetches once. So the
+activity comes from the agents' own transcripts as they are written.
+
+- **Watching** (`conversations.watchAgents` / `unwatchAgents`): ref-counted per owner in `HandlerScope.agentWatches` (a window, a phone);
+  the first ref overall starts a `TranscriptTail` (§5.9) over the session's latest segment with sub-agents included, the last one stops it
+  and drops the folds, and `releaseOwner` releases an owner's watches (reload, close, disconnect). `watchAgents` takes its ref
+  synchronously, before any read, and resolves with the snapshot once the seed and the buffered tail records are applied. An unknown
+  conversation throws `Unknown session: <id>`; a released scope gets `[]` and no ref. A conversation that has never sent has no transcript
+  yet; the watch picks it up on its next tick. Nothing runs while nobody watches.
+- **Seed:** the transcripts present when the tail starts and touched in the last 15 min (the 32 newest), each read from
+  `AGENT_SEED_BYTES` (64 KiB) **before the tail's own start offset** (`TranscriptTail.offsets()`) to its current end, capped at 8 MiB, the
+  overlap deduped by record uuid. Seeding from the file's end instead let a file that grew by more than 64 KB during the seed — one large
+  Read result is enough — apply older records after newer ones, so a finished agent showed as working. Files that appear later are read
+  whole by the tail.
+- **Fold** (pure, `createAgentActivityFold` / `applyAgentRecord` / `agentActivityView`): per agent `{ agentId, runId?, state, current?,
+  recent, updatedAt, testSummary? }`. `state`: `tool` while a call is open; `done` on a final assistant record (`stop_reason: end_turn`, or
+  the TF 4.2 synthetic API-error record's `stop_sequence`) with no call open, on a `structured_output` attachment or a successful
+  StructuredOutput result, or on a user interrupt (which settles open calls as `error`); a prompt, a `queued_command`, a tool_use or a
+  non-error block resets it; `idle` after `AGENT_IDLE_MS` (180 s, the TF 5.8 watchdog) with nothing open; otherwise `thinking`.
+  `current.preview` is capped and structured: an edit's hunks (additions/deletions), a Bash command with its output tail and a parsed
+  `test`, a Read's path and line range, a Grep/Glob's pattern and matches (24 lines × 200 chars at most). `recent` keeps the last 12 calls.
+  The fold does **not** know an agent died mid-call — a long Bash or a nested Agent can rightly write nothing for minutes — and it has no
+  `error` state: views combine it with `BackgroundTask.status` / `WorkflowAgentView.state` for failure and for stopped or ended agents.
+- **testSummary** (pure): vitest, jest, mocha, pytest, go test, cargo test and node:test summaries → `{ framework, passed, failed,
+  skipped? }` (todo and xfailed count as skipped; pytest errors and node:test cancelled as failed). It returns `undefined` for anything
+  it does not recognise, for garbled output, and when two different runners appear — a view shows a number only when it is sure.
+- **Event:** `session.agentActivity { conversationId, agents }`, replace semantics, at most once per conversation per 250 ms and only on
+  a change (or a time-based state flip on the 5 s tick, which also follows the conversation onto a new latest segment after a handoff or a
+  `/clear`). Agents are newest first, capped at 64. Broadcast to every window; the renderer's `lib/agentActivity.ts` keeps it out of the
+  stores (like the in-app browser's frames) and hands it to the views that asked — one watch per Agents tab, held only while Graph or
+  Office shows something (§6 Background work).
+- **Remote:** both channels are `allow`, the same class as `agentTranscript` (it is the same data). The event reaches a device only when
+  it both called `watchAgents` and names the conversation in its subscription's `agents` list (REMOTE.md §2) — being focused on the
+  conversation is not enough, or a Mac window watching it would push up to four events a second of previews at a phone that asked for
+  none.
 
 ### 5.8d Clearing the context (`/clear`, `conversations.clearContext`)
 
@@ -2656,7 +2770,8 @@ waiting, so a burst is one interruption; once the owner has cleared them all, th
 **Exactly one per turn.** `Live.turnNotify` is armed by `writeUser` (a prompt went out) and spent by `maybeNotifyTurnEnd`, so a CLI
 that sends both a `result` and a `session_state_changed: idle` still pings once. It is *cleared without firing* by a limit, an auth
 failure, an unclean exit, `interrupt` and `stop` — each of those has its own story, and none of them is "Claude finished". It does not
-fire while switching, respawning, stopping, or with a message still queued; the phase must have settled on `idle`.
+fire while switching, respawning, stopping, or with a message still queued; the phase must have settled on `idle`. The previous
+turn's trailing `idle`, arriving after the next prompt went out, is not this turn's end (`Live.awaitingStart`, §5.8 Phases).
 
 **The dock badge** counts *sessions with a card waiting*, not notifications shown. `emitState` is the single choke point —
 `notifications.waiting(live.id, live.state.pendingPermissions.length)` — so every path that adds or clears a card (answered,
@@ -2758,7 +2873,9 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
 - **close/dispose:** SIGHUP, SIGKILL after `killGraceMs` (2 s; node-pty children lead their own session and group, and `withGroupKill` sends
   the SIGKILL to the group, so MCP servers and tool commands of a TUI that ignores SIGHUP die too), then a last transcript pass, watchers and poll timer stopped, lock released,
   `terminal.exit`. Idempotent; `close` resolves after the exit event. `dispose` also refuses new terminals.
-- **Transcript tail** (`TranscriptTail`, read-only): watches the segment's project dir and `<sid>/` (recursive) and polls every `pollMs`;
+- **Transcript tail** (`TranscriptTail`, read-only): watches the segment's project dir and `<sid>/` (recursive) and polls every `pollMs`.
+  `offsets()` returns a copy of each followed file's read offset; taken right after `start()`, it is where the tail begins in each file
+  that existed then (§5.8e seeds up to exactly that point, so seed and tail never interleave out of order);
   existing files are read from their end, files that appear later (a new session, a fork, `<sid>/subagents/**/*.jsonl`) from the start;
   appended bytes are split on raw newlines (a partial or multi-byte tail waits for the next pass), truncation or replacement (a new inode,
   a smaller size, or changed bytes just before the offset) restarts at 0, a leading BOM is ignored, a line over 64 MiB is dropped. Only
@@ -2810,7 +2927,15 @@ export interface ElectronBindings { appVersion: string; platform: string; openEx
   trashItem(path: string): Promise<void> /* shell.trashItem: files.remove */;
   // safeStorage, base64. The only way remote control puts a secret on disk (§5.20, docs/REMOTE.md §4.4); nothing else may call them,
   // and neither ever touches a Claude keychain item (§0 rule 4 stays attribute-only).
-  encryptSecret(plain: string): string; decryptSecret(cipher: string): string }
+  encryptSecret(plain: string): string; decryptSecret(cipher: string): string;
+  // The in-app browser (§5.19a). Its clipboard is the Mac's, never the agent Chrome's (a headless Chrome's is its own, and tests must
+  // stay hermetic). Electron 44's clipboard is the W3C-shaped async API with no readHTML, so these are async: index.ts reads
+  // clipboard.readText() and the text/html ClipboardItem of clipboard.read(), and writes clipboard.write([new ClipboardItem(…)]).
+  // These and dialog.showOpenDialog are the only Electron calls the in-app browser makes, which is exactly what the E2E harness stubs.
+  readClipboard(): Promise<{ text: string; html: string }>;
+  writeClipboard(c: { text: string; html?: string }): Promise<void>;
+  pickFiles(o: { multiple: boolean }): Promise<string[] | null>;   // a page's file chooser: showOpenDialog as a sheet on the focused window ('openFile', + 'multiSelections'); cancel → null
+  displayScale(): number }                                          // max screen.getAllDisplays() scaleFactor, rounded, clamped [1, 2]: the headless Chrome's --force-device-scale-factor (TF 5.14)
 export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
@@ -2823,12 +2948,14 @@ export interface CreateServicesOptions {
 export interface Services {
   home; userData; settingsStore: JsonStore<AppSettings>; settings(): AppSettings; updateSettings(patch): Promise<AppSettings>;
   baseEnv(): Env; binary(): BinaryInfo; gitBinary: string;
-  git; files; repos; activity; login; accounts; usage; store; index; sessions; toolImages; browserProfiles; agentBrowser; terminals; routines;
-  prompts; remote /* RemoteService, §5.20 */; notifications? /* NotificationService, §5.8b */; electron;
+  git; files; repos; activity; login; accounts; usage; store; index; sessions; toolImages; attachments /* AttachmentStore, §5.12b */;
+  browserProfiles; agentBrowser; terminals; routines; prompts; remote /* RemoteService, §5.20 */; notifications? /* NotificationService, §5.8b */; electron;
   onEvent(cb: (e: MuxEvent) => void): () => void;            // every MuxEvent for the renderer
   notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to each window load
   handlersFor(owner: string): MuxHandlers;                     // one handlers object per renderer webContents (owner = webContents id)
-  releaseOwner(owner: string): Promise<void>;                  // unwatch its git refs, close its terminals (reload / crash / destroy); idempotent
+  releaseOwner(owner: string): Promise<void>;                  // unwatch its git refs and agent watches, drop its browser surfaces
+                                                               //   and unwatch its browsers (unless another window still watches),
+                                                               //   close its terminals (reload / crash / destroy); idempotent
   start(): void;                                               // usage.start(), routines.start(), remote.start() (never awaited)
   dispose(): Promise<void>;                                    // quit sequence (remote first, so every phone gets a `bye`; the dock badge is cleared), idempotent
 }
@@ -2863,8 +2990,12 @@ usage    = UsageMonitor{ accounts.list, settings, probe: probeAccount(usage) →
 store    = ConversationStore{ userData }; index = TranscriptIndex{ home, accounts.list }
 projectCommands = ProjectCommands{ binary, baseEnv, home, probeCwd, linksDir: <userData>/command-links }
 toolImages = ToolImageStore{ <userData>/cache/tool-images } → prune()
+attachments = AttachmentStore{ dir: <home>/.muxcode/attachments }   (§5.12b; handlers only: saveAttachment, and remove{transcripts})
 browserProfiles = BrowserProfiles{ JsonStore browser-profiles.json, root: <userData>/browser-profiles, home } → load(); flush() in dispose()
-agentBrowser = AgentBrowser{ browserProfiles, chrome: findChrome({home}), env: buildChildEnv(baseEnv, {configDir: null}, {home}) } → dispose()
+agentBrowser = AgentBrowser{ browserProfiles, chrome: findChrome({home}), env: buildChildEnv(baseEnv, {configDir: null}, {home}),
+                             profileFor: store.getConversation(id)?.browserProfileId when browserProfiles has it,
+                             clipboard: electron.readClipboard / writeClipboard, pickFiles: electron.pickFiles,
+                             deviceScale: electron.displayScale } → dispose()   (§5.19a; store 'conversation' → conversationChanged(id))
 sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home, git, activity, settings, mcpServers: accounts.mcpServers,
                            onInitialize: accounts.applyProbeResult(initialize account + mergeModels(initialize models, known models)),
                            projectCommands: projectCommands.list, toolImages: toolImages.put,
@@ -2891,7 +3022,9 @@ ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → 
 is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.refresh(accountId)`; GitService
 `'changed'` → `git.changed`; ActivityLog `'added'` → `activity.added`; startup conditions → `notice` (a missing claude binary: `error`; git
 missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent on every window load). RoutineService `'changed'` →
-`routines.changed`. BrowserProfiles `'changed'` → `browser.profiles`; AgentBrowser `'status'` → `browser.status`. RemoteService → `remote.state`
+`routines.changed`. BrowserProfiles `'changed'` → `browser.profiles`; AgentBrowser `'status'` → `browser.status`, and (§5.19a)
+`'view'` / `'frame'` / `'cursor'` / `'favicon'` → `browser.view` / `browser.frame` / `browser.cursor` / `browser.favicon` (only while a
+surface watches) and `'activity'` → `browser.activity` (B9, watched or not). RemoteService → `remote.state`
 on every change of the listener, the pairing window or a device (§4c). `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a
 slot missed while asleep runs once); `powerMonitor 'suspend'`/`'resume'` also stop and restart the remote listener, each phone told which it was.
 Native menu → `menu` (§4).
@@ -2903,7 +3036,8 @@ must equal a `Project.path` or a `Conversation.cwd` (archived included), else "N
 `app.copyText` stringifies. IPC is accepted only from the main frame of one of the app's windows whose URL is the app page (the dev
 server origin, or `out/renderer/index.html`), checked by `isTrustedSender` before handlers resolve.
 
-**Per window** (`handlersFor(owner)`, owner = webContents id): `git.watch` refs and opened terminal ids are recorded per owner and released
+**Per window** (`handlersFor(owner)`, owner = webContents id): `git.watch` refs, `conversations.watchAgents` refs, `browser.watch`
+conversations and `browser.setViewport` surface ids (§5.19a), and opened terminal ids are recorded per owner and released
 by `releaseOwner` when the page really went away (`pageLifecycle.ts`): `did-navigate` (a committed cross-document navigation, a reload),
 `did-fail-load` for the main frame other than ERR_ABORTED (an error page), `render-process-gone` and `destroyed`. Never on
 `did-start-navigation`: Electron also emits it, before `will-navigate`, for a navigation `will-navigate` cancels (a file dropped outside a
@@ -2936,8 +3070,9 @@ walks `IPC_CHANNELS`):
 | `storage.archived` | `sessions.archivedSessions()`: the records, their project names and one `stat` per segment transcript (§5.8c) |
 | `storage.scan` / `storage.remove` | `stale.scan()` / `stale.remove(reviewed)` — a filesystem sweep lives behind a service, never inline in a handler (§5.8c) |
 | `conversations.previewRemove` | `sessions.previewRemove(id)` (unknown id → "Unknown session: <id>") |
-| `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`; with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content. Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), a routine's runs are the routine's record, and the tool-image cache is content-addressed and shared (§5.8) |
+| `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`; with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content — and `attachments.removeConversation(id)`, the files dropped or pasted into it (§5.12b; a failure is logged, never thrown: the removal already happened). Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), a routine's runs are the routine's record, and the tool-image cache is content-addressed and shared (§5.8) |
 | `conversations.setBrowserProfile` | `sessions.setBrowserProfile(id, a string profile id or null)` |
+| `conversations.saveAttachment` | `conversationOrThrow(id)` (unknown → "Unknown session: <id>"), then `attachments.save(conversation.id, file)` (§5.12b) |
 | `conversations.continueOn` | `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` + activity `account_switched`; other modes → `sessions.assertCanContinueOn` first (a refused handoff closes nothing), then close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
 | every other `conversations.*` | SessionManager method of the same name (sync `scheduleResumeAtReset`, `cancelScheduledResume`, `terminalCommand` wrapped) |
 | `git.status/diff/branches/watch/unwatch` | GitService (cwd guard; per-window watch refs); `git.status` also passes its answer to `sessions.noteGitStatus(cwd, status)` |
@@ -2948,9 +3083,13 @@ walks `IPC_CHANNELS`):
 | `activity.list` | ActivityLog |
 | `browser.chrome` | `findChrome({ home })` (looked up again each call) |
 | `browser.profiles/statuses/createProfile` | BrowserProfiles `list` / AgentBrowser `statuses` / BrowserProfiles `create` (name, color, showWindow) |
-| `browser.updateProfile` | `browserProfiles.update(id, a plain-object patch)`; when `showWindow` changed and the profile isn't signing in, `agentBrowser.stop(id)` (the next use launches it the new way) |
+| `browser.updateProfile` | `browserProfiles.update(id, a plain-object patch)`; when `showWindow` changed, the profile isn't signing in, no browser tool runs on it (`agentBrowser.agentActiveOn(id)`) and its Chrome does not already run the new way (`agentBrowser.launchedWithWindow(id) !== showWindow`), `agentBrowser.stop(id)` (the next use launches it the new way). With a tool running, that Chrome is left alone — closing it would cut the tool off — and keeps its mode until it next starts; its status says which mode it runs in (`windowVisible`, §5.19a **A visible window**). A Chrome that already matches (the switch turned while a tool ran, then back) is left alone too: closing it would only close its tabs |
 | `browser.removeProfile` | unknown → "Unknown browser profile"; `agentBrowser.beginRemove(id)`; then `await agentBrowser.stop(id)` (agent and sign-in Chrome); a folder still in use (`profileInUse`) → "Quit the Chrome that has “<name>” open, then delete the profile." with nothing changed; `sessions.setBrowserProfile(c, null)` for every conversation using it, archived included, started together (each stores the change at once; their restarts are not awaited before the delete); clear `settings.defaultBrowserProfileId` when it is this one; `await browserProfiles.remove(id)`; finally `endRemove(id)`; then wait for the detaches |
 | `browser.openProfile/stopProfile` | AgentBrowser `openForSignIn(id, a string url)` / `stop(id)` |
+| `browser.setWindowVisible` | `agentBrowser.setWindowVisible(id, visible === true)` |
+| `browser.watch/unwatch` | `agentBrowser.watch(conversationOrThrow(id).id)` / `agentBrowser.unwatch(id)` (lenient: an unknown session resolves) |
+| `browser.setViewport/input/clipboard/navigate/openTab/closeTab/selectTab/setFollow/answer` | §5.19a. Each validates with the pure `@shared/browser` guards FIRST (`isBrowserSurfaceSize` → "Bad browser viewport"; `isBrowserInputEvent`, `isBrowserClipboardAction`, `isBrowserNavAction`, `isBrowserPromptAnswer`, a tab / surface / prompt id 1–128 chars, an `openTab` input ≤ `BROWSER_ADDRESS_MAX` → "Bad browser input"), then `conversationOrThrow(id).id`, then the AgentBrowser method (`setViewport`, `input`, `clipboard`, `navigate`, `openUserTab`, `closeUserTab`, `selectViewedTab`, `setFollow(id, follow === true)`, `answer`). `setViewport(…, null)` skips both checks and always resolves (a surface of a session deleted meanwhile unmounting). `input` has no `await` before the enqueue, so two calls can never overtake each other |
+| `browser.activities` | `agentBrowser.activities()` (never rejects) |
 | `terminal.open/write/resize/close` | TerminalManager (per-window terminal ids) |
 
 **Bootstrap and lifecycle** (`index.ts`):
@@ -3036,6 +3175,7 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
   branches(cwd: string): Promise<GitBranches>;                               // git.branches
   lastCommit(cwd: string): Promise<{ subject: string; at: number } | null>;  // `log -1 --format=%s%x00%ct` (at in ms)
   listFiles(cwd: string): Promise<string[]>;                                 // `ls-files --cached --others --exclude-standard -z`, cwd-relative
+  listIgnored(cwd: string): Promise<string[]>;                               // `ls-files --others --ignored --exclude-standard --directory -z`: what the tree dims
   addWorktree(o: { repo: string; branch: string; baseBranch?: string; root: string }): Promise<WorktreeInfo>;
   listWorktrees(repo: string): Promise<{ path: string; branch?: string; head?: string }[]>;
   removeWorktree(repo: string, worktreePath: string, opts?: { force?: boolean }): Promise<void>;   // no force: rejects dirty or ignored files
@@ -3114,10 +3254,16 @@ export async function resolveInside(cwd: string, p: string, realpath?: (p: strin
 export function fuzzyScore(query: string, path: string): number | null;       // subsequence, case-insensitive; null = no match; higher is better
 export function languageForPath(path: string): string | undefined;            // shiki language id
 ```
-- **list:** direct children of `dir`, dirs first then files, alphabetical. Inside a repo from `GitService.listFiles` (ignored files omitted);
-  outside, `readdir` skipping `WALK_SKIP_DIRS`. `size` for files. Files deleted in the working tree are dropped; symlinks are listed by name.
-  When git has nothing under a subdirectory (a nested repository or submodule) or lists no files at all, `readdir` is used instead.
-  The `ls-files` result is reused for 2 s per cwd and dropped on every GitService `'changed'` event. A symlink never gets `size` (it would
+- **list:** direct children of `dir`, dirs first then files, alphabetical, **from `readdir`, always** — the disk decides what is listed and
+  git only decides what is dimmed. Every entry is listed except `.git` and `.DS_Store`, `WALK_SKIP_DIRS` included (node_modules, dist, … are
+  one entry each, whose contents load only when opened). Inside a repo, an entry git ignores carries `ignored: true`: from
+  `GitService.listIgnored` (`ls-files --others --ignored --exclude-standard --directory`), where a wholly ignored folder is one `dir/` line,
+  so `isIgnoredPath` checks the entry and each ancestor. Every ignore source counts (nested `.gitignore`, negation, `.git/info/exclude`,
+  `core.excludesFile`); a tracked file matching a pattern is *not* ignored. Listing from `ls-files` instead left out everything ignored,
+  which is more than build output: a folder of design exports, `.env`, and — the case that surfaced it — a tracked `repos/` holding
+  clones the outer repo ignores, which showed its README and none of the clones. `size` for files. Files deleted in the working tree are
+  simply not on disk; symlinks are listed by name. Both `ls-files` results are reused for 2 s per cwd and dropped on every GitService
+  `'changed'` event and every write, create, rename and remove. A symlink never gets `size` (it would
   be the target's); `.git` files (submodules, linked worktrees) are not listed.
 - **read:** up to `maxReadBytes` (`truncated` beyond); binary = a NUL byte in the first 8 KB → `content: ''`. Directories and non-regular files reject.
 - **search:** `fuzzyScore` over the same file list, best first, files only; empty query → `[]`. Scores favour consecutive runs, segment starts
@@ -3153,6 +3299,63 @@ export function joinPath(dir: string, name: string): string;
   case (same inode). A folder can't move into itself. Renames and removals act on the entry itself: a symlink is moved or trashed, never its
   target. `remove` hands the absolute path to `trash` (Electron `shell.trashItem`); the folder itself can't be renamed or removed.
 - **versions:** stat per path (≤ 500), `null` when missing, not a file or outside. Every change drops the cached `ls-files` list for cwd.
+
+### 5.12b Attachments with no path on disk (`files/AttachmentStore.ts`, `shared/attachments.ts`)
+A file dropped on the chat (DESIGN §4 Composer "Drag-to-upload") is normally attached by its absolute path (preload `pathForFile`). An
+image dragged out of a web page, a file from Chrome's download shelf, or a pasted screenshot has no path — `pathForFile` returns `''` —
+so the renderer sends its bytes once through `conversations.saveAttachment` and attaches the path it gets back, like any other file.
+```ts
+// shared/attachments.ts (pure; the renderer, the mock and main apply the same rules)
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;   // 26 214 400
+export const ATTACHMENT_HASH_CHARS = 16;                // hex characters of the sha256 that prefix a saved file
+export const ATTACHMENT_NAME_MAX_BYTES = 100;           // the sanitised basename, in UTF-8 bytes
+export interface AttachmentUpload { name: string; type: string; data: Uint8Array }
+export function sanitizeAttachmentName(name: unknown, type?: unknown): string;
+export function attachmentFileName(hashHex: string, name: unknown, type?: unknown): string;   // `<16 hex>-<sanitised name>`
+export function attachmentTooLargeMessage(name: unknown, bytes: number): string;   // "“shot.png” is 30.0 MB. Attachments can be at most 25 MB."
+export function attachmentLabel(path: string): string;   // a chip's label: the basename, minus the `<16 hex>-` prefix for a path under `/.muxcode/attachments/<id>/`
+
+// files/AttachmentStore.ts
+export interface AttachmentStoreOptions { dir: string /* services: <home>/.muxcode/attachments */; maxBytes?: number /* MAX_ATTACHMENT_BYTES */ }
+export class AttachmentStore {
+  constructor(o: AttachmentStoreOptions);
+  readonly dir: string;                                             // path.resolve(o.dir)
+  folderFor(conversationId: unknown): string;                       // <dir>/<id>, not created; throws "Unknown session" for an id that is not one plain segment
+  save(conversationId: string, upload: unknown): Promise<string>;   // conversations.saveAttachment: the absolute path written (or already there)
+  removeConversation(conversationId: string): Promise<void>;        // conversations.remove with { transcripts: true }; a missing folder is fine
+}
+```
+- **Folder.** `<home>/.muxcode/attachments/<conversationId>/`, where `<home>` is `paths.homeDir()` (`MUXCODE_HOME` in tests, §5.1), next to
+  the default worktrees root — not `userData`, whose macOS path ("Application Support") has a space and would force a quoted `@`-mention.
+  Nothing outside that folder is ever read or written, whatever the renderer sends. A conversation id must match
+  `/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/` (ConversationStore ids are UUIDs) and the joined folder must sit directly in `dir`, else "Unknown
+  session"; the handler has already refused an id with no record. Both `dir` and the conversation folder are made `0700` and then
+  `lstat`ed: anything but a real directory — a symlink planted where the folder should be — is refused ("The attachments folder is not
+  a folder") rather than followed.
+- **Upload.** `data` must be a `Uint8Array` (what Electron's structured clone delivers), an `ArrayBuffer` or another view; anything else is
+  "Nothing to attach". `name` is cut to 1 024 characters and `type` to 255 before use. More than `maxBytes` is refused with
+  `attachmentTooLargeMessage` and writes nothing. The renderer refuses the same files before reading them, so 100 MB never crosses IPC.
+- **Name** (`sanitizeAttachmentName`): the last path segment (either separator), NFC, control and format characters dropped; the extension
+  after the last dot (not a leading one) lowercased to `[a-z0-9]`, or taken from the MIME type when missing or longer than 10 characters
+  (png, jpg, gif, webp, svg, avif, heic, bmp, tiff, pdf, txt, md, csv, json); in the stem every run of anything but letters, digits, `.`,
+  `_` and `-` (spaces included) becomes one `-`, and leading or trailing `.`, `-`, `_` go — so no dot file and no leading dash. The stem is
+  cut on a code-point boundary so the whole name fits `ATTACHMENT_NAME_MAX_BYTES` of UTF-8 with its extension kept; an empty stem becomes
+  `image` (an `image/*` type) or `attachment`. The file is `attachmentFileName(sha256 hex, name, type)`, at most 117 bytes, and must land
+  directly in the conversation folder.
+- **De-duplicated by content.** Before writing, a file in the folder whose name starts with the same 16-hex prefix and whose size matches
+  is returned as it is, whatever it was called then: the same screenshot pasted twice is one file and one chip.
+- **Label.** The hash prefix is for the disk, not the owner: the composer's chips and the transcript's `FileChip` show
+  `attachmentLabel(path)`, so a saved `…/attachments/<id>/4ff6ab670a58c142-pixel.png` reads "pixel.png". Any other path shows its plain
+  basename. The chip's tooltip and the `@`-mention sent to Claude keep the whole path.
+- **Write.** To `.<16 hex>-<12 random hex>.tmp` in the folder with flag `wx` (never through a planted link) and mode `0600`, then renamed onto the
+  final name, so a half-written file is never attached; a failure removes the temp file and rejects.
+- **Cleanup.** `conversations.remove` with `{ transcripts: true }` calls `removeConversation`, `fs.rm(folder, { recursive, force })`: a
+  symlink in place of the folder is unlinked, never its target emptied. A record-only removal and an archive keep the files (the
+  transcript's `@`-mentions still point at them). `storage.remove` deletes sessions no record claims, which have no attachments folder.
+- **Remote.** `never` in `REMOTE_POLICY` (REMOTE.md §1.4): it writes bytes the caller chose onto the Mac's disk, and the phone's composer
+  attaches project files by `@`-mention only.
+- **Mock.** `mock/sessionMock.ts` applies the same name and cap rules with an FNV-1a hash (no crypto in a plain browser), writes nothing,
+  and returns the path main would have used under the mock's home.
 
 ### 5.13 Recent repositories (`repos/RecentRepos.ts`)
 ```ts
@@ -3421,16 +3624,19 @@ export interface BrowserProfile { id: string; name: string; color: string; creat
 export type BrowserProfilePatch = Partial<Pick<BrowserProfile, 'name' | 'color' | 'showWindow'>>;
 export interface ChromeInstall { found: boolean; appPath?: string; executablePath?: string; version?: string; tooOld?: boolean }
 export type BrowserProfileState = 'stopped' | 'starting' | 'running' | 'signing_in' | 'error';
-export interface BrowserProfileStatus { profileId: string; state: BrowserProfileState; tabs: number; error?: string }
+export interface BrowserProfileStatus { profileId: string; state: BrowserProfileState; tabs: number; error?: string; windowVisible?: boolean; agentActive?: boolean }
+// tabs: every session's; windowVisible only for a running Chrome LAUNCHED with a window (its launch mode, not the stored showWindow: a change
+// made while a tool ran applies at the next start); agentActive (running only): a browser tool runs now for some session on the profile
 export function cleanProfileName(name: unknown): string;             // controls → space, invisible/bidi characters dropped, whitespace collapsed, ≤ 60 code points
 export const BROWSER_UPLOAD_PATHS_MESSAGE: string;                    // what an upload with unusable `paths` is refused with
 export function uploadPaths(input: unknown): string[] | undefined;    // an upload's files: a non-empty list of non-empty strings, else undefined
 export function siteOf(url: unknown): string | undefined;             // http(s) host, lowercase, without "www."; else undefined
+// … and the in-app browser's types, IPC guards, sizing and address-bar rules: §5.19a
 
 // browser/chrome.ts
 export async function findChrome(o: { home: string; readPlist?; findByBundleId?; isExecutable? }): Promise<ChromeInstall>;
-export function agentChromeArgs(profileDir: string, o: { headless: boolean }): string[];
-export function signInChromeArgs(profileDir: string, url?: string): string[];
+export function agentChromeArgs(profileDir: string, o: { headless: boolean; mockKeychain?: boolean; deviceScale?: number }): string[];
+export function signInChromeArgs(profileDir: string, url?: string, o?: { mockKeychain?: boolean }): string[];
 export async function profileInUse(profileDir: string, o?: { hostname?: string; alive?(pid: number): boolean }): Promise<boolean>;
 
 // browser/BrowserProfiles.ts — emits 'changed' (BrowserProfile[])
@@ -3445,23 +3651,60 @@ export class BrowserProfiles extends EventEmitter {
   cacheDirFor(id: string): string | undefined;
 }
 
-// browser/AgentBrowser.ts — emits 'status' (BrowserProfileStatus)
+// browser/AgentBrowser.ts — emits 'status' (BrowserProfileStatus) and, for §5.19a, 'view' (BrowserView), 'frame' (BrowserFrame),
+// 'cursor' {conversationId, tabId, cursor}, 'favicon' {conversationId, tabId, favicon?}, 'activity' (BrowserActivity)
 export class AgentBrowser extends EventEmitter {
-  constructor(o: { profiles: BrowserProfiles; chrome(): Promise<ChromeInstall>; env(): Record<string, string>; launch?; spawnSignIn?; inUse? });
+  constructor(o: { profiles: BrowserProfiles; chrome(): Promise<ChromeInstall>; env(): Record<string, string>; launch?; spawnSignIn?; inUse?;
+    mockKeychain?: boolean;                                            // tests only (Flags below)
+    // §5.19a:
+    profileFor?(conversationId: string): string | undefined;          // services: the conversation's browserProfileId while it exists; default: the profile it last used
+    clipboard?: { read(): Promise<{ text: string; html: string }>; write(c: { text: string; html?: string }): Promise<void> };   // default: an empty one
+    pickFiles?(o: { multiple: boolean }): Promise<string[] | null>;   // default: cancelled
+    fetchIcon?(url: string): Promise<string | undefined>;             // default: favicons.ts cachedIconFetcher (global fetch, no cookies)
+    deviceScale?(): number;                                            // default 1; services: electron.displayScale
+    openCdp?(context: BrowserContext, page: Page): Promise<CdpLike>;  // test seam; default context.newCDPSession(page)
+    now?(): number });
   status(profileId: string): BrowserProfileStatus; statuses(): BrowserProfileStatus[];
-  session(conversationId: string, profileId: string): BrowserSession;  // the conversation's view; another profile starts it over
+  session(conversationId: string, profileId: string): BrowserSession;  // the conversation's tabs; another profile starts it over
   contextFor(profileId: string): Promise<BrowserContext>;              // the profile's Chrome, launched when needed
   openForSignIn(profileId: string, url?: string): Promise<void>;       // while signing in: opens that Chrome's window again
   stop(profileId: string): Promise<void>;                              // closes the agent Chrome and quits a sign-in Chrome; resolves when both are gone
+  setWindowVisible(profileId: string, visible: boolean): Promise<void>;
   isSigningIn(profileId: string): boolean;
+  agentActiveOn(profileId: string): boolean;                           // a browser tool runs now for any session on the profile (status.agentActive)
+  launchedWithWindow(profileId: string): boolean | undefined;         // how its running / starting agent Chrome was launched (true: a window); undefined: none
   beginRemove(profileId: string): void; endRemove(profileId: string): void;   // between them no Chrome starts on the profile
-  releaseConversation(conversationId: string): Promise<void>;
+  releaseConversation(conversationId: string): Promise<void>;          // closes its tabs (each tab's size cleared first); a still-mounted surface keeps watching
   dispose(): Promise<void>;
+  // §5.19a, the in-app browser (handlers call these after conversationOrThrow, except setViewport(null) and activities):
+  watch(conversationId: string): Promise<BrowserView>; unwatch(conversationId: string): Promise<void>;
+  setViewport(conversationId: string, surfaceId: string, size: BrowserSurfaceSize | null): void;
+  input(conversationId: string, tabId: string, ev: BrowserInputEvent): void;           // SYNCHRONOUS enqueue
+  clipboard(conversationId: string, tabId: string, action: BrowserClipboardAction): Promise<void>;
+  navigate(conversationId: string, tabId: string, action: BrowserNavAction): Promise<void>;
+  openUserTab(conversationId: string, input?: string): Promise<BrowserTab>; closeUserTab(conversationId: string, tabId: string): Promise<void>;
+  selectViewedTab(conversationId: string, tabId: string): BrowserView; setFollow(conversationId: string, follow: boolean): BrowserView;
+  answer(conversationId: string, tabId: string, promptId: string, answer: BrowserPromptAnswer): Promise<void>;
+  activities(): BrowserActivity[]; view(conversationId: string): BrowserView;
+  conversationChanged(conversationId: string): void;                   // store 'conversation': a watched view moves with a changed profile
 }
+export { BrowserSession } from './BrowserSession';
+// browser/BrowserSession.ts
 export class BrowserSession {
-  // page() (the current tab, or a new one), currentPage() (never opens one), currentSite(), openTab(), tabs(), selectTab(i), closeTab(i?),
-  // owns(page), consoleOf, dialogOf, clearDialog, forgetAll, close() (releases: a call still running opens no tab)
+  // page() (the agent's current tab, or a new one), currentPage() (never opens one: see Per-session tabs), currentSite(), openTab({by}),
+  // tabs() (with id, openedBy, viewing), selectTab(i), closeTab(i?) (never an owner-opened tab: USER_TAB_CLOSE_REFUSED),
+  // closeTabById(tabId) (the owner's, beforeunload runs), openPages(), pageById, tabIdOf, openedByOf, tabCount, owns(page), consoleOf,
+  // dialogOf / dialogEntry / clearDialog(page, ownerAccepted?) (emits) / ownerAnswerOf(dialog), chooserOf / clearChooser, promptOf,
+  // ownerPromptWaiting, crashedOf(page) / setCrashed(page, crashed), agentScreenshot(page, take) / isShooting(page),
+  // agentBegin(tool) / agentEnd / agentActive / agentTool, takeNotices, markTabsSeen, tabsChangedByUser,
+  // markOwnerInput / markOwnerNav / ownerNavigated / navMark / ownerNavigatedSince, originOf(page), lostTabToOwner, forgetAll,
+  // close() (releases: a call still running opens no tab)
+  // host (BrowserSessionHost) adds screenshotIdle?(page): resolves once the viewer has no screenshot of its own in flight on the tab
 }
+export const OWNER_ORIGIN_MS = 3_000;
+export const USER_TAB_CLOSE_REFUSED = 'That tab was opened by the user; ask them before closing it.';
+// browserTools.ts: USER_LEAVE_REFUSED, USER_LEAVE_WAITING, USER_STAYED, LEAVE_CONFIRM_WAIT_MS = 15_000 (Tools below)
+export function openBackgroundPage(context: BrowserContext): Promise<{ page: Page; targetId?: string }>;   // Tabs below
 
 // browser/mcpServer.ts
 export interface McpTool { name; description; inputSchema; annotations? }
@@ -3476,6 +3719,9 @@ export interface BrowserToolContext { uploadRoots?: string[] }         // folder
 export function browserToolList(): McpTool[];
 export function browserToolSite(tool: string, args: Record<string, unknown>, session: BrowserSession): string | undefined;   // throws for a non-web URL
 export function runBrowserTool(session: BrowserSession, tool: string, args?: Record<string, unknown>, ctx?: BrowserToolContext): Promise<McpToolResult>;   // errors become isError results
+// The shared browser (§5.19a): what the agent is told when the owner changed something under it
+export const LOST_TAB, USER_TABS_ONLY, TABS_CHANGED, USER_DIALOG_WAIT, USER_DIALOG_REFUSED: string;
+export function navigatedMidCall(url: string): string;
 ```
 - **Finding Chrome.** `/Applications/Google Chrome.app`, `~/Applications/Google Chrome.app`, then Spotlight (`mdfind` by bundle id): the first
   app whose Info.plist (`plutil -convert json`) has `CFBundleIdentifier` `com.google.Chrome` and an executable
@@ -3487,7 +3733,12 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
   opens its first window, and a Chrome that opens none never comes forward. It costs nothing, because every tab is made in the background
   (**Tabs** below). The window size is headless-only — Chrome's headless default is 800×600, which used to leave agents reading pages
   through a 756×469 viewport, narrow enough to trip sites into their mobile layout; a visible window keeps whatever size the owner last
-  gave it. Never `--use-mock-keychain` / `--password-store` (a profile opened with
+  gave it. A headless Chrome also gets `--force-device-scale-factor=2` when the Mac's display scale (`deviceScale()`: the largest
+  display's `scaleFactor`, rounded, clamped to [1, 2]) is 2; at 1 no flag is passed, and a visible window renders at its own display's
+  scale anyway. It is read once per launch (a display change takes effect at Chrome's next start). This is what makes the in-app browser's
+  frames 1:1 on a Retina panel: an emulated scale never reaches the screencast (§5.19a, TF 5.14 [E]). Its costs: headless pages see
+  `devicePixelRatio` 2 (as in the owner's own Chrome, with heavier `srcset` images and about four times the raster work), and every agent
+  screenshot must ask for CSS pixels (**Tools** below). Never `--use-mock-keychain` / `--password-store` (a profile opened with
   another keychain mode loses its sign-ins), `--disable-extensions`, `--no-sandbox`, `--enable-automation` or a debugging port.
   `signInChromeArgs` is the same folder without the pipe or `--no-startup-window` (and the URL when it is http(s)) — signing in is the one
   case that wants a window, in front. Tests only
@@ -3498,7 +3749,8 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
   `createdAt`; a bad colour becomes the first colour; `showWindow` defaults true; duplicate ids dropped). `create` cleans the name, refuses an
   empty or case-insensitively taken one ("A profile named “<name>” already exists"), picks the next colour unless a `#rrggbb` one is given,
   stores the profile before `mkdir <root>/<uuid>` (0700, so a concurrent create sees the name) and drops it again when the folder can't be
-  made. `update` applies a string name (same rules), a valid colour, a boolean `showWindow`. `remove` deletes its folder first (`rm`
+  made. `create` makes a profile **headless** unless `showWindow` is exactly `true` (see **Focus** below). `update` applies a string name
+  (same rules), a valid colour, a boolean `showWindow`. `remove` deletes its folder first (`rm`
   recursive, 3 retries; a failure throws and keeps the profile), then forgets it and emits, then deletes, for a root under
   `~/Library/Application Support`, the matching `~/Library/Caches/…` folder (errors ignored; TF 5.14). Only folders under `root` named by a
   valid id are ever deleted.
@@ -3510,8 +3762,10 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
   `Browser.setDownloadBehavior {behavior: 'default'}` on a **browser-level** session (`context.browser().newBrowserCDPSession()`): with no
   startup window there is no page to carry the question, and making one to carry it is exactly what used to pull Chrome in front. A failure is `state: 'error'` with its message until the next attempt. `touch` marks
   the profile used. The context's `close` (the user quit that Chrome) forgets every session's tabs. Chrome exits with MuxCode (the pipe).
-  One context-level `dialog` listener keeps Playwright from answering dialogs itself: a session's tab waits for `handle_dialog`; any other
-  tab's dialog stays up for the user in a visible window, and headless gets Playwright's usual answer (beforeunload accepted, others dismissed).
+  One context-level `dialog` listener keeps Playwright from answering dialogs itself: a session's tab waits for its answer (`handle_dialog`,
+  or the owner in MuxCode, §5.19a **Prompts**); any other tab's dialog stays up for the user in a visible window, and headless gets
+  Playwright's usual answer (beforeunload accepted, others dismissed). The launch records `headless` and the scale flag it used on the
+  instance, so a view can say what scale the frames come at.
 - **Tabs** (`openTab`): made by raw CDP — `Target.createTarget {url: 'about:blank', background: true}` on a browser-level session — not
   `context.newPage()`, which reaches the same command without the flag so Chrome raises the new tab and macOS activates Chrome to show it.
   That was the second of the two moments MuxCode took the owner's focus. The tab is matched back to Playwright's `page` event by target id
@@ -3519,20 +3773,88 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
   `aria-ref` in the agent's snapshots then gains an `f1` prefix. "Whichever page is new" would not do either, since one Chrome is shared by
   every session using the profile and a site opening a popup in the same moment would be taken for this tab. The listener goes on before the
   command (the event can land first), and the pages already seen are re-checked once the id is known; 15 s then "Chrome did not open the
-  tab." `select_tab` deliberately does **not** `bringToFront()`: it makes the tab current for the *session*, and every tool works on a tab
-  that is neither Chrome's active one nor in a visible window.
-- **The mirror** (§5.19a below): a Browser panel can watch a session's current tab. Nothing about the agent's Chrome changes for it.
+  tab." `openBackgroundPage(context)` returns `{ page, targetId }`, and the target id is the tab's identity everywhere in §5.19a. It is the
+  only way a tab is made — the agent's and, since §5.19a, the owner's (⌘T, **+**, the address bar with no page) — and the one
+  `context.newPage()` left is its fallback for a context with no browser-level session. Before `openTab` returns, a watched session's
+  viewer attaches to the new tab and sizes it (`prepareTab`), so its first paint is already at the surface's size. `select_tab`
+  deliberately does **not** `bringToFront()`: it makes the tab current for the *session*, and every tool works on a tab that is neither
+  Chrome's active one nor in a visible window.
+- **Focus: what can still raise Chrome, measured** (Chrome 153, each case in isolation, `lsappinfo front`). MuxCode's own launch, tab
+  creation, navigation, clicks, screenshots and tab closes never do. A **page** opening a tab — a `target=_blank` link, `window.open()`, every
+  OAuth popup — always does in a visible Chrome, **even with the window minimised**, and in a headless one never does. There is no CDP
+  switch for "open this popup in the background", and rewriting `window.open` would sever the popup's `opener`, which is how OAuth
+  popups report back. So headless is the only mode that cannot take the focus, and a new profile is headless by default; the in-app
+  browser (§5.19a) is how the owner watches and uses it. `showWindow: true` remains for anyone who wants a real window, with that
+  trade-off stated in Settings. Since the owner can click in pages now, a `target=_blank` link or `window.open()` they click raises a
+  visible Chrome too, and so can a page calling `window.focus()` or `requestFullscreen()` after their gesture; headless stays immune.
+  Measured 2026-09-25 (Chrome 153, `tests/live/browserHeadful.test.ts`): a page's `alert()` raised by the owner's click brings a visible
+  Chrome to the front — Chrome raises its window for a JS dialog — even though MuxCode shows and answers the dialog itself; watching, the
+  owner's clicks and typing, their new tab, navigation and closing a tab never did. So the in-app browser is designed for headless, and
+  a profile with Show window on says so above the page (§5.19a **A visible window**).
+  **The rule, enforced:** nothing in `src/main/browser` may call `Target.activateTarget`, `Page.bringToFront` / `page.bringToFront()`,
+  `window.focus()` in a page script, or `context.newPage()` outside `openBackgroundPage`'s fallback. `tests/unit/main/browser/
+  noFocusTheft.test.ts` reads every file there and fails on any of them (the one element `focus()` allowed, the `<select>` answered in
+  MuxCode, carries the marker `muxcode-allow-focus`); the unit tests' fake DevTools session asserts it never saw either method; and E2E
+  journey 20 records every DevTools command main sends from launch on and checks the same. File choosers are intercepted (none ever
+  opens a native panel, not even an agent click on a file input in a visible Chrome), and so are drags (no OS drag starts from a page).
+- **Claude in Chrome yields to an agent profile** (`claudeInChromeFor`). A chat session with a `browserProfileId` launches without
+  `--chrome` even when `Conversation.chrome` is true: both hand the model a browser, it picks whichever it likes, and Claude in Chrome's is
+  the owner's own Chrome, driven through its extension on their desktop — where it comes to the front. The stored choice is kept, so
+  clearing the profile brings it back. `respawnNeeded` compares the process against this *effective* value — comparing against the stored
+  one restarts a process that is already right, forever — and checks the agent browser before Claude in Chrome, so the restart note names
+  what the owner did (connected a browser) rather than its side effect. The Claude TUI terminal and the copied terminal command have no
+  agent browser (it is declared in the chat's `initialize`, TF 5.14), so there the stored choice stands.
+- **The in-app browser** (§5.19a below): the Browser tab and dock show the session's tabs and let the owner use them over CDP. The agent's
+  Chrome is the same one; while a surface watches, its tabs are laid out at the surface's size, and cleared back to their own when it stops.
 - **Sign-in** (`openForSignIn`): stops the profile's agent Chrome, refuses a folder in use, spawns Chrome detached with `signInChromeArgs`
   and the same env; `signing_in` until that process exits. Closing its last window doesn't quit Chrome on macOS, so `stop` (the UI's "Done
   signing in") sends it SIGTERM (it saves cookies and quits), SIGKILL after 10 s. Signing in again while signing in spawns Chrome once more,
   untracked: it hands over to the running one, which opens a window. While signing in, agent calls on the profile fail with "“<name>” is open
   for signing in. Try again after the user clicks Done signing in in MuxCode (or quits that Chrome)."
-- **Per-session tabs** (`BrowserSession`): a session sees only the pages it opened and the popups they opened (a popup becomes current); a
-  closed current tab falls back to the newest. Console messages and page errors are kept per page (newest 200) and start over when the main
-  frame loads another document (a #hash change keeps them). An alert / confirm / prompt waits for `handle_dialog` and is forgotten when the tab
-  navigates; `beforeunload` is accepted at once. Status `tabs` counts every session's open tabs. `releaseConversation` closes the session's
-  tabs and releases it: a call still running for it closes the tab it opens and fails, and a late popup closes. `stop` closes the profile's
-  Chrome (sessions forget their tabs).
+- **Per-session tabs** (`BrowserSession`): a session sees only the pages it opened and the popups they opened. Console messages and page
+  errors are kept per page (newest 200) and start over when the main frame loads another document (a #hash change keeps them). Status
+  `tabs` counts every session's open tabs (B9's per-session count is §5.19a **Activity**). `releaseConversation` closes the session's
+  tabs and releases it: a call still running for it closes the tab it opens and fails, and a late popup closes. `stop` closes the
+  profile's Chrome (sessions forget their tabs).
+  **Shared with the owner (§5.19a; B1, B5: the agent is never moved to a tab silently).**
+  - Each tab records who opened it (`openedBy` `'agent' | 'user'`). The owner's tabs join the session's (the agent sees them in `tabs`) and
+    never become the agent's current tab by themselves.
+  - `currentPage()`: nothing after the owner closed the agent's tab (`lostByOwner`); else the current tab while open; else the newest open
+    tab the **agent** opened; else nothing. It never falls back to an owner's tab; `select_tab` onto one is explicit and allowed (its site
+    still needs approval). `openTab` and `select_tab` clear `lostByOwner`; `page()` (a navigate or open_tab with nothing current) opens a
+    new agent tab. An agent tab the agent itself closed falls back to the newest agent tab, as before.
+  - **Origin** (`originOf(page)`): an event on a tab is the agent's while a browser tool runs that began after the owner's last input or
+    navigation there; the owner's when they acted there in the last `OWNER_ORIGIN_MS` (3 s); else the agent's (a page's own timer, which
+    the agent may answer, as before). A popup follows the same rule: the agent's becomes its current tab (as before); the owner's joins as
+    `'user'`, bumps the tab epoch and is shown to them at once, like a foreground tab, with following off.
+  - **Dialogs** wait for an answer and are forgotten when the tab navigates. An agent-origin `beforeunload` is accepted at once (as before),
+    **except on a tab the owner opened**: a "Leave site?" there guards their unsaved work, so it is always `from: 'user'` and never
+    accepted for them, whoever's action raised it (the agent's tool waits for their answer, **Tools**). An owner-origin one waits for the
+    owner too. Every other dialog is stored with an id and its origin; the owner answers any of them in MuxCode, and `handle_dialog` may not
+    answer one the owner's action opened. `clearDialog(page, ownerAccepted?)` announces, so the in-app card goes away when the agent
+    answers, and records the owner's Leave / Stay for `ownerAnswerOf(dialog)`. A dialog opening drops the tab's queued owner input; its
+    closing releases held buttons and keys (§5.19a **Input**).
+  - **The owner's tabs are theirs to close.** The agent's `closeTab` on a tab the owner opened throws `USER_TAB_CLOSE_REFUSED` "That tab
+    was opened by the user; ask them before closing it." (closing from a tool skips the page's "Leave site?"; only the owner's own close
+    runs `beforeunload`). The agent's own tabs close as before.
+  - **Crashes** (`crashedOf(page)`, `setCrashed(page, crashed)`): Playwright's `crash` event marks a tab crashed even while nothing
+    watches it; the viewer's `Inspector.targetCrashed` does too (§5.19a **Crashes**). Any main-frame navigation there clears it (a reload
+    brings the page back). Announced only on change. Playwright's page for that tab stays unusable after the crash, even once the owner's
+    reload has brought it back ("Target crashed", TF 5.14 [E]): the agent has to open another tab.
+  - **Agent screenshots** go through `agentScreenshot(page, take)`: it waits for a screenshot of the in-app browser's own still in flight
+    on that tab (`host.screenshotIdle`), and while it runs `isShooting(page)` keeps the viewer from taking one (§5.19a **Layout size**:
+    the two together leave the page at the wrong size, TF 5.14 [E]).
+  - **File choosers:** listening makes Playwright intercept every chooser on the tab. The owner's waits for them (MuxCode's open panel);
+    the agent's is dropped (it uses `upload_file`), so neither ever opens a native panel.
+  - **Notices** (at most 5, each once), prefixed to the agent's next tool result, errors included: "Note: the user navigated the current tab
+    to <url>." (only for the agent's current tab), "Note: the user closed the tab you were working in (<url>).", "Note: the user opened or
+    closed tabs; tab numbers may have changed."
+  - **Tab-number epoch:** the owner opening or closing a tab bumps it; `tabs` marks it seen. Until then `select_tab`, and `close_tab` with an
+    index, are refused (`TABS_CHANGED`), since the number could now point at another tab.
+  - `agentBegin(tool)` / `agentEnd()` count running browser tools (read-only ones run side by side, TF 5.14) and name the last; they drive
+    the viewer's marker and follow, and B9. They never wait for anything.
+  - `markOwnerInput` / `markOwnerNav` stamp the owner's input and navigation per tab; `navMark(page)` is a per-tab counter of the owner's
+    navigations (exact where two clock readings can share a millisecond), which the mid-call guard compares (**Tools**).
 - **MCP server** (`McpServerSession.handle`): a request answers `initialize` (echoing a known protocol version, else 2025-06-18; tools
   capability, serverInfo, instructions), `ping`, `tools/list`, `tools/call` (unknown tool → -32602; the call's own failure is an `isError`
   result; `params._meta["claudecode/toolUseId"]` is passed as `meta.toolUseId`); an unknown method → -32601; a notification or a non-message
@@ -3564,57 +3886,560 @@ export function runBrowserTool(session: BrowserSession, tool: string, args?: Rec
     the paths message, "Not an absolute path" / "No such file" / "<path> is a link to another file (<name>). Give that file's own path." /
     "Not a file"). The resolved paths are set.
   - `handle_dialog`: a dialog Chrome already closed answers "The dialog was already closed."
+  - `screenshot` passes `scale: 'css'` to `page.screenshot` and `locator.screenshot`, always: a headless Chrome on a Retina Mac renders at
+    scale 2 (**Flags**), and a 1000×700 page would otherwise come back 2000×1400 (TF 5.14 [E]). It runs through the session's
+    `agentScreenshot`, never alongside a screenshot of the in-app browser's own on the same tab.
+  - **A "Leave site?" on a tab the owner opened** (`withDialog`): the action that raised it (`navigate`, a click, a key, `type` with
+    submit, …) waits up to `LEAVE_CONFIRM_WAIT_MS` (15 s) for the owner's answer in MuxCode. **Leave**: the action finishes normally.
+    **Stay**: the error `USER_STAYED` "Not done: the user chose to stay on this page (a “Leave site?” dialog on a tab they opened)." (a
+    `goto` rejects with `net::ERR_ABORTED`, a click resolves either way, TF 5.14 [E]). **No answer**: the call returns with the page line
+    `USER_LEAVE_WAITING` "Not done: this tab was opened by the user and has unsaved changes. A “Leave site?” dialog is waiting for them in
+    MuxCode; the page is left only if they choose Leave. Ask them, or work in your own tab (open_tab)." — and the action still goes
+    ahead if they choose Leave later. Meanwhile `handle_dialog` on it is the error `USER_LEAVE_REFUSED` "That “Leave site?” dialog is on a
+    tab the user opened; only they can answer it, in MuxCode.", and page tools and a `navigate` to a URL on that tab answer
+    `USER_LEAVE_WAITING` (not an error).
+  - **The owner shares the browser (§5.19a).** `BROWSER_INSTRUCTIONS` ends: "The user shares this browser: they can watch and use it in
+    MuxCode and open their own tabs (tabs lists them, and the tab they are viewing). Notes at the top of a result say what they changed."
+    `runBrowserTool` calls `agentBegin(tool)` first and `agentEnd()` in `finally`, and never waits for the viewer (the view follows in
+    parallel). The session's notices go on top of the result's first text block, errors included.
+    - `tabs` adds " (opened by the user)" and " (the user is viewing it)" to a line, and marks the tab numbers seen.
+    - `select_tab`, and `close_tab` with an index, after the owner opened or closed tabs: the error `TABS_CHANGED` "The user opened or closed
+      tabs since you last listed them, so tab numbers may have changed. Call tabs, then try again."
+    - A page tool after the owner closed the agent's tab: `LOST_TAB` "The user closed the tab you were working in. Use tabs and select_tab,
+      or navigate / open_tab."; with no agent tab but owner tabs open: `USER_TABS_ONLY` ("Open a web page first … The user's own tabs are
+      listed by tabs; select_tab one to work in it.").
+    - A page tool — or a `navigate` to a URL — on a tab showing a dialog the owner's action opened: `USER_DIALOG_WAIT` "Not done: the user
+      has a dialog open on this tab; they answer it in MuxCode." (not an error; the page line says only "The user has a dialog open on
+      this tab; they answer it in MuxCode." — the dialog's text is not the agent's to read), and `handle_dialog` on it the error
+      `USER_DIALOG_REFUSED` "That dialog came from the user's own action in the browser; they answer it in MuxCode." (for a "Leave site?"
+      on the owner's tab, `USER_LEAVE_WAITING` and `USER_LEAVE_REFUSED` above).
+    - `close_tab` on a tab the owner opened: the error `USER_TAB_CLOSE_REFUSED` (**Per-session tabs**).
+    - **Mid-call guard.** The site check runs when a call starts; the owner could navigate the tab while a long call runs. So for the
+      content-returning tools — `snapshot`, `screenshot`, `evaluate`, `console`, `wait_for` — when the owner navigated the tab the call
+      started on (its `navMark` moved: address bar, back / forward, reload, stop), **or** the tab ended the call on another site than it
+      started on and the owner clicked, typed or scrolled in it from `OWNER_ORIGIN_MS` (3 s) before the call began (`ownerTouchedSince`: a
+      link the owner clicks navigates without a `navMark`, and its navigation can commit after the site check ran), the result is replaced
+      by `navigatedMidCall(url)` "Not done: the user navigated this tab while the call ran (now <url>). Call it again." (not an error),
+      with no page content. The agent's own redirects (no owner input on the tab) are unaffected. The owner's input never grants the agent
+      anything.
 - **Sites** (`browserToolSite`): `navigate` / `open_tab` with a URL → that URL's site (a non-web URL throws; for `navigate` a back / forward /
   reload action wins); `tabs`, `select_tab`, `close_tab`, `open_tab` without a URL → none; every page tool → the current tab's top-level site
   (none without a tab or on a non-web page, where the tool refuses to run). Approval is per top-level site, like Claude in Chrome: an approved
-  page's cross-site iframes and the requests its scripts make are covered by that approval.
+  page's cross-site iframes and the requests its scripts make are covered by that approval. The owner's own navigation and tabs never add a
+  site to the session's approvals (B1): a page tool on a tab the owner sent elsewhere asks again for the new site (§5.8's call-time
+  check), and the mid-call guard above covers a navigation during a call. What the guard cannot cover is sharing itself: on an approved
+  site, a snapshot or `evaluate` reads whatever the owner typed there, and the owner's and the agent's input interleave on one page — as in
+  Claude in Chrome.
 
 ---
 
-### 5.19a The browser mirror (`browser/AgentBrowser.ts`, `session/browser/BrowserView.tsx`, DESIGN §5, §6.14)
+### 5.19a The in-app browser (`browser/AgentBrowser.ts` · `Viewer.ts` · `TabDriver.ts`, `session/browser/*`, DESIGN §5, §6.14)
 
-The page the agent is on, inside MuxCode: as the Browser tab (⌘7) or as a dock in the right panel (⌘⇧J), one component `variant`
-apart like `TerminalView`. Both can be open on one session at once.
+The session's agent Chrome, inside MuxCode and usable: the Browser tab (⌘7) or a dock in the right panel (⌘⇧J), one component
+`variant` apart like `TerminalView`; both can show one session at once. **The owner and the agent share this browser** (B1), as in Claude
+in Chrome: the owner clicks, types, scrolls, pastes, opens and closes tabs and navigates; the agent keeps working through its tools. The
+agent's site approvals (§5.19 **Sites**) stay exactly as they are: the owner's input is never gated by them and never grants the agent
+anything. §0 rule 6 (one writer per session) is about the CLI process and its transcript and is untouched; a web page has no
+such rule. (B1–B9 in the code's comments name the owner's requirements for this change; §9.19 lists them.)
 
-**Why it is a picture and not a browser.** An embedded Electron `WebContentsView` renders in an Electron session partition with its own
-cookie jar; the agent's pages live in the installed Google Chrome, under the profile folder that holds the owner's sign-ins — which are
-encrypted with a Chrome Safe Storage key MuxCode may not read (§0 rule 2, TF 5.14). An embedded view would therefore be signed in to
-nothing, and Google refuses OAuth from embedded user agents besides. It would also cost the Playwright tool surface, which is what
-`browserTools.ts` is built on. So the panel mirrors the real Chrome instead, and the real Chrome stays exactly as §5.19 describes it.
+**Why a real Chrome painted into a canvas, not an embedded browser.** An Electron `WebContentsView` renders in an Electron session
+partition with its own cookie jar; the agent's pages live in the installed Google Chrome, under the profile folder that holds the owner's
+sign-ins — encrypted with a Chrome Safe Storage key MuxCode may not read (§0 rule 2, TF 5.14). An embedded view would be signed in to
+nothing, Google refuses OAuth from embedded user agents besides, and it would cost the Playwright tool surface `browserTools.ts` is built
+on. So the surface paints the real tab from CDP screencast frames and sends the owner's input back over CDP, and MuxCode draws the few
+native surfaces a screencast cannot show (JS dialogs, the file chooser, a `<select>`'s popup).
 
-- **Frames.** `page.screencast.start({ quality: 55, size: 1000×1000, onFrame })` — playwright-core's own API, so MuxCode acks no frames
-  itself. `size` is a MAXIMUM BOX and Chrome keeps the page's aspect inside it (a 1280×813 viewport comes back 1000×635), which is why the
-  panel can draw a frame knowing nothing about the viewport. The frame's own pixel size is read from the JPEG's SOF segment (`jpegSize`);
-  the screencast reports the *viewport*, which is a different number. Measured: ~55 fps offered on a moving page, ~6 KB a frame.
-- **The ceiling is MuxCode's.** `MIRROR_FPS` 15, enforced by dropping frames in `onFrame` rather than asking Chrome for fewer: what costs
-  is the trip to the renderer, not the encode.
-- **It follows the session, not a tab.** `refreshWatch` re-attaches whenever `BrowserSession` announces a change — which is why `openTab`
-  sets `current` before `track`, and why `selectTab` announces at all. Navigation does not change the session's tabs, so the watched page's
-  own `domcontentloaded` / `framenavigated` (main frame only) re-emit the view; otherwise the address would stay on whatever was showing
-  when the mirror attached.
-- **`showActions({cursor:'pointer'})`** draws an animated pointer per Playwright action. Verified not to reach the agent's own
-  `screenshot` (byte-identical with and without), so what the model sees is still the page and nothing of MuxCode's.
-- **Every attach primes a frame.** A screencast only emits when the compositor paints, so attaching to a page that has finished loading
-  and is sitting still yields *nothing* — a mirror opened to watch an idle page would be a blank rectangle until the agent moved it.
-  `primeFrame` takes one `page.screenshot({type:'jpeg'})` and emits it as a frame. It runs on a fresh attach **and** on the
-  already-attached path, because a second surface (the dock opening beside the tab) has the same problem. Its size may differ from the
-  screencast's box; the panel follows whatever arrives. It counts against `MIRROR_FPS` like any other frame.
-- **Visibility is a call, not a flag.** `browser.watch` / `browser.unwatch`; each surface calls them as it mounts and unmounts, so a
-  panel nobody is looking at runs no screencast. Watching twice is a no-op — playwright refuses a second `start()` on one page, and a
-  re-rendering panel would otherwise throw. A released conversation, a stopped Chrome and `dispose` all drop their mirrors
-  (`dropWatchesOn`), so no screencast outlives the pages it was on.
-- **Two surfaces, one screencast.** `browserStore.watch` / `unwatch` are reference counted, and the stop is held for `STOP_GRACE_MS`
-  (250 ms). Moving between the tab and the dock unmounts one surface and mounts the other, and React runs the cleanup *before* the new
-  effect — so for an instant nothing is watching. Stopping on that instant would tear the screencast down and build it again, and since
-  `watch` and `unwatch` are separate IPC channels the two can cross, leaving main stopped after the new surface asked it to start.
-- **Events.** `browser.view` (what is showing: url, title, tab count and index, streaming) on change; `browser.frame` per frame. The
-  renderer routes frames past its stores (`lib/browserFrames.ts`) straight to a canvas — 15 a second through zustand would re-render the
-  session on every one — and `createImageBitmap` decodes them off the main thread, one at a time, dropping any that arrive mid-decode.
-- **Never remote.** Both channels are `never` in the policy table and both events are dropped in `coalesce.ts`: these frames are the
-  pixels of a Chrome signed in to the owner's sites, which is exactly what `browser:openProfile` is refused for (REMOTE.md §1.4).
-- **Read-only, deliberately.** The screencast captures the page viewport only — never Chrome's tab strip, a native `<select>` popup, a
-  file picker or a JS dialog — and one live writer per session is a §0 rule. Forwarding clicks would need MuxCode to draw those missing
-  surfaces itself and would let a human act into a page mid-action. If it is ever wanted it is its own decision, not a flag on this.
+```ts
+// shared/browser.ts (pure), the in-app part
+export interface BrowserSurfaceSize { width: number; height: number; zoom: number; dpr: number }   // MuxCode CSS px of the stage box (minus its 1 px border), appStore uiScale, window.devicePixelRatio
+export interface BrowserViewport { width: number; height: number }                               // page CSS px every tab of a sized session is laid out at
+export const BROWSER_VIEWPORT_MIN = { width: 800, height: 400 }, BROWSER_VIEWPORT_MAX = { width: 3840, height: 2400 };
+export function isBrowserSurfaceSize(v: unknown): v is BrowserSurfaceSize;   // all finite; width, height in (0, 20 000]; zoom in [0.5, 3]; dpr in (0, 8]
+export function clampViewport(s: BrowserSurfaceSize): BrowserViewport;     // w = width·zoom, h = height·zoom; k = max(1, 800 / w); width = min(3840, round(w·k)); height = clamp(round(h·k), 400, 2400); invalid → MIN
+export function frameBox(s: BrowserSurfaceSize): { width: number; height: number };   // the screencast's max box, device px: max(1, ceil(width·dpr)) × max(1, ceil(height·dpr))
+export function pickSurface(sizes: readonly BrowserSurfaceSize[]): BrowserSurfaceSize | undefined;   // the largest width × height; a tie → the later one
+
+export const BROWSER_SEARCH_URL = 'https://www.google.com/search?q=';
+export const BROWSER_ADDRESS_REFUSED = 'Only web pages (http and https) can be opened here.';
+export const BROWSER_TAB_CLOSED = 'That tab is closed.';
+export const BROWSER_NO_PROFILE = 'This session has no browser profile. Choose one from the browser chip in the toolbar.';
+export const BROWSER_ADDRESS_MAX = 8_192, BROWSER_PROMPT_TEXT_MAX = 10_000, BROWSER_SELECT_OPTIONS_MAX = 500;
+export function isLoopbackHost(host: string): boolean;                     // localhost, *.localhost, 127.0.0.0/8, [::1] (browserTools' webUrl uses it too)
+export function hostPortPrefix(input: string): string | undefined;         // "localhost:3000/x" → "localhost:3000": a port is not a scheme
+export function browserAddressTarget(input: string): { url: string; search: boolean } | undefined;   // Address bar below
+
+export const BROWSER_CURSORS: readonly [...35 CSS cursor keywords];        // 'default', 'pointer', 'text', …, 'none'
+export type BrowserCursor = (typeof BROWSER_CURSORS)[number];
+export interface BrowserSelectOption { label: string; value: string; disabled: boolean; group?: string }
+export type BrowserPrompt =                                                // at most one per tab
+  | { kind: 'dialog'; id: string; type: 'alert' | 'confirm' | 'prompt' | 'beforeunload'; message: string; defaultValue?: string; from: 'user' | 'agent' }
+  | { kind: 'files'; id: string; multiple: boolean }                       // the owner's file chooser only
+  | { kind: 'select'; id: string; x: number; y: number; width: number; height: number; options: BrowserSelectOption[]; selectedIndex: number };   // box in page CSS px; ≤ 500 options, labels ≤ 200 chars
+export type BrowserPromptAnswer =
+  | { kind: 'dialog'; accept: boolean; promptText?: string }               // ≤ 10 000 chars
+  | { kind: 'files'; pick: boolean }                                       // true: MuxCode's open panel; false: cancel
+  | { kind: 'select'; index: number | null };                              // null: closed without choosing
+export function isBrowserPromptAnswer(v: unknown): v is BrowserPromptAnswer;
+
+export type BrowserTabSecurity = 'secure' | 'insecure' | 'broken';   // Chrome's own verdict (Security below): never guessed from the URL
+export interface BrowserTab { id: string /* Chrome's target id */; index: number /* the agent's numbering */;
+  url: string;                   // an error page (a certificate error's interstitial, a failed load): the address that failed, as Chrome's own bar shows it
+  title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; openedBy: 'agent' | 'user'; prompt?: BrowserPrompt;
+  security?: BrowserTabSecurity; // undefined: not known (not watched, about:blank, or not said yet)
+  crashed?: boolean;             // the renderer crashed ("Aw, Snap!"): no frame will come; a reload, or any page loading there, clears it. No favicon: browser.favicon
+  background?: boolean }         // a visible window's background tab: Chrome draws no frame of it (A visible window below); any frame of it clears it
+export interface BrowserView {
+  conversationId: string; profileId?: string /* undefined: "No agent browser" */; chrome: BrowserProfileState; error?: string;
+  tabs: BrowserTab[];            // index order; a tab whose target id is still resolving is left out
+  viewedTabId?: string;          // what the surfaces show
+  agentTabId?: string;           // the agent's current tab (undefined: none yet, or the owner closed it)
+  agentActive: boolean; agentTool?: string;   // a browser tool runs now, and which
+  follow: boolean;               // the view jumps to the agent's tab
+  streaming: boolean;            // a frame of the viewed tab went out since it was attached
+  viewport?: BrowserViewport;    // what the tabs are laid out at; undefined: no override
+  deviceScale?: number;          // Chrome's own device scale factor (frame px per page CSS px)
+}
+export function viewedTab(view: BrowserView | undefined): BrowserTab | undefined;
+export interface BrowserFrame { conversationId: string; tabId: string; seq: number /* per conversation, strictly increasing, never reset */;
+  width: number; height: number /* the JPEG's own size (SOF) */; viewportWidth: number; viewportHeight: number /* page CSS px it shows */; data: Uint8Array }
+export interface BrowserActivity { conversationId: string; tabs: number; agentActive: boolean; agentTool?: string; agentUrl?: string; waiting: boolean }
+export const idleActivity: (conversationId: string) => BrowserActivity;   // tabs 0, nothing active, nothing waiting
+export const BROWSER_MODIFIERS = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
+export type BrowserMouseButton = 'none' | 'left' | 'middle' | 'right' | 'back' | 'forward';
+export type BrowserInputEvent =                                            // page CSS px of the DRAWN frame's viewport, origin top-left
+  | { kind: 'mouse'; type: 'move' | 'down' | 'up'; x: number; y: number; button: BrowserMouseButton; buttons: number; clickCount: number; modifiers: number }
+  | { kind: 'wheel'; x: number; y: number; deltaX: number; deltaY: number; modifiers: number }
+  | { kind: 'key'; type: 'down' | 'up'; key: string; code: string; keyCode: number; text?: string; location: 0 | 1 | 2 | 3; repeat: boolean; modifiers: number }
+  | { kind: 'ime'; type: 'update'; text: string; selectionStart: number; selectionEnd: number } | { kind: 'ime'; type: 'commit'; text: string } | { kind: 'ime'; type: 'cancel' };
+export function isBrowserInputEvent(v: unknown): v is BrowserInputEvent;   // coordinates and deltas within ±100 000; modifiers 0..15; buttons 0..31; clickCount 0..4; key 1..32 chars, code ≤ 32; keyCode 0..65 535; text ≤ 8 code points; IME text ≤ 10 000 with the selection inside it
+export type BrowserClipboardAction = 'copy' | 'cut' | 'paste'; export function isBrowserClipboardAction(v: unknown): v is BrowserClipboardAction;
+export type BrowserNavAction = { kind: 'url'; input: string /* ≤ 8 192 */ } | { kind: 'back' } | { kind: 'forward' } | { kind: 'reload'; hard?: boolean } | { kind: 'stop' };
+export function isBrowserNavAction(v: unknown): v is BrowserNavAction;
+```
+
+**Units.** One table for both sides.
+
+| Value | Unit |
+|---|---|
+| `BrowserSurfaceSize` width / height | MuxCode CSS px of the stage's content box minus the surface's 1 px border; `zoom` = the app's UI scale; `dpr` = `window.devicePixelRatio` (display scale × zoom) |
+| `BrowserViewport` | page CSS px: the box at 100 % zoom, clamped |
+| `BrowserView.deviceScale` | Chrome's own device scale factor: headless, the launch flag; a visible window, its display's (read from the page) |
+| `BrowserFrame` width / height | device px of the JPEG (≤ the surface's `frameBox`; `viewport × deviceScale` when not boxed) |
+| `BrowserFrame` viewportWidth / Height | page CSS px — the space `BrowserInputEvent` x / y live in |
+| `BrowserInputEvent` x, y, deltas | page CSS px, mapped with the LAST DRAWN frame's viewport, sent with that frame's tab id (never `view.viewedTabId`) |
+| `BrowserPrompt` select box | page CSS px, viewport coordinates |
+
+**Errors** (rejections the renderer shows through `errorMessage(err)`). Every method but `activities`, `unwatch` and `setViewport(null)`
+rejects "Unknown session: <id>" for an unknown conversation, after its argument guard.
+
+| Channel | Rejects | Resolves |
+|---|---|---|
+| `watch` | an unknown session | the view |
+| `setViewport` | a bad size → "Bad browser viewport" | always for `null`, also for an unknown session |
+| `input` | a bad event or tab id → "Bad browser input" | once queued; a closed tab, one showing a dialog, or an unwatched session drops it |
+| `clipboard` | a bad action → "Bad browser input" | a stale tab, a tab with a dialog, nothing selected (the Mac's clipboard untouched), a page error (logged by error name only) |
+| `navigate` | a bad action → "Bad browser input"; a closed tab → `BROWSER_TAB_CLOSED`; a refused scheme → `BROWSER_ADDRESS_REFUSED` | once sent; a network error shows Chrome's error page in the tab |
+| `openTab` | an input over 8 192 chars → "Bad browser input"; no profile → `BROWSER_NO_PROFILE`; a refused input → `BROWSER_ADDRESS_REFUSED` (before Chrome starts); else `contextFor`'s sentence (Chrome missing or too old, open for signing in, folder in use, being deleted) | the new tab |
+| `closeTab` | a bad tab id → "Bad browser input" | an already closed tab |
+| `selectTab` | a bad tab id → "Bad browser input"; a closed tab → `BROWSER_TAB_CLOSED` | the view |
+| `setFollow` | an unknown session | the view |
+| `answer` | a bad answer → "Bad browser input" | a stale tab or prompt id, or a kind mismatch (no-op); `{files, pick: true}` after the panel closes |
+| `activities` | never | every non-idle session |
+
+Main emits the matching `browser.view` before it replies to `selectTab`, `setFollow`, `openTab` and `closeTab`.
+
+**The pieces.**
+- `AgentBrowser` keeps, per conversation and whether or not anything watches, a `ViewerState`: the surfaces' sizes (by surface id, most
+  recent last), `follow` (default on), the viewed tab and where it sat, the owner's last pointer move, the frame `seq`, and the icons last
+  sent. A `Viewer` exists only while the session is watched; it owns one `TabDriver` per open tab (attached once its target id is known),
+  the applied viewport and cast box, the frame throttle, the cursor probe and the title poll.
+- A `TabDriver` is one tab's own DevTools session (`context.newCDPSession(page)`, beside Playwright's; `openCdp` is the test seam). On
+  attach it enables `Page`, reads the frame tree and navigation history, turns on `Emulation.setFocusEmulationEnabled` (the page behaves
+  focused, so carets blink and `:focus` styles show, though the tab is never Chrome's active one) and `Input.setInterceptDrags`, enables
+  `Security` (its verdict, **Security** below) and `Inspector` (crashes, **Crashes** below), and sizes the tab (below). It follows the main
+  frame's loading (`Page.frameStartedLoading` / `frameStoppedLoading`), URL and history (`frameNavigated`, `navigatedWithinDocument`; an
+  error page's URL is its `unreachableUrl`), loads (`loadEventFired`, for the icon), screencast frames and visibility, intercepted drags,
+  `Security.visibleSecurityStateChanged` and `Inspector.targetCrashed` / `targetReloadedAfterCrash`. It never answers a JS dialog itself
+  (Playwright's `Dialog` does, through `BrowserSession`). Its host (`TabDriverHost`) also has `crashed?(driver, crashed)`,
+  `isCrashed?(driver)` (the session's word, which hears Playwright's `crash` even before the driver attached) and `shooting?(driver)` (an
+  agent screenshot of the tab runs).
+- Page scripts (`pageScripts.ts`): the cursor, `<select>` and icon-link probes and the page's `devicePixelRatio` run in an **isolated
+  world** (`Page.createIsolatedWorld` "muxcode-viewer", recreated after a navigation or a lost context), so the page's own scripts neither
+  see nor fake them; they look through open shadow roots. The clipboard events run in the **main world** (Playwright's `frame.evaluate`),
+  on purpose: the page's own copy / paste handlers live there.
+
+**Watching.** `browser.watch` / `browser.unwatch`; each surface calls them as it mounts and unmounts, so a surface nobody is looking at runs
+no screencast and leaves no size on the tabs. `browserStore.watch` / `unwatch` are reference counted and the stop is held for
+`STOP_GRACE_MS` (250 ms): moving between the tab and the dock unmounts one surface and mounts the other, and React runs the cleanup before
+the new effect. `watch` attaches a driver to every tab, applies the stored sizes, picks the viewed tab and starts its screencast; a repeated
+`watch` (a second surface) re-primes a frame. **A watch whose surface has not said its size yet casts nothing until it does** — at most
+`CAST_SIZE_WAIT_MS` (250 ms), then at the default box: that is every watch after the session was let go (the Browser tab or the dock
+mounted again), since `unwatch` cleared the sizes and put every tab back at Chrome's own size, and the surface says its size only once
+main's view is in. Cast at once, its first frame was the page at Chrome's own size drawn scaled down with bands (the "screenshot look")
+until the size landed a frame later; now the size is laid out first and the first frame is at it. `unwatch` clears the size on every tab, stops the screencast, detaches the drivers and forgets
+the surfaces; follow, the viewed tab and `seq` are kept for the next watch. A tab showing a JS dialog answers almost no DevTools command
+until the dialog closes, and detaching its session waits for it too (measured, Chrome 153), so every step is bounded: a driver's attach
+waits at most 1 s (`ATTACH_WAIT_MS`; the rest lands when the dialog closes) and each detach step 500 ms (`DETACH_STEP_MS`), so `unwatch`,
+`releaseConversation` and a re-watch never hang on a dialog, and a dialog on one tab never holds up resizing the viewed one. A `watch`
+arriving while the previous viewer of its conversation is still letting go waits for it (at most 2 s, `UNWATCH_WAIT_MS`), so the old
+viewer's size clear cannot land after the new one's set; an `unwatch` arriving during that wait wins (nothing starts). Each window's
+watches and surface sizes are recorded in its handler scope, and `releaseOwner` (a reload, a crash, a closed window) drops its surfaces'
+sizes and unwatches its sessions unless another window still watches them. `releaseConversation` detaches the drivers (each tab's size
+cleared first), closes the tabs, resets follow and the viewed tab, and sends the view (a surface still mounted says there is no page) and,
+when the last activity it sent was not idle, an idle one. A profile's Chrome stopping (`stop`, or the owner quitting it) drops its viewers' drivers without sending anything (the
+tabs are gone), resets their follow and viewed tab, and re-sends their views. `conversationChanged(id)` (the store's `conversation` event)
+re-sends a watched view when the session's profile changed. Titles: Chrome 153 does not announce title changes (TF 5.14 [E]), so every
+driver asks `Target.getTargetInfo` on attach, on loading and navigation events, and every second while watched (`TITLE_POLL_MS`); a
+title that is empty, `about:blank` or just the URL counts as none (the chip shows the host, else "New tab"). Every tab starts on
+`about:blank` (§5.19 **Tabs**), and that first history entry is skipped by Back and `canGoBack`.
+
+**The window hidden** (`browserStore`, `HIDDEN_RELEASE_MS` 2 s): while `document.visibilityState` has been 'hidden' that long, every watched
+session is unwatched — the watch counts, the views, the surfaces and the last frame stay — and a surface that mounts meanwhile starts
+nothing; a quick ⌘Tab away and back releases nothing. On the window's return each mounted surface says its last size again
+(`registerViewportResend(conversationId, resend)`) and only then is the session watched again, in that IPC order, so the tabs are laid out
+before their first frame (no cast wait: the sizes are in). A surface closed while its session is released sends no second unwatch.
+Follow and the viewed tab are main's per conversation, so the view comes back where it was.
+(Playwright keeps every page it drives visible, so E2E cannot minimise the window for real; this is checked with a hand-sent signal and
+by hand in `npm run dev`.)
+
+**Layout size and scale (TF 5.14 [E]).** Frames are only crisp if the page is laid out at the surface's own size and rendered at the
+display's real scale; two measured facts decide how.
+- *Scale comes from the launch flag, never from emulation.* With `Emulation.setDeviceMetricsOverride {deviceScaleFactor: 2}` a page
+  reports `devicePixelRatio` 2 and `captureScreenshot` returns 2× — but every screencast frame comes at the compositor's real scale (1×),
+  and Playwright's screenshots reset an emulated scale besides. So a headless Chrome launches with `--force-device-scale-factor` = the Mac's
+  display scale (§5.19 **Flags**), and a visible window renders at its display's scale by itself. `view.deviceScale` is the flag
+  (headless) or the page's `devicePixelRatio` (a visible window, read once a tab is attached).
+- *Layout comes from emulation:* `Emulation.setDeviceMetricsOverride {width, height, deviceScaleFactor: 0, mobile: false}` — 0 keeps
+  Chrome's own scale — on **every** tab of the session while at least one surface sizes it (switching tabs never re-lays a page out, and
+  the agent sees one size). Window bounds would not do: they cannot differ per tab, would visibly resize the owner's real window, and the
+  headless window is shared by every session on the profile. Playwright's screenshots (viewport, device-scale, full-page, element) leave
+  width/height with scale 0 alone — **but not when one overlaps a screenshot of the driver's own session** (below).
+- *An override outlives the session that set it* (a detach alone leaves the tab at the emulated size). So a driver never detaches
+  without `Emulation.clearDeviceMetricsOverride` first — on `unwatch`, `releaseConversation`, `dispose` and 250 ms after the last surface
+  goes (`SURFACE_GRACE_MS`, the tab ↔ dock handover) — and a driver attaching to a tab of a session nobody sizes heals a leftover: a clear
+  from a session that never set a size does nothing, so it reads the page's current `[innerWidth, innerHeight]` (300 ms timeout), sets
+  exactly that (nothing relayouts), then clears.
+- *One size channel per driver; the last intent is the last on the wire.* DevTools runs one session's commands in order, so the tab ends at
+  whatever was issued last. Every set, clear and heal goes through `issueSize` / `heal`, which track what was put on the wire (`onWire`,
+  a set size or `'own'`) and bump an epoch (`sizeEpoch`) per intent: `setViewport` compares with what was *sent* (not merely asked for);
+  a heal whose probe answers after a newer intent issues nothing (issued after it, its clear put the page back at Chrome's own size while
+  the viewer believed its size applied — nothing ever sent it again: the "screenshot look", reproduced on real Chrome with the probe
+  held 200 ms); a heal's set and clear go out back to back; the intended size is issued again once the attach is done; and a detach always
+  ends with a clear, whatever was issued last. `Viewer.apply` numbers its applies: one still waiting for its tab's answer when a newer
+  one came restarts no cast at its stale box (the newer one restarts it at the current box).
+- *A screenshot in flight puts its size back* (TF 5.14 [E]): a `Page.captureScreenshot` sent while the session has a size set restores
+  that size when it answers. So a size change waits for the driver's own screenshot in flight (`captureDone`; a newer intent issued
+  meanwhile supersedes it, by the epoch), and so does the clear before a detach (bounded, 500 ms). Measured in the app: the dock's watch
+  primed a frame with a screenshot, the dock's size landed a few ms later, and the page stayed at the Browser tab's layout for good.
+- *Never alongside an agent's screenshot* (TF 5.14 [E]): the driver's screenshot overlapping Playwright's leaves the page at the size
+  before a change made meanwhile — even one sent after the driver's own screenshot answered — or at half its size (the agent's CSS-pixel
+  scale), with no frame to show it. So `browserTools`' screenshot runs through `BrowserSession.agentScreenshot`, which waits for the
+  driver's screenshot in flight (`TabDriver.captureIdle`, at most 1 s), and the driver takes none while an agent screenshot of the tab runs
+  (`host.shooting`): a prime is tried again every 50 ms until it is over. Cast frames painted meanwhile are dropped (acked, not drawn):
+  Chrome lays the page out at the screenshot's CSS-pixel scale while it runs, and such a frame shows the page at half its size (400 × 267
+  for 800 × 533, TF 5.14 [E]); a frame is primed once the screenshot is done.
+- *The frames say what the page is laid out at* (a safety net for anything else that puts another size back): a cast frame whose page
+  size is not the size set (±1 px) more than `REASSERT_AFTER_MS` (150 ms) after that set was answered makes the driver set it again —
+  checked on each cast frame and once more when the wait is over (a still page sends no further frame), at most once per 150 ms and at
+  most 5 times in a row without a frame at the size (a page Chrome will not lay out at it is not set again for ever). Re-sending the same
+  set re-applies it (TF 5.14 [E]).
+- *Never a size on a crashed tab* (TF 5.14 [E]): `Emulation.setDeviceMetricsOverride` sent to a crashed tab kills Chrome's browser process
+  (SIGSEGV) — every tab of the profile with it. While a tab is crashed (the driver's own `Inspector.targetCrashed`, or the session's
+  word), a size is held, never sent as a set (a clear is harmless and still goes); the heal sends only its clear; the size meant is
+  issued when a page is back (**Crashes**).
+- *Sizes* (pure, `@shared`): the page viewport is the surface's box at 100 % zoom (`clampViewport`), so a page looks the same size at every
+  MuxCode zoom step and frames are 1:1 on a Retina panel; at least 800 × 400 (a narrower surface keeps its aspect and draws the page scaled
+  down; a narrow dock can mean a tablet layout), at most 3840 × 2400. The cast's max box is the surface's own device pixels (`frameBox`), so
+  a narrow dock never receives, ships and decodes a frame twice its size. With two surfaces the larger decides (`pickSurface`).
+- *Timing:* the size of a surface the viewer has not seen yet — the dock opened, the Browser tab returned to, a handover between them, or
+  one that went away and came back — applies at once, with no debounce and no hold: nothing of it is on screen yet to protect (the
+  previous 2 s hold left a dock just opened, or the tab just returned to, on the old size for over two seconds and then jumped). A later
+  size (a surface already showing the page was resized) waits 150 ms for the resizing to settle (`VIEWPORT_DEBOUNCE_MS`), then — only
+  while a browser tool runs **on the viewed tab** — for at most `VIEWPORT_AGENT_HOLD_MS` (750 ms) more, checked every 50 ms, so a
+  relayout does not land inside that agent action (it can still land between two, and change what the next snapshot shows). A tool on
+  another tab holds nothing, so the agent's tab can be laid out again in the middle of one of its actions there. Sizes may arrive before
+  `watch` (one mount fires both) and are kept. Before any surface reports, the cast box is 2560 × 1800.
+- *The renderer's first size* (`useSurfaceSize(conversationId, stage, settled)`; BrowserView passes `settled = !!storedView`): a watch's
+  first `setViewport` goes out only once main's view is in the store (the tab strip is there or not) and the stage has held its size for
+  one animation frame, measured at that frame with a forced layout (computed style, content box — a ResizeObserver reports a frame late,
+  which is how a size from before the tab strip mounted used to go out first); with no animation frame (an occluded window) a floor of
+  `FIRST_SIZE_MAX_WAIT_MS` (100 ms) sends it anyway. So a watch starts with exactly one size, the right one. Later sizes 120 ms after the
+  last change (`SURFACE_RESIZE_DEBOUNCE_MS`), again when the zoom or the display changes, and `null` on unmount.
+
+**Frames.** Raw CDP `Page.startScreencast {format: 'jpeg', quality: 80, maxWidth, maxHeight (the box), everyNthFrame: 1}` on the VIEWED
+tab's driver only (not Playwright's `page.screencast`); an unviewed tab's frame, if any, is acked and dropped.
+- `Page.screencastFrameAck` goes out the moment a frame arrives, before any other work (Chrome sends the next frame only after the ack).
+- The frame's pixel size is read from the JPEG's SOF segment (`jpegSize`); the page area it shows from the frame's metadata
+  (`deviceWidth` / `deviceHeight`, in CSS px). Right after a resize Chrome can send one frame of the OLD layout labelled with the new size
+  (TF 5.14 [E]); a frame whose shape does not match its metadata (beyond max(2 px, 1 %)) is dropped and a prime is scheduled, since drawn
+  it would map the owner's clicks wrongly.
+- A new box restarts the cast (`stopScreencast`, then `startScreencast`): a second start alone does not reliably replace a frame already
+  encoded at the old box, and on a still page nothing else would.
+- **Throttle** (`Viewer.FrameThrottle`), leading and TRAILING: at most one frame per 16 ms (`FRAME_MIN_GAP_MS`, 60 fps) and 48 MB/s
+  (`FRAME_BYTES_PER_S`, burst `FRAME_BURST_BYTES` 8 MB); a frame that must wait replaces an older waiting one, with one timer for the
+  earliest moment it may go. The last frame is never lost, so a page that settles always shows its final state.
+- **Prime:** no frame 200 ms after a cast starts or its box changes (`PRIME_AFTER_MS`) → one `Page.captureScreenshot {jpeg, q80,
+  optimizeForSpeed}` as a frame (a still page never paints on its own; its viewport: the override, else `Page.getLayoutMetrics`). One
+  screenshot at a time; none while an agent screenshot of the tab runs (tried again every 50 ms; cast frames painted meanwhile are
+  dropped), and a size change waits for one in flight (**Layout size**).
+- **Capture mode** (a visible window's fallback for a minimised or covered window, not yet measured headful): on
+  `Page.screencastVisibilityChanged {visible: false}`, or when no screencast frame follows the owner's input within 300 ms
+  (`CAPTURE_MODE_AFTER_MS`, visible windows only), the driver polls `captureScreenshot`, one at a time: back to back (16 ms apart) while hot —
+  owner input in the last 2 s, the tab loading, or an agent tool on it — else once a second; it returns to the screencast on `visible: true`
+  or when a cast frame arrives. Headless tabs, including background ones, report visible and stream at full rate (TF 5.14 [E]). A visible
+  window's **background** tab sends nothing at all (measured, TF 5.14 [E]): **A visible window** below.
+- Each emitted frame gets `seq` + 1 (per conversation, never reset); the first after an attach sets `streaming` and sends the view.
+  `MUXCODE_BROWSER_STATS=1` logs, every 10 s per watched session, fps, KB per frame, MB/s and the captured share — numbers only.
+- **Renderer** (`BrowserSurface`, outside React): frames bypass the stores (`lib/browserFrames.ts`); a frame is dropped unless its tab is
+  the viewed one **in the store at receipt** (not a React ref a render late) and its `seq` is newer than the last drawn (`lastSeq` is
+  never reset: `seq` is per conversation). One frame decodes at a time (`createImageBitmap`, off the main thread) with one pending slot the
+  newest replaces, and draws on the next animation frame; the canvas backing store is the JPEG's size and its CSS box the frame's aspect
+  contained in the stage (1:1 on a Retina panel whenever the stage is at least 800 physical px wide). After a tab switch the old frame
+  stays, dimmed to 60 % with a small spinner, until the new tab's first frame; the skeleton shows only on a surface that never drew. The
+  canvas carries `data-viewport-width/-height`, `data-frame-seq`, `data-frames-drawn`, `data-frames-dropped` and `data-tab-id` for tests.
+- **Playwright's action pointer** (`page.screencast.showActions({cursor: 'pointer', duration: 300})`) is on the viewed tab only, while
+  watched: it draws where each agent action lands, never appears in the agent's own screenshots, and works without Playwright's own
+  screencast — but it holds each agent input action for the 300 ms it shows (TF 5.14 [E]: an agent click 22–35 ms unwatched, about
+  330 ms watched).
+
+**The viewed tab and follow** (B5).
+- The viewed tab: while following and the agent has a tab, the agent's — except that a jump waits until 1.5 s after the owner's last
+  pointer move over the page (`FOLLOW_HOVER_HOLD_MS`; a timer retries), so the page never moves from under an aimed click; otherwise the
+  owner's pick while open; otherwise the closed one's left neighbour, else its right one, else the newest, else none. Moving it stops the
+  old tab's cast (letting go of what the owner held there, and resetting the cursor) and starts the new one's.
+- Follow is on by default. It goes off on any owner input but a pointer move — a press or release, wheel, key, IME, clipboard, navigation,
+  opening, closing or picking a tab, the owner's own popup — and owner input on tab X makes X the viewed tab, so a follow jump landing
+  between the owner's aim and click can never send the click to a tab they are not looking at. It comes back on **only** through "Follow
+  Claude" (`setFollow(true)`, which jumps at once, ignoring the hover hold). There is no idle auto-resume: reading a page produces no
+  input, so a timer would pull the page away mid-read (DESIGN §6.14).
+- The agent's marker: `agentTabId` is `currentPage()`'s id, `agentActive` / `agentTool` its running tool. A follow jump happens whenever the
+  agent's current tab changes (`open_tab`, `select_tab`, an agent popup, a first `navigate`) or a tool begins; `runBrowserTool` never waits
+  for it. View changes the viewer makes go out at once; loading, title and begin / end churn are coalesced to one view per 50 ms.
+- Renderer: input carries the tab of the last drawn frame. One exception, while following is OFF and the drawn frame is not the viewed tab
+  (the owner just picked a chip, pressed + / ⌘T, closed a tab, or their popup opened): pointer input (presses, releases, moves, wheel)
+  goes nowhere until the picked tab draws (else the click would switch the view back, and a ⌘W right after it would close the wrong tab),
+  though a press still gives the page the keyboard (the sink is focused); keys, IME and the clipboard go to the picked (viewed) tab.
+  While following is ON nothing changes: after a follow jump whose first frame has not drawn, input goes to the tab still on screen, and
+  main views that tab again and stops following.
+- `openUserTab(id, input?)` (B7): the session's profile (`profileFor`), else `BROWSER_NO_PROFILE`; the input through
+  `browserAddressTarget`, else `BROWSER_ADDRESS_REFUSED` before anything starts; `contextFor` starts the profile's Chrome when needed
+  (headless unless Show window; the view says `starting`); `openTab({by: 'user'})` in the background; the tab is viewed with following off;
+  with an input it navigates there without waiting for the load. `closeUserTab` runs the page's `beforeunload`; the neighbour is viewed
+  when the tab really closes. `selectViewedTab` changes only what the surfaces show, never the agent's tab.
+
+**Input** (the owner's, B2).
+- **Order.** The IPC handler enqueues synchronously (no `await` before it), and each driver keeps an ordered queue. Chrome runs a
+  session's `Input.*` in order, so sends are pipelined, at most 8 in flight (`INPUT_IN_FLIGHT_MAX`); consecutive moves waiting in the queue
+  collapse into the latest. Presses, releases, keys and IME are never dropped for load. A key or IME event waits (is not pipelined) until
+  every mouse press and release sent before it has been handled by the page: the focus moves where a click lands only once the page has
+  handled it, and a key sent meanwhile goes to the old focus (measured, Chrome 153: the first letters typed right after a click into a
+  cross-site iframe were lost). A probe (the `<select>` ones) **gates** every later
+  event until it settles, at most 50 ms (`PROBE_TIMEOUT_MS`; a busy page then gets the event as it was). `idle()` resolves once everything
+  queued so far has been handled by the page (the clipboard waits for it). While the tab shows a JS dialog, input is dropped (`Input.*`
+  would stall until it closes); a dialog opening clears the queue (not the in-flight sends), and its closing releases held buttons and keys.
+- **Mouse.** `Input.dispatchMouseEvent` with `pointerType: 'mouse'`. A move's CDP `button` is derived from `buttons` (1 left, 2 right, 4
+  middle, 8 back, 16 forward): with `'none'` a held-button move selects nothing, so drag-select needs it (TF 5.14 [E]). A press first sends
+  a move when the pointer is elsewhere, then `mousePressed` with the OS click count (`detail`, 1..4: double-click selects a word, triple a
+  paragraph); held buttons are tracked. A left press with click count 1 is gated on the `<select>` probe (**Prompts**). The right button
+  travels as a press and release (the page's `contextmenu` fires; the canvas's own `contextmenu` is prevented). The mouse's back
+  and forward buttons navigate history on release, like Chrome, instead of being forwarded. Leaving the canvas without a held button sends
+  one move to (−1, −1) so the page's hover states end.
+- **Wheel.** `mouseWheel {x, y, deltaX, deltaY}`: the renderer turns `deltaMode` lines (40 px) and pages (the canvas height) into px and
+  scales them by the same ratio as a point, so the page moves under the fingers by as much as the trackpad did; wheel and moves are
+  coalesced per animation frame (with a 32 ms floor for a window that is not being painted). Ctrl + wheel (pinch) is forwarded as it is.
+- **Keys** (`keys.ts`, pure): `cdpKeyParams` → `Input.dispatchKeyEvent` with `key`, `code`, `windowsVirtualKeyCode`, `modifiers`,
+  `location`, `isKeypad` (location 3) and `autoRepeat`; a press with text is `keyDown` (`text` = `unmodifiedText`), without `rawKeyDown`;
+  text and commands only on a press. On macOS a key that comes over CDP runs the Mac's editing action only when the event names its
+  **command** (TF 5.14 [E]: ⌘A selects nothing without `selectAll`), so a press carries `commands` from `MAC_EDITING_COMMANDS` — a port of
+  playwright-core 1.63's `macEditingCommands` (Apache-2.0 notice in the file), text inserts and copy / cut / paste dropped — looked up by
+  "Shift+Control+Alt+Meta+<code>", where a key typing one ASCII letter uses that letter's code (so ⌘A is select-all on AZERTY and Dvorak
+  too): Backspace → `deleteBackward`, ⇧← → `moveLeftAndModifySelection`, ⌘A → `selectAll`, ⌘Z → `undo`, ⇧⌘Z → `redo`, ⌥⌫ →
+  `deleteWordBackward`. ⌘C / ⌘X / ⌘V never go as keys (the clipboard channel owns them). The renderer sends `text` "\r" for Enter (what
+  types a newline and submits a form) and the character for one printable key without ⌘ or ⌃ (⇧ capitals and ⌥ characters included).
+- **IME** (and the emoji picker, dictation, press-and-hold accents): composition update → `Input.imeSetComposition`, commit →
+  `Input.insertText` (real `beforeinput` / `input` events), cancel → an empty composition. Text that arrives without a key the page saw
+  (the sink's `insertText` / `insertReplacementText` input) is committed the same way.
+- **Drag and drop.** Drags are intercepted (no OS drag ever starts from a page); the owner's (a left button held) is mirrored with
+  `Input.dispatchDragEvent` — `dragEnter`, `dragOver` on moves, `drop` on release, `dragCancel` on Esc — like Playwright's own drag. Any
+  other intercepted drag is cancelled.
+- The renderer side (`BrowserSurface`, `browserInput.ts`): the page's keyboard focus is a visually hidden `<textarea>` (the "sink",
+  `data-browser-page`), placed where the owner last pressed so an IME's candidate window opens there. Being a textarea, type-to-focus, the
+  permission card's keys and Esc-back all stand down for it. Forwarded keys are prevented and stopped at the sink. macOS sends no keyup
+  for a key pressed while ⌘ is held, so the sink sends those keyups when ⌘ is released; blur releases every held key and button and
+  cancels a composition. Every send is fire-and-forget (`api.browser.input(…).catch(() => {})`), never through the store; the store turns
+  following off optimistically for anything but a move, and main's view is the truth.
+
+**Keyboard routing** (renderer, DESIGN §7). A key typed in the page goes, in order: nowhere if already prevented (an app shortcut ran in
+the capture phase) or part of an IME composition; to the browser's own commands (`browserCommandFor`: ⌘L and F6 / ⇧F6 the address bar,
+⌘R reload, ⌘⇧R hard reload, ⌘T new tab, ⌘W close the viewed tab, ⌘[ / ⌘] back / forward — scoped to a focused browser surface, a held
+⌘W / ⌘T / ⌘L acting once); to the clipboard channel (⌘C, ⌘X, ⌘V and ⌥⇧⌘V); left to MuxCode unprevented when it is one of the app's
+registry shortcuts other than ⌘[ / ⌘F / ⌘K, or a system combo (⌘Q, ⌘H, ⌥⌘H, ⌘M, ⇧⌘W, ⌃⌘F, ⌘`, ⌃⌘Space — Emoji & Symbols, whose picker
+then types into the page); else to the page (Esc, Tab, ↵, ⌘A, ⌘Z, ⌘B, F-keys …). The chrome (address bar, chips, buttons) runs the
+same commands from the section's bubble-phase `keydown`, and the section stops **every** Esc, so Esc on a chip or button never reaches the
+permission card's window listener (which would deny the pending tool) or R3's Back. `lib/shortcuts.ts`: `SURFACE_OWNED_SHORTCUTS`
+(`back`, anywhere in `[data-browser-surface]`) and `PAGE_OWNED_SHORTCUTS` (`back`, `search`, `palette`, inside `[data-browser-page]`) stand
+down in `handleShortcutEvent` **before** the key-repeat rule (as does the code editor's), or a held ⌘[ would be swallowed there.
+`lib/typeToFocus.ts` counts the whole `[data-browser-surface]` as a text field (the dock sits on the Chat tab, beside the composer), and a
+page's dialog card inside it is not a layer. `useEscapeToClose` stands down inside the surface. **Native menu backstops**
+(`lib/browserSurfaces.ts`: each mounted surface registers, `activeBrowserSurface()` is the one holding the focus): the renderer sees a
+keydown before the menu, and preventing it suppresses the menu's key equivalent, but a menu item can still fire (clicked, or a key
+equivalent anyway). `menuActions` `closeTab` with a focused surface closes its viewed tab — never the window — unless ⌘W ran there within
+500 ms; the sink's DOM `copy` / `cut` / `paste` events (the Edit menu) run the clipboard unless the key did within 500 ms; Edit › Undo /
+Redo reach the sink as `historyUndo` / `historyRedo` and become ⌘Z / ⇧⌘Z for the page. CDP keys never reach the NSMenu, so this path is
+checked by hand in a built app.
+
+**Clipboard** (`clipboard.ts`; the Mac's, never Chrome's: a headless Chrome's clipboard is its own, and tests must stay hermetic).
+Everything waits for the tab's queued input first (a double-click and an immediate ⌘C copy what it selected). The frame holding the focus
+(`focusedFrame`, out-of-process iframes included) is found **from the top down**: a document is asked only whether its own focused
+element is a frame element (`ACTIVE_IS_FRAME`), and a child frame is entered only when its parent says that element is the child's
+(`IS_ACTIVE_ELEMENT` on the child's `frameElement()`); at most 8 levels, 300 ms per question, else the frame reached so far. A frame is
+never asked whether it has the focus: `document.hasFocus()` is its own scripts' to redefine, and a lying cross-site frame would receive
+the Mac's clipboard on ⌘V or answer ⌘C with text of its choosing (measured on Chrome 153).
+- **⌘C / ⌘X:** the real ⌘-key press (raw, no command) so the page's keydown handlers see it; then a synthetic `ClipboardEvent` carrying
+  MuxCode's own `DataTransfer`, dispatched where Chrome would — a focused text field, else the element at the selection's start, else the
+  body (TF 5.14 [E]: Chrome 153 hands the page that DataTransfer and keeps what its handler sets). Prevented: what the handler set is
+  copied. Otherwise a text field's selected text (never a password field's), or the document selection as text and HTML (at most
+  2 000 000 characters). Something to copy → `writeClipboard({text, html?})`; nothing selected → the Mac's clipboard is untouched. A cut in
+  an editable field, not taken over by the page, then deletes the selection with Backspace (`deleteBackward`). The ⌘-key is released last.
+- **⌘V:** the Mac's clipboard (`readClipboard`: text and HTML) goes into a synthetic `paste` event; unless the page prevents it,
+  `Input.insertText` types the text (trusted input events). Text and HTML only: no images or files.
+- A tab showing a dialog is left alone. Failures are logged by error name only, never with page content.
+
+**Prompts** (native surfaces the screencast cannot show, drawn in MuxCode, answered through `browser.answer`; B8).
+- **JS dialogs** (alert, confirm, prompt, beforeunload): stored by `BrowserSession` with their origin (§5.19 **Per-session tabs**) and shown
+  on the tab as `prompt: {kind: 'dialog', …}`. The owner may answer any of them; a prompt accepted with no text keeps its default.
+  "No dialog is showing" / "already handled" are swallowed (Chrome closes a dialog itself when its page goes; the agent may have answered
+  first).
+- **The owner's file chooser:** `{kind: 'files', multiple}`; "Choose file…" opens MuxCode's own panel (`pickFiles`, a sheet on its
+  window) and sets the files; a second answer while that panel is open is ignored (one panel per prompt). The owner's pick may come from
+  anywhere on the Mac: the project-folder rule is the agent's (`upload_file`), not the owner's. Cancel drops the prompt.
+- **`<select>`** (single, size ≤ 1, enabled): its popup never reaches the screencast, and neither ↓ + ↵ nor a click where an option would be
+  changes it blind (TF 5.14 [E]). So a left press on one (probed at the point) — or Space, ↵, ↑, ↓ with no modifier, or ⌥↓, on a focused
+  one — is not dispatched: the element is focused (the one element `focus()` in `src/main/browser`, inside the page), and the prompt carries
+  its box, options (≤ 500, optgroups, disabled ones) and the selected index. Answering an index sets it and fires `input` and `change`
+  (only when it changed); `null` closes it. Owner input elsewhere on the tab, or a navigation, drops it.
+- **Not handled** (their popups stay invisible, and an outside click closes them): `<select multiple>` works natively (it is inline);
+  date / time / month / week fields take keyboard entry but their picker buttons open an invisible popup; colour pickers, datalist
+  suggestions, autofill, HTTP auth, permission bubbles, print preview. Downloads behave as before (Chrome's own folder).
+
+**Security** (the address bar's lead, DESIGN §6.14). Chrome's own verdict, never guessed from the URL: a certificate error keeps an https
+URL. Each driver enables `Security` (enabling sends the current state at once) and maps `Security.visibleSecurityStateChanged`'s
+`securityState` through `tabSecurity`: `secure` → `'secure'` (the lock), `insecure-broken` → `'broken'`, `insecure` and `neutral` →
+`'insecure'`, anything else (`unknown`) → undefined; `tabOf` puts the driver's verdict on the tab, so a tab nobody watches has none.
+Measured on Chrome 153 (TF 5.14 [E]): a self-signed https page is `insecure-broken` and its interstitial commits as
+`chrome-error://chromewebdata/` with the https address as `unreachableUrl`, which is the tab's URL (as Chrome's bar shows it; Playwright's
+`page.url()` gives the `chrome-error` one); `http://127.0.0.1` is `neutral`. The renderer's `notSecure(url, security)`: `'broken'`, or
+`'insecure'` on an https URL.
+
+**Crashes** ("Aw, Snap!"). A crashed tab sends no frame, so the view says so instead of keeping its last one: `BrowserTab.crashed`, from
+the session (Playwright's `crash`, heard while nothing watches too) and the driver (`Inspector.targetCrashed`), cleared by any main-frame
+navigation there. The owner's Reload goes through the viewer's own session (`Page.reload`; Playwright's page stays dead). When the page is
+back (`Inspector.targetReloadedAfterCrash`, or a main-frame navigation after a crash) the driver re-sends `Page.enable`,
+`Page.getFrameTree` and `setFocusEmulationEnabled` (a session attached while the tab was crashed had those wait, and they never took), then
+the size held meanwhile, then restarts the screencast with a frame at once: it does not come back by itself (TF 5.14 [E]). No size is ever
+set on a crashed tab (**Layout size**), so watching it again — the tab returned to, the dock opened on it — keeps Chrome up. Open: a
+resize sent in the instant between a renderer really crashing and MuxCode hearing of it could still reach it.
+
+**A visible window** (a profile with Show window on; DESIGN §6.14). The in-app browser is designed for a headless Chrome. Measured
+2026-09-25 on Chrome 153 with a visible window (TF 5.14 [E]): a never-activated background tab sends no screencast frame at all while
+viewed (0 in 1.5 s) — Chrome does not paint the background tabs of a visible window — and a page's JS dialog raised by the owner's click
+brings Chrome to the front. Show window stays, as a fallback for sites that refuse a headless browser, but the app says what it costs and
+makes leaving it one click. Nothing here ever activates a window or a tab (§5.19 **Focus**).
+- *Background tabs* (`TabDriver`, visible windows only): when a cast starts, its box changes, or Chrome says the tab went hidden, and in
+  the next `BACKGROUND_AFTER_MS` (1 s) the tab has sent no frame, cast or captured (a still page gets one from the prime by then, and a
+  minimised or covered window's front tab from its screenshots), the isolated world asks `document.visibilityState` (at most 300 ms; a tab
+  held by a dialog, or crashed, is never asked). 'hidden' sets `driver.background`, which `tabOf` carries as `BrowserTab.background`; any
+  frame of the tab, or `screencastVisibilityChanged {visible: true}`, clears it. The flag outlives the cast, so coming back to the tab shows
+  the placeholder at once. The renderer (`BrowserView`) lays `BackgroundTab` (`BrowserPrompts.tsx`) over the surface while the viewed tab
+  has it — "Chrome doesn't draw background tabs of a visible window." — instead of the previous tab's dimmed frame or nothing; the surface
+  stays mounted underneath, so the tab's first frame draws the moment the owner brings it to the front in Chrome's own window.
+- *The launch mode is the truth* (`AgentBrowser.status`): `windowVisible` is present for a running Chrome launched with a window, whatever
+  the stored `showWindow` says now, and `agentActive` while a browser tool runs for any session on the profile (`agentActiveOn`; a change
+  of it is sent as a `browser.status` event, once per busy / idle turn; every status sent resets what that turn is compared with, so a
+  session released or moved to another profile while its tool ran — whose `agentEnd` is then ignored — never leaves the profile marked
+  busy and the next busy turn unannounced). `browser.updateProfile` closes the Chrome for a `showWindow` change only when no tool runs on
+  it and it does not already run the new way (`launchedWithWindow`; §5.19 handlers table); otherwise that Chrome keeps its mode until it
+  next starts.
+- *The notice* (`WindowNotice`, `BrowserChrome.tsx`; the Browser tab and the dock — `compact`, its action inline — above the page): `windowNoticeMode(profile, status,
+  hiding)` — `'visible'` while the profile has Show window on (whether or not Chrome runs) or its Run hidden is in flight; `'next-start'` /
+  `'next-start-busy'` while Show window is off but the running Chrome was launched with a window (`status.windowVisible` present), busy
+  while `status.agentActive`. **Run hidden** is `browserStore.runHidden(profileId)` → `updateProfile(id, {showWindow: false})`; its spinner
+  holds the `'visible'` layout until main replies (its events come first), so the notice never flashes the next-start sentence while a
+  Chrome closes. **Restart Chrome now** (next-start only, never while a tool runs) is `stopProfile`: that Chrome and its tabs close, and it
+  starts headless when a page is next opened. × is `browserStore.dismissWindowNotice(conversationId)`: hidden for that session, the tab
+  and the dock alike, until MuxCode quits (`windowNoticeDismissed`, not stored).
+
+**Cursor.** 50 ms after the owner's pointer stops over the page (`CURSOR_TRAILING_MS`), one probe at a time, the isolated world asks the
+element under the point: its computed `cursor` when it is not `auto` (a `url(…)` list keeps its last keyword), else a link → `pointer`, a
+text field or selectable text under the point → `text`, else `default`. Main maps the answer through `BROWSER_CURSORS` (anything else is
+`default`) and sends `browser.cursor` only on a change and only for the viewed tab; the renderer sets it on the canvas for the drawn tab.
+
+**Favicons.** After a tab attaches and on each load, the isolated world lists its `<link rel~=icon>` (at most 20); `pickIcon` takes one near
+32 px (then 16, then the smallest at least 16, then the first), else the site's `/favicon.ico`. A page's own `data:image` icon is used as
+it is; an http(s) one is fetched by MuxCode **without the profile's cookies** (credentials omitted, 3 s, `image/*` only, at most 32 KB), so
+an icon behind a sign-in shows the globe. The page names the URL and MuxCode's main process fetches it, outside Chrome's rules for a public
+page reaching the local network, so an icon on this Mac or its network (`isLocalNetworkHost`: loopback, unspecified, private, CGNAT,
+link-local, IPv6 unique- / link-local and IPv4-mapped addresses, and names without a dot or ending in `.local`, `.localhost`, `.internal`,
+`.lan`, `.home.arpa`) is used only when the page itself is on the local network (`iconAllowed`, `allowLocal`). Redirects are not followed
+by `fetch` (`redirect: 'manual'`): each hop is checked the same way, at most 3. A public name that resolves to a local address is not caught
+(DNS is not asked). Results, failures included, sit in an LRU of 256 (icon URL, local-or-web) keys; icons never touch the disk, and a
+closed tab's icon is dropped with it. The icon
+goes to the renderer as a `data:` URL (its CSP allows `img-src data:`) in `browser.favicon`, only when it changed (a new watch sends every
+tab's again), never inside `browser.view`: up to 32 KB per tab on every loading change would be megabytes a second of IPC.
+
+**Activity** (B9). The toolbar's Browser chip and Browser tab must show that the agent is using the browser whenever the session is
+on screen, not only while its browser is watched. `BrowserActivity` is one session's: `tabs` (its own open tabs, the agent's and the
+owner's — not the profile's `status.tabs`, which counts other sessions'), `agentActive` / `agentTool`, `agentUrl` (the agent's current tab
+when it is an http(s) page) and `waiting` (a dialog or file chooser from the owner's own action waits on one of its tabs — the agent was
+told to wait for them, and nobody may be looking). Every session change (tabs, the current tab, a tool beginning or ending, a prompt, a
+main-frame navigation) schedules it; it goes out 50 ms later, trailing, and only when it differs from the last one sent — no watch needed,
+nothing sent while unchanged. `activities()` lists the non-idle sessions (bootstrap loads it once); releasing a session sends an idle
+one when its last was not.
+
+**Address bar** (`browserAddressTarget`, pure, `@shared`; main decides, the renderer uses it for the lead icon). The input is trimmed.
+Empty → nothing; `about:blank` → itself. With a scheme: http(s) → the parsed URL (spaces encoded); any other scheme (`javascript:`,
+`file:`, `data:`, `chrome:`, `view-source:`, `mailto:`, …) → refused, including "javascript: alert(1)" with spaces; a word and a colon in a
+phrase ("Note: tide tables") is a search. Without one: any whitespace → a Google search (`BROWSER_SEARCH_URL`); a host:port, `localhost`,
+`*.localhost`, a dotted-quad IPv4, an `[IPv6]` or a dotted host whose last label is 2–63 letters (or `xn--…`), optionally followed by
+`/ ? #` → a URL, `http://` on loopback and `https://` otherwise; anything else → a search. The loopback and host:port rules are the same
+functions `browserTools`' `webUrl` uses. The renderer keeps what was submitted in the bar while it loads, until the tab's URL changes, its
+load ends or fails after it started, or 5 s pass without it starting (`ADDRESS_PENDING_START_MS`, `BrowserChrome.tsx`); Esc restores the
+tab's URL (DESIGN §6.14). Navigation is raw CDP and never waits: a URL is `Page.navigate` sent unawaited (a `beforeunload`
+prompt can hold its reply; a network error shows Chrome's error page), back / forward `Page.navigateToHistoryEntry`, reload `Page.reload
+{ignoreCache: hard}`, stop `Page.stopLoading` (an unwatched tab has no driver: Playwright's `goto` / `goBack` / `goForward` / `reload`
+with `waitUntil: 'commit'`, unawaited). An owner navigation of the agent's current tab adds a notice for the agent.
+
+**Never remote.** Every channel above is `never` in the policy table (`NEVER.browserWindow` for watch / unwatch,
+`NEVER.browserControl` "The in-app browser is used at your Mac: its pages are signed in to your sites." for the other ten), and
+`coalesce.ts` drops `browser.view`, `browser.frame`, `browser.cursor`, `browser.favicon` and `browser.activity` before a paired device —
+activity too, since it names the site the agent is on (REMOTE.md §1.4). `PROTOCOL_VERSION` did not change.
+
+**No focus theft** (B6): §5.19 **Focus** holds for every piece here — tabs only from background `Target.createTarget`, no target
+activation or bring-to-front anywhere, choosers and drags intercepted. What MuxCode cannot prevent in a VISIBLE Chrome: a page opening a
+tab (now also from the owner's click), a page's JS dialog (measured 2026-09-25: an `alert()` from the owner's click raised Chrome, TF
+5.14), or a page calling `window.focus()` / `requestFullscreen()` after the owner's gesture. Headless is immune.
+
+**Measured** (TF 5.14 [E]; Apple M4 Max, display scale 2, Chrome 153.0.8010.53 headless, local pages, `tests/integration/browser/
+interactive.test.ts`): the owner's press → the next emitted frame on a page whose `mousedown` repaints, p50 12.0–13.9 ms and p95
+14.2–28 ms over six runs of ten presses, and p50 17.1 ms, p95 19.2 ms in a later run after the review fixes (target < 100 ms); a CSS
+animation streams 60 fps at 2000 × 1400, about 17 KB a frame and 1.05 MB/s.
+E2E journey 20 measures press → changed pixel in the renderer (median of nine, asserted < 150 ms; target 100) and the drawn frame rate
+(at least 30 a second on the animated page), both asserted only while the window is visible. Step 12c: while the fake CLI's agent scrolls
+and screenshots its tab (following on), the owner leaves the Browser tab and comes back ten times (away 120 ms–1 s, so both the grace and a
+real unwatch are covered), then hands the page between the tab and the dock six times; each time the surface must draw the page at its
+stage's own size (the frame's CSS viewport, `clampViewport` of the stage) within 500 ms and still be there 300 ms later, the first frame
+after a return already at it (no frame at any other size), and after each return the page's own `innerWidth × innerHeight` (in its
+title) must say the same (measured over two runs: returns 20–216 ms, handovers 51–109 ms). Steps 15b and 15c: a self-signed https page (openssl, for the run) shows "Not secure" and no lock
+in the tab and the dock; a tab crashed with `Page.crash` shows the crashed state, survives leaving and coming back and the dock watching it
+with Chrome still running, and Reload brings it back at the stage's size with frames streaming. And it records every CDP command main sends
+from launch (`recordBrowserCdp` in `tests/e2e/support/harness.ts`: names, counts and each new tab's `background` flag, never parameters)
+to assert no `Target.activateTarget` / `Page.bringToFront` and only background tabs. Calls playwright-core makes internally are not
+recorded; in 1.63 only its recorder and inspector bring a page to the front. Visible-window behaviour, measured 2026-09-25 with
+`tests/live/browserHeadful.test.ts` (`MUXCODE_LIVE=1`, the owner present, Chrome 153): watching, the owner's click and typing, their new
+tab, navigating and closing a tab left the front app alone; a background tab sent no frame in 1.5 s; the owner's click on a page's
+`alert()` brought Chrome to the front (**A visible window** above). The test now records that dialog as known Chrome behaviour (not
+asserted), dismisses it, brings the owner's app back, and goes on to a minimised window's front tab, an override larger than the window,
+a right click and injected ⌘S / ⌘P / ⌘W / ⌘Q — those are not measured yet, and capture mode is the designed fallback for the first.
 
 ---
 
@@ -3719,7 +4544,7 @@ Views and routes (hash router):
 | `#/w/<projectId>` | Workspace overview (its sessions, git summary, default account) | A `J0H63` pattern |
 | `#/s/<conversationId>[/<tab>]` | Active session: tabs `chat` · `files` · `git` · `tasks` · `agents` · `terminal` · `browser` (⌘1 chat … ⌘4 tasks; Terminal keeps ⌘5, Agents is ⌘6, Browser is ⌘7), right panel Changes + commit + terminal dock | A `SrMh4`, B `smqda` |
 | `#/s/<conversationId>/handoff/<toAccountId>` | Continue with another account (full history · summary · clean) | A `LRtDc` |
-| `#/mission` | Mission Control board | C `HnVxs` |
+| `#/mission` | Mission Control: **Inbox** (default) \| Board. `?view=inbox\|board` overrides the remembered view for one visit; `?select=<conversationId>` picks the inbox's first selection | C `HnVxs`, DESIGN §6.8 |
 | `#/accounts` | Accounts management | C `GGacX`, B `SPkXQ` |
 | `#/routines` | Routines: scheduled prompts, each run a new session (§5.17); the Routines tab | (design language, DESIGN §6.11) |
 | `#/routines/runs` | Routines page, Runs tab: every routine's runs, whatever the project (§5.17) | (design language, DESIGN §6.11) |
@@ -3795,9 +4620,12 @@ Renderer data rules (v2):
 ### 6.1 Renderer foundation (`renderer-foundation`)
 
 Query params live after `?` inside the hash: `mock=<scenario>` forces the mock backend even inside Electron, `theme=light|dark` overrides the
-theme (screenshots), `latency=<ms>` slows every mock call. `navigate()` keeps `mock` and `theme`. Mock scenarios: `default` (the design state:
+theme (screenshots), `latency=<ms>` slows every mock call, `agents=crowd` gives the main mock session a 30-agent workflow as well
+(`MockMuxOptions.agents`; the Agents views' stress case). `navigate()` keeps `mock` and `theme`. Mock scenarios: `default` (the design state:
 claude-work limited on "Carer home layout pass"), `limited` (claude and claude-work limited), `near-limit`, `disconnected` (claude-work signed
-out), `empty` (one account, no workspaces), `onboarding` (nothing imported, `onboardingComplete: false`), `running` (the main session runs a tool).
+out), `empty` (one account, no workspaces), `onboarding` (nothing imported, `onboardingComplete: false`), `running` (the main session runs a tool),
+`plan` (the main session paused on an ExitPlanMode request, bypass enabled), `inbox` (Mission Control's inbox story, `mock/inboxScenario.ts`:
+nine sessions, five of which need the owner).
 Onboarding QA knobs (`mock/setupMock.ts`, read once at load): `scan=many` (six candidates covering every status + an orphaned keychain item),
 `scan=none`, `scan=error`, `scan=slow`; `login=error` (sign-ins fail), `login=manual` (completes only after a pasted code; `bad…` is rejected).
 Like AccountService, the mock rejects an import selection with an invalid or clashing alias (changing nothing) and a second relogin while one runs for that account.
@@ -3807,11 +4635,16 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | `lib/api.ts` | `api` (window.mux or the mock), `hasBridge`, `isMock`, `mockScenario`, `errorMessage(err)` |
 | `lib/router.ts` | `Route` union + `SessionTab` + `RoutinesTab` (`'runs'`: `{ name: 'routines'; tab?: RoutinesTab }`, `#/routines/<other>` is notFound), `parseHash`, `formatRoute`, `navigate(route, { replace?, query? })`, `subscribeLocation`, `readLocation` |
 | `lib/events.ts` | the single `api.onEvent` subscription: `onMuxEvent(cb)`, `onMuxEventType(type, cb)` (use these, never `api.onEvent`) |
-| `lib/shortcuts.ts` | DESIGN §7 registry: `SHORTCUTS`, `shortcutGlyph(id)`, `useShortcut(id, handler)` / `registerShortcutHandler` (LIFO override; return `false` to fall through; a throwing handler is logged and falls through), `installGlobalShortcuts`. Every entry is a ⌘-combo (fires in text inputs too); keys match by the typed Latin character, by physical `code` only for other layouts; while `signIn` is open the default actions pause (event not prevented). R3: `back` (⌘[) → `goBack()`; ⌘O on Mission Control goes back instead of re-opening it; `handleBackEscape(e)` (bubble-phase listener) goes back on `BACK_ROUTES` when no overlay, focused input/terminal, open dialog/menu/listbox or already-prevented Esc. ⌘J on a session (not its Terminal tab) whose right panel is hidden reveals the panel with the dock open; otherwise it toggles `terminalOpen`. ⌘⇧N: route project, else the selection, else `mostRecentProjectId`. Integration: `runShortcut(id, e?)` (view overrides → sign-in pause → default; handlers get `undefined` when the menu triggered it); `MENU_OWNED_SHORTCUTS` (palette, switcher, newSession, newWorkspace, terminal, rightPanel, mission, settings, zoomIn, zoomOut, zoomReset = every `MENU_ACCELERATORS` action that maps to a registry shortcut, `closeTab` being the menu's own; kept equal by a test) pass through `handleShortcutEvent` untouched once `setNativeMenuShortcuts(true)` (bootstrap, with the Electron bridge), except their key repeats, which are swallowed. Zoom (⌘+ / ⌘− / ⌘0 → `appStore.stepUiScale(±1)` / `setUiScale(DEFAULT_UI_SCALE)`): `KeyCombo` gained `keys` (extra characters), `codes` (extra physical codes, for the numpad) and `anyShift`, because ⌘+ is typed as ⌘⇧= — only the zoom combos tolerate shift, and `REGISTRY_KEY_RE` widened to `/^[a-z0-9,[+=_-]$/` so `+`, `=`, `-` and `_` match by character like the rest. No layout-guessed codes (⌘] on QWERTZ, ⌘/ on AZERTY would then zoom). `REPEATABLE_SHORTCUTS` (zoomIn, zoomOut) lets a held key keep stepping instead of being swallowed after the first press; `stepZoom` clamps at the ends, and a step that changes nothing writes nothing at all |
-| `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id: settings, newSession, newProject → newWorkspace, toggleRightPanel → rightPanel, toggleTerminal → terminal, missionControl → mission, commandPalette → palette, switchAccount → switcher, and `zoomIn` / `zoomOut` / `zoomReset` → the shortcut ids of the same name), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, `toggleSidebar`, `toggleTheme`, `interruptSession` (session/handoff route), `renameSession` → `uiStore.requestRename`, `closeTab` → the Files tab's active file (`editorStore.requestClose`, which asks about unsaved edits) or `window.close()`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
+| `lib/shortcuts.ts` | DESIGN §7 registry: `SHORTCUTS`, `shortcutGlyph(id)`, `useShortcut(id, handler)` / `registerShortcutHandler` (LIFO override; return `false` to fall through; a throwing handler is logged and falls through), `installGlobalShortcuts`. Every entry is a ⌘-combo (fires in text inputs too); keys match by the typed Latin character, by physical `code` only for other layouts; while `signIn` is open the default actions pause (event not prevented). R3: `back` (⌘[) → `goBack()`; ⌘O on Mission Control goes back instead of re-opening it; `handleBackEscape(e)` (bubble-phase listener) goes back on `BACK_ROUTES` when no overlay, focused input/terminal, open dialog/menu/listbox or already-prevented Esc. ⌘J on a session (not its Terminal tab) whose right panel is hidden reveals the panel with the dock open; otherwise it toggles `terminalOpen`. ⌘⇧N: route project, else the selection, else `mostRecentProjectId`. Integration: `runShortcut(id, e?)` (view overrides → sign-in pause → default; handlers get `undefined` when the menu triggered it); `MENU_OWNED_SHORTCUTS` (palette, switcher, newSession, newWorkspace, terminal, rightPanel, mission, settings, zoomIn, zoomOut, zoomReset = every `MENU_ACCELERATORS` action that maps to a registry shortcut, `closeTab` being the menu's own; kept equal by a test) pass through `handleShortcutEvent` untouched once `setNativeMenuShortcuts(true)` (bootstrap, with the Electron bridge), except their key repeats, which are swallowed. Zoom (⌘+ / ⌘− / ⌘0 → `appStore.stepUiScale(±1)` / `setUiScale(DEFAULT_UI_SCALE)`): `KeyCombo` gained `keys` (extra characters), `codes` (extra physical codes, for the numpad) and `anyShift`, because ⌘+ is typed as ⌘⇧= — only the zoom combos tolerate shift, and `REGISTRY_KEY_RE` widened to `/^[a-z0-9,[+=_-]$/` so `+`, `=`, `-` and `_` match by character like the rest. No layout-guessed codes (⌘] on QWERTZ, ⌘/ on AZERTY would then zoom). `REPEATABLE_SHORTCUTS` (zoomIn, zoomOut) lets a held key keep stepping instead of being swallowed after the first press; `stepZoom` clamps at the ends, and a step that changes nothing writes nothing at all. Exports `EDITABLE_SELECTOR`, `INLINE_LISTBOX_ATTR` (`data-inline-listbox`) and `OPEN_LAYER_SELECTOR` (dialog, alertdialog, menu, a listbox without that attribute), which R3 Esc-back and type to focus share. The in-app browser (§5.19a): `BROWSER_SURFACE_ATTR` (`data-browser-surface`, its section) and `BROWSER_PAGE_ATTR` (`data-browser-page`, the page's keyboard sink), `inBrowserSurface(t)` / `inBrowserPage(t)`, `SURFACE_OWNED_SHORTCUTS` (`back`: ⌘[ is the browser's Back anywhere in the section) and `PAGE_OWNED_SHORTCUTS` (`back`, `search`, `palette`: ⌘[, ⌘F and ⌘K are the page's while it has the keyboard). `handleShortcutEvent` stands down for these — and for the code editor's `EDITOR_OWNED_SHORTCUTS` — **before** its key-repeat rule, so a held ⌘[ or ⌘F still reaches the page or Monaco |
+| `lib/fileDrop.ts` | Pure, over a drag's `DataTransfer` (§6 "The Chat tab as one surface"): `INTERNAL_DRAG_TYPE` (`application/x-muxcode-internal`), `isFileDrag`, `isInternalDrag`, `isUploadDrag` (files from outside the app only), `dragFileCount`, `dropLabel(count?)`, `pastedFiles(clipboardData)` (the files of a paste with no text) |
+| `lib/dropGuard.ts` | `installDropGuard(target = document)` (bootstrap): cancels every unhandled `dragover` / `drop` so a stray drop never navigates (text into a text field keeps its default), and `tagInternalDrag` on every `dragstart` (capture) so a drag that starts in the window is never taken for an upload; returns the uninstall |
+| `lib/typeToFocus.ts` | Pure predicates `isTypeToFocusKey`, `typeToFocusTarget`, `typeToFocusLayerOpen`, `shouldTypeToFocus`, the selectors `TYPE_TO_FOCUS_EDITABLE` / `TYPE_TO_FOCUS_TYPEAHEAD`, and `useTypeToFocus(enabled, focus)` (a bubble-phase window `keydown`; `ChatSurface` is its one caller) — DESIGN §7 Type to focus. `TYPE_TO_FOCUS_EDITABLE` includes the whole `[data-browser-surface]` (the browser dock sits on the Chat tab: a key typed in its page, address bar or buttons is the browser's), and a non-modal (`aria-modal="false"`) layer inside a browser surface — a page's dialog card — does not count as an open layer, like the permission card in the chat column |
+| `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id: settings, newSession, newProject → newWorkspace, toggleRightPanel → rightPanel, toggleTerminal → terminal, missionControl → mission, commandPalette → palette, switchAccount → switcher, and `zoomIn` / `zoomOut` / `zoomReset` → the shortcut ids of the same name), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, `toggleSidebar`, `toggleTheme`, `interruptSession` (session/handoff route), `renameSession` → `uiStore.requestRename`, `closeTab` → with the keyboard in an in-app browser (`activeBrowserSurface()`), its viewed tab — never the window — unless ⌘W already ran there within 500 ms (§5.19a, the native menu's backstop); else the Files tab's active file (`editorStore.requestClose`, which asks about unsaved edits) or `window.close()`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
 | `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else family + `[1m]` suffix, else family), `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), `DEFAULT_MODEL_VALUE` |
 | `lib/back.ts` | R3: `goBack()` = `uiStore.back(routeUsable)`; `routeUsable(route)` (false for a session no longer in `summaries` or a removed project, once those lists loaded); `backTarget()` (the route goBack opens, undefined = home) |
-| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)` |
+| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)`. `browser.frame` and `browser.cursor` go past the stores to `lib/browserFrames.ts`; `browser.view`, `browser.favicon` and `browser.activity` to `browserStore` (`applyView` / `applyFavicon` / `applyActivity`) |
+| `lib/browserFrames.ts` | The in-app browser's frames and page cursor (§5.19a), deliberately NOT a store (up to 60 frames a second through zustand would re-render the session on each): `onBrowserFrame(conversationId, cb)` / `pushBrowserFrame`, `onBrowserCursor(conversationId, cb)` / `pushBrowserCursor`; the surface paints the canvas and sets its cursor itself |
+| `lib/browserSurfaces.ts` | The mounted browser surfaces (§5.19a): `registerBrowserSurface(el, run)` → `{ handle, unregister }` (`handle.run(command)`, `noteRan(action)`, `ranRecently(action, ms)`), `activeBrowserSurface()` (the one containing `document.activeElement`), `BrowserCommand` (`focusAddress` · `reload` · `hardReload` · `newTab` · `closeTab` · `back` · `forward`). The native menu's Close Tab and the sink's Edit-menu clipboard events use it to act once, never twice within 500 ms of the key |
 | `lib/format.ts`, `lib/diff.ts`, `lib/highlight.ts`, `lib/accountColor.ts`, `lib/cn.ts` | display formatters (`timeAgo`, `formatLineStats`, …; `formatResetTime` / `formatDuration` / `formatPct` delegate to `shared/usage/format`, `windowPct(w, now)` = `effectiveUsedPct`), patch/string diff rows (hunks read by their declared line counts; the patch parser itself is `@shared/diff`, only `diffStrings` needs the `diff` package), lazy shiki tokens (CodeBlock skips > `MAX_HIGHLIGHT_CHARS`), account tints, `cn` |
 | `state/appStore.ts` | `appInfo`, `settings`, `updateSettings`, resolved `theme`, `toggleTheme`, `setUiScale(scale)` / `stepUiScale(±1)` (both snap through `nearestZoomStep`; a step at either end of the ladder writes nothing), `notices` / `pushNotice` / `dismissNotice` |
 | `state/accountsStore.ts` | `accounts`, `loginAttempts` (login.changed), `refresh(id?)`, `setDefault(id \| null)`, `update`; `useAccount(id)` |
@@ -3819,7 +4652,7 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | `state/setupStore.ts` (renderer-onboarding) | `useSetupStore` (step `discover → import → connect`, `startScan({ force? })`, per-candidate `drafts {alias, import}` (a rescan keeps only the fields the user `edited`), `importSelected`, `importOne` (both no-ops while `importing`), `finish` → `setup.completeOnboarding` + settings), `useSignInStore` (SignInDialog flow `intro → waiting → naming → success`, `error`; subscribes to `login.changed` itself and applies only the current attempt's events, never moving it backwards or dropping a known URL; one `beginLogin` at a time; the dialog cancels a running attempt when closed, re-targeted or unmounted; an alias line is installed only when the checkbox is on, `offerShellAliases` is set and a preview of the alias being saved says it is not defined yet), **resume** (additive; nothing in either store advances or closes a step by itself: only user actions and the dialog's `open`/`reloginAccountId`/`namingAccountId` props change it): `useSetupStore` mirrors `step`, `scan`, `scanRevealed` (DiscoveryStep's checkmarks were shown once; `markScanRevealed`), `drafts`, `edited` and `advancedOpen` into sessionStorage `ONBOARDING_STORAGE_KEY` (`muxcode.onboarding`, try/catch; removed at the start of the flow and after `finish`) and starts from it, so a renderer reload resumes at the same step without a rescan or a second reveal (`parseOnboardingSnapshot` / `readOnboardingSnapshot` / `writeOnboardingSnapshot`: lenient, `import` without a scan falls back to `discover`, drafts only for that scan's candidates); `useSignInStore.reset({ namingAccountId })` opens straight at Name this account for a connected account, `saveName` calls `accounts.confirmNaming` when the alias stayed the same, `skipNaming()` (Skip, or closing on that step) keeps the proposal through `accounts.confirmNaming` (optimistic, never throws); `pendingNamingAccount(accounts)` is the first `needsNaming` account the step was not shown for in this page load (`resetNamingPrompts()` for tests), which OnboardingView opens with `openSignIn({ namingAccountId })` whenever no sign-in dialog is open, pure `validateAlias(alias, taken)`, `emailHintError(hint)` (mirrors main's `isValidEmailHint`), `defaultImport` / `importDefaults`, `draftErrors`, `originLabel`, `candidateStatus`, `stepForLogin`, `tildify` |
 | `state/routinesStore.ts` | `routines` (`routines.changed` → `applyRoutines`), `status`, `load()`, `create` / `update` / `remove` / `runNow` (each failure is an error notice and resolves `undefined` / `false`; a skipped or failed Run now adds a warn notice with the reason), `runsFilter` / `setRunsFilter(routineId \| undefined)` (the Runs tab's routine filter; kept in the store so it survives Back) |
 | `state/projectsStore.ts` | `projects`, `summaries`, `recentRepos`, `activity` (projects/summaries/activity/conversation events), `status` + `errors` per resource, `selectedProjectId` / `selectedConversationId` (from the route); `groupSummariesByProject`, `useProject`, `useSummary` |
-| `state/uiStore.ts` | `route`, R3 back stack (`backStack` (previous routes, oldest first, `BACK_STACK_MAX` 20; `setLocation` records the previous route except onboarding/notFound, a route equal to it, tab changes inside one session and switches between the Routines page's two tabs), `canGoBack`, `previousSessionId`, `back(usable?)` (pops to the newest usable route that differs from the current one, else home; the resulting location change does not push), `BACK_ROUTES` mission/accounts/routines/settings), `commitFocusRequest` / `focusCommitMessage()` (palette "Commit changes"), `renameRequest` / `requestRename(conversationId)` (menu Session › Rename…: the session header's title starts editing), overlays (`paletteOpen`, `switcher {conversationId?}`, `signIn {reloginAccountId?, namingAccountId?}`, `newSession {projectId?}`, `newWorkspaceOpen`; palette / switcher / New session / New workspace replace each other, sign-in closes the first three and stacks over New workspace), `sidebarOpen`, `rightPanelOpen` (+ `selectRightPanelVisible`: auto-hidden < 1180 px), `terminalOpen` / `terminalHeight`, `searchFocusRequest` (⌘F), `setSessionTab`; R2 pane sizes: `sidebarWidth` / `setSidebarWidth(w, persist?)`, `rightPanelWidth` / `setRightPanelWidth(w, persist?)`, `setTerminalHeight(h, persist?)` (preferences clamped to `PANE_SIZES`, persisted as `muxcode.pane.<key>`), `PANE_SIZES` (`sidebar` 200–420/248 collapse < 160, `rightPanel` 280–640/360 hide < 220, `terminalDock` 120–75 %/336, `listPreview` 220–520/300), `MAIN_MIN_WIDTH` 520, `paneStorageKey` / `readPaneSize` / `writePaneSize` (try/catch) |
+| `state/uiStore.ts` | `route`, R3 back stack (`backStack` (previous routes, oldest first, `BACK_STACK_MAX` 20; `setLocation` records the previous route except onboarding/notFound, a route equal to it, tab changes inside one session and switches between the Routines page's two tabs), `canGoBack`, `previousSessionId`, `back(usable?)` (pops to the newest usable route that differs from the current one, else home; the resulting location change does not push), `BACK_ROUTES` mission/accounts/routines/settings), `commitFocusRequest` / `focusCommitMessage()` (palette "Commit changes"), `renameRequest` / `requestRename(conversationId)` (menu Session › Rename…: the session header's title starts editing), overlays (`paletteOpen`, `switcher {conversationId?}`, `signIn {reloginAccountId?, namingAccountId?}`, `newSession {projectId?}`, `newWorkspaceOpen`; palette / switcher / New session / New workspace replace each other, sign-in closes the first three and stacks over New workspace), `sidebarOpen`, `rightPanelOpen` (+ `selectRightPanelVisible`: auto-hidden < 1180 px), `terminalOpen` / `terminalHeight`, `searchFocusRequest` (⌘F), `setSessionTab`; R2 pane sizes: `sidebarWidth` / `setSidebarWidth(w, persist?)`, `rightPanelWidth` / `setRightPanelWidth(w, persist?)`, `setTerminalHeight(h, persist?)` (preferences clamped to `PANE_SIZES`, persisted as `muxcode.pane.<key>`), `PANE_SIZES` (`sidebar` 200–420/248 collapse < 160, `rightPanel` 280–640/360 hide < 220, `terminalDock` 120–75 %/336, `browserDock` 180–75 %/300 (the in-app browser's header, toolbar and a usable page), `listPreview` 220–520/300), `MAIN_MIN_WIDTH` 520, `paneStorageKey` / `readPaneSize` / `writePaneSize` (try/catch) |
 | `components/ui/*` | DESIGN §4 primitives (barrel `components/ui/index.ts`); `#/gallery` shows every one and its states. `Dialog` passes `onEscapeKeyDown` / `onPointerDownOutside` / `onInteractOutside` / `onCloseAutoFocus` through to Radix (the switcher's inline rename keeps the modal open on Esc; the sign-in dialog ignores background clicks while waiting and on Name this account; with no Radix trigger, closing would leave focus on <body>, so the routine dialog's stacked New project uses `onCloseAutoFocus` to hand focus back to its Project select). `SelectOption` takes an optional `group` (consecutive options with the same group sit under one section label, with a separator between runs) and `onSelect` (an action row: choosing it from the open list runs `onSelect`, never `onValueChange`, and never becomes the value; Radix typeahead on the closed trigger never runs an action and leaves the value unchanged; a Select with actions is always controlled, and closing it after an action that moved focus elsewhere does not pull focus back to its trigger). `SelectProps.triggerRef?: Ref<HTMLButtonElement>` exposes the trigger button (the routine dialog focuses its Project select through it); options without either render as before |
 | `components/layout/*` | `BackButton {className?}` (R3 "← Back to <session title>" / "Back to Mission Control|Accounts|Routines|Settings" / "Back to sessions", tooltip with esc and ⌘[; on Mission Control's toolbar, Accounts and Settings), `AppShell {sidebar?, rightPanel?, titleCenter?, titleBar?}` (resizable side panes, see below), `TitleBar {center?, variant?, right?, sidebarToggle?, rightPanelToggle?}` (R1: no project selector, no connection status), `TitleBarSessionTitle` (default centre: "<session title> · <project>" in text-3 for session/handoff routes), `TitleBarCenter` (a view replaces the title-bar centre while mounted), `ResizablePanes` (`SplitPane`, `ResizeHandle`, `paneRange`, `HANDLE_PX`), `shellLayout` (`computeShellLayout`), `Placeholder` |
 | `components/ui/ResizeHandle.tsx` | R2 handle: 1 px `border` line, 6 px hit area, col-/row-resize cursor, `primary` 40 % on hover/drag, double-click reset, `role="separator"` with `aria-valuenow/min/max`, arrows ±10 px, Home/End; pointer capture, one update per animation frame, no text selection while dragging |
@@ -3882,28 +4715,163 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - The transcript grouping is pure and reusable: `components/session/chat/blocks.ts` (`buildTranscript(items) → { blocks, children }`), `chat/toolInfo.ts` (tool verb/target/meta, `editHunks` from `structuredPatch` (line counts recounted from the lines) or the input, cached per item, a replacement hunk past `MAX_DIFF_EDITS` 1 500 line edits; `bashOutput` and `stripAnsi`), `chat/mentions.ts` (`composePrompt`: the composer sends file chips as a trailing line of `@path` mentions, quoted when the path has spaces; `parsePrompt` turns that line back into chips; an unquoted mention runs to the next whitespace, like the CLI's).
   - Rendering limits: Bash output shows 12 lines / 2 000 chars collapsed and 64 000 chars expanded (Copy output copies all); a streaming text block re-renders its markdown at most every `clamp(chars / 200, 16, 200)` ms and highlights code once committed.
   - The Git tab reads `?file=<repo-relative path>` from the route to preselect a file, and reuses `panels/CommitBox` under its list.
-- **Background work / Agents tab (renderer-session, additive; §5.8 · TF 5.8, DESIGN §6.1).**
-  - `state/backgroundStore.ts` (zustand): subscribes once via `onMuxEventType('session.background', …)` (`lib/events.ts`, never
-    `api.onEvent`) and holds `tasks` per `conversationId` with **replace** semantics; selectors `tasks(convId)` and `runningCount(convId)`
-    (status `queued`|`running`|`paused` and `background !== false`). It fetches `conversations.backgroundTasks(id)` on first use of a session
-    and lets later `session.background` events replace it; `stop(convId, taskId)` calls `conversations.stopBackgroundTask` (optimistic, restored on failure).
+- **Background work / Agents tab (renderer-session, additive; §5.8 · §5.8e · TF 5.8, DESIGN §6.1).**
+  - `state/backgroundStore.ts` (zustand): `byConv[conversationId]` holds the tasks with **replace** semantics, fed by `session.background`
+    through one `onMuxEvent` subscription (`lib/events.ts`, never `api.onEvent`; `ensureBackgroundEvents` subscribes once and
+    `applyBackgroundEvent` picks the event out). `ensure(conv)` subscribes and fetches `conversations.backgroundTasks` once per session
+    (`requested`); `refresh(conv)` fetches again (best effort: a failure is logged, the event stream stays the source). `stop(conv, taskId)`
+    calls `conversations.stopBackgroundTask` and is **not** optimistic — the list changes when main's next `session.background` says so; a
+    failure pushes the error notice "Couldn't stop the task" and rethrows. Selectors `useBackgroundTasks(conv)`, `useBackgroundCounts(conv)`
+    (`backgroundCounts`: running = live and backgrounded, total = non-ambient) and `useBackgroundRunningCount(conv)` (the tab badge).
   - `lib/router.ts`: `'agents'` is added to `SESSION_TABS` **after `'tasks'`, before `'terminal'`** (visual order). The numeric tab
     shortcuts keep Terminal on ⌘5 (unchanged muscle memory) and bind the Agents tab to **⌘6** (`lib/shortcuts.ts` `tabTerminal` '5',
     `tabAgents` '6'). `SessionToolbar` adds `agents` to `TAB_META` (label "Agents", a lucide icon e.g. `Bot`/`Workflow`) and to `counts`
-    (`agents: runningCount(convId)`).
-  - `session/AgentsTab` + `session/agents/*` (NEW, renderer-session): **Running** and **Finished** (collapsed) groups. An agent row shows the
-    kind icon, title, mono meta (`agentType · model · elapsed · tokens · tool uses`), a last-activity line, a worktree branch chip, and (live
-    chat only) a **Stop** button with a confirm. A workflow row shows `name` + description + "12/20 agents · 3 running" and expands to phases
-    then agent rows with state dots (queued / running / done / cached / error); an agent row opens a **read-only transcript drawer**
-    (`conversations.agentTranscript`, rendered by the existing ChatItem renderers, paged/capped). Terminal/external (disk-only) tasks are
-    read-only with the hint "stop from the terminal with /tasks"; an `ended` task shows "Ended (process exited)".
+    (`useBackgroundRunningCount(convId)`).
+  - **`session/agents/AgentsTab {conversationId, account?, model?}`** (SessionView passes the session account and `live?.model ??
+    conversation.model`, for the lead node and the close-up) is the shell of three views (DESIGN §6.1): **Graph** (`graph/AgentsGraph`, the
+    default), **Office** (the lazy `office/OfficeSlot`) and **List** (`AgentsList`, the former tab body). It builds ONE pure view model per
+    render, `buildAgentsView({ tasks, activity, now, scopeKey, shownKey })` with `now` from `useNow(1000)`, and renders `AgentsHeaderBar`,
+    the view's banner, then the effective view. No non-ambient task → the EmptyState and nothing else: no header, no watch, no three.js.
+    **Scope** (DESIGN §6.1): `scopeKey` is the header's pick (`agentsViewStore`) and always wins while it exists; `shownKey` is the scope
+    last on screen in Graph or Office, **`agentsViewStore.byConv[conv].shownKey`** (the tab writes it with `setShown` whenever Graph or
+    Office shows a different scope; List writes nothing), which `buildAgentsView` keeps while it still exists (a finished workflow does)
+    — so live work picks the scope only until one is on screen, and the default rule (the live workflow with the most live agents, ties
+    newest; live sub-agents; the newest workflow; any sub-agents) applies again only when the shown scope is gone. Because it lives in the
+    store, per conversation, leaving the tab or the session and coming back shows the same scope; a reload forgets it. One polite live
+    region (Graph and Office only) carries `announce(prev, next)`, at most one sentence every 2 s; a scope switch is not announced.
+  - **Live activity is watched once, here.** `useAgentActivity(conv, enabled)` is the tab's only caller of
+    `lib/agentActivity.watchAgentActivity`, with `enabled` = something drawable and the effective view Graph or Office. The Graph, the
+    monitor panel, the Office chunk and its close-up get the nodes (each carrying its `activity`) through props: no second watch, no
+    per-card watch, and Graph ↔ Office keeps the one subscription (no re-seed). It stops on List (List never watches), when the tab
+    unmounts, on a conversation change (the old one unsubscribes first, and a list delivered for the previous conversation is never
+    returned for the new one) and when nothing drawable is left. `lib/agentActivity.ts` holds the main-side ref of §5.8e: the first
+    listener of a conversation calls `conversations.watchAgents` (its answer is the seed, applied only if no event arrived meanwhile), the
+    last one to leave calls `unwatchAgents`, and `lib/bootstrap.ts` routes `session.agentActivity` to `pushAgentActivity`, which drops a
+    conversation nobody watches. It is deliberately not a store: up to four events a second with a preview per agent would re-render the
+    tab through zustand. A reload or a closed window is released by main (`releaseOwner`).
+  - **Terminal / external sessions** get no `session.background` after the seed: while the tab is mounted and a non-ambient live task has
+    `source !== 'live'`, it calls `backgroundStore.refresh(conv)` every 5 s (`DISK_REFRESH_MS`), whatever the view. Nothing else polls.
+  - **Effective view:** `resolveAgentsView({ view, setting, drawable, office, officeIssue })` (pure) → `{ effective, preferred, disabled:
+    Partial<Record<AgentsViewKind, reason>>, banner?: { text, retry } }`, preferred = `agentsViewStore.byConv[conv].view`, else
+    `AppSettings.agentsView`, else `'graph'`, then DESIGN §6.1's four rules (`NOTHING_TO_DRAW`; the unsupported and stopped banners).
+    `hasDrawableAgents(tasks)` = any non-ambient `workflow` or `agent` task. `office/officeAvailability.ts`: `officeAvailability()` =
+    `OFFICE_VIEW_BUILT` (true) ? `officeSupport()` : `{ ok: false, reason: OFFICE_NOT_BUILT }`; `office/webglSupport.ts` `officeSupport()`
+    probes once per run — `getContext('webgl2', { failIfMajorPerformanceCaveat: true })` on a throwaway canvas, released at once with
+    `WEBGL_lose_context.loseContext()` so the probe holds no context — and fails with `OFFICE_UNSUPPORTED` ("Office needs WebGL 2 with
+    hardware graphics, which isn't available here."). Settings › Appearance › Agents view offers the same three, Office disabled on the
+    probe's reason.
+  - **`state/agentsViewStore.ts`** (zustand, **in memory only**): `byConv[conv] = { view?, scopeKey?, shownKey?, openKey? }` and `office: {
+    issue?: { reason, retryable }, losses }`. `setView` (the header toggle; lasts for the window run — `AppSettings.agentsView` is the only
+    persisted preference), `setScope` (also clears `openKey`), `setShown(conv, key)` (the scope on screen; a no-op when unchanged), `setOpen` (`openKey` is the `AgentNode.key` whose monitor is open, shared, so the Graph
+    panel and the Office close-up hand the agent to each other; "Open in Graph" sets it and the view), `reportOfficeIssue(reason, {
+    retryable?, contextLost? })` (a context loss counts toward `OFFICE_MAX_CONTEXT_LOSSES` = 2, after which the issue is never retryable)
+    and `clearOfficeIssue()` ("Try again"; a final issue stays until the app restarts).
+  - `components/ui/Controls.tsx`: `SegmentOption.disabledReason?: string` (additive) — `aria-disabled` but focusable, 40% opacity,
+    `cursor-not-allowed`, a Tooltip with the reason and sr-only ", unavailable: <reason>"; picking it is ignored. `disabled` is unchanged.
+    The header toggle and Settings › Agents view use it.
+  - **No `localStorage`.** Nothing of the Agents views is stored in the page: the view and scope picks, the scope on screen, the open
+    monitor and the Office issue live in `agentsViewStore`; the graph's folds, zoom and timeline toggle, and the Office seating are
+    component state (the folds and seating start over with the scope).
+
+  | Module (`components/session/agents/…`) | Role · props |
+  |---|---|
+  | `agentsViewModel.ts` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (15 kinds), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock; views memoise on it). The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
+  | `agentIdentity.ts` | Pure. `AGENT_COLORS` (`BROWSER_PROFILE_COLORS` without #D97757: six), `agentColor(i)`, `slotColorIndex(slot)`, `standaloneColorIndexes(tasks)` (start-time rank, then id), `glowColor(hex)` (35% toward white) |
+  | `AgentsHeaderBar.tsx` | `{ model: AgentsViewModel; tasks; resolved: ResolvedAgentsView; onViewChange(view); onScopeChange(key); onStopWorkflow(taskId): Promise<void> }`; measures itself for DESIGN §6.1's breakpoints |
+  | `AgentsList.tsx` | `{ conversationId; tasks; now; onStop(taskId) }`: `AgentRow`, `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
+  | `AgentTranscriptDrawer.tsx`, `monitor/AgentTranscriptBody.tsx` | The body `{ conversationId; target: { taskId?, agentId?, runId? }; reloadToken?; onStatus? }` (fetch, skeleton, error, `TRANSCRIPT_LIMIT` 200 and its note) was extracted from the drawer, which renders it; the Graph panel's Transcript tab renders it too |
+  | `useAgentActivity.ts` · `useMotionBudget.ts` · `useElementSize.ts` · `useEscapeToClose.ts` | The one watch (above) · `'hidden' \| 'still' \| 'animate'` from `visibilityState`, then `prefers-reduced-motion` (both listened to; DESIGN §7) · a callback ref + ResizeObserver, measured in a layout effect so the first paint has the size · Esc for the monitors (below) |
+  | `graph/AgentsGraph.tsx` | `{ conversationId; scope; now; motion; openKey?; onOpen(key?); onStopAgent(taskId); accountAlias?; model? }`: the viewport (one world div under `translate() scale()`, pan, zoom, Fit), lead, columns, edges, legend and timeline — or, with `openKey`, the rail and `monitor/AgentMonitorPanel`. `data-density` is full, standard, compact, rail or panel |
+  | `graph/graphLayout.ts` | Pure, fixed heights, never measures the DOM. `layoutGraph({ scope, width, height, doneOpen?, queuedOpen?, forceRail? }) → { density, metrics, world, lead, columns: ColumnLayout[] (items with a `form` 'full' \| 'monitor' \| 'row' and a `lane`; `lanes`), edges, fitScale }`; `FULL` / `STANDARD` / `COMPACT` / `RAIL`, `FULL_MIN_SCALE` 0.85, `STANDARD_MIN_SCALE` 0.8, `MIN_FIT_SCALE` 0.75, `MAX_LANES` 4, `STANDARD_MAX_CARD_W` 300, `showsMonitor(node)` (live and not starting, or failed), `splitLanes`, `doneFoldsByDefault`, `fitZoom`, `clampZoom` (0.5–1.5), `navItems` (each lane a keyboard column) |
+  | `graph/AgentCard.tsx` · `PhaseColumn.tsx` · `LeadNode.tsx` · `GraphRail.tsx` · `GraphEdges.tsx` · `ZoomControls.tsx` · `AgentsTimeline.tsx` · `agentVisuals.tsx` · `useGraphKeyboard.ts` | `AgentCard` / `StandardAgentCard` / `CompactAgentCard`, memoised on `rev`, the elapsed second and — for a live or queued card — `now`'s second · the column and its stacks · `{ scope; density: 'full' \| 'standard' \| 'compact'; accountAlias?; model?; navId; tabIndex }` · `{ mode: 'graph' \| 'panel' }` (the narrow layout, or the listbox beside the panel) · SVG edges · zoom · `timelineHeight(lanes, wide)` · pills, dots, monograms, `StateCountList` · roving focus (`nextNavItem`) |
+  | `monitor/MonitorScreen.tsx` · `screenGeometry.ts` · `screenLines.ts` · `AgentMonitorPanel.tsx` · `MonitorSidebar.tsx` · `hunksToPatch.ts` | `{ screen; size: 'mini' \| 'large' \| 'stage'; now; barRight?; bar?; rows? }` (mini 7 rows, large 40, stage `SCREEN_ROWS`) · pure constants shared by the desk texture and the close-up's DOM monitor, so both show the same rows: `SCREEN_W` 1024, `SCREEN_H` 640, `SCREEN_BAR_H` 64, `SCREEN_FOOT_H` 44, `SCREEN_ROW_H` 28, `SCREEN_ROWS_GAP` 12, `SCREEN_ROWS` = ⌊(640 − 64 − 44 − 16) / 28⌋ = 18 · `screenLines(screen, maxRows, now) → { bar, rows, footer? }`, pure: the one row source for every monitor, DOM or canvas · the panel `{ conversationId; node; now; width; onClose; onPrev?; onNext?; onStop }` · NOW / ACTIVITY / TESTS / DETAILS · capped hunks recounted into a patch for `DiffView` |
+  | `office/OfficeSlot.tsx` · `StageLoading.tsx` · `officeTypes.ts` · `officeAvailability.ts` · `webglSupport.ts` | Main chunk, no three import: the lazy slot, the loading stage, `OfficeViewProps`, the flag and the probe |
+  | `office/OfficeView.tsx` (default export) · `office/{officeLayout, officeSeats, officeModel, tagPlacement, quadToMatrix3d}.ts` · `office/scene/*` · `office/screens/drawScreen.ts` · `office/hud/{OfficeHud, OfficeCloseup, hudStore}` | The lazy Office chunk (below) |
+
+  - **The lazy Office chunk.** `OfficeSlot` renders `React.lazy(() => import('./OfficeView'))` in `Suspense` (fallback `StageLoading`) inside
+    an error boundary that turns a chunk or asset error into a retryable Office issue (the tab falls back to Graph with Try again). Only
+    `import type` crosses from the main chunk into it — `officeTypes.ts` `OfficeViewProps { conversationId, scope, now, motion, openKey?,
+    onOpen(key?), onOpenInGraph(key), onOpenTranscript(target), onStopAgent(taskId), account?, model?, onReady? }` is the contract — so a
+    session that never opens Office never downloads or parses three, as with the Monaco editor. `tests/unit/rendererChunks.test.ts` (node,
+    240 s timeout) builds the renderer (`vite.renderer.config.ts`, production, into a temp dir; about 17 s on an idle machine, over a
+    minute under load) and asserts: the entry script and every `modulepreload` carry no `WebGLRenderer` (three's error strings survive
+    minification) and no inlined `data:model/gltf-binary`; exactly one `OfficeView-*.js` exists and is not preloaded; and, with
+    `OFFICE_VIEW_BUILT` true (read from the source — the node-side test cannot import renderer modules), every chunk carrying three is
+    lazy, the OfficeView chunk carries three or imports the chunk that does, and `office-room`, `office-desk`, `office-agent` `.glb` and
+    the five PNGs are emitted as files. At the time of writing the OfficeView chunk is 1.29 MB (three, R3F and the scene).
+  - **Pure Office modules** (three-free, node-tested): `officeLayout` — `deskLayout(n)` for 0–8 desks (1–3 a bench at z −1.8; 4–8 two pods
+    of ⌈n/2⌉ and the rest, each a run of stations 1.42 m apart growing outward from its inner station, turned ±52°), `deskCorners` for
+    the camera's fit; `officeSeats` — `OFFICE_MAX_DESKS` 8, `deskCapacity(width)` = clamp(⌊(width − 48) / 150⌋, 3, 8) (8 while
+    unmeasured), `assignSeats(nodes, prev?, capacity?, pinned?) → { seats, order, hidden, deskCount }` ranked pinned (the open close-up),
+    then `seatPriority`, then already seated, then display order, keeping kept agents' seats; `officeModel` — `deskPose(state, toolKind)
+    → { clip, held, beam, collar, screen }`, `tagMeta`, `tagLabel`, `tagClock`, `officeSummary`; `tagPlacement.placeTags(tags,
+    stageWidth)` — nearest first, a 14 px stem rising 4 px at a time to 200 px, 8 / 6 px margins, 8 px inset (it takes an `above`
+    reserve, which the HUD deliberately leaves unset for the hover hint, so hovering never moves a tag); `quadToMatrix3d(w, h, quad)` — the homography as a
+    CSS `matrix3d`, undefined for a quad under 1 px² — and `mapPoint`.
+  - **Scene** (`office/scene/*`, lazy). `loadOfficeAssets(onProgress?)` is one module-level promise per run (a failure clears it, so Try
+    again loads afresh): the three GLBs and five PNGs imported `?url&no-inline` (emitted as files, never data: URLs), `manifest.json` as JSON
+    (it is the binding contract), GLTFLoader without Draco / KTX2 / meshopt, one `TextureLoader` loading each of the five PNGs (`flipY`
+    false, `channel` = the manifest's UV set, sRGB or no colour space), and the bundled Geist faces awaited. The R3F `<Canvas
+    frameloop="demand" dpr={[1, 2]} gl={{ antialias: true, alpha: false, powerPreference: 'high-performance',
+    failIfMajorPerformanceCaveat: true }}>` sits in an `aria-hidden` div and holds
+    `SceneSetup` (Neutral tone mapping, the manifest's exposure, background and FogExp2, a hemisphere and a moon light, an environment
+    rendered from a tiny procedural scene through `PMREMGenerator` — no HDR file, no network — and `RectAreaLightUniformsLib.init()` once
+    per run), `Room`, one `DeskStation` per seated agent, `CameraRig` (`overviewPose`, `closeupPose`, `overviewDirection` with
+    `POD_PITCH_DEG` 10, `hideOccluders`, `GLIDE_MS` 480), `AnchorProjector`, `Effects` (EffectComposer: RenderPass, UnrealBloomPass 0.55 /
+    0.5 / 0.6, OutputPass, rendered from a priority-1 frame callback) and `FrameTicker`. `officeRuntime` is the non-React state: desk
+    handles, haze materials, the close-up `closeness`, `CLOSEUP_SCREEN_LIGHT` 0.3 and `CLOSEUP_COLLAR` 0.35, and the movers.
+    `drawScreen(ctx, node, now, palette)` paints `screenLines(node.screen, SCREEN_ROWS)` (18 rows between its 64 px bar and 44 px footer)
+    on the 1024 × 640 canvas in `readScreenPalette(stage)` (the stage's dark `--mux-*`, with `FALLBACK_PALETTE`); `screenSignature`
+    decides whether a repaint is needed. The geometry is `monitor/screenGeometry.ts`, which `drawScreen` imports (and re-exports as
+    `SCREEN_W` / `SCREEN_H` / `SCREEN_ROWS`) and which `OfficeCloseup`'s `StageMonitor` and `MonitorScreen`'s `stage` size use too, so
+    the crisp close-up overlay shows exactly the rows the texture paints — a long command output's same tail, its test line last.
+  - **Frames** (DESIGN §7). `FrameTicker` asks for a frame at most every 1/30 s from `requestAnimationFrame`, only while `motion ===
+    'animate'` and `runtime.anyMoving()` (a clip that is not held, a spawn beam, a glide, a cross-fade); otherwise its loop stops, and a
+    mover's registration wakes it. Data changes, resizes and cuts invalidate on their own. `OfficeCanvas` (memo) re-renders the Canvas only
+    when a seated node's key, `rev`, colour or desk, the close-up, the budget or — while a desk shows a clock — `now` changes, because every
+    render of an R3F Canvas reconfigures its root and asks for a frame; the scene's static parts and `DeskStation` are memoised the same way.
+    `AnchorProjector` writes the projected tag anchors and screen corners into `hudStore` only when one moved by more than 0.5 px, and not
+    while the camera glides; the HUD reads it with `useSyncExternalStore`, so a still scene costs no React work. Mixer steps are clamped to
+    1/15 s. While the budget is `'hidden'` a desk does not repaint its screen and catches up when it shows.
+  - **Disposal.** The templates (GLTF scenes and textures) live for the run and are never disposed; every mount clones what it changes
+    and disposes its clones. `Room` clones the room with its own materials. `buildDesk(assets, key, runtime, color) → DeskBuild` (exported
+    for tests) clones the desk with its own lightmapped and glow materials (so a tint never reaches another desk or the template), a
+    per-desk `CanvasTexture` (flipY false, sRGB), a shadow material and a `RectAreaLight`; its `dispose` frees those, the mannequin (its
+    cloned Collar and Body materials and its own **Skeleton**, whose bone texture the renderer creates per skeleton) and the spawn beam.
+    `Effects` disposes each composer pass before the composer (`EffectComposer.dispose` frees only its own targets and copy pass).
+    Primitives mount with `dispose={null}`. When the scene unmounts, **`releaseGpuCopies(assets)`** dispatches `dispose` on every template
+    geometry and texture and on `THREE.UniformsLib`'s `LTC_*` tables: a `WebGLRenderer` hooks a dispose listener onto everything it uploads
+    and never removes it, so run-long templates would otherwise keep every closed Office's renderer (caches, programs, context) reachable.
+    The data stays in memory; the next mount uploads it again.
+  - **Context loss.** `onCreated` adds a `webglcontextlost` listener that calls `preventDefault` and `reportOfficeIssue('The graphics
+    context was lost.', { retryable: true, contextLost: true })` — unless the canvas is detached or an unmounting ref (set in a
+    layout-effect cleanup) is set, because R3F's own forced loss on unmount must not count.
+  - **Office keys.** The stage's `onKeyDown` steps desks on ← / → only when `e.currentTarget.contains(e.target)`: React bubbles key events
+    through portals, so an arrow in the portaled "Stop agent?" dialog would otherwise switch desks under it and its Stop would stop the next
+    agent. `OfficeCloseup` also ties the confirmation to the node key it was opened for. Its chrome is `role="group"` "Close-up: <name>"
+    (not `toolbar`: separate Tab stops, and ← / → step desks). Focus goes to "← Office" when the close-up opens from the room, stays put when
+    stepping unless its control is gone or disabled, and returns to the agent's tag (`tagRefs`) on close.
+  - **Esc** for the Graph panel and the Office close-up is `useEscapeToClose(active, onClose)`: a window `keydown` listener in the capture
+    phase (the `AgentTranscriptDrawer` pattern), so it runs before Radix's own document listener and never reaches the session (interrupt,
+    R3 Back). It ignores a prevented, composing or repeated Esc and stands aside while `[role=dialog][data-state=open], [role=alertdialog],
+    [role=menu], [role=listbox][data-state=open]` matches — every open Radix layer, the header's scope Select included; the Graph rail's
+    permanent listbox has no `data-state` and does not block it. Otherwise `preventDefault`, `stopPropagation`, `onClose`.
+  - **Dark stage.** The Office body is `.mux-stage` (`styles/globals.css`: the dark token block's selector is `:root, .mux-stage`, with
+    `color-scheme: dark`; the `light` / `dark` custom variants treat a stage as dark at zero specificity; `:root[data-theme='light']
+    .mux-stage .shiki-token` takes the `--shiki-dark*` set). `tests/unit/renderer/foundation/muxStage.test.ts` pins it, including that the stage
+    re-declares every token the light theme sets. `globals.css` also gives `.mux-live-pulse` and `.mux-ghost-breathe` `animation-name:
+    none` under reduced motion (DESIGN §7), which the same test pins.
   - `SessionHeader` shows a compact pill (spinner + "N agents · M workflows", TUI wording) whenever any **non-ambient** background task is
     running — even while the main phase is idle; clicking it navigates to the Agents tab.
   - Chat `ToolCard`: an Agent/Workflow tool card whose result is `async_launched` shows "Running in background" (not done) until the matching
     task is `completed`, linked by `toolUseId` (or `task_id` = agentId).
   - Mission Control card + sidebar `SessionRow`: a small running-agents indicator (icon + count) from `SessionSummary.backgroundTasks`.
-  - `mockMux.ts` implements the three methods (a couple of running agents + a workflow, a timer advancing progress, honouring
-    `stopBackgroundTask`) so the tab develops against the browser mock.
+  - **Mock.** `mockMux.ts` implements the background methods and `watchAgents` / `unwatchAgents` (`mock/backgroundMock.ts`,
+    `mock/agentActivityMock.ts`): running, completed, stopped, ended (disk), failed and quiet (disk; the `stalled` script, one Read four
+    minutes ago) standalone agents, a shell and a monitor (List only), "Verify the release" (11 slots, a retry, a prose-only agent, a failed
+    one; at most three running, each finishing after three ticks) and a finished disk workflow for the scope picker. `?agents=crowd`
+    (`MockMuxOptions.agents`, read in `lib/api.ts`) adds `wf-crowd`, "Sweep the berth fixtures", 3 phases × 10 agents. `tools/agents-shots.mjs`
+    screenshots the views against it (BUILD-NOTES §11).
 - **Permission modes (renderer-session / renderer-home, additive; §5.8 · TF 5.9, DESIGN §4 · §6.1 · §6.6).** All mode metadata comes from
   `src/shared/permissionModes.ts` (`MODE_META`, `CYCLE_ORDER`, `availableCycleModes`, `nextMode`, `modeLabel`) — no hardcoded lists.
   - **Composer mode chip** (`session/composer/...`): a chip left of the AccountLabel showing the current mode's icon + label from `MODE_META`,
@@ -3972,21 +4940,43 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     notice; they resolve `undefined` / `false`). The events are the source of truth: `update`'s reply is applied only while the store still
     holds the same profile object as when the call started, and `create`'s only while the list is unchanged (an older reply never overwrites
     a newer event).
+    The in-app browser (§5.19a): `views` (by conversation, while watched; `applyView` replaces one whole and drops the favicons of tabs no
+    longer in it), `favicons` (`${conversationId}:${tabId}` → a `data:image` URL; `applyFavicon`), `activities` (B9, by conversation, only
+    non-idle ones; `applyActivity` deletes an idle one; `load()` also reads `browser.activities()`, keeping what an event said meanwhile),
+    `addressErrors` (the address bar's last failure per session, until the owner edits: `navigate` and `openTab` put their rejection
+    there and resolve `false` / `undefined`), `selectTab` / `setFollow` (optimistic, then main's reply unless an event replaced the view
+    meanwhile), `closeTab`, `answer` (silent: a stale answer is a no-op in main), `ownerActed(conv, tabId)` (following off and that tab
+    viewed at once, as main does from the input itself), and `watch` / `unwatch` (reference counted, the stop held `STOP_GRACE_MS` 250 ms;
+    a failed watch shows `fallbackView`: no profile, no tabs, following). The Show window notice (§5.19a **A visible window**):
+    `runHidden(profileId)` (`update(id, {showWindow: false})`, with `hidingWindow[profileId]` set while it is in flight) and
+    `windowNoticeDismissed` / `dismissWindowNotice(conversationId)` (per session, until MuxCode quits). Input, clipboard, sizes, frames and the cursor never go through
+    it. Selectors `useBrowserView`, `useFavicon`, `useBrowserActivity`, and `useBrowserPresence(conv)` → `{ tabs, live, waiting, tool?,
+    url? }`, where `live` lingers `AGENT_ACTIVE_LINGER_MS` (600 ms) after a tool ends so back-to-back tools read as one stretch.
   - The chip with a profile: the profile's colour dot and name, and a dot for its state; the `aria-label` part "Agent browser: <name>,
-    connects when the session starts" (no process) | "connects when the session restarts" (`live.browser.connected` false) | "open with N
-    tab(s)" | "opening" (spinner) | "open for signing in" (amber) | "error" (red) | "not open" (grey); without one "Agent browser: off".
+    connects when the session starts" (no process) | "connects when the session restarts" (`live.browser.connected` false) | "N tab(s)
+    open" (Chrome running and the session has tabs: the SESSION's count from `browser.activity`, not the profile's `status.tabs`) | "open"
+    | "opening" (spinner) | "open for signing in" (amber) | "error" (red) | "not open" (grey), then ", Claude is using it" while a browser
+    tool runs (with the linger) and ", a page is waiting for you" while one waits; without one "Agent browser: off". B9, only while the
+    profile's Chrome runs: a tab-count badge (`browser-indicator-tabs`: panels icon + mono count) whenever the session has a tab, with a
+    warning dot (`browser-indicator-waiting`) while a page waits; while Claude uses the browser (`data-agent-active`) a primary border and a
+    pulsing primary app-window icon (reduced motion keeps the colour, stops the pulse); `data-waiting` while one waits.
   - Popover section `agent-browser-section`: "Agent browser" with "A Chrome profile only agents use, signed in to your tools."; with no
     profiles "No profiles yet." and **Create one in Settings** (navigates to Settings); else a Select "Agent browser profile" (None + the
     profiles with colour dots; optimistic, `conversations.setBrowserProfile`, a failure is an error notice and reverts), then for a profile
-    the status (`agent-browser-status`: "Connects when the session starts." | "Connects when the session restarts." | "Chrome is open · N tabs"
-    | "Opening Chrome…" | "Open for signing in. Click Done signing in when you've finished." | the error | "Chrome opens when Claude needs a
-    page."), "Allowed this session: <sites>" when any, **Sign in to sites…** (`openToSignIn`; while signing in it opens the window again)
-    and, while open or opening, **Close Chrome**, or while signing in **Done signing in** (`stop`).
+    the status (`agent-browser-status`: "Connects when the session starts." | "Connects when the session restarts." | "Chrome is open · N
+    tab(s) in this session" (the session's own count) | "Chrome is open" | "Opening Chrome…" | "Open for signing in. Click Done signing in
+    when you've finished." | the error | "Chrome opens when Claude needs a page."), while Claude uses it a line with a pulsing dot "Claude is
+    using it: <browserActionLabel(tool)>" and the agent's page host (mono) (`agent-browser-using`), while a page waits "A page is waiting
+    for you." (`agent-browser-waiting`), "Allowed this session: <sites>" when any, **Sign in to sites…** (`openToSignIn`; while signing in it
+    opens the window again) and, while open or opening, **Close Chrome**, or while signing in **Done signing in** (`stop`); and, whenever
+    the session has a profile, **Show browser** ⌘7 (`browser-indicator-show`: `setSessionTab('browser')`, closing the popover).
   - Settings › Browser (`BrowserProfilesSection`, rows of the Browser card): "Agent browser" with its description and "Google Chrome <version>";
     a warning banner when Chrome is missing (**Get Chrome** → `openExternal('https://www.google.com/chrome/')`, **Check again**) or too old
     ("Update Chrome to version 136 or later"); the profiles list (`browser-profiles`, "Browser profiles"): colour dot, name (click **Rename** for
     an inline input: Enter saves, Escape or blur without a change cancels, a failed save keeps editing), the state ("Not open" | "Opening…" |
-    "Open · N tab(s)" | "Open for signing in" | the error), a "Show window" switch (`Show <name>'s window`), **Sign in…** (disabled without a
+    "Open · N tab(s)" — plus " · hidden from the next start" / " · shows a window from the next start" while the running Chrome's launch
+    mode (`windowVisible` present or not) differs from its Show window — | "Open for signing in" | the error), a "Show window" switch (`Show
+    <name>'s window`, `aria-describedby` the section's one-sentence trade-off, DESIGN §6.14), **Sign in…** (disabled without a
     usable Chrome or while a sign-in or close is in flight; while signing in it opens the window again), **Close** while open, **Done** while signing in (`stop`), **Rename**, **Delete** (ConfirmDialog "Delete “<name>”?", danger: "Its Chrome
     folder and every sign-in in it are deleted. Sessions that use it lose the agent browser."); loading skeleton, a load error with **Try
     again**, "No profiles yet."; an add row ("New profile name" input, Enter or **Add profile**; cleared on success); and the row "Agent
@@ -3999,10 +4989,32 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     screenshot", "wait for “…”", the expression's first line, "console errors", the file names, "accept dialog" / "dismiss dialog".
     Screenshots show as for Claude in Chrome. `PermissionPrompt` reads "Browser" for these tools; the site suggestion's button is "Allow on
     <site> for this session" (`suggestionsLabel` for a single `muxcodeBrowserSite` suggestion).
-  - Mock (`mock/browserMock.ts`): Chrome 152 found; "Harbor tools" (running with a tab) and "Client portal" (stopped); name rules as main;
+  - Mock (`mock/browserMock.ts`): Chrome 152 found; "Harbor tools" (Show window on, running with a window and two tabs) and "Client portal"
+    (stopped); name rules as main; a Show window change closes that Chrome unless its session's mock agent is busy (then it keeps its window
+    until it next starts, as in main); a tab the owner opens beside others in a windowed Chrome is a background tab (no frames,
+    `background`);
     `openProfile` keeps `signing_in` until `stopProfile`; `conv-calendar-import` uses Harbor tools with an idle connected process, an approved
     site and a browser turn with a screenshot (`sessionMock` `agentBrowserShowcase`); `conversations.setBrowserProfile` answers as main does
     (an unknown profile rejects; the mock connects at once).
+    The in-app browser behaves like AgentBrowser's for everything around the page (tabs, the viewed tab, follow, navigation, prompts,
+    activity, the same guards): "Import from calendar" has Claude's "Harbor desk" and the owner's "Moorings", and while its browser is on
+    screen Claude "uses" it for 2 s every 10 s. There is no Chrome, so its frames are an unmistakable placeholder card
+    (`mock/browserPlaceholder.ts`: a toggle, a text box, "Show dialog" and "Choose"), never a picture of a site; in the mock build
+    `?browserTabs=attached` switches the tab strip to the attached-tab direction for screenshots.
+  - The in-app browser (§5.19a, DESIGN §6.14; `session/browser/*`): `BrowserView` (`variant` `'tab' | 'dock'`: the watch, the section
+    `[data-browser-surface]` registered with `lib/browserSurfaces`, its keys, the empty states), `BrowserChrome` (the tab strip, the dock's
+    tabs menu, the toolbar, the address bar, Follow Claude; ALL chrome styling lives in this one file, so the strip's direction is one
+    file's change), `BrowserSurface` (`useSurfaceSize`: the stage's box, zoom and DPR to `setViewport` at once, then 120 ms after the last
+    change, again on a zoom or display change, `null` on unmount; the canvas drawn outside React; the input sink and all input capture),
+    `BrowserPrompts` (`DialogCard`, `FilesCard`, `SelectMenu`, `AgentPill`, `CrashedPage`, `BackgroundTab`), `BrowserChrome`'s `WindowNotice`
+    (§5.19a **A visible window**) and `browserInput.ts` (pure: `pagePoint`, `wheelDelta`,
+    `modifiersOf`, `mouseButtonOf`, `buttonsOf`, `clickCountOf`, `browserCommandFor`, `clipboardActionFor`, `appKeepsCombo`, `keyEventFor`,
+    `isImeKey`). `SessionView` renders `<BrowserView variant="tab">` on the Browser tab; `RightPanel` the dock, whose collapsed row names
+    the agent's page from `browser.activity` (`browser-dock-collapsed-url`; nobody watches a collapsed dock).
+  - `SessionToolbar`'s Browser tab (B9): `browserState` `'live' | 'waiting'` from `useBrowserPresence` (waiting wins; only with a profile)
+    draws a 6 px dot at the icon's corner (`session-tab-browser-dot`, `data-state`): primary with `mux-live-pulse` while Claude uses the
+    browser, warning while a page waits; hidden while the Browser tab is selected; its accessible name gains ", Claude is using the
+    browser" / ", a page is waiting for you". A dot, never a count (DESIGN §5).
 - **Model & effort popover / Ultracode choice (renderer-session; `session/ModelEffortPicker` + `session/EffortControl`, `lib/effort.ts`,
   `state/sessionStore.ts`; §5.8 · DESIGN §4 · §6.1).** The session-header model pill ("Opus (1M context) · High", and "… · Ultracode" while
   ultracode is on) opens a popover listing the account's CLI models (with descriptions) and an Effort control. The control is a **dragger**:
@@ -4092,13 +5104,65 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     `api.prompts.record(conversationId, { text: typed.trim(), attachments? })`, puts it first in the loaded list at once (unless a repeat)
     and reloads, and browsing starts over. A failed send records nothing (the draft stays). The mock (`mock/promptsMock.ts`) seeds the
     history with the user messages of its transcripts and applies the same shared rules.
-- **Composer drag-to-upload (renderer-session; `session/Composer`; DESIGN §4 · §6.1).** The composer surface (the card around the textarea)
-  accepts a file drag: on `dragover` with files (`isFileDrag`, reused from `home/projectActions`) it shows a dashed "Drop files to attach"
-  overlay; on `drop` it resolves each file's path with the preload `pathForFile` (as `droppedPaths` does) and adds it as a `ComposerAttachment`
-  chip (absolute path, per the Composer's existing comment; an `image/*` file gets `kind: 'image'`, as when picked with the image button),
-  de-duped against existing attachments. A file with no path on disk is skipped, a drop with no file paths is ignored, and a non-file drag
-  (text selection, etc.) is not hijacked (gated on `isFileDrag`). The send path is unchanged: `composePrompt` already turns attachments into
-  trailing `@`-mentions. Both themes; the overlay uses DESIGN tokens.
+- **The Chat tab as one surface: the drop zone and type to focus (renderer-session; `session/ChatSurface`, `session/useFileDrop`,
+  `session/composerAttachments`, `lib/fileDrop`, `lib/typeToFocus`, `lib/dropGuard`; §5.12b · DESIGN §4 Composer, §7).**
+  - **`ChatSurface {enabled; children; …div props}`** is `SessionView`'s main column (header, toolbar, availability banner, tab panel;
+    `data-testid="session-view"`), with `enabled` = `tab === 'chat'`. The right panel (Changes, the terminal and browser docks), the sidebar
+    and every other tab are outside it. It provides `ChatSurfaceContext` (`{ register(target: ComposerTarget): () => void }`); the Composer
+    registers `ComposerTarget { disabled; attach(files); focusForTyping(): boolean }` in an effect. `live` = `enabled` and a registered,
+    enabled composer; both features run only while `live`. `disabled` is the composer's `disabledReason`
+    (`AvailabilityBanner.composerDisabledReason(phase, availability, alias)`: switching, disconnected or limited).
+  - **One drop zone, never two.** `useFileDrop({ enabled, onFiles }) → { active, count?, handlers }` is the only drop logic. `ChatSurface`
+    spreads its handlers on the column and draws `DropOverlay {count?; variant: 'surface'}` (`data-testid="chat-dropzone"`, `data-count`).
+    A Composer with no `ChatSurface` around it — Mission Control's reply box (`layout="embedded"`) — uses the same hook on its card and
+    draws `variant="card"` (`data-testid="composer-dropzone"`); inside a `ChatSurface` the card has no handlers at all.
+  - **Which drags** (`lib/fileDrop.ts`, pure): `isFileDrag` (`types` has `Files`), `isInternalDrag` (`types` has `INTERNAL_DRAG_TYPE`
+    `application/x-muxcode-internal`), `isUploadDrag` = file and not internal. `lib/dropGuard.ts` `installDropGuard` now also adds
+    `tagInternalDrag` as a capture-phase `dragstart` listener, which sets that type on every drag that starts in the window — Chromium
+    lists a dragged transcript image as `Files` too. A text selection is never taken (its default, inserting into a text field, stands).
+    `dragFileCount(dt)` counts `items` of kind `file` (Chromium exposes kinds, not data, during dragenter / dragover), else `files.length`,
+    else undefined; `dropLabel(count)` is "Drop files to attach", "Drop 1 file to attach" or "Drop N files to attach".
+  - **The overlay never sticks**, and no enter / leave counter is kept. dragenter / dragover of an upload drag on an enabled zone
+    `preventDefault`, set `dropEffect = 'copy'` and show it; a dragleave whose `relatedTarget` is outside the zone hides it after
+    `LEAVE_MS` 60 unless a dragenter / dragover comes first; while it shows, a window `drop` or `dragend` (capture), `Escape` (capture) and
+    window `blur` hide it at once; it hides itself `WATCHDOG_MS` 1 500 after the last dragover (Chromium repeats dragover while a drag
+    hovers), for a cancelled drag that sent nothing; and it hides when `enabled` turns off mid-drag. A drop on a disabled zone is not
+    taken, and `dropGuard` cancels it so the window never navigates.
+  - **Attaching** (Composer `attachFiles`, for a drop and a paste): nothing while disabled; focus the textarea; `resolveAttachments(id,
+    files) → { added, failed }` (never throws) — a file with a path (`api.pathForFile`) by that path; one without, over
+    `MAX_ATTACHMENT_BYTES`, fails with `attachmentTooLargeMessage` before it is read; otherwise its bytes go to
+    `api.conversations.saveAttachment(id, { name, type, data })` and the returned path is attached. `kind` is `'image'` for `image/*`, else
+    `'file'`. Each added one goes through `addAttachment` (de-duped); each failure is an error notice "Couldn't attach <name>" ("Pasted
+    image" for a nameless file) with the message as its detail. Results that arrive after the composer moved to another session are
+    dropped. The send path is unchanged: `composePrompt` turns chips into trailing `@`-mentions.
+  - **Paste.** The textarea's `onPaste` takes `pastedFiles(clipboardData)`: the files of a paste **with no `text/plain`** (`files`, else
+    `items` of kind `file` through `getAsFile`) — a copied screenshot. It then `preventDefault`s and attaches them as above. A paste with
+    text is left to the textarea, even with a file alongside.
+  - **Type to focus.** `useTypeToFocus(live, () => target.focusForTyping())` adds a window `keydown` listener in the **bubble** phase, so
+    every element handler and the capture-phase shortcut registry have run first. `shouldTypeToFocus(e)` = `isTypeToFocusKey(e)` (one
+    character — `[...e.key].length === 1` — not space, not a control, format or separator character; no ⌘, ⌃ or ⌥ (⇧ is fine); not
+    `isComposing`, not `keyCode` 229; not `e.repeat`; not `defaultPrevented`) and `typeToFocusTarget(e.target, document)`: neither the
+    target nor `document.activeElement` is inside `TYPE_TO_FOCUS_EDITABLE` (input, textarea, select, a contenteditable, `role` textbox /
+    searchbox, `.xterm`, `.monaco-editor`) or `TYPE_TO_FOCUS_TYPEAHEAD` (`role` listbox, tree, treegrid, menu, menubar, grid, combobox,
+    radiogroup), and `typeToFocusLayerOpen` is false — `selectAnyOverlayOpen(uiStore)` (palette, switcher, sign-in, new session, new
+    project), a match of `lib/shortcuts.ts` `OPEN_LAYER_SELECTOR` (now exported: dialog, alertdialog, menu, a listbox without
+    `data-inline-listbox`) other than an inline one, or any `[data-radix-popper-content-wrapper]` not holding a `role="tooltip"`. Inline
+    means `aria-modal="false"` inside the column (`ChatSurface` marks its root `CHAT_SURFACE_ATTR`, `data-chat-surface`): the session's
+    `PermissionCard` / `QuestionCard` above the composer is such an alertdialog, part of the column and not a layer, so typing still
+    reaches the composer while one waits; the same role outside the column (the Changes panel's diff drawer) still blocks. When it passes,
+    the listener calls `focusForTyping()` without `preventDefault`: the Composer focuses the textarea and puts the caret after the draft
+    (`setSelectionRange(end, end)`), so Chromium inserts the character there itself and IME, undo and the "/" and "@" menus behave as if
+    the textarea had been clicked. An auto-repeat is never taken: a key still held from a ⌘-shortcut, or from inside a layer that has
+    just closed, must not start typing; a letter held on the page loses nothing, since its first press moved the focus and the repeats
+    that follow are the textarea's own. No `ChatSurface` exists on Home or Mission Control, so their single-key bindings are untouched.
+  - **Keydown listeners reachable on the Chat tab**, none of which uses an unmodified printable key: `lib/shortcuts.ts` (⌘ combos,
+    capture; R3 Esc-back, bubble, not on a session route); `PermissionPrompt` (↵, Esc, ⌘↵); the composer textarea (Tab, ⇧Tab, arrows, ↵,
+    Esc, ⌃P / ⌃N — only while focused); `SessionToolbar` tabs and `ResizeHandle` (arrows, Home, End); `SessionHeader`'s rename field (↵,
+    Esc); the sidebar (search ↵ / ↓ / Esc, nav arrows / Home / End, rows F2 / ContextMenu / ⇧F10, filter and rename fields ↵ / Esc); the
+    right panel (the Changes list's arrows / Page / Home / End, `CommitBox` ⌘↵, `DiffDrawer` Esc); the model popover (`EffortControl`
+    arrows / Home / End, `ModelEffortPicker`'s field ↵ / Esc); `QuestionCard` (the Other field ↵ / Esc; its options are a radiogroup,
+    excluded above); Radix menus, selects and popovers (typeahead roles excluded, open layers block); the terminal dock (xterm's textarea is
+    editable). The Agents tab's Esc handlers are not on the Chat tab.
 - **Files tab editor (renderer-session; `session/files/FilesTab` + `FileTree` + `EditorArea`, `editor/CodeEditor` + `UnsavedChangesGuard`,
   `state/editorStore`, `lib/editorBuffers`, `lib/monaco`; §5.12 editing · DESIGN §6.12).** The Files tab is the folder's tree beside an editor:
   - **Tree** (`FileTree`): the lazy `files.list` tree and `files.search` filter as before, plus New File / New Folder (toolbar and menu; typed
@@ -4164,12 +5228,40 @@ Component ownership and final props. `App.tsx` routes to them and mounts the ove
 | `routines/RoutineDialog` | `{ open: boolean; routine?: RoutineView; onClose(): void }` | renderer-home |
 | `settings/SettingsView` | none | renderer-home |
 | `session/SessionView` | `{ conversationId: string; tab: 'chat' \| 'files' \| 'git' \| 'tasks' \| 'agents' \| 'terminal' }` | renderer-session |
+| `session/agents/AgentsTab` | `{ conversationId: string; account?: AccountLike \| null; model?: string }` (the Agents tab's shell: Graph · Office · List; the Office view is the lazy `office/OfficeView` with `OfficeViewProps`, see Background work above) | renderer-session |
 | `panels/RightPanel` | `{ conversationId: string }` | renderer-panels |
 | `terminal/TerminalView` | `{ conversationId: string; kind: 'shell' \| 'claude'; variant: 'dock' \| 'tab' }` | renderer-panels |
 | `switcher/AccountSwitcher` | `{ open; onOpenChange(o); conversationId?: string }` | renderer-switching |
 | `handoff/HandoffView` | `{ conversationId: string; toAccountId: string }` | renderer-switching |
 | `palette/CommandPalette` | `{ open; onOpenChange(o) }` | renderer-switching |
-| `mission/MissionControlView` | none | renderer-switching |
+| `mission/MissionControlView` | none (the shell: owns Inbox \| Board; `MissionBoardView({ toggle })` is the former board) | renderer-switching |
+| `mission/inbox/MissionInboxView` | `{ toggle: ReactNode; model: InboxModel; onShowBoard(): void }` (inbox zero's "Show the board") | renderer-switching |
+
+**Mission Control inbox (renderer only; DESIGN §6.8 Inbox, §7).** The queue is computed, never stored: `mission/inbox/inboxModel.ts` (pure)
+`buildInbox` classifies every `SessionSummary` — plus the live state of any session this window has open, and minus the requests this
+window already answered but has no live state for yet — into four sections: NEEDS YOU (permission / plan / question, then limits, then
+errors; oldest first by `sinceOf` — a request's `createdAt` (else its question activity's time), a limit's `observedAt` (else its limit
+activity's), an error's time — unknown ages last), READY TO REVIEW,
+RUNNING and IDLE (a scheduled resume sits there). CLEARED TODAY is not a model section: it is `missionStore`'s cleared log, drawn under
+the queue. **Running** (`classify`): when the window has a live state for the session, the live state decides — phase `starting`,
+`running`, `switching` or `requires_action`, or background agents running — and the summary's own `running` status is not read, because
+a summary can lag the turn's end and a finished session would otherwise stay under RUNNING. The background count is read from the
+summary first, then the live state (main re-summarises whenever that count changes; a live state carries it as of its last
+`session.state`), the order the running row's "· 2 agents" already used. Only with no live state does `summary.status === 'running'`
+decide on its own. An error activity counts only when the session is not running. Every action goes through the IPC the session view
+already uses and nothing new: `conversations.respondPermission` (through the shared `components/session/permissionDecisions.ts` builders,
+so "Always allow" sends exactly the request's own `suggestions` and a question answer has the session card's shape), `send`, `interrupt`,
+`stop`, `continueOn` (via the handoff route), `scheduleResumeAtReset` / `cancelScheduledResume`, `archive`, `git.commit` (via `CommitBox`),
+`open`, `terminalCommand` + `app.copyText`. The session's `PermissionPrompt` and `QuestionCard` were split into presentational parts
+(`PermissionCard`, `useQuestionAnswers`) so the inbox renders the same cards; the session DOM is unchanged. `state/missionStore.ts` holds
+the selection, the cleared log, dismissed errors and the live-region announcement. Stored in `localStorage` (try/catch, per-run
+preferences): `muxcode.mission.view` (`inbox` | `board`), `muxcode.mission.cleared.v1` (today only, newest first, ≤ 200),
+`muxcode.mission.dismissedErrors.v1` (≤ 100; keyed by conversation, time and text, so a new error resurfaces) and `muxcode.pane.missionQueue`.
+Races it is written against: a request answered elsewhere (the session, the phone, another window) while selected; a request replaced
+while a deny note was being typed (the note belongs to the request it was typed for, and goes stale rather than denying the new one);
+a control vanishing between mousedown and mouseup; key-repeat (decision and pick keys ignore it; decisions are armed 350 ms after the
+card appears); auto-advance when the next item vanishes. `lib/shortcuts.ts` `OPEN_LAYER_SELECTOR` no longer counts an inline listbox
+(`data-inline-listbox`) as an open layer, so the persistent queue does not swallow R3's Esc-back.
 
 Models and usage details (integration): the session header's model pill and menu list the session account's `Account.models` (label =
 the chosen model's display name, "Default" for the plan default, the running `system/init` model as tooltip; an account not probed yet
@@ -4237,7 +5329,9 @@ behaviours it emulates track the pinned binary (the effort/ultracode coupling be
   https://example.com/berths}` then `screenshot {}`, each asking `can_use_tool` (unless bypass) and calling the host with `tools/call`
   (image content becomes an API image block; `tools/call` carries `_meta {"claudecode/toolUseId", progressToken}` like the CLI; a host deny
   message becomes the tool result text); without the server it replies "The agent browser isn't connected in this session."
-  `FAKE_CLAUDE_BROWSER_CALLS` (JSON `[{tool, args?}]`) scripts the scenario's calls instead. `FAKE_CLAUDE_INIT_DELAY_MS` delays the
+  `FAKE_CLAUDE_BROWSER_CALLS` (JSON `[{tool, args?}]`) scripts the scenario's calls instead; it may also be an object of such arrays keyed
+  by a phrase of the prompt (the first key the prompt contains wins, `*` for any other prompt), so one launch can script several turns.
+  `FAKE_CLAUDE_INIT_DELAY_MS` delays the
   `initialize` answer. `FAKE_CLAUDE_PERMISSIONS_LOG=<file>`: one JSON line per permission answer the host sent. Also `FAKE_CLAUDE_LIMIT_TYPE`,
   `FAKE_CLAUDE_LIMIT_TEXT`, `FAKE_CLAUDE_HANG=<subtypes>` (never answer those control requests), `FAKE_CLAUDE_EXIT_ON_START`, `FAKE_CLAUDE_DELAY_MS`,
   `FAKE_CLAUDE_AI_TITLE` (an `ai-title` record after a process's first ok reply),
@@ -4391,7 +5485,7 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `withGroupKill` for node-pty. §5.10: `git.removeWorktree` refuses before stopping anything, then closes the session's terminals. §5.11:
   `ignoredFiles`, `worktreeRemovalPreview`. §6.1: Load earlier messages, lazy dock shell + idle shell sweep, Remove worktree dialog, R3
   verified (Back button while Settings load, project overview label). §7: fake CLI scenario `edit`.
-- **E2E journeys (real app + fake CLI).** Eight Playwright `_electron` journeys at the time of writing (17 now; `tests/e2e/journeys`, harness `tests/e2e/support`;
+- **E2E journeys (real app + fake CLI).** Eight Playwright `_electron` journeys at the time of writing (21 now; `tests/e2e/journeys`, harness `tests/e2e/support`;
   BUILD-NOTES §9). Fixes they revealed: §5.8 `SessionManagerOptions.onInitialize` + §5.10 wiring (a session started before its account's
   first probe left `Account.models` empty, so the model pill showed the raw model id); Mission Control title plurals; the permission prompt
   shows a project-relative blocked path; a limit card of an account the session left has no "Options in the banner" action; Home's Recent
@@ -4571,7 +5665,7 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
 - Phases: **0** the wire contract and a loopback bridge · **1** the LAN transport and the Noise layer · **2** the Mac listens, and the
   headless probe proves it over a real socket · **3** the owner pairs a device from the real app (the section, the QR, the six digits
   typed at the Mac, the capability switches, revoke), with journey `15-remote-pairing.spec.ts` driving the probe against the built app.
-- The phone app (`apps/mobile`) followed in REMOTE.md phases 4 and 5 (§9.19). Nothing reaches the phone while its app is closed — there is
+- The phone app (`apps/mobile`) followed in REMOTE.md phases 4 and 5 (§9.20). Nothing reaches the phone while its app is closed — there is
   no push, by design (REMOTE.md §6).
 
 ### 9.14 Notifications (knowing a session needs you without watching the window)
@@ -4730,8 +5824,181 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   and both about the same thing — a screencast has no "send me the current picture": attaching to a still page produced no frame at all,
   and a second surface opening onto an already-running mirror produced none either. Every attach now primes one with a screenshot.
   `browserStore`'s watch is reference counted with a 250 ms grace, so a tab-to-dock handover does not stop the stream.
+- **The agent browser stops taking the focus for good, and Claude in Chrome steps aside for it.** Yesterday's fix covered MuxCode's own
+  launch and tabs; what was left, measured case by case, was a *page* opening a tab (`target=_blank`, `window.open`, OAuth popups), which
+  raises a visible Chrome even when minimised and never a headless one. New profiles are headless by default and Settings says what a
+  window costs. Separately, 16 of the owner's 20 sessions had both an agent profile and Claude in Chrome, so the model had two browsers and
+  one of them was the owner's own Chrome: a chat session with an agent profile now launches without `--chrome`, keeping the stored choice
+  (§5.19 **Focus**, **Claude in Chrome yields**). Building it, a restart loop surfaced and was fixed before shipping — `respawnNeeded` had
+  compared the process against the stored choice rather than the effective one.
+- **The Files tree lists what is on disk, and dims what git ignores.** §5.12 `list`: it had been built from `ls-files`, which leaves out
+  everything ignored — a folder of gitignored design exports never appeared, and a tracked `repos/` of clones the outer repo ignores showed
+  its README and no clones. The tree now reads the disk and marks ignored entries from one cached `GitService.listIgnored`, honouring every
+  ignore source; the renderer already dimmed `FileEntry.ignored`, which nothing had ever set. Search still skips ignored files and
+  `WALK_SKIP_DIRS` — a fuzzy match inside node_modules is noise.
+- **The Agents views get honest data.** Groundwork for the Live graph and Night shift (DESIGN "Agents view styles"). §5.8: the background
+  reducer takes launch results from the `user` branch (live workflows now carry their `runId`, agents their resolved model), keys workflow
+  agents by slot like the CLI so a retry no longer shows twice, settles a finished workflow's leftover agents instead of leaving them
+  "running", keeps a paused workflow `paused` rather than `ended`, and keeps agent facts from disk meta after the disk row goes. §5.8e
+  (new): a live per-agent activity stream from the agents' own transcripts, with a pure test-output parser, so a card or a monitor can show
+  the actual diff, command output or test result rather than CLI prose. §5.9: `TranscriptTail.offsets()`. `check-privacy` now scans the
+  JSON chunk of every `.glb` (escaped names included), for the Night shift assets built by `designs/agents-view/night-shift-realtime/`.
+- **Mission Control becomes a triage inbox.** §6 and DESIGN §6.8 / §7: ⌘O opens an Inbox (default) beside the old Board. One queue,
+  sorted by urgency and oldest first, with the selected item's action in full — approve, deny with a note, answer a question, continue on
+  another account, resume at the reset, commit, reply — so a session can be dealt with without opening it; keyboard-first, with
+  auto-advance. Built only on IPC that already existed. §2 / §5.8: `PermissionRequest.createdAt`, stamped where a `can_use_tool` request
+  becomes a pending permission, is the one main-process change; without it the inbox's waiting times and order had only the summary's question activity time (the tool_use's transcript time) to go on. An
+  adversarial review found and fixed races, among them a deny note typed for one request that could deny its replacement.
+- **The Agents tab gets its views: a Live graph by default, a Night shift office, and the List.** §6 (Background work), DESIGN §6.1 /
+  §7 and "Agents view styles"; built on §5.8e's activity stream with no new IPC channel or event; the one main-process change is the `agentsView` setting's default and validation (§5.1c). Three views over
+  one pure view model (`agentsViewModel`), watched once per tab: **Graph** — phases as columns of agent cards with live monitors (the real
+  diff, a command's output and test line, a read's path and range), lead → agent and phase → phase edges, a timeline, zoom and Fit, and a
+  monitor panel with Live monitor | Transcript; four densities (full, standard, compact, rail) keep the monitors on screen at ordinary
+  window sizes, and a one-column scope wraps into lanes. **Office** — the Night shift still rebuilt as a real-time three.js room in a
+  lazy chunk that `tests/unit/rendererChunks.test.ts` keeps out of the entry bundle: a desk per agent up to what the stage shows readably,
+  live canvas screens, poses from the state, focusable HUD tags, a phase strip and an over-the-shoulder close-up with a crisp DOM
+  monitor laid on the screen; it renders on demand, at most 30 fps and only while something moves, nothing for a finished room, and cuts
+  under reduced motion; no hardware WebGL 2, or a lost context, falls back to Graph with the reason. **List** — the previous tab. §1 / §2 /
+  §5.1c: `three` ~0.186 and `@react-three/fiber` ^9.8 with React pinned to exactly 19.3.0 (BUILD-NOTES §1, §11), `AppSettings.agentsView`
+  (`AgentsViewKind`, default Graph, validated; free for a paired device, REMOTE.md §3.3), and `SegmentOption.disabledReason`. Nothing is
+  drawn without a source: no steps, slots, handoffs, reviewer notes, context meters or cursors.
+- **Decided on review, and now the behaviour:** the scope stays put — live work picks it only until one is on screen, and the shown scope
+  then stays while the session has it, so the view no longer jumps to Sub-agents the moment a workflow finishes (an explicit pick still
+  wins); the header bar and the Office strip count states with one function (`stateCountItems`); running is `primary` in the List too, as
+  in DESIGN §6.1 and the Graph, where it had kept a success-green spinner; the close-up bar is a labelled `group`, not a `toolbar`; and the
+  Office's departures from its plan are the design (the desk count follows the stage width, pods seen from 10–12°, a floating hover hint,
+  the watched agent's desk pinned, a compact close-up bar under 820 px, the Graph's standard density).
+- **Found and fixed while building it:** Stop could hit the wrong agent — an arrow pressed inside "Stop agent?" bubbled through the portal
+  and stepped desks under the dialog; Esc with the scope picker open closed the monitor (`useEscapeToClose` now stands aside for an open
+  select); a queued agent taking a neighbouring desk during a close-up could stand its hologram in front of the lens (the check that hides
+  figures ran only while the camera moved); every departed mannequin
+  left its bone texture on the GPU, and the bloom and output passes were never freed; the run-long templates kept every closed Office's
+  renderer reachable, now released by `releaseGpuCopies`. §6 also corrects two old lines about `backgroundStore`: it subscribes through
+  `onMuxEvent`, and `stop` is not optimistic.
+- **The whole chat takes a dropped file, and typing anywhere goes to the composer.** Owner feedback: "the entire chat screen should be a
+  drop-zone so that when a media is dragged there, it uploads to the chat input", and "even if the input isn't focused, typing any key
+  should focus on the input with that key, instead of always purposely clicking the input." §6 "The Chat tab as one surface": on a
+  session's Chat tab the main column (`ChatSurface`, wrapping `SessionView`'s column) is now the one drop zone, with one overlay that
+  says how many files when the drag does; the composer registers with it and keeps no zone of its own, and only Mission Control's reply
+  box, which has no such column, keeps a card-level zone — both through the one hook, `useFileDrop`, which replaces the composer's
+  enter / leave counter with timers and window listeners so the overlay cannot stick (Esc, a drop or dragend anywhere, the window's blur,
+  a 60 ms leave grace and a 1.5 s watchdog). `lib/dropGuard.ts` now tags every drag that starts in the window
+  (`application/x-muxcode-internal`), so a transcript image dragged about is not an upload; a text selection never was. A printable key
+  typed on the Chat tab while nothing that takes text has focus focuses the composer during keydown (`lib/typeToFocus.ts`, a bubble-phase
+  window listener), so Chromium inserts the character itself and "/" and "@" open their menus; `lib/shortcuts.ts` exports
+  `OPEN_LAYER_SELECTOR` for it. DESIGN §4 Composer, §7 Type to focus.
+- **Media with no path on disk is saved instead of skipped.** An image dragged out of a web page or Chrome, and a pasted screenshot (a
+  clipboard with files and no text, now handled by the composer's `onPaste`), used to be dropped silently because `pathForFile` has
+  nothing to return for them. §4 `conversations.saveAttachment(id, { name, type, data })` (conversations 38 → 39; the `AttachmentUpload`
+  type) and the new §5.12b `files/AttachmentStore.ts` with the pure rules in `shared/attachments.ts`: `<home>/.muxcode/attachments/<id>/`
+  (under `MUXCODE_HOME` in tests; beside the worktrees root rather than `userData`, whose "Application Support" would force quoted
+  `@`-mentions), `<16 hex of the sha256>-<sanitised name>` capped at 100 bytes with the extension kept, one file per content, at most
+  25 MB (refused in the renderer too, before the bytes cross IPC), 0700 folders and 0600 files written through a temp name, and a
+  symlinked folder refused. `conversations.remove` with `{ transcripts: true }` deletes the session's attachments folder with its
+  prompt history. `never` for a paired phone (REMOTE.md §1.4; `packages/protocol` `REMOTE_POLICY`). The mock applies the same rules.
+  Tests: `tests/unit/shared/attachments.test.ts`, `tests/unit/main/files/AttachmentStore.test.ts`,
+  `tests/integration/main/attachments.test.ts`, `tests/unit/renderer/foundation/{fileDrop,typeToFocus}.test.ts`,
+  `tests/unit/renderer/session/chatSurface.test.tsx` and the E2E journey `tests/e2e/journeys/19-chat-input.spec.ts` (typing from the page
+  body and a transcript element, "/" opening the slash menu, nothing under a dialog; a pathless PNG dropped on the transcript ending as a
+  chip under `MUXCODE_HOME/.muxcode/attachments`, and the overlay gone after Esc, the drag leaving, and a drop elsewhere).
+- **Four Agents and inbox leftovers.** The Office close-up's crisp monitor asked for 20 rows while the desk texture painted 18, so a long
+  command output showed a different tail on each and the test line could fall off one: both now lay out from
+  `monitor/screenGeometry.ts` (`SCREEN_ROWS` 18; §6, DESIGN §6.1 Monitor screens). Mission Control's inbox kept a finished session under
+  RUNNING while its summary still said running: `classify` now lets the live state decide whenever there is one (§6 inbox, DESIGN §6.8).
+  The List view's workflow agent rows now draw DESIGN §6.1's marks — a hollow `text-3` ring for queued (it was a filled `text-4` dot) and
+  a "cached" tag instead of a dot for a cached agent. And the Agents view no longer forgets its scope when the tab or the
+  session is left: the scope on screen is `agentsViewStore.byConv[conv].shownKey` (`setShown`), kept for the window run while the session
+  still has that scope (§6, DESIGN §6.1). No new IPC channel.
 
-### 9.19 The phone app, and an Android build
+### 9.19 The agent browser becomes a browser: interactive, crisp, and shared with the owner
+- **Owner feedback:** "I think the internal profile isn't working fine... It seems to be quite stiff or looks more like screenshots not
+  as a normal browser, no refresh, no tabs, etc... can we fix pls". It did look like screenshots: Playwright's screencast capped at 15 fps
+  dropped frames on the leading edge with no trailing one (a page that settled inside 66 ms never showed its final state), a 1000 × 1000
+  box at JPEG quality 55 shrank a 1280-wide page that CSS then stretched, a headless Chrome rendered at scale 1 on a Retina panel, the
+  canvas dropped any frame that arrived mid-decode, and there was no input, no tabs and no navigation, by design.
+- **The owner's requirements, as the code's comments cite them:** B1 keep the real Chrome profile and make the view interactive over CDP,
+  shared by the owner and the agent (approvals unchanged; the owner's input never gated and never granting); B2 feel like a normal browser
+  (pointer, wheel, keys, IME, clipboard, cursor, focus ring); B3 browser chrome (tabs, back / forward / reload, an address bar, scoped
+  browser keys); B4 crisp and smooth (1:1 frames at the display's scale, up to 60 fps, under ~100 ms from click to frame); B5 the viewer's
+  own tab, following the agent until the owner acts, and never moving the agent silently; B6 no focus theft, ever; B7 a useful empty
+  state (typing an address starts the profile's Chrome); B8 nothing for a phone, JS dialogs and choosers that never hang; B9 the toolbar
+  chip shows when the agent is using the browser.
+- **§5.19a is rewritten, "The in-app browser".** The owner and the agent share the session's real Chrome profile (its sign-ins are the
+  point), as in Claude in Chrome; the read-only rule is gone and the agent's per-site approvals are unchanged. Pages are laid out at the
+  surface's own size by emulation (width / height, `deviceScaleFactor` 0) and rendered at the display's scale by a launch flag
+  (`--force-device-scale-factor`, headless), because the screencast ignores an emulated scale; every exit clears the override, since it
+  outlives its session. Frames: raw CDP screencast of the viewed tab, JPEG 80, boxed to the surface's device pixels, acked first,
+  throttled at 60 fps and 48 MB/s with the last frame never lost, a screenshot prime for still pages, and a capture-mode fallback for
+  visible windows. Input: mouse (the held button on moves, click counts, back / forward), wheel, keys with the Mac's editing commands,
+  IME, drag and drop, ordered and pipelined; ⌘C / ⌘X / ⌘V through the Mac's clipboard and synthetic clipboard events (never Chrome's);
+  JS dialogs, the owner's file chooser and `<select>` popups drawn in MuxCode; the page's cursor; tab icons fetched without cookies.
+  Tabs: a strip (a menu in the dock), the owner's own tabs (B7: typing an address with no page starts the profile's Chrome), back,
+  forward, reload / stop and an address bar that searches Google for anything that is not a URL; the view follows the agent's tab until
+  the owner acts, and only "Follow Claude" turns it back on. The agent is never moved silently: owner tabs never become its current tab,
+  closing its tab leaves it with none, stale tab numbers are refused, notes top its next result, and content read while the owner navigated
+  that tab mid-call is dropped.
+- **B9: the chip says Claude is using the browser.** `BrowserActivity` per session (its own tab count, the running tool, the agent's page,
+  a page waiting for the owner), pushed on change whether or not anything watches. The chip gains a tab-count badge, a live accent and a
+  waiting dot, and its popover **Show browser** ⌘7; the Browser toolbar tab gains a 6 px live / waiting dot (a dot is not a count, so
+  DESIGN §5's rule stands).
+- **§4:** `browser` 11 → 21 channels (`setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`,
+  `answer`, `activities`; `watch` returns the new `BrowserView`); events `browser.cursor`, `browser.favicon`, `browser.activity`, and
+  `browser.view` / `browser.frame` in new shapes (the doc's event block had been missing both). §5.10: four `ElectronBindings`
+  (`readClipboard` / `writeClipboard`, async because Electron 44's clipboard is; `pickFiles`; `displayScale`) and the handler rows.
+  §5.19: the scale flag, the shared-tab rules in `BrowserSession`, the tool changes (screenshots always `scale: 'css'`, the `tabs`
+  suffixes, the refusals, the mid-call guard, the instructions). §6: the browser modules, the chip, the tab dot, the key stand-downs;
+  `PANE_SIZES.browserDock` min 120 → 180. REMOTE.md §1.4: all ten new channels and the three new events stay on the Mac. TF 5.14: the
+  CDP facts the design rests on, each measured on Chrome 153. DESIGN §5, §6.14, §7. `PROTOCOL_VERSION` unchanged.
+- **Measured:** press → next frame p50 12.0–13.9 ms, p95 14.2–28 ms (a later run: p50 17.1 ms, p95 19.2 ms); a CSS animation at 60 fps,
+  2000 × 1400, about 17 KB a frame. Watching costs the agent: Playwright's action pointer holds each agent input action for the 300 ms
+  it shows (about 330 ms per click watched, 22–35 ms unwatched).
+- **Found and fixed while building it:** a ⌘C right after a double-click copied the old selection (the clipboard now waits for the tab's
+  queued input); the mid-call guard compared timestamps that could share a millisecond (now a per-tab navigation counter); a prompt
+  accepted without text lost its default; Back reached a new tab's `about:blank`; one stale-layout frame after a resize would have mapped
+  clicks wrongly (dropped by a shape check); `handleShortcutEvent` swallowed key repeats before the editor's and the browser's stand-downs.
+- **Found and fixed in review** (each with a test that fails without the fix): the clipboard's focused frame was whichever frame's
+  `document.hasFocus()` said yes, so a lying cross-site frame got ⌘V and answered ⌘C (now found from the top down); a JS dialog made
+  unwatch, `releaseConversation` and a re-watch hang (attach and each detach step now bounded); keys typed right after a click into a
+  cross-site iframe lost their first letters (keys now wait for the presses before them); a reloaded or crashed window left its screencast
+  running and its surface sizes deciding the layout (released per window by `releaseOwner`); a quick close-and-reopen could clear the new
+  viewer's size (a watch now waits for the old viewer to let go); the title poll leaked when unwatched during start-up; a link the owner
+  clicked could hand the agent an unapproved site's content (the mid-call guard now also counts the owner's input on the tab); a page could
+  make MuxCode fetch "icons" from the Mac or its local network (local icons only for local pages, each redirect hop checked); a double
+  click on Choose opened two file panels; closed tabs' icons were kept for the whole watch; the size heal trusted the page's numbers. In
+  the renderer: after the owner picked a tab, a click on the old tab's dimmed picture switched the view back, so a ⌘W right after closed
+  the wrong tab (pointer input now waits for the picked tab's first frame).
+- **Open:** visible-window behaviour (a hidden tab's screencast, an override larger than the window, injected ⌘-combos, right-click menus)
+  is unmeasured — `tests/live/browserHeadful.test.ts` records it with the owner present; the native-menu path of ⌘W / ⌘R / ⌘C / ⌘V and a
+  non-US layout are checked by hand in a built app. Tests: `tests/unit/shared/browser.test.ts`, `tests/unit/main/browser/{AgentBrowser,
+  keys,clipboard,favicons,noFocusTheft,chrome}.test.ts`, `tests/integration/browser/interactive.test.ts` (real headless Chrome), `tests/unit/renderer/
+  session/browser/*`, and E2E journeys 13 and 20 (`20-browser-interactive.spec.ts`).
+- **Follow-ups: the "screenshot look" gone for good, and the states a browser must show** (each fix with a test that fails without it).
+  - *The owner's complaint came back while Claude worked:* returning to the Browser tab could leave the page at Chrome's own 1280 × 813,
+    drawn scaled down with grey bands. Three causes, all fixed: the attach heal's set-and-clear could land after the surface's size (one
+    size channel per driver, the last intent last on the wire); a watch after the session was let go cast its first frame before the
+    surface's size (it now waits for it, `CAST_SIZE_WAIT_MS`); and a screenshot in flight — the driver's own prime, or one overlapping the
+    agent's — put the old size back after a new one was set (a size change waits for it; the driver's and the agent's screenshots never
+    overlap, and a cast frame painted during the agent's screenshot — the page at half its size — is not drawn; cast frames that show
+    another size make it set the size again). The last one also made the dock stay at the Browser tab's layout (the journey 20 step 13
+    flake). A later apply finishing late no longer restarts the cast at its stale box.
+  - *No 2 s hold:* a surface's first size applies at once; later ones wait at most 750 ms, and only while a tool runs on the viewed tab.
+    The renderer sends a watch's first size once its layout has settled (one size, the right one).
+  - *States:* "Not secure" from Chrome's own verdict (a certificate error kept the lock); a crashed tab says so, with Reload, instead of its
+    last frame; a size is never set on a crashed tab (it killed the whole Chrome), and a page back from a crash is laid out and streams
+    again. The screencast stops 2 s after MuxCode's window is hidden or minimised, and comes back on return.
+  - *The owner's tabs:* the agent cannot close them, and a "Leave site?" on one is never accepted for them (the agent's action waits up to
+    15 s for their Leave or Stay). The address bar keeps a submitted address while it loads; the agent pill takes a lighter float shadow.
+  - *Tests:* `AgentBrowser.test.ts` (the size channel, the cast wait, screenshots in flight and overlapping, the re-assert, M2's timing,
+    security, crashes, the owner's tabs), `interactive.test.ts` on real Chrome (the heal race, a screenshot in flight, overlapping
+    screenshots, a certificate error, crashes watched and unwatched, the owner's tab), the renderer's `browserSurface`, `browserView` and
+    `browserVisibility` tests, and journey 20's steps 12c, 15b and 15c in the built app.
+  - *Open:* after a crash Playwright's page for that tab stays dead for the agent ("Target crashed"), so it must open another tab; a resize
+    in the instant between a renderer crashing and MuxCode hearing of it could still reach it; `LEAVE_CONFIRM_WAIT_MS` (15 s) is the
+    owner's call; plain http shows no "Not secure" chip; an https page shows the lock until Chrome's verdict arrives; with the window
+    hidden over 2 s every tab is laid out again twice (unwatch clears the sizes); Playwright never reports a driven window hidden, so the
+    hidden-window release is checked with a hand-sent signal (and by hand in `npm run dev`).
+
+### 9.20 The phone app, and an Android build
 - **`apps/mobile` is the phone half of remote control** (REMOTE.md §8, phases 4 and 5), an Expo / React Native app that talks to the Mac's LAN
   listener through `packages/protocol` and shares `packages/shared` with the desktop.
 - **Phase 4, read-only.** Pair by camera or by typing the invite, confirm the six SAS digits at the Mac, and watch sessions and their

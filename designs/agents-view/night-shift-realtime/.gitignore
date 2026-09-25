@@ -1,0 +1,3 @@
+# Blender imports nsrt.py; the stage scripts turn bytecode off, and this keeps a stray cache out regardless
+# (a .pyc embeds the absolute path of its source).
+__pycache__/

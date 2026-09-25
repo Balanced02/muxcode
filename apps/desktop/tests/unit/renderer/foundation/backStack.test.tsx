@@ -145,6 +145,28 @@ describe('Back button and keys (R3)', () => {
     document.body.appendChild(menu);
     expect(handleBackEscape(esc())).toBe(false);          // a menu is open
     menu.remove();
+    // A popup listbox (a select, a mention list) still blocks; the inbox queue's inline listbox is part of the page and does not.
+    const popup = document.createElement('div');
+    popup.setAttribute('role', 'listbox');
+    document.body.appendChild(popup);
+    expect(handleBackEscape(esc())).toBe(false);
+    popup.remove();
+    const queue = document.createElement('div');
+    queue.setAttribute('role', 'listbox');
+    queue.setAttribute('data-inline-listbox', '');
+    const option = document.createElement('div');
+    option.setAttribute('role', 'option');
+    option.tabIndex = 0;
+    queue.appendChild(option);
+    document.body.appendChild(queue);
+    option.focus();
+    expect(document.activeElement).toBe(option);
+    const handledInQueue = esc();
+    expect(handleBackEscape(handledInQueue)).toBe(true);  // focus on its option still goes back
+    settle();
+    expect(useUiStore.getState().route.name).toBe('session');
+    queue.remove();
+    go({ name: 'accounts' });
     const handled = esc();
     handled.preventDefault();                             // a Radix layer already used this Esc
     expect(handleBackEscape(handled)).toBe(false);

@@ -3,11 +3,12 @@
 // projects.add; ⌘V with a Git URL → New project pre-filled) and the resizable right column (Accounts + Recent activity).
 
 import { ChevronRight, FolderGit2, FolderOpen, FolderPlus, GitBranch, Plus, RefreshCw, Timer } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, RecentRepo } from '@shared/models';
 import { accountMonogram } from '@shared/accounts';
 import { accountTintStyle, paletteColor } from '../../lib/accountColor';
 import { cn } from '../../lib/cn';
+import { useElementWidth } from '../../lib/elementWidth';
 import { timeAgo, tildify } from '../../lib/format';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
@@ -39,21 +40,6 @@ function useNow(intervalMs = 30_000): number {
     return () => clearInterval(t);
   }, [intervalMs]);
   return now;
-}
-
-function useElementWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
-  const ref = useRef<T>(null);
-  const [width, setWidth] = useState(0);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    setWidth(el.getBoundingClientRect().width);
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => setWidth(entries[0]?.contentRect.width ?? el.getBoundingClientRect().width));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-  return [ref, width];
 }
 
 export function HomeView() {

@@ -13,6 +13,7 @@ import type {
   Conversation, EditableFile, FileEntry, FilePreview, FileStamp, FileVersion, LiveSessionState, PermissionMode, PermissionRequest,
   RemovalObstacle, SlashCommandInfo,
 } from '@shared/models';
+import { MAX_ATTACHMENT_BYTES, attachmentFileName, attachmentTooLargeMessage } from '@shared/attachments';
 import { FILE_CHANGED_MESSAGE, newPathError } from '@shared/files';
 import type { MuxApi } from '@shared/ipc';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
@@ -26,6 +27,13 @@ import {
 } from './data';
 
 type HandoffKeys = 'previewSwitch' | 'handoffPreview' | 'regenerateHandoffSummary' | 'continueOn';
+
+/** 64-bit FNV-1a of the bytes as 16 hex characters: the mock's stand-in for main's sha256 prefix (same content, same name). */
+function mockContentHash(data: Uint8Array): string {
+  let h = 0xcbf29ce484222325n;
+  for (const b of data) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  return h.toString(16).padStart(16, '0');
+}
 
 export interface SessionMock {
   conversations: Omit<MuxApi['conversations'], HandoffKeys>;
@@ -309,6 +317,7 @@ export function createSessionMock(ctx: MockContext): SessionMock {
           requestId: `perm-${turn}`, toolName: 'Bash', displayName: 'Bash', toolUseId: bash.toolUseId, input: bash.input,
           title: `Run ${command}?`, description: (bash.input as { description: string }).description,
           suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: `${command.split(' -- ')[0]}:*` }], behavior: 'allow', destination: 'localSettings' }],
+          createdAt: ctx.now(),   // stamped on arrival, as SessionManager does
         };
         waiting.set(request.requestId, { turn, segmentIndex });
         const s = ctx.liveState(c);
@@ -545,6 +554,15 @@ export function createSessionMock(ctx: MockContext): SessionMock {
     // list_models control request: the session's selectable catalog. In the mock that is the account's initialize models (SessionManager
     // falls back to Account.models when there is no live process, and a local session's list_models equals initialize).
     slashCommands: () => ctx.reply(MOCK_SLASH_COMMANDS.map((c) => ({ ...c }))),
+    // Like AttachmentStore.save: the same name and cap rules, a content hash prefix (FNV-1a here: no crypto in a plain browser), nothing
+    // written anywhere. The path is where main would have put it.
+    saveAttachment: (id, file) => {
+      ctx.findConversation(id);
+      const data = file?.data;
+      if (!(data instanceof Uint8Array)) return ctx.fail('Nothing to attach');
+      if (data.byteLength > MAX_ATTACHMENT_BYTES) return ctx.fail(attachmentTooLargeMessage(file.name, data.byteLength));
+      return ctx.reply(`${ctx.home}/.muxcode/attachments/${id}/${attachmentFileName(mockContentHash(data), file.name, file.type)}`);
+    },
     listModels: (id) => {
       const c = ctx.findConversation(id);
       return ctx.reply(ctx.accountById(ctx.currentAccountId(c))?.models ?? []);
@@ -858,7 +876,7 @@ function seedTranscripts(ctx: MockContext, harborPath: string): void {
     const bash = availability.pendingPermissions[0];
     const t = c.updatedAt;
     const edit: PermissionRequest = {
-      requestId: 'perm-2', toolName: 'Edit', displayName: 'Edit', toolUseId: 'toolu_perm_2', title: 'Update the availability sync schedule?',
+      requestId: 'perm-2', toolName: 'Edit', displayName: 'Edit', toolUseId: 'toolu_perm_2', title: 'Update the availability sync schedule?', createdAt: ctx.now(),
       input: {
         file_path: `${c.cwd}/src/sync/availability.ts`,
         old_string: "export const SYNC_INTERVAL = '15m';\nexport const RETRIES = 1;",

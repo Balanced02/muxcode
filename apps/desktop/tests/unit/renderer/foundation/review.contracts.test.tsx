@@ -57,7 +57,8 @@ describe('placeholder components keep their final props (ARCHITECTURE §6.1)', (
 describe('tokens (DESIGN §2)', () => {
   const css = readFileSync(resolve(__dirname, '../../../../src/renderer/src/styles/globals.css'), 'utf8');
   const block = (selector: string) => {
-    const start = css.indexOf(`${selector} {`);
+    // The dark block is shared with `.mux-stage` (the Agents Office view's stage keeps the dark tokens in either theme).
+    const start = selector === ':root' ? css.search(/^:root,\s*\.mux-stage \{/m) : css.indexOf(`${selector} {`);
     return css.slice(start, css.indexOf('\n}', start));
   };
   const read = (b: string, name: string) => new RegExp(`--mux-${name}:\\s*(#[0-9a-f]{6})`, 'i').exec(b)?.[1]?.toUpperCase();

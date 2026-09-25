@@ -7,6 +7,7 @@ import * as RadixToggleGroup from '@radix-ui/react-toggle-group';
 import { Check, Minus } from 'lucide-react';
 import { useId, type ReactNode } from 'react';
 import { cn } from '../../lib/cn';
+import { Tooltip } from './Tooltip';
 
 // ---- Switch -------------------------------------------------------------------------------------------------------
 
@@ -17,6 +18,8 @@ export interface SwitchProps {
   description?: ReactNode;
   disabled?: boolean;
   'aria-label'?: string;
+  /** A description elsewhere on the page (its element id), for a switch without its own `description`. */
+  'aria-describedby'?: string;
   className?: string;
 }
 
@@ -29,6 +32,7 @@ export function Switch({ checked, onCheckedChange, label, description, disabled,
       onCheckedChange={onCheckedChange}
       disabled={disabled}
       aria-label={aria['aria-label']}
+      aria-describedby={aria['aria-describedby']}
       className={cn(
         'relative inline-flex h-[18px] w-[30px] shrink-0 items-center rounded-full border transition-colors duration-150 disabled:opacity-50',
         checked ? 'border-primary bg-primary' : 'border-input-border bg-surface-3 light:bg-border-strong',
@@ -112,6 +116,13 @@ export interface SegmentOption<T extends string = string> {
   value: T;
   label: ReactNode;
   disabled?: boolean;
+  /** Accessible name when the visible label is not enough on its own ("Inbox, 5 need you" for "Inbox 5"). */
+  ariaLabel?: string;
+  /**
+   * Why this option cannot be picked right now. Unlike `disabled`, the item stays focusable (aria-disabled, dimmed), so keyboard
+   * and screen-reader users reach the reason: it is the item's tooltip and sr-only text. Picking it does nothing.
+   */
+  disabledReason?: string;
 }
 
 export interface SegmentedControlProps<T extends string = string> {
@@ -129,27 +140,40 @@ export function SegmentedControl<T extends string>({ value, onValueChange, optio
     <RadixToggleGroup.Root
       type="single"
       value={value}
-      onValueChange={(v) => v && onValueChange(v as T)}
+      onValueChange={(v) => v && !options.find((o) => o.value === v)?.disabledReason && onValueChange(v as T)}
       aria-label={aria['aria-label']}
       className={cn('inline-flex shrink-0 items-center gap-0.5 rounded-control border border-border bg-inset p-0.5', className)}
     >
-      {options.map((o) => (
-        <RadixToggleGroup.Item
-          key={o.value}
-          value={o.value}
-          disabled={o.disabled}
-          className={cn(
-            'rounded-chip whitespace-nowrap transition-colors duration-150 disabled:opacity-40',
-            size === 'sm' ? 'h-6 px-2 text-[11px]' : 'h-[25px] px-2.5 text-[11.5px]',
-            'font-medium text-text-3 hover:text-text-2',
-            'data-[state=on]:bg-surface-3 data-[state=on]:font-semibold data-[state=on]:text-text data-[state=on]:shadow-[inset_0_0_0_1px_var(--mux-border)]',
-            // Light: the selected segment is a raised white pill on the inset track, not a darker pressed fill.
-            'light:data-[state=on]:bg-surface light:data-[state=on]:shadow-[0_1px_2px_rgb(20_20_18/0.08),inset_0_0_0_1px_var(--mux-border)]',
-          )}
-        >
-          {o.label}
-        </RadixToggleGroup.Item>
-      ))}
+      {options.map((o) => {
+        const item = (
+          <RadixToggleGroup.Item
+            key={o.value}
+            value={o.value}
+            disabled={o.disabled}
+            aria-label={o.ariaLabel}
+            aria-disabled={o.disabledReason ? true : undefined}
+            className={cn(
+              'rounded-chip whitespace-nowrap transition-colors duration-150 disabled:opacity-40',
+              size === 'sm' ? 'h-6 px-2 text-[11px]' : 'h-[25px] px-2.5 text-[11.5px]',
+              'font-medium text-text-3 hover:text-text-2',
+              'data-[state=on]:bg-surface-3 data-[state=on]:font-semibold data-[state=on]:text-text data-[state=on]:shadow-[inset_0_0_0_1px_var(--mux-border)]',
+              // Light: the selected segment is a raised white pill on the inset track, not a darker pressed fill.
+              'light:data-[state=on]:bg-surface light:data-[state=on]:shadow-[0_1px_2px_rgb(20_20_18/0.08),inset_0_0_0_1px_var(--mux-border)]',
+              o.disabledReason && 'cursor-not-allowed opacity-40 hover:text-text-3',
+            )}
+          >
+            {o.label}
+            {o.disabledReason && <span className="sr-only">{`, unavailable: ${o.disabledReason}`}</span>}
+          </RadixToggleGroup.Item>
+        );
+        return o.disabledReason ? (
+          <Tooltip key={o.value} content={o.disabledReason}>
+            {item}
+          </Tooltip>
+        ) : (
+          item
+        );
+      })}
     </RadixToggleGroup.Root>
   );
 }

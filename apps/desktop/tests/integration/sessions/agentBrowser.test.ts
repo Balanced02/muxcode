@@ -154,6 +154,37 @@ describe('agent browser sessions', () => {
     expect(H.log()).toHaveLength(3);
   });
 
+  it('an agent profile supersedes Claude in Chrome, and clearing it brings Claude in Chrome back (§5.19)', async () => {
+    const browser = scriptedBrowser();
+    H.browser = browser.host;
+    // The combination every session got from Settings: Claude in Chrome on by default, and a default agent profile.
+    H.settings.claudeInChrome = true;
+    H.settings.defaultBrowserProfileId = HARBOR_PROFILE;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    // Claude in Chrome would drive the owner's OWN Chrome, which comes to the front on their desktop; the agent browser does not.
+    expect(H.store.getConversation(conv.id)!.chrome).toBe(true);
+    expect(H.log()[0]!.argv).not.toContain('--chrome');
+    // ...and the process is left alone. Comparing what launched against the STORED choice would call this a Chrome restart, and the
+    // restart would launch the same way and ask again — a loop this test was written after catching.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(H.log()).toHaveLength(1);
+    expect(notes(conv.id)).not.toContain(CHROME_ON_NOTE);
+
+    await H.sm.setBrowserProfile(conv.id, null);
+    await H.waitFor(() => (H.log().length >= 2 && H.state(conv.id)?.pid && !H.state(conv.id)?.browser ? true : undefined), 'the restart without');
+    expect(H.log()).toHaveLength(2);
+    expect(H.log()[1]!.argv).toContain('--chrome');   // the stored choice was never lost
+
+    // Turning Claude in Chrome on while a profile is set stores the choice and restarts nothing: it would launch the same either way.
+    await H.sm.setBrowserProfile(conv.id, HARBOR_PROFILE);
+    await H.waitFor(() => (H.log().length >= 3 && H.state(conv.id)?.browser?.connected ? true : undefined), 'the restart with the browser');
+    expect(H.log()[2]!.argv).not.toContain('--chrome');
+    await H.sm.setChrome(conv.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(H.log()).toHaveLength(3);
+  });
+
   it('a session whose profile was removed starts without the browser; releaseBrowser closes its tabs', async () => {
     const browser = scriptedBrowser();
     H.browser = browser.host;
@@ -403,7 +434,11 @@ describe('agent browser sessions', () => {
     await H.sm.setBrowserProfile(conv.id, HARBOR_PROFILE);           // waits for that start, which declared no browser
     await chrome;
     await H.waitFor(() => (H.log().length >= 3 && H.state(conv.id)?.browser?.connected && H.state(conv.id)?.phase === 'idle' ? true : undefined), 'the restart with the browser');
-    expect(H.log()[2]!.argv).toContain('--chrome');
+    // The Chrome restart launched with Claude in Chrome; the one after it, with the agent profile, does not — the profile supersedes it,
+    // because Claude in Chrome drives the owner's own Chrome, which comes to the front (§5.19).
+    expect(H.log()[1]!.argv).toContain('--chrome');
+    expect(H.log()[2]!.argv).not.toContain('--chrome');
+    expect(H.store.getConversation(conv.id)!.chrome).toBe(true);   // the choice is kept, for when the profile is cleared
     expect(notes(conv.id)).toEqual(expect.arrayContaining([CHROME_ON_NOTE, BROWSER_ON_NOTE]));
     expect(H.state(conv.id)!.phase).toBe('idle');
   });

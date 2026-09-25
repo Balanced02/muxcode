@@ -136,7 +136,7 @@ test('Staged commits only what is staged; the Git counts follow changes made whi
   await expect(gitTab).toContainText('4', { timeout: 15_000 });
 
   // Mission Control has the new count, and follows the folder while it is open.
-  await gotoHash(page, '#/mission');
+  await gotoHash(page, '#/mission?view=board');   // the board's cards carry the file counts
   const card = page.getByTestId('mission-card').filter({ hasText: 'Availability check' });
   await expect(card).toContainText('4 files', { timeout: 15_000 });
   writeFileSync(path.join(w.repo, 'src', 'pilots.ts'), 'export const pilots = [];\n');

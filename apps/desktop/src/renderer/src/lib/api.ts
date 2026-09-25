@@ -32,7 +32,8 @@ export const mockScenario: MockScenario | undefined = isMock ? (forcedScenario ?
 function createApi(): MuxApi {
   if (!isMock && typeof window !== 'undefined' && window.mux) return window.mux;
   const latency = Number(readParam('latency') ?? 0);
-  return createMockMux({ scenario: mockScenario, latencyMs: Number.isFinite(latency) && latency > 0 ? latency : 0 });
+  const agents = readParam('agents') === 'crowd' ? 'crowd' : undefined;   // `?agents=crowd`: the Agents views' 30-agent workflow
+  return createMockMux({ scenario: mockScenario, latencyMs: Number.isFinite(latency) && latency > 0 ? latency : 0, agents });
 }
 
 export const api: MuxApi = createApi();

@@ -1,16 +1,31 @@
-// The agent browser's Chrome instances (ARCHITECTURE §5.19, TF 5.14). One Chrome per profile, started with MuxCode's own flags
+// The agent browser's Chrome instances (ARCHITECTURE §5.19, §5.19a, TF 5.14). One Chrome per profile, started with MuxCode's own flags
 // (chrome.ts agentChromeArgs) over the DevTools pipe through playwright-core and shared by every session that uses the profile. A session
 // only sees and acts on the tabs it opened, and the popups those opened. Signing in opens the same profile without the pipe, so sites see
 // a normal browser; that Chrome keeps running on macOS after its last window closes, so MuxCode ends it (stop) when the user is done.
 // The agent Chrome exits when MuxCode quits (the pipe closes).
+//
+// The in-app browser (§5.19a): while a session's Browser tab or dock is on screen (watch), a Viewer drives its tabs for the owner — the
+// frames, their input, tabs and navigation, and the prompts a screencast cannot show. B9's per-session activity (how many tabs, whether a
+// browser tool runs, whether a page waits for the owner) is pushed whether or not anything watches.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { BrowserContext, ConsoleMessage, Dialog, Frame, Page } from 'playwright-core';
-import { siteOf, type BrowserFrame, type BrowserProfileState, type BrowserProfileStatus, type BrowserView, type ChromeInstall } from '@shared/browser';
+import type { BrowserContext, Dialog, Page } from 'playwright-core';
+import {
+  BROWSER_ADDRESS_REFUSED, BROWSER_NO_PROFILE, BROWSER_TAB_CLOSED, browserAddressTarget, idleActivity, siteOf,
+  type BrowserActivity, type BrowserClipboardAction, type BrowserInputEvent, type BrowserNavAction, type BrowserProfileState,
+  type BrowserProfileStatus, type BrowserPromptAnswer, type BrowserSurfaceSize, type BrowserTab, type BrowserView, type ChromeInstall,
+} from '@shared/browser';
 import type { BrowserProfiles } from './BrowserProfiles';
+import { BrowserSession, type SessionChange } from './BrowserSession';
 import { agentChromeArgs, profileInUse, signInChromeArgs } from './chrome';
+import { runClipboard, type ClipboardAccess } from './clipboard';
+import { cachedIconFetcher, type IconFetchOptions } from './favicons';
+import type { CdpLike } from './TabDriver';
+import { newViewerState, Viewer, type ViewerState } from './Viewer';
+
+export { BrowserSession } from './BrowserSession';
+export type { ConsoleEntry, TabInfo } from './BrowserSession';
 
 export interface LaunchRequest { executablePath: string; profileDir: string; args: string[]; headless: boolean; env: Record<string, string> }
 
@@ -27,17 +42,30 @@ export interface AgentBrowserOptions {
   inUse?: (profileDir: string) => Promise<boolean>;
   /** Tests only: launch Chrome with a mock keychain, so a temp HOME with no login keychain raises no macOS dialog (chrome.ts). */
   mockKeychain?: boolean;
+  // ---- the in-app browser (§5.19a) ----
+  /** The session's profile (services: the conversation's browserProfileId, when that profile exists). Default: the profile it last used. */
+  profileFor?: (conversationId: string) => string | undefined;
+  /** The Mac's clipboard (services: Electron's). Default: an empty one that keeps nothing. */
+  clipboard?: ClipboardAccess;
+  /** MuxCode's open panel for a page's file chooser (services: Electron's dialog). Default: cancelled. */
+  pickFiles?: (o: { multiple: boolean }) => Promise<string[] | null>;
+  /** A tab icon as a data: URL (default: favicons.ts, fetched without cookies; `allowLocal` only for a page on the local network). */
+  fetchIcon?: (url: string, o?: IconFetchOptions) => Promise<string | undefined>;
+  /** The Mac's display scale, for a headless Chrome's --force-device-scale-factor (services: Electron's screen). Default 1. */
+  deviceScale?: () => number;
+  /** Test seam: the DevTools session a tab's driver uses (default context.newCDPSession(page)). */
+  openCdp?: (context: BrowserContext, page: Page) => Promise<CdpLike>;
+  /** Default Date.now. */
+  now?: () => number;
 }
 
-export interface ConsoleEntry { type: string; text: string; location?: string }
-export interface TabInfo { index: number; title: string; url: string; current: boolean }
-
-const CONSOLE_KEEP = 200;
 /** How long a sign-in Chrome gets to quit after SIGTERM (it saves its cookies) before it is killed. */
 const SIGN_IN_QUIT_MS = 10_000;
 const REMOVING = 'This browser profile is being deleted.';
-const RELEASED = 'This session no longer uses this browser profile.';
-
+/** How long a view's loading / title churn and B9's activity are coalesced before they go out. */
+const EMIT_COALESCE_MS = 50;
+/** The longest a watch waits for the previous watch of its conversation to let go of the tabs (unwatch). */
+const UNWATCH_WAIT_MS = 2_000;
 
 async function defaultLaunch(o: LaunchRequest): Promise<BrowserContext> {
   const { chromium } = await import('playwright-core');
@@ -57,89 +85,6 @@ async function defaultLaunch(o: LaunchRequest): Promise<BrowserContext> {
   return context;
 }
 
-/**
- * The pixel size of a JPEG, read from its SOF segment. The screencast reports the page's VIEWPORT, which is not the size of the image it
- * sent (a 1280×813 viewport inside a 1000×1000 box comes back as 1000×635), and the panel needs the image's own size to draw it.
- */
-function jpegSize(buf: Buffer): { width: number; height: number } | undefined {
-  for (let i = 2; i + 9 < buf.length;) {
-    if (buf[i] !== 0xff) {
-      i += 1;
-      continue;
-    }
-    const marker = buf[i + 1]!;
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
-    }
-    i += 2 + buf.readUInt16BE(i + 2);
-  }
-  return undefined;
-}
-
-/** How long Chrome gets to hand back the tab `Target.createTarget` just made before `open_tab` gives up. */
-const TAB_OPEN_MS = 15_000;
-
-/**
- * The CDP target id behind a Playwright page, so a tab made by raw CDP can be matched to the `Page` Playwright hands back.
- *
- * A marker in the tab's start URL would be simpler and is wrong: a start URL carrying a fragment makes Chrome attach a second frame, and
- * every `aria-ref` in the agent's snapshots then gains an `f1` prefix (measured on Chrome 153 — `about:blank` gives `e2`, `about:blank#x`
- * gives `f1e2`).
- */
-async function targetIdOf(context: BrowserContext, page: Page): Promise<string | undefined> {
-  const cdp = await context.newCDPSession(page).catch(() => undefined);
-  if (!cdp) return undefined;
-  try {
-    return (await cdp.send('Target.getTargetInfo')).targetInfo.targetId;
-  } catch {
-    return undefined;
-  } finally {
-    await cdp.detach().catch(() => undefined);
-  }
-}
-
-/**
- * A new tab that does not bring Chrome forward.
- *
- * `context.newPage()` reaches CDP `Target.createTarget` without its `background` flag, so Chrome shows the new tab — and macOS activates
- * Chrome to show it. That was the second of the two moments MuxCode took the owner's focus; the first is the launch, which
- * `--no-startup-window` removes (chrome.ts). The flag is only on the raw command, so the tab is made there and matched back by target id.
- *
- * "Whichever page is new" would not do: one Chrome is shared by every session using the profile (§5.19), so a site opening a popup in the
- * same moment would be taken for this tab. The listener goes on before the command because the page event can land first — and for the
- * same reason the pages already seen are re-checked once the id is known.
- */
-async function openBackgroundPage(context: BrowserContext): Promise<Page> {
-  const browser = context.browser();
-  if (!browser) return context.newPage();   // no browser-level session to ask: a tab that takes the focus beats no tab at all
-  const cdp = await browser.newBrowserCDPSession();
-  const seen: Page[] = [];
-  let wanted: string | undefined;
-  let found: ((page: Page) => void) | undefined;
-  const check = async (page: Page): Promise<void> => {
-    if (wanted !== undefined && (await targetIdOf(context, page)) === wanted) found?.(page);
-  };
-  const onPage = (page: Page): void => {
-    seen.push(page);
-    void check(page);
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  context.on('page', onPage);
-  try {
-    const arrived = new Promise<Page>((resolve, reject) => {
-      found = resolve;
-      timer = setTimeout(() => reject(new Error('Chrome did not open the tab.')), TAB_OPEN_MS);
-    });
-    wanted = (await cdp.send('Target.createTarget', { url: 'about:blank', background: true })).targetId;
-    for (const page of seen) void check(page);
-    return await arrived;
-  } finally {
-    if (timer) clearTimeout(timer);
-    context.off('page', onPage);
-    await cdp.detach().catch(() => undefined);
-  }
-}
-
 function defaultSpawnSignIn(executablePath: string, args: string[], env: Record<string, string>): ChildProcess {
   const child = spawn(executablePath, args, { env, stdio: 'ignore', detached: true });
   child.unref();
@@ -150,31 +95,18 @@ interface Instance {
   context?: BrowserContext;
   starting?: Promise<BrowserContext>;
   error?: string;
+  headless?: boolean;
+  /** The --force-device-scale-factor this Chrome was launched with (headless only; read once per launch, TF 5.14). */
+  deviceScale?: number;
 }
 
-/** One mirrored session (§5.19a): the page being cast, and when its last frame went out. */
-interface Watch {
-  page?: Page;
-  stop?: () => Promise<void>;
-  lastFrameAt: number;
-  view?: BrowserView;
-}
+const sameActivity = (a: BrowserActivity, b: BrowserActivity): boolean =>
+  a.tabs === b.tabs && a.agentActive === b.agentActive && a.agentTool === b.agentTool && a.agentUrl === b.agentUrl && a.waiting === b.waiting;
+const isIdle = (a: BrowserActivity): boolean => a.tabs === 0 && !a.agentActive && !a.waiting;
 
-/**
- * The mirror's ceiling. Chrome offers frames as fast as the page paints — 55 fps measured on a moving page — and a browser being watched
- * out of the corner of an eye does not need them. Frames above this are dropped in the callback rather than throttled at the CDP end,
- * because what costs is the trip to the renderer, not the encode.
- */
-const MIRROR_FPS = 15;
-const MIRROR_MIN_GAP_MS = Math.floor(1000 / MIRROR_FPS);
-/**
- * A maximum box, not a size: Chrome preserves the page's aspect inside it (a 1280×813 viewport comes back as 1000×635), so the panel can
- * draw the frame without knowing anything about the viewport. ~6 KB a frame at this quality.
- */
-const MIRROR_BOX = { width: 1000, height: 1000 };
-const MIRROR_QUALITY = 55;
-
-export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserProfileStatus), 'view' (BrowserView), 'frame' (BrowserFrame)
+// Emits 'status' (BrowserProfileStatus), 'view' (BrowserView), 'frame' (BrowserFrame), 'cursor' {conversationId, tabId, cursor},
+// 'favicon' {conversationId, tabId, favicon?} and 'activity' (BrowserActivity).
+export class AgentBrowser extends EventEmitter {
   private readonly instances = new Map<string, Instance>();
   private readonly sessions = new Map<string, BrowserSession>();
   private readonly signIns = new Map<string, ChildProcess>();
@@ -182,13 +114,30 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
   private readonly quitting = new Map<string, Promise<void>>();
   /** Profiles whose window the owner has minimised (§5.19). Not persisted: a Chrome that starts again starts showing. */
   private readonly hidden = new Set<string>();
-  /** Conversations whose browser is mirrored into the Browser panel (§5.19a), by conversation id. */
-  private readonly watches = new Map<string, Watch>();
   private readonly removing = new Set<string>();
+  /** Per conversation, whether or not it is watched: the surfaces' sizes, follow, the viewed tab, the frame sequence (§5.19a). */
+  private readonly viewerStates = new Map<string, ViewerState>();
+  /** The watched conversations' viewers. */
+  private readonly viewers = new Map<string, Viewer>();
+  /** Viewers still letting go of their tabs (unwatch): a new watch of the conversation waits for them. */
+  private readonly disposing = new Map<string, Promise<void>>();
+  /** Per conversation, how many unwatches there have been: a watch that waited for one and was unwatched again meanwhile starts nothing. */
+  private readonly unwatches = new Map<string, number>();
+  private readonly viewTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly activityTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly lastActivity = new Map<string, BrowserActivity>();
+  /** The profile each watched conversation's view last showed (conversationChanged acts only when it moves). */
+  private readonly viewedProfiles = new Map<string, string | undefined>();
+  /** Profiles whose last status said a browser tool runs (status.agentActive): a change of it is sent. */
+  private readonly busyProfiles = new Set<string>();
+  private readonly fetchIcon: (url: string, o?: IconFetchOptions) => Promise<string | undefined>;
+  private readonly now: () => number;
   private disposed = false;
 
   constructor(private readonly o: AgentBrowserOptions) {
     super();
+    this.now = o.now ?? Date.now;
+    this.fetchIcon = o.fetchIcon ?? cachedIconFetcher();
   }
 
   status(profileId: string): BrowserProfileStatus {
@@ -200,13 +149,31 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     else if (inst?.error) state = 'error';
     let tabs = 0;
     for (const s of this.sessions.values()) if (s.profileId === profileId) tabs += s.tabCount();
-    // Only a running, non-headless Chrome has a window to report on; anything else has nothing to show or hide.
-    const hasWindow = state === 'running' && this.o.profiles.get(profileId)?.showWindow !== false;
+    // Only a running Chrome launched with a window has one to report on; anything else has nothing to show or hide. The launch's own mode,
+    // not the stored setting: a Show window change made while a browser tool ran applies at Chrome's next start (handlers updateProfile).
+    const hasWindow = state === 'running' && inst?.headless === false;
     return {
       profileId, state, tabs,
       ...(hasWindow ? { windowVisible: !this.hidden.has(profileId) } : {}),
+      ...(state === 'running' && this.agentActiveOn(profileId) ? { agentActive: true } : {}),
       ...(state === 'error' && inst?.error ? { error: inst.error } : {}),
     };
+  }
+
+  /** Whether a browser tool runs now for any session on the profile: stopping its Chrome would cut that tool off. */
+  agentActiveOn(profileId: string): boolean {
+    for (const s of this.sessions.values()) if (s.profileId === profileId && s.agentActive > 0) return true;
+    return false;
+  }
+
+  /**
+   * How the profile's agent Chrome, running or starting, was launched: true with a window, false headless. Undefined when none runs (or
+   * its launch has not got as far as choosing). A Show window change that matches it has nothing to restart (handlers updateProfile).
+   */
+  launchedWithWindow(profileId: string): boolean | undefined {
+    const inst = this.instances.get(profileId);
+    if (!inst || (!inst.context && !inst.starting) || inst.headless === undefined) return undefined;
+    return !inst.headless;
   }
 
   statuses(): BrowserProfileStatus[] {
@@ -218,16 +185,52 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     const existing = this.sessions.get(conversationId);
     if (existing?.profileId === profileId) return existing;
     if (existing) void existing.close();
-    const s = new BrowserSession(conversationId, profileId, {
+    const s: BrowserSession = new BrowserSession(conversationId, profileId, {
       context: () => this.contextFor(profileId),
-      changed: () => {
-        this.emitStatus(profileId);
-        // A tab opened, closed, was selected or navigated: the mirror follows whatever is current now (§5.19a).
-        if (this.watches.has(conversationId)) void this.refreshWatch(conversationId).catch(() => undefined);
+      changed: (kind, page) => this.sessionChanged(s, kind, page),
+      prepareTab: async (page, targetId) => {
+        if (this.sessions.get(conversationId) === s) await this.viewers.get(conversationId)?.ensureDriver(page, targetId);
       },
-    });
+      viewedTabId: () => (this.viewers.has(conversationId) ? this.viewerStates.get(conversationId)?.viewedTabId : undefined),
+      viewTab: (page) => {
+        const id = s.tabIdOf(page);
+        if (!id || this.sessions.get(conversationId) !== s) return;
+        const st = this.stateOf(conversationId);
+        st.viewedTabId = id;
+        st.follow = false;
+        void this.viewers.get(conversationId)?.syncDrivers().then(() => this.refreshViewer(conversationId, true));
+      },
+      dialogOpened: (page) => this.viewers.get(conversationId)?.driverFor(page)?.clearQueue(),
+      dialogClosed: (page) => this.viewers.get(conversationId)?.driverFor(page)?.releaseAll(),
+      screenshotIdle: async (page) => {
+        if (this.sessions.get(conversationId) === s) await this.viewers.get(conversationId)?.driverFor(page)?.captureIdle();
+      },
+    }, this.now);
     this.sessions.set(conversationId, s);
+    // A tool still running on the replaced session no longer counts for its profile: its status says so if that made the profile idle.
+    if (existing) this.noteAgentActive(existing.profileId);
     return s;
+  }
+
+  private sessionChanged(s: BrowserSession, kind: SessionChange, _page?: Page): void {
+    const id = s.conversationId;
+    if (this.sessions.get(id) !== s) return;   // a session replaced by another profile's
+    if (kind === 'tabs') this.emitStatus(s.profileId);
+    else if (kind === 'state') this.noteAgentActive(s.profileId);
+    this.scheduleActivity(id);
+    const viewer = this.viewers.get(id);
+    if (!viewer) return;
+    if (kind === 'tabs') void viewer.syncDrivers().then(() => this.refreshViewer(id, true));
+    else this.refreshViewer(id, false);
+  }
+
+  /** Re-picks the viewed tab (the cast follows it) and announces the view: at once when the viewed tab moved. */
+  private refreshViewer(conversationId: string, now: boolean): void {
+    const viewer = this.viewers.get(conversationId);
+    if (!viewer) return;
+    const before = this.viewerStates.get(conversationId)?.viewedTabId;
+    viewer.refreshViewed();
+    this.scheduleView(conversationId, now || this.viewerStates.get(conversationId)?.viewedTabId !== before);
   }
 
   /** The profile's running Chrome, started when needed. Rejects when Chrome is missing or the profile is open elsewhere or being deleted. */
@@ -255,19 +258,24 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
         throw new Error(`“${profile.name}” is already open in another Chrome window. Quit that Chrome, then try again.`);
       }
       const headless = !profile.showWindow;
+      // A headless Chrome renders at the Mac's display scale, so the in-app browser's frames are 1:1 on a Retina panel: an emulated scale
+      // never reaches the screencast (TF 5.14 [E]). Read once per launch.
+      const deviceScale = headless ? Math.min(2, Math.max(1, Math.round(this.o.deviceScale?.() ?? 1))) : undefined;
+      current.headless = headless;
+      current.deviceScale = deviceScale;
       const context = await (this.o.launch ?? defaultLaunch)({
-        executablePath: chrome.executablePath, profileDir: dir, args: agentChromeArgs(dir, { headless, mockKeychain: this.o.mockKeychain }), headless,
-        env: this.o.env(),
+        executablePath: chrome.executablePath, profileDir: dir, headless, env: this.o.env(),
+        args: agentChromeArgs(dir, { headless, mockKeychain: this.o.mockKeychain, deviceScale }),
       });
       context.on('close', () => {
         if (current.context === context) current.context = undefined;
         for (const s of this.sessions.values()) if (s.profileId === profileId) s.forgetAll();
-        this.dropWatchesOn(profileId);
+        void this.dropViewersOn(profileId);
         this.emitStatus(profileId);
       });
-      // With no listener Playwright answers every dialog itself, even in a tab the user opened in the window. A session's tab waits for
-      // handle_dialog (its own listener); any other tab's dialog stays up for the user, or, with no window to answer it in, gets
-      // Playwright's usual answer (leaving a page goes ahead, anything else is dismissed).
+      // With no listener Playwright answers every dialog itself, even in a tab the user opened in the window. A session's tab waits for its
+      // answer (its own listener: handle_dialog, or the owner in MuxCode); any other tab's dialog stays up for the user, or, with no window
+      // to answer it in, gets Playwright's usual answer (leaving a page goes ahead, anything else is dismissed).
       context.on('dialog', (dialog: Dialog) => {
         const page = dialog.page();
         if (page && [...this.sessions.values()].some((s) => s.owns(page))) return;
@@ -369,133 +377,413 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
       } catch {
         // A window that went away between the status and the click: the flag still stands for the next one.
       } finally {
-        await cdp.detach().catch(() => undefined);
+        // Not awaited: detaching waits for a JS dialog on that tab to close (TabDriver ATTACH_WAIT_MS); the window is already done.
+        void cdp.detach().catch(() => undefined);
       }
     }
     this.emitStatus(profileId);
   }
 
+  // ---- the in-app browser (§5.19a) ----------------------------------------------------------------------------------------------------
+
+  private stateOf(conversationId: string): ViewerState {
+    let st = this.viewerStates.get(conversationId);
+    if (!st) this.viewerStates.set(conversationId, (st = newViewerState()));
+    return st;
+  }
+
+  private profileFor(conversationId: string): string | undefined {
+    const id = this.o.profileFor ? this.o.profileFor(conversationId) : this.sessions.get(conversationId)?.profileId;
+    return id && this.o.profiles.get(id) ? id : undefined;
+  }
+
+  /** The conversation's session, when it is on the conversation's profile. */
+  private liveSession(conversationId: string): BrowserSession | undefined {
+    const s = this.sessions.get(conversationId);
+    const profileId = this.profileFor(conversationId);
+    return s && (!profileId || s.profileId === profileId) ? s : undefined;
+  }
+
   /**
-   * Starts mirroring a session's current tab into the Browser panel (§5.19a), and keeps mirroring whatever becomes current.
-   *
-   * Repeating it on the same page is a no-op rather than an error: playwright's screencast refuses a second `start()` on one page, and
-   * the panel may ask again after a re-render.
+   * Starts showing a session's browser: a driver on every tab, the stored sizes applied, the viewed tab cast. Repeating it re-primes a
+   * frame (a second surface must not stare at nothing until the page next paints).
    */
   async watch(conversationId: string): Promise<BrowserView> {
     if (this.disposed) throw new Error('MuxCode is quitting');
-    if (!this.watches.has(conversationId)) this.watches.set(conversationId, { lastFrameAt: 0 });
-    await this.refreshWatch(conversationId);
-    return this.watches.get(conversationId)?.view ?? { conversationId, streaming: false, tabs: 0 };
-  }
-
-  /** Stops mirroring. The screencast really stops, so a closed panel costs nothing — that is why visibility is a call and not a flag. */
-  async unwatch(conversationId: string): Promise<void> {
-    const watch = this.watches.get(conversationId);
-    this.watches.delete(conversationId);
-    await watch?.stop?.().catch(() => undefined);
-  }
-
-  /** Attaches the screencast to whatever tab is current, detaching from the last one. Called again whenever the session's tabs change. */
-  private async refreshWatch(conversationId: string): Promise<void> {
-    const watch = this.watches.get(conversationId);
-    if (!watch) return;
-    const session = this.sessions.get(conversationId);
-    const page = session?.currentPage();
-    if (page === watch.page) {
-      // Already mirroring this page. Still prime a frame: a second surface (the dock opening while the tab is up, or a re-mount) would
-      // otherwise stare at nothing until the page next painted — the screencast has no notion of "send me the current picture".
-      if (page) {
-        this.emitView(conversationId);
-        void this.primeFrame(conversationId, page);
-      }
-      return;
+    // A watch right after an unwatch (the panel closed and opened again) waits until the old viewer's drivers have cleared their sizes
+    // and detached: its clear, landing after this watch's set, would reset every tab to Chrome's own size (any clear resets the page,
+    // TF 5.14 [E]) while the new viewer believes its size is applied.
+    const leaving = this.disposing.get(conversationId);
+    if (leaving) {
+      const asOf = this.unwatches.get(conversationId) ?? 0;
+      // Bounded: letting go of a tab never waits long for its page (TabDriver DETACH_STEP_MS), and this never waits for more than that.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([leaving, new Promise<void>((resolve) => { timer = setTimeout(resolve, UNWATCH_WAIT_MS); })]);
+      clearTimeout(timer);
+      if (this.disposed) throw new Error('MuxCode is quitting');
+      // watch, unwatch, then this: the last word was stop (IPC order), so nothing starts.
+      if ((this.unwatches.get(conversationId) ?? 0) !== asOf) return this.view(conversationId);
     }
-    const previous = watch.stop;
-    watch.page = page;
-    watch.stop = undefined;
-    await previous?.().catch(() => undefined);
-    if (!page || page.isClosed() || !this.watches.has(conversationId)) {
-      this.emitView(conversationId);
-      return;
-    }
-    try {
-      await page.screencast.start({
-        quality: MIRROR_QUALITY,
-        size: MIRROR_BOX,
-        onFrame: ({ data }) => {
-          const live = this.watches.get(conversationId);
-          if (!live || live.page !== page) return;
-          const now = Date.now();
-          if (now - live.lastFrameAt < MIRROR_MIN_GAP_MS) return;   // see MIRROR_FPS: dropped here, not asked for less
-          live.lastFrameAt = now;
-          const size = jpegSize(data);
-          const frame: BrowserFrame = { conversationId, width: size?.width ?? 0, height: size?.height ?? 0, data: new Uint8Array(data) };
-          this.emit('frame', frame);
+    if (this.disposed) throw new Error('MuxCode is quitting');
+    let viewer = this.viewers.get(conversationId);
+    if (!viewer) {
+      const st = this.stateOf(conversationId);
+      st.favicons.clear();   // a new watch sends every tab's icon again
+      const created: Viewer = new Viewer({
+        conversationId,
+        state: st,
+        session: () => this.liveSession(conversationId),
+        openCdp: (page) => (this.o.openCdp ? this.o.openCdp(page.context(), page) : page.context().newCDPSession(page) as unknown as Promise<CdpLike>),
+        frame: (frame) => {
+          if (this.viewers.get(conversationId) === created) this.emit('frame', frame);
         },
+        cursor: (tabId, cursor) => this.emit('cursor', { conversationId, tabId, cursor }),
+        favicon: (tabId, favicon) => this.emit('favicon', { conversationId, tabId, ...(favicon ? { favicon } : {}) }),
+        viewChanged: (now) => this.scheduleView(conversationId, now),
+        fetchIcon: this.fetchIcon,
+        visibleWindow: () => {
+          const s = this.liveSession(conversationId);
+          return !!s && this.instances.get(s.profileId)?.headless === false;
+        },
+        now: this.now,
+        stats: process.env.MUXCODE_BROWSER_STATS === '1',
       });
-      // The animated pointer that shows where each action lands. Verified not to reach the agent's own `screenshot` (byte-identical
-      // with and without), so what the model sees is still the page and nothing of MuxCode's.
-      await page.screencast.showActions({ cursor: 'pointer' }).catch(() => undefined);
-      // The session only announces itself when its TABS change, so without this the panel's URL would stay on whatever the tab was
-      // showing when the mirror attached. `framenavigated` is filtered to the main frame, or an ad iframe would rewrite the address.
-      const onNavigated = (frame?: Frame): void => {
-        if (frame && frame !== page.mainFrame()) return;
-        this.emitView(conversationId);
-      };
-      page.on('domcontentloaded', () => onNavigated());
-      page.on('framenavigated', onNavigated);
-      watch.stop = async () => {
-        page.off('framenavigated', onNavigated);
-        await page.screencast.hideActions().catch(() => undefined);
-        await page.screencast.stop().catch(() => undefined);
-      };
-      // One frame, taken by hand, so the panel has a picture at once. The screencast only emits when the compositor paints, so
-      // attaching to a page that has finished loading and is sitting still yields NOTHING until the agent moves it — which for a
-      // mirror opened to watch an idle page means a blank rectangle. Its size may differ from the screencast's box; the panel follows
-      // whatever arrives.
-      void this.primeFrame(conversationId, page);
-    } catch {
-      // A tab that closed while we were attaching, or a Chrome that went away: the view says it is not streaming and the next tab change
-      // tries again.
-      watch.page = undefined;
+      viewer = created;
+      this.viewers.set(conversationId, viewer);
     }
-    this.emitView(conversationId);
+    this.viewedProfiles.set(conversationId, this.profileFor(conversationId));
+    await viewer.start();
+    return this.view(conversationId);
   }
 
-  /** The first frame of a mirror: a screenshot, because a still page produces no screencast frames to wait for. */
-  private async primeFrame(conversationId: string, page: Page): Promise<void> {
-    const shot = await page.screenshot({ type: 'jpeg', quality: MIRROR_QUALITY }).catch(() => undefined);
-    const live = this.watches.get(conversationId);
-    if (!shot || !live || live.page !== page) return;
-    const size = jpegSize(shot);
-    live.lastFrameAt = Date.now();
-    this.emit('frame', { conversationId, width: size?.width ?? 0, height: size?.height ?? 0, data: new Uint8Array(shot) });
+  /** Stops showing: the screencast really stops and every tab goes back to its own size (cleared before detaching, TF 5.14). */
+  async unwatch(conversationId: string): Promise<void> {
+    this.unwatches.set(conversationId, (this.unwatches.get(conversationId) ?? 0) + 1);
+    const viewer = this.viewers.get(conversationId);
+    this.viewers.delete(conversationId);
+    const timer = this.viewTimers.get(conversationId);
+    if (timer) clearTimeout(timer);
+    this.viewTimers.delete(conversationId);
+    this.viewerStates.get(conversationId)?.surfaces.clear();
+    this.viewedProfiles.delete(conversationId);
+    if (!viewer) {
+      await this.disposing.get(conversationId);
+      return;
+    }
+    const done = viewer.dispose();
+    this.disposing.set(conversationId, done);
+    try {
+      await done;
+    } finally {
+      if (this.disposing.get(conversationId) === done) this.disposing.delete(conversationId);
+    }
   }
 
-  private emitView(conversationId: string): void {
-    const watch = this.watches.get(conversationId);
-    if (!watch) return;
-    const session = this.sessions.get(conversationId);
-    const page = watch.page && !watch.page.isClosed() ? watch.page : undefined;
-    const view: BrowserView = {
-      conversationId,
-      streaming: !!page && !!watch.stop,
-      tabs: session?.tabCount() ?? 0,
-      ...(page ? { url: page.url() } : {}),
-      ...(session?.currentTabIndex() !== undefined ? { tabIndex: session.currentTabIndex() } : {}),
+  /** A surface's size (null: that surface is gone). Kept whether or not the session is watched; the largest decides (D2, D3). */
+  setViewport(conversationId: string, surfaceId: string, size: BrowserSurfaceSize | null): void {
+    if (!size && !this.viewerStates.has(conversationId)) return;
+    const st = this.stateOf(conversationId);
+    st.surfaces.delete(surfaceId);   // re-inserted last: a tie goes to the most recent report
+    if (size) st.surfaces.set(surfaceId, { width: size.width, height: size.height, zoom: size.zoom, dpr: size.dpr });
+    this.viewers.get(conversationId)?.sizesChanged();
+  }
+
+  /** The owner's input on a tab (SYNCHRONOUS: queued in order, never waiting for Chrome). Dropped for a closed tab or one showing a dialog. */
+  input(conversationId: string, tabId: string, ev: BrowserInputEvent): void {
+    const session = this.liveSession(conversationId);
+    const viewer = this.viewers.get(conversationId);
+    const page = session?.pageById(tabId);
+    const driver = page ? viewer?.driverFor(page) : undefined;
+    if (!session || !viewer || !page || !driver) return;
+    if (ev.kind === 'mouse' && ev.type === 'move') {
+      viewer.pointerMoved(driver, ev.x, ev.y);
+    } else {
+      session.markOwnerInput(page);
+      this.ownerActed(conversationId, tabId);
+    }
+    driver.enqueue(ev);
+  }
+
+  /** Owner input or a tab action: following stops, and the view is the tab they acted on (C11: never a tab they are not looking at). */
+  private ownerActed(conversationId: string, tabId: string): void {
+    const st = this.stateOf(conversationId);
+    if (!st.follow && st.viewedTabId === tabId) return;
+    st.follow = false;
+    st.viewedTabId = tabId;
+    this.refreshViewer(conversationId, true);
+  }
+
+  /** ⌘C / ⌘X / ⌘V (clipboard.ts). Resolves for a stale tab, an empty selection or a page error (logged without content). */
+  async clipboard(conversationId: string, tabId: string, action: BrowserClipboardAction): Promise<void> {
+    const session = this.liveSession(conversationId);
+    const page = session?.pageById(tabId);
+    const driver = page ? this.viewers.get(conversationId)?.driverFor(page) : undefined;
+    if (!session || !page || !driver || session.dialogEntry(page)) return;
+    session.markOwnerInput(page);
+    this.ownerActed(conversationId, tabId);
+    const clipboard = this.o.clipboard ?? { read: async () => ({ text: '', html: '' }), write: async () => undefined };
+    await runClipboard(page, driver, action, clipboard).catch((e: unknown) => {
+      console.warn(`[muxcode] browser ${action} failed (${e instanceof Error ? e.name : 'error'})`);
+    });
+  }
+
+  /** The owner's address bar and toolbar. Resolves once sent (loading shows in the view); a network error shows Chrome's error page. */
+  async navigate(conversationId: string, tabId: string, action: BrowserNavAction): Promise<void> {
+    const session = this.liveSession(conversationId);
+    const page = session?.pageById(tabId);
+    if (!session || !page) throw new Error(BROWSER_TAB_CLOSED);
+    const target = action.kind === 'url' ? browserAddressTarget(action.input) : undefined;
+    if (action.kind === 'url' && !target) throw new Error(BROWSER_ADDRESS_REFUSED);
+    const driver = this.viewers.get(conversationId)?.driverFor(page);
+    this.ownerActed(conversationId, tabId);
+    switch (action.kind) {
+      case 'url':
+        session.ownerNavigated(page, target!.url);
+        if (driver) driver.navigate(target!.url);
+        else void page.goto(target!.url, { waitUntil: 'commit' }).catch(() => undefined);
+        break;
+      case 'back':
+      case 'forward':
+        session.markOwnerNav(page);
+        if (driver) await driver.history(action.kind);
+        else void (action.kind === 'back' ? page.goBack({ waitUntil: 'commit' }) : page.goForward({ waitUntil: 'commit' })).catch(() => undefined);
+        break;
+      case 'reload':
+        session.markOwnerNav(page);
+        if (driver) driver.reload(action.hard === true);
+        else void page.reload({ waitUntil: 'commit' }).catch(() => undefined);
+        break;
+      case 'stop':
+        session.markOwnerNav(page);
+        driver?.stopLoading();
+        break;
+    }
+  }
+
+  /**
+   * The owner's new tab (B7): the profile's Chrome starts when needed (headless unless Show window), the tab opens in the background,
+   * joins the session as the owner's, and is viewed; following stops. With `input`, it goes there without waiting for the load.
+   */
+  async openUserTab(conversationId: string, input?: string): Promise<BrowserTab> {
+    const profileId = this.profileFor(conversationId);
+    if (!profileId) throw new Error(BROWSER_NO_PROFILE);
+    let url: string | undefined;
+    if (input !== undefined && input.trim() !== '') {
+      const target = browserAddressTarget(input);
+      if (!target) throw new Error(BROWSER_ADDRESS_REFUSED);   // before Chrome starts
+      url = target.url;
+    }
+    const session = this.session(conversationId, profileId);
+    const page = await session.openTab({ by: 'user' });
+    const tabId = session.tabIdOf(page);
+    if (!tabId) throw new Error('Chrome did not open the tab.');
+    const st = this.stateOf(conversationId);
+    st.viewedTabId = tabId;
+    st.follow = false;
+    if (url) {
+      session.markOwnerNav(page);
+      const driver = this.viewers.get(conversationId)?.driverFor(page);
+      if (driver) driver.navigate(url);
+      else void page.goto(url, { waitUntil: 'commit' }).catch(() => undefined);
+    }
+    this.refreshViewer(conversationId, true);
+    return this.tabOf(session, page) ?? {
+      id: tabId, index: session.openPages().indexOf(page), url: page.url(), title: '', loading: !!url, canGoBack: false, canGoForward: false, openedBy: 'user',
     };
-    watch.view = view;
-    this.emit('view', view);
-    // The title is a round trip, so it follows the view rather than holding it up.
-    if (page) {
-      void page.title().then((title) => {
-        const live = this.watches.get(conversationId);
-        if (!live || live.view !== view || !title) return;
-        live.view = { ...view, title };
-        this.emit('view', live.view);
-      }).catch(() => undefined);
-    }
   }
+
+  /** The owner closes a tab: its beforeunload runs (a "Leave site?" prompt may follow). An already closed tab resolves. */
+  async closeUserTab(conversationId: string, tabId: string): Promise<void> {
+    const session = this.liveSession(conversationId);
+    if (!session?.pageById(tabId)) return;
+    this.stateOf(conversationId).follow = false;
+    await session.closeTabById(tabId);
+    this.refreshViewer(conversationId, true);
+  }
+
+  /** The owner picks the tab the surfaces show (never the agent's current tab). Following stops. */
+  selectViewedTab(conversationId: string, tabId: string): BrowserView {
+    const session = this.liveSession(conversationId);
+    if (!session?.pageById(tabId)) throw new Error(BROWSER_TAB_CLOSED);
+    const st = this.stateOf(conversationId);
+    st.viewedTabId = tabId;
+    st.follow = false;
+    this.refreshViewer(conversationId, true);
+    return this.view(conversationId);
+  }
+
+  /** Follow Claude on: the view jumps to the agent's tab now (the hover hold does not apply to asking) and from then on. */
+  setFollow(conversationId: string, follow: boolean): BrowserView {
+    const st = this.stateOf(conversationId);
+    st.follow = follow;
+    if (follow) st.lastOwnerMoveAt = 0;
+    this.refreshViewer(conversationId, true);
+    return this.view(conversationId);
+  }
+
+  /** The owner answers a tab's dialog, file chooser or <select> in MuxCode. A stale id or a kind that does not match is a no-op. */
+  async answer(conversationId: string, tabId: string, promptId: string, answer: BrowserPromptAnswer): Promise<void> {
+    const session = this.liveSession(conversationId);
+    const page = session?.pageById(tabId);
+    if (!session || !page) return;
+    if (answer.kind === 'dialog') {
+      const entry = session.dialogEntry(page);
+      if (!entry || entry.id !== promptId) return;
+      session.clearDialog(page, answer.accept);
+      try {
+        // A prompt accepted without text keeps its default, as OK on the page's own prompt would.
+        if (answer.accept) await entry.dialog.accept(entry.dialog.type() === 'prompt' ? answer.promptText ?? entry.dialog.defaultValue() : undefined);
+        else await entry.dialog.dismiss();
+      } catch (e) {
+        // Chrome closes a dialog by itself when its page goes away; the agent may have answered it first.
+        if (!/No dialog is showing|already handled/i.test(e instanceof Error ? e.message : String(e))) throw e;
+      }
+    } else if (answer.kind === 'files') {
+      const entry = session.chooserOf(page);
+      if (!entry || entry.id !== promptId || entry.picking) return;
+      entry.picking = true;
+      try {
+        // The owner's own pick, from anywhere on the Mac: the project-folder rule is the agent's (upload_file), not the owner's.
+        const paths = answer.pick ? await (this.o.pickFiles ?? (async () => null))({ multiple: entry.chooser.isMultiple() }) : null;
+        if (paths?.length && !page.isClosed()) await entry.chooser.setFiles(paths).catch(() => undefined);
+      } finally {
+        session.clearChooser(page);
+      }
+    } else {
+      await this.viewers.get(conversationId)?.driverFor(page)?.answerSelect(promptId, answer.index);
+    }
+    this.scheduleView(conversationId, true);
+  }
+
+  /** B9: every session with tabs, a running tool or a page waiting for the owner. */
+  activities(): BrowserActivity[] {
+    return [...this.sessions.keys()].map((id) => this.activityOf(id)).filter((a) => !isIdle(a));
+  }
+
+  /**
+   * The conversation changed (store 'conversation', which fires on every update): when its profile did, a watched view is sent again —
+   * "No agent browser" or the new profile's Chrome.
+   */
+  conversationChanged(conversationId: string): void {
+    const viewer = this.viewers.get(conversationId);
+    if (!viewer) return;
+    const profileId = this.profileFor(conversationId);
+    if (this.viewedProfiles.get(conversationId) === profileId) return;
+    this.viewedProfiles.set(conversationId, profileId);
+    void viewer.syncDrivers().then(() => this.refreshViewer(conversationId, true));
+  }
+
+  /** One session's in-app browser as the surfaces show it (§5.19a). */
+  view(conversationId: string): BrowserView {
+    const profileId = this.profileFor(conversationId);
+    const st = this.stateOf(conversationId);
+    const session = profileId ? this.liveSession(conversationId) : undefined;
+    const viewer = this.viewers.get(conversationId);
+    const status = profileId ? this.status(profileId) : undefined;
+    const tabs = session ? session.openPages().flatMap((p) => {
+      const tab = this.tabOf(session, p);
+      return tab ? [tab] : [];
+    }) : [];
+    const agentPage = session?.currentPage();
+    const agentTabId = agentPage ? session!.tabIdOf(agentPage) : undefined;
+    const inst = profileId ? this.instances.get(profileId) : undefined;
+    const deviceScale = inst?.headless ? inst.deviceScale : viewer?.dpr;
+    const profileName = profileId ? this.o.profiles.get(profileId)?.name : undefined;
+    const error = status?.state === 'error' ? status.error
+      : status?.state === 'signing_in' ? `“${profileName ?? 'This profile'}” is open for signing in. Finish signing in, then click Done signing in.` : undefined;
+    const active = (session?.agentActive ?? 0) > 0;
+    return {
+      conversationId,
+      ...(profileId ? { profileId } : {}),
+      chrome: status?.state ?? 'stopped',
+      ...(error ? { error } : {}),
+      tabs,
+      ...(st.viewedTabId && tabs.some((t) => t.id === st.viewedTabId) ? { viewedTabId: st.viewedTabId } : {}),
+      ...(agentTabId && tabs.some((t) => t.id === agentTabId) ? { agentTabId } : {}),
+      agentActive: active,
+      ...(active && session?.agentTool ? { agentTool: session.agentTool } : {}),
+      follow: st.follow,
+      streaming: viewer?.streaming ?? false,
+      ...(viewer?.applied ? { viewport: { ...viewer.applied } } : {}),
+      ...(deviceScale ? { deviceScale } : {}),
+    };
+  }
+
+  private tabOf(session: BrowserSession, page: Page): BrowserTab | undefined {
+    const id = session.tabIdOf(page);
+    if (!id || page.isClosed()) return undefined;
+    const driver = this.viewers.get(session.conversationId)?.driverFor(page);
+    const prompt = session.promptOf(page) ?? driver?.select?.prompt;
+    return {
+      id,
+      index: session.openPages().indexOf(page),
+      url: driver?.url ?? page.url(),
+      title: driver?.title ?? '',
+      loading: driver?.loading ?? false,
+      canGoBack: driver?.canGoBack ?? false,
+      canGoForward: driver?.canGoForward ?? false,
+      openedBy: session.openedByOf(page),
+      ...(prompt ? { prompt } : {}),
+      ...(driver?.security ? { security: driver.security } : {}),
+      ...(session.crashedOf(page) ? { crashed: true } : {}),
+      ...(driver?.background ? { background: true } : {}),
+    };
+  }
+
+  /** The viewer's own changes go out at once; loading and title churn and the agent's begin / end are coalesced (50 ms, trailing). */
+  private scheduleView(conversationId: string, now: boolean): void {
+    if (!this.viewers.has(conversationId) || this.disposed) return;
+    const pending = this.viewTimers.get(conversationId);
+    if (now) {
+      if (pending) clearTimeout(pending);
+      this.viewTimers.delete(conversationId);
+      this.emit('view', this.view(conversationId));
+      return;
+    }
+    if (pending) return;
+    this.viewTimers.set(conversationId, setTimeout(() => {
+      this.viewTimers.delete(conversationId);
+      if (this.viewers.has(conversationId) && !this.disposed) this.emit('view', this.view(conversationId));
+    }, EMIT_COALESCE_MS));
+  }
+
+  // ---- B9 activity -------------------------------------------------------------------------------------------------------------------
+
+  private activityOf(conversationId: string): BrowserActivity {
+    const s = this.sessions.get(conversationId);
+    if (!s) return idleActivity(conversationId);
+    const url = s.currentPage()?.url();
+    const active = s.agentActive > 0;
+    return {
+      conversationId,
+      tabs: s.tabCount(),
+      agentActive: active,
+      ...(active && s.agentTool ? { agentTool: s.agentTool } : {}),
+      ...(url && siteOf(url) ? { agentUrl: url } : {}),
+      waiting: s.ownerPromptWaiting(),
+    };
+  }
+
+  /** Pushed when it changes (50 ms trailing, compared with the last one sent), watched or not: it costs nothing while unchanged. */
+  private scheduleActivity(conversationId: string): void {
+    if (this.disposed || this.activityTimers.has(conversationId)) return;
+    this.activityTimers.set(conversationId, setTimeout(() => {
+      this.activityTimers.delete(conversationId);
+      this.flushActivity(conversationId);
+    }, EMIT_COALESCE_MS));
+  }
+
+  private flushActivity(conversationId: string): void {
+    if (this.disposed) return;
+    const next = this.activityOf(conversationId);
+    const last = this.lastActivity.get(conversationId) ?? idleActivity(conversationId);
+    if (sameActivity(next, last)) return;
+    if (isIdle(next)) this.lastActivity.delete(conversationId);
+    else this.lastActivity.set(conversationId, next);
+    this.emit('activity', next);
+  }
+
+  // ---- lifecycle -----------------------------------------------------------------------------------------------------------------------
 
   isSigningIn(profileId: string): boolean {
     return this.signIns.has(profileId);
@@ -516,7 +804,7 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     const context = inst.context ?? (inst.starting ? await inst.starting.catch(() => undefined) : undefined);
     this.instances.delete(profileId);
     for (const s of this.sessions.values()) if (s.profileId === profileId) s.forgetAll();
-    this.dropWatchesOn(profileId);
+    await this.dropViewersOn(profileId);
     if (context) await context.close().catch(() => undefined);
     this.emitStatus(profileId);
   }
@@ -550,199 +838,73 @@ export class AgentBrowser extends EventEmitter {   // emits 'status' (BrowserPro
     }
   }
 
-  /** The conversation's tabs close (archive, removal, a profile change). */
+  /**
+   * The conversation's tabs close (archive, removal, a profile change). A viewer still on screen stays (its surfaces keep watching and say
+   * there is no page); follow and the viewed tab start over, and B9 says idle.
+   */
   async releaseConversation(conversationId: string): Promise<void> {
-    await this.unwatch(conversationId);   // its pages are about to close; a screencast on one of them would outlive them
+    await this.viewers.get(conversationId)?.detachAll();   // each tab's size cleared before its pages close
+    const st = this.viewerStates.get(conversationId);
+    if (st) {
+      st.follow = true;
+      st.viewedTabId = undefined;
+      st.viewedIndex = 0;
+      st.favicons.clear();
+    }
     const s = this.sessions.get(conversationId);
-    if (!s) return;
-    this.sessions.delete(conversationId);
-    await s.close();
-    this.emitStatus(s.profileId);
+    if (s) {
+      this.sessions.delete(conversationId);
+      await s.close();
+      this.emitStatus(s.profileId);
+    }
+    this.scheduleView(conversationId, true);
+    const timer = this.activityTimers.get(conversationId);
+    if (timer) clearTimeout(timer);
+    this.activityTimers.delete(conversationId);
+    if (this.lastActivity.delete(conversationId) && !this.disposed) this.emit('activity', idleActivity(conversationId));
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    await Promise.all([...this.watches.keys()].map((id) => this.unwatch(id)));
+    for (const t of [...this.viewTimers.values(), ...this.activityTimers.values()]) clearTimeout(t);
+    this.viewTimers.clear();
+    this.activityTimers.clear();
+    await Promise.all([...this.viewers.keys()].map((id) => this.unwatch(id)));
     for (const child of this.signIns.values()) child.removeAllListeners();
     this.signIns.clear();
     await Promise.all([...this.instances.keys()].map((id) => this.stop(id)));
   }
 
-  private emitStatus(profileId: string): void {
+  /** A tool began or ended on the profile: its status says so when that turns the profile busy or idle (status.agentActive). */
+  private noteAgentActive(profileId: string): void {
+    const busy = this.agentActiveOn(profileId);
+    if (busy === this.busyProfiles.has(profileId)) return;
+    if (busy) this.busyProfiles.add(profileId);
+    else this.busyProfiles.delete(profileId);
     if (!this.disposed) this.emit('status', this.status(profileId));
   }
 
-  /** A Chrome that stopped takes every mirror on it with it: the pages are gone, so the panels say so rather than freezing on a still. */
-  private dropWatchesOn(profileId: string): void {
-    for (const [conversationId, watch] of this.watches) {
+  private emitStatus(profileId: string): void {
+    if (this.disposed) return;
+    // Every status sent says whether a tool runs, so it is what noteAgentActive compares with next: a session released or replaced while
+    // its tool ran (its agentEnd is then ignored) must not leave the profile marked busy and swallow the next busy turn's event.
+    if (this.agentActiveOn(profileId)) this.busyProfiles.add(profileId);
+    else this.busyProfiles.delete(profileId);
+    this.emit('status', this.status(profileId));
+    // A watched session on this profile shows its Chrome's state (starting, running, stopped, signing in, an error).
+    for (const id of this.viewers.keys()) if (this.profileFor(id) === profileId) this.scheduleView(id, true);
+  }
+
+  /** A Chrome that stopped takes every viewer's tabs with it: the surfaces say so rather than freezing on a still. */
+  private async dropViewersOn(profileId: string): Promise<void> {
+    for (const [conversationId, viewer] of this.viewers) {
       if (this.sessions.get(conversationId)?.profileId !== profileId) continue;
-      watch.page = undefined;
-      watch.stop = undefined;
-      this.emitView(conversationId);
+      await viewer.dropAll();
+      const st = this.stateOf(conversationId);
+      st.viewedTabId = undefined;
+      st.follow = true;
+      this.scheduleView(conversationId, true);
     }
-  }
-}
-
-/** One conversation's view of its profile's Chrome: the tabs it opened, the current one, their console messages and open dialogs. */
-export class BrowserSession {
-  private pages: Page[] = [];
-  private current?: Page;
-  /** Set by close(): a call still running for the conversation opens no tab, and a late popup closes. */
-  private released = false;
-  private readonly consoles = new WeakMap<Page, ConsoleEntry[]>();
-  private readonly dialogs = new WeakMap<Page, Dialog>();
-
-  constructor(
-    readonly conversationId: string,
-    readonly profileId: string,
-    private readonly host: { context(): Promise<BrowserContext>; changed(): void },
-  ) {}
-
-  tabCount(): number {
-    return this.pages.length;
-  }
-
-  /** Where the current tab sits in `tabs()`'s numbering, for the mirror's tab line (§5.19a). */
-  currentTabIndex(): number | undefined {
-    const at = this.pages.filter((pg) => !pg.isClosed()).indexOf(this.currentPage() as Page);
-    return at < 0 ? undefined : at;
-  }
-
-  /** The current tab (a new one when the session has none). */
-  async page(): Promise<Page> {
-    return this.currentPage() ?? this.openTab();
-  }
-
-  /** The current tab, or the newest open one when it closed; undefined without tabs (never opens one). */
-  currentPage(): Page | undefined {
-    if (this.current && !this.current.isClosed()) return this.current;
-    const open = this.pages.filter((p) => !p.isClosed());
-    this.current = open[open.length - 1];
-    return this.current;
-  }
-
-  /** The site of the current tab (undefined without one, or on a non-web page). */
-  currentSite(): string | undefined {
-    const page = this.currentPage();
-    return page ? siteOf(page.url()) : undefined;
-  }
-
-  /** A new blank tab, made current. Opened in the background, so the agent working never pulls Chrome in front of the owner (§5.19). */
-  async openTab(): Promise<Page> {
-    if (this.released) throw new Error(RELEASED);
-    const context = await this.host.context();
-    if (this.released) throw new Error(RELEASED);
-    const page = await openBackgroundPage(context);
-    if (this.released) {
-      await page.close().catch(() => undefined);
-      throw new Error(RELEASED);
-    }
-    // Current BEFORE track: `track` announces the change, and anything listening (the mirror, §5.19a) asks which tab is current.
-    this.current = page;
-    this.track(page);
-    return page;
-  }
-
-  async tabs(): Promise<TabInfo[]> {
-    const open = this.pages.filter((p) => !p.isClosed());
-    return Promise.all(open.map(async (p, index) => ({
-      index, title: await p.title().catch(() => ''), url: p.url(), current: p === this.current,
-    })));
-  }
-
-  selectTab(index: number): Page {
-    const page = this.pages.filter((p) => !p.isClosed())[index];
-    if (!page) throw new Error(`There is no tab ${index}. Call tabs to list this session's tabs.`);
-    this.current = page;
-    this.host.changed();   // which tab is current is a change like any other: the mirror follows it (§5.19a)
-    return page;
-  }
-
-  async closeTab(index?: number): Promise<void> {
-    const open = this.pages.filter((p) => !p.isClosed());
-    const page = index === undefined ? this.current : open[index];
-    if (!page || page.isClosed()) throw new Error(index === undefined ? 'No tab is open.' : `There is no tab ${index}.`);
-    await page.close();
-  }
-
-  /** Whether the tab is one of this session's. */
-  owns(page: Page): boolean {
-    return this.pages.includes(page);
-  }
-
-  consoleOf(page: Page): ConsoleEntry[] {
-    return this.consoles.get(page) ?? [];
-  }
-
-  dialogOf(page: Page): Dialog | undefined {
-    return this.dialogs.get(page);
-  }
-
-  clearDialog(page: Page): void {
-    this.dialogs.delete(page);
-  }
-
-  /** The Chrome went away: the session's tabs are gone. */
-  forgetAll(): void {
-    this.pages = [];
-    this.current = undefined;
-  }
-
-  async close(): Promise<void> {
-    this.released = true;
-    const pages = this.pages.filter((p) => !p.isClosed());
-    this.forgetAll();
-    await Promise.all(pages.map((p) => p.close().catch(() => undefined)));
-  }
-
-  private track(page: Page): void {
-    if (this.pages.includes(page)) return;
-    if (this.released) {   // a popup of a tab that closed with the session
-      void page.close().catch(() => undefined);
-      return;
-    }
-    this.pages.push(page);
-    const log: ConsoleEntry[] = [];
-    this.consoles.set(page, log);
-    const add = (entry: ConsoleEntry) => {
-      log.push(entry);
-      if (log.length > CONSOLE_KEEP) log.splice(0, log.length - CONSOLE_KEEP);
-    };
-    page.on('console', (m: ConsoleMessage) => {
-      const loc = m.location();
-      add({ type: m.type(), text: m.text(), ...(loc?.url ? { location: `${loc.url}:${loc.lineNumber}` } : {}) });
-    });
-    page.on('pageerror', (err: Error) => add({ type: 'error', text: err.message }));
-    // A dialog waits for handle_dialog (Playwright would dismiss it without a listener); leaving a page never waits for an answer.
-    page.on('dialog', (dialog: Dialog) => {
-      if (dialog.type() === 'beforeunload') void dialog.accept().catch(() => undefined);
-      else this.dialogs.set(page, dialog);
-    });
-    // The tab moved on: Chrome closed the old document's dialog itself, and the console starts over for the new document — including a
-    // reload of the same URL. Playwright reports a page's own route changes (pushState) as `framenavigated` too, and those deliver no
-    // `domcontentloaded`, so what the live document logged survives them: the messages before the commit go only once the new page loads.
-    let cutAt: number | undefined;
-    page.on('framenavigated', (frame: Frame) => {
-      if (frame !== page.mainFrame()) return;
-      this.dialogs.delete(page);
-      cutAt = log.length;
-    });
-    page.on('domcontentloaded', () => {
-      if (cutAt === undefined) return;
-      log.splice(0, cutAt);
-      cutAt = undefined;
-    });
-    page.on('popup', (popup: Page) => {
-      this.track(popup);
-      if (this.released) return;
-      this.current = popup;
-      this.host.changed();
-    });
-    page.on('close', () => {
-      this.pages = this.pages.filter((p) => p !== page);
-      if (this.current === page) this.current = this.pages[this.pages.length - 1];
-      this.host.changed();
-    });
-    this.host.changed();
+    for (const s of this.sessions.values()) if (s.profileId === profileId) this.scheduleActivity(s.conversationId);
   }
 }

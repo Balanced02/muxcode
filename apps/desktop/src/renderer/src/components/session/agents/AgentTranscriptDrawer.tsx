@@ -2,16 +2,14 @@
 // ChatItem renderers (Transcript). Right-anchored over a scrim; capped to `limit` items with a note when the cap is hit.
 
 import * as RadixDialog from '@radix-ui/react-dialog';
-import { CircleAlert, MessagesSquare, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChatItem } from '@shared/chat';
+import { MessagesSquare, X } from 'lucide-react';
+import { useEffect } from 'react';
 import type { BgKind } from '@shared/transcript/background';
-import { api, errorMessage } from '../../../lib/api';
-import { Button } from '../../ui/Button';
 import { IconButton } from '../../ui/IconButton';
-import { EmptyState, Skeleton } from '../../ui/Surfaces';
-import { Transcript } from '../chat/Transcript';
 import { kindIcon } from './agentsModel';
+import { AgentTranscriptBody, TRANSCRIPT_LIMIT } from './monitor/AgentTranscriptBody';
+
+export { TRANSCRIPT_LIMIT };
 
 export interface TranscriptTarget {
   /** For the drawer header. */
@@ -24,9 +22,6 @@ export interface TranscriptTarget {
   runId?: string;
 }
 
-/** Read-only transcript records fetched at once (paged/capped; a note shows when the cap is hit). */
-export const TRANSCRIPT_LIMIT = 200;
-
 export interface AgentTranscriptDrawerProps {
   conversationId: string;
   /** The agent whose transcript to show; null closes the drawer. */
@@ -35,41 +30,6 @@ export interface AgentTranscriptDrawerProps {
 }
 
 export function AgentTranscriptDrawer({ conversationId, target, onClose }: AgentTranscriptDrawerProps) {
-  const [items, setItems] = useState<ChatItem[]>([]);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [error, setError] = useState<string>();
-  const seq = useRef(0);
-
-  const key = target ? target.agentId ?? target.runId ?? target.taskId ?? target.title : '';
-
-  const load = useCallback(async () => {
-    if (!target) return;
-    const mine = ++seq.current;
-    setStatus('loading');
-    setError(undefined);
-    setItems([]);
-    try {
-      const result = await api.conversations.agentTranscript(conversationId, {
-        taskId: target.taskId,
-        agentId: target.agentId,
-        runId: target.runId,
-        limit: TRANSCRIPT_LIMIT,
-      });
-      if (seq.current !== mine) return;
-      setItems(result);
-      setStatus('ready');
-    } catch (err) {
-      if (seq.current !== mine) return;
-      setError(errorMessage(err));
-      setStatus('error');
-    }
-  }, [conversationId, target]);
-
-  useEffect(() => {
-    if (target) void load();
-    // Re-fetch only when the identified agent changes (not on every parent render).
-  }, [conversationId, key]); // eslint-disable-line react-hooks/exhaustive-deps
-
   // First-class Escape-to-close (capture phase), independent of Radix layer ordering: the Agents-tab toolbar tooltip that is open
   // right when the user opens a row sits above this Dialog in Radix's DismissableLayer stack and would otherwise swallow the first
   // Escape, so the drawer needed two presses. Closing here on the first press keeps the panel's core interaction responsive.
@@ -87,7 +47,6 @@ export function AgentTranscriptDrawer({ conversationId, target, onClose }: Agent
   }, [target, onClose]);
 
   const Icon = target ? kindIcon(target.kind) : MessagesSquare;
-  const capped = status === 'ready' && items.length >= TRANSCRIPT_LIMIT;
 
   return (
     <RadixDialog.Root open={!!target} onOpenChange={(o) => !o && onClose()}>
@@ -111,44 +70,7 @@ export function AgentTranscriptDrawer({ conversationId, target, onClose }: Agent
             </RadixDialog.Close>
           </header>
 
-          {status === 'loading' ? (
-            <div className="flex flex-col gap-4 px-6 py-5" aria-busy="true" aria-label="Loading transcript">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="flex gap-3">
-                  <Skeleton width={22} height={22} rounded="md" />
-                  <div className="flex flex-1 flex-col gap-2 pt-1">
-                    <Skeleton lines={i === 1 ? 2 : 3} height={11} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : status === 'error' ? (
-            <EmptyState
-              className="flex-1"
-              icon={CircleAlert}
-              tone="error"
-              title="Couldn't load the transcript"
-              action={<Button variant="secondary" onClick={() => void load()}>Try again</Button>}
-            >
-              <span className="selectable font-mono text-[11.5px]">{error}</span>
-            </EmptyState>
-          ) : (
-            <>
-              <Transcript
-                items={items}
-                empty={
-                  <EmptyState icon={MessagesSquare} size="sm" title="No transcript yet" className="my-auto">
-                    This agent has not written to its transcript yet.
-                  </EmptyState>
-                }
-              />
-              {capped && (
-                <div className="shrink-0 border-t border-border px-4 py-2 text-[11px] text-text-3">
-                  Showing the latest {TRANSCRIPT_LIMIT} records.
-                </div>
-              )}
-            </>
-          )}
+          {target && <AgentTranscriptBody conversationId={conversationId} target={target} />}
         </RadixDialog.Content>
       </RadixDialog.Portal>
     </RadixDialog.Root>

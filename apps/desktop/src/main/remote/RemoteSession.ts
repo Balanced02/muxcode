@@ -231,7 +231,8 @@ export class RemoteSession {
       case 'sub': {
         const before = flushIntervalFor('bulk', this.cadence());
         this.sub = { focus: frame.focus, ...(frame.also ? { also: frame.also } : {}), ...(frame.cwds ? { cwds: frame.cwds } : {}),
-          ...(frame.terminals ? { terminals: frame.terminals } : {}), ...(frame.lowData !== undefined ? { lowData: frame.lowData } : {}) };
+          ...(frame.terminals ? { terminals: frame.terminals } : {}), ...(frame.agents ? { agents: frame.agents } : {}),
+          ...(frame.lowData !== undefined ? { lowData: frame.lowData } : {}) };
         // `lowData` doubles as the phone saying it is in the background: bulk and term then stop flushing entirely.
         this.backgrounded = frame.lowData === true;
         // A cadence change has to reach a clock that is already armed, or the first update after a session screen opens waits out the

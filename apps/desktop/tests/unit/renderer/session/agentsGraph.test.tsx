@@ -1,0 +1,332 @@
+// @vitest-environment jsdom
+// The Agents tab's Graph view (DESIGN §6.1 "Agents view styles", Live graph; ARCHITECTURE §5.8e): the lead, one list per phase and
+// its cards with their accessible labels, queued agents as ghosts, the "✓ N done" stack, arrow-key roving, the big monitor panel
+// (a live diff from the seeded activity, the Transcript tab's agentTranscript call, Esc captured before the session sees it), the
+// per-agent Stop that only a standalone live chat agent gets, test counts only from a testSummary, no step or slot wording, and the
+// density the measured size picks (full, standard, compact, rail). The tab's size comes from a stubbed ResizeObserver. Placeholder data only (Harbor).
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppSettings } from '@shared/models';
+import type { AgentActivity } from '@shared/transcript/agentActivity';
+import type { BackgroundTask } from '@shared/transcript/background';
+import { AgentsTab } from '../../../../src/renderer/src/components/session/agents/AgentsTab';
+import { api } from '../../../../src/renderer/src/lib/api';
+import { useAgentsViewStore } from '../../../../src/renderer/src/state/agentsViewStore';
+import { useAppStore } from '../../../../src/renderer/src/state/appStore';
+import { useBackgroundStore } from '../../../../src/renderer/src/state/backgroundStore';
+import { installDomShims } from './fixtures';
+
+const CONV = 'conv-agents-graph';
+const NOW = Date.now();
+const RUN = 'run-berth';
+
+/** The size every measured element reports (the Graph root and the header bar). */
+let size = { width: 1352, height: 800 };
+
+const workflow = (p: Partial<BackgroundTask> = {}): BackgroundTask => ({
+  id: 'wf-berth', kind: 'workflow', status: 'running', background: true, source: 'live',
+  title: 'Berth allocator overhaul', name: 'Berth allocator overhaul', startedAt: NOW - 360_000,
+  summary: 'Rework berth allocation and verify it.',
+  workflow: {
+    runId: RUN,
+    phases: [{ index: 0, title: 'Implement' }, { index: 1, title: 'Review' }, { index: 2, title: 'Verify' }],
+    agents: [
+      { index: 0, label: 'Berth types', phaseIndex: 0, phaseTitle: 'Implement', agentId: 'agent-bt', state: 'done', startedAt: NOW - 350_000, durationMs: 112_000, toolCalls: 7, tokens: 9_100 },
+      { index: 1, label: 'Schedule writer', phaseIndex: 0, phaseTitle: 'Implement', agentId: 'agent-sw', state: 'running', model: 'sonnet', startedAt: NOW - 134_000, toolCalls: 12, tokens: 18_400 },
+      { index: 2, label: 'Harbour dues', phaseIndex: 0, phaseTitle: 'Implement', agentId: 'agent-hd', state: 'done', startedAt: NOW - 340_000, durationMs: 60_000, toolCalls: 4, tokens: 5_000 },
+      { index: 3, label: 'Code reviewer', phaseIndex: 1, phaseTitle: 'Review', agentId: 'agent-cr', state: 'running', agentType: 'code-reviewer', model: 'opus', startedAt: NOW - 90_000, toolCalls: 3 },
+      { index: 4, label: 'Test runner', phaseIndex: 2, phaseTitle: 'Verify', agentId: 'agent-tr', state: 'running', startedAt: NOW - 150_000, toolCalls: 15 },
+      { index: 5, label: 'Type checker', phaseIndex: 2, phaseTitle: 'Verify', state: 'queued', queuedAt: NOW - 42_000 },
+    ],
+  },
+  ...p,
+});
+
+/** A standalone sub-agent in a live chat session: the only kind with its own Stop. */
+const subAgent: BackgroundTask = {
+  id: 'agent-tide', kind: 'agent', status: 'running', background: true, source: 'live', title: 'Tide table import',
+  agentType: 'Explore', model: 'haiku', startedAt: NOW - 30_000,
+};
+
+const ACTIVITY: AgentActivity[] = [
+  {
+    agentId: 'agent-sw', runId: RUN, state: 'tool', updatedAt: NOW - 1_000, recent: [],
+    current: {
+      toolUseId: 'toolu_sw_edit', tool: 'Edit', target: 'src/berths/schedule.ts', status: 'running', at: NOW - 1_000, text: 'edit src/berths/schedule.ts',
+      preview: {
+        kind: 'edit', path: 'src/berths/schedule.ts', additions: 2, deletions: 1,
+        hunks: [{ oldStart: 31, oldLines: 2, newStart: 31, newLines: 3, lines: [' const free = berths', '-  .filter((b) => b.length >= vessel.length);', '+  .filter((b) => b.length >= vessel.loa)', '+  .filter((b) => b.draft >= vessel.draft);'] }],
+      },
+    },
+  },
+  {
+    agentId: 'agent-cr', runId: RUN, state: 'tool', updatedAt: NOW - 2_000, recent: [],
+    current: { toolUseId: 'toolu_cr_lint', tool: 'Bash', target: 'npm run lint', status: 'running', at: NOW - 2_000, text: 'bash npm run lint', preview: { kind: 'bash', command: 'npm run lint' } },
+  },
+  {
+    // The run on screen finished (endedAt === testSummary.at) and the agent is reading its output.
+    agentId: 'agent-tr', runId: RUN, state: 'thinking', updatedAt: NOW - 3_000,
+    recent: [{ toolUseId: 'toolu_tr_test', tool: 'Bash', target: 'npm test -- berths', status: 'ok', at: NOW - 20_000, endedAt: NOW - 3_000 }],
+    current: {
+      toolUseId: 'toolu_tr_test', tool: 'Bash', target: 'npm test -- berths', status: 'ok', at: NOW - 20_000, endedAt: NOW - 3_000, text: 'bash npm test -- berths',
+      preview: { kind: 'bash', command: 'npm test -- berths', output: 'Tests  1 failed | 14 passed (15)', outputLines: 1, test: { framework: 'vitest', passed: 14, failed: 1 } },
+    },
+    testSummary: { framework: 'vitest', passed: 14, failed: 1, at: NOW - 3_000 },
+  },
+];
+
+let tasks: BackgroundTask[] = [];
+
+class SizedResizeObserver {
+  constructor(private cb: ResizeObserverCallback) {}
+  observe(el: Element) {
+    this.cb([{ target: el, contentRect: { width: size.width, height: size.height } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver);
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeAll(installDomShims);
+
+beforeEach(() => {
+  size = { width: 1352, height: 800 };
+  vi.stubGlobal('ResizeObserver', SizedResizeObserver);
+  tasks = [workflow()];
+  useBackgroundStore.setState({ byConv: {}, requested: {} });
+  useAgentsViewStore.setState({ byConv: {}, office: { losses: 0 } });
+  useAppStore.setState({ settings: { agentsView: 'graph' } as AppSettings });
+  vi.spyOn(api, 'onEvent').mockReturnValue(() => {});
+  vi.spyOn(api.conversations, 'backgroundTasks').mockImplementation(async () => tasks);
+  vi.spyOn(api.conversations, 'stopBackgroundTask').mockResolvedValue(undefined);
+  vi.spyOn(api.conversations, 'watchAgents').mockImplementation(async () => ACTIVITY);
+  vi.spyOn(api.conversations, 'unwatchAgents').mockResolvedValue(undefined);
+  vi.spyOn(api.conversations, 'agentTranscript').mockResolvedValue([]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+async function renderGraph() {
+  const r = render(<AgentsTab conversationId={CONV} account={{ alias: 'claude-work', color: '#8C7AE6' }} model="opus" />);
+  await screen.findByTestId('agents-graph');
+  // The seed has landed once the Schedule writer's card says it is writing.
+  await screen.findByRole('button', { name: /^Schedule writer, Writing, Editing schedule\.ts/ });
+  return r;
+}
+const card = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name},`) });
+const panel = () => screen.getByTestId('monitor-panel');
+
+describe('Agents Graph', () => {
+  it('draws the lead, one list per phase and its cards, with their accessible labels', async () => {
+    await renderGraph();
+    expect(screen.getByTestId('agents-graph').getAttribute('data-density')).toBe('full');
+    expect(screen.getByRole('group', { name: 'Agents graph: Berth allocator overhaul' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Lead session, Orchestrating: Orchestrating Berth allocator overhaul. Agents 6 so far.' })).toBeTruthy();
+    const lead = screen.getByTestId('lead-node');
+    expect(lead.textContent).toContain('claude-work');
+    expect(lead.textContent).toContain('opus');
+    expect(lead.textContent).toContain('6 so far');
+
+    const implement = screen.getByRole('list', { name: 'Phase 1 Implement, 2 of 3 done so far' });
+    expect(screen.getByRole('list', { name: 'Phase 2 Review, 0 of 1 done so far' })).toBeTruthy();
+    const verify = screen.getByRole('list', { name: 'Phase 3 Verify, 0 of 2 done so far' });
+    // Every item is a list item holding one button.
+    for (const item of within(verify).getAllByRole('listitem')) expect(within(item).getAllByRole('button')).toHaveLength(1);
+
+    const writer = within(implement).getByRole('button', { name: 'Schedule writer, Writing, Editing schedule.ts +2 −1' });
+    expect(document.getElementById(writer.getAttribute('aria-describedby')!)?.textContent).toBe('sonnet');
+    // The generic workflow agent type is hidden; a named one shows.
+    expect(card('Code reviewer').textContent).toContain('code-reviewer · opus');
+    // The card's mini monitor shows the live diff (decorative: the label above is the accessible text).
+    expect(writer.querySelectorAll('[data-row="add"]')).toHaveLength(2);
+    expect(writer.querySelectorAll('[data-row="del"]')).toHaveLength(1);
+    expect(writer.textContent).toContain('12 tool calls');
+    expect(writer.textContent).toContain('18.4k tok');
+    expect(writer.textContent).toContain('LIVE');
+  });
+
+  it('a queued agent is a ghost card; two done agents fold into a stack that opens and closes', async () => {
+    await renderGraph();
+    const ghost = card('Type checker');
+    expect(ghost.getAttribute('data-state')).toBe('queued');
+    expect(ghost.className).toContain('border-dashed');
+    // Queued 42 s before the test's clock; a loaded machine may render a second or two later.
+    // 0:42 when the fixture was built; a loaded full-suite run can take longer than that to get here, so any m:ss past 0:42.
+    expect(ghost.getAttribute('aria-label')).toMatch(/^Type checker, Queued, Queued for (0:4[2-9]|0:5\d|[1-9]\d*:\d\d)$/);
+
+    // Implement has two done agents beside a working one: they fold by default.
+    expect(screen.queryByRole('button', { name: /^Berth types,/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '2 done, show them' }));
+    expect(card('Berth types').getAttribute('data-state')).toBe('done');
+    expect(card('Harbour dues')).toBeTruthy();
+    expect(card('Berth types').textContent).toContain('Finished in 1m 52s');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 2 done' }));
+    expect(screen.queryByRole('button', { name: /^Berth types,/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Show 2 done' })).toBeTruthy();
+  });
+
+  it('roves with the arrow keys, and the focused card opens its monitor panel', async () => {
+    await renderGraph();
+    const lead = screen.getByTestId('lead-node');
+    // One tab stop for the whole graph: the lead first.
+    expect(lead.tabIndex).toBe(0);
+    expect(card('Schedule writer').tabIndex).toBe(-1);
+    lead.focus();
+    // Right: the item nearest in height in the next column (the working card, not the done stack above it).
+    fireEvent.keyDown(lead, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(card('Schedule writer'));
+    expect(card('Schedule writer').tabIndex).toBe(0);
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '2 done, show them' }));
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(card('Code reviewer'));
+    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(document.activeElement).toBe(card('Type checker'));
+    fireEvent.keyDown(document.activeElement!, { key: 'Home' });
+    expect(document.activeElement).toBe(lead);
+    // No chords: ⌘ + arrow is not the graph's.
+    fireEvent.keyDown(lead, { key: 'ArrowRight', metaKey: true });
+    expect(document.activeElement).toBe(lead);
+
+    fireEvent.keyDown(lead, { key: 'ArrowRight' });
+    const focused = document.activeElement as HTMLElement;
+    // A real <button>: Enter and Space activate it natively (a click).
+    expect(focused.tagName).toBe('BUTTON');
+    fireEvent.click(focused);
+    expect(panel().getAttribute('aria-label')).toBe('Monitor: Schedule writer');
+    expect(useAgentsViewStore.getState().byConv[CONV]?.openKey).toBe('wf-berth#1');
+  });
+
+  it('the Live monitor shows the diff from the seeded activity; the Transcript tab fetches by run, agent and task', async () => {
+    await renderGraph();
+    fireEvent.click(card('Schedule writer'));
+    const large = within(panel()).getByTestId('monitor-large');
+    expect(large.getAttribute('data-screen')).toBe('edit');
+    expect(large.textContent).toContain('src/berths/schedule.ts');
+    expect(large.querySelectorAll('[data-kind="add"]')).toHaveLength(2);
+    expect(large.querySelectorAll('[data-kind="del"]')).toHaveLength(1);
+    expect(within(panel()).getByText('Read-only · watching live')).toBeTruthy();
+    // The rail beside the panel lists every agent, the open one selected.
+    expect(within(screen.getByRole('listbox', { name: 'Agents' })).getByRole('option', { name: /^Schedule writer,/ }).getAttribute('aria-selected')).toBe('true');
+
+    const tabs = within(panel()).getByRole('radiogroup', { name: 'Monitor' });
+    fireEvent.click(within(tabs).getByRole('radio', { name: /Transcript/ }));
+    await waitFor(() =>
+      expect(api.conversations.agentTranscript).toHaveBeenCalledWith(CONV, expect.objectContaining({ runId: RUN, agentId: 'agent-sw', taskId: 'wf-berth' })),
+    );
+    expect(await within(panel()).findByText('No transcript yet')).toBeTruthy();
+    // Refresh fetches again; nothing polls.
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(api.conversations.agentTranscript).toHaveBeenCalledTimes(2));
+  });
+
+  it('Esc closes the panel before the session sees it, and focus returns to the card', async () => {
+    await renderGraph();
+    fireEvent.click(card('Schedule writer'));
+    expect(panel()).toBeTruthy();
+    const bubbled = vi.fn();
+    document.addEventListener('keydown', bubbled);
+    try {
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      act(() => {
+        document.body.dispatchEvent(esc);
+      });
+      expect(esc.defaultPrevented).toBe(true);
+      expect(bubbled).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', bubbled);
+    }
+    expect(screen.queryByTestId('monitor-panel')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(card('Schedule writer')));
+    // With the panel closed, Esc is left alone.
+    const again = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(again);
+    });
+    expect(again.defaultPrevented).toBe(false);
+  });
+
+  it('only a standalone live chat agent has its own Stop; Esc belongs to its confirmation while that is open', async () => {
+    tasks = [workflow(), subAgent];
+    await renderGraph();
+    // A workflow agent: no per-agent Stop (the workflow has one, in the header).
+    fireEvent.click(card('Schedule writer'));
+    expect(within(panel()).queryByTestId('monitor-stop')).toBeNull();
+    expect(screen.getByTestId('agents-stop-workflow')).toBeTruthy();
+    fireEvent.click(within(panel()).getByTestId('monitor-close'));
+
+    useAgentsViewStore.getState().setScope(CONV, 'agents');
+    fireEvent.click(await screen.findByRole('button', { name: /^Tide table import,/ }));
+    fireEvent.click(within(panel()).getByTestId('monitor-stop'));
+    const dialog = await screen.findByRole('dialog', { name: 'Stop agent?' });
+    // Esc goes to the dialog, not to the panel under it.
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Stop agent?' })).toBeNull());
+    expect(screen.getByTestId('monitor-panel')).toBeTruthy();
+
+    fireEvent.click(within(panel()).getByTestId('monitor-stop'));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Stop agent?' })).getByRole('button', { name: 'Stop' }));
+    await waitFor(() => expect(api.conversations.stopBackgroundTask).toHaveBeenCalledWith(CONV, 'agent-tide'));
+  });
+
+  it('test counts only from a testSummary, and never any step or slot wording', async () => {
+    await renderGraph();
+    expect(card('Test runner').getAttribute('aria-label')).toBe('Test runner, Thinking, Thinking 14 passed, 1 failed');
+    // A command still running has no counts.
+    expect(card('Code reviewer').getAttribute('aria-label')).toBe('Code reviewer, Running, Running npm run lint');
+    expect(card('Code reviewer').textContent).not.toMatch(/passed|failed/);
+
+    fireEvent.click(card('Test runner'));
+    const tests = within(panel()).getByTestId('monitor-tests');
+    expect(tests.textContent).toContain('vitest');
+    expect(tests.textContent).toContain('14 passed, 1 failed');
+    expect(document.body.textContent).not.toMatch(/steps|slot/i);
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Next agent' }));
+    expect(panel().getAttribute('aria-label')).toBe('Monitor: Type checker');
+    expect(within(panel()).queryByTestId('monitor-tests')).toBeNull();
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Previous agent' }));
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Previous agent' }));
+    expect(panel().getAttribute('aria-label')).toBe('Monitor: Code reviewer');
+    expect(within(panel()).queryByTestId('monitor-tests')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/steps|slot/i);
+  });
+
+  it('goes standard at 1100 px: agents at work keep a four-row monitor, a queued agent is a row', async () => {
+    size = { width: 1100, height: 640 };
+    await renderGraph();
+    expect(screen.getByTestId('agents-graph').getAttribute('data-density')).toBe('standard');
+    // The writer's diff and the test runner's thinking screen, in the shorter monitor.
+    expect(card('Schedule writer').querySelector('[data-screen="edit"]')).toBeTruthy();
+    expect(card('Schedule writer').querySelectorAll('[data-row]').length).toBeLessThanOrEqual(4);
+    expect(card('Test runner').querySelector('[data-screen]')).toBeTruthy();
+    // Waiting agents are rows: no monitor, just the name and how long it has waited (0:42 when the fixture was built).
+    expect(card('Type checker').querySelector('[data-screen]')).toBeNull();
+    expect(card('Type checker').textContent).toMatch(/Queued for (0:4[2-9]|0:5\d|[1-9]\d*:\d\d)/);
+    // The lead puts the account and the model on two lines instead of cutting the model off.
+    const lead = screen.getByTestId('lead-node');
+    expect([...lead.querySelectorAll('.font-mono')].map((e) => e.textContent)).toEqual(expect.arrayContaining(['claude-work', 'opus']));
+  });
+
+  it('goes compact at 832 px with three phases, and becomes a rail at 520 px', async () => {
+    size = { width: 832, height: 800 };
+    await renderGraph();
+    expect(screen.getByTestId('agents-graph').getAttribute('data-density')).toBe('compact');
+    // Compact cards drop the mini monitor.
+    expect(card('Schedule writer').querySelector('[data-screen]')).toBeNull();
+    cleanup();
+
+    size = { width: 520, height: 800 };
+    await renderGraph();
+    expect(screen.getByTestId('agents-graph').getAttribute('data-density')).toBe('rail');
+    expect(screen.getByTestId('graph-rail').getAttribute('data-mode')).toBe('graph');
+    expect(screen.queryByTestId('graph-viewport')).toBeNull();
+    expect(screen.getByRole('list', { name: 'Phase 1 Implement, 2 of 3 done so far' })).toBeTruthy();
+    // The rail opens the same panel.
+    fireEvent.click(card('Code reviewer'));
+    expect(panel().getAttribute('aria-label')).toBe('Monitor: Code reviewer');
+    // Too narrow for the rail beside it.
+    expect(screen.queryByRole('listbox', { name: 'Agents' })).toBeNull();
+  });
+});

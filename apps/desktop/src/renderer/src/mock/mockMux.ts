@@ -7,7 +7,8 @@
 //   handoffMock.ts  previewSwitch/handoffPreview/regenerate/continueOn, usage.rankFor (renderer-switching)
 //   remoteMock.ts   remote.*                                       (renderer-settings)
 //   mockMux.ts      app.*, accounts list/update/refresh/forget/default/mcp, usage.getAll/refresh, projects.*, activity.*, events
-// Scenarios (`?mock=` in the URL, see lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running.
+// Scenarios (`?mock=` in the URL, see lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running | plan | inbox
+// (Mission Control's inbox story, inboxScenario.ts).
 // Browser-only code: no node/electron imports. It never calls unimplemented shared stubs.
 
 import type { Project } from '@shared/models';

@@ -17,6 +17,24 @@ const LIMIT_NAME: Record<string, string> = {
   five_hour: 'Session limit', seven_day: 'Weekly limit', seven_day_opus: 'Opus limit', seven_day_sonnet: 'Sonnet limit',
 };
 
+/** "Session limit", "Weekly limit", "Opus limit"…; "Usage limit" when the block (or its kind) is unknown. */
+export function limitName(block: LimitBlock | undefined): string {
+  return (block && LIMIT_NAME[block.kind]) ?? 'Usage limit';
+}
+
+/**
+ * Why a session's composer can't send (the session view and Mission Control's reply box say the same thing): switching, the account
+ * disconnected, or the account limited. Undefined when it can send.
+ */
+export function composerDisabledReason(
+  phase: LiveSessionState['phase'] | undefined, availability: AvailabilityState | undefined, alias: string | undefined,
+): string | undefined {
+  if (phase === 'switching') return 'Switching account…';
+  if (availability?.kind === 'disconnected') return `${alias ?? 'This account'} needs to be connected again`;
+  if (availability?.kind === 'limited') return `${alias ?? 'This account'} isn't available — switch account to continue`;
+  return undefined;
+}
+
 /**
  * Whether the session account can take new requests (ARCHITECTURE §6 renderer data rules: accountAvailability, never ad-hoc checks),
  * plus the live session's own limit (phase `limited`).
@@ -59,7 +77,7 @@ export const AvailabilityBanner = forwardRef<HTMLDivElement, AvailabilityBannerP
   if (disconnected) {
     detail = 'Sign in again to keep working here, or continue this session with another connected account.';
   } else {
-    const name = (state.block && LIMIT_NAME[state.block.kind]) ?? 'Usage limit';
+    const name = limitName(state.block);
     const resetsAt = state.resetsAt;
     const when = resetsAt !== undefined && resetsAt !== null && resetsAt > now
       ? `${name} resets at ${formatResetTime(resetsAt, now)} (in ${formatDuration(resetsAt - now)}). `

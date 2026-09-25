@@ -19,6 +19,8 @@ export interface CommitBoxProps {
   focusable?: boolean;
   /** What "Commit N files" covers: the Changes panel's filter for the cwd by default; the Git tab, which lists every change, passes 'all'. */
   filter?: GitFilter;
+  /** After a commit succeeded (Mission Control's inbox records it and moves on). */
+  onCommitted?(info: { count: number; commit?: string }): void;
 }
 
 const MAX_MESSAGE_HEIGHT = 96;
@@ -29,7 +31,7 @@ const handledRequests = new Set<number>();
  * A SrMh4 commit box: message field (bg, radius 8, 12 px), mono branch on the left and "Commit N files" on the right. The commit
  * covers the files the Changes filter shows (all changes, or only the staged / unstaged ones). ⌘↵ commits from the field.
  */
-export function CommitBox({ cwd, status, sessionTitle, className, focusable, filter: fixedFilter }: CommitBoxProps) {
+export function CommitBox({ cwd, status, sessionTitle, className, focusable, filter: fixedFilter, onCommitted }: CommitBoxProps) {
   const panelFilter = useGitFilter(cwd);
   const filter = fixedFilter ?? panelFilter;
   const git = useGitStore((s) => s.byCwd[cwd] ?? EMPTY_GIT_STATE);
@@ -73,6 +75,7 @@ export function CommitBox({ cwd, status, sessionTitle, className, focusable, fil
     });
     // What git warned about (an embedded repository committed as a gitlink, an identity it made up) is worth seeing.
     if (result.warnings?.length) pushNotice({ level: 'warn', message: 'Git warned about this commit', detail: result.warnings.join('\n') });
+    onCommitted?.({ count, commit: result.commit });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {

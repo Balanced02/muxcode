@@ -1514,6 +1514,23 @@ unknown types and fields). Cap `prompt`/`promptPreview`/`description` text; neve
   child pid is the parent. The stall watchdog default is 180 s (`jr=180000`); an orphaned agent transcript is treated as fresh for 48 h
   (`ko=172800000`). Verified: 11 run dirs had no snapshot — 7 with a live busy parent and agent transcripts touched within 4 min were really
   running; 4 with no pid file and days stale had ended [DISK].
+- **Sub-agent transcript records (for live activity, ARCHITECTURE §5.8e).** A read-only count over 400, then 1,500, then 2,000 recent
+  sub-agent JSONL files across local profiles (CLI 2.1.2xx; counts and sizes only, no content kept) [DISK]:
+  - `isSidechain:true` is present, byte-exact, on every line, so it is a safe cheap pre-filter.
+  - `stop_reason` is `tool_use` on tool_use blocks, `null` on thinking/text blocks mid-message, and `end_turn` on the final text block;
+    `stop_sequence` appears only on the synthetic API-error record (`isApiErrorMessage`, TF 4.2) — 19 of 19.
+  - The `structured_output` attachment always comes immediately before StructuredOutput's `tool_result` (1,257 of 1,257).
+  - About 2.6% of tool results carry `toolUseResult`, mostly Bash; denials carry `toolDenialKind` (`permission-rule`, `user-rejected`).
+    A `queued_command` attachment can arrive mid-run, and `total_tokens_reminder` follows nearly every call.
+  - Every agent file was over 64 KB, and about 1% of lines were over 64 KB (up to about 1.5 MB). A seed read that starts a fixed number of
+    bytes before the file's end therefore regularly lands mid-history; start it relative to where a tail begins instead.
+- **Launch results.** An Agent call's `tool_use_result` is `{status:'async_launched', agentId, resolvedModel}`; a Workflow call's is
+  `{status:'async_launched', taskId, taskType?, runId?, transcriptDir?, scriptPath?}`, where `taskId` is the registered `w…` task id and a
+  resumed run keeps its `runId`. A launch result can arrive before the matching `task_started` [CLI].
+- **Workflow agent slots.** The CLI builds each `workflow_agent` entry afresh with a new `agentId` per **attempt** and upserts by
+  `${type}:${index}`; any batch holding a non-`progress` entry carries `workflow_progress`, so a normally completed run delivers its
+  agents' `done` states before the run finishes. `background_tasks_changed` lists only tasks whose status is running or pending (and not
+  `isBackgrounded:false`), so a paused workflow always drops out of it [CLI].
 
 ### 5.9 Permission modes
 
@@ -1765,8 +1782,8 @@ HOME and CLAUDE_CONFIG_DIR). Nothing here was run against a real extension; the 
 ### 5.14 SDK MCP servers and the agent browser (Chrome profiles MuxCode launches)
 
 Two experiments: the pinned CLI with an in-process server over stdio (10 scenarios, temp HOME and `CLAUDE_CONFIG_DIR`, no user frames, no
-sign-in needed), and the installed Google Chrome 152 with throwaway profile folders. Tags: [E] seen, [B] read in the binary or SDK source,
-[I] inferred.
+sign-in needed), and the installed Google Chrome 152 with throwaway profile folders; the in-app browser's facts (last block) were measured
+on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferred.
 
 **SDK MCP servers (a host-side MCP server with no process, port or flag).**
 - **Declaring.** Only in `initialize`: `sdkMcpServers: [name]`, `sdkMcpServerConfigs: {[name]: {timeout}}` (ms, at least 1000: the
@@ -1850,7 +1867,8 @@ sign-in needed), and the installed Google Chrome 152 with throwaway profile fold
   account's passes it (tests, E2E worlds) and real profiles never do (ARCHITECTURE §5.19). With the real HOME launches take about 0.3 s, Chrome reuses its existing keychain item without
   prompting, and cookies persist [E].
 - **MuxCode** (ARCHITECTURE §5.19): profiles in `<userData>/browser-profiles/<id>` (0700); flags `--user-data-dir`, `--remote-debugging-pipe`,
-  `--no-first-run`, `--no-default-browser-check` (`--headless=new` without a window), never `--use-mock-keychain`, `--password-store`,
+  `--no-first-run`, `--no-default-browser-check` (`--headless=new` without a window, plus `--force-device-scale-factor=2` on a Retina Mac:
+  the in-app browser block below), never `--use-mock-keychain`, `--password-store`,
   `--disable-extensions`, `--no-sandbox` or `--enable-automation`; the `SingletonLock` check before a launch; "Sign in…" opens the profile
   without the pipe and "Done signing in" quits it. Each session declares `muxcode-browser` with a manifest and a 120 s tool timeout in every
   `initialize`, answers its `mcp_message`s in main, answers every browser `can_use_tool` itself (never the CLI's "Always allow"), asks once
@@ -1858,6 +1876,138 @@ sign-in needed), and the installed Google Chrome 152 with throwaway profile fold
   every upload (files inside the project only), and marks only non-mutating tools read-only.
 - **Open questions (live only).** Whether Google and other sign-ins accept a profile signed in without the pipe and then used over it; whether
   links clicked in other apps go to MuxCode's Chrome when the user's Chrome isn't running; whether a hostname change fools the lock check.
+
+**The in-app browser: screencast, emulation and input over CDP (ARCHITECTURE §5.19a).** Google Chrome 153.0.8010.53, `--headless=new`,
+playwright-core 1.63.0, throwaway profile folders with `--use-mock-keychain`, pages from a local HTTP server, an Apple M4 Max at display
+scale 2. First measured in scratch spikes outside the repo and while building it; the facts the design rests on (the scale flag, layout
+by emulation with scale 0, an override outliving its session, Playwright's screenshots, drag-select, `<select>`, editing commands, IME,
+the clipboard events and the focused frame, keys right after a click into a cross-site frame, a dialog holding up detach, the wheel,
+latency and fps; later a screenshot in flight or overlapping the agent's, the heal race, certificate errors and crashes) are pinned again
+by `apps/desktop/tests/integration/browser/interactive.test.ts`
+(headless, a stubbed display scale of 2). Headful runs only as `tests/live/browserHeadful.test.ts` with the owner present (it puts a visible
+Chrome on their screen); its first run is the **A visible window** block below.
+- **Scale: the screencast ignores an emulated device scale factor.** With `Emulation.setDeviceMetricsOverride {width: 1000, height: 700,
+  deviceScaleFactor: 2}` the page reports `devicePixelRatio` 2 and `Page.captureScreenshot` returns 2000×1400, but every screencast frame
+  is 1000×700 — with or without `maxWidth` / `maxHeight`, and with `scale: 2`. Frames come at the compositor's real scale. With
+  `--force-device-scale-factor=2` the same page streams 2000×1400 at a 1000×700 override (2560×1626 at the 1280-wide window without one),
+  and pages see `devicePixelRatio` 2 with no emulation at all [E]. So MuxCode passes the flag (headless; a visible window renders at its
+  display's scale) and never emulates a scale; the flag is read once per launch [I].
+- **Screenshots.** Playwright's `page.screenshot` resets an emulated scale (DPR 2 → 1 after a plain screenshot), but leaves an override of
+  width / height with `deviceScaleFactor: 0` untouched: viewport screenshots at `scale` css and device, full-page and element screenshots
+  were all checked (4 of 4 each), and so was one in flight while another session sets a new size (3 of 3, and 10 of 10) [E]. With the flag, a
+  screenshot without `scale: 'css'` of a 1000×700 viewport is 2000×1400; with it 1000×700 (a full page 985×2500, an element 300×100)
+  [E] — so agent screenshots always pass `scale: 'css'`.
+- **A screenshot in flight puts its size back** (a throwaway probe, then `interactive.test.ts`). A `Page.captureScreenshot` sent by a
+  session that has a size set (828×694), with that session's set to 800×527 sent while it is in flight: the page is at 800 midway and back
+  at 828×694 once the screenshot answers — 3 of 3, and in the app's own path (a second watch's prime, the dock's size a few ms later) 3 of
+  3 [E]. The set sent after the screenshot answered sticks (10 of 10), and so does a set followed by a screenshot (the session runs them in
+  order) [E]. A screenshot sent while the session has no size set restores nothing [E].
+- **…and overlapping Playwright's is worse.** The session's screenshot overlapping one of Playwright's (the agent's, `scale: 'css'`, a
+  clip) leaves the page at the size both started with even when the new size was sent only after the session's screenshot answered (P3:
+  10 of 10; P2, Playwright's first: 9 of 10), and once in 4 at **half** the size (414×347 for 828×694: the CSS-pixel scale's temporary
+  emulation restored wrongly) with no size change at all; a cast frame during it can carry that half size (500×350 for 1000×700) [E].
+  After such a revert no cast frame followed for 1.5 s (2 of 2 failing runs), so the frames alone cannot always tell; re-sending the
+  same set re-applies it (6 of 6), as does a clear then a set [E]. Even with no overlap, a cast frame painted while Playwright's
+  `scale: 'css'` screenshot runs (the page relaid out to 800×533 during it) can show the page at half its size, 400×267 (2 of 4 runs of
+  `interactive.test.ts` before such frames were dropped) [E]. Hence: a size change waits for the session's own screenshot, the two never overlap, and cast frames
+  that show another size make the driver set it again (ARCHITECTURE §5.19a **Layout size**).
+- **The heal racing a size** (`interactive.test.ts`, the heal's `[innerWidth, innerHeight]` probe held 200 ms): with a size reported
+  while the probe waits, the old driver sent that size and then the heal's set-to-own-size and clear — `1000x700, 1280x813, clear` on the
+  wire — and the page stayed at Chrome's own 1280×813 while MuxCode believed 1000×700 applied [E]. One size channel per driver fixes it.
+- **Overrides outlive their session.** A CDP session that set an override and detached without clearing it leaves the tab at that size
+  [E]. `Emulation.clearDeviceMetricsOverride` from a session that never set one does nothing; setting the page's current size from the new
+  session and then clearing resets it; with two live sessions the last set wins and either one's clear resets the page [E]. Hence: clear
+  before every detach, and heal on attach by set-then-clear.
+- **Screencast mechanics.** A still page's first frame arrived 44 ms after `Page.startScreencast`; an idle page sends 0 frames a second (a
+  screencast emits only when the compositor paints, so a still page needs a screenshot to show anything) [E]. The frame metadata's
+  `deviceWidth` / `deviceHeight` are CSS px: 1800×1100 for a 3600×2200 frame [E]. Right after a resize, one frame of the OLD layout can
+  arrive labelled with the new size (2000×1270 labelled 1000×700) [E]. Calling `startScreencast` again with a new box does not reliably
+  replace a frame already encoded at the old box; stop then start does [E]. Chrome sends the next frame only after `Page.screencastFrameAck`
+  (the protocol's flow control) [I]. `captureScreenshot` takes 45–55 ms [E].
+- **Background tabs in headless are visible.** Tabs made with `Target.createTarget {background: true}` — the first and second tab of a
+  window, and a `newWindow` one — all report `document.visibilityState` 'visible' and `hasFocus()` true, get
+  `Page.screencastVisibilityChanged {visible: true}` and stream about 60 fps on an animated page [E]. A visible window's background tab
+  does not (**A visible window** below); its minimised window's front tab is unmeasured, and MuxCode falls back to screenshots when a cast
+  goes quiet there [I].
+- **A visible window** (measured 2026-09-25, Chrome 153, macOS, `tests/live/browserHeadful.test.ts` with `MUXCODE_LIVE=1`: a VISIBLE
+  Chrome on a throwaway profile, `lsappinfo front` before and after each owner action). Watching, the owner's click and typing, the
+  owner's new tab, navigating it and closing it never changed the frontmost app [E]. But:
+  (1) a never-activated **background tab** of a visible window (the owner's new tab, made with `Target.createTarget {background: true}`)
+  produced **0 screencast frames in 1.5 s** while viewed: Chrome does not paint the background tabs of a visible window, so the in-app
+  browser cannot show them [E] — it says so instead (ARCHITECTURE §5.19a **A visible window**; the tab is told by no frame for 1 s and
+  `document.visibilityState` 'hidden' [I]);
+  (2) an **`alert()`** raised on the page by the owner's click made the throwaway Chrome the **frontmost app**: Chrome raises its window
+  for a JS dialog in a visible window, although MuxCode shows and answers the dialog itself [E]. The run stopped at that assertion, so the
+  steps after it (a minimised window's front tab, an override larger than the window, a right click, injected ⌘ combos) were not
+  recorded. Hence the in-app browser is designed for headless: Show window stays as a fallback for sites that refuse a headless browser,
+  and the Browser tab says what it costs (DESIGN §6.14).
+- **Latency and frame rate.** `mousePressed` → the next frame 21–30 ms on a 1800×1100 page at scale 2 (10 runs, raw CDP) [E]; through
+  MuxCode's whole pipeline (IPC input → queue → Chrome → throttle → emitted frame, on a page whose `mousedown` repaints) p50 12.0–13.9 ms,
+  p95 14.2–28 ms over six runs of ten, and p50 17.1 ms, p95 19.2 ms in a later run after the review fixes; a CSS animation at
+  2000×1400 streams 60 fps, about 17 KB a frame and 1.05 MB/s [E]. About 50 KB a frame for a mostly blank 3600×2200 page [E].
+- **Mouse.** `clickCount` 1 then 2 selects a word, 1–2–3 the paragraph [E]. A drag of `mouseMoved` events with `button: 'none'` and
+  `buttons: 1` selects nothing; with `button: 'left'` it selects the text [E] — a move must carry the held button. A right click fires the
+  page's `contextmenu` and nothing hangs (a title round trip 2 ms after it) [E]. One 100 px `mouseWheel` scrolls 100 px, applied
+  asynchronously; twenty 12 px events 16 ms apart scroll exactly 240 px and nothing more after 400 ms; `--disable-smooth-scrolling`
+  changes nothing [E].
+- **`<select>`.** A clicked single `<select>` is focused but its popup never appears in the screencast, and neither ArrowDown + Enter nor
+  a click where "Two" would be changes its value [E]. MuxCode draws the menu itself and sets the value in the page.
+- **Keys on macOS.** Keys sent with `Input.dispatchKeyEvent` run no Mac editing action unless the event names its command: ⌘A without
+  `commands: ['selectAll']` selects nothing, with it selects all; the `undo` command reverts typing; Backspace deletes exactly one
+  character with `deleteBackward` (never two) [E]. Enter with `text: '\r'` gives keydown, keypress, `insertLineBreak` and keyup
+  [E]; Tab moves the focus [E]. `Input.imeSetComposition` 'に', 'にほ' then `Input.insertText` '日本' gives the value '日本' with
+  compositionstart / update / end and real `beforeinput` / `input` events [E].
+- **Clipboard.** `new ClipboardEvent('copy' | 'paste', {clipboardData: dt})` dispatched in the page hands the page's handler MuxCode's
+  `DataTransfer`, and what the handler `setData`s is kept [E]. Chrome dispatches copy and paste at a focused text field, else at the element
+  holding the selection's start — not `document.activeElement` [E]. A headless Chrome's clipboard is its own, not the Mac's [I], so the
+  in-app browser never uses Chrome's. A frame's scripts can redefine `document.hasFocus()`: a cross-site iframe that always answers true
+  was picked by an ask-every-frame search, answered the owner's ⌘C with its own text and received their ⌘V [E]. Found from the top down
+  instead (each document asked only whether its own `activeElement` is a frame, and which child that element is), the lying frame gets
+  neither [E].
+- **Keys right after a click into a cross-site iframe.** Keys dispatched while the `mousePressed` / `mouseReleased` that moves the focus
+  into an out-of-process iframe is still in flight go to the old focus: typing "Kestrel" right after the click arrived as "trel" / "strel"
+  [E]. Waiting for the presses before a key to be answered delivers every letter [E].
+- **Probes.** An isolated-world `elementFromPoint` + `getComputedStyle` probe takes p50 0.3 ms, at most 0.6 ms [E].
+- **Titles.** A page changing `document.title` fires no `Target.targetInfoChanged` (only navigations do), while `Target.getTargetInfo`
+  returns the live title [E] — so the in-app browser polls titles while watched.
+- **Popups from the owner.** An owner click on a `target=_blank` link opens the popup; opener and popup both stay visible (headless) [E].
+  In a visible Chrome a page-opened tab raises Chrome (the Focus facts in ARCHITECTURE §5.19) [E], and so does a page's JS dialog from the
+  owner's click (**A visible window** above) [E].
+- **Playwright's action pointer.** `page.screencast.showActions()` works without Playwright's own `screencast.start()` (its listener is on
+  the page from the start), draws inside the page, and HOLDS each input action for the `duration` it shows: an agent click took 22–35 ms
+  unwatched and about 330 ms with `duration: 300` [E]. It never reaches the agent's own screenshots (byte-identical with and without) [E].
+- **Certificate errors and the security state** (a throwaway self-signed https server made by openssl). `Page.navigate` answers
+  `errorText: net::ERR_CERT_AUTHORITY_INVALID`; the frame commits as `chrome-error://chromewebdata/` with `unreachableUrl` the https
+  address; `Target.getTargetInfo` gives the https URL and the title "Privacy error", Playwright's `page.url()` the `chrome-error` one [E].
+  `Security.visibleSecurityStateChanged` says `insecure-broken`; `Security.enable` sends the current state straight away;
+  `http://127.0.0.1` is `neutral` with `scheme-is-not-cryptographic` [E]. `secure` needs a trusted certificate and was checked in unit
+  tests only [I].
+- **Crashes** (`Page.crash` on a local page). `Page.crash` never answers; `Inspector.targetCrashed`, the browser session's
+  `Target.targetCrashed` (errorCode 5) and Playwright's `crash` all fire, and frames stop [E]. Playwright's page stays unusable ("Target
+  crashed") even after a reload [E]. `Page.reload` from another session brings the tab back (`Inspector.targetReloadedAfterCrash`,
+  `Page.frameNavigated`) [E]. The screencast does not resume by itself: no frame came for 10 s until a screenshot was taken [E].
+- **A size on a crashed tab kills Chrome.** `Emulation.setDeviceMetricsOverride` sent to a crashed tab — from a session attached before
+  or after the crash — takes the browser process down (SIGSEGV) within about 0.5 s, every tab of the profile with it [E].
+  `clearDeviceMetricsOverride`, `Security.enable`, `Inspector.enable`, `Input.setInterceptDrags`, `Page.getNavigationHistory` and
+  `Target.getTargetInfo` are safe [E]. In the app (journey 20 step 15c) a crashed tab watched again — the Browser tab returned to, the
+  dock opened on it — leaves the profile's Chrome running with every tab [E].
+- **A session attached while the tab is crashed:** `Page.enable`, `Page.getFrameTree`, `setFocusEmulationEnabled`, `startScreencast` and
+  `Runtime.evaluate` never answer; after the reload Page events do not flow and a size set has no effect until `Page.enable` is sent again
+  [E]. Hence the driver enables them again when the page is back.
+- **"Leave site?" and Playwright.** With the dialog dismissed, `goto` rejects with `net::ERR_ABORTED` about 0.5 s later; accepted, it
+  resolves. `locator.click` waits for the answer and then resolves either way. The dialog needs earlier user input on the page [E].
+- **Dialogs.** While a JS dialog is open, the page's renderer answers nothing, and `Input.*` would wait until the dialog closes [I]; the
+  in-app browser drops the owner's input meanwhile. Most DevTools commands on that tab's session wait for the dialog too, and so does
+  detaching the session: before bounding each step, an unwatch with an `alert()` up never returned, which also held up archiving the
+  session and a re-watch [E]. Hence the in-app browser caps a driver's attach at 1 s and each detach step at 500 ms (ARCHITECTURE §5.19a).
+- **Open (headful, `tests/live/browserHeadful.test.ts`, `MUXCODE_LIVE=1` with the owner present).** Whether a minimised window's front
+  tab still casts or screenshots; whether an override larger than the window streams whole, clipped or scaled; whether injected ⌘S / ⌘P /
+  ⌘W / ⌘Q reach Chrome's own accelerators; whether a right click shows a native menu that raises Chrome; whether restoring a minimised
+  window (`Browser.setWindowBounds {windowState: 'normal'}`, the browser chip's Show window) activates Chrome — each checked with `lsappinfo
+  front` before and after. The test now records the dialog of (2) as known Chrome behaviour instead of failing on it, dismisses it, brings
+  the owner's app back (`lsappinfo setfront`, else AppleScript's `activate`), and goes on to these; it brings the owner's app back at the
+  end too, and never by bundle id when that app is a Google Chrome (the throwaway one shares the id). Front apps are compared by ASN, not by name: the owner's own Google Chrome may be in front, and the throwaway one has the same
+  name (on macOS 27, `lsappinfo info -only name` prints `"<name>" ASN:…` rather than `"LSDisplayName"="…"`).
 
 ### 5.15 What SDK 0.3.280 changed beyond the wire (type diff 0.3.273 → 0.3.280)
 

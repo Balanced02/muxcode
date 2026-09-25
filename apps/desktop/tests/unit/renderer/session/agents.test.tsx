@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-// Agents tab (contract C; ⌘6): Running / Finished groups, workflow expansion to phases + agents, Stop (confirm) → stopBackgroundTask,
-// and a read-only transcript drawer → agentTranscript. Synthetic placeholder data only. The store is seeded via api.conversations.backgroundTasks.
+// Agents tab (contract C; ⌘6), List view: Running / Finished groups, workflow expansion to phases + agents, Stop (confirm) →
+// stopBackgroundTask, and a read-only transcript drawer → agentTranscript. The List never watches live activity. Synthetic placeholder
+// data only. The store is seeded via api.conversations.backgroundTasks; the view store picks List (the Graph is the default).
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { AgentsTab } from '../../../../src/renderer/src/components/session/agents/AgentsTab';
+import { SessionHeader } from '../../../../src/renderer/src/components/session/SessionHeader';
 import { api } from '../../../../src/renderer/src/lib/api';
+import { useAgentsViewStore } from '../../../../src/renderer/src/state/agentsViewStore';
 import { useBackgroundStore } from '../../../../src/renderer/src/state/backgroundStore';
 import { installDomShims } from './fixtures';
 
@@ -38,6 +41,9 @@ beforeAll(installDomShims);
 
 beforeEach(() => {
   useBackgroundStore.setState({ byConv: {}, requested: {} });
+  useAgentsViewStore.setState({ byConv: { [CONV]: { view: 'list' } }, office: { losses: 0 } });
+  vi.spyOn(api.conversations, 'watchAgents').mockResolvedValue([]);
+  vi.spyOn(api.conversations, 'unwatchAgents').mockResolvedValue(undefined);
   vi.spyOn(api, 'onEvent').mockReturnValue(() => {}); // no live event stream in the test; seed only via the fetch
   vi.spyOn(api.conversations, 'backgroundTasks').mockResolvedValue(TASKS);
   vi.spyOn(api.conversations, 'stopBackgroundTask').mockResolvedValue(undefined);
@@ -122,6 +128,17 @@ describe('AgentsTab', () => {
     await within(drawer).findByText('I left two notes on the diff.');
   });
 
+  it('the List never watches live activity, and its header bar carries the view toggle', async () => {
+    await renderTab();
+    expect(screen.getByTestId('agents-tab').getAttribute('data-view')).toBe('list');
+    expect(screen.getByTestId('agents-header-summary').textContent).toBe('Background work · 2 running · 1 finished');
+    const toggle = screen.getByRole('radiogroup', { name: 'Agents view' });
+    expect(within(toggle).getByRole('radio', { name: /List/ }).getAttribute('aria-checked')).toBe('true');
+    expect(within(toggle).getByRole('radio', { name: /Graph/ })).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.conversations.watchAgents).not.toHaveBeenCalled();
+  });
+
   it('opening a workflow agent loads its transcript scoped by runId + agentId', async () => {
     await renderTab();
     const workflow = screen.getByTestId('workflow-row');
@@ -134,5 +151,67 @@ describe('AgentsTab', () => {
         expect.objectContaining({ runId: 'wf_1', agentId: 'wfa0', taskId: 'w1' }),
       ),
     );
+  });
+
+  it('workflow agent marks (DESIGN §6.1): queued a hollow text-3 ring, done / error filled dots, cached a text-3 "cached" tag (L3)', async () => {
+    const marks: BackgroundTask = {
+      ...workflowRunning, id: 'w2', name: 'Marks',
+      workflow: {
+        runId: 'wf_2', agentCount: 5, phases: [{ index: 0, title: 'Build' }],
+        agents: [
+          { index: 0, label: 'Queued sweep', phaseIndex: 0, state: 'queued' },
+          { index: 1, label: 'Running sweep', phaseIndex: 0, state: 'running', agentId: 'm1' },
+          { index: 2, label: 'Done sweep', phaseIndex: 0, state: 'done', agentId: 'm2' },
+          { index: 3, label: 'Cached sweep', phaseIndex: 0, state: 'done', cached: true, agentId: 'm3' },
+          { index: 4, label: 'Failed sweep', phaseIndex: 0, state: 'error', agentId: 'm4', error: 'Typecheck failed' },
+        ],
+      },
+    };
+    vi.mocked(api.conversations.backgroundTasks).mockResolvedValue([marks]);
+    await renderTab();
+    const workflow = screen.getByTestId('workflow-row');
+    const rows = within(workflow).getAllByTestId('workflow-agent');
+    const row = (label: string) => rows.find((r) => r.textContent?.includes(label))!;
+    const dot = (label: string) => row(label).querySelector<HTMLElement>('[data-mark] > span');
+
+    // Queued: a hollow text-3 ring, not a filled text-4 dot.
+    const queued = dot('Queued sweep')!;
+    expect(queued.className).toContain('border-text-3');
+    expect(queued.className).toContain('bg-transparent');
+    expect(queued.className).not.toContain('bg-text-4');
+    // Done and error are filled.
+    expect(dot('Done sweep')!.className).toContain('bg-success');
+    expect(dot('Failed sweep')!.className).toContain('bg-error');
+
+    // Cached: no dot at all (not a success-tinted one), and a text-3 "cached" tag after the name.
+    const cached = row('Cached sweep');
+    expect(cached.querySelector('[data-mark]')!.getAttribute('data-mark')).toBe('cached');
+    expect(cached.querySelector('[data-mark] > span')).toBeNull();
+    expect(cached.innerHTML).not.toContain('--mux-success');
+    const tag = within(cached).getByTestId('workflow-agent-cached');
+    expect(tag.textContent).toBe('cached');
+    expect(tag.className).toContain('text-text-3');
+    // The tag is the cached agent's alone: a plain done agent keeps its success dot and has none.
+    expect(within(workflow).getAllByTestId('workflow-agent-cached')).toHaveLength(1);
+  });
+
+  it('running work is `primary` (DESIGN §6.1), as in the Graph: the rows\' spinners, a running workflow agent, the header pill', async () => {
+    await renderTab();
+    const running = document.querySelector<HTMLElement>('[data-group="running"]')!;
+    const spinners = [...running.querySelectorAll('svg.animate-spin')];
+    // The live agent's row, the live workflow's row and its running agent.
+    expect(spinners).toHaveLength(3);
+    for (const s of spinners) {
+      expect(s.getAttribute('class')).toContain('text-primary');
+      expect(s.getAttribute('class')).not.toContain('text-success');
+    }
+    const runningAgent = within(screen.getByTestId('workflow-row')).getAllByTestId('workflow-agent')[1]!;
+    expect(runningAgent.querySelector('[data-mark="running"] svg.animate-spin')).toBeTruthy();
+    expect(running.querySelector('.bg-success.animate-pulse')).toBeNull();
+    cleanup();
+
+    render(<SessionHeader conversationId={CONV} items={[]} />);
+    const pill = await screen.findByTestId('agents-pill');
+    expect(within(pill).getByRole('status').getAttribute('class')).toContain('text-primary');
   });
 });

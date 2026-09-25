@@ -104,6 +104,14 @@ export class TranscriptTail {
   }
 
   /**
+   * The byte offset each followed file has been read up to. Taken right after start(), it is where the tail begins in every file
+   * present then: a caller that reads history itself (sessions/agentActivity.ts) reads up to there, never past a gap.
+   */
+  offsets(): Map<string, number> {
+    return new Map([...this.files].map(([file, s]) => [file, s.offset]));
+  }
+
+  /**
    * Records the starting offsets synchronously, so bytes a process appends right after start() are never mistaken for history.
    * Then starts the watchers and the poll timer.
    */

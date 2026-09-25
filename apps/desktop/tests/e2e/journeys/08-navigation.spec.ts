@@ -40,8 +40,9 @@ async function expectOnSession(page: Page) {
 async function openMission(page: Page) {
   await page.getByTestId('sidebar').getByRole('button', { name: /^Mission Control/ }).click();
   await expect(page.getByTestId('mission-control')).toBeVisible();
-  // Keys go to the page, not to the footer row that was clicked.
-  await page.locator('[data-testid="mission-control"]').click({ position: { x: 700, y: 500 } });
+  // Keys go to the page, not to the footer row that was clicked: the queue's count is plain text (the old spot now lands in the
+  // inbox's detail pane or its reply box).
+  await page.getByTestId('inbox-need-count').click();
 }
 
 test('⌘K palette runs "Mission Control"; the board keeps the sidebar and offers Back to the session', async () => {
@@ -62,7 +63,7 @@ test('⌘K palette runs "Mission Control"; the board keeps the sidebar and offer
   await expect(page.getByTestId('shell-sidebar')).toBeVisible();
   await expect(page.getByTestId('sidebar').getByRole('button', { name: /^Mission Control/ })).toHaveAttribute('aria-current', /page|true/);
   await expect(page.getByTestId('back-button')).toHaveText('Back to Berth schedule');
-  await expect(mission.getByTestId('mission-card')).toHaveCount(2);
+  await expect(mission.getByTestId('inbox-item')).toHaveCount(2);
   await expect(page.getByTestId('titlebar-center')).toHaveText('Mission control·2 sessions · 1 project');
   await shoot(page, w, '02-mission-control');
 });

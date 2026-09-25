@@ -1,0 +1,265 @@
+{
+  "about": "Night shift office assets. Built by designs/agents-view/night-shift-realtime/build.mjs; do not edit by hand.",
+  "space": "three.js: metres, +Y up. Every texture binds with flipY false (glTF UV convention); uv is the texture channel.",
+  "textures": {
+    "roomLightmap": {
+      "file": "office-room-lightmap.png",
+      "colorSpace": "srgb",
+      "uv": 1
+    },
+    "deskLightmap": {
+      "file": "office-desk-lightmap.png",
+      "colorSpace": "srgb",
+      "uv": 1
+    },
+    "deskGlow": {
+      "file": "office-desk-glow.png",
+      "colorSpace": "srgb",
+      "uv": 1
+    },
+    "shadow": {
+      "file": "office-desk-shadow.png",
+      "colorSpace": "none",
+      "uv": 0
+    },
+    "city": {
+      "file": "office-city.png",
+      "colorSpace": "srgb",
+      "uv": 0
+    }
+  },
+  "room": {
+    "file": "office-room.glb",
+    "lightMap": {
+      "texture": "roomLightmap",
+      "intensity": 1.3754,
+      "peak": 0.17512,
+      "materials": [
+        "Floor",
+        "Wall",
+        "Ceiling",
+        "Frame",
+        "CeilingLight",
+        "Credenza"
+      ]
+    },
+    "cityPlate": {
+      "nodes": [
+        "CityPlate",
+        "CityPlateLeft"
+      ],
+      "materials": [
+        "CityPlate"
+      ],
+      "texture": "city",
+      "unlit": true,
+      "fog": false
+    },
+    "haze": {
+      "node": "Haze",
+      "materials": [
+        "Haze"
+      ],
+      "vertexColors": true
+    }
+  },
+  "desk": {
+    "file": "office-desk.glb",
+    "pitch": 1.42,
+    "lightMap": {
+      "texture": "deskLightmap",
+      "intensity": 0.18694,
+      "peak": 0.023802,
+      "materials": [
+        "DeskTop",
+        "DeskMetal",
+        "Felt",
+        "MonitorBody",
+        "Keyboard",
+        "ChairFabric",
+        "ChairFrame",
+        "Mug"
+      ]
+    },
+    "glow": {
+      "texture": "deskGlow",
+      "intensity": 0.006269,
+      "materials": [
+        "DeskTop",
+        "DeskMetal",
+        "Felt",
+        "MonitorBody",
+        "Keyboard",
+        "ChairFabric",
+        "ChairFrame",
+        "Mug"
+      ],
+      "color": "the agent colour mixed 35% toward white (as in the reference still)",
+      "strength": 60
+    },
+    "glowLight": {
+      "anchor": "GlowAnchor",
+      "width": 0.72,
+      "height": 0.45,
+      "intensity": 12
+    },
+    "screen": {
+      "node": "Screen",
+      "material": "Screen",
+      "size": [
+        0.72,
+        0.45
+      ],
+      "canvas": [
+        1024,
+        640
+      ],
+      "uv": "UV (0,0) is the top-left corner seen from the chair: a CanvasTexture needs flipY = false",
+      "intensity": 1.4
+    },
+    "shadow": {
+      "nodes": [
+        "ContactShadow",
+        "ChairShadow"
+      ],
+      "materials": [
+        "ContactShadow"
+      ],
+      "texture": "shadow",
+      "opacity": 0.8
+    },
+    "anchors": {
+      "AgentSeat": "office-agent.glb goes here: the floor under the seated pelvis; the agent faces -Z, the monitor",
+      "TagAnchor": "the top edge of the monitor, for the HUD tag",
+      "GlowAnchor": "the screen centre, -Z toward the chair, for the RectAreaLight"
+    }
+  },
+  "agent": {
+    "file": "office-agent.glb",
+    "attachTo": "AgentSeat",
+    "clone": "SkeletonUtils.clone (the body is skinned)",
+    "clips": [
+      "typing",
+      "reading",
+      "done",
+      "standing"
+    ],
+    "collar": {
+      "node": "Collar",
+      "material": "Collar",
+      "emissiveIntensity": 5
+    },
+    "chair": {
+      "typing": {
+        "offset": [
+          0,
+          0,
+          0
+        ],
+        "recline": 0
+      },
+      "reading": {
+        "offset": [
+          0,
+          0,
+          -0.04
+        ],
+        "recline": 0
+      },
+      "done": {
+        "offset": [
+          0,
+          0,
+          0.02
+        ],
+        "recline": 14
+      },
+      "standing": {
+        "offset": [
+          0.1,
+          0,
+          -0.4
+        ],
+        "recline": 0
+      },
+      "empty": {
+        "offset": [
+          0,
+          0,
+          -0.2
+        ],
+        "recline": 0
+      }
+    }
+  },
+  "look": {
+    "toneMapping": "Neutral",
+    "exposure": 1.1,
+    "background": "#05070c",
+    "fog": {
+      "type": "exp2",
+      "color": "#121b30",
+      "density": 0.045
+    },
+    "haze": {
+      "color": "#5f7cc4",
+      "amount": 0.12
+    },
+    "bloom": {
+      "strength": 0.55,
+      "radius": 0.5,
+      "threshold": 0.6
+    },
+    "environmentIntensity": 0.3,
+    "lights": {
+      "hemisphere": {
+        "sky": "#26304a",
+        "ground": "#07080c",
+        "intensity": 0.6
+      },
+      "moon": {
+        "color": "#8ca8ff",
+        "intensity": 0.25,
+        "from": [
+          2.8,
+          4.5,
+          -7.8
+        ]
+      }
+    },
+    "closeup": {
+      "exposure": 0.95,
+      "fogDensity": 0.03,
+      "hazeAmount": 0.03
+    }
+  },
+  "cameras": {
+    "overview": {
+      "position": [
+        0.15,
+        1.72,
+        5.3
+      ],
+      "target": [
+        0,
+        0.95,
+        -2.4
+      ],
+      "fov": 45.2
+    },
+    "closeup": {
+      "space": "desk",
+      "position": [
+        1.3,
+        2,
+        2.4
+      ],
+      "target": [
+        -0.1,
+        1.1,
+        -0.56
+      ],
+      "fov": 14.6
+    }
+  }
+}

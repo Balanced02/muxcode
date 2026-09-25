@@ -1,46 +1,124 @@
-// Agents tab (contract C; ⌘6): the session's background work — sub-agents, workflows and background tasks — in Running and
-// Finished (collapsed) groups. Fed by backgroundStore (session.background events + a seed fetch). Rows open a read-only transcript.
+// Agents tab (⌘6; DESIGN §6.1 Agents tab and "Agents view styles"; ARCHITECTURE §5.8 background work, §5.8e live activity): the
+// session's sub-agents and workflows as three views over ONE pure view model (agentsViewModel.buildAgentsView):
+//   Graph (default) — phases as columns of cards with live monitors, connectors, a timeline and a big monitor panel;
+//   Office          — the Night shift 3D room, a lazy chunk (office/OfficeSlot);
+//   List            — the Running / Finished rows, kept for accessibility, narrow widths and the shells, monitors and remote tasks the
+//                     other two do not draw.
+// A 40 px header bar picks the view (this window run only; Settings › Agents view is the persisted default) and the scope.
+//
+// Live activity is watched ONCE, here, and only while Graph or Office is showing something drawable (useAgentActivity); List never
+// watches. Terminal / external sessions get no session.background events after the seed, so while one of their tasks is live the
+// tab re-reads the list every 5 s; nothing else polls.
 
-import { Bot, ChevronRight } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import type { BackgroundTask } from '@shared/transcript/background';
-import { cn } from '../../../lib/cn';
-import { useNow } from '../chat/SessionContext';
+import { Bot } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AgentsViewKind } from '@shared/models';
+import { useAppStore } from '../../../state/appStore';
+import { useAgentsViewStore } from '../../../state/agentsViewStore';
 import { useBackgroundStore, useBackgroundTasks } from '../../../state/backgroundStore';
-import { EmptyState } from '../../ui/Surfaces';
-import { AgentRow } from './AgentRow';
-import { WorkflowRow } from './WorkflowRow';
+import type { AccountLike } from '../../ui/Account';
+import { Button } from '../../ui/Button';
+import { Banner, EmptyState } from '../../ui/Surfaces';
+import { useNow } from '../chat/SessionContext';
+import { AgentsHeaderBar } from './AgentsHeaderBar';
+import { AgentsList } from './AgentsList';
 import { AgentTranscriptDrawer, type TranscriptTarget } from './AgentTranscriptDrawer';
-import { groupBackgroundTasks } from './agentsModel';
+import { isTaskLive } from './agentsModel';
+import { announce, buildAgentsView, hasDrawableAgents, resolveAgentsView, type AgentsScope } from './agentsViewModel';
+import { AgentsGraph } from './graph/AgentsGraph';
+import { officeAvailability } from './office/officeAvailability';
+import { OfficeSlot } from './office/OfficeSlot';
+import { useAgentActivity } from './useAgentActivity';
+import { useMotionBudget } from './useMotionBudget';
 
 export interface AgentsTabProps {
   conversationId: string;
+  /** The session's account and model, for the Graph's lead node and the Office close-up. */
+  account?: AccountLike | null;
+  model?: string;
 }
 
-export function AgentsTab({ conversationId }: AgentsTabProps) {
+/** Terminal / external sessions: how often the task list is re-read while one of their tasks is live. */
+export const DISK_REFRESH_MS = 5_000;
+/** At most one announcement this often. */
+const ANNOUNCE_MS = 2_000;
+
+export function AgentsTab({ conversationId, account, model }: AgentsTabProps) {
   const ensure = useBackgroundStore((s) => s.ensure);
   const stop = useBackgroundStore((s) => s.stop);
   const tasks = useBackgroundTasks(conversationId);
   const now = useNow(1_000);
-  const [target, setTarget] = useState<TranscriptTarget | null>(null);
-  const [showFinished, setShowFinished] = useState(false);
+  const motion = useMotionBudget();
+  const setting = useAppStore((s) => s.settings?.agentsView);
+  const convView = useAgentsViewStore((s) => s.byConv[conversationId]);
+  const officeIssue = useAgentsViewStore((s) => s.office.issue);
+  const [transcript, setTranscript] = useState<TranscriptTarget | null>(null);
 
   useEffect(() => {
     void ensure(conversationId);
   }, [conversationId, ensure]);
 
+  const drawable = hasDrawableAgents(tasks);
+  const office = useMemo(() => officeAvailability(), []);
+  const resolved = resolveAgentsView({ view: convView?.view, setting, drawable, office, officeIssue });
+  const effective = resolved.effective;
+  const activity = useAgentActivity(conversationId, drawable && (effective === 'graph' || effective === 'office'));
+  // The scope on screen stays put: the default follows the live work only until Graph or Office shows a scope; after that the
+  // shown scope stays while the session still has it (a finished workflow still exists), so the view never jumps away when a
+  // workflow ends. It is remembered per session in agentsViewStore (in memory), so leaving the Agents tab or the session and coming
+  // back shows the same scope while it exists; once it is gone the default rules pick again. A header pick (scopeKey) always wins.
+  const shownKey = convView?.shownKey;
+  const view = useMemo(
+    () => buildAgentsView({ tasks, activity, now, scopeKey: convView?.scopeKey, shownKey }),
+    [tasks, activity, now, convView?.scopeKey, shownKey],
+  );
+  const onScreen = effective !== 'list' ? view.scope?.key : undefined;
+  useEffect(() => {
+    if (onScreen && onScreen !== shownKey) useAgentsViewStore.getState().setShown(conversationId, onScreen);
+  }, [conversationId, onScreen, shownKey]);
+
+  // Terminal / external sessions: no session.background after the seed, so re-read while one of their tasks is live.
+  const diskLive = tasks.some((t) => !t.ambient && isTaskLive(t.status) && t.source !== 'live');
+  useEffect(() => {
+    if (!diskLive) return;
+    const id = setInterval(() => void useBackgroundStore.getState().refresh(conversationId), DISK_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [conversationId, diskLive]);
+
+  // One polite live region for Graph and Office: what finished, failed or started, coalesced to one sentence every 2 s.
+  const [announcement, setAnnouncement] = useState('');
+  const announced = useRef<{ scope: AgentsScope | null; at: number }>({ scope: null, at: 0 });
+  useEffect(() => {
+    const last = announced.current;
+    if (effective === 'list') {
+      last.scope = view.scope;
+      return;
+    }
+    const t = Date.now();
+    if (t - last.at < ANNOUNCE_MS) return;
+    const text = announce(last.scope, view.scope);
+    last.scope = view.scope;
+    if (text) {
+      last.at = t;
+      setAnnouncement(text);
+    }
+  }, [view.scope, effective]);
+
+  const onViewChange = useCallback((v: AgentsViewKind) => useAgentsViewStore.getState().setView(conversationId, v), [conversationId]);
+  const onScopeChange = useCallback((key: string) => useAgentsViewStore.getState().setScope(conversationId, key), [conversationId]);
+  const onOpen = useCallback((key: string | undefined) => useAgentsViewStore.getState().setOpen(conversationId, key), [conversationId]);
+  const onOpenInGraph = useCallback(
+    (key: string) => {
+      const s = useAgentsViewStore.getState();
+      s.setOpen(conversationId, key);
+      s.setView(conversationId, 'graph');
+    },
+    [conversationId],
+  );
   const onStop = useCallback((taskId: string) => stop(conversationId, taskId), [conversationId, stop]);
+  const closeTranscript = useCallback(() => setTranscript(null), []);
 
-  const { running, finished } = groupBackgroundTasks(tasks);
-
-  const renderRow = (task: BackgroundTask) =>
-    task.kind === 'workflow' ? (
-      <WorkflowRow key={task.id} task={task} now={now} onOpenTranscript={setTarget} onStop={onStop} />
-    ) : (
-      <AgentRow key={task.id} task={task} now={now} onOpenTranscript={setTarget} onStop={onStop} />
-    );
-
-  if (running.length === 0 && finished.length === 0) {
+  if (view.empty) {
     return (
       <EmptyState className="flex-1" icon={Bot} title="No background work">
         Sub-agents and workflows this session launches in the background show up here, with their progress and a Stop button.
@@ -48,39 +126,67 @@ export function AgentsTab({ conversationId }: AgentsTabProps) {
     );
   }
 
+  const scope = view.scope;
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto" data-testid="agents-tab">
-      <div className="mx-auto flex w-full max-w-[832px] flex-col gap-5 px-7 py-6">
-        {running.length > 0 && (
-          <section aria-labelledby="agents-running" className="flex flex-col gap-2" data-group="running">
-            <h2 id="agents-running" className="type-section flex items-center gap-2">
-              Running
-              <span className="font-mono text-[10px] font-normal tracking-normal text-text-4">{running.length}</span>
-            </h2>
-            <div className="flex flex-col gap-2">{running.map(renderRow)}</div>
-          </section>
-        )}
-
-        {finished.length > 0 && (
-          <section aria-labelledby="agents-finished" className="flex flex-col gap-2" data-group="finished">
-            <button
-              type="button"
-              id="agents-finished"
-              aria-expanded={showFinished}
-              onClick={() => setShowFinished((v) => !v)}
-              className="type-section flex items-center gap-2 text-left"
-              data-testid="agents-finished-toggle"
-            >
-              <ChevronRight size={13} aria-hidden className={cn('text-text-4 transition-transform duration-150', showFinished && 'rotate-90')} />
-              Finished
-              <span className="font-mono text-[10px] font-normal tracking-normal text-text-4">{finished.length}</span>
-            </button>
-            {showFinished && <div className="flex flex-col gap-2">{finished.map(renderRow)}</div>}
-          </section>
-        )}
-      </div>
-
-      <AgentTranscriptDrawer conversationId={conversationId} target={target} onClose={() => setTarget(null)} />
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="agents-tab" data-view={effective}>
+      <AgentsHeaderBar
+        model={view}
+        tasks={tasks}
+        resolved={resolved}
+        onViewChange={onViewChange}
+        onScopeChange={onScopeChange}
+        onStopWorkflow={onStop}
+      />
+      {resolved.banner && (
+        <div className="shrink-0 px-4 pt-3">
+          <Banner
+            tone="info"
+            title={resolved.banner.text}
+            actions={
+              resolved.banner.retry ? (
+                <Button size="sm" variant="secondary" onClick={() => useAgentsViewStore.getState().clearOfficeIssue()}>
+                  Try again
+                </Button>
+              ) : undefined
+            }
+          />
+        </div>
+      )}
+      {effective === 'list' || !scope ? (
+        <AgentsList conversationId={conversationId} tasks={tasks} now={now} onStop={onStop} />
+      ) : effective === 'office' ? (
+        <OfficeSlot
+          conversationId={conversationId}
+          scope={scope}
+          now={now}
+          motion={motion}
+          openKey={convView?.openKey}
+          onOpen={onOpen}
+          onOpenInGraph={onOpenInGraph}
+          onOpenTranscript={setTranscript}
+          onStopAgent={onStop}
+          account={account}
+          model={model}
+        />
+      ) : (
+        <AgentsGraph
+          conversationId={conversationId}
+          scope={scope}
+          now={now}
+          motion={motion}
+          openKey={convView?.openKey}
+          onOpen={onOpen}
+          onStopAgent={onStop}
+          accountAlias={account?.alias}
+          model={model}
+        />
+      )}
+      {effective !== 'list' && (
+        <div className="sr-only" aria-live="polite" aria-atomic="true" data-testid="agents-announcer">
+          {announcement}
+        </div>
+      )}
+      {effective === 'office' && <AgentTranscriptDrawer conversationId={conversationId} target={transcript} onClose={closeTranscript} />}
     </div>
   );
 }

@@ -97,6 +97,7 @@ describe('MissionControlView (mock backend)', () => {
   afterAll(() => disconnect());
   beforeEach(() => {
     window.localStorage.clear();
+    window.localStorage.setItem('muxcode.mission.view', 'board');   // these cases cover the board; the inbox has its own tests
     window.location.hash = '#/mission';
   });
   afterEach(() => {

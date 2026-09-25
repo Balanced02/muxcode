@@ -10,7 +10,8 @@ import { useRemoteStore } from '../state/remoteStore';
 import { useRoutinesStore } from '../state/routinesStore';
 import { useUiStore } from '../state/uiStore';
 import { useUsageStore } from '../state/usageStore';
-import { pushBrowserFrame } from './browserFrames';
+import { pushAgentActivity } from './agentActivity';
+import { pushBrowserCursor, pushBrowserFrame } from './browserFrames';
 import { onMuxEvent } from './events';
 import { hasBridge } from './api';
 import { installDropGuard } from './dropGuard';
@@ -42,8 +43,19 @@ export function applyEventToStores(e: MuxEvent): void {
     case 'browser.view':
       return useBrowserStore.getState().applyView(e.view);
     case 'browser.frame':
-      // Straight past the stores (§5.19a): 15 a second through zustand would re-render the session on every frame.
+      // Straight past the stores (§5.19a): up to 60 a second through zustand would re-render the session on every frame.
       return pushBrowserFrame(e.frame);
+    case 'browser.cursor':
+      // Past the stores too: it changes as the owner's pointer moves, and the surface sets it straight on its canvas.
+      return pushBrowserCursor({ conversationId: e.conversationId, tabId: e.tabId, cursor: e.cursor });
+    case 'browser.favicon':
+      return useBrowserStore.getState().applyFavicon(e.conversationId, e.tabId, e.favicon);
+    case 'browser.activity':
+      // B9: sent whether or not anything watches, so the toolbar chip knows the session's tabs and when Claude is using them.
+      return useBrowserStore.getState().applyActivity(e.activity);
+    case 'session.agentActivity':
+      // Past the stores too (§5.8): up to 4 a second per watched session, each with a preview per agent, for monitors that paint themselves.
+      return pushAgentActivity(e.conversationId, e.agents);
     case 'remote.state':
       // docs/REMOTE.md §4: the event is Settings › Remote's only source of truth, so an action never writes the state itself.
       return useRemoteStore.getState().apply(e.state);

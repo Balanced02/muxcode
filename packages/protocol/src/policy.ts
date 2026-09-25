@@ -62,10 +62,12 @@ const NEVER = {
   pickDirectory: 'Choosing a folder needs the file dialog on your Mac.',
   reveal: 'Revealing a path opens a Finder window on your Mac.',
   browserWindow: 'Opening a profile window would show a Chrome signed in to your sites.',
+  browserControl: 'The in-app browser is used at your Mac: its pages are signed in to your sites.',
   // Every channel of the `remote` group is `never`, so a stolen phone can neither pair a second device nor grant itself a
   // capability — the one rule in REMOTE.md §1.4 that the whole design leans on.
   remoteGroup: 'Pairing and device permissions are only ever changed at your Mac.',
   storage: 'Reviewing and deleting the Claude session files on your disk is done at your Mac, where every path can be seen first.',
+  attachment: 'Attaching a file writes it onto your Mac, so files are only attached at the Mac.',
 } as const;
 
 /**
@@ -167,6 +169,15 @@ export const REMOTE_POLICY = {
   'conversations:backgroundTasks': { mode: 'allow' },
   'conversations:stopBackgroundTask': { mode: 'allow' },
   'conversations:agentTranscript': { mode: 'allow', guard: 'pageLimit' },
+  // Classified as agentTranscript is, because it exposes the same thing: a sub-agent's own tool calls, read from the same
+  // `agent-<id>.jsonl` files, already capped (a few preview lines per agent instead of 200 transcript items). It changes nothing
+  // and starts nothing but a file watch, which the device's scope releases when it goes (services.ts releaseOwner). No guard: there
+  // is no page size to clamp, and the watch is ref-counted per owner, so a phone can only ever drop the watches it took itself.
+  'conversations:watchAgents': { mode: 'allow' },
+  'conversations:unwatchAgents': { mode: 'allow' },
+  // Writes bytes the caller chose onto the Mac's disk, under a name derived from what the caller sent (REMOTE.md §1.4): a phone that could
+  // reach it could plant files on the Mac. The phone's composer attaches project files by @-mention only, so it never needs this.
+  'conversations:saveAttachment': { mode: 'never', reason: NEVER.attachment },
 
   // ---- git ---------------------------------------------------------------------------------------------------------------------
   'git:status': { mode: 'allow' },
@@ -215,6 +226,18 @@ export const REMOTE_POLICY = {
   // thing `browser:openProfile` is refused for. Its events are dropped in coalesce.ts too, so neither half can reach a device.
   'browser:watch': { mode: 'never', reason: NEVER.browserWindow },
   'browser:unwatch': { mode: 'never', reason: NEVER.browserWindow },
+  // The in-app browser (§5.19a): the owner types, clicks and pastes into pages signed in to their sites. Driving it from a phone would
+  // be remote control of those accounts, and reading its activity would leak which sites the agent is on: all of it stays at the Mac.
+  'browser:setViewport': { mode: 'never', reason: NEVER.browserControl },
+  'browser:input': { mode: 'never', reason: NEVER.browserControl },
+  'browser:clipboard': { mode: 'never', reason: NEVER.browserControl },
+  'browser:navigate': { mode: 'never', reason: NEVER.browserControl },
+  'browser:openTab': { mode: 'never', reason: NEVER.browserControl },
+  'browser:closeTab': { mode: 'never', reason: NEVER.browserControl },
+  'browser:selectTab': { mode: 'never', reason: NEVER.browserControl },
+  'browser:setFollow': { mode: 'never', reason: NEVER.browserControl },
+  'browser:answer': { mode: 'never', reason: NEVER.browserControl },
+  'browser:activities': { mode: 'never', reason: NEVER.browserControl },
 
   'prompts:history': { mode: 'allow' },
   'prompts:record': { mode: 'allow' },

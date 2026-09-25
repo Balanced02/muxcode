@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ActivityEntry } from '@shared/models';
@@ -92,8 +92,9 @@ describe('ActivityLog', () => {
     const log = makeLog();
     await log.load();
     log.add({ kind: 'account_connected', text: 'Connected claude-client', accountId: 'acc-claude-client' });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(JSON.parse(fs.readFileSync(file, 'utf8')).entries).toHaveLength(1);
+    // No flush(): the debounced save lands on its own. Polled rather than given a fixed 50 ms, which a loaded machine (the full
+    // suite) can spend before the atomic write and rename finish.
+    await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(file, 'utf8')).entries).toHaveLength(1), { timeout: 5_000, interval: 10 });
 
     fs.writeFileSync(file, JSON.stringify({
       version: 1,

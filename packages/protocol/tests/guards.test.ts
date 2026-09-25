@@ -37,6 +37,9 @@ describe('settingsPatch', () => {
 
   it('lets a preference through', () => {
     expect(run({ theme: 'dark', warnThresholdPct: 90 })).toEqual([{ theme: 'dark', warnThresholdPct: 90 }]);
+    // Which view the Agents tab opens with is a display preference, like the theme (DESIGN §6.1 "Agents view styles").
+    expect(SETTINGS_FREE).toContain('agentsView');
+    expect(run({ agentsView: 'list' })).toEqual([{ agentsView: 'list' }]);
   });
 
   it('refuses the fields that decide which binary runs and where files land', () => {

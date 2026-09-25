@@ -1,12 +1,14 @@
-// Mission Control board ⌘O: Running / Awaiting you / Ready to review / Idle (DESIGN §6.8; C HnVxs).
-// Renders projects.summaries() (patched by summaries.changed in projectsStore): filter tabs with counts, group-by menu, one column
-// per status / project / account, session cards (account-coloured spine, title + time, project · branch, activity line, AccountTag,
-// file stats) and a footer status bar with account alerts. Clicking a card opens the session.
+// Mission Control ⌘O (DESIGN §6.8): two views of every session behind "Inbox | Board". The Inbox (default; inbox/MissionInboxView)
+// is a triage queue: what needs the owner first, acted on without opening the session. The Board is today's board: Running /
+// Awaiting you / Ready to review / Idle (C HnVxs).
+// The board renders projects.summaries() (patched by summaries.changed in projectsStore): filter tabs with counts, group-by menu, one
+// column per status / project / account, session cards (account-coloured spine, title + time, project · branch, activity line,
+// AccountTag, file stats) and a footer status bar with account alerts. Clicking a card opens the session.
 
 import {
   Bot, Check, ChevronDown, CircleAlert, CirclePlay, Hourglass, LayoutGrid, Layers, Loader, OctagonAlert, Plus, RotateCw, type LucideProps,
 } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState, type ComponentType } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import type { Account, SessionSummary } from '@shared/models';
 import { cn } from '../../lib/cn';
 import { MINUS } from '../../lib/format';
@@ -28,6 +30,11 @@ import {
   sessionsLine, worktreesLine, type MissionColumn, type MissionFilter, type MissionGroupBy,
 } from './missionModel';
 import { BackButton } from '../layout/BackButton';
+import { MissionAlerts } from './MissionAlerts';
+import { MissionViewToggle } from './MissionViewToggle';
+import { readMissionView, writeMissionView, type MissionView } from './missionView';
+import { MissionInboxView } from './inbox/MissionInboxView';
+import { useInboxModel } from './inbox/useInboxModel';
 
 const GROUP_KEY = 'muxcode.mission.groupBy';
 
@@ -59,7 +66,26 @@ function useNow(intervalMs: number): number {
   return now;
 }
 
+/**
+ * The shell: which view shows (the owner's pick, or `?view=` for one visit), and the toggle both toolbars carry. The inbox model is
+ * built here so the toggle can count what needs the owner from the board too.
+ */
 export function MissionControlView() {
+  const [view, setView] = useState<MissionView>(() => readMissionView(useUiStore.getState().query));
+  const model = useInboxModel();
+  const choose = (v: MissionView) => {
+    setView(v);
+    writeMissionView(v);
+  };
+  const toggle = <MissionViewToggle view={view} needs={model.needsCount} onChange={choose} />;
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-bg" data-testid="mission-control" data-view={view}>
+      {view === 'board' ? <MissionBoardView toggle={toggle} /> : <MissionInboxView toggle={toggle} model={model} onShowBoard={() => choose('board')} />}
+    </div>
+  );
+}
+
+export function MissionBoardView({ toggle }: { toggle: ReactNode }) {
   const summaries = useProjectsStore((s) => s.summaries);
   const projects = useProjectsStore((s) => s.projects);
   const status = useProjectsStore((s) => s.status.summaries);
@@ -107,7 +133,7 @@ export function MissionControlView() {
   const boardEdges = useOverflowEdges(boardRef, [loading, columns.length]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="mission-control">
+    <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="mission-board-view">
       <div className="@container/toolbar flex h-12 shrink-0 items-center gap-2.5 border-b border-border px-4" data-testid="mission-toolbar">
         <div
           ref={filtersRef}
@@ -116,6 +142,7 @@ export function MissionControlView() {
           data-testid="mission-filters"
         >
         <BackButton className="ml-0" />
+        {toggle}
         <div role="radiogroup" aria-label="Filter sessions" className="flex shrink-0 items-center gap-0.5 rounded-input border border-border bg-surface p-0.5">
           {MISSION_FILTERS.map((f) => {
             const on = f === filter;
@@ -253,35 +280,7 @@ export function MissionControlView() {
           </button>
         )}
         <span className="min-w-0 flex-1" />
-        {alerts.slice(0, 2).map((a, i) => (
-          <button
-            key={a.accountId}
-            type="button"
-            title={a.text}
-            onClick={() => (a.tone === 'error' ? ui().openSignIn({ reloginAccountId: a.accountId }) : ui().navigate({ name: 'accounts' }))}
-            className={cn(
-              'inline-flex min-w-[132px] shrink items-center gap-1.5 rounded-chip hover:underline',
-              a.tone === 'error' ? 'text-error-text' : 'text-warning-text',
-              i > 0 && '@max-[780px]/status:hidden',
-            )}
-            data-testid="mission-alert"
-          >
-            <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', a.tone === 'error' ? 'bg-error' : 'bg-warning')} />
-            <span className="truncate">{a.text}</span>
-          </button>
-        ))}
-        {alerts.length > 1 && (
-          <button
-            type="button"
-            onClick={() => ui().navigate({ name: 'accounts' })}
-            className={cn('shrink-0 rounded-chip text-text-3 hover:text-text-2 hover:underline', alerts.length === 2 && 'hidden @max-[780px]/status:inline')}
-            data-testid="mission-alerts-more"
-          >
-            {/* Two alerts shown, or (narrow) only the first. */}
-            <span className="@max-[780px]/status:hidden">+{alerts.length - 2} more</span>
-            <span className="hidden @max-[780px]/status:inline">+{alerts.length - 1} more</span>
-          </button>
-        )}
+        <MissionAlerts alerts={alerts} />
         <span aria-hidden className={cn('h-3 w-px shrink-0 bg-border @max-[1000px]/status:hidden', alerts.length === 0 && 'hidden')} />
         <span className="shrink-0 font-mono text-[10px] text-text-4 @max-[1000px]/status:hidden">
           {worktreesLine(summaries)} · synced {new Date(syncedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}

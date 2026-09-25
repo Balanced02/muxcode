@@ -84,7 +84,10 @@ export class BrowserProfiles extends EventEmitter {   // emits 'changed' (Browse
     const color = typeof input.color === 'string' && COLOR_RE.test(input.color)
       ? input.color
       : BROWSER_PROFILE_COLORS[profiles.length % BROWSER_PROFILE_COLORS.length]!;
-    const profile: BrowserProfile = { id: this.newId(), name, color, createdAt: this.now(), showWindow: input.showWindow !== false };
+    // Headless unless asked otherwise (§5.19). A visible Chrome is raised by macOS whenever a PAGE opens a tab — a `target=_blank` link, a
+    // `window.open`, every OAuth popup — even minimised, and nothing short of rewriting `window.open` (which breaks those popups' opener)
+    // stops it. Headless has no window to raise; the Browser tab and dock (§5.19a) are how the owner watches it instead.
+    const profile: BrowserProfile = { id: this.newId(), name, color, createdAt: this.now(), showWindow: input.showWindow === true };
     const dir = this.dirFor(profile.id);
     // Stored before the folder is made, so a second create running at the same time sees the name (and the next colour).
     this.o.store.update((f) => ({ ...f, profiles: [...f.profiles, profile] }));

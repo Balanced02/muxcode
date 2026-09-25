@@ -1,0 +1,129 @@
+<!doctype html>
+<!-- Overview composite: build/render_overview.png (Blender, in designs/exports/agents-view/control-room/, gitignored) + the DOM HUD the Agents tab would draw over a live 3D view.
+     Label positions come from window.ANCHORS (scene.py projects them from the 3D scene). -->
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="overlay.css">
+<style>
+  .topfade { position: absolute; left: 0; right: 0; top: 0; height: 120px; background: linear-gradient(rgb(12 13 16 / .78), transparent); }
+  .botfade { position: absolute; left: 0; right: 0; bottom: 0; height: 170px; background: linear-gradient(transparent, rgb(12 13 16 / .7)); }
+  .bar { position: absolute; left: 20px; top: 18px; height: 42px; display: flex; align-items: center; gap: 12px; padding: 0 8px 0 14px; }
+  .bar .t { font-size: 13.5px; font-weight: 600; }
+  .bar .div { width: 1px; height: 20px; background: var(--border); }
+  .bar .s { font-size: 13px; font-weight: 500; color: var(--text-2); }
+  .counts { position: absolute; right: 20px; top: 26px; display: flex; gap: 8px; }
+
+  .pill { position: absolute; transform: translate(-50%, calc(-100% - 7px)); display: flex; flex-direction: column; gap: 3px; padding: 6px 10px 6px 7px; max-width: 214px;
+          background: rgb(32 34 38 / .93); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 22px -6px rgb(0 0 0 / .65); white-space: nowrap; }
+  .pill::after { content: ""; position: absolute; left: 50%; bottom: -7px; width: 1px; height: 7px; background: var(--border-strong); }
+  .pill .r1 { display: flex; align-items: center; gap: 7px; }
+  .pill .ttl { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+  .pill .r2 { display: flex; align-items: center; gap: 6px; padding-left: 25px; font-family: "Geist Mono"; font-size: 11px; color: var(--text-2); }
+  .pill.hover { border-color: var(--primary); box-shadow: 0 0 0 2px rgb(217 119 87 / .35), 0 10px 26px -6px rgb(0 0 0 / .7); }
+  .pill.hover::after { background: var(--primary); }
+  .pill.dim { opacity: .82; }
+  .pill .r3 { display: flex; align-items: center; gap: 6px; margin-top: 3px; padding: 5px 0 0 25px; border-top: 1px solid var(--border-soft);
+              font-size: 11.5px; font-weight: 600; color: var(--primary-text); }
+  .pill .r3 .kbd { margin-left: auto; padding: 0 5px; font-size: 10px; }
+  .pill .r3 svg.i { width: 13px; height: 13px; }
+
+  .callout { position: absolute; width: 222px; padding: 11px 13px 12px; }
+  .callout h4 { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 600; margin: 3px 0 8px; }
+  .callout h4 span { margin-left: auto; font-family: "Geist Mono"; font-size: 11.5px; font-weight: 500; color: var(--text-3); }
+  .callout .dots { display: flex; gap: 6px; }
+  .callout .d { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px 0 4px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border-soft); font-family: "Geist Mono"; font-size: 11px; color: var(--text-2); }
+  .callout .d .badge { width: 16px; height: 16px; font-size: 9.5px; border-radius: 4px; }
+
+  .hint { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 16px; height: 36px; padding: 0 14px; font-size: 12px; color: var(--text-3); }
+  .hint b { color: var(--text-2); font-weight: 500; }
+  svg.lines { position: absolute; inset: 0; pointer-events: none; }
+</style></head>
+<body>
+<img class="base" src="../../exports/agents-view/control-room/build/render_overview.png">
+<div class="topfade"></div><div class="botfade"></div>
+<svg class="lines" id="lines" width="1600" height="1000"></svg>
+
+<div class="bar card">
+  <svg class="i" viewBox="0 0 24 24" style="color:var(--text-2)"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg>
+  <span class="t">Agents</span><span class="kbd">⌘6</span>
+  <span class="div"></span>
+  <span class="s">Fix the berth overlap</span>
+  <span class="chip mono" style="font-size:11px">harbor · fix/berth-overlap</span>
+  <span class="div"></span>
+  <span class="seg"><span class="on">
+    <svg class="i" viewBox="0 0 24 24" style="width:13px;height:13px"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/></svg>Deck</span><span>
+    <svg class="i" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>List</span></span>
+</div>
+
+<div class="counts">
+  <span class="chip"><span class="spin"></span><span class="n">3</span> running</span>
+  <span class="chip"><span class="dashed"></span><span class="n">1</span> starting</span>
+  <span class="chip"><span class="ok" style="font-weight:700">✓</span><span class="n">1</span> done</span>
+  <span class="chip"><span class="hollow"></span><span class="n">1</span> free</span>
+</div>
+
+<div id="pills"></div>
+
+<div class="callout card" id="cReview">
+  <div class="label">Phase 1</div>
+  <h4>Review <span>1/3 done</span></h4>
+  <div class="dots">
+    <span class="d"><span class="badge" style="--c:#E07A9E">E</span><span class="ok">✓</span></span>
+    <span class="d"><span class="badge" style="--c:#6A9BCC">A</span><span class="spin"></span></span>
+    <span class="d"><span class="badge" style="--c:#C58AF9">B</span><span class="spin"></span></span>
+  </div>
+</div>
+<div class="callout card" id="cVerify">
+  <div class="label">Phase 2</div>
+  <h4>Verify <span>0/3 done</span></h4>
+  <div class="dots">
+    <span class="d"><span class="badge" style="--c:#E3B341">C</span><span class="spin"></span></span>
+    <span class="d"><span class="badge" style="--c:#4FB3BF">D</span><span class="dashed"></span></span>
+    <span class="d"><span class="badge" style="--c:#7B7E84">F</span><span class="hollow"></span></span>
+  </div>
+</div>
+
+<svg id="cursor" class="abs" width="22" height="26" viewBox="0 0 22 26"><path d="M2 2l0 19 5-4.5 3.4 7.2 3.2-1.5-3.3-7H17z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>
+
+<div class="hint card">
+  <span><b>Click a monitor</b> to watch that agent</span><span>·</span><span><b>Drag</b> to orbit</span><span>·</span><span><span class="kbd">L</span> list view</span>
+</div>
+
+<script>
+const A = window.ANCHORS.overview;
+const ST = {
+  E: { t: 'Review the schedule module', s: '<span class="ok" style="font-weight:700">✓</span>done · 3m 08s', c: '#E07A9E', cls: 'dim' },
+  A: { t: 'Fix the berth overlap check', s: '<span class="spin"></span>editing schedule.ts', c: '#6A9BCC', cls: 'hover' },
+  B: { t: 'Review berth assignment', s: '<span class="spin"></span>reviewing assign.ts', c: '#C58AF9' },
+  C: { t: 'Run the berth tests', s: '<span class="spin"></span><span class="ok">6 ✓</span> <span style="color:var(--error-text)">1 ✗</span> · 0m 41s', c: '#E3B341' },
+  D: { t: 'Verify the edge cases', s: '<span class="dashed"></span>spawning · 38%', c: '#4FB3BF' },
+  F: { t: 'Free slot', s: '<span class="hollow"></span>queued for Verify', c: '#7B7E84', cls: 'dim' },
+};
+const pills = document.getElementById('pills');
+for (const [k, v] of Object.entries(ST)) {
+  const [x, y] = A[k].label;
+  const nudge = { E: -12, A: -8, B: 8 }[k] || 0;   // keep the left-pod pills from touching; the stem still lands on the monitor
+  const el = document.createElement('div');
+  el.className = 'pill ' + (v.cls || '');
+  el.style.left = (x + nudge) + 'px'; el.style.top = y + 'px';
+  el.innerHTML = `<div class="r1"><span class="badge" style="--c:${v.c}">${k}</span><span class="ttl">${v.t}</span></div><div class="r2">${v.s}</div>`
+    + (v.cls === 'hover' ? `<div class="r3"><svg class="i" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>Watch agent ${k}<span class="kbd">↵</span></div>` : '');
+  pills.appendChild(el);
+}
+// hover outline on monitor A (the focus ring the click target would show)
+const lines = document.getElementById('lines');
+const poly = ['c0', 'c1', 'c2', 'c3'].map(c => A.A[c].slice(0, 2).join(',')).join(' ');
+lines.innerHTML += `<polygon points="${poly}" fill="rgb(217 119 87 / .06)" stroke="#D97757" stroke-width="2" stroke-linejoin="round" style="filter: drop-shadow(0 0 6px rgb(217 119 87 / .7))"/>`;
+// cursor on A's screen, up and left of centre so it does not sit on the agent's head (the hover pill carries the action)
+const cx = (A.A.c0[0] + A.A.c1[0] + A.A.c2[0] + A.A.c3[0]) / 4, cy = (A.A.c0[1] + A.A.c1[1] + A.A.c2[1] + A.A.c3[1]) / 4;
+const cur = document.getElementById('cursor'); cur.style.left = (cx - 14) + 'px'; cur.style.top = (cy - 20) + 'px';
+// phase callouts with leader lines to the rings
+function callout(id, anchor, x, y, side) {
+  const el = document.getElementById(id); el.style.left = x + 'px'; el.style.top = y + 'px';
+  const bx = side === 'L' ? x + 222 : x, by = y + 20;
+  const [ax, ay] = anchor;
+  lines.innerHTML += `<polyline points="${ax},${ay} ${ax + (side === 'L' ? -26 : 26)},${ay + 26} ${bx},${by}" fill="none" stroke="#AFB1B6" stroke-opacity=".75" stroke-width="1"/>`
+    + `<circle cx="${ax}" cy="${ay}" r="3.5" fill="#E3E3E2"/><circle cx="${ax}" cy="${ay}" r="7" fill="none" stroke="#E3E3E2" stroke-opacity=".5"/>`;
+}
+callout('cReview', A.phase_review, 300, 700, 'L');
+callout('cVerify', A.phase_verify, 1078, 700, 'R');
+</script>
+</body></html>

@@ -1,5 +1,6 @@
-// A workflow task row: name + description + "12/20 agents · 3 running"; expands to phases, then per-agent rows with state dots
-// (queued / running / done / cached / error). Each agent row opens its read-only transcript. Stop (live in-process only, confirm).
+// A workflow task row: name + description + "12/20 agents · 3 running"; expands to phases, then per-agent rows with state marks
+// (queued hollow ring, running spinner, done / error dots, a "cached" tag). Each agent row opens its read-only transcript. Stop (live
+// in-process only, confirm).
 
 import { ChevronRight } from 'lucide-react';
 import { useState } from 'react';
@@ -9,7 +10,7 @@ import { formatDuration } from '../../../lib/format';
 import { ConfirmDialog } from '../../home/ConfirmDialog';
 import { Spinner } from '../../ui/Spinner';
 import {
-  agentDotClass, agentStateLabel, elapsedMs, finishedStatusText, isTaskLive, kindIcon, workflowStatsLine,
+  agentDotClass, agentStateLabel, elapsedMs, finishedStatusText, isCachedAgent, isTaskLive, kindIcon, workflowStatsLine,
 } from './agentsModel';
 import type { TranscriptTarget } from './AgentTranscriptDrawer';
 
@@ -81,7 +82,7 @@ export function WorkflowRow({ task, now, onOpenTranscript, onStop }: WorkflowRow
           data-testid="workflow-toggle"
         >
           <span aria-hidden className={cn('mt-px flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-surface-2', live ? 'text-text-2' : 'text-text-3')}>
-            {live && task.status === 'running' ? <Spinner size={13} className="text-success" /> : <Icon size={13} strokeWidth={2} />}
+            {live && task.status === 'running' ? <Spinner size={13} className="text-primary" /> : <Icon size={13} strokeWidth={2} />}
           </span>
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="flex min-w-0 items-center gap-2">
@@ -168,14 +169,26 @@ function AgentStateRow({ agent, onOpen }: { agent: WorkflowAgentView; onOpen(): 
   const metaBits = [agent.model, agent.durationMs != null ? formatDuration(agent.durationMs) : undefined, agent.lastToolName]
     .filter(Boolean)
     .join(' · ');
+  const cached = isCachedAgent(agent);
+  const dot = agentDotClass(agent);
   const inner = (
     <>
-      <span aria-hidden className={cn('mt-[5px] size-[7px] shrink-0 rounded-full', agentDotClass(agent))} title={agentStateLabel(agent)} />
+      {/* DESIGN §6.1: a running agent shows the `primary` spinner, a queued one a hollow text-3 ring, done / error a filled dot, and a
+          cached one no dot but a text-3 "cached" tag after its name; one 11 px slot keeps the labels aligned either way. */}
+      <span
+        aria-hidden
+        className="mt-[3px] flex size-[11px] shrink-0 items-center justify-center"
+        title={agentStateLabel(agent)}
+        data-mark={cached ? 'cached' : agent.state}
+      >
+        {agent.state === 'running' ? <Spinner size={11} className="text-primary" /> : dot ? <span className={cn('size-[7px] rounded-full', dot)} /> : null}
+      </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 truncate text-[11.5px] text-text-2" title={agent.label}>
             {agent.label || `Agent ${agent.index + 1}`}
           </span>
+          {cached && <span className="shrink-0 text-[9.5px] text-text-3" data-testid="workflow-agent-cached">cached</span>}
           {agent.isolation === 'worktree' && <span className="shrink-0 text-[9.5px] text-text-4">worktree</span>}
           {agent.attempt != null && agent.attempt > 1 && <span className="shrink-0 text-[9.5px] text-warning-text">retry {agent.attempt}</span>}
         </span>

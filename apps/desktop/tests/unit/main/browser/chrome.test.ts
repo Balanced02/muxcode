@@ -227,6 +227,17 @@ describe('agentChromeArgs', () => {
     expect(agentChromeArgs(DIR, { headless: false }).some((a) => a.startsWith('--window-size'))).toBe(false);
   });
 
+  it('renders a headless Chrome at the Mac\'s display scale (2) with a launch flag, never an emulated one (TF 5.14); 1 and a window pass none', () => {
+    expect(agentChromeArgs(DIR, { headless: true, deviceScale: 2 })).toEqual([
+      `--user-data-dir=${DIR}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-startup-window',
+      '--headless=new', '--window-size=1280,900', '--force-device-scale-factor=2',
+    ]);
+    expect(agentChromeArgs(DIR, { headless: true, deviceScale: 3 })).toContain('--force-device-scale-factor=2');
+    for (const o of [{ headless: true, deviceScale: 1 }, { headless: true }, { headless: false, deviceScale: 2 }, { headless: true, deviceScale: 1.4 }]) {
+      expect(agentChromeArgs(DIR, o).some((a) => a.startsWith('--force-device-scale-factor')), JSON.stringify(o)).toBe(false);
+    }
+  });
+
   it('keeps a folder with spaces as one argument and never includes the flags that change keychain, extensions, sandbox or automation', () => {
     for (const headless of [false, true]) {
       const args = agentChromeArgs(DIR, { headless });

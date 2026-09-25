@@ -30,6 +30,7 @@ import { ACCOUNT_COLORS } from '@shared/accounts';
 import { EFFORT_LEVELS } from '@shared/effort';
 import { NOTIFICATION_DEFAULTS } from '@shared/notifications';
 import { MOCK_ACCOUNT_IDS, mockCarerHomeItems, mockShortItems } from './mockChat';
+import { applyInboxScenario } from './inboxScenario';
 
 export { MOCK_ACCOUNT_IDS };
 
@@ -39,7 +40,7 @@ export const HOUR = 60 * MIN;
 export const DAY = 24 * HOUR;
 
 /** `?mock=` scenarios (lib/api.ts). `default` is the design state: claude-work limited on "Carer home layout pass". */
-export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan'] as const;
+export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox'] as const;
 export type MockScenario = (typeof MOCK_SCENARIOS)[number];
 export const isMockScenario = (s: string): s is MockScenario => (MOCK_SCENARIOS as readonly string[]).includes(s);
 
@@ -320,6 +321,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     pendingPermissions: [{
       requestId: 'perm-1', toolName: 'Bash', displayName: 'Bash', toolUseId: 'toolu_perm_1', title: 'Overwrite the generated migration?',
       input: { command: 'npm run db:generate -- --force', description: 'Regenerate the availability migration' },
+      createdAt: t0 - 6 * MIN,   // when main received it (PermissionRequest.createdAt): Mission Control's "waiting 6m"
     }],
   }));
   live.set('conv-token-sweep', baseLive('conv-token-sweep', { phase: 'idle', pid: 48_110 }));
@@ -374,6 +376,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
   };
   const dropCarerLimitItem = () => items.set(MOCK_MAIN_CONVERSATION_ID, (items.get(MOCK_MAIN_CONVERSATION_ID) ?? []).filter((i) => i.kind !== 'limit'));
   const workSnapshot = (fiveHour: number, week: number) => ({ ...usageSnapshot(A.work, fiveHour, week, t0 + 72 * MIN, t0 + 4 * DAY, observedAt), source: 'live' as const });
+  const backgroundCounts = new Map<string, { running: number; total: number }>();
 
   switch (scenario) {
     case 'default':
@@ -455,7 +458,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
         ...live.get(MOCK_MAIN_CONVERSATION_ID)!, phase: 'requires_action', limit: undefined, pid: 48_420, permissionMode: 'plan',
         pendingPermissions: [{
           requestId: 'perm-plan', toolName: 'ExitPlanMode', displayName: 'Exit plan mode', toolUseId: 'toolu_plan_1', input: {},
-          title: 'Ready to start?',
+          title: 'Ready to start?', createdAt: t0 - 10_000,   // stamped on arrival, as SessionManager does (the ExitPlanMode call above)
           suggestions: [
             { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
             { type: 'setMode', mode: 'default', destination: 'session' },
@@ -474,6 +477,14 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
       changesByCwd.clear();
       discovered = [];
       activity = [];
+      break;
+    }
+    case 'inbox': {
+      // Mission Control's inbox story (mock/inboxScenario.ts): nine sessions, five of which need the owner.
+      ({ accounts, usage, projects, conversations, activity } = applyInboxScenario({
+        t0, home: HOME, ids: { claude: A.claude, work: A.work, ops: A.ops, client: A.client, harbor: P.harbor, tempo: P.tempo },
+        accounts, projects, teamModels, usageSnapshot, conv, segment, items, live, changesByCwd, branchByCwd, backgroundCounts,
+      }));
       break;
     }
     case 'onboarding': {
@@ -497,7 +508,8 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     { id: MOCK_BROWSER_PROFILE_IDS.clientPortal, name: 'Client portal', color: '#7FB069', createdAt: t0 - 4 * DAY, showWindow: false },
   ];
   const browserStatuses = new Map<string, BrowserProfileStatus>([
-    [MOCK_BROWSER_PROFILE_IDS.harborTools, { profileId: MOCK_BROWSER_PROFILE_IDS.harborTools, state: 'running', tabs: 1 }],
+    // The design session's two tabs (browserMock.ts). Harbor tools has Show window on, so its running Chrome has a window, as in main.
+    [MOCK_BROWSER_PROFILE_IDS.harborTools, { profileId: MOCK_BROWSER_PROFILE_IDS.harborTools, state: 'running', tabs: 2, windowVisible: true }],
   ]);
   if (conversations.some((c) => c.id === MOCK_BROWSER_CONVERSATION_ID)) {
     live.set(MOCK_BROWSER_CONVERSATION_ID, baseLive(MOCK_BROWSER_CONVERSATION_ID, {
@@ -526,6 +538,6 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
 
   return {
     scenario, settings, binary, git, models, accounts, machineProfiles, usage, projects, conversations, items, discovered, live,
-    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts: new Map(), browserProfiles, browserStatuses, remote,
+    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, browserProfiles, browserStatuses, remote,
   };
 }

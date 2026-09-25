@@ -201,6 +201,8 @@ export interface SubscriptionFrame {
   cwds?: string[];
   /** terminal ids this device attached to. */
   terminals?: string[];
+  /** conversations whose live agent activity this device shows (session.agentActivity; it also calls conversations:watchAgents). */
+  agents?: string[];
   /** Cellular-saving mode: state and text only, no terminal bytes, no background task churn, no activity feed. */
   lowData?: boolean;
 }
@@ -263,11 +265,11 @@ export type ItemsBody = Omit<Extract<HostFrame, { t: 'items' }>, 't' | 'seq'>;
  * IPC contract without the remote pipeline (filter, coalescer, lanes) being told what to do with it.
  */
 export const MUX_EVENT_TYPES = [
-  'session.items', 'session.state', 'session.background', 'conversation.updated',
+  'session.items', 'session.state', 'session.background', 'session.agentActivity', 'conversation.updated',
   'usage.changed', 'accounts.changed', 'login.changed',
   'terminal.data', 'terminal.exit', 'terminal.limit',
   'notice', 'activity.added', 'routines.changed',
-  'browser.profiles', 'browser.status', 'browser.view', 'browser.frame',
+  'browser.profiles', 'browser.status', 'browser.view', 'browser.frame', 'browser.cursor', 'browser.favicon', 'browser.activity',
   'git.changed', 'summaries.changed', 'projects.changed', 'remote.state', 'menu', 'session.open', 'routines.open',
 ] as const satisfies readonly MuxEvent['type'][];
 
@@ -287,6 +289,7 @@ export function laneForEvent(e: MuxEvent): Lane {
   switch (e.type) {
     case 'session.items':
     case 'session.background':
+    case 'session.agentActivity':
     case 'activity.added':
       return 'bulk';
     case 'terminal.data':
@@ -463,6 +466,7 @@ export function decodeClientFrame(input: unknown): ClientFrame | undefined {
       put(frame, 'also', strings(o.also));
       put(frame, 'cwds', strings(o.cwds));
       put(frame, 'terminals', strings(o.terminals));
+      put(frame, 'agents', strings(o.agents));
       put(frame, 'lowData', typeof o.lowData === 'boolean' ? o.lowData : undefined);
       return frame;
     }

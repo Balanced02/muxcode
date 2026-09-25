@@ -124,6 +124,34 @@ describe('backgroundDisk workflows', () => {
     expect(wf!.workflow?.agents.map((a) => a.state)).toEqual(['done', 'error', 'error']);
   });
 
+  it('keeps every CLI-written per-agent fact from a run snapshot (duration, last tool, last progress, attempt, agentType)', async () => {
+    writeSnapshot('wf_ffff6666-abc', {
+      runId: 'wf_ffff6666-abc', workflowName: 'Verify', status: 'completed', startTime: NOW - 60_000, timestamp: NOW,
+      workflowProgress: [
+        { type: 'workflow_agent', index: 0, label: 'reviewer', state: 'done', agentId: 'a0', agentType: 'workflow-subagent', startedAt: NOW - 50_000,
+          lastProgressAt: NOW - 2_000, durationMs: 48_000, lastToolName: 'Edit', lastToolSummary: 'Edited src/app.ts', attempt: 2, tokens: 900, toolCalls: 7 },
+      ],
+    });
+    const [wf] = await run({ parentAlive: false });
+    expect(wf!.workflow?.agents[0]).toMatchObject({
+      agentType: 'workflow-subagent', lastProgressAt: NOW - 2_000, durationMs: 48_000, lastToolName: 'Edit', lastToolSummary: 'Edited src/app.ts',
+      attempt: 2, tokens: 900, toolCalls: 7,
+    });
+  });
+
+  it('keys snapshot agents by slot index like the CLI: one slot seen before and after its agentId is one agent', async () => {
+    writeSnapshot('wf_abab7777-abc', {
+      runId: 'wf_abab7777-abc', workflowName: 'Verify', status: 'completed', startTime: NOW - 60_000, timestamp: NOW,
+      workflowProgress: [
+        { type: 'workflow_agent', index: 0, label: 'tester', state: 'start', queuedAt: NOW - 55_000 },
+        { type: 'workflow_agent', index: 0, label: 'tester', state: 'done', agentId: 'a0', durationMs: 20_000 },
+      ],
+    });
+    const [wf] = await run({ parentAlive: false });
+    expect(wf!.workflow?.agents).toHaveLength(1);
+    expect(wf!.workflow?.agents[0]).toMatchObject({ index: 0, agentId: 'a0', state: 'done', queuedAt: NOW - 55_000 });
+  });
+
   it('reads a finished workflow from its run snapshot (status, name, phases, usage); killed⇒stopped, failed⇒failed', async () => {
     writeSnapshot('wf_cccc3333-abc', {
       runId: 'wf_cccc3333-abc', workflowName: 'Deploy', summary: 'Deploy the app', status: 'completed',
@@ -235,6 +263,31 @@ describe('mergeBackgroundTasks', () => {
     // a distinct disk workflow (different name) is still kept
     const disk2 = [...disk, bg({ id: 'wf_other9999-xyz', kind: 'workflow', status: 'completed', source: 'disk', name: 'Review' })];
     expect(mergeBackgroundTasks(live, disk2)).toHaveLength(2);
+  });
+
+  it('drops the disk twin of a live workflow by runId even when the disk row has no name (its script meta was unreadable)', () => {
+    const live = [bg({ id: 'wLIVE5678', kind: 'workflow', status: 'running', source: 'live', name: 'Verify', workflow: { runId: 'wf_disk5678-abc', phases: [], agents: [] } })];
+    const disk = [bg({ id: 'wf_disk5678-abc', kind: 'workflow', status: 'running', source: 'disk', title: 'wf_disk5678-abc', workflow: { runId: 'wf_disk5678-abc', phases: [], agents: [] } })];
+    const merged = mergeBackgroundTasks(live, disk);
+    expect(merged.map((t) => t.id)).toEqual(['wLIVE5678']);
+  });
+
+  it('keeps an earlier same-named run once the live run is known by runId (a name match is then a different run)', () => {
+    // After a respawn the reducer starts empty, so a run from the previous process is on disk only. The live run's runId (from its
+    // Workflow tool result) identifies its own disk twin exactly; the other run of the same workflow must not be hidden behind it.
+    const live = [bg({ id: 'wLIVE9012', kind: 'workflow', status: 'running', source: 'live', name: 'Verify', workflow: { runId: 'wf_live9012-abc', phases: [], agents: [] } })];
+    const disk = [
+      bg({ id: 'wf_live9012-abc', kind: 'workflow', status: 'running', source: 'disk', name: 'Verify', workflow: { runId: 'wf_live9012-abc', phases: [], agents: [] } }),
+      bg({ id: 'wf_prev9012-abc', kind: 'workflow', status: 'completed', source: 'disk', name: 'Verify', endedAt: 50, workflow: { runId: 'wf_prev9012-abc', phases: [], agents: [] } }),
+    ];
+    expect(mergeBackgroundTasks(live, disk).map((t) => t.id)).toEqual(['wLIVE9012', 'wf_prev9012-abc']);
+  });
+
+  it('lets a live agent win whole: its disk meta reaches it through the reducer (applyDiskAgentMeta), not the merge', () => {
+    const live = [bg({ id: 'a5555555555555555', kind: 'agent', status: 'completed', source: 'live', title: 'Review the diff', endedAt: 900 })];
+    const disk = [bg({ id: 'a5555555555555555', kind: 'agent', status: 'running', source: 'disk', title: 'Stale title', startedAt: 100, model: 'claude-sonnet-4-6' })];
+    const merged = mergeBackgroundTasks(live, disk);
+    expect(merged).toEqual(live);
   });
 });
 

@@ -51,6 +51,7 @@ describe('background work (agents scenario)', () => {
     expect(workflow!.workflow?.phases.map((p) => p.title)).toEqual(['Plan', 'Implement', 'Verify']);
     expect(workflow!.workflow?.agents.map((a) => a.state)).toEqual(['done', 'running', 'queued']);
     expect(agent!.agentType).toBe('reviewer');
+    expect(agent!.model).toBe('claude-sonnet-4-6'); // no task_* frame carries it; the agent's disk meta does (applyDiskAgentMeta)
     expect(agent!.status).toBe('running');
     expect(agent!.background).toBe(true);
 

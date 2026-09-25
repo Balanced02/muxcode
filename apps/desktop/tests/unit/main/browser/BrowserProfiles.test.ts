@@ -142,7 +142,7 @@ describe('BrowserProfiles.create', () => {
   it('cleans the name, stamps id and createdAt, creates the 0700 folder, persists and emits changed', async () => {
     const { p, root, changes } = await profiles();
     const created = await p.create({ name: '  Harbor \u0000 tools\n' });
-    expect(created).toStrictEqual({ id: 'profile-0001', name: 'Harbor tools', color: BROWSER_PROFILE_COLORS[0], createdAt: clock, showWindow: true });
+    expect(created).toStrictEqual({ id: 'profile-0001', name: 'Harbor tools', color: BROWSER_PROFILE_COLORS[0], createdAt: clock, showWindow: false });
     expect(p.list()).toStrictEqual([created]);
     expect(changes).toStrictEqual([[created]]);
 
@@ -199,13 +199,13 @@ describe('BrowserProfiles.create', () => {
     }
   });
 
-  it('showWindow is true unless it is exactly false', async () => {
+  it('a new profile is headless unless a window is asked for exactly: a visible Chrome is raised by every page popup', async () => {
     const { p } = await profiles();
     expect((await p.create({ name: 'Headless', showWindow: false })).showWindow).toBe(false);
     expect((await p.create({ name: 'Visible', showWindow: true })).showWindow).toBe(true);
-    expect((await p.create({ name: 'Default' })).showWindow).toBe(true);
-    expect((await p.create({ name: 'String', showWindow: 'false' })).showWindow).toBe(true);
-    expect((await p.create({ name: 'Zero', showWindow: 0 })).showWindow).toBe(true);
+    expect((await p.create({ name: 'Default' })).showWindow).toBe(false);
+    expect((await p.create({ name: 'String', showWindow: 'true' })).showWindow).toBe(false);
+    expect((await p.create({ name: 'One', showWindow: 1 })).showWindow).toBe(false);
   });
 
   it('uses random uuids by default, which dirFor accepts', async () => {

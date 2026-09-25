@@ -57,7 +57,8 @@ describe('preload window.mux', () => {
       'projects:clone', 'projects:summaries', 'conversations:handoffPreview', 'conversations:regenerateHandoffSummary', 'conversations:tasks',
       'git:status', 'git:diff', 'git:commit', 'git:branches', 'git:removeWorktree', 'git:watch', 'git:unwatch', 'files:list', 'files:read',
       'files:search', 'activity:list', 'conversations:setBrowserProfile', 'browser:chrome', 'browser:profiles', 'browser:statuses',
-      'browser:createProfile', 'browser:updateProfile', 'browser:removeProfile', 'browser:openProfile', 'browser:stopProfile'] as const) {
+      'browser:createProfile', 'browser:updateProfile', 'browser:removeProfile', 'browser:openProfile', 'browser:stopProfile',
+      'conversations:watchAgents', 'conversations:unwatchAgents'] as const) {
       expect(IPC_CHANNELS).toContain(c);
     }
   });
@@ -74,9 +75,15 @@ describe('preload window.mux', () => {
     expect(electron.invoke).toHaveBeenLastCalledWith('conversations:continueOn', 'conv-1', 'acc-claude', { mode: 'summary', acknowledgeCrossOrg: true });
     // the agent browser group (§5.19) is a group like the others
     expect(Object.keys(mux.browser).sort()).toEqual([
-      'chrome', 'createProfile', 'openProfile', 'profiles', 'removeProfile', 'setWindowVisible', 'statuses', 'stopProfile', 'unwatch',
-      'updateProfile', 'watch',
+      'activities', 'answer', 'chrome', 'clipboard', 'closeTab', 'createProfile', 'input', 'navigate', 'openProfile', 'openTab', 'profiles',
+      'removeProfile', 'selectTab', 'setFollow', 'setViewport', 'setWindowVisible', 'statuses', 'stopProfile', 'unwatch', 'updateProfile', 'watch',
     ]);
+    // §5.19a the in-app browser: the owner's input goes through like any other call, arguments untouched
+    const down = { kind: 'mouse', type: 'down', x: 12.5, y: 40, button: 'left', buttons: 1, clickCount: 2, modifiers: 4 } as const;
+    await mux.browser.input('conv-1', 'target-1', down);
+    expect(electron.invoke).toHaveBeenLastCalledWith('browser:input', 'conv-1', 'target-1', down);
+    await mux.browser.setViewport('conv-1', 'surface-1', null);
+    expect(electron.invoke).toHaveBeenLastCalledWith('browser:setViewport', 'conv-1', 'surface-1', null);
     await mux.browser.createProfile({ name: 'Harbor tools', showWindow: false });
     expect(electron.invoke).toHaveBeenLastCalledWith('browser:createProfile', { name: 'Harbor tools', showWindow: false });
     await mux.browser.setWindowVisible('profile-1', false);

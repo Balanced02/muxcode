@@ -95,7 +95,8 @@ function AgentsPill({ conversationId }: { conversationId: string }) {
       data-testid="agents-pill"
       className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2.5 text-[11.5px] font-medium text-text-2 transition-colors duration-150 hover:border-border-strong hover:bg-surface-3 hover:text-text"
     >
-      <Spinner size={12} className="text-success" label={`${text} running`} />
+      {/* DESIGN §5: a small `primary` spinner, the colour of running agents everywhere (the Agents tab's List, Graph and Office). */}
+      <Spinner size={12} className="text-primary" label={`${text} running`} />
       <span className="whitespace-nowrap">{text}</span>
     </button>
   );

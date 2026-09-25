@@ -1,9 +1,11 @@
 import { ArrowUp, AtSign, Clock3, CornerDownLeft, FileCode, GitBranch, ImageIcon, Paperclip, Pencil, Square, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { attachmentLabel } from '@shared/attachments';
 import type { SendOptions } from '@shared/ipc';
 import type { Account, FileEntry, PromptAttachment, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/cn';
+import { pastedFiles } from '../../lib/fileDrop';
 import { caretOnFirstLine, caretOnLastLine, caretRowEdges, historyStep, NOT_BROWSING, sameDraft, snapshotOf, type HistoryBrowse, type HistoryStep } from '../../lib/historyBrowse';
 import { activeSlash, namesCommand, nativeSlashAction, rankSlashCommands, startsCommand } from '../../lib/slashCommands';
 import { useAppStore } from '../../state/appStore';
@@ -14,8 +16,10 @@ import { Spinner } from '../ui/Spinner';
 import { Tooltip } from '../ui/Tooltip';
 import { ModeChip, type ModeChipHandle } from './ModeChip';
 import { UsagePopover } from './UsagePopover';
-import { activeMention, basename, composePrompt } from './chat/mentions';
-import { isFileDrag } from '../home/projectActions';
+import { activeMention, composePrompt } from './chat/mentions';
+import { ChatSurfaceContext, DropOverlay } from './ChatSurface';
+import { resolveAttachments } from './composerAttachments';
+import { useFileDrop } from './useFileDrop';
 
 /** An attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
 export type ComposerAttachment = PromptAttachment;
@@ -35,6 +39,13 @@ export interface ComposerProps {
   disabledReason?: string;
   /** Show a spinner in the send button (switching account). */
   busy?: boolean;
+  /** `session` (default): the centred column under the transcript. `embedded`: fills its container (Mission Control's reply box). */
+  layout?: 'session' | 'embedded';
+  /**
+   * Esc (after closing an open mention / command list) calls this instead of interrupting. Mission Control passes "back to the queue":
+   * there Esc means back (DESIGN R3), and leaving the reply box must never stop Claude.
+   */
+  onEscape?(): void;
 }
 
 /** Text before the caret ends in "@query": the mention being typed. Lives with the other mention helpers now (@shared/mentions),
@@ -52,7 +63,7 @@ const MAX_TEXTAREA_PX = 220;
  * @ opens a files.search popover; picking a file adds a chip, and chips are sent as a trailing line of @-mentions. ↑ / ↓ on the first / last
  * row walk the messages sent before (prompts.history), like the Claude Code CLI.
  */
-export function Composer({ conversationId, cwd, account, repoName, branch, running, awaitingPermission, disabledReason, busy }: ComposerProps) {
+export function Composer({ conversationId, cwd, account, repoName, branch, running, awaitingPermission, disabledReason, busy, layout = 'session', onEscape }: ComposerProps) {
   const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
   const setDraft = useSessionStore((s) => s.setDraft);
   const send = useSessionStore((s) => s.send);
@@ -62,8 +73,6 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   // §5.8 message queue: what was sent while the turn runs, waiting for it to end.
   const queued = useSessionStore((s) => s.sessions[conversationId]?.live?.queuedMessages);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const [dropActive, setDropActive] = useState(false);
-  const dragDepth = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -364,6 +373,11 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
         setSlash(null);
         return;
       }
+      if (onEscape) {
+        e.preventDefault();
+        onEscape();
+        return;
+      }
       if (awaitingPermission) return;   // the permission prompt denies
       if (running) {
         e.preventDefault();
@@ -442,40 +456,54 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     textareaRef.current?.focus();
   };
 
-  // ---- drag files onto the composer to attach them (EXTRAS_SPEC Feature 3) ----
-  // Only files are hijacked (isFileDrag); text-selection drags fall through. A drop adds each path as an attachment chip (absolute
-  // for dropped files, per the ComposerAttachment doc; an image keeps the image chip, as when picked), de-duped by addAttachment. The
-  // depth counter keeps the overlay steady while the pointer crosses the card's children.
-  const onDragEnter = (e: DragEvent<HTMLDivElement>) => {
-    if (disabled || !isFileDrag(e)) return;
-    e.preventDefault();
-    dragDepth.current += 1;
-    setDropActive(true);
-  };
-  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (disabled || !isFileDrag(e)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-  };
-  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    if (!isFileDrag(e)) return;
-    dragDepth.current = Math.max(0, dragDepth.current - 1);
-    if (dragDepth.current === 0) setDropActive(false);
-  };
-  const onDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (!isFileDrag(e)) return;
-    dragDepth.current = 0;
-    setDropActive(false);
-    if (disabled) return;
-    e.preventDefault();
-    // Like droppedPaths (preload pathForFile), keeping each File to tell images apart; a file with no path on disk is skipped.
-    const dropped = Array.from(e.dataTransfer.files).flatMap((file) => {
-      const path = api.pathForFile(file);
-      return path ? [{ path, kind: file.type.startsWith('image/') ? ('image' as const) : ('file' as const) }] : [];
-    });
-    if (dropped.length === 0) return;   // a drag with no resolvable file paths (e.g. a text selection) is ignored
-    for (const a of dropped) addAttachment(a);
+  // ---- files dropped or pasted in (DESIGN §4 Composer "Drag-to-upload"; useFileDrop, composerAttachments) ----
+  // Every file becomes an attachment chip: a file from disk by its absolute path, one with no path on disk (a web-page image, a pasted
+  // screenshot) by the path saveAttachment wrote it to. De-duped by addAttachment; a failure (too large, unreadable) is a notice.
+  const mountedFor = useRef<string | null>(conversationId);
+  useEffect(() => {
+    mountedFor.current = conversationId;
+    return () => {
+      mountedFor.current = null;
+    };
+  }, [conversationId]);
+  const attachFiles = async (files: File[]) => {
+    if (disabled || files.length === 0) return;
+    const id = conversationId;
     textareaRef.current?.focus();
+    const { added, failed } = await resolveAttachments(id, files);
+    if (mountedFor.current !== id) return;   // another session by now: its chips are not this one's
+    for (const a of added) addAttachment(a);
+    for (const f of failed) useAppStore.getState().pushNotice({ level: 'error', message: `Couldn't attach ${f.name}`, detail: f.message });
+  };
+  const attachRef = useRef(attachFiles);
+  attachRef.current = attachFiles;
+
+  // Inside a session's chat column the column is the drop zone (ChatSurface) and this composer registers with it; without one
+  // (Mission Control's reply box) the card is its own zone, through the same hook. Never both.
+  const surface = useContext(ChatSurfaceContext);
+  const cardDrop = useFileDrop({ enabled: !surface && !disabled, onFiles: (files) => void attachRef.current(files) });
+  useEffect(() => {
+    if (!surface) return;
+    return surface.register({
+      disabled,
+      attach: (files) => void attachRef.current(files),
+      focusForTyping: () => {
+        const el = textareaRef.current;
+        if (!el || el.disabled) return false;
+        el.focus();
+        const end = el.value.length;
+        el.setSelectionRange(end, end);   // after the draft, nothing selected: the typed character is appended
+        return document.activeElement === el;
+      },
+    });
+  }, [surface, disabled]);
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (disabled) return;
+    const files = pastedFiles(e.clipboardData);   // only a paste with no text: a copied screenshot
+    if (files.length === 0) return;
+    e.preventDefault();
+    void attachFiles(files);
   };
 
   const insertAt = () => {
@@ -509,7 +537,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   if (slashMenuOpen && slash) lastCommandMenu.current = { query: slash.query, results: slashResults, known: (commands?.length ?? 0) > 0 };
 
   return (
-    <div className="mx-auto w-full max-w-[832px] shrink-0 px-4 pt-2 pb-3.5" data-testid="composer">
+    <div className={layout === 'embedded' ? 'w-full shrink-0' : 'mx-auto w-full max-w-[832px] shrink-0 px-4 pt-2 pb-3.5'} data-testid="composer">
       <Popover
         open={popoverOpen}
         onOpenChange={(o) => {
@@ -530,23 +558,9 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
             onClick={(e) => {
               if (e.target === e.currentTarget) textareaRef.current?.focus();
             }}
-            onDragEnter={onDragEnter}
-            onDragOver={onDragOver}
-            onDragLeave={onDragLeave}
-            onDrop={onDrop}
+            {...(surface ? {} : cardDrop.handlers)}
           >
-            {dropActive && (
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-modal border border-dashed border-primary bg-[color-mix(in_srgb,var(--mux-primary)_8%,var(--mux-surface-2))] light:bg-[color-mix(in_srgb,var(--mux-primary)_8%,var(--mux-surface))]"
-                data-testid="composer-dropzone"
-              >
-                <span className="flex items-center gap-2 text-[12.5px] font-medium text-text">
-                  <Paperclip size={14} aria-hidden className="text-primary" />
-                  Drop files to attach
-                </span>
-              </div>
-            )}
+            {cardDrop.active && <DropOverlay count={cardDrop.count} variant="card" />}
             {queued && queued.length > 0 && (
               <QueuedList
                 messages={queued}
@@ -567,10 +581,10 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                     data-kind={a.kind}
                   >
                     {a.kind === 'image' ? <ImageIcon size={11} aria-hidden className="shrink-0 text-text-3" /> : <FileCode size={11} aria-hidden className="shrink-0 text-text-3" />}
-                    <span className="truncate">{basename(a.path)}</span>
+                    <span className="truncate">{attachmentLabel(a.path)}</span>
                     <button
                       type="button"
-                      aria-label={`Remove ${basename(a.path)}`}
+                      aria-label={`Remove ${attachmentLabel(a.path)}`}
                       onClick={() => setAttachments((list) => list.filter((x) => x.path !== a.path))}
                       className="-mr-1 flex size-4 shrink-0 items-center justify-center rounded-[4px] text-text-3 hover:bg-surface-3 hover:text-text"
                     >
@@ -590,6 +604,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               placeholder={disabledReason ?? (running ? 'Claude is working — ↵ queues a message, ⌘↵ interrupts and sends' : 'Ask Claude to change something…')}
               onChange={onChange}
               onKeyDown={onKeyDown}
+              onPaste={onPaste}
               onFocus={refreshHistory}   // messages sent from other sessions or windows meanwhile
               onSelect={(e) => {
                 updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);

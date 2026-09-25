@@ -1,0 +1,112 @@
+// The permission / plan card in the inbox (DESIGN §6.8 Inbox): the session's own PermissionCard, answered with a / ⇧A / d instead of
+// ↵ / esc. Decisions come from permissionDecisions.ts (what PermissionPrompt sends, byte for byte) and go through the inbox's
+// submitDecision; busy + busyRef stop a double answer exactly as PermissionPrompt does.
+
+import { ArrowDown } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import type { PermissionDecision } from '../../../../state/sessionStore';
+import { PermissionCard } from '../../../session/PermissionCard';
+import {
+  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, denyDecision, keepPlanningDecision,
+} from '../../../session/permissionDecisions';
+import type { ClearedVerb } from '../clearedLog';
+import { requestRecord } from '../inboxActions';
+import { useInbox } from '../inboxContext';
+import { glyphFor } from '../inboxKeys';
+import type { InboxItem } from '../inboxModel';
+
+export function alwaysVerb(label: string | undefined): ClearedVerb {
+  return label && /for this session$/.test(label) ? 'Allowed for this session' : 'Always allowed';
+}
+
+export function PermissionAction({ item, planText, note, onNoteUsed, nextTitle }: {
+  item: InboxItem;
+  planText: string;
+  /** The feedback typed in the reply box: "keep planning" sends it. */
+  note: string;
+  onNoteUsed(): void;
+  /** Where a decision moves to ("then the next item"). */
+  nextTitle?: string;
+}) {
+  const inbox = useInbox();
+  const request = item.request!;
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+
+  const decide = async (decision: PermissionDecision, verb: ClearedVerb): Promise<void> => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await inbox.submitDecision(item, decision, requestRecord(item, verb));
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  const keepPlanning = async () => {
+    const feedback = note;
+    await decide(keepPlanningDecision(feedback), 'Kept planning');
+    if (feedback.trim()) onNoteUsed();
+  };
+
+  const latest = useRef({ decide, keepPlanning });
+  latest.current = { decide, keepPlanning };
+  const { registerHandle } = inbox;
+  useEffect(() => {
+    registerHandle({
+      run(action) {
+        const { decide: d, keepPlanning: kp } = latest.current;
+        const label = alwaysAllowLabel(request);
+        switch (action) {
+          case 'allow': void d(allowDecision(), 'Allowed'); return true;
+          case 'alwaysAllow': {
+            const always = alwaysAllowDecision(request);
+            if (!always) return false;
+            void d(always, alwaysVerb(label));
+            return true;
+          }
+          case 'deny': void d(denyDecision(), 'Denied'); return true;
+          case 'approveAuto': void d(APPROVE_AUTO_ACCEPT, 'Approved plan'); return true;
+          case 'approveAsk': void d(APPROVE_ASK, 'Approved plan'); return true;
+          case 'keepPlanning': void kp(); return true;
+          default: return false;
+        }
+      },
+    });
+    return () => registerHandle(null);
+  }, [registerHandle, request]);
+
+  const isPlan = item.kind === 'plan';
+  const keys = {
+    allow: glyphFor(inbox.bindings, isPlan ? 'approveAuto' : 'allow') ?? 'a',
+    always: glyphFor(inbox.bindings, 'alwaysAllow'),
+    deny: glyphFor(inbox.bindings, 'deny') ?? 'd',
+    approveAsk: glyphFor(inbox.bindings, 'approveAsk'),
+    keepPlanning: glyphFor(inbox.bindings, 'keepPlanning'),
+  };
+  return (
+    <PermissionCard
+      request={request}
+      waiting={item.waiting}
+      busy={busy}
+      cwd={item.summary.conversation.cwd}
+      planText={planText}
+      variant="inbox"
+      keys={keys}
+      diffMaxHeight={360}
+      onDecide={(d) => {
+        const verb: ClearedVerb = d.behavior === 'deny' ? 'Denied' : isPlan ? 'Approved plan'
+          : 'updatedPermissions' in d && d.updatedPermissions ? alwaysVerb(alwaysAllowLabel(request)) : 'Allowed';
+        void decide(d, verb);
+      }}
+      onKeepPlanning={() => void keepPlanning()}
+      aside={nextTitle !== undefined ? (
+        <>
+          <ArrowDown size={12} aria-hidden />
+          {nextTitle ? 'then the next item' : "then you're done"}
+        </>
+      ) : undefined}
+    />
+  );
+}

@@ -1,10 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { MuxEvent } from '@shared/ipc';
 import {
   MAX_FRAME_BYTES, MUX_EVENT_TYPES, PING_INTERVAL_MS, RemoteError, RESERVED_LANES, WINDOW_BYTES,
   decodeClientFrame, decodeHostFrame, encodeFrame, isKnownEventType, isRemoteError, laneForClientFrame, laneForEvent, laneForHostFrame,
 } from '@protocol/frames';
-import type { ClientFrame, HostFrame, RemotePairingInvite, RemoteState } from '@protocol/frames';
+import type { ClientFrame, HostFrame, RemotePairingInvite, RemoteState, SubscriptionFrame } from '@protocol/frames';
 import { buildPolicyView, noCaps } from '@protocol/policy';
 
 const device = { id: 'dev-1', name: 'Alex iPhone', platform: 'ios' as const, app: '1.0.0 (1)' };
@@ -14,7 +14,7 @@ const clientFrames: ClientFrame[] = [
   { t: 'req', id: 7, ch: 'conversations:send', a: ['conv-1', 'hello'], msgId: 'msg-1' },
   { t: 'req', id: 8, ch: 'accounts:list', a: [] },
   { t: 'cancel', id: 7 },
-  { t: 'sub', focus: 'conv-1', also: ['conv-2'], cwds: ['/Users/alex/Projects/harbor'], terminals: ['term-a'], lowData: true },
+  { t: 'sub', focus: 'conv-1', also: ['conv-2'], cwds: ['/Users/alex/Projects/harbor'], terminals: ['term-a'], agents: ['conv-1'], lowData: true },
   { t: 'sub', focus: null },
   { t: 'ack', bytes: 65_536 },
   { t: 'blobreq', ref: `muxblob://${'ab'.repeat(32)}`, offset: 0, maxPx: 1024 },
@@ -47,6 +47,12 @@ describe('frame codec', () => {
 
   it('round-trips every host frame', () => {
     for (const f of hostFrames) expect(decodeHostFrame(encodeFrame(f))).toEqual(f);
+  });
+
+  it('the sub frame is the subscription REMOTE.md §2 lists: each streamed thing a device wants is named, not implied', () => {
+    expectTypeOf<SubscriptionFrame>().toEqualTypeOf<{
+      focus: string | null; also?: string[]; cwds?: string[]; terminals?: string[]; agents?: string[]; lowData?: boolean }>();
+    expect(decodeClientFrame('{"t":"sub","focus":null,"agents":["conv-1",7,null]}')).toEqual({ t: 'sub', focus: null, agents: ['conv-1'] });
   });
 
   it('decodes an already-parsed object as well as JSON text', () => {
@@ -137,6 +143,12 @@ describe('lanes and limits', () => {
 
   it('lists every MuxEvent type once', () => {
     expect(new Set(MUX_EVENT_TYPES).size).toBe(MUX_EVENT_TYPES.length);
+  });
+
+  it("lists the in-app browser's events (the coalescer drops them all before the socket)", () => {
+    for (const t of ['browser.view', 'browser.frame', 'browser.cursor', 'browser.favicon', 'browser.activity'] as const) {
+      expect(MUX_EVENT_TYPES, t).toContain(t);
+    }
   });
 });
 

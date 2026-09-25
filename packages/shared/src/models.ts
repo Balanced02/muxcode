@@ -418,6 +418,7 @@ export interface PermissionRequest {
   paths?: string[];                    // files the call names, each shown in full (an agent browser upload, §5.19); blockedPath joins them
   suggestions?: unknown[];
   requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card IS the answer (AskUserQuestion, TF 5.5), never auto-allowed
+  createdAt?: number;                  // epoch ms MuxCode received the can_use_tool request (Mission Control "waiting", oldest first); a re-sent request keeps its first stamp. Optional: older data and phones may lack it
 }
 export interface LiveSessionState {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
@@ -665,7 +666,11 @@ export interface AppSettings {
   remoteEnabled?: boolean;         // default false: the remote listener is bound only while this is on (docs/REMOTE.md §4.3, §5.1)
   remotePort?: number;             // default REMOTE_DEFAULT_PORT (7845); the app falls back to an ephemeral port when it is taken (§2.2)
   notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
+  agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
 }
+
+/** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */
+export type AgentsViewKind = 'graph' | 'office' | 'list';
 
 // ---- remote control (docs/REMOTE.md) ----
 // These live here rather than in `packages/protocol` because both the wire contract and the desktop's own `remote` IPC group need
