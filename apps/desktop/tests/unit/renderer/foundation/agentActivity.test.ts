@@ -74,7 +74,7 @@ describe('mock watchAgents', () => {
     expect(search).toMatchObject({ query: 'harbor berth pricing', count: 3 });
     // A read's lines from its file, the range inside them; a secrets file hidden.
     const read = previews.find((p) => p.kind === 'read' && p.content?.state === 'lines');
-    expect(read).toMatchObject({ path: 'src/reports/dues.ts', startLine: 10, content: { firstLine: 7, totalLines: 27 } });
+    expect(read).toMatchObject({ path: 'src/reports/dues.ts', startLine: 10, content: { firstLine: 1, totalLines: 27 } });
     expect(previews.some((p) => p.kind === 'read' && p.path === '.env' && p.content?.state === 'hidden' && p.content.reason === 'secret')).toBe(true);
     expect(previews.some((p) => p.kind === 'search' && p.pattern === 'duesFor' && p.mode === 'content' && (p.lines?.length ?? 0) > 0)).toBe(true);
     // A thinking researcher keeps its last call on screen (the renderer lingers on it): the views say thinking with a web current.

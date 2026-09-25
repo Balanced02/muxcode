@@ -735,8 +735,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   finish**. States without a call are a centred mark over a line or two; "last: <call>" names the most recent finished call.
   - **Read** is an **editor** over the file's own lines, which MuxCode reads from disk (ARCHITECTURE §5.8f): a tab with the file name (the
     panel and the desk; not a card), numbered code rows (the diff's gutter and text columns), the range the Read asked for washed in the
-    agent's colour (14 %) with a left bar (2 px; 5 px on the desk), starting two lines above it; a read of the whole file highlights
-    nothing. Footer "Read berths.ts · Lines 6–8 of 8" (or "212 lines"). **Contents hidden** is a **placard**, not a line: on the desk and
+    agent's colour (14 %) with a left bar (2 px; 5 px on the desk), starting two lines above it (higher near the end of the file, so the
+    editor is full: a read of a short file's last lines shows the whole file); a read of the whole file highlights nothing. Footer "Read berths.ts · Lines 6–8 of 8" (or "212 lines"). **Contents hidden** is a **placard**, not a line: on the desk and
     in the panel an icon on a disc (a lock for a secrets file, a crossed folder for outside the project, binary, a file with a warning for
     too large, a crossed file for unreadable), the reason — "Contents hidden: this looks like a secrets file", "Contents hidden: outside
     this session's project", "Binary file: contents not shown", "Too large to show here", "Couldn't read this file" — the rule behind it
@@ -744,10 +744,11 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     shown.", "Only text files are shown.", "Files over 4 MB are not read.", "It may have moved, or it cannot be opened."), the range and
     its meter; the desk keeps the editor tab above it; a card shows the icon over the reason. Footer "Read .env · contents hidden".
     Without lines yet: the path and range (the panel: "Reading…").
-  - **Search** (Grep / Glob) is a **search panel**: the pattern in a box with a search icon and, on its right, the glob and "in <path>";
+  - **Search** (Grep / Glob) is a **search panel** under a bar titled by its tool ("Grep", "Glob"): the pattern in a box with a search
+    icon and, on its right, the glob and "in <path>";
     the count ("3 matches", "Searching…", "No matches"; under the box from five rows up); then each file once (a file icon, the path in
     `text` 500) with its numbered matching lines under it; "More in the full result" when cut. Footer `Grep "freeBerths" · 1 match`.
-  - **Web search** is a **results page**: the query in the box (with "only a.com" or "not b.com" when the call limited its domains), the
+  - **Web search** is a **results page** under a "Web search" bar: the query in the box (with "only a.com" or "not b.com" when the call limited its domains), the
     count ("3 results", "Searching the web…", "No results", "The search failed" in `error-text`), then each result's title in
     `primary-text` (sans) with its address under it ("docs.example.com › berths"; on a card: one row, the domain on the right). Footer
     `search "harbor berth pricing" · 3 results`.

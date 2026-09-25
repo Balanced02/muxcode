@@ -420,14 +420,15 @@ export function screenLines(m: ScreenModel, maxRows: number, now: number = Date.
     }
     case 'search':
       return {
-        bar: { icon: 'search', title: `"${m.pattern}"` },
+        // The panel is titled by its tool: the pattern is in the query box right under it (and in the footer), not said three times.
+        bar: { icon: 'search', title: m.tool },
         rows: searchRows(m, max),
         footer: `${m.tool} "${m.pattern}" · ${m.running ? 'searching…' : m.meta ?? 'no matches'}`,
       };
     case 'websearch': {
       const running = m.callStatus === 'running';
       return {
-        bar: { icon: 'web', title: `"${m.query}"` },
+        bar: { icon: 'web', title: 'Web search' },
         rows: webSearchRows(m, max),
         footer: `search "${m.query}" · ${running ? `searching ${formatMSS(now - m.at)}` : m.callStatus === 'ok' ? plural(m.count ?? 0, 'result') : m.callStatus}`,
       };

@@ -227,7 +227,7 @@ describe('search: a search panel', () => {
       { kind: 'file', text: 'src/screens/BerthDetail.tsx' },
       { kind: 'match', no: 48, text: '  const tonight = duesFor(berth);' },
     ]);
-    expect(s.bar).toEqual({ icon: 'search', title: '"duesFor"' });
+    expect(s.bar).toEqual({ icon: 'search', title: 'Grep' });
     expect(s.footer).toBe('Grep "duesFor" · 5 matches');
     expect(screenLines(grep({ glob: undefined, path: undefined }), 18, NOW).rows[0]).toEqual({ kind: 'query', text: 'duesFor' });
   });
@@ -292,7 +292,7 @@ describe('websearch: a results page', () => {
       { kind: 'result', text: 'Marina rates' },
       { kind: 'url', text: 'example.net' },
     ]);
-    expect(big.bar).toEqual({ icon: 'web', title: '"harbor berth pricing"' });
+    expect(big.bar).toEqual({ icon: 'web', title: 'Web search' });
     expect(big.footer).toBe('search "harbor berth pricing" · 3 results');
     expect(screenLines(ws(), 7, NOW).rows).toEqual([
       { kind: 'query', text: 'harbor berth pricing' },

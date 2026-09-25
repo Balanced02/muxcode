@@ -572,8 +572,12 @@ describe('Grep mode and the read window', () => {
     expect(readWindowRange(3, 100)).toEqual({ first: 1, last: 40 });
     expect(readWindowRange(4, 100)).toEqual({ first: 1, last: 40 });
     expect(readWindowRange(5, 100)).toEqual({ first: 2, last: 41 });
-    expect(readWindowRange(90, 100)).toEqual({ first: 87, last: 100 });
-    expect(readWindowRange(6, 10)).toEqual({ first: 3, last: 10 });
+    expect(readWindowRange(50, 100)).toEqual({ first: 47, last: 86 });
+    // Near the end the window starts higher, so it is still full; a short file is shown whole.
+    expect(readWindowRange(90, 100)).toEqual({ first: 61, last: 100 });
+    expect(readWindowRange(62, 100)).toEqual({ first: 59, last: 98 });
+    expect(readWindowRange(6, 10)).toEqual({ first: 1, last: 10 });
+    expect(readWindowRange(6, 8)).toEqual({ first: 1, last: 8 });
     expect(readWindowRange(undefined, 0)).toEqual({ first: 1, last: 0 });   // empty: last < first
     expect(readWindowRange(0, 5)).toEqual({ first: 1, last: 5 });
   });

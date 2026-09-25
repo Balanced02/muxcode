@@ -42,7 +42,9 @@ describe('readWindow', () => {
     expect(whole).toMatchObject({ state: 'lines', firstLine: 1, totalLines: 100 });
     expect(whole.state === 'lines' && whole.lines[0]).toBe('line 1');
     const end = await readWindow({ file, root, startLine: 95 });
-    expect(end).toMatchObject({ state: 'lines', firstLine: 92, totalLines: 100 });
+    // Near the end the window starts higher, so it is still READ_WINDOW_LINES long.
+    expect(end).toMatchObject({ state: 'lines', firstLine: 61, totalLines: 100 });
+    expect(end.state === 'lines' && end.lines).toHaveLength(READ_WINDOW_LINES);
     expect(end.state === 'lines' && end.lines.at(-1)).toBe('line 100');
     // A relative path resolves against the root.
     expect(await readWindow({ file: 'src/berths.ts', root, startLine: 1 })).toMatchObject({ state: 'lines', firstLine: 1 });

@@ -198,10 +198,12 @@ export const READ_CONTEXT_BEFORE = 3;
 
 /**
  * The lines a Read preview shows from a file of `totalLines`: from READ_CONTEXT_BEFORE lines above the range (or line 1) for
- * READ_WINDOW_LINES lines, clamped to the file. `last < first` for an empty file.
+ * READ_WINDOW_LINES lines, clamped to the file. Near the end of the file the window starts higher so that it is still full (a read of
+ * a short file's last lines shows the whole file, not a half-empty editor). `last < first` for an empty file.
  */
 export function readWindowRange(startLine: number | undefined, totalLines: number): { first: number; last: number } {
-  const first = startLine && startLine > 1 ? Math.max(1, startLine - READ_CONTEXT_BEFORE) : 1;
+  const above = startLine && startLine > 1 ? Math.max(1, startLine - READ_CONTEXT_BEFORE) : 1;
+  const first = Math.max(1, Math.min(above, totalLines - READ_WINDOW_LINES + 1));
   const last = Math.min(totalLines, first + READ_WINDOW_LINES - 1);
   return { first, last };
 }

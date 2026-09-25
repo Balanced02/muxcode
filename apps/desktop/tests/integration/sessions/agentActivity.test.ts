@@ -436,8 +436,9 @@ describe('AgentActivityWatcher monitor enrichments (§5.8f)', () => {
     expect(previewIn(seed, R, 'read')).toEqual({ kind: 'read', path: 'src/berths.ts', startLine: 6, endLine: 8 });
     const e = await waitFor(() => events.find((x) => previewIn(x, R, 'read')?.content), 'the read window');
     const content = previewIn(e, R, 'read')!.content!;
-    expect(content).toMatchObject({ state: 'lines', firstLine: 3, totalLines: 20 });
-    expect(content.state === 'lines' && content.lines[3]).toBe('export function freeBerths() {}');
+    // A 20-line file fits the 40-line window: all of it, the asked range (6–8) inside.
+    expect(content).toMatchObject({ state: 'lines', firstLine: 1, totalLines: 20 });
+    expect(content.state === 'lines' && content.lines[5]).toBe('export function freeBerths() {}');
 
     append(agentFile(R), rec.result('toolu_r', '     6\texport function freeBerths() {}'),
       rec.call('toolu_env', 'Read', { file_path: path.join(project, '.env') }));
@@ -557,7 +558,7 @@ describe('AgentActivityWatcher on the fake CLI (monitors scenario)', () => {
 
     await step(5);
     const read = await latest('read', (p) => p.content?.state === 'lines', 'the read lines');
-    expect(read).toMatchObject({ path: 'src/berths.ts', startLine: 6, endLine: 8, content: { firstLine: 3, totalLines: 8 } });
+    expect(read).toMatchObject({ path: 'src/berths.ts', startLine: 6, endLine: 8, content: { firstLine: 1, totalLines: 8 } });
     await step(6);
     await latest('read', (p) => p.content?.state === 'hidden', 'the hidden .env');
     await step(7);
