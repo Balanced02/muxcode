@@ -1269,7 +1269,7 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/browser/Viewer'), ['Viewer', 'FrameThrottle', 'newViewerState'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/keys'), ['cdpKeyParams', 'macCommandsFor', 'commandCodeOf', 'isClipboardCombo'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/clipboard'), ['runClipboard', 'focusedFrame'])).toEqual([]);
-    expect(fnNames(await import('../../src/main/browser/favicons'), ['pickIcon', 'fetchIconDataUrl', 'cachedIconFetcher'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/favicons'), ['pickIcon', 'fetchIconDataUrl', 'cachedIconFetcher', 'pinnedIconFetch', 'checkedLookup', 'isLocalAddress'])).toEqual([]);
     const agentBrowser = await import('../../src/main/browser/AgentBrowser');
     const session = await import('../../src/main/browser/BrowserSession');
     expect(agentBrowser.BrowserSession).toBe(session.BrowserSession);   // re-exported, one class

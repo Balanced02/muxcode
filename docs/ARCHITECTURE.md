@@ -148,7 +148,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     browser/keys.ts           the owner's keys → Input.dispatchKeyEvent, with the Mac editing-command table (pure) (§5.19a · TF 5.14)
     browser/pageScripts.ts    the scripts run in a page: isolated-world probes, main-world clipboard events (§5.19a)
     browser/clipboard.ts      ⌘C / ⌘X / ⌘V against the Mac's clipboard, never Chrome's (§5.19a · TF 5.14)
-    browser/favicons.ts       tab icons: pick, fetch without cookies (≤ 32 KB), LRU (§5.19a)
+    browser/favicons.ts       tab icons: pick, fetch without cookies (≤ 32 KB) from a DNS-checked, pinned address, LRU (§5.19a)
     browser/mcpServer.ts      McpServerSession: the JSON-RPC side of an in-process (sdk) MCP server (§5.19 · TF 5.14)
     browser/browserTools.ts   the muxcode-browser tools and the site each call acts on (§5.19)
   preload/index.ts            contextBridge: window.mux = MuxApi
@@ -3666,7 +3666,7 @@ export class AgentBrowser extends EventEmitter {
     profileFor?(conversationId: string): string | undefined;          // services: the conversation's browserProfileId while it exists; default: the profile it last used
     clipboard?: { read(): Promise<{ text: string; html: string }>; write(c: { text: string; html?: string }): Promise<void> };   // default: an empty one
     pickFiles?(o: { multiple: boolean }): Promise<string[] | null>;   // default: cancelled
-    fetchIcon?(url: string): Promise<string | undefined>;             // default: favicons.ts cachedIconFetcher (global fetch, no cookies)
+    fetchIcon?(url: string): Promise<string | undefined>;             // default: favicons.ts cachedIconFetcher (pinnedIconFetch, no cookies)
     deviceScale?(): number;                                            // default 1; services: electron.displayScale
     openCdp?(context: BrowserContext, page: Page): Promise<CdpLike>;  // test seam; default context.newCDPSession(page)
     reattach?(page: Page): Promise<Page>;                             // test seam; default BrowserSession.ts reattachPage (Per-session tabs: Crashes)
@@ -4439,10 +4439,16 @@ it is; an http(s) one is fetched by MuxCode **without the profile's cookies** (c
 an icon behind a sign-in shows the globe. The page names the URL and MuxCode's main process fetches it, outside Chrome's rules for a public
 page reaching the local network, so an icon on this Mac or its network (`isLocalNetworkHost`: loopback, unspecified, private, CGNAT,
 link-local, IPv6 unique- / link-local and IPv4-mapped addresses, and names without a dot or ending in `.local`, `.localhost`, `.internal`,
-`.lan`, `.home.arpa`) is used only when the page itself is on the local network (`iconAllowed`, `allowLocal`). Redirects are not followed
-by `fetch` (`redirect: 'manual'`): each hop is checked the same way, at most 3. A public name that resolves to a local address is not caught
-(DNS is not asked). Results, failures included, sit in an LRU of 256 (icon URL, local-or-web) keys; icons never touch the disk, and a
-closed tab's icon is dropped with it. The icon
+`.lan`, `.home.arpa`) is used only when the page itself is on the local network (`iconAllowed`, `allowLocal`). **Names are checked where
+they go too** (DNS rebinding: a public name answering 127.0.0.1 or a LAN address): the fetch is `pinnedIconFetch` (node:http / https, not
+the global `fetch`, whose connection would resolve the name again unchecked). Its socket's `lookup` is `checkedLookup`: the name is
+resolved once there (`dns.lookup`, all addresses), any answer that `isLocalAddress` calls local — the ranges above, `0.0.0.0/8` and `::`,
+an IPv6 zone stripped, anything that is not an IP — refuses the connection (`ELOCALADDRESS`), a name with one public and one local answer
+included, and the socket connects to exactly the addresses checked, so the name cannot answer differently at connect time. The Host
+header, TLS SNI and the certificate check stay the name; no connection is pooled (each request resolves and checks again); the body is
+read to at most 32 KB + 1 byte. `allowLocal` skips the address check (the page is on that network itself). Redirects are not followed
+(`redirect: 'manual'`): each hop is checked the same way, by name and address, at most 3. Results, failures included, sit in an LRU of 256
+(icon URL, local-or-web) keys; icons never touch the disk, and a closed tab's icon is dropped with it. The icon
 goes to the renderer as a `data:` URL (its CSP allows `img-src data:`) in `browser.favicon`, only when it changed (a new watch sends every
 tab's again), never inside `browser.view`: up to 32 KB per tab on every loading change would be megabytes a second of IPC.
 
