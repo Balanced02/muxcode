@@ -124,11 +124,11 @@ mock backend, the remote policy table and the tests in the same pull request, as
 
 | Step | What lands | Useful without the later steps because |
 |---|---|---|
-| 1. Pause and ask (M) | A global pause (a menu item, a shortcut and a Mission Control action) that stops new sends, interrupts running turns, records what was running and lets you resume, kept in `SessionManager` so it does not depend on team code. Alongside it, decide what a queue adds to Mission Control's Awaiting you column and the phone's Approvals inbox, for example answering a question card from the queue without opening the session. | Anyone running many sessions gets a stop control and a way to answer pending cards from one list. |
+| 1. Pause and ask (M) | A global pause (a menu item, a shortcut and a Mission Control action) that stops new sends, interrupts running turns, records what was running and lets you resume, kept in `SessionManager` so it does not depend on team code. Mission Control's inbox already answers pending cards from one queue without opening the session; what the team adds to it (and to the phone's Approvals inbox) is grouping by role and ticket. | Anyone running many sessions gets a stop control. |
 | 2. A general in-process tool hook (M) | Make the browser-only wiring in `SessionManager.ts` host more than one in-process server, key approvals on the tool's origin, and give unknown in-process tools their own card wording and phone presentation. No behaviour change for the browser. First verify `mcp_server.source` on the pinned CLI with a live in-process tool call and record it in TF; it has so far been read only from the type declaration (TF §5.6 and the header). Until then the name check plus the real-tool-list check in ARCHITECTURE §5.19 is the guard. | It unblocks any future in-app tool, not only a team's. |
 | 3. Messaging between sessions (L) | A team tool server with tools to list agents, send a message, ask a question and read messages. MuxCode relays it, labels the sender from its own records, refuses delivery to a limited, archived or terminal-held session with a clear result, applies the organisation check and the project's account list, and adds hop and rate limits, a cap on live agents, a persisted queue and an append-only log. The fake CLI gains the ability to script calls to any server's tools. | Two sessions you started by hand, on different accounts, can consult each other. |
 | 4. Roles and templates (M) | Saved roles: model, effort, permission mode, the account you assign, a brief, and per-agent turn or budget caps (`--max-turns`, `--max-budget-usd`, TF §5.2). A saved role may not store Bypass; that mode is chosen for each launch, and only while the Settings switch is on. The route for the brief is [an open question](docs/TEAM-OF-AGENTS.md#open-design-questions). | The same saved setup is a session template, wanted anyway (see [Sessions, git, review and usage](#sessions-git-review-and-usage)). |
-| 5. Tickets and a board (L) | A `Ticket` type in `packages/shared`, a persisted store, an IPC group with policy entries, a board in Mission Control and a read-only phone view. Assigning a ticket starts or feeds a session in its own worktree. | A board of work you hand to sessions yourself. |
+| 5. Tickets and a board (L) | A `Ticket` type in `packages/shared`, a persisted store, an IPC group with policy entries, a ticket board in Mission Control (a view beside its inbox and its board of sessions) and a read-only phone view. Assigning a ticket starts or feeds a session in its own worktree. | A board of work you hand to sessions yourself. |
 | 6. Review and merge support (M) | A base-to-branch diff and a merge into an integration branch in `GitService`, never a push, and a review panel for a finished worktree. | It is the worktree review queue listed under [Sessions, git, review and usage](#sessions-git-review-and-usage). |
 | 7. The pipeline (L) | An `OrchestratorService` that runs product manager, TDD, scrum master, engineers and reviewers, with human gates that are on at every stage by default (you may loosen a stage's gate, but no setting lets an agent answer a permission prompt for another), and standups built from the log. It also needs a small `awaitTurn` helper, since `send` does not wait for the turn to end. Off by default. | It is the team feature itself, so nothing comes after it. |
 
@@ -229,11 +229,12 @@ build, and the APK is signed with a debug keystore.
 
 ### Sessions, git, review and usage
 
-- **A review queue for session worktrees (L).** Sessions can start in a worktree and Mission Control has a Ready to review column,
-  but there is no review. `WorktreeInfo.baseBranch` is stored and never used to diff, the diff is working tree against `HEAD` only,
+- **A review queue for session worktrees (L).** Sessions can start in a worktree, and Mission Control's inbox lists them under READY
+  TO REVIEW with their changed files and a commit box, but there is no review of the branch. `WorktreeInfo.baseBranch` is stored and
+  never used to diff, the diff is working tree against `HEAD` only,
   and there is no merge or apply flow. Needs a base-to-branch diff in `GitService` and a review panel. Also step 6 of
   [the team-of-agents plan](#a-way-to-land-it-in-small-steps). *Start here:* `apps/desktop/src/main/git/GitService.ts`,
-  `apps/desktop/src/renderer/src/components/mission/MissionControlView.tsx`, `packages/shared/src/models.ts`.
+  `apps/desktop/src/renderer/src/components/mission/inbox/cards/ReviewCard.tsx`, `packages/shared/src/models.ts`.
 - **Git push, pull requests and CI status (M).** `git.commit` never pushes, and `GitService` has no push, fetch, checkout, stash or
   hosting code. Prefer the user's own `git` and `gh` and never store a hosting token. Every new channel needs a remote policy entry,
   and status polling should be opt-in because the README promises no telemetry. *Start here:* `packages/shared/src/ipc.ts`,
