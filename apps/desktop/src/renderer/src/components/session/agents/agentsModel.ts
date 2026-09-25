@@ -2,13 +2,9 @@
 // Reads BackgroundTask leniently; every field is optional on the wire.
 
 import { Bot, Globe, ListTree, Radio, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react';
-import type { BackgroundTask, BgKind, BgStatus, WorkflowAgentView } from '@shared/transcript/background';
+import type { BackgroundTask, BgKind, WorkflowAgentView } from '@shared/transcript/background';
+import { elapsedMs, isTaskLive } from '@shared/agents/tasks';
 import { formatDuration, formatTokens, plural } from '../../../lib/format';
-
-/** A live (non-terminal) status: still running/queued/paused. `ended` is terminal (parent gone). */
-export function isTaskLive(status: BgStatus): boolean {
-  return status === 'running' || status === 'queued' || status === 'paused';
-}
 
 const KIND_ICON: Record<BgKind, LucideIcon> = {
   agent: Bot,
@@ -50,14 +46,6 @@ export function finishedStatusText(task: BackgroundTask): string {
     default:
       return '';
   }
-}
-
-/** Elapsed time: the reported duration, else now − startedAt (running) or endedAt − startedAt (finished). */
-export function elapsedMs(task: BackgroundTask, now: number): number | undefined {
-  if (task.usage?.durationMs != null) return task.usage.durationMs;
-  if (task.startedAt == null) return undefined;
-  const end = isTaskLive(task.status) ? now : task.endedAt ?? now;
-  return Math.max(0, end - task.startedAt);
 }
 
 /** Mono meta pieces for an agent row: agentType · model · elapsed · tokens · tool uses (only the ones present). */
@@ -178,9 +166,4 @@ export function runningPillText(s: PillSummary): string {
   if (s.agents > 0) bits.push(`${s.agents} ${s.agents === 1 ? 'agent' : 'agents'}`);
   if (s.workflows > 0) bits.push(`${s.workflows} ${s.workflows === 1 ? 'workflow' : 'workflows'}`);
   return bits.join(' · ');
-}
-
-/** Whether this task can be stopped from the app: a live in-process task (chat). Disk/transcript tasks are read-only. */
-export function canStopTask(task: BackgroundTask): boolean {
-  return task.source === 'live' && isTaskLive(task.status);
 }

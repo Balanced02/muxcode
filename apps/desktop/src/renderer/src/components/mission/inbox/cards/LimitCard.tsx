@@ -5,10 +5,10 @@
 import { ArrowRightLeft, Hourglass, TimerReset } from 'lucide-react';
 import type { Account } from '@shared/models';
 import { formatDuration, formatResetTime } from '../../../../lib/format';
-import { limitName } from '../../../session/AvailabilityBanner';
+import { limitName } from '@shared/usage/format';
 import { useInbox } from '../inboxContext';
 import { glyphFor } from '../inboxKeys';
-import type { InboxItem } from '../inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 import { CardActions, CardButton, CardShell } from './CardShell';
 
 export function LimitCard({ item, account, best }: { item: InboxItem; account?: Account; best?: Account }) {

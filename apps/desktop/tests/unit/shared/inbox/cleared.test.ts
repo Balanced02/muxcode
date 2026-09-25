@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CLEARED_CAP, appendCleared, parseClearedLog, startOfLocalDay, todayEntries, type ClearedEntry,
-} from '../../../../src/renderer/src/components/mission/inbox/clearedLog';
+} from '@shared/inbox/cleared';
 
 const noon = new Date(2026, 8, 24, 12, 0, 0).getTime();
 const entry = (id: string, at: number, o: Partial<ClearedEntry> = {}): ClearedEntry =>

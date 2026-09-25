@@ -26,9 +26,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { IconButton } from '../ui/IconButton';
 import { EmptyState, Skeleton } from '../ui/Surfaces';
 import {
-  MISSION_FILTERS, MISSION_GROUP_LABELS, MISSION_STATUS_LABELS, accountAlerts, cardTime, groupMission, missionAccountId, missionCounts,
-  sessionsLine, worktreesLine, type MissionColumn, type MissionFilter, type MissionGroupBy,
+  MISSION_FILTERS, MISSION_GROUP_LABELS, MISSION_STATUS_LABELS, accountAlerts, groupMission, missionAccountId, missionCounts, sessionsLine,
+  worktreesLine, type MissionColumn, type MissionFilter, type MissionGroupBy,
 } from './missionModel';
+import { cardTime } from '@shared/transcript/mission';
 import { BackButton } from '../layout/BackButton';
 import { MissionAlerts } from './MissionAlerts';
 import { MissionViewToggle } from './MissionViewToggle';

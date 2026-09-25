@@ -14,7 +14,7 @@ import { cn } from '../../../../../lib/cn';
 import { Button } from '../../../../ui/Button';
 import { Kbd } from '../../../../ui/Kbd';
 import { Popover, PopoverContent, PopoverTrigger } from '../../../../ui/Popover';
-import type { AgentNode, AgentsScope, PhaseColumn } from '../../agentsViewModel';
+import type { AgentNode, AgentsScope, PhaseColumn } from '@shared/agents/viewModel';
 import { NodeMonogram, StateCountList, StateDot, agentStyle } from '../../graph/agentVisuals';
 import { officeSummary, tagLabel, tagMeta } from '../officeModel';
 import type { SeatAssignment } from '../officeSeats';

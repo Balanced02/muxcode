@@ -2,7 +2,7 @@
 // AgentActivity data, so the tests see exactly the nodes the Office would. Placeholder data only (Harbor).
 import type { AgentActivity } from '@shared/transcript/agentActivity';
 import type { BackgroundTask, WorkflowAgentView } from '@shared/transcript/background';
-import { buildAgentsView, type AgentsScope } from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+import { buildAgentsView, type AgentsScope } from '@shared/agents/viewModel';
 
 export const NOW = 1_800_000_000_000;
 export const RUN = 'run-berth';

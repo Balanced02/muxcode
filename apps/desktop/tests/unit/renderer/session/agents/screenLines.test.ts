@@ -2,7 +2,7 @@
 // screens. Per kind, and never more rows than asked for. Also the edit preview → unified patch used by the panel's DiffView.
 import { describe, expect, it } from 'vitest';
 import { parseUnifiedPatch } from '@shared/diff';
-import type { ScreenModel } from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+import type { ScreenModel } from '@shared/agents/viewModel';
 import { hunksToPatch } from '../../../../../src/renderer/src/components/session/agents/monitor/hunksToPatch';
 import { screenLines } from '../../../../../src/renderer/src/components/session/agents/monitor/screenLines';
 

@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { AgentActivity } from '@shared/transcript/agentActivity';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { AgentsHeaderBar } from '../../../../../src/renderer/src/components/session/agents/AgentsHeaderBar';
-import { buildAgentsView, resolveAgentsView, type AgentsScope } from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+import { buildAgentsView, resolveAgentsView, type AgentsScope } from '@shared/agents/viewModel';
 import type { DeskAnchor } from '../../../../../src/renderer/src/components/session/agents/office/hud/hudStore';
 import { OfficeCloseup } from '../../../../../src/renderer/src/components/session/agents/office/hud/OfficeCloseup';
 import { OfficeHud, type OfficeHudProps } from '../../../../../src/renderer/src/components/session/agents/office/hud/OfficeHud';

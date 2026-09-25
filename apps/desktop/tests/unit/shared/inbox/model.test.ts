@@ -1,12 +1,12 @@
-// Mission Control inbox model (DESIGN §6.8 Inbox): classification, the real "waiting" ages, urgency order, row text, auto-advance and
-// selection reconciliation. Pure: `now` is always passed in.
+// The inbox model (DESIGN §6.8 Inbox), shared by Mission Control and the phone's Inbox deck: classification, the real "waiting" ages,
+// urgency order, row text, auto-advance and selection reconciliation. Pure: `now` is always passed in.
 import { describe, expect, it } from 'vitest';
 import type { SessionSummary } from '@shared/models';
 import {
-  ERROR_FRESH_MS, PROGRESS_MAX_SEGMENTS, advanceTarget, afterDecision, buildInbox, classify, formatWaited, inboxLayout, itemAriaLabel,
+  ERROR_FRESH_MS, PROGRESS_MAX_SEGMENTS, advanceTarget, afterDecision, buildInbox, classify, formatWaited, itemAriaLabel,
   justCleared, navigationOrder, progressSegments, reconcileSelection, replyMode, rowLine, rowTime, sectionPosition, sinceOf, upNext,
   waitingLabel, type InboxInput,
-} from '../../../../src/renderer/src/components/mission/inbox/inboxModel';
+} from '@shared/inbox/model';
 import { ACCOUNTS, MIN, NOW, USAGE, limitedUsage, live, question, request, sampleSummaries, summary } from './builders';
 
 const input = (summaries: SessionSummary[], o: Partial<InboxInput> = {}): InboxInput => ({
@@ -257,7 +257,7 @@ describe('advance and reconciliation', () => {
     expect(reconcileSelection(model, model, undefined)).toEqual({ id: undefined, lostNeeds: false });
   });
 
-  it('positions, up next, progress segments, layout and reply modes', () => {
+  it('positions, up next, progress segments and reply modes', () => {
     expect(sectionPosition(model, 'berth')).toEqual({ index: 1, of: 5 });
     expect(sectionPosition(model, 'dues')).toEqual({ index: 2, of: 2 });
     expect(upNext(model, 'berth')).toEqual({ id: 'pontoon', viaJ: true });
@@ -266,7 +266,6 @@ describe('advance and reconciliation', () => {
     expect(discrete.segments!.map((s) => s.kind)).toEqual([...Array(9).fill('done'), 'just', 'just', ...Array(5).fill('open')]);
     const proportional = progressSegments(PROGRESS_MAX_SEGMENTS, 6, 3);
     expect(proportional.proportional).toEqual({ donePct: (21 / 30) * 100, justPct: (3 / 30) * 100 });
-    expect([inboxLayout(0), inboxLayout(819), inboxLayout(820)]).toEqual(['two', 'one', 'two']);
     expect(['permission', 'plan', 'question', 'limit', 'error', 'review', 'running'].map((k) => replyMode(k as never)))
       .toEqual(['denyNote', 'planFeedback', 'other', 'none', 'composer', 'composer', 'composer']);
   });

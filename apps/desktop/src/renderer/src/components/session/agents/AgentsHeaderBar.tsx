@@ -14,7 +14,7 @@ import { Button } from '../../ui/Button';
 import { SegmentedControl } from '../../ui/Controls';
 import { Select } from '../../ui/Select';
 import { Tooltip } from '../../ui/Tooltip';
-import type { AgentsViewModel, ResolvedAgentsView, StateCountItem } from './agentsViewModel';
+import type { AgentsViewModel, ResolvedAgentsView, StateCountItem } from '@shared/agents/viewModel';
 import { groupBackgroundTasks } from './agentsModel';
 import { StateCountList } from './graph/agentVisuals';
 import { useElementSize } from './useElementSize';

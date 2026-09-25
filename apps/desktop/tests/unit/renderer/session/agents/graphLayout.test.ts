@@ -4,7 +4,7 @@
 // 832 and 1352 px, plus the 990 px main column of a 1600 px window with the right panel open.
 import { describe, expect, it } from 'vitest';
 import type { BackgroundTask, WorkflowAgentView } from '@shared/transcript/background';
-import { buildAgentsView, type AgentsScope } from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+import { buildAgentsView, type AgentsScope } from '@shared/agents/viewModel';
 import {
   COMPACT, FULL, fitZoom, layoutGraph, MIN_FIT_SCALE, navItems, splitLanes, STANDARD, STANDARD_MAX_CARD_W, type GraphItem,
 } from '../../../../../src/renderer/src/components/session/agents/graph/graphLayout';

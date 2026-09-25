@@ -9,9 +9,8 @@ import { cn } from '../../../lib/cn';
 import { formatDuration } from '../../../lib/format';
 import { ConfirmDialog } from '../../home/ConfirmDialog';
 import { Spinner } from '../../ui/Spinner';
-import {
-  agentDotClass, agentStateLabel, elapsedMs, finishedStatusText, isCachedAgent, isTaskLive, kindIcon, workflowStatsLine,
-} from './agentsModel';
+import { agentDotClass, agentStateLabel, finishedStatusText, isCachedAgent, kindIcon, workflowStatsLine } from './agentsModel';
+import { elapsedMs, isTaskLive } from '@shared/agents/tasks';
 import type { TranscriptTarget } from './AgentTranscriptDrawer';
 
 export interface WorkflowRowProps {

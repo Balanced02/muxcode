@@ -489,7 +489,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - When the account is disconnected, the button is "Reconnect".
 - **Agents tab (background work — MuxCode addition, not in the .pen file; ARCHITECTURE §5.8 · §5.8e · §6, TF 5.8):** the ⌘6 tab for this
   session's sub-agents, workflows and background tasks (live frames merged with the on-disk journals). Three views over one view model
-  (ARCHITECTURE §6 `agentsViewModel`): **Graph** (the default — the Live graph style, below), **Office** (the Night shift style) and
+  (ARCHITECTURE §6 `agentsViewModel`, now `@shared/agents/viewModel`): **Graph** (the default — the Live graph style, below), **Office** (the Night shift style) and
   **List**. Ambient tasks never show. With no other task at all the tab is the EmptyState "No background work" ("Sub-agents and workflows
   this session launches in the background show up here, with their progress and a Stop button.") and nothing else — no header bar.
   - **Which view shows.** The header toggle picks for this session for the window run (in memory; a reload forgets it); **Settings ›

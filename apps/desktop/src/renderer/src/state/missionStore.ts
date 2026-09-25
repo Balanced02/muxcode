@@ -4,7 +4,7 @@
 // told apart: answered here, or elsewhere — the phone, the CLI, another window).
 
 import { create } from 'zustand';
-import { appendCleared, parseClearedLog, todayEntries, type ClearedEntry } from '../components/mission/inbox/clearedLog';
+import { appendCleared, parseClearedLog, todayEntries, type ClearedEntry } from '@shared/inbox/cleared';
 
 export const CLEARED_KEY = 'muxcode.mission.cleared.v1';
 export const DISMISSED_ERRORS_KEY = 'muxcode.mission.dismissedErrors.v1';

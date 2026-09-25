@@ -2,7 +2,7 @@
 // the day's pile visibly shrinks. Past PROGRESS_MAX_SEGMENTS it becomes one proportional bar.
 
 import { cn } from '../../../lib/cn';
-import { progressSegments } from './inboxModel';
+import { progressSegments } from '@shared/inbox/model';
 
 const DONE = 'bg-[color-mix(in_srgb,var(--mux-success)_70%,var(--mux-bg))]';
 const JUST = 'bg-success-text';

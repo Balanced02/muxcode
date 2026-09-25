@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   inboxKeyTarget, keyMapFor, legendFor, nativeEnterTarget, normalizeKey, resolveKey, rowKeysFor, type KeyMapContext,
 } from '../../../../src/renderer/src/components/mission/inbox/inboxKeys';
-import { buildInbox } from '../../../../src/renderer/src/components/mission/inbox/inboxModel';
-import { ACCOUNTS, NOW, USAGE, request, sampleSummaries, summary } from './builders';
+import { buildInbox } from '@shared/inbox/model';
+import { ACCOUNTS, NOW, USAGE, request, sampleSummaries, summary } from '../../shared/inbox/builders';
 
 const model = buildInbox({ summaries: sampleSummaries(), liveOverrides: {}, usage: USAGE, accounts: ACCOUNTS, dismissedErrors: new Set(), now: NOW });
 const item = (id: string) => model.byId.get(id)!;

@@ -7,7 +7,7 @@
 // the render loop running; under reduced motion every clip is held.
 
 import { formatElapsed, plural } from '@shared/format';
-import { formatMSS, type AgentNode, type AgentsScope, type NodeState, type ToolKind } from '../agentsViewModel';
+import { formatMSS, type AgentNode, type AgentsScope, type NodeState, type ToolKind } from '@shared/agents/viewModel';
 
 /** The mannequin's clips (manifest.json `agent.clips`); also the chair placements (`agent.chair`). */
 export type OfficeClip = 'typing' | 'reading' | 'done' | 'standing';

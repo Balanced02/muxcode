@@ -6,7 +6,7 @@ import { Brain, CircleCheck, CircleDashed, CirclePause, CircleX, Ban, type Lucid
 import type { ReactNode } from 'react';
 import { cn } from '../../../../lib/cn';
 import { Spinner } from '../../../ui/Spinner';
-import type { ScreenModel } from '../agentsViewModel';
+import type { ScreenModel } from '@shared/agents/viewModel';
 import { LINE_ICON } from '../graph/agentVisuals';
 import { SCREEN_ROWS } from './screenGeometry';
 import { screenLines, type ScreenRow } from './screenLines';

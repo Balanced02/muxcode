@@ -3,7 +3,7 @@
 
 import { ButtonKey } from '../../ui/Kbd';
 import { useInbox } from './inboxContext';
-import type { InboxItem } from './inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 import { InboxRow } from './InboxRow';
 import { CAPS_LABEL } from './inboxStyles';
 

@@ -4,9 +4,9 @@
 import { Bot, CircleDot, ListStart } from 'lucide-react';
 import { formatClock } from '../../../../lib/format';
 import { Spinner } from '../../../ui/Spinner';
-import { cardTime } from '../../missionModel';
+import { cardTime } from '@shared/transcript/mission';
 import { useInbox } from '../inboxContext';
-import type { InboxItem } from '../inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 import { CardShell } from './CardShell';
 
 export function ActivityCard({ item }: { item: InboxItem }) {

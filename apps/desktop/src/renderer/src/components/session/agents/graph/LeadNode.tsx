@@ -5,7 +5,7 @@
 import { formatElapsed } from '@shared/format';
 import { cn } from '../../../../lib/cn';
 import { ClaudeMark } from '../../../ui/Surfaces';
-import { formatAgentTokens, type AgentsScope } from '../agentsViewModel';
+import { formatAgentTokens, type AgentsScope } from '@shared/agents/viewModel';
 import { StatePill } from './agentVisuals';
 
 export interface LeadNodeProps {

@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { useState } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { BackgroundTask } from '@shared/transcript/background';
-import { buildAgentsView, type AgentsScope } from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+import { buildAgentsView, type AgentsScope } from '@shared/agents/viewModel';
 import OfficeView from '../../../../../src/renderer/src/components/session/agents/office/OfficeView';
 import { installDomShims } from '../fixtures';
 import { NOW } from './fixtures';

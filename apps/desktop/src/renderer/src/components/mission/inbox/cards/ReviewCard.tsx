@@ -8,7 +8,7 @@ import { useGitStatus } from '../../../../state/gitStore';
 import { CommitBox } from '../../../panels/CommitBox';
 import { Skeleton } from '../../../ui/Surfaces';
 import { recordCommit } from '../inboxActions';
-import type { InboxItem } from '../inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 import { CardShell } from './CardShell';
 
 const FILES_SHOWN = 6;

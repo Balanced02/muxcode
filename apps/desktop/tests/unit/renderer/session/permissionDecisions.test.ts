@@ -4,10 +4,11 @@ import { describe, expect, it } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import type { PermissionRequest } from '@shared/models';
 import {
-  APPROVE_ASK, APPROVE_AUTO_ACCEPT, DENY_MESSAGE, KEEP_PLANNING_MESSAGE, allowDecision, alwaysAllowDecision, alwaysAllowLabel, answersDecision,
-  denyDecision, keepPlanningDecision, latestAssistantText, promptKind, questionsOf, requestDetail, requestTarget, requestTitle, requestVerb,
-  skipQuestionsDecision,
+  APPROVE_ASK, APPROVE_AUTO_ACCEPT, DENY_MESSAGE, KEEP_PLANNING_MESSAGE, allowDecision, alwaysAllowDecision, alwaysAllowLabel,
+  answersDecision, denyDecision, keepPlanningDecision, requestDetail, requestTitle, skipQuestionsDecision,
 } from '../../../../src/renderer/src/components/session/permissionDecisions';
+import { latestAssistantText } from '@shared/inbox/digest';
+import { promptKind, questionsOf, requestTarget, requestVerb } from '@shared/permissionRequest';
 
 const req = (o: Partial<PermissionRequest> = {}): PermissionRequest => ({ requestId: 'r1', toolName: 'Bash', input: { command: 'npm test' }, toolUseId: 'toolu_1', ...o });
 

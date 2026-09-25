@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { UsageWindow } from '@shared/models';
 import {
-  formatAge, formatCompactUsage, formatDuration, formatPct, formatResetTime, formatResetsIn, formatResetsInWith, formatWindowReset, usageBand,
+  formatAge, formatCompactUsage, formatDuration, formatPct, formatResetTime, formatResetsIn, formatResetsInWith, formatWindowReset, limitName,
+  usageBand,
   type UsageFormatOptions,
 } from '@shared/usage/format';
 
@@ -146,4 +147,13 @@ describe('formatPct', () => {
       expect(formatPct(pct)).toBe(text);
     },
   );
+});
+
+describe('limitName (the availability banner and both inboxes)', () => {
+  it('names the four windows, and says "Usage limit" for an unknown one or none', () => {
+    expect(['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'].map((kind) => limitName({ kind } as never)))
+      .toEqual(['Session limit', 'Weekly limit', 'Opus limit', 'Sonnet limit']);
+    expect(limitName({ kind: 'overage' } as never)).toBe('Usage limit');
+    expect(limitName(undefined)).toBe('Usage limit');
+  });
 });

@@ -7,7 +7,8 @@ import { cn } from '../../../lib/cn';
 import { Chip } from '../../ui/Chip';
 import { ConfirmDialog } from '../../home/ConfirmDialog';
 import { Spinner } from '../../ui/Spinner';
-import { agentMetaParts, canStopTask, finishedStatusText, isTaskLive, kindIcon, kindLabel } from './agentsModel';
+import { agentMetaParts, finishedStatusText, kindIcon, kindLabel } from './agentsModel';
+import { canStopTask, isTaskLive } from '@shared/agents/tasks';
 import type { TranscriptTarget } from './AgentTranscriptDrawer';
 
 export interface AgentRowProps {

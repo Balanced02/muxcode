@@ -14,8 +14,8 @@
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { memo, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import type { AgentNode } from '../../agentsViewModel';
-import { glowColor } from '../../agentIdentity';
+import type { AgentNode } from '@shared/agents/viewModel';
+import { glowColor } from '@shared/agents/identity';
 import type { MotionBudget } from '../../useMotionBudget';
 import type { DeskPlacement } from '../officeLayout';
 import { deskPose } from '../officeModel';

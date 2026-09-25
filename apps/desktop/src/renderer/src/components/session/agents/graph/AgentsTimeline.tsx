@@ -7,7 +7,7 @@ import { ChevronRight } from 'lucide-react';
 import { formatElapsed, plural } from '@shared/format';
 import { cn } from '../../../../lib/cn';
 import { AccountMonogram } from '../../../ui/Account';
-import { formatMSS, type AgentsScope, type TimelineLane } from '../agentsViewModel';
+import { formatMSS, type AgentsScope, type TimelineLane } from '@shared/agents/viewModel';
 import { agentStyle } from './agentVisuals';
 
 export interface AgentsTimelineProps {

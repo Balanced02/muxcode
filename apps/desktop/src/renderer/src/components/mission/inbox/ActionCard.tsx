@@ -2,7 +2,7 @@
 // session's QuestionCard), limit, error, review (commit), a scheduled resume, or what a running / idle session is doing.
 
 import type { Account } from '@shared/models';
-import type { InboxItem } from './inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 import { ActivityCard } from './cards/ActivityCard';
 import { ErrorCard } from './cards/ErrorCard';
 import { LimitCard } from './cards/LimitCard';

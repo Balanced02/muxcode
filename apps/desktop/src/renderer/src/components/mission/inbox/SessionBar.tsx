@@ -8,7 +8,7 @@ import type { ComponentType } from 'react';
 import type { LucideProps } from 'lucide-react';
 import { cn } from '../../../lib/cn';
 import { Tooltip } from '../../ui/Tooltip';
-import type { InboxItem } from './inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 
 function BarButton({ icon: Icon, label, onClick, disabled, tooltip, testId }: {
   icon: ComponentType<LucideProps>; label: string; onClick(): void; disabled?: boolean; tooltip?: string; testId?: string;

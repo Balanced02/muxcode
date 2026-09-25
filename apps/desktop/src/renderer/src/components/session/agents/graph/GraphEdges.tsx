@@ -2,7 +2,7 @@
 // Béziers under the cards. Decorative (aria-hidden): the columns' labels already say what depends on what. Colours come from the
 // state — active primary 1.5 px, done success, waiting dashed text-4, failed error — and nothing moves along them.
 
-import type { ConnectorState } from '../agentsViewModel';
+import type { ConnectorState } from '@shared/agents/viewModel';
 import type { EdgeLayout } from './graphLayout';
 
 const STROKE: Record<ConnectorState, { color: string; width: number; dash?: string }> = {

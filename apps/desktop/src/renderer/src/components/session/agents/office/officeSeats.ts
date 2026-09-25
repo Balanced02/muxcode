@@ -7,7 +7,7 @@
 // monitor. An agent that keeps its desk keeps the same seat across updates, equals do not swap desks on every update, the agent
 // being watched in the close-up never loses its desk, and a freed seat goes to the next agent in display order.
 
-import type { AgentNode, NodeState } from '../agentsViewModel';
+import type { AgentNode, NodeState } from '@shared/agents/viewModel';
 
 export const OFFICE_MAX_DESKS = 8;
 /** Stage pixels a desk needs to read (its monitor, figure and tag); a narrower stage holds fewer desks. */

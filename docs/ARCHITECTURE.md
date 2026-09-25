@@ -77,6 +77,13 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
                               browser's view, frame, activity, input and prompt types, their IPC guards, sizing and the address bar's
                               rules (pure) (§5.19 · §5.19a · TF 5.14)
     attachments.ts            saveAttachment's rules: AttachmentUpload, MAX_ATTACHMENT_BYTES (25 MB), the safe file name, the too-large message, the chip label (pure) (§5.12b)
+    permissionRequest.ts      what a pending request is: promptKind, questionsOf, asToolItem, requestVerb, requestTarget, EXIT_PLAN_MODE (pure) (§6)
+    inbox/model.ts            the inbox model both clients run: buildInbox, classify, the order, the waits, rowLine, afterDecision… (pure) (§6)
+    inbox/cleared.ts          "cleared today": ClearedEntry, appendCleared, parseClearedLog, todayEntries (pure) (§6)
+    inbox/digest.ts           latestAssistantText, digestTools: what Claude last said and "In this session" (pure) (§6)
+    agents/viewModel.ts       the Agents views' one view model: buildAgentsView, scopes, nodes, lines, screens (pure) (§6)
+    agents/identity.ts        AGENT_COLORS, agentColor, slotColorIndex, standaloneColorIndexes, glowColor (pure) (§6)
+    agents/tasks.ts           isTaskLive, elapsedMs, canStopTask (pure) (§6)
 packages/protocol/            @muxcode/protocol — the remote-control wire contract, reached through the `@protocol` alias
   src/                        pure TS, no node/electron/react-native (asserted by a test): frames, ArgsOf/ResultOf, REMOTE_POLICY,
                               the argument guards, the event pipeline, the client proxy. Module list: docs/REMOTE.md §7
@@ -4877,10 +4884,14 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     monitor and the Office issue live in `agentsViewStore`; the graph's folds, zoom and timeline toggle, and the Office seating are
     component state (the folds and seating start over with the scope).
 
-  | Module (`components/session/agents/…`) | Role · props |
+  The view model and the identity colours are `packages/shared` (`@shared/agents/viewModel`, `@shared/agents/identity`, and
+  `@shared/agents/tasks` for `isTaskLive` / `elapsedMs` / `canStopTask`), because the phone's Agents wall draws the same nodes
+  (docs/REMOTE.md §7). The renderer imports them from there; the table keeps their old short names.
+
+  | Module (`components/session/agents/…`, or `@shared/agents/…` where marked) | Role · props |
   |---|---|
-  | `agentsViewModel.ts` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (15 kinds), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock; views memoise on it). The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
-  | `agentIdentity.ts` | Pure. `AGENT_COLORS` (`BROWSER_PROFILE_COLORS` without #D97757: six), `agentColor(i)`, `slotColorIndex(slot)`, `standaloneColorIndexes(tasks)` (start-time rank, then id), `glowColor(hex)` (35% toward white) |
+  | `agentsViewModel.ts` → `@shared/agents/viewModel` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (15 kinds), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock; views memoise on it). The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
+  | `agentIdentity.ts` → `@shared/agents/identity` | Pure. `AGENT_COLORS` (`BROWSER_PROFILE_COLORS` without #D97757: six), `agentColor(i)`, `slotColorIndex(slot)`, `standaloneColorIndexes(tasks)` (start-time rank, then id), `glowColor(hex)` (35% toward white) |
   | `AgentsHeaderBar.tsx` | `{ model: AgentsViewModel; tasks; resolved: ResolvedAgentsView; onViewChange(view); onScopeChange(key); onStopWorkflow(taskId): Promise<void> }`; measures itself for DESIGN §6.1's breakpoints |
   | `AgentsList.tsx` | `{ conversationId; tasks; now; onStop(taskId) }`: `AgentRow`, `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
   | `AgentTranscriptDrawer.tsx`, `monitor/AgentTranscriptBody.tsx` | The body `{ conversationId; target: { taskId?, agentId?, runId? }; reloadToken?; onStatus? }` (fetch, skeleton, error, `TRANSCRIPT_LIMIT` 200 and its note) was extracted from the drawer, which renders it; the Graph panel's Transcript tab renders it too |
@@ -5344,7 +5355,7 @@ Component ownership and final props. `App.tsx` routes to them and mounts the ove
 | `mission/MissionControlView` | none (the shell: owns Inbox \| Board; `MissionBoardView({ toggle })` is the former board) | renderer-switching |
 | `mission/inbox/MissionInboxView` | `{ toggle: ReactNode; model: InboxModel; onShowBoard(): void }` (inbox zero's "Show the board") | renderer-switching |
 
-**Mission Control inbox (renderer only; DESIGN §6.8 Inbox, §7).** The queue is computed, never stored: `mission/inbox/inboxModel.ts` (pure)
+**Mission Control inbox (DESIGN §6.8 Inbox, §7).** The queue is computed, never stored: `@shared/inbox/model` (pure, `packages/shared`)
 `buildInbox` classifies every `SessionSummary` — plus the live state of any session this window has open, and minus the requests this
 window already answered but has no live state for yet — into four sections: NEEDS YOU (permission / plan / question, then limits, then
 errors; oldest first by `sinceOf` — a request's `createdAt` (else its question activity's time), a limit's `observedAt` (else its limit
@@ -5369,6 +5380,18 @@ while a deny note was being typed (the note belongs to the request it was typed 
 a control vanishing between mousedown and mouseup; key-repeat (decision and pick keys ignore it; decisions are armed 350 ms after the
 card appears); auto-advance when the next item vanishes. `lib/shortcuts.ts` `OPEN_LAYER_SELECTOR` no longer counts an inline listbox
 (`data-inline-listbox`) as an open layer, so the persistent queue does not swallow R3's Esc-back.
+
+**Shared with the phone.** The inbox's pure half is one model for both clients (docs/REMOTE.md §7): `@shared/inbox/model` (the
+classification, the order, the waits, the row text, `advanceTarget` / `afterDecision`), `@shared/inbox/cleared` (the cleared log's shape and
+its day filter), `@shared/inbox/digest` (`latestAssistantText`, `digestTools`) and `@shared/permissionRequest` (`promptKind`, `questionsOf`,
+`requestVerb`, `requestTarget`, `asToolItem`). They moved out of `mission/inbox/inboxModel.ts`, `clearedLog.ts`, `SessionDigest.tsx` and
+`session/permissionDecisions.ts` unchanged, and the renderer's call sites import them from `@shared` directly — nothing is re-exported, so
+there is one path to each name. Only what the phone does not have stayed: `mission/inbox/inboxLayout.ts` (`TWO_PANE_MIN`,
+`inboxLayout`, `DECISION_ARM_MS`, `OPEN_DEBOUNCE_MS`, `KEY_ECHO_MS`) and the Myers line diff behind an Edit row's "+12 −3", which
+`MissionInboxView` passes to `rowLine` / `itemAriaLabel` as `RowContext.editHunks` (packages/shared has no `diff` dependency; without the
+injection the whole-block `replacementDiff` counts the change). `cardTime` moved to `@shared/transcript/mission` and `limitName` to
+`@shared/usage/format` for the same reason. The tests moved with the code, to `tests/unit/shared/inbox` and `tests/unit/shared/agents`;
+`tests/unit/renderer/mission/inboxLayout.test.ts` covers what stayed.
 
 Models and usage details (integration): the session header's model pill and menu list the session account's `Account.models` (label =
 the chosen model's display name, "Default" for the plan default, the running `system/init` model as tooltip; an account not probed yet

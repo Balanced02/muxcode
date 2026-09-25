@@ -1,11 +1,12 @@
-// Identity colours for the Agents views (Graph cards, timeline lanes, Office collars and desk glow). Pure: no React, no three.
+// Identity colours for the Agents views (Graph cards, timeline lanes, Office collars and desk glow, and the phone's wall of monitors). Pure:
+// no React, no three.
 //
 // The palette is the browser-profile swatch set without the brand primary (#D97757): the views draw live work in `primary`
 // (DESIGN §6.1 Agents tab), so an agent coloured primary would read as the selected or running one when it is neither.
 // A workflow agent's colour follows its SLOT (the CLI's own `type:index` key, TF 5.8), not its agentId, so a retry keeps the same
 // card colour, timeline lane and desk collar.
 
-import { BROWSER_PROFILE_COLORS } from '@shared/browser';
+import { BROWSER_PROFILE_COLORS } from '../browser';
 
 const PRIMARY = '#D97757';
 

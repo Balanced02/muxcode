@@ -2,7 +2,7 @@
 // seated agent in seat order, the camera rig, the HUD anchor projector, bloom, and the capped frame ticker. Lazy chunk only.
 
 import { memo, useEffect } from 'react';
-import type { AgentNode } from '../../agentsViewModel';
+import type { AgentNode } from '@shared/agents/viewModel';
 import type { MotionBudget } from '../../useMotionBudget';
 import type { HudStore } from '../hud/hudStore';
 import type { DeskPlacement } from '../officeLayout';

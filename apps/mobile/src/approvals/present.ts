@@ -5,36 +5,14 @@
 //
 // Pure TypeScript: no React, no React Native, so the wording is what the tests assert.
 
-import { isAgentBrowserTool } from '@shared/browser';
 import type { ChatItem } from '@shared/chat';
-import { isChromeTool } from '@shared/chrome';
-import { plural } from '@shared/format';
 import type { PermissionRequest } from '@shared/models';
-import { inputOf, relativePath, toolTarget, toolVerb, type ToolItem } from '@shared/transcript/tools';
+import { asToolItem, requestVerb } from '@shared/permissionRequest';
+import { inputOf, relativePath } from '@shared/transcript/tools';
 
-/** A pending request as a tool item, so the transcript's helpers — target, verb, diff hunks — apply to it unchanged. */
-export function asToolItem(request: PermissionRequest): ToolItem {
-  return {
-    kind: 'tool_use',
-    id: request.requestId,
-    toolUseId: request.toolUseId,
-    name: request.toolName,
-    input: request.input,
-    status: 'running',
-    ts: 0,
-    segmentIndex: 0,
-  };
-}
-
-/**
- * The tool as the card names it. Claude in Chrome sends bare tool names ("navigate", TF 5.13) so the card says Chrome, and the
- * agent browser's tools read "Browser", exactly as their transcript rows do.
- */
-export function requestVerb(request: PermissionRequest): string {
-  if (isChromeTool(request.toolName)) return 'Chrome';
-  if (isAgentBrowserTool(request.toolName)) return 'Browser';
-  return request.displayName ?? toolVerb(asToolItem(request));
-}
+// What a request is and what it names — the tool item, the verb, the target — is `@shared/permissionRequest`, the functions the
+// desktop's cards and both inboxes use (docs/REMOTE.md §7). Re-exported so this module stays the approvals' one import.
+export { asToolItem, requestTarget, requestVerb } from '@shared/permissionRequest';
 
 /**
  * The card's heading: the CLI's own title when it sent one, else the tool as the card names it — "Bash", "Edit", "Chrome".
@@ -54,13 +32,6 @@ export function requestDetail(request: PermissionRequest): string | undefined {
     request.decisionReason?.trim() ||
     (typeof input.description === 'string' ? input.description.trim() : '');
   return detail || undefined;
-}
-
-/** The mono target beside the verb: "9 files", the blocked path, or the call's own path, pattern, command or URL. */
-export function requestTarget(request: PermissionRequest, cwd?: string): string {
-  if (request.paths?.length) return plural(request.paths.length, 'file');
-  if (request.blockedPath) return relativePath(request.blockedPath, cwd);
-  return toolTarget(asToolItem(request), cwd);
 }
 
 /**

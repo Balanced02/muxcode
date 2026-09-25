@@ -13,7 +13,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { ButtonKey, ariaKeyShortcuts } from '../../ui/Kbd';
 import { Tooltip } from '../../ui/Tooltip';
 import { PermissionModeBadge, permissionModeBadge } from '../../session/PermissionModeBadge';
-import { KIND_LABEL, SECTION_LABEL, type InboxItem } from './inboxModel';
+import { KIND_LABEL, SECTION_LABEL, type InboxItem } from '@shared/inbox/model';
 import { BAR_TONE, CAPS_LABEL, KIND_TONE } from './inboxStyles';
 
 export interface DetailHeaderProps {

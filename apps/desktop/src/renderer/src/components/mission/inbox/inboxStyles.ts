@@ -5,7 +5,7 @@ import {
   CircleDot, CirclePlay, ClipboardList, GitCommitHorizontal, Hourglass, MessageCircleQuestion, OctagonAlert, type LucideIcon,
 } from 'lucide-react';
 import { toolIcon } from '../../session/chat/ToolCard';
-import type { InboxItem, InboxKind, InboxSection, RowTone } from './inboxModel';
+import type { InboxItem, InboxKind, InboxSection, RowTone } from '@shared/inbox/model';
 
 export const KIND_TONE: Record<InboxKind, RowTone> = {
   permission: 'warning', plan: 'purple', question: 'primary', limit: 'warning', error: 'error', review: 'purple', running: 'success',

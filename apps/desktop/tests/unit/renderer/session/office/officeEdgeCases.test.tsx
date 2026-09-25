@@ -8,7 +8,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AgentActivity } from '@shared/transcript/agentActivity';
 import type { BackgroundTask, WorkflowAgentView } from '@shared/transcript/background';
-import { buildAgentsView, type AgentNode, type AgentsScope, type ScreenModel } from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+import { buildAgentsView, type AgentNode, type AgentsScope, type ScreenModel } from '@shared/agents/viewModel';
 import {
   SCREEN_BAR_H, SCREEN_FOOT_H, SCREEN_H, SCREEN_ROW_H, SCREEN_ROWS, SCREEN_ROWS_GAP,
 } from '../../../../../src/renderer/src/components/session/agents/monitor/screenGeometry';

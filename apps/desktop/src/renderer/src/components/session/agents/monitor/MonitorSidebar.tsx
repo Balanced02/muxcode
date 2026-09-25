@@ -10,7 +10,7 @@ import type { AgentToolStatus } from '@shared/transcript/agentActivity';
 import { cn } from '../../../../lib/cn';
 import { Chip } from '../../../ui/Chip';
 import { Spinner } from '../../../ui/Spinner';
-import { agoText, formatAgentTokens, shownAgentType, testText, type AgentNode } from '../agentsViewModel';
+import { agoText, formatAgentTokens, shownAgentType, testText, type AgentNode } from '@shared/agents/viewModel';
 
 export interface MonitorSidebarProps {
   node: AgentNode;

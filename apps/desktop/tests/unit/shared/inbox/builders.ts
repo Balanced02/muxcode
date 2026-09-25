@@ -1,4 +1,4 @@
-// Placeholder builders for the Mission Control inbox tests (Harbor / Tempo, claude / claude-work / claude-ops, /Users/alex).
+// Placeholder builders for the inbox tests, the shared model's and Mission Control's (Harbor / Tempo, claude / claude-work / claude-ops, /Users/alex).
 import type {
   Account, AccountUsageState, Conversation, LiveSessionState, MissionStatus, PermissionRequest, Project, SessionSummary,
 } from '@shared/models';

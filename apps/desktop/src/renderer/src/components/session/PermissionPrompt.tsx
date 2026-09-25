@@ -6,9 +6,10 @@ import { useSessionChat } from './chat/SessionContext';
 import { PermissionCard } from './PermissionCard';
 import { QuestionCard } from './QuestionCard';
 import {
-  APPROVE_ASK, APPROVE_AUTO_ACCEPT, EXIT_PLAN_MODE, allowDecision, answersDecision, denyDecision, keepPlanningDecision, latestAssistantText,
-  questionsOf, skipQuestionsDecision,
+  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, answersDecision, denyDecision, keepPlanningDecision, skipQuestionsDecision,
 } from './permissionDecisions';
+import { EXIT_PLAN_MODE, questionsOf } from '@shared/permissionRequest';
+import { latestAssistantText } from '@shared/inbox/digest';
 
 export interface PermissionPromptProps {
   conversationId: string;

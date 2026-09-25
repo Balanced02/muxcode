@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LiveSessionState, SessionSummary } from '@shared/models';
 import { MissionControlView } from '../../../../src/renderer/src/components/mission/MissionControlView';
-import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxModel';
+import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxLayout';
 import { KEEP_PLANNING_MESSAGE } from '../../../../src/renderer/src/components/session/permissionDecisions';
 import { TooltipProvider } from '../../../../src/renderer/src/components/ui/Tooltip';
 import { api } from '../../../../src/renderer/src/lib/api';
@@ -18,7 +18,7 @@ import { useProjectsStore } from '../../../../src/renderer/src/state/projectsSto
 import { useSessionStore, type SessionEntry } from '../../../../src/renderer/src/state/sessionStore';
 import { useUsageStore } from '../../../../src/renderer/src/state/usageStore';
 import { installDomPolyfills } from '../switching/helpers';
-import { ACCOUNTS, USAGE, project, request, summary } from './builders';
+import { ACCOUNTS, USAGE, project, request, summary } from '../../shared/inbox/builders';
 
 const sleep = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 const arm = () => sleep(DECISION_ARM_MS + 80);

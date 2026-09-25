@@ -6,7 +6,7 @@
 import { Check, ChevronDown, ChevronUp, Plus } from 'lucide-react';
 import { cn } from '../../../../lib/cn';
 import { Tooltip } from '../../../ui/Tooltip';
-import type { AgentsScope, PhaseColumn as PhaseColumnModel } from '../agentsViewModel';
+import type { AgentsScope, PhaseColumn as PhaseColumnModel } from '@shared/agents/viewModel';
 import { AgentCard, CompactAgentCard, StandardAgentCard } from './AgentCard';
 import type { ColumnLayout, GraphDensity, GraphItem } from './graphLayout';
 

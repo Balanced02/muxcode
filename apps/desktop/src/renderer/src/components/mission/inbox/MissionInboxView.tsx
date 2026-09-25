@@ -25,23 +25,25 @@ import { useUsageStore } from '../../../state/usageStore';
 import { BackButton } from '../../layout/BackButton';
 import { SplitPane } from '../../layout/ResizablePanes';
 import { sessionAvailability } from '../../session/AvailabilityBanner';
-import { alwaysAllowLabel, questionsOf } from '../../session/permissionDecisions';
+import { editHunks } from '../../session/chat/toolInfo';
+import { alwaysAllowLabel } from '../../session/permissionDecisions';
+import { questionsOf } from '@shared/permissionRequest';
 import { Button } from '../../ui/Button';
 import { EmptyState, Skeleton } from '../../ui/Surfaces';
 import { MissionAlerts } from '../MissionAlerts';
 import { accountAlerts } from '../missionModel';
-import { todayEntries, type ClearedEntry } from './clearedLog';
+import { todayEntries, type ClearedEntry } from '@shared/inbox/cleared';
 import {
   archiveItem, cancelResume, clearedText, copyResumeCommand, dismissErrorItem, respondToItem, scheduleResume,
 } from './inboxActions';
 import { InboxContext, type CardHandle, type InboxContextValue, type QuestionInfo, type RowDescription } from './inboxContext';
 import { InboxDetail } from './InboxDetail';
 import { inboxKeyTarget, keyMapFor, legendFor, nativeEnterTarget, resolveKey, rowKeysFor, type InboxAction, type KeyBinding } from './inboxKeys';
+import { DECISION_ARM_MS, KEY_ECHO_MS, OPEN_DEBOUNCE_MS, inboxLayout } from './inboxLayout';
 import {
-  DECISION_ARM_MS, JUST_CLEARED_MS, KEY_ECHO_MS, OPEN_DEBOUNCE_MS, advanceTarget, afterDecision, cardIdentity, inboxLayout, isRequestKind,
-  itemAriaLabel, justCleared, navigationOrder, reconcileSelection, replyMode, rowLine, rowTime, sectionPosition, upNext, waitingLabel,
-  type InboxItem, type InboxModel,
-} from './inboxModel';
+  JUST_CLEARED_MS, advanceTarget, afterDecision, cardIdentity, isRequestKind, itemAriaLabel, justCleared, navigationOrder,
+  reconcileSelection, replyMode, rowLine, rowTime, sectionPosition, upNext, waitingLabel, type InboxItem, type InboxModel,
+} from '@shared/inbox/model';
 import { InboxQueue, optionId } from './InboxQueue';
 import { InboxZero } from './InboxZero';
 import type { KeyEchoState } from './KeyEcho';
@@ -135,11 +137,12 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
     const best = item.kind === 'limit' ? bestFor(item) : undefined;
     const cwd = item.summary.conversation.cwd;
     return {
-      line: rowLine(item, { now, cwd, alias: account?.alias, bestAlias: best?.alias }),
+      // The Myers line diff behind a proposed edit's "+12 −3" is the renderer's (the npm `diff` package packages/shared may not have).
+      line: rowLine(item, { now, cwd, alias: account?.alias, bestAlias: best?.alias, editHunks }),
       time: rowTime(item, now),
       projectName,
       account,
-      ariaLabel: itemAriaLabel(item, { projectName, accountAlias: account?.alias, now, cwd, bestAlias: best?.alias }),
+      ariaLabel: itemAriaLabel(item, { projectName, accountAlias: account?.alias, now, cwd, bestAlias: best?.alias, editHunks }),
       justTag: justCleared(cleared, item.conversationId, now),
     };
   }, [accountOf, projectOf, bestFor, now, cleared]);

@@ -5,9 +5,9 @@
 import { createContext, useContext } from 'react';
 import type { Account, AccountUsageState, Project } from '@shared/models';
 import type { PermissionDecision } from '../../../state/sessionStore';
-import type { ClearedEntry } from './clearedLog';
+import type { ClearedEntry } from '@shared/inbox/cleared';
 import type { InboxAction, KeyBinding } from './inboxKeys';
-import type { InboxItem } from './inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 import type { InboxRowProps } from './InboxRow';
 
 /** A card's answer to a key: true when it handled the action. */

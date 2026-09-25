@@ -5,12 +5,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Account } from '@shared/models';
 import { QuestionCard, useQuestionAnswers } from '../../../session/QuestionCard';
-import { answersDecision, questionsOf, skipQuestionsDecision } from '../../../session/permissionDecisions';
+import { answersDecision, skipQuestionsDecision } from '../../../session/permissionDecisions';
+import { questionsOf } from '@shared/permissionRequest';
 import type { PermissionDecision } from '../../../../state/sessionStore';
-import type { ClearedVerb } from '../clearedLog';
+import type { ClearedVerb } from '@shared/inbox/cleared';
 import { requestRecord } from '../inboxActions';
 import { useInbox } from '../inboxContext';
-import type { InboxItem } from '../inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 
 export function QuestionAction({ item, account }: { item: InboxItem; account?: Account }) {
   const inbox = useInbox();

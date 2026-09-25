@@ -5,7 +5,7 @@
 // on hardware graphics gets Office disabled with the probe's reason on the toggle and in Settings, and the tab shows Graph.
 // tests/unit/rendererChunks.test.ts reads this flag from source to switch on its three.js and asset checks.
 
-import type { OfficeSupport } from '../agentsViewModel';
+import type { OfficeSupport } from '@shared/agents/viewModel';
 import { officeSupport } from './webglSupport';
 
 /** The Office chunk (office/OfficeView.tsx and its scene) is built. */

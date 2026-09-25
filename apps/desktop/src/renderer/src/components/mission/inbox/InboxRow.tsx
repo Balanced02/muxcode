@@ -9,7 +9,7 @@ import { cn } from '../../../lib/cn';
 import { MINUS } from '../../../lib/format';
 import { AccountMonogram } from '../../ui/Account';
 import { Spinner } from '../../ui/Spinner';
-import type { InboxItem, RowLine } from './inboxModel';
+import type { InboxItem, RowLine } from '@shared/inbox/model';
 import { KIND_TONE, TILE_TONE, VERB_TONE, itemIcon } from './inboxStyles';
 
 export interface InboxRowProps {

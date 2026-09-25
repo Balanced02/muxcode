@@ -10,7 +10,7 @@ import { useMissionStore } from '../../../state/missionStore';
 import { useProjectsStore } from '../../../state/projectsStore';
 import { useSessionStore } from '../../../state/sessionStore';
 import { useUsageStore } from '../../../state/usageStore';
-import { buildInbox, type InboxModel } from './inboxModel';
+import { buildInbox, type InboxModel } from '@shared/inbox/model';
 
 export function useNowTick(intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());

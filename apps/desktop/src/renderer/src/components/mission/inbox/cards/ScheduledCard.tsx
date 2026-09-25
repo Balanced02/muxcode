@@ -5,7 +5,7 @@ import type { Account } from '@shared/models';
 import { formatResetTime } from '../../../../lib/format';
 import { useInbox } from '../inboxContext';
 import { glyphFor } from '../inboxKeys';
-import type { InboxItem } from '../inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 import { CardActions, CardButton, CardShell } from './CardShell';
 
 export function ScheduledCard({ item, account, best }: { item: InboxItem; account?: Account; best?: Account }) {

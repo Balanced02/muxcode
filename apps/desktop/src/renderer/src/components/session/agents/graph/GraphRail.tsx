@@ -8,7 +8,7 @@ import { Check, Plus } from 'lucide-react';
 import { useCallback, useEffect, useRef, type KeyboardEvent } from 'react';
 import { cn } from '../../../../lib/cn';
 import { ClaudeMark } from '../../../ui/Surfaces';
-import { lineText, type AgentNode, type AgentsScope } from '../agentsViewModel';
+import { lineText, type AgentNode, type AgentsScope } from '@shared/agents/viewModel';
 import { NodeMonogram, StateDot, agentStyle } from './agentVisuals';
 import type { GraphLayout } from './graphLayout';
 import { itemId } from './graphLayout';

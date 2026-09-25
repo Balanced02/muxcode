@@ -7,8 +7,8 @@ import { useState } from 'react';
 import { cn } from '../../../lib/cn';
 import { formatClock } from '../../../lib/format';
 import { Tooltip } from '../../ui/Tooltip';
-import type { ClearedEntry } from './clearedLog';
-import { CLEARED_VISIBLE, formatWaited } from './inboxModel';
+import type { ClearedEntry } from '@shared/inbox/cleared';
+import { CLEARED_VISIBLE, formatWaited } from '@shared/inbox/model';
 import { CAPS_LABEL, SECTION_DOT } from './inboxStyles';
 
 /** "4s ago" within the hour, else the clock time. */

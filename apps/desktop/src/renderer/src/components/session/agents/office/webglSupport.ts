@@ -4,7 +4,7 @@
 // decorative view), released at once with WEBGL_lose_context so the probe never holds a context the Office will need. When it
 // fails, Office is offered disabled with this reason and the tab falls back to Graph — never a blank canvas.
 
-import type { OfficeSupport } from '../agentsViewModel';
+import type { OfficeSupport } from '@shared/agents/viewModel';
 
 export const OFFICE_UNSUPPORTED = "Office needs WebGL 2 with hardware graphics, which isn't available here.";
 

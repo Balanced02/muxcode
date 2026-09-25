@@ -5,9 +5,7 @@
 // its pattern and the matches it returned, a command its output tail. Empty space stays empty.
 
 import { formatElapsed, plural } from '@shared/format';
-import {
-  agoText, formatAgentTokens, formatMSS, stateLabel, testText, toolKindOf, type LineIcon, type ScreenModel,
-} from '../agentsViewModel';
+import { agoText, formatAgentTokens, formatMSS, stateLabel, testText, toolKindOf, type LineIcon, type ScreenModel } from '@shared/agents/viewModel';
 
 export type ScreenRowKind = 'add' | 'del' | 'ctx' | 'hunk' | 'cmd' | 'out' | 'err' | 'text' | 'meta';
 

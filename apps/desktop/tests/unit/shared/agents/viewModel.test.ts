@@ -1,14 +1,14 @@
-// The Agents views' shared pure view model (DESIGN §6.1 "Agents view styles"; ARCHITECTURE §5.8 background work, §5.8e live
+// The Agents views' shared pure view model (the desktop's Graph and Office, the phone's wall) (DESIGN §6.1 "Agents view styles"; ARCHITECTURE §5.8 background work, §5.8e live
 // activity): scopes, the task × activity state combination, slot keys and colours, columns, connectors, timeline, lines and screens,
 // announcements and the effective-view rules. Placeholder data only (Harbor paths).
 import { describe, expect, it } from 'vitest';
 import type { AgentActivity, AgentCurrentTool } from '@shared/transcript/agentActivity';
 import type { BackgroundTask, WorkflowAgentView } from '@shared/transcript/background';
-import { AGENT_COLORS, agentColor, glowColor, standaloneColorIndexes } from '../../../../../src/renderer/src/components/session/agents/agentIdentity';
+import { AGENT_COLORS, agentColor, glowColor, standaloneColorIndexes } from '@shared/agents/identity';
 import {
   announce, buildAgentsView, countStates, formatAgentTokens, lineText, NOTHING_TO_DRAW, resolveAgentsView, stateCountItems, stateLabel, toolKindOf,
   type AgentsScope, type NodeState,
-} from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+} from '@shared/agents/viewModel';
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;

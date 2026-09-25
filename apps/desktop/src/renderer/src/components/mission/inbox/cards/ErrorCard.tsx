@@ -6,7 +6,7 @@ import { ArrowRightLeft, OctagonAlert, PlugZap, Reply, X } from 'lucide-react';
 import type { Account } from '@shared/models';
 import { useInbox } from '../inboxContext';
 import { glyphFor } from '../inboxKeys';
-import type { InboxItem } from '../inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 import { CardActions, CardButton, CardShell } from './CardShell';
 
 export function ErrorCard({ item, account, best, disconnected, limited }: {

@@ -5,7 +5,7 @@
 
 import { EDITABLE_SELECTOR, INLINE_LISTBOX_ATTR } from '../../../lib/shortcuts';
 import { MAX_OPTION_KEYS } from '../../session/QuestionCard';
-import type { InboxItem } from './inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 
 export type InboxAction =
   | 'next' | 'prev' | 'first' | 'last' | 'help' | 'open' | 'openItem'

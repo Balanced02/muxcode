@@ -5,8 +5,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MissionControlView } from '../../../../src/renderer/src/components/mission/MissionControlView';
 import {
-  accountAlerts, cardTime, groupMission, missionCounts, sessionsLine, worktreesLine,
+  accountAlerts, groupMission, missionCounts, sessionsLine, worktreesLine,
 } from '../../../../src/renderer/src/components/mission/missionModel';
+import { cardTime } from '@shared/transcript/mission';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
 import { account, flush, installDomPolyfills, limitedUsage, loadMockStores, project, summary } from './helpers';

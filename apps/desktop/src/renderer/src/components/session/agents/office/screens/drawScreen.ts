@@ -10,7 +10,7 @@
 // Colours come from the stage's dark --mux-* tokens (read once from the `.mux-stage` element, with constant fallbacks — the xterm
 // theme precedent), so the screens match the DOM around them in either app theme. Pure canvas 2D: no three, no React.
 
-import type { AgentNode, NodeTone, ScreenModel } from '../../agentsViewModel';
+import type { AgentNode, NodeTone, ScreenModel } from '@shared/agents/viewModel';
 import {
   SCREEN_BAR_H as BAR_H, SCREEN_FOOT_H as FOOT_H, SCREEN_H, SCREEN_ROW_H as ROW_H, SCREEN_ROWS, SCREEN_ROWS_GAP, SCREEN_W,
 } from '../../monitor/screenGeometry';

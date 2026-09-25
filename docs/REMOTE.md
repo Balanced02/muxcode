@@ -794,6 +794,16 @@ packages/shared/          extractions from the renderer, so the clients cannot d
                           `NativeSlashHints` parameter defaulting to the desktop's wording, not a second function.
                           `/effort` yields an `EffortChoice` (a level, `ultracode`, or the model's default), which each
                           client runs through its own ordered pick — the phone's is `effortPickSteps` (§3.2)
+  src/inbox/              Mission Control's inbox model, moved whole: `model.ts` (the sections, the kinds, oldest first by the
+                          real wait, the row text, where a decision moves to), `cleared.ts` (the cleared log's shape and day
+                          filter) and `digest.ts` (what Claude last said, "In this session"). The phone's deck runs the same
+                          functions, so the two clients cannot disagree about what needs the owner. Unlike the extractions
+                          above, the renderer imports these from `@shared` directly and re-exports nothing; the Myers line diff
+                          behind an Edit row's "+12 −3" is passed in (`RowContext.editHunks`) rather than depended on
+  src/permissionRequest.ts what a pending request is: which card answers it, the tool it names, its target — the one
+                          classification the Mac's cards, both inboxes and the phone's approvals use
+  src/agents/             the Agents views' view model (`viewModel.ts`), identity colours (`identity.ts`) and task facts
+                          (`tasks.ts`): the desktop's Graph and Office and the phone's wall draw the same nodes
 apps/desktop/src/main/remote/
   server.ts               the ws listener: bind/unbind, the address check, connId, the pre-handshake bytes, the WebSocket ping
   RemoteService.ts        listener lifecycle, both handshakes, the pairing window, the device registry, one session per connection

@@ -1,14 +1,17 @@
-// "Cleared today" (DESIGN §6.8 Inbox): the decisions made in Mission Control's inbox today, newest first. Main keeps no decision log,
-// so this is the renderer's own record (missionStore persists it in localStorage). Pure: parsing is lenient (a hand-edited or older
-// value drops the entries it cannot read), and every read filters to the local day, so yesterday falls away at midnight.
+// "Cleared today" (DESIGN §6.8 Inbox): the decisions made in an inbox today, newest first. Main keeps no decision log, so each client
+// keeps its own record — the desktop in the window's localStorage (missionStore), the phone in memory for as long as the app runs
+// (docs/REMOTE.md §7) — and each lists only what IT cleared. Pure: parsing is lenient (a hand-edited or older value drops the entries
+// it cannot read), and every read filters to the local day, so yesterday falls away at midnight.
 
 export type ClearedVerb =
   | 'Allowed' | 'Always allowed' | 'Allowed for this session' | 'Denied' | 'Denied with note' | 'Approved plan' | 'Kept planning'
-  | 'Answered' | 'Skipped' | 'Resume scheduled' | 'Dismissed' | 'Committed' | 'Archived' | 'Replied';
+  | 'Answered' | 'Skipped' | 'Resume scheduled' | 'Dismissed' | 'Committed' | 'Archived' | 'Replied'
+  /** The session moved to another account (the phone's limit card; the desktop records a continue as its handoff's own notice). */
+  | 'Continued';
 
 export const CLEARED_VERBS: readonly ClearedVerb[] = [
   'Allowed', 'Always allowed', 'Allowed for this session', 'Denied', 'Denied with note', 'Approved plan', 'Kept planning', 'Answered',
-  'Skipped', 'Resume scheduled', 'Dismissed', 'Committed', 'Archived', 'Replied',
+  'Skipped', 'Resume scheduled', 'Dismissed', 'Committed', 'Archived', 'Replied', 'Continued',
 ];
 
 export interface ClearedEntry {

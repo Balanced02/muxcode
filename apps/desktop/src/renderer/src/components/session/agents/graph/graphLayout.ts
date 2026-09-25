@@ -12,7 +12,7 @@
 // bigger: one tall strip in the middle of a wide canvas wastes the room the cards need. Lanes fill top to bottom, then the next
 // lane, so the order still reads down the column.
 
-import { isNodeDone, type AgentNode, type AgentsScope, type ConnectorState, type PhaseColumn } from '../agentsViewModel';
+import { isNodeDone, type AgentNode, type AgentsScope, type ConnectorState, type PhaseColumn } from '@shared/agents/viewModel';
 
 export type GraphDensity = 'full' | 'standard' | 'compact' | 'rail';
 /** How one card draws: the full card, the standard card's shorter monitor, or a one-line row. */

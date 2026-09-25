@@ -1,6 +1,7 @@
-// The one view model behind the Agents tab's Graph and Office views (DESIGN §6.1 "Agents view styles"; ARCHITECTURE §5.8 background
-// work, §5.8e live agent activity). Pure: no React, no api, no three — the Graph renders it in the DOM, the lazy Office chunk
-// paints it onto canvases, and both take the same nodes, lines and screens so the two views can never disagree about an agent.
+// The one view model behind every Agents view (DESIGN §6.1 "Agents view styles"; ARCHITECTURE §5.8 background work, §5.8e live agent
+// activity; docs/REMOTE.md §7). Pure: no React, no api, no three, no node — the desktop's Graph renders it in the DOM, its lazy Office
+// chunk paints it onto canvases, and the phone's Agents wall draws it as monitors, and all of them take the same nodes, lines and
+// screens so no two views can disagree about an agent.
 //
 // HONEST DATA ONLY. Every field below comes from `BackgroundTask` / `WorkflowAgentView` (the CLI's task frames, workflow progress and
 // on-disk journals) or from `AgentActivity` (the agents' own transcripts, §5.8e). The design samples also drew step counts, open
@@ -11,15 +12,15 @@
 // an agent died mid-call (a long Bash can rightly write nothing for minutes). So the task side always decides failure and endings,
 // and the fold only colours a node the task side still calls live.
 
-import { accountMonogram } from '@shared/accounts';
-import { formatElapsed, plural, timeAgo } from '@shared/format';
-import type { AgentsViewKind } from '@shared/models';
-import type { AgentActivity, AgentCurrentTool, AgentToolStatus } from '@shared/transcript/agentActivity';
-import type { BackgroundTask, BgStatus, WorkflowAgentView } from '@shared/transcript/background';
-import type { TestSummary } from '@shared/transcript/testSummary';
-import type { Hunk } from '@shared/transcript/tools';
-import { agentColor, slotColorIndex, standaloneColorIndexes } from './agentIdentity';
-import { canStopTask, elapsedMs, isTaskLive } from './agentsModel';
+import { accountMonogram } from '../accounts';
+import { formatElapsed, plural, timeAgo } from '../format';
+import type { AgentsViewKind } from '../models';
+import type { AgentActivity, AgentCurrentTool, AgentToolStatus } from '../transcript/agentActivity';
+import type { BackgroundTask, BgStatus, WorkflowAgentView } from '../transcript/background';
+import type { TestSummary } from '../transcript/testSummary';
+import type { Hunk } from '../transcript/tools';
+import { agentColor, slotColorIndex, standaloneColorIndexes } from './identity';
+import { canStopTask, elapsedMs, isTaskLive } from './tasks';
 
 // ---- states ---------------------------------------------------------------------------------------------------------------------
 

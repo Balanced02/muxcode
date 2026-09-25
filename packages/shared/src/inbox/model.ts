@@ -1,18 +1,23 @@
-// Mission Control inbox model (DESIGN §6.8 Inbox): every session sorted into Needs you / Ready to review / Running / Idle, the needs
-// sorted by urgency (a paused turn first, then limits, then errors; oldest first inside each), the row text, the "waiting 6m" age,
-// auto-advance after a decision and selection reconciliation when the list changes under it. Pure: no React, no stores, no DOM, and
-// `now` is always passed in. Every field it reads is a real one (SessionSummary, LiveSessionState, PermissionRequest.createdAt,
-// LimitBlock, AccountUsageState); what is unknown stays unknown (an age is never guessed).
+// The inbox model (DESIGN §6.8 Inbox): every session sorted into Needs you / Ready to review / Running / Idle, the needs sorted by urgency
+// (a paused turn first, then limits, then errors; oldest first inside each), the row text, the "waiting 6m" age, auto-advance after a
+// decision and selection reconciliation when the list changes under it.
+//
+// ONE model for both clients (docs/REMOTE.md §7): Mission Control's inbox on the Mac and the phone's Inbox deck classify, order and word
+// the same sessions with these functions, so the two can never disagree about what needs the owner or in what order. Only what one
+// client has and the other does not stays with it: the desktop's two-pane layout and key pacing (`mission/inbox/inboxLayout.ts`) and
+// its Myers line diff, which it passes in as `RowContext.editHunks`; the phone's deck (`apps/mobile/src/inbox/deck.ts`).
+//
+// Pure: no React, no stores, no DOM, no node, and `now` is always passed in. Every field it reads is a real one (SessionSummary,
+// LiveSessionState, PermissionRequest.createdAt, LimitBlock, AccountUsageState); what is unknown stays unknown (an age is never guessed).
 
-import type { Account, AccountUsageState, LimitBlock, LiveSessionState, PermissionRequest, SessionSummary } from '@shared/models';
-import { accountAvailability } from '@shared/accounts';
-import { formatClock } from '@shared/format';
-import { formatResetTime } from '../../../lib/format';
-import { cardTime } from '../missionModel';
-import { limitName } from '../../session/AvailabilityBanner';
-import { asToolItem, promptKind, questionsOf, requestTarget, requestVerb } from '../../session/permissionDecisions';
-import { EDIT_TOOLS, editHunks, patchStats } from '../../session/chat/toolInfo';
-import type { ClearedEntry } from './clearedLog';
+import { accountAvailability } from '../accounts';
+import { formatClock } from '../format';
+import type { Account, AccountUsageState, LimitBlock, LiveSessionState, PermissionRequest, SessionSummary } from '../models';
+import { asToolItem, promptKind, questionsOf, requestTarget, requestVerb } from '../permissionRequest';
+import { cardTime } from '../transcript/mission';
+import { EDIT_TOOLS, editHunks as sharedEditHunks, patchStats, type Hunk, type ToolItem } from '../transcript/tools';
+import { formatResetTime, limitName } from '../usage/format';
+import type { ClearedEntry } from './cleared';
 
 /** An error older than this is history, not a decision: it drops to Idle (its row still says the last turn failed). */
 export const ERROR_FRESH_MS = 24 * 3600_000;
@@ -24,14 +29,6 @@ export const IDLE_VISIBLE = 8;
 export const CLEARED_VISIBLE = 2;
 /** Above this many segments the progress strip becomes proportional. */
 export const PROGRESS_MAX_SEGMENTS = 24;
-/** Below this body width the inbox collapses to one pane (the main column floor is 520 px, DESIGN R2). */
-export const TWO_PANE_MIN = 820;
-/** A card must be on screen this long before a key can decide it (no one answers a card they have not seen). */
-export const DECISION_ARM_MS = 350;
-/** The selected session is opened (conversations.open) once the selection has settled this long. */
-export const OPEN_DEBOUNCE_MS = 120;
-/** How long the key echo stays up. */
-export const KEY_ECHO_MS = 2400;
 /** Tool calls in the "In this session" digest. */
 export const DIGEST_TOOLS = 5;
 
@@ -277,8 +274,13 @@ export interface RowContext {
   cwd?: string;
   /** The session account's alias. */
   alias?: string;
-  /** The best account to continue on (switcherStore bestSwitchTarget), for a limit. */
+  /** The best account to continue on (switcherStore bestSwitchTarget on the Mac, `usage.rankFor` on the phone), for a limit. */
   bestAlias?: string;
+  /**
+   * The line diff behind a proposed edit's "+12 −3". The desktop injects its Myers diff (the npm `diff` package packages/shared may
+   * not have); without it the whole-block `replacementDiff` counts the change, as every other dependency-free reader does.
+   */
+  editHunks?(item: ToolItem): Hunk[];
 }
 
 /** The row's second line, from real fields only (DESIGN §6.8 Inbox rows). */
@@ -291,7 +293,7 @@ export function rowLine(item: InboxItem, ctx: RowContext): RowLine {
       // The proposed edit's size, from the same hunks the card's diff shows (toolMeta reports nothing for a call still running).
       let stats: RowLine['stats'];
       if (EDIT_TOOLS.has(r.toolName)) {
-        const { additions, deletions } = patchStats(editHunks(asToolItem(r)));
+        const { additions, deletions } = patchStats((ctx.editHunks ?? sharedEditHunks)(asToolItem(r)));
         if (additions || deletions) stats = { add: additions, del: deletions };
       }
       return { verb: requestVerb(r), tone: 'warning', text: requestTarget(r, ctx.cwd), mono: true, stats };
@@ -351,7 +353,7 @@ export function justCleared(entries: readonly ClearedEntry[], id: string, now: n
 
 /** "Berth allocator overhaul, Harbor. Permission: npm run migrate:berths. waiting 6m. claude-work" */
 export function itemAriaLabel(item: InboxItem, o: { projectName: string; accountAlias?: string; now: number } & Omit<RowContext, 'now' | 'alias'>): string {
-  const line = rowLine(item, { now: o.now, cwd: o.cwd, alias: o.accountAlias, bestAlias: o.bestAlias });
+  const line = rowLine(item, { now: o.now, cwd: o.cwd, alias: o.accountAlias, bestAlias: o.bestAlias, ...(o.editHunks ? { editHunks: o.editHunks } : {}) });
   const waiting = item.section === 'needs' ? waitingLabel(item.since, o.now) : undefined;
   // The tool is part of what is asked ("Bash npm run migrate:berths"); every other verb repeats the kind.
   const detail = (item.kind === 'permission' && line.verb ? `${line.verb} ${line.text}` : line.text).trim();
@@ -453,11 +455,6 @@ export function progressSegments(cleared: number, open: number, justCount: numbe
     return { segments };
   }
   return { proportional: { donePct: ((cleared - just) / total) * 100, justPct: (just / total) * 100 } };
-}
-
-/** Two panes when there is room (jsdom measures 0: two panes). */
-export function inboxLayout(width: number): 'two' | 'one' {
-  return width === 0 || width >= TWO_PANE_MIN ? 'two' : 'one';
 }
 
 export type ReplyMode = 'denyNote' | 'planFeedback' | 'other' | 'none' | 'composer';

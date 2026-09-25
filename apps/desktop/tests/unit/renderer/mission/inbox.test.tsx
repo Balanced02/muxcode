@@ -10,7 +10,7 @@ vi.hoisted(() => {
 });
 
 import { MissionControlView } from '../../../../src/renderer/src/components/mission/MissionControlView';
-import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxModel';
+import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxLayout';
 import { DENY_MESSAGE } from '../../../../src/renderer/src/components/session/permissionDecisions';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { readLocation } from '../../../../src/renderer/src/lib/router';

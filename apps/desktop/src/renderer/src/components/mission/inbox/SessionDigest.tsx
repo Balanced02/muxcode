@@ -4,23 +4,17 @@
 
 import { Layers, ListChecks, RotateCw, type LucideIcon } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
-import type { ChatItem } from '@shared/chat';
+import { digestTools } from '@shared/inbox/digest';
 import type { TaskItem } from '@shared/models';
 import { cn } from '../../../lib/cn';
 import type { SessionEntry } from '../../../state/sessionStore';
 import { TaskChecklist } from '../../session/chat/TaskChecklist';
 import { TOOL_CARD_SURFACE, ToolSummaryCard } from '../../session/chat/ToolCard';
-import { TASK_TOOLS, type ToolItem } from '../../session/chat/toolInfo';
 import { Button } from '../../ui/Button';
 import { ButtonKey } from '../../ui/Kbd';
 import { Skeleton } from '../../ui/Surfaces';
-import { DIGEST_TOOLS, type InboxItem } from './inboxModel';
+import { DIGEST_TOOLS, type InboxItem } from '@shared/inbox/model';
 import { CAPS_LABEL } from './inboxStyles';
-
-/** Top-level tool calls, oldest first, without task bookkeeping and without the call the pending request is about. */
-export function digestTools(items: readonly ChatItem[], excludeToolUseId?: string): ToolItem[] {
-  return items.filter((i): i is ToolItem => i.kind === 'tool_use' && !i.parentToolUseId && !TASK_TOOLS.has(i.name) && i.toolUseId !== excludeToolUseId);
-}
 
 /**
  * One digest panel, titled inside its own frame as the sample draws it (title · count over a hairline, then the rows). The tool rows

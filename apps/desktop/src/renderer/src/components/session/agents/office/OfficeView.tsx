@@ -18,10 +18,11 @@
 
 import { Canvas, type RootState } from '@react-three/fiber';
 import {
-  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MutableRefObject, type RefObject,
+  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MutableRefObject,
+  type RefObject,
 } from 'react';
 import { useAgentsViewStore } from '../../../../state/agentsViewStore';
-import type { AgentNode, AgentsScope } from '../agentsViewModel';
+import type { AgentNode, AgentsScope } from '@shared/agents/viewModel';
 import { useElementSize } from '../useElementSize';
 import { useEscapeToClose } from '../useEscapeToClose';
 import { createHudStore, type HudStore } from './hud/hudStore';

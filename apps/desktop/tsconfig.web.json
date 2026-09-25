@@ -29,6 +29,9 @@
     "src/renderer/src/**/*",
     "../../packages/shared/src/**/*",
     "../../packages/protocol/src/**/*",
-    "tests/unit/renderer/**/*"
+    "tests/unit/renderer/**/*",
+    // The inbox builders are pure (@shared/models types only) and shared by the renderer's inbox tests and the shared model's own
+    // (tests/unit/shared/inbox), so both projects compile the one file.
+    "tests/unit/shared/inbox/builders.ts"
   ]
 }

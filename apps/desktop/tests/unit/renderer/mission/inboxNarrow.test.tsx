@@ -10,7 +10,7 @@ vi.hoisted(() => {
 });
 
 import { MissionControlView } from '../../../../src/renderer/src/components/mission/MissionControlView';
-import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxModel';
+import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxLayout';
 import { TooltipProvider } from '../../../../src/renderer/src/components/ui/Tooltip';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { readLocation } from '../../../../src/renderer/src/lib/router';

@@ -17,7 +17,7 @@ import { Button } from '../../../../ui/Button';
 import { IconButton } from '../../../../ui/IconButton';
 import { Kbd } from '../../../../ui/Kbd';
 import { Spinner } from '../../../../ui/Spinner';
-import { agoText, formatAgentTokens, lineText, testText, type AgentNode, type AgentsScope } from '../../agentsViewModel';
+import { agoText, formatAgentTokens, lineText, testText, type AgentNode, type AgentsScope } from '@shared/agents/viewModel';
 import { NodeMonogram, StateDot, StatePill, agentStyle } from '../../graph/agentVisuals';
 import { MonitorScreen } from '../../monitor/MonitorScreen';
 import { SCREEN_H, SCREEN_ROWS, SCREEN_W } from '../../monitor/screenGeometry';

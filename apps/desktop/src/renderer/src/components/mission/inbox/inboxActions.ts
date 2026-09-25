@@ -10,9 +10,9 @@ import { useMissionStore } from '../../../state/missionStore';
 import { useProjectsStore } from '../../../state/projectsStore';
 import { useSessionStore, type PermissionDecision } from '../../../state/sessionStore';
 import { archiveSession } from '../../sidebar/Sidebar';
-import { requestTarget, requestVerb } from '../../session/permissionDecisions';
-import type { ClearedEntry, ClearedVerb } from './clearedLog';
-import type { InboxItem } from './inboxModel';
+import { requestTarget, requestVerb } from '@shared/permissionRequest';
+import type { ClearedEntry, ClearedVerb } from '@shared/inbox/cleared';
+import type { InboxItem } from '@shared/inbox/model';
 
 /** Actions in flight, keyed `${action}:${conversationId}`: a second press while one runs does nothing. */
 const inFlight = new Set<string>();

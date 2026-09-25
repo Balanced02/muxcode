@@ -8,7 +8,7 @@
 //
 // Pure TypeScript: no React and no React Native, so every shape is unit-testable without a device.
 
-import { ASK_USER_QUESTION, askQuestions, type AskQuestion, sanitizeAnswers } from '@shared/askUserQuestion';
+import { sanitizeAnswers } from '@shared/askUserQuestion';
 import type { MuxApi } from '@shared/ipc';
 import type { PermissionRequest } from '@shared/models';
 import {
@@ -25,25 +25,14 @@ import type { ControlState } from '../session/controls';
 /** The desktop's own decision type, taken from the IPC contract rather than described again (renderer sessionStore does the same). */
 export type PermissionDecision = Parameters<MuxApi['conversations']['respondPermission']>[2];
 
-/** Answered with a plan card, not the generic prompt (PERMISSION_SPEC §C). */
-export const EXIT_PLAN_MODE = 'ExitPlanMode';
-
-export type ApprovalKind = 'tool' | 'plan' | 'question';
-
 /**
- * Which card a request gets. AskUserQuestion falls back to the ordinary card when its input carries no parseable question, exactly
- * as PermissionPrompt does — an unreadable question is still a tool call waiting for an answer.
+ * Which card a request gets, and the questions of a question card: `@shared/permissionRequest`'s `promptKind` and `questionsOf`, the
+ * very functions the desktop's PermissionPrompt and both inboxes classify with. AskUserQuestion falls back to the ordinary card when
+ * its input carries no parseable question — an unreadable question is still a tool call waiting for an answer.
  */
-export function approvalKind(request: PermissionRequest): ApprovalKind {
-  if (request.toolName === EXIT_PLAN_MODE) return 'plan';
-  if (request.toolName === ASK_USER_QUESTION && askQuestions(request.input)) return 'question';
-  return 'tool';
-}
-
-/** The questions of an AskUserQuestion request, or undefined when it has none this build can read. */
-export function approvalQuestions(request: PermissionRequest): AskQuestion[] | undefined {
-  return request.toolName === ASK_USER_QUESTION ? askQuestions(request.input) : undefined;
-}
+export {
+  EXIT_PLAN_MODE, promptKind as approvalKind, questionsOf as approvalQuestions, type PromptKind as ApprovalKind,
+} from '@shared/permissionRequest';
 
 /** What Claude is told when the owner denies. The renderer's own words, so a deny reads the same from either client. */
 export const DENY_MESSAGE = 'The user denied this tool use.';

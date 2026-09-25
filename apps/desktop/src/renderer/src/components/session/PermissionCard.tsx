@@ -15,9 +15,9 @@ import { Markdown } from '../ui/Markdown';
 import { TOOL_TARGET_TONE, TOOL_VERB_TONE, toolIcon } from './chat/ToolCard';
 import { EDIT_TOOLS, editHunks, hunksToPatch, inputOf, relativePath, toolTarget } from './chat/toolInfo';
 import {
-  APPROVE_ASK, APPROVE_AUTO_ACCEPT, EXIT_PLAN_MODE, allowDecision, alwaysAllowDecision, alwaysAllowLabel, asToolItem, denyDecision,
-  requestDetail, requestTarget, requestTitle, requestVerb,
+  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, denyDecision, requestDetail, requestTitle,
 } from './permissionDecisions';
+import { EXIT_PLAN_MODE, asToolItem, requestTarget, requestVerb } from '@shared/permissionRequest';
 
 /** A command preview is for reading, not for a heredoc of a whole file. */
 const COMMAND_PREVIEW_CHARS = 4_000;

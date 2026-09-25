@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LiveSessionState, SessionSummary } from '@shared/models';
 import { MissionControlView } from '../../../../src/renderer/src/components/mission/MissionControlView';
-import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxModel';
+import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxLayout';
 import { TooltipProvider } from '../../../../src/renderer/src/components/ui/Tooltip';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
@@ -15,7 +15,7 @@ import { useProjectsStore } from '../../../../src/renderer/src/state/projectsSto
 import { useSessionStore, type SessionEntry } from '../../../../src/renderer/src/state/sessionStore';
 import { useUsageStore } from '../../../../src/renderer/src/state/usageStore';
 import { installDomPolyfills } from '../switching/helpers';
-import { ACCOUNTS, USAGE, live, project, question, request, summary } from './builders';
+import { ACCOUNTS, USAGE, live, project, question, request, summary } from '../../shared/inbox/builders';
 
 const sleep = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 /**

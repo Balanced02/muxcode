@@ -2,7 +2,7 @@
 // then failures, then finished work; a seated agent keeps its seat; the agent being watched never loses its desk; the room holds
 // what the stage can show (at most eight) and lists the rest honestly — never an empty or fake desk.
 import { describe, expect, it } from 'vitest';
-import type { AgentNode, NodeState } from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+import type { AgentNode, NodeState } from '@shared/agents/viewModel';
 import {
   OFFICE_MAX_DESKS, assignSeats, deskCapacity, seatPriority,
 } from '../../../../../src/renderer/src/components/session/agents/office/officeSeats';

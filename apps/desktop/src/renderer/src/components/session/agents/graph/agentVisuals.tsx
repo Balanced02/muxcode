@@ -12,7 +12,7 @@ import { AccountMonogram, type MonogramSize } from '../../../ui/Account';
 import {
   formatAgentTokens, shownAgentType, stateCountItems, type ActivityLine, type AgentNode, type LineIcon, type NodeState, type NodeTone,
   type StateCountItem, type StateCounts,
-} from '../agentsViewModel';
+} from '@shared/agents/viewModel';
 
 export const LINE_ICON: Record<LineIcon, LucideIcon> = {
   edit: PenLine,

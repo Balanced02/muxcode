@@ -12,7 +12,7 @@ import { useBackgroundTasks } from '../../../state/backgroundStore';
 import { Button } from '../../ui/Button';
 import { Dialog } from '../../ui/Dialog';
 import { Spinner } from '../../ui/Spinner';
-import { isTaskLive } from '../agents/agentsModel';
+import { isTaskLive } from '@shared/agents/tasks';
 import { useSessionChat } from './SessionContext';
 import {
   AGENT_TOOLS, EDIT_TOOLS, TASK_TOOLS, parseMcpName, stripAnsi, structuredOf, toolErrorLine, toolMeta, toolTarget, toolVerb, type ToolItem,

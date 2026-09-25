@@ -2,7 +2,7 @@
 // every node state; the tag's honest meta (test counts only from the agent's own test summary); and the sentence that stands in
 // for the canvas.
 import { describe, expect, it } from 'vitest';
-import type { NodeState, ToolKind } from '../../../../../src/renderer/src/components/session/agents/agentsViewModel';
+import type { NodeState, ToolKind } from '@shared/agents/viewModel';
 import {
   deskPose, officeSummary, tagClock, tagLabel, tagMeta, type DeskPose,
 } from '../../../../../src/renderer/src/components/session/agents/office/officeModel';

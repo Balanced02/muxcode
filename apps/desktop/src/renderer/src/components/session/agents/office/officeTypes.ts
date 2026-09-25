@@ -2,7 +2,7 @@
 // may pull three.js into the entry bundle (tests/unit/rendererChunks.test.ts).
 
 import type { AccountLike } from '../../../ui/Account';
-import type { AgentsScope } from '../agentsViewModel';
+import type { AgentsScope } from '@shared/agents/viewModel';
 import type { TranscriptTarget } from '../AgentTranscriptDrawer';
 import type { MotionBudget } from '../useMotionBudget';
 

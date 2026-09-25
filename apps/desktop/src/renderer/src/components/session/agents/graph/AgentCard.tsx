@@ -7,7 +7,7 @@
 import { memo, useId } from 'react';
 import { formatElapsed } from '@shared/format';
 import { cn } from '../../../../lib/cn';
-import { agoText, lineText, type AgentNode, type ScreenModel } from '../agentsViewModel';
+import { agoText, lineText, type AgentNode, type ScreenModel } from '@shared/agents/viewModel';
 import { MonitorScreen } from '../monitor/MonitorScreen';
 import { ActivityLineView, NodeMonogram, StateDot, StatePill, agentStyle, footerParts, nodeMetaParts } from './agentVisuals';
 

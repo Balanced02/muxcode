@@ -5,7 +5,7 @@ import { useId, type ComponentType, type ReactNode } from 'react';
 import type { LucideProps } from 'lucide-react';
 import { cn } from '../../../../lib/cn';
 import { CARD_PADDING, CARD_SURFACE, DecisionButton, type DecisionButtonProps } from '../../../session/PermissionCard';
-import type { InboxKind, RowTone } from '../inboxModel';
+import type { InboxKind, RowTone } from '@shared/inbox/model';
 import { BAR_TONE } from '../inboxStyles';
 
 const ICON_TONE: Record<RowTone, string> = {

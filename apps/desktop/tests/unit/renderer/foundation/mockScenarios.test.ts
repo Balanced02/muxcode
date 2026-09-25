@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { accountAvailability } from '@shared/accounts';
 import { MOCK_SCENARIOS, createMockMux, isMockScenario } from '../../../../src/renderer/src/mock/mockMux';
-import { buildInbox } from '../../../../src/renderer/src/components/mission/inbox/inboxModel';
+import { buildInbox } from '@shared/inbox/model';
 
 const availability = async (mux: ReturnType<typeof createMockMux>) => {
   const [accounts, usage] = await Promise.all([mux.accounts.list(), mux.usage.getAll()]);

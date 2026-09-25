@@ -2,6 +2,7 @@ import { Hourglass, Unplug, X } from 'lucide-react';
 import { forwardRef, useState } from 'react';
 import type { Account, AccountUsageState, LimitBlock, LiveSessionState } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
+import { limitName } from '@shared/usage/format';
 import { formatDuration, formatResetTime } from '../../lib/format';
 import { IconButton } from '../ui/IconButton';
 import { useNow } from './chat/SessionContext';
@@ -11,15 +12,6 @@ export interface AvailabilityState {
   /** The block behind a limit (live session limit wins over the usage monitor's). */
   block?: LimitBlock;
   resetsAt?: number | null;
-}
-
-const LIMIT_NAME: Record<string, string> = {
-  five_hour: 'Session limit', seven_day: 'Weekly limit', seven_day_opus: 'Opus limit', seven_day_sonnet: 'Sonnet limit',
-};
-
-/** "Session limit", "Weekly limit", "Opus limit"…; "Usage limit" when the block (or its kind) is unknown. */
-export function limitName(block: LimitBlock | undefined): string {
-  return (block && LIMIT_NAME[block.kind]) ?? 'Usage limit';
 }
 
 /**

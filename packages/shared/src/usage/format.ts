@@ -3,7 +3,7 @@
 // Clock times use `en-US` in the runtime's local time zone by default. The `…With` variants and every `o` parameter take
 // `UsageFormatOptions`, so tests (and callers that need a fixed zone) get deterministic output.
 
-import type { UsageWindow } from '../models';
+import type { LimitBlock, UsageWindow } from '../models';
 import { effectiveUsedPct } from './classify';
 
 export interface UsageFormatOptions {
@@ -156,4 +156,16 @@ export function formatCompactUsage(windows: readonly UsageWindow[] | null | unde
     parts.push(`${short} ${formatPct(now === undefined ? w.usedPct : effectiveUsedPct(w, now))}`);
   }
   return parts.join(' · ');
+}
+
+const LIMIT_NAME: Readonly<Record<string, string>> = {
+  five_hour: 'Session limit', seven_day: 'Weekly limit', seven_day_opus: 'Opus limit', seven_day_sonnet: 'Sonnet limit',
+};
+
+/**
+ * "Session limit", "Weekly limit", "Opus limit"…; "Usage limit" when the block (or its kind) is unknown. The availability banner and
+ * the inbox on both clients name a limit with this one table.
+ */
+export function limitName(block: Pick<LimitBlock, 'kind'> | undefined): string {
+  return (block && LIMIT_NAME[block.kind]) ?? 'Usage limit';
 }

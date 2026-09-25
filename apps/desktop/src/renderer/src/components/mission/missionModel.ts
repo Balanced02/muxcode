@@ -104,39 +104,6 @@ function accountColorOf(accounts: readonly Account[], id: string | undefined): s
   return id ? accounts.find((a) => a.id === id)?.color : undefined;
 }
 
-const SEC = 1000;
-const MIN = 60 * SEC;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
-
-/**
- * Card time (C HnVxs): a running session shows how long its current step has run ("8s", "1m 12s", "1h 5m"); every other card how
- * long ago it was updated ("now", "6m", "2h", "1d", "Fri", "Sep 3").
- */
-export function cardTime(s: SessionSummary, now: number): string {
-  if (s.status === 'running') {
-    const since = Math.max(0, now - (s.activity?.at || s.conversation.updatedAt));
-    if (since < MIN) return `${Math.floor(since / SEC)}s`;
-    if (since < HOUR) {
-      const m = Math.floor(since / MIN);
-      const sec = Math.floor((since % MIN) / SEC);
-      return sec ? `${m}m ${sec}s` : `${m}m`;
-    }
-    const h = Math.floor(since / HOUR);
-    const m = Math.floor((since % HOUR) / MIN);
-    return m ? `${h}h ${m}m` : `${h}h`;
-  }
-  const ago = Math.max(0, now - s.conversation.updatedAt);
-  if (ago < 5 * SEC) return 'now';
-  if (ago < MIN) return `${Math.floor(ago / SEC)}s`;
-  if (ago < HOUR) return `${Math.floor(ago / MIN)}m`;
-  if (ago < DAY) return `${Math.floor(ago / HOUR)}h`;
-  if (ago < 2 * DAY) return '1d';
-  const d = new Date(s.conversation.updatedAt);
-  if (ago < 7 * DAY) return d.toLocaleDateString('en-US', { weekday: 'short' });
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
 export interface AccountAlert {
   accountId: string;
   text: string;

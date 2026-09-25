@@ -27,7 +27,7 @@ import {
 import type { GraphMouseWheel } from '@shared/models';
 import { cn } from '../../../../lib/cn';
 import { useAppStore } from '../../../../state/appStore';
-import type { AgentsScope, NodeTone } from '../agentsViewModel';
+import type { AgentsScope, NodeTone } from '@shared/agents/viewModel';
 import { AgentMonitorPanel } from '../monitor/AgentMonitorPanel';
 import { useElementSize } from '../useElementSize';
 import { useEscapeToClose } from '../useEscapeToClose';

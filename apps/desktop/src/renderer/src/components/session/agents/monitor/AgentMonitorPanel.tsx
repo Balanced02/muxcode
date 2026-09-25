@@ -16,7 +16,7 @@ import { SegmentedControl } from '../../../ui/Controls';
 import { DiffView } from '../../../ui/DiffView';
 import { IconButton } from '../../../ui/IconButton';
 import { Kbd } from '../../../ui/Kbd';
-import { agoText, formatAgentTokens, type AgentNode, type ScreenModel } from '../agentsViewModel';
+import { agoText, formatAgentTokens, type AgentNode, type ScreenModel } from '@shared/agents/viewModel';
 import { NodeMonogram, StatePill, agentStyle, nodeMetaParts } from '../graph/agentVisuals';
 import { AgentTranscriptBody } from './AgentTranscriptBody';
 import { hunksToPatch } from './hunksToPatch';

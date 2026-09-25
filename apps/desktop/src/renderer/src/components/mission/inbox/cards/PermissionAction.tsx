@@ -9,11 +9,11 @@ import { PermissionCard } from '../../../session/PermissionCard';
 import {
   APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, denyDecision, keepPlanningDecision,
 } from '../../../session/permissionDecisions';
-import type { ClearedVerb } from '../clearedLog';
+import type { ClearedVerb } from '@shared/inbox/cleared';
 import { requestRecord } from '../inboxActions';
 import { useInbox } from '../inboxContext';
 import { glyphFor } from '../inboxKeys';
-import type { InboxItem } from '../inboxModel';
+import type { InboxItem } from '@shared/inbox/model';
 
 export function alwaysVerb(label: string | undefined): ClearedVerb {
   return label && /for this session$/.test(label) ? 'Allowed for this session' : 'Always allowed';
