@@ -4142,7 +4142,10 @@ display's real scale; two measured facts decide how.
   size is not the size set (±1 px) more than `REASSERT_AFTER_MS` (150 ms) after that set was answered makes the driver set it again —
   checked on each cast frame and once more when the wait is over (a still page sends no further frame), at most once per 150 ms and at
   most 5 times in a row without a frame at the size (a page Chrome will not lay out at it is not set again for ever). Re-sending the same
-  set re-applies it (TF 5.14 [E]).
+  set re-applies it (TF 5.14 [E]). A cast frame at another size **within** those 150 ms is the layout from before the set landed and is
+  not drawn (acked; the check above and the prime follow): measured 2026-09-25 on Chrome 153, after a re-watch the first cast frame, 44
+  ms after the set was answered, showed the page at Chrome's own 1280 × 813 with 828 × 694 set, and drawn it was a frame of the
+  "screenshot look" (journey 20 step 12c, 2 runs in 18) (TF 5.14 [E]).
 - *Never a size on a crashed tab* (TF 5.14 [E]): `Emulation.setDeviceMetricsOverride` sent to a crashed tab kills Chrome's browser process
   (SIGSEGV) — every tab of the profile with it. While a tab is crashed (the driver's own `Inspector.targetCrashed`, or the session's
   word), a size is held, never sent as a set (a clear is harmless and still goes); the heal sends only its clear; the size meant is

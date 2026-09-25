@@ -605,12 +605,31 @@ export class TabDriver {
         return;
       }
     }
+    // A frame of the page at another size than the one just set, labelled as such: within REASSERT_AFTER_MS of the set it is the layout
+    // before the set landed, not the page's (TF 5.14 [E]: after a re-watch the first cast frame, 44 ms after the set was answered, showed
+    // the page at Chrome's own 1280×813 while 828×694 was set — journey 20 step 12c drew it, the "screenshot look" for a frame). Not drawn:
+    // checkLaidOut sets the size again if the page stays at another one, and the prime brings a frame. After that window whatever comes
+    // is drawn (a page Chrome will not lay out at the size still shows).
+    if (this.beforeSizeLanded(viewportWidth, viewportHeight)) {
+      this.lastCast = { width: viewportWidth, height: viewportHeight };
+      this.checkLaidOut();
+      this.schedulePrime();
+      return;
+    }
     this.host.frame(this, { data, width: size?.width ?? 0, height: size?.height ?? 0, captured: false, viewportWidth, viewportHeight });
     if (viewportWidth > 0 && viewportHeight > 0) {
       this.lastCast = { width: viewportWidth, height: viewportHeight };
       this.checkLaidOut();
     }
   };
+
+  /** A cast frame of the page at another size than the one this driver set, less than REASSERT_AFTER_MS after the set was answered. */
+  private beforeSizeLanded(width: number, height: number): boolean {
+    const o = this.override;
+    if (!o || width <= 0 || height <= 0 || typeof this.onWire !== 'object' || !sameSize(o, this.onWire)) return false;
+    if (Math.abs(width - o.width) <= 1 && Math.abs(height - o.height) <= 1) return false;
+    return this.now() - this.sizeAnsweredAt < REASSERT_AFTER_MS;
+  }
 
   /**
    * The last cast frame showed the page at another size than the one set, well after it was set (REASSERT_AFTER_MS): it is set again.

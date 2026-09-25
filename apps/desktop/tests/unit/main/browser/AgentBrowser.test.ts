@@ -1146,6 +1146,28 @@ describe('the in-app browser: a size change while a screenshot of the tab is in 
     expect(r.view().viewport).toEqual({ width: 1000, height: 700 });
   });
 
+  it('draws no frame of the page at another size in the first moments after a size is set (the layout before it landed); later it does', async () => {
+    // Measured on Chrome 153 (TF 5.14 [E]): after a re-watch the first cast frame, 44 ms after the set was answered, showed the page at
+    // Chrome's own 1280×813 while 828×694 was set; drawn, it was a frame of the "screenshot look" (journey 20 step 12c).
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    const drawn = () => r.frames.map((f) => `${f.viewportWidth}x${f.viewportHeight}`);
+    cdp.frame({ deviceWidth: 1280, deviceHeight: 813 });   // right after the set: the layout before it landed
+    await sleep(20);
+    expect(drawn()).toEqual([]);
+    expect(cdp.of('Page.screencastFrameAck')).toHaveLength(1);   // acked all the same
+    cdp.frame({ deviceWidth: 1000, deviceHeight: 700 });
+    await until(() => expect(drawn()).toEqual(['1000x700']));
+    await sleep(REASSERT_AFTER_MS + 30);
+    cdp.frame({ deviceWidth: 1280, deviceHeight: 813 });   // well after the set: what the page shows is drawn (and the size set again)
+    await until(() => expect(drawn()).toEqual(['1000x700', '1280x813']));
+    await until(() => expect(sizeWire(cdp)).toEqual(['1000x700', '1000x700']), 400);
+  });
+
   it('an agent screenshot waits for the viewer\'s own in flight, and the viewer takes none while the agent\'s runs (together they mis-size the page)', async () => {
     const r = await inApp();
     await r.run('open_tab', { url: 'https://harbor.example.com/' });

@@ -1921,7 +1921,10 @@ Chrome on their screen); its first run is the **A visible window** block below.
 - **Screencast mechanics.** A still page's first frame arrived 44 ms after `Page.startScreencast`; an idle page sends 0 frames a second (a
   screencast emits only when the compositor paints, so a still page needs a screenshot to show anything) [E]. The frame metadata's
   `deviceWidth` / `deviceHeight` are CSS px: 1800×1100 for a 3600×2200 frame [E]. Right after a resize, one frame of the OLD layout can
-  arrive labelled with the new size (2000×1270 labelled 1000×700) [E]. Calling `startScreencast` again with a new box does not reliably
+  arrive labelled with the new size (2000×1270 labelled 1000×700) [E]; and after a re-watch (the old sessions' clear, new sessions
+  attached, the surface's size set and answered, then the cast started) the first cast frame, 44 ms after the start, showed the page at
+  Chrome's own 1280×813, labelled 1280×813, with 828×694 set; the next frame, after the size was set again 150 ms later, was at 828×694
+  (journey 20 step 12c, 2 of 18 runs, 2026-09-25, Chrome 153) [E]. Calling `startScreencast` again with a new box does not reliably
   replace a frame already encoded at the old box; stop then start does [E]. Chrome sends the next frame only after `Page.screencastFrameAck`
   (the protocol's flow control) [I]. `captureScreenshot` takes 45–55 ms [E].
 - **A cast restarted just before a commit can go silent for good** (measured 2026-09-25, Chrome 153.0.8010.53 headless: raw CDP in a
