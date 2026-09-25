@@ -8,7 +8,7 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { Dialog, Locator, Page } from 'playwright-core';
 import { BROWSER_UPLOAD_PATHS_MESSAGE, hostPortPrefix, isLoopbackHost, siteOf, uploadPaths } from '@shared/browser';
-import { OWNER_ORIGIN_MS, type BrowserSession } from './BrowserSession';
+import { CRASHED_TAB, CRASHED_UNREACHABLE, OWNER_ORIGIN_MS, type BrowserSession } from './BrowserSession';
 import type { McpContent, McpTool, McpToolResult } from './mcpServer';
 
 export const SNAPSHOT_MAX_CHARS = 60_000;
@@ -90,8 +90,9 @@ function openDialogLine(session: BrowserSession, page: Page): string | undefined
   return entry.from === 'user' ? USER_DIALOG_LINE : dialogLine(entry.dialog);
 }
 
-/** "Page: <title> — <url>", plus an open dialog (the page can't be asked for its title while that shows). */
+/** "Page: <title> — <url>", plus an open dialog (the page can't be asked for its title while that shows), or its crash. */
 async function pageLine(session: BrowserSession, page: Page): Promise<string> {
+  if (session.crashedOf(page)) return `Page: ${page.url()}\n${CRASHED_TAB}`;
   const dialog = openDialogLine(session, page);
   const title = dialog ? '' : await page.title().catch(() => '');
   const lines = [`Page: ${title ? `${title} — ` : ''}${page.url()}`];
@@ -124,6 +125,25 @@ function webPage(session: BrowserSession): Page {
   if (!page || !siteOf(page.url())) throw new Error(OPEN_A_WEB_PAGE);
   return page;
 }
+
+/**
+ * A tab's page as the tools can drive it. Playwright's page for a tab whose renderer crashed stays dead even once the tab is back (TF 5.14
+ * [E]): while the tab is still crashed the agent is told what to do (CRASHED_TAB); once a reload or any page load brought it back, a
+ * live page for the same tab takes the dead one's place (BrowserSession.revive).
+ */
+async function alive(session: BrowserSession, page: Page): Promise<Page> {
+  if (!session.isDead(page)) return page;
+  if (session.crashedOf(page)) throw new Error(CRASHED_TAB);
+  const live = await session.revive(page);
+  if (!live) throw new Error(session.crashedOf(page) ? CRASHED_TAB : CRASHED_UNREACHABLE);
+  return live;
+}
+
+/** The session's current tab when it is a web page (webPage), as the tools can drive it (alive). */
+const livePage = (session: BrowserSession): Promise<Page> => alive(session, webPage(session));
+
+/** A crashed tab (its Playwright page heard it, and nothing has loaded there since): navigate brings it back (BrowserSession.recover). */
+const crashed = (session: BrowserSession, page: Page): boolean => session.isDead(page) && session.crashedOf(page);
 
 function refLocator(page: Page, ref: unknown): Locator {
   const r = str(ref).trim();
@@ -301,16 +321,30 @@ export const BROWSER_TOOLS: ToolDef[] = [
     onPage: (args) => !!navAction(args),
     async run(session, args) {
       const action = navAction(args);
+      const options = { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS } as const;
       if (action) {
-        const page = webPage(session);
-        const options = { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS } as const;
+        const tab = webPage(session);
+        if (crashed(session, tab)) {
+          // The page crashed: Chrome's own reload (or history step) brings the tab back, and the tools get a live page for it.
+          const page = await session.recover(tab, action as 'back' | 'forward' | 'reload');
+          await page.waitForLoadState('domcontentloaded', { timeout: NAVIGATION_TIMEOUT_MS }).catch(() => undefined);
+          return ok(await pageLine(session, page));
+        }
+        const page = await alive(session, tab);
         await withDialog(session, page, () => (action === 'back' ? page.goBack(options) : action === 'forward' ? page.goForward(options) : page.reload(options)));
         return ok(await pageLine(session, page));
       }
       if (!str(args.url)) throw new Error('Pass a url, or an action: back, forward or reload.');
       const url = webUrl(str(args.url));   // before a tab (or Chrome) opens for it
-      const page = await session.page();
-      await withDialog(session, page, () => page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS }));
+      const tab = await session.page();
+      if (crashed(session, tab)) {
+        // Opened straight from the crashed page (never a reload of it first: that could send a form again).
+        const page = await session.recover(tab, { url });
+        await page.waitForLoadState('domcontentloaded', { timeout: NAVIGATION_TIMEOUT_MS }).catch(() => undefined);
+        return ok(await pageLine(session, page));
+      }
+      const page = await alive(session, tab);
+      await withDialog(session, page, () => page.goto(url, options));
       return ok(await pageLine(session, page));
     },
   },
@@ -340,7 +374,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
       // Deliberately no `bringToFront()`: this makes the tab current for the SESSION, and every tool works on a tab that is neither
       // Chrome's active one nor in a visible window. Raising it would take the owner's focus mid-turn (§5.19).
       const page = session.selectTab(num(args.index) ?? -1);
-      return ok(await pageLine(session, page));
+      return ok(await pageLine(session, crashed(session, page) ? page : await alive(session, page).catch(() => page)));
     },
   },
   {
@@ -364,7 +398,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session) {
-      const page = webPage(session);
+      const page = await livePage(session);
       const snap = await page.ariaSnapshot({ mode: 'ai', timeout: ACTION_TIMEOUT_MS });
       const cut = snap.length > SNAPSHOT_MAX_CHARS ? `${snap.slice(0, SNAPSHOT_MAX_CHARS)}\n… (snapshot cut at ${SNAPSHOT_MAX_CHARS} characters)` : snap;
       return ok(await pageLine(session, page), '', cut);
@@ -386,7 +420,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       const button = str(args.button) as 'left' | 'right' | 'middle' | '';
       const modifiers = Array.isArray(args.modifiers) ? args.modifiers.filter((m): m is 'Alt' | 'Control' | 'Meta' | 'Shift' => ['Alt', 'Control', 'Meta', 'Shift'].includes(String(m))) : [];
       const target = refLocator(page, args.ref);
@@ -411,7 +445,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       const target = refLocator(page, args.ref);
       const value = str(args.text);
       if (args.slowly === true) {
@@ -439,7 +473,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       if (!str(args.key).trim()) throw new Error('A key is required.');
       const ended = await act(session, page, () => page.keyboard.press(str(args.key).trim()));
       return ok(`Pressed ${str(args.key).trim()}.`, ...ended);
@@ -457,7 +491,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       const values = Array.isArray(args.values) ? args.values.map(String) : [];
       if (!values.length) throw new Error('At least one value is required.');
       let picked: string[] = values;
@@ -475,7 +509,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       await refLocator(page, args.ref).hover({ timeout: ACTION_TIMEOUT_MS });
       return ok(`Hovered ${describe(args, str(args.ref))}.`, await pageLine(session, page));
     },
@@ -493,7 +527,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       if (str(args.ref)) {
         await refLocator(page, args.ref).scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT_MS });
         return ok(`Scrolled ${str(args.ref)} into view.`, await pageLine(session, page));
@@ -511,7 +545,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       // CSS pixels always: a headless Chrome renders at the Mac's display scale (chrome.ts), and a 1000×700 page would otherwise come
       // back as 2000×1400 (TF 5.14 [E]).
       // Never alongside a screenshot of the in-app browser's own (BrowserSession.agentScreenshot): together they leave the page's size wrong.
@@ -534,7 +568,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       const seconds = Math.min(Math.max(num(args.seconds) ?? 0, 0), MAX_WAIT_S);
       if (str(args.text)) {
         await page.getByText(str(args.text)).first().waitFor({ state: 'visible', timeout: (seconds || 10) * 1000 });
@@ -557,7 +591,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       if (!str(args.expression).trim()) throw new Error('An expression is required.');
       let value: unknown;
       await withDialog(session, page, async () => {
@@ -587,7 +621,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args) {
-      const page = webPage(session);
+      const page = await livePage(session);
       const entries = session.consoleOf(page).filter((e) => args.onlyErrors !== true || e.type === 'error');
       if (!entries.length) return ok(args.onlyErrors === true ? 'No errors.' : 'No console messages.', await pageLine(session, page));
       return ok(...entries.map((e) => `[${e.type}] ${e.text}${e.location ? ` (${e.location})` : ''}`), '', await pageLine(session, page));
@@ -605,7 +639,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     siteFor: pageSite,
     onPage,
     async run(session, args, ctx) {
-      const page = webPage(session);
+      const page = await livePage(session);
       // The same reading as the permission card (§5.19): a path it could not show is never uploaded.
       const paths = uploadPaths(args.paths);
       if (!paths) throw new Error(BROWSER_UPLOAD_PATHS_MESSAGE);
@@ -690,8 +724,10 @@ export async function runBrowserTool(session: BrowserSession, tool: string, args
       }
       result = await def.run(session, args, ctx);
     } catch (e) {
-      const message = e instanceof Error ? e.message.split('\n')[0]!.replace(/^[a-zA-Z.]+: /, '') : String(e);
       const page = session.currentPage();
+      const raw = e instanceof Error ? e.message.split('\n')[0]!.replace(/^[a-zA-Z.]+: /, '') : String(e);
+      // The page crashed under the call (Playwright: "Target crashed", "Page crashed"): what to do about it, not Playwright's words.
+      const message = page && session.crashedOf(page) && /crash/i.test(raw) ? CRASHED_TAB : raw;
       const dialog = page && message !== USER_DIALOG_REFUSED && message !== USER_LEAVE_REFUSED ? openDialogLine(session, page) : undefined;
       result = { content: [text(dialog ? `${message}\n${dialog}` : message)], isError: true };
     }
@@ -699,11 +735,13 @@ export async function runBrowserTool(session: BrowserSession, tool: string, args
     // the content is dropped and the agent asked to call again (the site check then runs on the new page). The owner's toolbar says so
     // itself (navMark); a link they clicked does not, so a tab they touched just before or during the call that ends on another site
     // counts too (their click's navigation can commit after the call's site check ran).
-    const siteNow = onTab && !onTab.isClosed() ? siteOf(onTab.url()) : undefined;
-    const ownerMoved = !!onTab && (session.ownerNavigatedSince(onTab, navMark)
-      || (siteNow !== siteAtStart && session.ownerTouchedSince(onTab, startedAt - OWNER_ORIGIN_MS)));
-    if (CONTENT_TOOLS.has(tool) && onTab && ownerMoved) {
-      result = ok(navigatedMidCall(onTab.isClosed() ? 'closed' : onTab.url()));
+    // A crashed tab brought back during the call has a new page (BrowserSession.revive): the same tab, so the guard reads that one.
+    const tabNow = onTab ? session.latest(onTab) : undefined;
+    const siteNow = tabNow && !tabNow.isClosed() ? siteOf(tabNow.url()) : undefined;
+    const ownerMoved = !!tabNow && (session.ownerNavigatedSince(tabNow, navMark)
+      || (siteNow !== siteAtStart && session.ownerTouchedSince(tabNow, startedAt - OWNER_ORIGIN_MS)));
+    if (CONTENT_TOOLS.has(tool) && tabNow && ownerMoved) {
+      result = ok(navigatedMidCall(tabNow.isClosed() ? 'closed' : tabNow.url()));
     }
     return withNotices(session, result);
   } finally {

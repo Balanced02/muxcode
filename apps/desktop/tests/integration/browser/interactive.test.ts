@@ -16,7 +16,7 @@ import type { BrowserActivity, BrowserCursor, BrowserFrame, BrowserInputEvent, B
 import { AgentBrowser, type AgentBrowserOptions } from '../../../src/main/browser/AgentBrowser';
 import { BrowserProfiles, type BrowserProfilesFile } from '../../../src/main/browser/BrowserProfiles';
 import { runBrowserTool, USER_STAYED } from '../../../src/main/browser/browserTools';
-import { USER_TAB_CLOSE_REFUSED } from '../../../src/main/browser/BrowserSession';
+import { CRASHED_TAB, USER_TAB_CLOSE_REFUSED } from '../../../src/main/browser/BrowserSession';
 import type { CdpLike } from '../../../src/main/browser/TabDriver';
 import { VIEWPORT_DEBOUNCE_MS } from '../../../src/main/browser/Viewer';
 import { findChrome } from '../../../src/main/browser/chrome';
@@ -1042,16 +1042,16 @@ describe.skipIf(skip)('the in-app browser on the installed Chrome (headless, dis
       await frameAfter(r, n, 10_000);
       await vi.waitFor(() => expect(r.lastView().tabs[0]).toMatchObject({ url: `${base}/tides`, title: 'Tides', loading: false }), { timeout: 10_000 });
       await vi.waitFor(() => expect(r.frames.at(-1)).toMatchObject({ viewportWidth: 1100, viewportHeight: 750 }), { timeout: 5_000 });
-      // The screencast itself is live again, not just one frame: the page's next paints come through. (Playwright's page stays dead
-      // after a crash, so the paint is made over a DevTools session of its own.)
-      const painter = await page.context().newCDPSession(page);
+      // The screencast itself is live again, not just one frame: the page's next paints come through. They are made through Playwright:
+      // its page for the tab died with the renderer, and a live one for the same tab has taken its place (BrowserSession.revive).
+      await vi.waitFor(() => expect(r.page()).not.toBe(page), { timeout: 5_000 });
+      const live = r.page();
       for (const colour of ['rgb(200, 30, 30)', 'rgb(30, 200, 30)', 'rgb(30, 30, 200)']) {
         await sleep(300);
         const before = r.frames.length;
-        await painter.send('Runtime.evaluate', { expression: `document.body.style.background = '${colour}'` });
+        await live.evaluate(`document.body.style.background = '${colour}'`);
         await frameAfter(r, before, 3_000);
       }
-      await painter.detach().catch(() => undefined);
 
     } finally {
       await r.dispose();
@@ -1078,15 +1078,106 @@ describe.skipIf(skip)('the in-app browser on the installed Chrome (headless, dis
       await r.browser.navigate(r.conv, tabId, { kind: 'reload' });
       await vi.waitFor(() => expect(r.views.at(-1)!.tabs[0]!.crashed).toBeUndefined(), { timeout: 10_000 });
       await frameAfter(r, n, 10_000);
-      const painter = await page.context().newCDPSession(page);
+      await vi.waitFor(() => expect(session.latest(page)).not.toBe(page), { timeout: 5_000 });
+      const live = session.latest(page);
+      expect(session.tabIdOf(live)).toBe(tabId);
       for (const colour of ['rgb(200, 30, 30)', 'rgb(30, 200, 30)']) {
         await sleep(300);
         const before = r.frames.length;
-        await painter.send('Runtime.evaluate', { expression: `document.body.style.background = '${colour}'` });
+        await live.evaluate(`document.body.style.background = '${colour}'`);
         await frameAfter(r, before, 3_000);
       }
       expect(r.frames.at(-1)).toMatchObject({ tabId, viewportWidth: 1000, viewportHeight: 700 });
-      await painter.detach().catch(() => undefined);
+    } finally {
+      await r.dispose();
+    }
+  }, 120_000);
+
+  it('a crashed tab stays usable by the agent: its tools say what to do while it is crashed, work again once the owner reloads it (same tab, opener and place), and navigate brings it back itself', async (ctx) => {
+    if (!chrome.found || chrome.tooOld) ctx.skip();
+    const r = await rig('Harbor crash agent');
+    try {
+      const session = r.browser.session(r.conv, r.lastView().profileId!);
+      const run = (tool: string, args: Record<string, unknown> = {}) => runBrowserTool(session, tool, args);
+      const text = (res: { content: { type: string; text?: string }[] }) => res.content.map((c) => c.text ?? '').join('\n');
+      const crash = async (page: Page) => {
+        const raw = await page.context().newCDPSession(page);
+        void raw.send('Page.crash').catch(() => undefined);   // never answered: the renderer is gone
+        await vi.waitFor(() => expect(session.crashedOf(page)).toBe(true), { timeout: 5_000 });
+        void raw.detach().catch(() => undefined);
+      };
+      await run('navigate', { url: `${base}/tides` });
+      await run('open_tab', { url: `${base}/moorings` });
+      const owners = await r.browser.openUserTab(r.conv, `${base}/`);
+      r.browser.setViewport(r.conv, 'surface-1', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+      await r.browser.watch(r.conv);
+      const ids = session.openPages().map((p) => session.tabIdOf(p));
+      expect(ids).toHaveLength(3);
+      const [tidesId, mooringsId] = ids as [string, string, string];
+      expect(ids[2]).toBe(owners.id);
+
+      // The agent's first tab crashes. Its page tools say what happened and what to do, rather than Playwright's "Target crashed".
+      const tides = session.openPages()[0]!;
+      await crash(tides);
+      await run('tabs');   // the owner opened a tab: the numbers are listed again first
+      expect(text(await run('select_tab', { index: 0 }))).toContain('The page in this tab crashed');
+      const whileCrashed = await run('snapshot');
+      expect(whileCrashed.isError).toBe(true);
+      expect(text(whileCrashed)).toBe(CRASHED_TAB);
+
+      // The owner reloads it in MuxCode: the tab is back, and so are the agent's tools on it — the same tab, in the same place.
+      await r.browser.navigate(r.conv, tidesId, { kind: 'reload' });
+      await vi.waitFor(() => expect(r.lastView().tabs.find((t) => t.id === tidesId)!.crashed).toBeUndefined(), { timeout: 10_000 });
+      // Without waiting for the agent: the tab's page is replaced by a live one as soon as the tab is back.
+      await vi.waitFor(() => expect(session.pageById(tidesId)).not.toBe(tides), { timeout: 5_000 });
+      const snap = await run('snapshot');
+      expect(snap.isError).toBeUndefined();
+      expect(text(snap)).toContain('heading "Tides"');
+      expect(text(await run('evaluate', { expression: 'document.title' }))).toContain('"Tides"');
+      expect(session.openPages().map((p) => session.tabIdOf(p))).toEqual(ids);
+      expect(session.openPages().map((p) => session.openedByOf(p))).toEqual(['agent', 'agent', 'user']);
+      expect(session.tabIdOf(session.currentPage()!)).toBe(tidesId);
+      expect(r.lastView().tabs.map((t) => [t.id, t.openedBy])).toEqual([[tidesId, 'agent'], [mooringsId, 'agent'], [owners.id, 'user']]);
+      // The viewer's driver carried on under the new page (the owner's reload made the tab the viewed one): the page's paints, made by
+      // the agent's own tools now, reach the surface.
+      expect(r.lastView().viewedTabId).toBe(tidesId);
+      for (const colour of ['rgb(200, 30, 30)', 'rgb(30, 200, 30)']) {
+        await sleep(300);
+        const before = r.frames.length;
+        await run('evaluate', { expression: `document.body.style.background = '${colour}'` });
+        await frameAfter(r, before, 3_000);
+      }
+      expect(r.frames.at(-1)).toMatchObject({ tabId: tidesId, viewportWidth: 1000, viewportHeight: 700 });
+      // Its history survived (the same Chrome tab, not a new one): Back goes to the page before.
+      expect(text(await run('navigate', { action: 'back' }))).toContain('about:blank');
+      await run('navigate', { url: `${base}/tides` });
+
+      // The owner's tab crashes and nobody reloads it: the agent's navigate brings it back itself, and it stays the owner's.
+      const owner = session.pageById(owners.id)!;
+      await crash(owner);
+      await run('tabs');
+      await run('select_tab', { index: 2 });
+      const reloaded = await run('navigate', { action: 'reload' });
+      expect(reloaded.isError).toBeUndefined();
+      expect(text(reloaded)).toContain('Harbor desk');
+      expect(text(await run('snapshot'))).toContain('textbox');
+      expect(session.openedByOf(session.pageById(owners.id)!)).toBe('user');
+      expect(session.openPages().map((p) => session.tabIdOf(p))).toEqual(ids);
+
+      // A crashed tab navigated to a URL goes straight there (no reload of the crashed page first).
+      const moorings = session.pageById(mooringsId)!;
+      await run('select_tab', { index: 1 });
+      await crash(moorings);
+      const away = await run('navigate', { url: `${base}/tides` });
+      expect(away.isError).toBeUndefined();
+      expect(text(away)).toContain(`Tides — ${base}/tides`);
+      expect(session.tabIdOf(session.currentPage()!)).toBe(mooringsId);
+
+      // The owner closes a crashed tab: it closes (Playwright's beforeunload close would ask the dead page, and close nothing).
+      const again = session.pageById(mooringsId)!;
+      await crash(again);
+      await r.browser.closeUserTab(r.conv, mooringsId);
+      await vi.waitFor(() => expect(session.openPages().map((p) => session.tabIdOf(p))).toEqual([tidesId, owners.id]), { timeout: 5_000 });
     } finally {
       await r.dispose();
     }

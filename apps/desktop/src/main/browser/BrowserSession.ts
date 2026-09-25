@@ -35,6 +35,10 @@ export interface BrowserSessionHost {
   context(): Promise<BrowserContext>;
   /** Tabs opened or closed ('tabs'), the agent's tab changed ('current'), a tool / prompt changed ('state'), a page navigated ('nav'). */
   changed(kind: SessionChange, page?: Page): void;
+  /** A tab's Playwright page was replaced by a live one for the same target (revive): the viewer's driver carries on under the new one. */
+  replaced?(old: Page, fresh: Page): void;
+  /** Test seam: a live Playwright page for a crashed tab that is back (default reattachPage). */
+  reattach?(page: Page): Promise<Page>;
   /** A new tab, before anything loads in it: the viewer attaches and sizes it, so its first paint is already at the viewer's size. */
   prepareTab?(page: Page, targetId: string): Promise<void>;
   /** The tab the owner is viewing in MuxCode (undefined while nobody watches). */
@@ -53,8 +57,16 @@ const NOTICES_MAX = 5;
 export const OWNER_ORIGIN_MS = 3_000;
 /** How long Chrome gets to hand back the tab `Target.createTarget` just made before opening a tab gives up. */
 const TAB_OPEN_MS = 15_000;
+/** How long Playwright gets to report the live page for a crashed tab that is back (measured on Chrome 153: 3–45 ms). */
+const REATTACH_MS = 5_000;
+/** How long a crashed tab gets to come back after its navigation is sent (Inspector.targetReloadedAfterCrash). */
+const RECOVER_MS = 10_000;
 
 export const RELEASED = 'This session no longer uses this browser profile.';
+/** A page tool on a tab whose page crashed and has not been loaded again (recover brings it back). */
+export const CRASHED_TAB = 'The page in this tab crashed (Chrome\'s “Aw, Snap!”), so it can\'t be read or used. Reload it with navigate (action: reload), open another page in it with navigate (url), or use another tab.';
+/** A crashed tab that is back, which the browser tools could not reconnect to (reattachPage failed). */
+export const CRASHED_UNREACHABLE = 'This tab\'s page crashed earlier and the browser tools can\'t reconnect to it. Open the page in a new tab with open_tab (url).';
 /** The agent's close_tab on a tab the owner opened: theirs to close. */
 export const USER_TAB_CLOSE_REFUSED = 'That tab was opened by the user; ask them before closing it.';
 export const NOTICE_TABS = 'Note: the user opened or closed tabs; tab numbers may have changed.';
@@ -81,6 +93,87 @@ export async function targetIdOf(context: BrowserContext, page: Page): Promise<s
     void cdp.detach().catch(() => undefined);
   }
 }
+
+interface PlaywrightInternals {
+  /** Playwright's browser-level (root) DevTools session. */
+  root: { send(method: string, params?: object): Promise<unknown> };
+  /** Playwright's own session on the page's target. */
+  sessionId: string;
+  targetId: string;
+}
+
+/**
+ * The server-side objects behind a client `Page` of the in-process playwright-core (pinned at 1.63.0: `Connection.toImpl`, the chromium
+ * `CRPage` delegate, its main frame session and its browser's root session). Private API, so every field is checked: undefined when any is
+ * not there (another playwright-core), and nothing is touched.
+ */
+function playwrightInternals(page: Page): PlaywrightInternals | undefined {
+  try {
+    type Cr = { _targetId?: unknown; _mainFrameSession?: { _client?: { _sessionId?: unknown } }; _browserContext?: { _browser?: { _session?: { send?: unknown } } } };
+    const connection = (page as unknown as { _connection?: { toImpl?: (o: unknown) => { delegate?: Cr } | undefined } })._connection;
+    const cr = connection?.toImpl?.(page)?.delegate;
+    const targetId = cr?._targetId;
+    const sessionId = cr?._mainFrameSession?._client?._sessionId;
+    const root = cr?._browserContext?._browser?._session;
+    if (typeof targetId !== 'string' || typeof sessionId !== 'string' || !root || typeof root.send !== 'function') return undefined;
+    return { root: root as PlaywrightInternals['root'], sessionId, targetId };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A live Playwright page for a tab whose renderer crashed and that a navigation has brought back since (a reload, the owner's or the
+ * agent's). Playwright marks a page's DevTools session crashed for good when its renderer dies, so every call on that `Page` fails ("Target
+ * crashed") even once the tab shows a page again — and it makes a `Page` only when its browser-level session attaches to a target, which
+ * its public API never does again for one it holds (measured on Chrome 153 with playwright-core 1.63, TF 5.14 [E]). So Playwright's own
+ * session is detached from the target and attached again: Playwright closes the dead page and reports a new one for the SAME target —
+ * the same tab id, history and document (3–45 ms). Nothing is activated. Rejects, having detached nothing, when playwright-core's
+ * internals are not what this was written against.
+ */
+export async function reattachPage(page: Page): Promise<Page> {
+  const internals = playwrightInternals(page);
+  if (!internals) throw new Error('This playwright-core cannot reconnect to a tab.');
+  const context = page.context();
+  let onPage: ((p: Page) => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const found = new Promise<Page>((resolve, reject) => {
+    onPage = (p: Page) => {
+      void targetIdOf(context, p).then((id) => {
+        if (id === internals.targetId) resolve(p);
+      });
+    };
+    context.on('page', onPage);
+    timer = setTimeout(() => reject(new Error('Chrome did not hand the tab back.')), REATTACH_MS);
+  });
+  found.catch(() => undefined);
+  try {
+    // Playwright hears its session go (Target.detachedFromTarget) and closes the dead page; only then may it attach again (one page per
+    // target, or it asserts).
+    const closed = page.isClosed() ? Promise.resolve() : new Promise<void>((resolve) => page.once('close', () => resolve()));
+    await internals.root.send('Target.detachFromTarget', { sessionId: internals.sessionId });
+    await Promise.race([closed, found.then(() => undefined, () => undefined)]);
+    await internals.root.send('Target.attachToTarget', { targetId: internals.targetId, flatten: true });
+    return await found;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (onPage) context.off('page', onPage);
+  }
+}
+
+const within = <T>(p: Promise<T>, ms: number): Promise<T | undefined> => new Promise((resolve) => {
+  const t = setTimeout(() => resolve(undefined), ms);
+  p.then((v) => {
+    clearTimeout(t);
+    resolve(v);
+  }, () => {
+    clearTimeout(t);
+    resolve(undefined);
+  });
+});
+
+/** How the agent's navigate brings a crashed tab back (recover). */
+export type RecoverHow = 'reload' | 'back' | 'forward' | { url: string };
 
 /**
  * A new tab that does not bring Chrome forward.
@@ -143,6 +236,14 @@ export class BrowserSession {
   private readonly ownerClosing = new WeakSet<Page>();
   /** Tabs whose renderer crashed ("Aw, Snap!"), until a page loads there again. */
   private readonly crashedPages = new WeakSet<Page>();
+  /** Playwright pages that heard their renderer crash: unusable for good, even once the tab is back (reattachPage replaces them). */
+  private readonly dead = new WeakSet<Page>();
+  /** Revivals in flight, by the dead page (one at a time per tab). */
+  private readonly reviving = new Map<Page, Promise<Page | undefined>>();
+  /** Dead pages being swapped for a live one: still the tab (openPages keeps them) though Playwright closed them. */
+  private readonly replacing = new WeakSet<Page>();
+  /** A revived tab's new page, by its old one (a call that started on the old page ends on the new one). */
+  private readonly successors = new WeakMap<Page, Page>();
   /** How the owner answered each dialog they answered in MuxCode (true: OK / Leave), for the agent action that waited on it. */
   private readonly ownerAnswers = new WeakMap<Dialog, boolean>();
   /** The owner closed the agent's tab: the agent has no current tab until it opens or selects one (never a silent fallback). */
@@ -170,9 +271,9 @@ export class BrowserSession {
     return this.openPages().length;
   }
 
-  /** The session's open tabs, in the agent's numbering. */
+  /** The session's open tabs, in the agent's numbering (a crashed tab whose page is being replaced counts: the tab is still there). */
   openPages(): Page[] {
-    return this.pages.filter((p) => !p.isClosed());
+    return this.pages.filter((p) => !p.isClosed() || this.replacing.has(p));
   }
 
   tabIdOf(page: Page): string | undefined {
@@ -198,7 +299,7 @@ export class BrowserSession {
    */
   currentPage(): Page | undefined {
     if (this.lostByOwner) return undefined;
-    if (this.current && !this.current.isClosed()) return this.current;
+    if (this.current && (!this.current.isClosed() || this.replacing.has(this.current))) return this.current;
     const agentTabs = this.openPages().filter((p) => this.openedByOf(p) === 'agent');
     this.current = agentTabs[agentTabs.length - 1];
     return this.current;
@@ -288,7 +389,9 @@ export class BrowserSession {
     if (!page) return false;
     this.markOwnerNav(page);
     this.ownerClosing.add(page);
-    await page.close({ runBeforeUnload: true }).catch(() => undefined);
+    // A page whose renderer crashed has no beforeunload to run, and Playwright asks for one over the page's own (dead) session: that
+    // resolves and closes nothing (measured on Chrome 153). Closed from the browser side instead.
+    await page.close({ runBeforeUnload: !this.dead.has(page) }).catch(() => undefined);
     return true;
   }
 
@@ -461,12 +564,134 @@ export class BrowserSession {
     return this.crashedPages.has(page);
   }
 
-  /** The tab crashed (Playwright's `crash`, or the viewer's Inspector.targetCrashed), or loaded a page again. Announced only on change. */
+  /**
+   * The tab crashed (Playwright's `crash`, or the viewer's Inspector.targetCrashed), or loaded a page again. Announced only on change. A
+   * page again on a tab whose Playwright page heard the crash gets a live one (revive), so the agent's tools work there again.
+   */
   setCrashed(page: Page, crashed: boolean): void {
-    if (crashed === this.crashedPages.has(page) || (crashed && !this.owns(page))) return;
-    if (crashed) this.crashedPages.add(page);
-    else this.crashedPages.delete(page);
-    this.host.changed('state', page);
+    if (crashed !== this.crashedPages.has(page) && !(crashed && !this.owns(page))) {
+      if (crashed) this.crashedPages.add(page);
+      else this.crashedPages.delete(page);
+      this.host.changed('state', page);
+    }
+    if (!crashed && this.dead.has(page) && !this.released) void this.revive(page);
+  }
+
+  /** Whether Playwright's page for the tab heard its renderer crash (every call on it fails; revive replaces it once the tab is back). */
+  isDead(page: Page): boolean {
+    return this.dead.has(page);
+  }
+
+  /** The page a tab has now: `page` itself, or the live one that replaced it (revive). */
+  latest(page: Page): Page {
+    let p = page;
+    for (let next = this.successors.get(p); next; next = this.successors.get(p)) p = next;
+    return p;
+  }
+
+  /**
+   * A usable Playwright page for the tab: `page` while its Playwright page is alive; for one that heard a crash and is back, a live one for
+   * the same target (reattachPage), which takes its place — the same tab id, opener, position and agent's-tab status. Undefined while the
+   * tab is still crashed (nothing to attach to: recover loads a page first), or when Playwright could not be reconnected.
+   */
+  async revive(page: Page): Promise<Page | undefined> {
+    const now = this.latest(page);
+    if (!this.dead.has(now)) return now;
+    if (this.crashedPages.has(now) || this.released || !this.pages.includes(now)) return undefined;
+    let pending = this.reviving.get(now);
+    if (!pending) {
+      // In the map before the reattach starts: Playwright reports the new page to its opener as a popup meanwhile (listen's popup).
+      let start!: (p: Promise<Page | undefined>) => void;
+      pending = new Promise<Page | undefined>((resolve) => { start = resolve; });
+      this.reviving.set(now, pending);
+      start(this.replace(now).finally(() => this.reviving.delete(now)));
+    }
+    return pending;
+  }
+
+  private async replace(old: Page): Promise<Page | undefined> {
+    this.replacing.add(old);
+    let fresh: Page | undefined;
+    try {
+      fresh = await (this.host.reattach ?? reattachPage)(old);
+    } catch {
+      fresh = undefined;
+    }
+    this.replacing.delete(old);
+    const at = this.pages.indexOf(old);
+    if (!fresh || at < 0 || this.released) {
+      if (fresh) void fresh.close().catch(() => undefined);   // the session let go of its tabs meanwhile
+      if (old.isClosed() && at >= 0) {
+        // Playwright let go of the tab and did not take it back: nothing can drive it now, so it closes rather than linger unseen.
+        const id = this.ids.get(old);
+        const browser = old.context().browser();
+        if (id && browser) {
+          void browser.newBrowserCDPSession().then(async (cdp) => {
+            await cdp.send('Target.closeTarget', { targetId: id }).catch(() => undefined);
+            await cdp.detach().catch(() => undefined);
+          }, () => undefined);
+        }
+        this.closed(old);
+      }
+      return undefined;
+    }
+    this.pages[at] = fresh;
+    this.successors.set(old, fresh);
+    const id = this.ids.get(old);
+    if (id) this.ids.set(fresh, id);
+    this.openers.set(fresh, this.openedByOf(old));
+    for (const marks of [this.ownerInputs, this.ownerNavs, this.navMarks]) {
+      const v = marks.get(old);
+      if (v !== undefined) marks.set(fresh, v);
+    }
+    if (this.current === old) this.current = fresh;
+    this.listen(fresh);
+    this.host.replaced?.(old, fresh);
+    this.host.changed('tabs', fresh);
+    return fresh;
+  }
+
+  /**
+   * Brings a crashed tab back the way the agent's navigate asked — Chrome's own reload, a history entry or a new URL, sent over a DevTools
+   * session of its own (Playwright's page for the tab is dead) — and returns the live page for it (revive). A tab that is not crashed, or
+   * is already back, only gets its live page. Rejects with CRASHED_UNREACHABLE when Playwright cannot be reconnected, and with Chrome's
+   * error for a URL that could not be opened.
+   */
+  async recover(page: Page, how: RecoverHow): Promise<Page> {
+    const tab = this.latest(page);
+    if (this.dead.has(tab) && this.crashedPages.has(tab)) {
+      const cdp = await tab.context().newCDPSession(tab);
+      let came = false;
+      let failure: string | undefined;
+      try {
+        await within(cdp.send('Inspector.enable'), 1_000);
+        const back = new Promise<void>((resolve) => cdp.once('Inspector.targetReloadedAfterCrash', () => resolve()));
+        if (how === 'reload') {
+          await cdp.send('Page.reload');
+        } else if (how === 'back' || how === 'forward') {
+          const h = await cdp.send('Page.getNavigationHistory');
+          const entry = h.entries[h.currentIndex + (how === 'back' ? -1 : 1)];
+          if (!entry) throw new Error(`There is no page to go ${how} to.`);
+          await cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id });
+        } else {
+          // A URL that fails still brings the tab back, on Chrome's error page: that is waited for too, then the error is Chrome's.
+          const r = await cdp.send('Page.navigate', { url: how.url });
+          if (r.errorText) failure = `${r.errorText} at ${how.url}`;
+        }
+        came = (await within(back.then(() => true), RECOVER_MS)) === true;
+      } finally {
+        void cdp.detach().catch(() => undefined);
+      }
+      if (!came) throw new Error(CRASHED_TAB);
+      this.setCrashed(tab, false);   // revives it
+      if (failure) {
+        await this.revive(tab);
+        throw new Error(failure);
+      }
+    }
+    const live = await this.revive(tab);
+    if (!live) throw new Error(this.crashedPages.has(tab) ? CRASHED_TAB : CRASHED_UNREACHABLE);
+    return live;
   }
 
   chooserOf(page: Page): ChooserEntry | undefined {
@@ -519,6 +744,13 @@ export class BrowserSession {
     }
     this.pages.push(page);
     if (!this.openers.has(page)) this.openers.set(page, by);
+    this.listen(page);
+    if (!this.ids.has(page)) void this.resolveId(page);
+    this.host.changed('tabs', page);
+  }
+
+  /** The tab's page events: its console, crash, dialogs, file choosers, navigations, popups and closing. */
+  private listen(page: Page): void {
     const log: ConsoleEntry[] = [];
     this.consoles.set(page, log);
     const add = (entry: ConsoleEntry) => {
@@ -531,8 +763,12 @@ export class BrowserSession {
     });
     page.on('pageerror', (err: Error) => add({ type: 'error', text: err.message }));
     // The renderer crashed: the view says so (nothing else would: the screencast just stops). Playwright's page stays unusable after it,
-    // even once a reload from the viewer's own session brings the tab back (measured on Chrome 153).
-    page.on('crash', () => this.setCrashed(page, true));
+    // even once a reload from the viewer's own session brings the tab back (measured on Chrome 153): once the tab is back, revive swaps in
+    // a live page for the same target.
+    page.on('crash', () => {
+      this.dead.add(page);
+      this.setCrashed(page, true);
+    });
     // A dialog waits for its answer (Playwright would dismiss it without a listener). The agent's own "Leave site?" never waits; the
     // owner's is theirs to answer in MuxCode, like every dialog their own action opened (TF 5.14). A "Leave site?" on a tab the OWNER
     // opened is theirs too, whoever's action raised it: it guards their unsaved work, and the agent's action waits for their answer
@@ -581,40 +817,56 @@ export class BrowserSession {
       // other popup is the owner's: it joins the tabs, is shown to them at once, and the agent's current tab stays put.
       const owner = this.ownerLatest(page);
       const byAgent = this.agentRuns > 0 && owner < this.agentBeganAt;
-      this.openers.set(popup, byAgent ? 'agent' : 'user');
-      if (byAgent) {
-        this.current = popup;
-        this.lostByOwner = false;
-      } else {
-        this.ownerTabsEpoch += 1;
-        this.notice(NOTICE_TABS);
-      }
-      this.track(popup, byAgent ? 'agent' : 'user');
-      void this.resolveId(popup).then(() => {
-        if (byAgent) this.host.changed('current', popup);
-        else this.host.viewTab?.(popup);
-      });
+      // A revived tab that was a popup is reported to its opener as one again (Playwright, on attaching to it): it is the same tab, and
+      // it joins nothing. Which page is the revived one is known once its revival ends.
+      if (this.reviving.size) void Promise.allSettled([...this.reviving.values()]).then(() => this.joinPopup(popup, byAgent));
+      else this.joinPopup(popup, byAgent);
     });
     page.on('close', () => {
-      this.pages = this.pages.filter((p) => p !== page);
-      if (this.dialogs.delete(page)) this.host.dialogClosed?.(page);
-      this.choosers.delete(page);
-      if (this.ownerClosing.has(page)) {
-        this.ownerTabsEpoch += 1;
-        if (page === this.current && !this.lostByOwner) {
-          this.lostByOwner = true;
-          this.current = undefined;
-          this.notice(noticeClosed(page.url()));
-        } else {
-          this.notice(NOTICE_TABS);
-        }
-      } else if (this.current === page && !this.lostByOwner) {
-        const agentTabs = this.openPages().filter((p) => this.openedByOf(p) === 'agent');
-        this.current = agentTabs[agentTabs.length - 1];
-      }
-      this.host.changed('tabs', page);
+      if (!this.replacing.has(page)) this.closed(page);
     });
-    if (!this.ids.has(page)) void this.resolveId(page);
+  }
+
+  /** A popup of one of the session's tabs joins it: the agent's becomes its current tab, the owner's is shown to them. */
+  private joinPopup(popup: Page, byAgent: boolean): void {
+    if (this.pages.includes(popup) || popup.isClosed()) return;
+    if (this.released) {
+      this.track(popup, 'agent');   // closes it
+      return;
+    }
+    this.openers.set(popup, byAgent ? 'agent' : 'user');
+    if (byAgent) {
+      this.current = popup;
+      this.lostByOwner = false;
+    } else {
+      this.ownerTabsEpoch += 1;
+      this.notice(NOTICE_TABS);
+    }
+    this.track(popup, byAgent ? 'agent' : 'user');
+    void this.resolveId(popup).then(() => {
+      if (byAgent) this.host.changed('current', popup);
+      else this.host.viewTab?.(popup);
+    });
+  }
+
+  /** The tab closed: what that means for the agent (lostByOwner, its notes, its current tab). */
+  private closed(page: Page): void {
+    this.pages = this.pages.filter((p) => p !== page);
+    if (this.dialogs.delete(page)) this.host.dialogClosed?.(page);
+    this.choosers.delete(page);
+    if (this.ownerClosing.has(page)) {
+      this.ownerTabsEpoch += 1;
+      if (page === this.current && !this.lostByOwner) {
+        this.lostByOwner = true;
+        this.current = undefined;
+        this.notice(noticeClosed(page.url()));
+      } else {
+        this.notice(NOTICE_TABS);
+      }
+    } else if (this.current === page && !this.lostByOwner) {
+      const agentTabs = this.openPages().filter((p) => this.openedByOf(p) === 'agent');
+      this.current = agentTabs[agentTabs.length - 1];
+    }
     this.host.changed('tabs', page);
   }
 

@@ -55,6 +55,8 @@ export interface AgentBrowserOptions {
   deviceScale?: () => number;
   /** Test seam: the DevTools session a tab's driver uses (default context.newCDPSession(page)). */
   openCdp?: (context: BrowserContext, page: Page) => Promise<CdpLike>;
+  /** Test seam: a live Playwright page for a crashed tab that is back (default BrowserSession.ts reattachPage). */
+  reattach?: (page: Page) => Promise<Page>;
   /** Default Date.now. */
   now?: () => number;
 }
@@ -188,6 +190,10 @@ export class AgentBrowser extends EventEmitter {
     const s: BrowserSession = new BrowserSession(conversationId, profileId, {
       context: () => this.contextFor(profileId),
       changed: (kind, page) => this.sessionChanged(s, kind, page),
+      replaced: (old, fresh) => {
+        if (this.sessions.get(conversationId) === s) this.viewers.get(conversationId)?.replacePage(old, fresh);
+      },
+      ...(this.o.reattach ? { reattach: this.o.reattach } : {}),
       prepareTab: async (page, targetId) => {
         if (this.sessions.get(conversationId) === s) await this.viewers.get(conversationId)?.ensureDriver(page, targetId);
       },

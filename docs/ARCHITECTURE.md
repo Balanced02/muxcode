@@ -3669,6 +3669,7 @@ export class AgentBrowser extends EventEmitter {
     fetchIcon?(url: string): Promise<string | undefined>;             // default: favicons.ts cachedIconFetcher (global fetch, no cookies)
     deviceScale?(): number;                                            // default 1; services: electron.displayScale
     openCdp?(context: BrowserContext, page: Page): Promise<CdpLike>;  // test seam; default context.newCDPSession(page)
+    reattach?(page: Page): Promise<Page>;                             // test seam; default BrowserSession.ts reattachPage (Per-session tabs: Crashes)
     now?(): number });
   status(profileId: string): BrowserProfileStatus; statuses(): BrowserProfileStatus[];
   session(conversationId: string, profileId: string): BrowserSession;  // the conversation's tabs; another profile starts it over
@@ -3701,14 +3702,20 @@ export class BrowserSession {
   // tabs() (with id, openedBy, viewing), selectTab(i), closeTab(i?) (never an owner-opened tab: USER_TAB_CLOSE_REFUSED),
   // closeTabById(tabId) (the owner's, beforeunload runs), openPages(), pageById, tabIdOf, openedByOf, tabCount, owns(page), consoleOf,
   // dialogOf / dialogEntry / clearDialog(page, ownerAccepted?) (emits) / ownerAnswerOf(dialog), chooserOf / clearChooser, promptOf,
-  // ownerPromptWaiting, crashedOf(page) / setCrashed(page, crashed), agentScreenshot(page, take) / isShooting(page),
+  // ownerPromptWaiting, crashedOf(page) / setCrashed(page, crashed), isDead(page), revive(page), recover(page, how: RecoverHow),
+  // latest(page) (Crashes below), agentScreenshot(page, take) / isShooting(page),
   // agentBegin(tool) / agentEnd / agentActive / agentTool, takeNotices, markTabsSeen, tabsChangedByUser,
   // markOwnerInput / markOwnerNav / ownerNavigated / navMark / ownerNavigatedSince, originOf(page), lostTabToOwner, forgetAll,
   // close() (releases: a call still running opens no tab)
-  // host (BrowserSessionHost) adds screenshotIdle?(page): resolves once the viewer has no screenshot of its own in flight on the tab
+  // host (BrowserSessionHost) adds screenshotIdle?(page): resolves once the viewer has no screenshot of its own in flight on the tab;
+  // replaced?(old, fresh): a crashed tab's page was replaced (the viewer re-keys its driver); reattach?(page): the test seam
 }
 export const OWNER_ORIGIN_MS = 3_000;
 export const USER_TAB_CLOSE_REFUSED = 'That tab was opened by the user; ask them before closing it.';
+export const CRASHED_TAB: string;          // "The page in this tab crashed (Chrome's “Aw, Snap!”), so it can't be read or used. Reload it with navigate (action: reload), open another page in it with navigate (url), or use another tab."
+export const CRASHED_UNREACHABLE: string;  // "This tab's page crashed earlier and the browser tools can't reconnect to it. Open the page in a new tab with open_tab (url)."
+export type RecoverHow = 'reload' | 'back' | 'forward' | { url: string };
+export function reattachPage(page: Page): Promise<Page>;   // a live Playwright page for a crashed tab that is back (Crashes below)
 // browserTools.ts: USER_LEAVE_REFUSED, USER_LEAVE_WAITING, USER_STAYED, LEAVE_CONFIRM_WAIT_MS = 15_000 (Tools below)
 export function openBackgroundPage(context: BrowserContext): Promise<{ page: Page; targetId?: string }>;   // Tabs below
 
@@ -3845,8 +3852,25 @@ export function navigatedMidCall(url: string): string;
     runs `beforeunload`). The agent's own tabs close as before.
   - **Crashes** (`crashedOf(page)`, `setCrashed(page, crashed)`): Playwright's `crash` event marks a tab crashed even while nothing
     watches it; the viewer's `Inspector.targetCrashed` does too (§5.19a **Crashes**). Any main-frame navigation there clears it (a reload
-    brings the page back). Announced only on change. Playwright's page for that tab stays unusable after the crash, even once the owner's
-    reload has brought it back ("Target crashed", TF 5.14 [E]): the agent has to open another tab.
+    brings the page back). Announced only on change.
+    **The tab comes back for the agent too** (TF 5.14 [E]). Playwright marks a page's own DevTools session crashed for good when the
+    renderer dies, so every call on that `Page` keeps failing ("Target crashed") after a reload has brought the tab back, and its public
+    API never attaches again to a target it holds. So a page that heard its `crash` is `isDead`, and once the tab shows a page again
+    (`setCrashed(page, false)`: the driver's `targetReloadedAfterCrash` or main-frame commit) `revive(page)` swaps in a live one:
+    `reattachPage` detaches Playwright's own session from the target (`Target.detachFromTarget` on its root session, reached through
+    playwright-core 1.63's in-process internals — `Connection.toImpl`, the `CRPage` delegate — each field checked, nothing touched when
+    one is missing), Playwright closes the dead page, `Target.attachToTarget {flatten: true}` on the same root session makes it report a
+    new page for the SAME target (matched by `Target.getTargetInfo`, 5 s), and the new page takes the old one's place: its tab id,
+    opener, position in the agent's numbering, owner marks and agent's-tab status (`latest(page)` follows the swap; the console starts
+    over, as for any new document). The same Chrome tab, so history, the document and the owner's input stay; nothing is activated. One
+    revival per tab at a time; while it runs the old page still counts as open (`openPages`, `currentPage`), and a popup Playwright
+    reports for the new page (a revived popup is announced to its opener again, TF 5.14 [E]) joins nothing. A revival that fails before
+    Playwright let go leaves the tab dead (the tools say `CRASHED_UNREACHABLE`); one that fails after closes the orphaned target
+    (`Target.closeTarget`) and the tab goes as closed. `recover(page, how)` is the agent's way back while the tab is still crashed:
+    `Page.reload`, a history entry or `Page.navigate` (never a reload first: that could send a form again) over a DevTools session of its
+    own, then waits for `Inspector.targetReloadedAfterCrash` (10 s; else `CRASHED_TAB`) and revives; a URL Chrome could not open still
+    brings the tab back on its error page and then rejects with Chrome's error. The owner's close of a crashed tab closes it from the
+    browser side: `page.close({runBeforeUnload: true})` asks the dead page's session and closes nothing (TF 5.14 [E]).
   - **Agent screenshots** go through `agentScreenshot(page, take)`: it waits for a screenshot of the in-app browser's own still in flight
     on that tab (`host.screenshotIdle`), and while it runs `isShooting(page)` keeps the viewer from taking one (§5.19a **Layout size**:
     the two together leave the page at the wrong size, TF 5.14 [E]).
@@ -3892,6 +3916,12 @@ export function navigatedMidCall(url: string): string;
     the paths message, "Not an absolute path" / "No such file" / "<path> is a link to another file (<name>). Give that file's own path." /
     "Not a file"). The resolved paths are set.
   - `handle_dialog`: a dialog Chrome already closed answers "The dialog was already closed."
+  - **A crashed tab** (Per-session tabs: Crashes): a page tool there is the error `CRASHED_TAB`, and so is a call whose page crashed
+    under it (Playwright's "Target crashed" / "Page crashed" is not passed on); `select_tab` onto it says so under the page line.
+    `navigate` brings it back itself — `{action}` through `recover(page, action)`, `{url}` through `recover(page, {url})` — and then
+    reports the page as usual. Once the tab is back (the owner's reload, or any page loading there) every tool works on it again through
+    its live page (`revive`); `CRASHED_UNREACHABLE` if Playwright could not be reconnected. The mid-call guard reads the tab's live page
+    (`latest`).
   - `screenshot` passes `scale: 'css'` to `page.screenshot` and `locator.screenshot`, always: a headless Chrome on a Retina Mac renders at
     scale 2 (**Flags**), and a 1000×700 page would otherwise come back 2000×1400 (TF 5.14 [E]). It runs through the session's
     `agentScreenshot`, never alongside a screenshot of the in-app browser's own on the same tab.
@@ -4058,7 +4088,8 @@ Main emits the matching `browser.view` before it replies to `selectTab`, `setFol
 - `AgentBrowser` keeps, per conversation and whether or not anything watches, a `ViewerState`: the surfaces' sizes (by surface id, most
   recent last), `follow` (default on), the viewed tab and where it sat, the owner's last pointer move, the frame `seq`, and the icons last
   sent. A `Viewer` exists only while the session is watched; it owns one `TabDriver` per open tab (attached once its target id is known),
-  the applied viewport and cast box, the frame throttle, the cursor probe and the title poll.
+  the applied viewport and cast box, the frame throttle, the cursor probe and the title poll. A crashed tab whose Playwright page the
+  session replaced keeps its driver (`replacePage(old, fresh)`, **Crashes**).
 - A `TabDriver` is one tab's own DevTools session (`context.newCDPSession(page)`, beside Playwright's; `openCdp` is the test seam). On
   attach it enables `Page`, reads the frame tree and navigation history, turns on `Emulation.setFocusEmulationEnabled` (the page behaves
   focused, so carets blink and `:focus` styles show, though the tab is never Chrome's active one) and `Input.setInterceptDrags`, enables
@@ -4357,12 +4388,16 @@ Measured on Chrome 153 (TF 5.14 [E]): a self-signed https page is `insecure-brok
 
 **Crashes** ("Aw, Snap!"). A crashed tab sends no frame, so the view says so instead of keeping its last one: `BrowserTab.crashed`, from
 the session (Playwright's `crash`, heard while nothing watches too) and the driver (`Inspector.targetCrashed`), cleared by any main-frame
-navigation there. The owner's Reload goes through the viewer's own session (`Page.reload`; Playwright's page stays dead). When the page is
+navigation there. The owner's Reload goes through the viewer's own session (`Page.reload`: Playwright's page for the tab is dead). When the page is
 back (`Inspector.targetReloadedAfterCrash`, or a main-frame navigation after a crash) the driver re-sends `Page.enable`,
 `Page.getFrameTree` and `setFocusEmulationEnabled` (a session attached while the tab was crashed had those wait, and they never took), then
 the size held meanwhile, then restarts the screencast with a frame at once: it does not come back by itself (TF 5.14 [E]). No size is ever
-set on a crashed tab (**Layout size**), so watching it again — the tab returned to, the dock opened on it — keeps Chrome up. Open: a
-resize sent in the instant between a renderer really crashing and MuxCode hearing of it could still reach it.
+set on a crashed tab (**Layout size**), so watching it again — the tab returned to, the dock opened on it — keeps Chrome up. The same
+moment the session revives the tab's Playwright page (§5.19 **Per-session tabs**: Crashes), so the agent's tools and the owner's
+clipboard work there again; the viewer only re-keys the tab's driver to the new page (`Viewer.replacePage`: the driver's own session is
+on the same target and never broke) and moves Playwright's action pointer to it. Closing a crashed tab from the strip closes it from
+the browser side (no beforeunload to run). Open: a resize sent in the instant between a renderer really crashing and MuxCode hearing of
+it could still reach it.
 
 **A visible window** (a profile with Show window on; DESIGN §6.14). The in-app browser is designed for a headless Chrome. Measured
 2026-09-25 on Chrome 153 with a visible window (TF 5.14 [E]): a never-activated background tab sends no screencast frame at all while

@@ -16,7 +16,7 @@ import {
   browserToolList, browserToolSite, LEAVE_CONFIRM_WAIT_MS, LOST_TAB, navigatedMidCall, runBrowserTool, TABS_CHANGED, TYPE_SLOWLY_MAX_CHARS, USER_DIALOG_REFUSED,
   USER_DIALOG_WAIT, USER_LEAVE_REFUSED, USER_LEAVE_WAITING, USER_STAYED,
 } from '../../../../src/main/browser/browserTools';
-import { USER_TAB_CLOSE_REFUSED } from '../../../../src/main/browser/BrowserSession';
+import { CRASHED_TAB, CRASHED_UNREACHABLE, USER_TAB_CLOSE_REFUSED } from '../../../../src/main/browser/BrowserSession';
 import { CAST_SIZE_WAIT_MS, VIEWPORT_AGENT_HOLD_MS, VIEWPORT_DEBOUNCE_MS } from '../../../../src/main/browser/Viewer';
 import {
   CURSOR_PROBE, DEVICE_PIXEL_RATIO, FAVICON_LINKS, FOCUSED_SELECT_PROBE, SELECT_APPLY, SELECT_DESCRIBE, SELECT_PROBE, VISIBILITY_STATE,
@@ -804,7 +804,7 @@ class FakeCdp extends EventEmitter {
   }
 }
 
-async function inApp(o: { profileFor?: () => string | undefined; showWindow?: boolean; onCdp?: (cdp: FakeCdp) => void } = {}) {
+async function inApp(o: { profileFor?: () => string | undefined; showWindow?: boolean; onCdp?: (cdp: FakeCdp) => void; reattach?: AgentBrowserOptions['reattach'] } = {}) {
   const profile = await harbor({ showWindow: o.showWindow ?? false });
   const context = new FakeContext();
   const cdps = new Map<FakePage, FakeCdp>();
@@ -823,6 +823,7 @@ async function inApp(o: { profileFor?: () => string | undefined; showWindow?: bo
     clipboard: { read: async () => ({ ...state.clip }), write: async (c) => void written.push(c) },
     pickFiles: async () => state.picks.shift() ?? null,
     fetchIcon: async (url) => `data:image/png;base64,${Buffer.from(url).toString('base64')}`,
+    ...(o.reattach ? { reattach: o.reattach } : {}),
   });
   const views: BrowserView[] = [];
   const frames: BrowserFrame[] = [];
@@ -2224,6 +2225,104 @@ describe('the in-app browser: the page\'s connection and crashes (M3, M4)', () =
     fresh.emit('Page.frameNavigated', { frame: { id: 'main', url: 'https://harbor.example.com/tides' } });
     await sleep(50);
     expect(fresh.of('Page.startScreencast')).toHaveLength(freshCasts + 1);
+  });
+});
+
+describe('the in-app browser: a crashed tab comes back for the agent too (TF 5.14 [E])', () => {
+  /** Playwright's side of reattachPage: the dead page closes and a live one for the SAME target is reported (to its opener too). */
+  const reviver = (context: () => FakeContext, o: { opener?: () => FakePage | undefined; fail?: () => boolean } = {}) => {
+    const calls: FakePage[] = [];
+    const reattach = async (dead: Page): Promise<Page> => {
+      const old = dead as unknown as FakePage;
+      calls.push(old);
+      if (o.fail?.()) throw new Error('This playwright-core cannot reconnect to a tab.');
+      old.closed = true;
+      old.emit('close', old);
+      const fresh = new FakePage(context(), old.url());
+      Object.defineProperty(fresh, 'targetId', { value: old.targetId });
+      fresh.titleText = old.titleText;
+      context().opened.push(fresh);
+      context().emit('page', fresh);
+      o.opener?.()?.emit('popup', fresh);
+      await sleep(5);
+      return fresh as unknown as Page;
+    };
+    return { calls, reattach };
+  };
+
+  it('a page tool on a crashed tab says what to do; once the tab is back its page is replaced in place (id, opener, position, the agent\'s tab, the driver)', async () => {
+    let ctx!: FakeContext;
+    let fail = false;
+    let openerOf: FakePage | undefined;
+    const rv = reviver(() => ctx, { opener: () => openerOf, fail: () => fail });
+    const r = await inApp({ reattach: rv.reattach });
+    ctx = r.context;
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const owner = await r.browser.openUserTab(r.conv, 'https://tempo.example.com/');
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const [agentTab, ownerTab] = r.context.opened as [FakePage, FakePage];
+    agentTab.titleText = 'Berths';
+    const ids = [agentTab.targetId, owner.id];
+    const drivers = r.cdps.size;
+
+    await r.run('tabs');   // takes the note about the owner's tab
+    agentTab.emit('crash', agentTab);
+    await until(() => expect(r.view().tabs[0]!.crashed).toBe(true));
+    for (const tool of ['snapshot', 'click', 'evaluate', 'screenshot']) {
+      expect(await r.run(tool, { ref: 'e2', expression: '1' }), tool).toEqual({ content: [{ type: 'text', text: CRASHED_TAB }], isError: true });
+    }
+    expect(agentTab.calls.filter((c) => c.name === 'ariaSnapshot' || c.name === 'evaluate')).toEqual([]);
+    expect(rv.calls).toEqual([]);   // nothing to attach to while it is crashed
+
+    // The owner's reload brought it back (the driver hears Chrome say so): a live page takes the dead one's place.
+    r.cdpOf(agentTab).emit('Inspector.targetReloadedAfterCrash', {});
+    await until(() => expect(r.session.pageById(agentTab.targetId)).not.toBe(agentTab));
+    const fresh = r.session.pageById(agentTab.targetId) as unknown as FakePage;
+    expect(rv.calls).toEqual([agentTab]);
+    expect(r.session.openPages().map((p) => r.session.tabIdOf(p))).toEqual(ids);
+    expect(r.session.openPages().map((p) => r.session.openedByOf(p))).toEqual(['agent', 'user']);
+    expect(r.session.currentPage()).toBe(fresh);
+    expect(r.session.latest(agentTab as unknown as Page)).toBe(fresh);
+    expect(r.view().tabs.map((t) => [t.id, t.openedBy, t.crashed])).toEqual([[ids[0], 'agent', undefined], [ids[1], 'user', undefined]]);
+    expect(r.cdps.size).toBe(drivers);   // the tab's driver carried on (same target): none attached again
+    expect(r.browser.view(r.conv).viewedTabId).toBe(ids[1]);   // what the owner views is untouched (their own tab)
+    expect(textOf(await r.run('snapshot'))).toContain('Page: Berths — https://harbor.example.com/');
+    expect(fresh.calls.map((c) => c.name)).toContain('ariaSnapshot');
+    // The owner's input still reaches the tab, through the same driver.
+    r.down(fresh);
+    r.up(fresh);
+    await until(() => expect(r.cdpOf(agentTab).input().filter((x) => x.params?.type === 'mousePressed')).toHaveLength(1));
+
+    // A revived tab that was a popup is reported to its opener again by Playwright: it is the same tab, and nothing joins or changes.
+    await r.run('tabs');
+    openerOf = fresh;
+    ownerTab.emit('crash', ownerTab);
+    await until(() => expect(r.view().tabs[1]!.crashed).toBe(true));
+    r.cdpOf(ownerTab).emit('Page.frameNavigated', { frame: { id: 'main', url: 'https://tempo.example.com/' } });
+    await until(() => expect(r.session.pageById(owner.id)).not.toBe(ownerTab));
+    await sleep(20);
+    expect(r.session.openPages().map((p) => r.session.tabIdOf(p))).toEqual(ids);
+    expect(r.session.openPages().map((p) => r.session.openedByOf(p))).toEqual(['agent', 'user']);
+    expect(r.session.currentPage()).toBe(fresh);
+    expect(r.session.tabsChangedByUser()).toBe(false);
+    expect(r.session.takeNotices()).toEqual([]);
+
+    // Playwright cannot be reconnected (another playwright-core): the tab stays, and the tools say to use another tab.
+    fail = true;
+    fresh.emit('crash', fresh);
+    await until(() => expect(r.view().tabs[0]!.crashed).toBe(true));
+    r.cdpOf(agentTab).emit('Inspector.targetReloadedAfterCrash', {});
+    await until(() => expect(r.view().tabs[0]!.crashed).toBeUndefined());
+    expect(await r.run('snapshot')).toEqual({ content: [{ type: 'text', text: CRASHED_UNREACHABLE }], isError: true });
+    expect(r.session.openPages().map((p) => r.session.tabIdOf(p))).toEqual(ids);
+
+    // The owner closes a crashed tab: from the browser side (a dead page asked for its beforeunload closes nothing, TF 5.14 [E]).
+    const ownerNow = r.session.pageById(owner.id) as unknown as FakePage;
+    ownerNow.emit('crash', ownerNow);
+    await r.browser.closeUserTab(r.conv, owner.id);
+    expect(ownerNow.calls.filter((c) => c.name === 'close').map((c) => c.args[0])).toEqual([{ runBeforeUnload: false }]);
+    await until(() => expect(r.session.openPages().map((p) => r.session.tabIdOf(p))).toEqual([ids[0]]));
   });
 });
 

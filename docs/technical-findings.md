@@ -2010,6 +2010,18 @@ Chrome on their screen); its first run is the **A visible window** block below.
   `Target.targetCrashed` (errorCode 5) and Playwright's `crash` all fire, and frames stop [E]. Playwright's page stays unusable ("Target
   crashed") even after a reload [E]. `Page.reload` from another session brings the tab back (`Inspector.targetReloadedAfterCrash`,
   `Page.frameNavigated`) [E]. The screencast does not resume by itself: no frame came for 10 s until a screenshot was taken [E].
+- **Getting Playwright's page back** (playwright-core 1.63, Chrome 153, 2026-09-25). The target is the same after the reload (same id;
+  `context.pages()` unchanged, no `page` event) and Playwright's page stays dead: `_didCrash` closes its scope and marks its session
+  `crashed` for good, and a `Page` is only ever made when Playwright's root session gets `Target.attachedToTarget` (its source) [I]. A
+  browser-level session of one's own cannot detach Playwright's (`Target.detachFromTarget {targetId}`: "No session for given target
+  id") [E]. Detaching Playwright's own page session on its root session makes it close the dead page; `Target.attachToTarget {targetId,
+  flatten: true}` on that root session then makes it report a new, live page for the same target in 3–45 ms: title, `evaluate`,
+  `ariaSnapshot`, `click` and `goto` work, the history is kept (2 entries, Back works), and `waitForLoadState` answers for a settled page
+  at once and for one still loading when it loads [E]. A revived popup is reported to its still-open opener as a `popup` again [E]. A
+  session attached after the crash can enable `Inspector` and hears `targetReloadedAfterCrash`; `Page.navigate` on a crashed tab brings
+  it back as a reload does, and for a URL that fails answers `errorText` (`net::ERR_NAME_NOT_RESOLVED`) and shows Chrome's error page
+  [E]. `page.close({runBeforeUnload: true})` on a crashed page resolves and closes nothing (it asks the dead page's session); without
+  it the tab closes [E]. Hence `BrowserSession.revive` / `recover` (ARCHITECTURE §5.19 Per-session tabs: Crashes).
 - **A size on a crashed tab kills Chrome.** `Emulation.setDeviceMetricsOverride` sent to a crashed tab — from a session attached before
   or after the crash — takes the browser process down (SIGSEGV) within about 0.5 s, every tab of the profile with it [E].
   `clearDeviceMetricsOverride`, `Security.enable`, `Inspector.enable`, `Input.setInterceptDrags`, `Page.getNavigationHistory` and

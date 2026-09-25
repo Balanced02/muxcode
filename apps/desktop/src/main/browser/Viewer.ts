@@ -261,6 +261,23 @@ export class Viewer {
     }));
   }
 
+  /**
+   * A crashed tab's Playwright page was replaced by a live one for the same target (BrowserSession.revive): the tab's driver — its own
+   * DevTools session on that target, which the crash never broke — carries on under the new page, cast and size untouched.
+   */
+  replacePage(old: Page, fresh: Page): void {
+    if (this.disposed) return;
+    const d = this.drivers.get(old);
+    if (d && !this.drivers.has(fresh)) {
+      this.drivers.delete(old);
+      this.drivers.set(fresh, d);
+    }
+    if (this.actionsOn === old) {
+      this.actionsOn = undefined;
+      this.moveActions(this.casting);
+    }
+  }
+
   /** The tab's driver, attached (and sized) once. */
   ensureDriver(page: Page, tabId: string): Promise<TabDriver | undefined> {
     const existing = this.drivers.get(page);
