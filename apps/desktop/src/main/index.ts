@@ -11,6 +11,7 @@ import {
 import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel, type MenuAction, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import { DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, nearestZoomStep } from '@shared/zoom';
 import { createJsonFileKeychain } from './claude/keychain';
+import { armExitWatchdog } from './exitWatchdog';
 import { assertExternalUrl } from './ipc/handlers';
 import { createEventSender, registerIpc } from './ipc/register';
 import { buildAppMenuTemplate } from './menu';
@@ -52,6 +53,8 @@ const DARK_BG = '#16181C';
 const LIGHT_BG = '#FAFAF9';
 /** The quit sequence gets this long before the app exits anyway (a hung CLI or git must not keep MuxCode open). */
 const QUIT_TIMEOUT_MS = 10_000;
+/** Once every window has closed, Electron's own shutdown gets this long before the exit watchdog ends the process (exitWatchdog.ts). */
+const EXIT_GRACE_MS = 5_000;
 
 // UI scale (AppSettings.uiScale, ⌘+/⌘−/⌘0). Main owns it: the renderer only writes the setting, main turns it into the window's
 // page-zoom factor, so one value drives the shortcut, the menu, Settings and a paired phone alike (ARCHITECTURE §5.10).
@@ -483,6 +486,19 @@ if (!app.requestSingleInstanceLock()) {
       quitState = 'done';
       app.quit();
     });
+  });
+
+  // Every window has closed, so the quit can no longer be called off (a "Save your changes?" refusing its window's close stops it
+  // before this). What MuxCode keeps is on disk already; the renderer's localStorage is written now too, rather than somewhere inside
+  // Electron's own shutdown. That shutdown can stall for over a minute on a Mac whose every core is busy, with no JS of ours left to
+  // notice: the exit watchdog ends the process if it is still here EXIT_GRACE_MS from now (exitWatchdog.ts).
+  app.on('will-quit', () => {
+    try {
+      session.defaultSession.flushStorageData();
+    } catch {
+      /* no session: nothing to write */
+    }
+    armExitWatchdog(EXIT_GRACE_MS);
   });
 }
 

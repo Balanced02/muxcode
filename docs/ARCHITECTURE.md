@@ -103,6 +103,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     git/gitBinary.ts          resolve the git binary from the login-shell PATH (skip Apple's /usr/bin/git stub)
     paths.ts                  home/userData/probe/login dirs (honours MUXCODE_HOME, MUXCODE_USER_DATA)
     processGroup.ts           killProcessGroup(pid, signal): kill(-pid) for the CLI's and ptys' process groups
+    exitWatchdog.ts           armExitWatchdog(ms): the /bin/sh that ends a quit whose Electron shutdown stalls (§5.10)
     settings.ts               AppSettings defaults + tolerant migrate (§5.1c)
     store/jsonStore.ts        atomic JSON persistence (write tmp + rename), debounced
     env/shellEnv.ts           capture login-shell env once
@@ -2912,7 +2913,7 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
 - **Fake:** `tests/fixtures/fake-claude-interactive.mjs` is the TUI stand-in (see its header). `scripts/check-terminal.cjs` runs it through
   the real node-pty under Electron's ABI: `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/check-terminal.cjs`.
 
-### 5.10 IPC glue (`ipc/register.ts`, `ipc/dispatch.ts`, `ipc/handlers.ts`), services (`services.ts`) and bootstrap (`index.ts`) (implemented)
+### 5.10 IPC glue (`ipc/register.ts`, `ipc/dispatch.ts`, `ipc/handlers.ts`), services (`services.ts`) and bootstrap (`index.ts`, `exitWatchdog.ts`) (implemented)
 ```ts
 // ipc/dispatch.ts — the one channel -> handler router. registerIpc calls it for a window; src/main/remote/dispatch.ts calls it for a
 // paired phone after REMOTE_POLICY and the argument guards (docs/REMOTE.md §3, §7), so both callers run the identical handler.
@@ -3119,6 +3120,24 @@ walks `IPC_CHANNELS`):
 - `before-quit` (first time): `preventDefault`, save the window state, `services.dispose()` (`usage.stop()`, release every window,
   `Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose()])` (every agent Chrome closes),
   `login.dispose()`, `git.dispose()`, flush the settings, conversation, activity, routine, prompt history and browser profile stores) and the window-state flush, bounded by 10 s; then `app.quit()` again.
+- `will-quit` (every window has closed: a window whose `beforeunload` refuses, as UnsavedChangesGuard does with unsaved edits, calls the
+  quit off before this, and the app stays open with nothing armed): `session.defaultSession.flushStorageData()` (the renderer's
+  localStorage is on disk now, not somewhere inside Electron's shutdown), then `armExitWatchdog(EXIT_GRACE_MS = 5 s)` (`exitWatchdog.ts`).
+  Why: past `quit`, Electron and Chromium shut down natively with no JS of ours left to run, and that shutdown waits for work running on
+  Chromium's thread-pool workers, the best-effort ones at background QoS (priority 4). While every core is busy with ordinary-priority
+  work (a build, a test suite) those get no CPU. Measured under 28 busy processes on 16 cores: the quit sequence was done in under a
+  second, and the process was still running more than 60 s later with its windows long gone, its main thread waiting and six threads
+  runnable at priority 4. The watchdog is a `/bin/sh` child (POSIX sh only; no stdio; env `PATH=/usr/bin:/bin` and nothing else). Its
+  time is one wall-clock `sleep`; when it is up and MuxCode is still its parent, it SIGKILLs MuxCode's children that run from the
+  bundle's `Contents/Frameworks` (Chromium's helper apps: GPU, network service, renderers, picked while they are still MuxCode's
+  children, since an orphaned helper starves the same way), then MuxCode itself. A poller (`ps -o ppid=` every 250 ms) ends it as soon
+  as MuxCode is no longer its parent (MuxCode exited and launchd adopted it). So it never outlives MuxCode, never kills a pid the system
+  handed on, and touches nothing else MuxCode started: the CLI and ptys (stopped by `dispose()`), the agent's Chrome and a sign-in
+  Chrome (which the quit leaves running) all run from their own paths, in their own process groups. Every store and the DOM storage are
+  flushed before it is armed, so a kill only cuts Chromium's own shutdown work short. A quit therefore ends at most about 5 s after
+  its windows have closed. Journey 23 stalls the main thread in a `quit` listener: the watchdog ends the app about 5 s later, a setting
+  and a localStorage value written just before survive, a normal quit exits 0 with nothing killed, nothing of the app's process group is
+  left behind, and a quit called off by unsaved edits is still open 7 s later with no watchdog running.
 - `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only) loads the UI on the mock and builds no services and no IPC handlers; the menu still
   sends `menu` events (the renderer reads them from `window.mux.onEvent`).
 - Isolation / tests: `MUXCODE_HOME` set → no login-shell capture (the real user's rc files are not run for a temp HOME; `baseEnv` =

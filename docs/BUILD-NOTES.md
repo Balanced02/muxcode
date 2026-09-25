@@ -345,9 +345,12 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
   (`setup.*`). Menu-owned ⌘ shortcuts are clicked in the native menu (`clickMenu`); ⌘[ and Esc are real key presses. Screenshots go to
   `test-results/e2e/<journey>/<name>-{dark,light}.png` through the `?theme=` hash override. One journey against the current `out/`:
   `npx playwright test tests/e2e/journeys/04-limit-switch.spec.ts` (build first); `E2E_KEEP=1` keeps the temp world. The fake CLI's `todo`
-  scenario feeds the Tasks journey. That was 44 tests (8 journeys + smoke) and about a minute; the suite has grown to 22 journeys since.
+  scenario feeds the Tasks journey. That was 44 tests (8 journeys + smoke) and about a minute; the suite has grown to 23 journeys since.
   No journey takes the owner's focus: the app under test shows its window without activating (ARCHITECTURE §5.10), Playwright emulates
-  the page's focus, and journey 22 asserts with `lsappinfo front` that the app under test is never the frontmost app.
+  the page's focus, and journey 22 asserts with `lsappinfo front` that the app under test is never the frontmost app. A journey's
+  `app.close()` waits for the app and every Chromium helper holding its stdout to exit. When all cores are busy that used to take over a
+  minute: Electron's own shutdown starved. The exit watchdog now ends it about 5 s after the windows close (ARCHITECTURE §5.10), and
+  journey 23 covers it.
 - **Renderer screenshots:** `npx playwright install chromium` timed out twice during renderer-foundation. `tests/ui/shoot.mjs` uses
   `SHOOT_CHROMIUM_PATH` first, then Playwright's bundled Chromium, then the newest cached `~/Library/Caches/ms-playwright/chromium-*`
   (revision 1237 on this machine). Screenshots go under `test-results/` (gitignored).
