@@ -3125,6 +3125,18 @@ walks `IPC_CHANNELS`):
   `process.env`); `MUXCODE_KEYCHAIN_FILE=<json>` (unpackaged only) → `createJsonFileKeychain` instead of the login keychain;
   the agent browser's Chrome runs with a mock keychain whenever the home is not the real account's (any `MUXCODE_HOME` world) or
   `MUXCODE_BROWSER_MOCK_KEYCHAIN=1` (§5.19); `MUXCODE_CLAUDE_BIN` as §5.3.
+- **An isolated instance never activates MuxCode** (`NEVER_ACTIVATE`: `MUXCODE_HOME` in an unpackaged build, which every E2E launch is):
+  the window is shown with `showInactive()` rather than `show()` (on macOS `show()` activates the app and the window takes the keyboard),
+  and `showMainWindow` — `activate`, a second instance, a notification click, and a menu action with no focused window, which in a test
+  run is every one — shows a hidden window inactive and never calls `focus()`. So a test run never takes the keyboard from the app the
+  owner is typing in (it was the frontmost app in 14 of 27 samples of journey 22 before). Nothing in a journey needs the OS focus:
+  Playwright drives the page over CDP and turns on `Emulation.setFocusEmulationEnabled` for every page it attaches (playwright-core
+  1.63), so `document.hasFocus()`, focus events and `:focus` behave as in a focused window while `BrowserWindow.isFocused()` stays false
+  (and `getFocusedWindow()` null: the notifier's "focused" is false in tests, which only stubbed notifications see). The window is still
+  put in front of other windows (`orderFrontRegardless`), so it can cover the owner's; it just never takes their keyboard. A normal
+  launch (packaged, or `npm run dev` without `MUXCODE_HOME`) shows and focuses exactly as before. Journey 22 samples `lsappinfo front`
+  every 100 ms from before a launch to after a relaunch and asserts the app under test is never in front (`watchFront` in the harness);
+  other apps coming to the front meanwhile are the owner's doing and only logged.
 
 **Application menu** (`menu.ts`, macOS): **MuxCode** (About, Settings… ⌘,, Services, Hide ⌘H, Hide Others, Show All, Quit ⌘Q) ·
 **File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Tab ⌘W (`closeTab`: the Files tab's active file, else the window), Close

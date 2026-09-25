@@ -306,7 +306,9 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
 - **Services are wired** (ARCHITECTURE §5.10): `src/main/services.ts` builds the graph, `src/main/ipc/handlers.ts` serves every `MuxApi`
   method, `src/main/index.ts` registers them. The window opens immediately; IPC calls made while the services start (login-shell capture
   ≤ 5 s, `claude --version`) wait for them.
-- **Environment switches** (all optional): `MUXCODE_HOME` (temp HOME; also skips the login-shell capture, `baseEnv` = `process.env`),
+- **Environment switches** (all optional): `MUXCODE_HOME` (temp HOME; also skips the login-shell capture, `baseEnv` = `process.env`;
+  in an unpackaged build the window is shown without activating MuxCode and is never focused, so an E2E run never takes the owner's
+  keyboard: ARCHITECTURE §5.10),
   `MUXCODE_USER_DATA` (temp userData + single-instance scope), `MUXCODE_CLAUDE_BIN` (fake CLI), `MUXCODE_KEYCHAIN_FILE=<json>` (unpackaged
   builds only: `{ "items": [{ "service", "account" }] }` instead of the login keychain), `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only:
   UI on the mock, no services).
@@ -343,7 +345,9 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
   (`setup.*`). Menu-owned ⌘ shortcuts are clicked in the native menu (`clickMenu`); ⌘[ and Esc are real key presses. Screenshots go to
   `test-results/e2e/<journey>/<name>-{dark,light}.png` through the `?theme=` hash override. One journey against the current `out/`:
   `npx playwright test tests/e2e/journeys/04-limit-switch.spec.ts` (build first); `E2E_KEEP=1` keeps the temp world. The fake CLI's `todo`
-  scenario feeds the Tasks journey. That was 44 tests (8 journeys + smoke) and about a minute; the suite has grown to 21 journeys since.
+  scenario feeds the Tasks journey. That was 44 tests (8 journeys + smoke) and about a minute; the suite has grown to 22 journeys since.
+  No journey takes the owner's focus: the app under test shows its window without activating (ARCHITECTURE §5.10), Playwright emulates
+  the page's focus, and journey 22 asserts with `lsappinfo front` that the app under test is never the frontmost app.
 - **Renderer screenshots:** `npx playwright install chromium` timed out twice during renderer-foundation. `tests/ui/shoot.mjs` uses
   `SHOOT_CHROMIUM_PATH` first, then Playwright's bundled Chromium, then the newest cached `~/Library/Caches/ms-playwright/chromium-*`
   (revision 1237 on this machine). Screenshots go under `test-results/` (gitignored).

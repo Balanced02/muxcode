@@ -35,6 +35,13 @@ if (process.env.MUXCODE_USER_DATA) {
 }
 
 const DEV = !app.isPackaged;
+/**
+ * An isolated instance run from the checkout (MUXCODE_HOME in an unpackaged build: what the E2E harness launches) shows its windows
+ * without activating MuxCode, and never focuses one: a test run must not take the keyboard from the app the owner is typing in. Nothing
+ * there needs the OS focus — Playwright drives the page over CDP and emulates its focus (`Emulation.setFocusEmulationEnabled`, so
+ * `document.hasFocus()`, focus events and `:focus` work as in a focused window). A normal launch shows and focuses as it always has.
+ */
+const NEVER_ACTIVATE = DEV && !!process.env.MUXCODE_HOME;
 // Dev-only preview: MUXCODE_PREVIEW_MOCK=<scenario> runs the UI on the in-memory mock (src/renderer/src/mock) and builds no services.
 const previewMock = DEV ? process.env.MUXCODE_PREVIEW_MOCK || undefined : undefined;
 const devUrl = DEV ? process.env.ELECTRON_RENDERER_URL || undefined : undefined;
@@ -295,7 +302,9 @@ function createMainWindow(): BrowserWindow {
 
   win.once('ready-to-show', () => {
     if (saved?.maximized) win.maximize();
-    win.show();
+    // show() activates the app on macOS (the window takes the keyboard); showInactive() puts it on screen and leaves the focus alone.
+    if (NEVER_ACTIVATE) win.showInactive();
+    else win.show();
   });
 
   for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const) {
@@ -353,7 +362,10 @@ function createMainWindow(): BrowserWindow {
 /** Shows the main window (re-creating it after it was closed, macOS keeps the app running). */
 function showMainWindow(): BrowserWindow {
   if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
-  else {
+  else if (NEVER_ACTIVATE) {
+    // A menu action with no focused window (every one, in a test run: the app is never active) lands here: shown, never focused.
+    if (!mainWindow.isVisible()) mainWindow.showInactive();
+  } else {
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();

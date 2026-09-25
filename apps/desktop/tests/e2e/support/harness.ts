@@ -8,7 +8,7 @@
 
 import { _electron as electron, expect } from '@playwright/test';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { credentialsServiceName } from '../../../src/main/claude/keychain';
@@ -256,6 +256,51 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   return { app, page };
+}
+
+/** macOS's application serial number (`ASN:0x0-0x…`) in a line of `lsappinfo`, or ''. */
+const asnIn = (text: string): string => /ASN:0x[0-9a-f]+-0x[0-9a-f]+/i.exec(text)?.[0] ?? '';
+
+/**
+ * Samples the frontmost app (`lsappinfo front`, every `everyMs`) from now until `stop()`. An isolated instance never activates MuxCode
+ * (ARCHITECTURE §5.10), so an app under test must never be in front: `track(app)` learns its ASN (from its pid) while it runs, and
+ * `stop()` counts the samples that were one of them (`appInFront`). Other apps may come and go in front meanwhile — the owner switching
+ * apps is theirs to do — and `fronts` lists every app seen there.
+ */
+export function watchFront(everyMs = 100): {
+  track(app: ElectronApplication): Promise<string>;
+  stop(): Promise<{ samples: number; fronts: string[]; appInFront: number }>;
+} {
+  const samples: string[] = [];
+  const mine = new Set<string>();
+  let busy = false;
+  const timer = setInterval(() => {
+    if (busy) return;
+    busy = true;
+    execFile('lsappinfo', ['front'], { encoding: 'utf8', timeout: 2_000 }, (err, out) => {
+      busy = false;
+      if (!err) samples.push(asnIn(out));
+    });
+  }, everyMs);
+  return {
+    async track(app) {
+      const pid = app.process().pid;
+      for (let i = 0; i < 50 && pid; i++) {
+        const asn = asnIn(execFileSync('lsappinfo', ['find', `pid=${pid}`], { encoding: 'utf8' }));
+        if (asn) {
+          mine.add(asn);
+          return asn;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error('lsappinfo does not know the app under test');
+    },
+    async stop() {
+      clearInterval(timer);
+      while (busy) await new Promise((r) => setTimeout(r, 20));
+      return { samples: samples.length, fronts: [...new Set(samples)], appInFront: samples.filter((x) => mine.has(x)).length };
+    },
+  };
 }
 
 /** Closes the app (runs the quit sequence) and launches it again on the same world (userData, HOME, keychain). */
