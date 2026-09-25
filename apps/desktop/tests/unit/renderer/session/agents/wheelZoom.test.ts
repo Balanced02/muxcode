@@ -11,10 +11,13 @@ import {
   applyWheelFrame,
   classifyWheel,
   emptyWheelFrame,
+  emptyWheelMemory,
   LINE_PX,
   MAX_EVENT_PX,
   TRACKPAD_HOLD_MS,
+  trackWheel,
   wheelAction,
+  wheelEvidence,
   wheelPixels,
   ZOOM_STEP,
   zoomAbout,
@@ -83,7 +86,8 @@ describe('classifyWheel: a mouse-wheel notch or continuous input, conservatively
     expect(classifyWheel(ev({ deltaY: -80, wheelDeltaY: 240 }))).toBe('continuous');
     expect(classifyWheel(AT_110.flick, { pageZoom: 1.1 })).toBe('continuous');
     expect(classifyWheel(AT_150.flick, { pageZoom: 1.5 })).toBe('continuous');
-    // The price of being conservative: a notch the OS accelerated to exactly one line looks the same, and pans.
+    // The price of being conservative: on its own (no notch just before it), a notch the OS accelerated to exactly one line looks the
+    // same, and pans. Mid-spin it stays a notch (below).
     expect(classifyWheel(AT_110.fastNotch, { pageZoom: 1.1 })).toBe('continuous');
   });
 
@@ -101,6 +105,60 @@ describe('classifyWheel: a mouse-wheel notch or continuous input, conservatively
     expect(classifyWheel(MAC_NOTCH_DOWN, { sinceContinuousMs: TRACKPAD_HOLD_MS - 1 })).toBe('continuous');
     expect(classifyWheel(MAC_NOTCH_DOWN, { sinceContinuousMs: TRACKPAD_HOLD_MS })).toBe('notch');
     expect(classifyWheel(MAC_NOTCH_DOWN, { sinceContinuousMs: Infinity })).toBe('notch');
+  });
+
+  it(`an unsure event (whole ticks that are also 3 × the delta) is the wheel within ${TRACKPAD_HOLD_MS} ms of a notch, else the trackpad`, () => {
+    const WHOLE_LINE = ev({ deltaY: 40, wheelDeltaY: -120 });
+    expect(wheelEvidence(WHOLE_LINE)).toBe('unsure');
+    expect(wheelEvidence(AT_110.fastNotch, 1.1)).toBe('unsure');
+    expect(classifyWheel(WHOLE_LINE)).toBe('continuous');
+    expect(classifyWheel(WHOLE_LINE, { sinceNotchMs: 30 })).toBe('notch');
+    expect(classifyWheel(AT_110.fastNotch, { pageZoom: 1.1, sinceNotchMs: 30 })).toBe('notch');
+    expect(classifyWheel(WHOLE_LINE, { sinceNotchMs: TRACKPAD_HOLD_MS })).toBe('continuous');
+    // Trackpad evidence wins over a recent notch.
+    expect(classifyWheel(WHOLE_LINE, { sinceNotchMs: 30, sinceContinuousMs: 20 })).toBe('continuous');
+    // A trackpad's ordinary events are continuous by their own fields, recent notch or not.
+    expect(classifyWheel(TRACKPAD, { sinceNotchMs: 30 })).toBe('continuous');
+  });
+
+  it('a sideways-only event is judged on its own axis: Shift + a notch (macOS moves it to deltaX) is a notch, a sideways swipe is not', () => {
+    expect(wheelEvidence(ev({ shiftKey: true, deltaX: 4.000244140625, wheelDeltaX: -120, wheelDeltaY: 0 }))).toBe('notch');
+    expect(wheelEvidence(ev({ deltaX: 6, wheelDeltaX: -18, wheelDeltaY: 0 }))).toBe('continuous');
+    expect(wheelEvidence(ev({ deltaX: 40, wheelDeltaX: -120, wheelDeltaY: 0 }))).toBe('unsure');
+    // Nothing moved at all, or a pinch (no ticks): continuous.
+    expect(wheelEvidence(ev({ wheelDeltaY: 0 }))).toBe('continuous');
+    expect(wheelEvidence(ev({ ctrlKey: true, deltaY: -2.37, wheelDeltaY: 0 }))).toBe('continuous');
+  });
+});
+
+describe('trackWheel: what the viewport remembers between events', () => {
+  const WHOLE_LINE_UP = ev({ deltaY: -40, wheelDeltaY: 120 });
+  /** Run events `gap` ms apart; the devices they were taken for. */
+  const run = (events: WheelSample[], gap = 30, memory = emptyWheelMemory()) => {
+    const out: string[] = [];
+    events.forEach((e, i) => {
+      const r = trackWheel(e, 1000 + i * gap, memory);
+      memory = r.memory;
+      out.push(r.device);
+    });
+    return out;
+  };
+
+  it('a spin stays a spin through a notch macOS accelerated to whole lines', () => {
+    expect(run([MAC_NOTCH_UP, MAC_NOTCH_UP, WHOLE_LINE_UP, MAC_NOTCH_UP, MAC_NOTCH_UP])).toEqual(['notch', 'notch', 'notch', 'notch', 'notch']);
+  });
+
+  it('only continuous evidence holds: a held or an unsure event never extends the hold', () => {
+    // A lone unsure event is the trackpad, but it holds nothing: the notch straight after it is a notch.
+    expect(run([WHOLE_LINE_UP, MAC_NOTCH_UP])).toEqual(['continuous', 'notch']);
+    // A trackpad event holds the next 250 ms; a notch-shaped event in that window is held, and does not extend it (150 + 150 ms).
+    expect(run([TRACKPAD, MAC_NOTCH_UP, MAC_NOTCH_UP], 150)).toEqual(['continuous', 'continuous', 'notch']);
+    // A trackpad's own stream keeps the hold alive, flick on a whole tick included.
+    expect(run([TRACKPAD, TRACKPAD, ev({ deltaY: 40, wheelDeltaY: -120 }), TRACKPAD, MAC_NOTCH_DOWN], 100)).toEqual([
+      'continuous', 'continuous', 'continuous', 'continuous', 'continuous',
+    ]);
+    // Shift + a notch holds nothing either.
+    expect(run([ev({ shiftKey: true, deltaX: 4.000244140625, wheelDeltaX: -120, wheelDeltaY: 0 }), MAC_NOTCH_UP])).toEqual(['notch', 'notch']);
   });
 });
 

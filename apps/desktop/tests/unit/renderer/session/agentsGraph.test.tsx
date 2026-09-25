@@ -470,6 +470,34 @@ describe('Agents Graph zoom and pan', () => {
     expect(view().y).toBeCloseTo(v0.y - 6 - NOTCH, 6);
   });
 
+  it('a spin keeps zooming through a notch macOS accelerated to whole lines, and one unsure event never turns the rest into a pan', async () => {
+    await renderGraph();
+    const v0 = view();
+    // One tick at exactly 40 px (one line) is also a trackpad's 3 × relation: unsure. Mid-spin it is the wheel, and the spin goes on.
+    const WHOLE_LINE_IN = { deltaY: -40, wheelDeltaY: 120 };
+    for (const e of [notchIn, WHOLE_LINE_IN, notchIn, notchIn]) await wheel({ ...e, clientX: 300, clientY: 200 });
+    expect(view().z).toBeCloseTo(v0.z * 1.15 ** 4, 5);
+    expect(worldAt(view(), 300, 200).x).toBeCloseTo(worldAt(v0, 300, 200).x, 6);
+    expect(worldAt(view(), 300, 200).y).toBeCloseTo(worldAt(v0, 300, 200).y, 6);
+  });
+
+  it('an unsure event on its own pans, but does not hold the next notch; Shift + a notch does not either', async () => {
+    await renderGraph();
+    const v0 = view();
+    // No notch before it: the unsure 40 px event is taken for the trackpad and pans...
+    await wheel({ deltaY: 40, wheelDeltaY: -120, clientX: 300, clientY: 200 });
+    expect(view()).toEqual({ ...v0, y: v0.y - 40 });
+    // ...but it is not trackpad evidence, so the notch straight after it still zooms.
+    await wheel({ ...notchIn, clientX: 300, clientY: 200 });
+    expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+    // Shift + a notch (macOS moves it to deltaX, one sideways tick) pans sideways and is a notch too: the next plain notch zooms.
+    const v1 = view();
+    await wheel({ shiftKey: true, deltaX: NOTCH, wheelDeltaX: -120, wheelDeltaY: 0, clientX: 300, clientY: 200 });
+    expect(view()).toEqual({ ...v1, x: v1.x - NOTCH });
+    await wheel({ ...notchIn, clientX: 300, clientY: 200 });
+    expect(view().z).toBeCloseTo(v1.z * 1.15, 5);
+  });
+
   it('Shift + wheel pans sideways, whatever the setting (Z3)', async () => {
     await renderGraph();
     const v0 = view();
@@ -593,6 +621,38 @@ describe('Agents Graph zoom and pan', () => {
     fireEvent.pointerMove(vp, { pointerId: 4, clientX: 400, clientY: 400 });
     expect(view()).toEqual({ ...v0, x: v0.x + 70, y: v0.y + 10 });
     expect(vp.className).toContain('select-none');
+  });
+
+  it('a press on empty canvas takes the focus into the graph: a text field elsewhere loses it, and + / − / 0 work at once (Z4)', async () => {
+    await renderGraph();
+    // Cancelling the pointerdown (no text selection) also cancels Chromium's own focus change (Electron 44), so a field focused
+    // elsewhere — the terminal dock, say — would keep it, and a + meant for the graph would be typed there.
+    const field = document.createElement('textarea');
+    document.body.appendChild(field);
+    try {
+      field.focus();
+      const v0 = view();
+      expect(fireEvent.pointerDown(viewport(), { button: 0, pointerId: 1, clientX: 100, clientY: 100 })).toBe(false);
+      fireEvent.pointerUp(viewport(), { pointerId: 1 });
+      const graph = screen.getByRole('group', { name: /^Agents graph: / });
+      expect(document.activeElement).toBe(graph);
+      fireEvent.keyDown(graph, { key: '+' });
+      expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+      expect(announcer().textContent).toBe(`Zoom ${Math.round(v0.z * 1.15 * 100)}%`);
+      // The same for a middle-drag from a card.
+      field.focus();
+      fireEvent.pointerDown(card('Code reviewer'), { button: 1, pointerId: 2, clientX: 300, clientY: 300 });
+      fireEvent.pointerUp(viewport(), { pointerId: 2 });
+      expect(document.activeElement).toBe(graph);
+      // Focus already inside the graph stays where it is, so the arrows still rove from the focused card.
+      const lead = screen.getByTestId('lead-node');
+      lead.focus();
+      fireEvent.pointerDown(viewport(), { button: 0, pointerId: 3, clientX: 100, clientY: 100 });
+      fireEvent.pointerUp(viewport(), { pointerId: 3 });
+      expect(document.activeElement).toBe(lead);
+    } finally {
+      field.remove();
+    }
   });
 
   it('zooms from 25 % to 200 %; the readout goes back to 100 % about the centre and names the gestures (Z6)', async () => {

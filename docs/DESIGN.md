@@ -607,15 +607,19 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     - **A plain mouse wheel** zooms about the pointer, one step per notch. Settings › Appearance › **Mouse wheel** decides this:
       **Zooms** (the default) or **Scrolls** (the wheel pans, and only ⌘ / Ctrl + scroll zooms). **A trackpad's two-finger scroll
       always pans.** The browser does not say which device sent a wheel event, so the graph infers it, conservatively. A notch is
-      a whole number of Chromium wheel ticks (wheelDeltaY 120 each, divided by the UI scale) with no sideways part, not a trackpad's
-      wheelDeltaY = 3 × deltaY, and never within 250 ms of trackpad input. A wheel it misses pans, as the graph always did, rather than
-      a trackpad jumping the zoom mid-scroll.
+      a whole number of Chromium wheel ticks (wheelDeltaY 120 each, divided by the UI scale) on one axis, not a trackpad's
+      wheelDeltaY = 3 × deltaY, and never within 250 ms of trackpad input. Whole ticks that are also 3 × deltaY (a notch macOS
+      accelerated to exactly whole lines, or a trackpad flick on a whole tick) count as the wheel within 250 ms of a notch, so a spin
+      keeps zooming, and as the trackpad on their own. Only clear trackpad input holds the next 250 ms, so one doubtful event never
+      turns the rest of a spin into a pan. A wheel it misses pans, as the graph always did, rather than a trackpad jumping the zoom
+      mid-scroll.
     - **Shift + scroll** pans sideways, in either setting.
     - **Drag** to pan: empty canvas with the left button, or anywhere (cards included) with the middle button. A drag never selects text.
     - **Double-click** empty canvas to zoom in one step about the point; **⌥ + double-click** zooms out one step. On a card a
       double-click does whatever the card does.
-    - **Keys** (§7): **+** or **=** zoom in, **−** zooms out and **0** fits, while focus is inside the graph. The new level is announced
-      in the tab's polite live region ("Zoom 98%", "Zoom to fit, 85%").
+    - **Keys** (§7): **+** or **=** zoom in, **−** zooms out and **0** fits, while focus is inside the graph. A press on the canvas (a
+      click or the start of a drag) puts it there, unless it already is, so the keys work straight after a click and never land in a
+      text field focused elsewhere. The new level is announced in the tab's polite live region ("Zoom 98%", "Zoom to fit, 85%").
     - Wheel events are applied once per animation frame. The buttons, the keys, a double-click and Fit ease over 160 ms (nothing eases
       under reduced motion, §7); the wheel, a pinch and a drag follow the hand.
   - **Expanded monitor panel** (a card clicked, or ↵): the canvas becomes the rail — a 256 px list of every agent beside the panel, hidden
@@ -1483,7 +1487,7 @@ both rows are written to the same rule — **say what is on disk, in bytes, befo
 - **Focus ring:** 2 px with a 1 px offset — `primary` at 78% in dark (3.12:1 at its worst), `primary-text` at 90% in light (3.80:1 at its
   worst). 60% of `primary` measured under 3:1 on every dark surface, and in light `primary` at 85% measured 2.57:1 on `chrome-selected` (§2).
 
-**Agents graph keys (§6.1; the Graph view, while focus is inside it — the lead, a card, a stack or the zoom bar).** Unmodified only, so
+**Agents graph keys (§6.1; the Graph view, while focus is inside it — the lead, a card, a stack, the zoom bar, or the canvas once pressed).** Unmodified only, so
 ⌘+ / ⌘− / ⌘0 stay the text size above; Shift is allowed, because that is how + is typed. Never taken from a text field, or from a key
 something else already handled.
 

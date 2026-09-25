@@ -10,7 +10,8 @@
 // Gestures (DESIGN §6.1 Zoom; the owner's Z1–Z7): ⌘ / Ctrl + wheel and a pinch zoom about the pointer; a plain mouse-wheel notch zooms
 // too (Settings › Mouse wheel, AppSettings.graphMouseWheel) while a trackpad's scroll pans; Shift + wheel pans sideways (wheelZoom.ts
 // decides, one animation frame at a time). Left-drag on empty canvas and middle-drag anywhere pan; a double-click on empty canvas zooms
-// in a step about the point (⌥ out). + / = / - / 0 zoom and fit while focus is inside the graph. 25–200 %.
+// in a step about the point (⌥ out). + / = / - / 0 zoom and fit while focus is inside the graph (a press on the canvas puts it there).
+// 25–200 %.
 
 import {
   useCallback,
@@ -42,8 +43,9 @@ import { useGraphKeyboard, zoomKey, type GraphKeyboard } from './useGraphKeyboar
 import {
   addToFrame,
   applyWheelFrame,
-  classifyWheel,
   emptyWheelFrame,
+  emptyWheelMemory,
+  trackWheel,
   wheelAction,
   zoomAbout,
   zoomSteps,
@@ -250,6 +252,7 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
   const [grabbing, setGrabbing] = useState(false);
   const moved = useRef(false);
   const el = useRef<HTMLDivElement | null>(null);
+  const worldEl = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ id: number; x: number; y: number; vx: number; vy: number } | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -321,7 +324,7 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
     if (!node) return;
     let frame: WheelFrame | null = null;
     let raf: number | null = null;
-    let lastContinuous = -Infinity;
+    let memory = emptyWheelMemory();
     const flush = () => {
       raf = null;
       const f = frame;
@@ -338,8 +341,9 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
         deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey,
         wheelDeltaX: legacy.wheelDeltaX, wheelDeltaY: legacy.wheelDeltaY,
       };
-      const device = classifyWheel(sample, { pageZoom: prefs.pageZoom, sinceContinuousMs: e.timeStamp - lastContinuous });
-      if (device === 'continuous') lastContinuous = e.timeStamp;
+      const tracked = trackWheel(sample, e.timeStamp, memory, prefs.pageZoom);
+      memory = tracked.memory;
+      const device = tracked.device;
       const action = wheelAction(sample, device, { mouseWheel: prefs.mouseWheel, page: { w: prefs.width, h: prefs.height }, pageZoom: prefs.pageZoom });
       if (action.kind === 'none') return;
       const r = node.getBoundingClientRect();
@@ -355,10 +359,14 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
 
   // Left-drag on empty canvas pans; middle-drag pans from anywhere, cards included. The default is prevented so a drag never starts a
   // text selection (select-none covers the canvas, this covers anything selectable a drag passes over) or a middle-click autoscroll.
+  // That also cancels Chromium's focus change (measured in Electron 44.4.1): a text field focused elsewhere, the terminal dock say, would
+  // keep the focus and take a + / − / 0 meant for the graph. So the press moves the focus into the graph itself, onto the world group,
+  // unless it is already inside (a focused card keeps it, and the arrows rove on from there).
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const middle = e.button === 1;
     if (!middle && (e.button !== 0 || !onCanvas(e.target))) return;
     e.preventDefault();
+    if (!e.currentTarget.contains(document.activeElement)) worldEl.current?.focus({ preventScroll: true });
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
     setGrabbing(true);
     e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -412,12 +420,17 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
       data-testid="graph-viewport"
     >
       <div
-        ref={keyboard.containerRef}
+        ref={(node) => {
+          worldEl.current = node;
+          keyboard.containerRef(node);
+        }}
         role="group"
         aria-label={label}
+        // Focusable by a press on the canvas only (onPointerDown), never by Tab: Tab goes on to the roving card inside it.
+        tabIndex={-1}
         onKeyDown={keyboard.onKeyDown}
         onFocus={keyboard.onFocus}
-        className="absolute top-0 left-0 cursor-auto"
+        className="absolute top-0 left-0 cursor-auto outline-none"
         style={{
           width: layout.world.w,
           height: layout.world.h,

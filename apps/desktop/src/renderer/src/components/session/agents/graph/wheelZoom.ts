@@ -35,13 +35,21 @@
 //     tick, but the 3 × deltaY relation still gives it away.
 //   - A pinch is a Ctrl + wheel with deltaY = −100 · ln(scale) and no ticks, so it is continuous. It is a wheel event like the others,
 //     so Blink divides its deltaY by the page zoom too, and continuous zoom multiplies it back.
-// So a pixel-mode event is a notch only when all of these hold:
-//   - its wheelDeltaY × the page zoom is a whole, non-zero number of ticks, of the opposite sign to deltaY;
-//   - there is no sideways part;
-//   - |wheelDeltaY| is not 3 × |deltaY|;
-//   - no continuous event came in the last TRACKPAD_HOLD_MS (a flick's momentum tail).
-// Outside Chromium there is no wheelDeltaY, so a pixel event there is continuous. A notch this misses — say, one the OS accelerated to
-// exactly one line (40 px, one tick: 3 × deltaY again) — pans with a plain wheel, and zooms smoothly with ⌘.
+// So a pixel-mode event's own fields (wheelEvidence) make it a notch only when all of these hold, on the one axis that moved (a notch
+// moves one: vertical, or sideways alone for Shift + a wheel, which macOS turns into deltaX, or a tilt wheel):
+//   - its wheelDelta × the page zoom is a whole, non-zero number of ticks, of the opposite sign to its delta;
+//   - a vertical event has no sideways part;
+//   - |wheelDelta| is not 3 × |delta|.
+// Fractional ticks, drift, the wrong sign or no ticks at all (a pinch) are continuous. Whole ticks that are also 3 × the delta are
+// unsure: a trackpad flick that landed on a whole tick, or a notch the OS accelerated to exactly whole lines (40 px, one tick).
+// History then decides (classifyWheel, trackWheel):
+//   - within TRACKPAD_HOLD_MS of an event that was continuous by its own fields, every event is the trackpad (a flick's momentum tail);
+//   - an unsure event within TRACKPAD_HOLD_MS of a notch is the wheel (the middle of a spin), and on its own it is the trackpad;
+//   - only an event continuous by its own fields starts or extends the hold. A held or unsure event never does, or one notch misread in
+//     the middle of a spin would hold the next, and the next, and pan the whole rest of the spin. A trackpad's stream keeps the hold
+//     alive by itself: its ticks are delta / 40, almost never whole.
+// Outside Chromium there is no wheelDeltaY, so a pixel event there is continuous. A lone unsure notch pans with a plain wheel, and
+// zooms smoothly with ⌘.
 
 import type { GraphMouseWheel } from '@shared/models';
 import { clampZoom } from './graphLayout';
@@ -55,7 +63,10 @@ export const LINE_PX = 40;
 export const ZOOM_PER_PX = 0.01;
 /** The most one continuous event may zoom, in deltaY pixels (× 1.35 at most): a stray large delta cannot leap across the range. */
 export const MAX_EVENT_PX = 30;
-/** For this long after a continuous event every event is still the trackpad (a flick's momentum tail). */
+/**
+ * For this long after an event continuous by its own fields every event is still the trackpad (a flick's momentum tail); for this long
+ * after a notch an unsure event is still the wheel (the middle of a spin).
+ */
 export const TRACKPAD_HOLD_MS = 250;
 /** Chromium's wheel ticks: one notch is 120 of wheelDeltaY. */
 const TICK = 120;
@@ -81,32 +92,77 @@ export interface WheelSample {
 }
 
 export type WheelDevice = 'notch' | 'continuous';
+/** What one event's own fields say, before any history. 'unsure': whole ticks that are also 3 × the delta (the header). */
+export type WheelEvidence = WheelDevice | 'unsure';
 
 export interface WheelContext {
   /** The page zoom Blink divided the deltas by: MuxCode's UI scale (AppSettings.uiScale, the window's Chromium zoom factor). */
   pageZoom?: number;
-  /** Milliseconds since the last event taken as continuous; absent or Infinity when there was none. */
+  /** Milliseconds since the last event continuous by its own fields (wheelEvidence); absent or Infinity when there was none. */
   sinceContinuousMs?: number;
+  /** Milliseconds since the last event taken as a notch; absent or Infinity when there was none. */
+  sinceNotchMs?: number;
 }
 
 const zoomOf = (z: number | undefined) => (z && z > 0 && Number.isFinite(z) ? z : 1);
 
-/** A mouse-wheel notch, or continuous input (a trackpad, a pinch, a smooth wheel). Unsure is continuous. */
-export function classifyWheel(e: WheelSample, ctx: WheelContext = {}): WheelDevice {
+/** What an event's own fields say about its device, with no history (the header's rules). */
+export function wheelEvidence(e: WheelSample, pageZoom?: number): WheelEvidence {
   if (e.deltaMode === DOM_DELTA_LINE || e.deltaMode === DOM_DELTA_PAGE) return 'notch';
-  if ((ctx.sinceContinuousMs ?? Infinity) < TRACKPAD_HOLD_MS) return 'continuous';
-  const w = e.wheelDeltaY;
-  if (w === undefined || !Number.isFinite(w) || w === 0) return 'continuous';
-  if (e.deltaX !== 0 || (e.wheelDeltaX ?? 0) !== 0) return 'continuous';
-  // wheelDelta points the other way from delta (up is positive); anything else is not what Chromium sends for a notch.
-  if (e.deltaY === 0 || Math.sign(w) === Math.sign(e.deltaY)) return 'continuous';
+  const wy = e.wheelDeltaY;
+  if (wy === undefined || !Number.isFinite(wy)) return 'continuous';
+  const wx = e.wheelDeltaX ?? 0;
+  // A vertical notch has no sideways part: that is a trackpad's drift.
+  if (e.deltaY !== 0 && (e.deltaX !== 0 || wx !== 0)) return 'continuous';
+  // The one axis that moved: vertical, or sideways alone (Shift + a wheel, which macOS turns into deltaX; a tilt wheel).
+  const [d, w] = e.deltaY !== 0 ? [e.deltaY, wy] : [e.deltaX, wx];
+  // wheelDelta points the other way from delta (up is positive); anything else is not what Chromium sends for a notch. No ticks at
+  // all is a pinch.
+  if (d === 0 || !Number.isFinite(w) || w === 0 || Math.sign(w) === Math.sign(d)) return 'continuous';
   // Whole ticks, once the page zoom Blink divided by is put back (109 at 110 % is one tick; 80 at 150 % is one tick).
-  const ticks = (Math.abs(w) * zoomOf(ctx.pageZoom)) / TICK;
+  const ticks = (Math.abs(w) * zoomOf(pageZoom)) / TICK;
   const whole = Math.round(ticks);
   if (whole < 1 || Math.abs(ticks - whole) * TICK > TICK_SLACK) return 'continuous';
-  // The trackpad relation, at every page zoom: wheelDeltaY = 3 × deltaY.
-  if (Math.abs(Math.abs(w) - 3 * Math.abs(e.deltaY)) <= TRACKPAD_SLACK) return 'continuous';
+  // The trackpad relation, at every page zoom: wheelDelta = 3 × delta. With whole ticks it could be either device.
+  if (Math.abs(Math.abs(w) - 3 * Math.abs(d)) <= TRACKPAD_SLACK) return 'unsure';
   return 'notch';
+}
+
+/** A mouse-wheel notch, or continuous input (a trackpad, a pinch, a smooth wheel), from the event and what came before it. */
+export function classifyWheel(e: WheelSample, ctx: WheelContext = {}): WheelDevice {
+  // A LINE or a PAGE is never a trackpad, whatever came before.
+  if (e.deltaMode === DOM_DELTA_LINE || e.deltaMode === DOM_DELTA_PAGE) return 'notch';
+  const evidence = wheelEvidence(e, ctx.pageZoom);
+  if (evidence === 'continuous' || (ctx.sinceContinuousMs ?? Infinity) < TRACKPAD_HOLD_MS) return 'continuous';
+  if (evidence === 'notch') return 'notch';
+  // Unsure: in the middle of a spin it is the wheel; on its own, the trackpad.
+  return (ctx.sinceNotchMs ?? Infinity) < TRACKPAD_HOLD_MS ? 'notch' : 'continuous';
+}
+
+/** What the viewport remembers between wheel events: when (the events' timeStamps, ms) the last of each kind came. */
+export interface WheelMemory {
+  /** The last event continuous by its own fields: it holds the next TRACKPAD_HOLD_MS as the trackpad. */
+  continuousAt: number;
+  /** The last event taken as a notch. */
+  notchAt: number;
+}
+
+export const emptyWheelMemory = (): WheelMemory => ({ continuousAt: -Infinity, notchAt: -Infinity });
+
+/**
+ * Classify an event at time `t` against `memory`, and what to remember for the next one. Only an event continuous by its own fields
+ * starts or extends the trackpad hold: a held or an unsure event does not, so one notch misread mid-spin cannot pan the rest of it.
+ */
+export function trackWheel(e: WheelSample, t: number, memory: WheelMemory, pageZoom?: number): { device: WheelDevice; memory: WheelMemory } {
+  const device = classifyWheel(e, { pageZoom, sinceContinuousMs: t - memory.continuousAt, sinceNotchMs: t - memory.notchAt });
+  const evidence = wheelEvidence(e, pageZoom);
+  return {
+    device,
+    memory: {
+      continuousAt: evidence === 'continuous' ? t : memory.continuousAt,
+      notchAt: device === 'notch' ? t : memory.notchAt,
+    },
+  };
 }
 
 /** A wheel event's deltas in CSS pixels: LINEs × LINE_PX, PAGEs × the viewport's width or height. */
