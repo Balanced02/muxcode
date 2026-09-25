@@ -47,6 +47,11 @@ describe('settingsPatch', () => {
 
   it('refuses the fields that decide which binary runs and where files land', () => {
     for (const key of SETTINGS_NEVER) expect(refusal(() => run({ [key]: 'anything' })), key).toBe('REMOTE_DENIED');
+    // Whether the Mac loads the pages agents fetch on its own (ARCHITECTURE §5.8f): a phone never shows those pictures.
+    expect(SETTINGS_NEVER).toContain('agentPageSnapshots');
+    for (const v of [false, true]) {
+      expect(refusal(() => run({ agentPageSnapshots: v }, device('rules', 'write', 'shell', 'bypass'))), String(v)).toBe('REMOTE_DENIED');
+    }
     expect(refusal(() => run({ claudeBinary: 'custom' }, device('rules', 'write', 'shell', 'bypass')))).toBe('REMOTE_DENIED');
   });
 

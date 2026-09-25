@@ -1,6 +1,6 @@
 // Mock: background work (sub-agents, workflows, background tasks) for the Agents tab / header pill / mission indicators.
 // Placeholder data only (no real labels/paths/UUIDs). One target session (the main conversation) carries running sub-agents (one in
-// a worktree, one from the terminal that has gone quiet), finished, stopped, ended and failed ones, a shell and a monitor (List
+// a worktree, one from the terminal that has gone quiet, a researcher on the web), finished, stopped, ended and failed ones, a shell and a monitor (List
 // only), a running workflow with three phases and eleven slots (a retry, a failure, one known only from the CLI's prose), and a
 // finished terminal workflow for the scope picker; a timer advances progress and emits `session.background`, and
 // `stopBackgroundTask` settles a task. `watchAgents` plays live per-agent activity for those same agents (agentActivityMock.ts).
@@ -66,6 +66,14 @@ export function createBackgroundMock(ctx: MockContext): BackgroundMock {
       title: 'Write migration tests', agentType: 'general-purpose', model: 'opus', toolUseId: 'toolu_agent_2',
       spawnDepth: 1, startedAt: now0 - 30_000, lastActivity: 'Running npm test -- sync',
       usage: { tokens: 12_600, toolUses: 18 },
+    },
+    // A researcher on the web and in the code: its monitor shows every enrichment of §5.8f (a page picture, search results, a read's
+    // lines, a search panel, a local address not loaded, a secrets file hidden).
+    {
+      id: 'agent-research-berths', kind: 'agent', status: 'running', background: true, source: 'live',
+      title: 'Research berth pricing', agentType: 'researcher', model: 'sonnet', toolUseId: 'toolu_agent_6',
+      spawnDepth: 1, startedAt: now0 - 20_000, lastActivity: 'Fetching docs.example.com/berths',
+      usage: { tokens: 4_300, toolUses: 5 },
     },
     {
       id: 'agent-spacing-audit', kind: 'agent', status: 'completed', background: true, source: 'live',
@@ -172,7 +180,7 @@ export function createBackgroundMock(ctx: MockContext): BackgroundMock {
     for (const t of tasks) {
       if (!recent(t)) continue;
       if (t.kind === 'agent') {
-        const script = t.id === 'agent-dues-check' ? 'stalled' : t.agentType === 'Explore' ? 'explore' : 'tests';
+        const script = t.id === 'agent-dues-check' ? 'stalled' : t.agentType === 'researcher' ? 'research' : t.agentType === 'Explore' ? 'explore' : 'tests';
         out.push({ agentId: t.id, running: t.status === 'running', script });
       }
       for (const a of t.workflow?.agents ?? []) {

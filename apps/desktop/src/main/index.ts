@@ -10,6 +10,9 @@ import {
 } from 'electron';
 import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel, type MenuAction, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import { DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, nearestZoomStep } from '@shared/zoom';
+import { chromeLikeUserAgent, createOffscreenCapturer } from './agents/offscreenCapturer';
+import { snapshotTestOverride, type PageCapturer } from './agents/PageSnapshots';
+import { snapshotResponse } from './agents/snapshotProtocol';
 import { createJsonFileKeychain } from './claude/keychain';
 import { armExitWatchdog } from './exitWatchdog';
 import { assertExternalUrl } from './ipc/handlers';
@@ -26,9 +29,11 @@ import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, type WindowStateFil
 
 app.setName('MuxCode');
 
-// Tool-result images (screenshots) load from muxcode-image://tool/<file> (sessions/toolImages.ts). Privileges must be registered before
-// the app is ready; the handler is installed in whenReady.
-protocol.registerSchemesAsPrivileged([{ scheme: TOOL_IMAGE_SCHEME, privileges: { standard: true, secure: true } }]);
+// Tool-result images (screenshots) load from muxcode-image://tool/<file> (sessions/toolImages.ts), and page snapshots from
+// muxcode-image://snapshot/<id>.jpg (agents/snapshotProtocol.ts, §5.8f). Privileges must be registered before the app is ready; the
+// handler is installed in whenReady. corsEnabled: the Office draws page snapshots into a WebGL texture, which needs a CORS-mode load
+// the app's origin is allowed to read (plain <img> loads of tool images are no-cors and unaffected).
+protocol.registerSchemesAsPrivileged([{ scheme: TOOL_IMAGE_SCHEME, privileges: { standard: true, secure: true, corsEnabled: true } }]);
 
 // Tests (and anyone who wants an isolated instance) point Electron's own userData at a temp dir.
 // Must happen before requestSingleInstanceLock(), which is scoped to the userData dir.
@@ -48,6 +53,11 @@ const NEVER_ACTIVATE = DEV && !!process.env.MUXCODE_HOME;
 const previewMock = DEV ? process.env.MUXCODE_PREVIEW_MOCK || undefined : undefined;
 const devUrl = DEV ? process.env.ELECTRON_RENDERER_URL || undefined : undefined;
 const rendererIndex = path.join(__dirname, '../renderer/index.html');
+// §5.8f: the E2E journey serves its pages on 127.0.0.1. Only unpackaged, only with MUXCODE_E2E=1 (or NODE_ENV=test), and loopback only.
+const snapshotAllowLocal = snapshotTestOverride(process.env, app.isPackaged);
+if (snapshotAllowLocal) console.warn('[muxcode] page snapshots may load loopback pages (MUXCODE_SNAPSHOT_ALLOW_LOCAL, tests only)');
+/** The off-screen page capturer (§5.8f), created in whenReady; none on the preview mock. */
+let pageCapturer: PageCapturer | undefined;
 
 // DESIGN §2 `bg` tokens (globals.css --mux-bg), so the window never flashes a different colour before the renderer paints.
 const DARK_BG = '#16181C';
@@ -90,9 +100,9 @@ const pendingEvents = new Map<number, MuxEvent[]>();
  */
 const quitSequence = createQuitSequence({
   quit: () => app.quit(),
-  windows: () => BrowserWindow.getAllWindows(),
+  windows: () => BrowserWindow.getAllWindows(),   // all of them, snapshot windows too: a window that never answers is destroyed
   onAsk: () => {
-    for (const w of BrowserWindow.getAllWindows()) saveWindowState(w);
+    for (const w of appWindows()) saveWindowState(w);   // not the off-screen page-snapshot windows (§5.8f)
   },
   async stop() {
     const s = services ?? (servicesReady ? await Promise.race([servicesReady.catch(() => undefined), delay(QUIT_TIMEOUT_MS / 2)]) : undefined);
@@ -121,6 +131,35 @@ function isAllowedPermission(permission: string): boolean {
   return ALLOWED_PERMISSIONS.has(permission);
 }
 
+/**
+ * The app's own windows: every BrowserWindow but the off-screen page-snapshot ones (§5.8f), which Electron counts too. Everything that
+ * enumerates windows — events, UI scale, theme, window state, notification clicks — goes through this.
+ */
+function appWindows(): BrowserWindow[] {
+  return BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && !pageCapturer?.owns(w.webContents));
+}
+
+/** The focused app window (a snapshot window is never focusable, but is never taken for one either). */
+function focusedAppWindow(): BrowserWindow | null {
+  const focused = BrowserWindow.getFocusedWindow();
+  return focused && !focused.isDestroyed() && !pageCapturer?.owns(focused.webContents) ? focused : null;
+}
+
+/**
+ * The page's origin as a CORS request from the app sends it (§5.8f snapshot images): the dev server's origin, or for the built app's
+ * file:// page 'null' (an opaque origin) — 'file://' is accepted too.
+ */
+function isAppOrigin(origin: string): boolean {
+  if (devUrl) {
+    try {
+      return origin === new URL(devUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+  return origin === 'null' || origin === 'file://';
+}
+
 function windowBackground(): string {
   return nativeTheme.shouldUseDarkColors ? DARK_BG : LIGHT_BG;
 }
@@ -141,7 +180,7 @@ function applyUiScaleEverywhere(raw: number | undefined): void {
   // Always snap before applying: setZoomFactor takes whatever it is given, so an unsnapped value would leave the window and
   // AppSettings disagreeing about what the scale is.
   const scale = nearestZoomStep(raw ?? DEFAULT_UI_SCALE);
-  for (const win of BrowserWindow.getAllWindows()) applyUiScale(win, scale);
+  for (const win of appWindows()) applyUiScale(win, scale);
   const menu = Menu.getApplicationMenu();
   const zoomIn = menu?.getMenuItemById('zoomIn');
   if (zoomIn) zoomIn.enabled = scale < MAX_UI_SCALE;
@@ -213,7 +252,11 @@ async function startServices(): Promise<Services> {
   const pickOptions: OpenDialogOptions = { properties: ['openDirectory', 'createDirectory'] };
   // Notifications (§5.8b). Only the Electron pieces are passed in — Notification, the focused window, and the dock badge and bounce
   // (macOS only: `app.dock` is undefined elsewhere) — so the decisions themselves stay free of electron and unit-testable.
-  const notificationHost = electronNotificationHost({ Notification, BrowserWindow, dock: app.dock }, openNotificationTarget);
+  // The window list it sees is the app's own (appWindows): a page-snapshot window is neither a focused app nor one to show.
+  const notificationHost = electronNotificationHost(
+    { Notification, BrowserWindow: { getAllWindows: appWindows, getFocusedWindow: focusedAppWindow }, dock: app.dock },
+    openNotificationTarget,
+  );
   const s = await createServices({
     home,
     userData: userDataDir(),
@@ -222,7 +265,7 @@ async function startServices(): Promise<Services> {
       platform: process.platform,
       openExternal: (url) => shell.openExternal(url),
       async pickDirectory() {
-        const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+        const win = focusedAppWindow() ?? mainWindow;
         const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, pickOptions) : await dialog.showOpenDialog(pickOptions);
         return r.canceled ? null : r.filePaths[0] ?? null;
       },
@@ -246,7 +289,7 @@ async function startServices(): Promise<Services> {
       },
       writeClipboard: (c) => clipboard.write([new ClipboardItem(c.html ? { 'text/plain': c.text, 'text/html': c.html } : { 'text/plain': c.text })]),
       async pickFiles(o) {
-        const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+        const win = focusedAppWindow() ?? mainWindow;
         const options: OpenDialogOptions = { properties: o.multiple ? ['openFile', 'multiSelections'] : ['openFile'] };
         const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
         return r.canceled || r.filePaths.length === 0 ? null : r.filePaths;
@@ -267,6 +310,7 @@ async function startServices(): Promise<Services> {
     ...(isolated ? { baseEnv: { ...process.env } } : {}),
     ...(keychainFile ? { keychain: createJsonFileKeychain(keychainFile) } : {}),
     notificationHost,
+    ...(pageCapturer ? { pageCapturer, snapshotAllowLocal } : {}),
     // Native UI (menus, dialogs, the traffic lights and the window background) follows the app theme setting.
     onSettingsChanged: (settings) => {
       nativeTheme.themeSource = settings.theme;
@@ -276,8 +320,8 @@ async function startServices(): Promise<Services> {
   nativeTheme.themeSource = s.settings().theme;
   applyUiScaleEverywhere(s.settings().uiScale);
   services = s;
-  s.onEvent(createEventSender(() => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).map((w) => w.webContents)));
-  for (const win of BrowserWindow.getAllWindows()) {
+  s.onEvent(createEventSender(() => appWindows().map((w) => w.webContents)));
+  for (const win of appWindows()) {
     if (!win.isDestroyed() && loadedContents.has(win.webContents.id)) sendStartupNotices(win, s);
   }
   // Notifications Notification Center still shows from before this launch open their sessions too. Only once onboarding is done:
@@ -431,8 +475,8 @@ function deliver(win: BrowserWindow, event: MuxEvent): void {
 
 /** One `menu` event to the focused window (or the main window, re-created when needed); delivered once the page has loaded. */
 function sendMenuAction(action: MenuAction): void {
-  const focused = BrowserWindow.getFocusedWindow();
-  const win = focused && !focused.isDestroyed() ? focused : showMainWindow();
+  // The focused app window, never an off-screen snapshot window (§5.8f); none once a quit is past asking (showMainWindow).
+  const win = focusedAppWindow() ?? showMainWindow();
   if (win) deliver(win, { type: 'menu', action });
 }
 
@@ -447,7 +491,7 @@ function installMenu(): void {
 }
 
 nativeTheme.on('updated', () => {
-  for (const w of BrowserWindow.getAllWindows()) w.setBackgroundColor(windowBackground());
+  for (const w of appWindows()) w.setBackgroundColor(windowBackground());
 });
 
 if (!app.requestSingleInstanceLock()) {
@@ -476,9 +520,17 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionCheckHandler((_contents, permission) => isAllowedPermission(permission));
     protocol.handle(TOOL_IMAGE_SCHEME, async (request) => {
       const s = services ?? await servicesReady?.catch(() => undefined);
+      // §5.8f page snapshots, from memory, CORS-readable by the app's own origin only.
+      const snapshots = s?.pageSnapshots;
+      const snap = snapshotResponse(request.url, request.headers.get('origin'), snapshots ? { image: (id) => snapshots.image(id) } : undefined, isAppOrigin);
+      if (snap) return snap;
       const file = s ? await s.toolImages.fileFor(request.url) : undefined;
       return file ? net.fetch(pathToFileURL(file).toString()) : new Response('Not found', { status: 404 });
     });
+    // §5.8f: the locked-down off-screen browser for page snapshots (its session is created on the first capture).
+    if (!previewMock) {
+      pageCapturer = createOffscreenCapturer({ BrowserWindow, session, app }, { userAgent: chromeLikeUserAgent(app.userAgentFallback) });
+    }
     windowState = new JsonStore<WindowStateFile>({
       path: path.join(userDataDir(), 'window-state.json'), defaults: () => ({ version: 1 }), migrate: migrateWindowState,
     });

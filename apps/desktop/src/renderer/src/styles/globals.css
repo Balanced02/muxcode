@@ -552,10 +552,26 @@
   animation: mux-ghost-breathe 2.4s ease-in-out infinite;
 }
 
+/* A web monitor's loading bar (DESIGN §6.1 "Monitor screens"): a 30 %-wide segment sliding across while MuxCode loads its picture
+ * of the page. Reduced motion holds it still as a 40 % segment, the way the desk texture paints it. */
+@keyframes mux-web-loading {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(340%); }
+}
+
+@utility mux-web-loading {
+  animation: mux-web-loading 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mux-live-pulse,
-  .mux-ghost-breathe {
+  .mux-ghost-breathe,
+  .mux-web-loading {
     animation-name: none;
+  }
+  .mux-web-loading {
+    width: 40%;
+    transform: none;
   }
 }
 

@@ -20,7 +20,12 @@
 //
 // Everything a view receives is capped: the preview is at most PREVIEW_MAX_LINES short lines, `recent` at most AGENT_RECENT_MAX
 // calls, and nothing keeps a tool's input or result once the call has closed and stopped being the one on screen.
+//
+// The fold is all transcript: a WebFetch preview has the URL, the prompt and the result's text (TF 5.16), never a picture of the page,
+// and a Read preview the range, never the file's lines. Main adds those to a COPY of each view it emits (`snapshot`, `content`;
+// ARCHITECTURE §5.8f, src/main/sessions/agentActivity.ts), so this file stays pure and a phone's projection can drop them.
 
+import { siteOf } from '../browser';
 import { ACTIVITY_TEXT_MAX, toolActivityText } from './mission';
 import { testSummary, type TestSummary } from './testSummary';
 import {
@@ -29,6 +34,43 @@ import {
 
 export type AgentActivityState = 'tool' | 'thinking' | 'idle' | 'done';
 export type AgentToolStatus = 'running' | 'ok' | 'error' | 'denied';
+
+// ---- Monitor enrichments (ARCHITECTURE §5.8f): what main adds to a view, never the fold ------------------------------------------
+
+/** Where MuxCode's own picture of a WebFetch page stands (main/agents/PageSnapshots.ts). */
+export type PageSnapshotState = 'loading' | 'ready' | 'blocked' | 'failed';
+/**
+ * Why there is no picture. blocked: `off` (Settings › Show fetched pages), `local` (a loopback or local-network host: the URL itself,
+ * a redirect to one, or a DNS answer that is one), `scheme` (not http/https), `approval` (the call may still be
+ * waiting for the owner's approval, so MuxCode waits until the fetch is allowed). failed: `timeout` (nothing painted in time),
+ * `not-page` (a download, a PDF: not a web page), `blank` (nothing painted without scripts), `crashed`, `skipped` (too many pages at
+ * once), `error` (DNS, TLS, connection).
+ */
+export type PageSnapshotReason =
+  | 'off' | 'local' | 'scheme' | 'approval'
+  | 'timeout' | 'not-page' | 'blank' | 'crashed' | 'skipped' | 'error';
+export interface PageSnapshotRef {
+  state: PageSnapshotState;
+  /** blocked and failed only. */
+  reason?: PageSnapshotReason;
+  /** The capture's id (32 lowercase hex) once one was started. */
+  id?: string;
+  /** ready only: the image (main: muxcode-image://snapshot/<id>.jpg; the dev mock: a data:image URL) and its pixel size. */
+  src?: string;
+  width?: number;
+  height?: number;
+}
+
+/** A Read's lines from disk around the range it asked for (main only), or why they are not shown. */
+export type ReadContent =
+  | { state: 'lines'; firstLine: number; lines: string[]; totalLines: number; truncated?: true }
+  | { state: 'hidden'; reason: 'secret' | 'outside' | 'binary' | 'large' | 'unreadable' };
+
+/** One link a WebSearch returned. `domain`: the host without "www.". */
+export interface WebSearchHit { title: string; url: string; domain: string }
+
+/** Grep's output_mode as the call asked for it. */
+export type GrepMode = 'content' | 'files_with_matches' | 'count';
 
 /** One tool call of an agent, as its row in the recent list. */
 export interface AgentToolCall {
@@ -56,13 +98,51 @@ export type AgentToolPreview =
     /** The test run this command printed, when its output ends with a runner's summary (testSummary). */
     test?: TestSummary;
   }
-  | { kind: 'read'; path: string; startLine?: number; endLine?: number; totalLines?: number }
+  | {
+    kind: 'read'; path: string; startLine?: number; endLine?: number; totalLines?: number;
+    /** Main only (§5.8f): the file's lines on disk, or why not. Never sent to a phone. */
+    content?: ReadContent;
+  }
   | {
     kind: 'search'; tool: 'Grep' | 'Glob'; pattern: string; glob?: string; path?: string;
+    /** Grep only, when the input names one. */
+    mode?: GrepMode;
     /** toolMeta's wording, once it finished: "3 matches", "12 files", "0 matches". */
     meta?: string;
     /** The first result lines (paths relative to the cwd, or matching lines). */
     lines?: string[]; truncated?: true;
+  }
+  | {
+    kind: 'web';
+    /** The URL as the call gave it, capped to WEB_URL_MAX. */
+    url: string;
+    /** Its host without "www."; '' when it does not parse. */
+    domain: string;
+    /** https: (the address bar's lock). */
+    secure: boolean;
+    /** What Claude asked of the page (input.prompt), one line, capped to WEB_PROMPT_CHARS. */
+    prompt?: string;
+    /** Once the result landed (not when denied): its text as plain text (markdown marks removed), at most WEB_RESULT_LINES lines and
+     *  WEB_RESULT_CHARS characters. For an error, the error text without <tool_use_error> tags. */
+    result?: string;
+    /** HTTP status when the result says one (toolUseResult.code, "The server returned HTTP 404", a redirect's "Status: 301"). */
+    status?: number;
+    /** A cross-host redirect the CLI reported instead of following it (REDIRECT DETECTED): the target's host. */
+    redirect?: string;
+    truncated?: true;
+    /** Main only (§5.8f): MuxCode's own picture of the page. Absent: nobody asked (the fold alone, the mock without it, a phone). */
+    snapshot?: PageSnapshotRef;
+  }
+  | {
+    kind: 'websearch';
+    query: string;
+    /** input.allowed_domains / blocked_domains, at most WEBSEARCH_DOMAINS_MAX each, each ≤ 100 chars. */
+    allowedDomains?: string[]; blockedDomains?: string[];
+    /** Once the result landed (status ok): the links, in order, deduped by url, http(s) only, at most WEBSEARCH_RESULTS_MAX. */
+    results?: WebSearchHit[];
+    /** All distinct links before the cap. */
+    count?: number;
+    truncated?: true;
   };
 
 /** The call a monitor shows: the newest open one while the agent is in a tool, else the one that finished last (with its result). */
@@ -99,7 +179,32 @@ export const PREVIEW_MAX_LINES = 24;
 export const PREVIEW_LINE_CHARS = 200;
 /** Output lines a Bash preview keeps (its tail) and result lines a search preview keeps (its head). */
 export const PREVIEW_OUTPUT_LINES = 16;
-export const PREVIEW_RESULT_LINES = 12;
+/** 16 fills the stage's 18 rows under a search's pattern and count rows. */
+export const PREVIEW_RESULT_LINES = 16;
+/** A WebFetch preview's caps: the URL, the prompt (one line), and the result excerpt. */
+export const WEB_URL_MAX = 2048;
+export const WEB_PROMPT_CHARS = 400;
+export const WEB_RESULT_CHARS = 1200;
+export const WEB_RESULT_LINES = 16;
+/** A WebSearch preview's caps: links kept, each title and url, and each allowed / blocked domain list. */
+export const WEBSEARCH_RESULTS_MAX = 10;
+export const WEBSEARCH_TITLE_CHARS = 160;
+export const WEBSEARCH_URL_CHARS = 300;
+export const WEBSEARCH_DOMAINS_MAX = 8;
+/** A Read preview's lines from disk (§5.8f): the window, the characters of each line, and the lines shown above the range. */
+export const READ_WINDOW_LINES = 40;
+export const READ_LINE_CHARS = 160;
+export const READ_CONTEXT_BEFORE = 3;
+
+/**
+ * The lines a Read preview shows from a file of `totalLines`: from READ_CONTEXT_BEFORE lines above the range (or line 1) for
+ * READ_WINDOW_LINES lines, clamped to the file. `last < first` for an empty file.
+ */
+export function readWindowRange(startLine: number | undefined, totalLines: number): { first: number; last: number } {
+  const first = startLine && startLine > 1 ? Math.max(1, startLine - READ_CONTEXT_BEFORE) : 1;
+  const last = Math.min(totalLines, first + READ_WINDOW_LINES - 1);
+  return { first, last };
+}
 /** A command is shown up to this many lines. */
 const COMMAND_MAX_LINES = 4;
 /** Result text read per tool result: a Read of a large file is 200 KB, and a preview needs a few lines of it. */
@@ -369,6 +474,10 @@ function previewOf(item: ToolItem, cwd: string | undefined, o: AgentActivityOpti
       if (item.status === 'done') readRange(item, out);
       return out;
     }
+    case 'WebFetch':
+      return webPreview(item, i);
+    case 'WebSearch':
+      return webSearchPreview(item, i);
     case 'Grep':
     case 'Glob': {
       const out: Extract<AgentToolPreview, { kind: 'search' }> = { kind: 'search', tool: item.name, pattern: clip(oneLine(str(i.pattern) ?? ''), PREVIEW_LINE_CHARS) };
@@ -376,6 +485,7 @@ function previewOf(item: ToolItem, cwd: string | undefined, o: AgentActivityOpti
       if (glob) out.glob = clip(glob, PREVIEW_LINE_CHARS);
       const where = str(i.path);
       if (where) out.path = relativePath(where, cwd);
+      if (item.name === 'Grep' && GREP_MODES.has(i.output_mode as GrepMode)) out.mode = i.output_mode as GrepMode;
       if (item.result && item.status === 'done') {
         const meta = toolMeta(item).text;
         if (meta) out.meta = meta;
@@ -451,6 +561,156 @@ function readRange(item: ToolItem, out: Extract<AgentToolPreview, { kind: 'read'
     out.startLine = first;
     out.endLine = last;
   }
+}
+
+const GREP_MODES: ReadonlySet<GrepMode> = new Set<GrepMode>(['content', 'files_with_matches', 'count']);
+/** Characters of a WebFetch result read before the excerpt is cut: far more than WEB_RESULT_CHARS, far less than a page. */
+const WEB_SCAN_CHARS = 16 * 1024;
+
+/**
+ * WebFetch (TF 5.16): input { url, prompt }; the result is the small model's answer about the page (markdown), or the CLI's own text
+ * for an HTTP error ("The server returned HTTP 404 Not Found.") or a cross-host redirect ("REDIRECT DETECTED: …", "Status: 301 …").
+ * The structured copy { code, result, … } is used when the record has one (sub-agent records usually do not).
+ */
+function webPreview(item: ToolItem, i: Obj): Extract<AgentToolPreview, { kind: 'web' }> {
+  const url = clip((str(i.url) ?? '').trim(), WEB_URL_MAX);
+  const out: Extract<AgentToolPreview, { kind: 'web' }> = { kind: 'web', url, domain: siteOf(url) ?? '', secure: /^https:/i.test(url) };
+  const prompt = clip(oneLine(str(i.prompt) ?? ''), WEB_PROMPT_CHARS);
+  if (prompt) out.prompt = prompt;
+  if (!item.result || item.status === 'denied' || item.status === 'running') return out;
+  const s = isObj(item.result.structured) ? item.result.structured : undefined;
+  const text = stripToolUseError(str(s?.result) ?? item.result.text ?? '');
+  const head = text.trimStart();
+  const redirected = head.startsWith('REDIRECT DETECTED');
+  const code = num(s?.code)
+    ?? matchNumber(/^The server returned HTTP (\d{3})\b/.exec(head))
+    ?? (redirected ? matchNumber(/^\s*Status:\s*(\d{3})\b/m.exec(head)) : undefined);
+  if (code !== undefined && Number.isInteger(code) && code >= 100 && code <= 599) out.status = code;
+  if (redirected) {
+    const target = /^Redirect URL[^:\n]*:\s*(\S+)/m.exec(head)?.[1];
+    const host = target ? siteOf(target) : undefined;
+    if (host) out.redirect = host;
+  }
+  const excerpt = webExcerpt(text);
+  out.result = excerpt.text;
+  if (excerpt.truncated) out.truncated = true;
+  return out;
+}
+
+/**
+ * WebSearch (TF 5.16): input { query, allowed_domains?, blocked_domains? }. The result text is `Web search results for query: "…"`,
+ * then per entry a commentary paragraph, `Links: [{"title","url"},…]` or `No links found.`; the structured copy has
+ * `results: (string | { tool_use_id, content: {title,url}[] })[]`. Links are kept in order, http(s) only, once per url.
+ */
+function webSearchPreview(item: ToolItem, i: Obj): Extract<AgentToolPreview, { kind: 'websearch' }> {
+  const out: Extract<AgentToolPreview, { kind: 'websearch' }> = { kind: 'websearch', query: clip(oneLine(str(i.query) ?? ''), PREVIEW_LINE_CHARS) };
+  const allowed = domainList(i.allowed_domains);
+  if (allowed) out.allowedDomains = allowed;
+  const blocked = domainList(i.blocked_domains);
+  if (blocked) out.blockedDomains = blocked;
+  if (!item.result || item.status !== 'done') return out;
+  const s = isObj(item.result.structured) ? item.result.structured : undefined;
+  const raw: { title: unknown; url: unknown }[] = [];
+  if (Array.isArray(s?.results)) {
+    for (const entry of s.results) {
+      if (!isObj(entry) || !Array.isArray(entry.content)) continue;
+      for (const link of entry.content) if (isObj(link)) raw.push({ title: link.title, url: link.url });
+    }
+  } else {
+    for (const line of (item.result.text ?? '').split('\n')) {
+      const m = /^\s*Links:\s*(.*)$/.exec(line);
+      if (m) raw.push(...linksOf(m[1]!));
+    }
+  }
+  const seen = new Set<string>();
+  const hits: WebSearchHit[] = [];
+  for (const r of raw) {
+    const url = typeof r.url === 'string' ? r.url.trim() : '';
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    const domain = siteOf(url);
+    if (!domain) continue;
+    seen.add(url);
+    const title = clip(oneLine(typeof r.title === 'string' ? r.title : ''), WEBSEARCH_TITLE_CHARS);
+    hits.push({ title: title || domain, url: clip(url, WEBSEARCH_URL_CHARS), domain });
+  }
+  out.results = hits.slice(0, WEBSEARCH_RESULTS_MAX);
+  out.count = hits.length;
+  if (hits.length > WEBSEARCH_RESULTS_MAX) out.truncated = true;
+  return out;
+}
+
+/** The array after "Links: ", or, when it does not parse (cut short), every complete {"title","url"} pair in it. */
+function linksOf(json: string): { title: unknown; url: unknown }[] {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed) ? parsed.filter(isObj).map((l) => ({ title: l.title, url: l.url })) : [];
+  } catch {
+    const out: { title: unknown; url: unknown }[] = [];
+    for (const m of json.matchAll(/"title":"((?:[^"\\]|\\.)*)","url":"((?:[^"\\]|\\.)*)"/g)) {
+      out.push({ title: jsonUnescape(m[1]!), url: jsonUnescape(m[2]!) });
+    }
+    return out;
+  }
+}
+
+function jsonUnescape(s: string): string | undefined {
+  try {
+    const v: unknown = JSON.parse(`"${s}"`);
+    return typeof v === 'string' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function domainList(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.filter((d): d is string => typeof d === 'string' && d.trim() !== '').slice(0, WEBSEARCH_DOMAINS_MAX).map((d) => clip(d.trim(), 100));
+  return out.length > 0 ? out : undefined;
+}
+
+function stripToolUseError(text: string): string {
+  return text.replace(/<\/?tool_use_error>/g, '');
+}
+
+function matchNumber(m: RegExpExecArray | null): number | undefined {
+  return m ? Number(m[1]) : undefined;
+}
+
+/**
+ * A WebFetch result as a few plain lines: markdown marks removed (plainText), runs of blank lines folded, at most WEB_RESULT_LINES
+ * lines of PREVIEW_LINE_CHARS and WEB_RESULT_CHARS in all.
+ */
+function webExcerpt(text: string): { text: string; truncated: boolean } {
+  let truncated = text.length > WEB_SCAN_CHARS;
+  const body = plainText(truncated ? text.slice(0, WEB_SCAN_CHARS) : text).replace(/\n{3,}/g, '\n\n').trim();
+  const all = body === '' ? [] : body.split('\n');
+  if (all.length > WEB_RESULT_LINES) truncated = true;
+  const lines = all.slice(0, WEB_RESULT_LINES).map((l) => {
+    const c = clip(l, PREVIEW_LINE_CHARS);
+    if (c !== l) truncated = true;
+    return c;
+  });
+  const joined = lines.join('\n');
+  const capped = clip(joined, WEB_RESULT_CHARS);
+  if (capped !== joined) truncated = true;
+  return { text: capped, truncated };
+}
+
+/**
+ * Markdown as plain text, for the few marks a model's answer uses: code fences dropped, heading marks, links and images to their
+ * text, bold and inline code unwrapped, list bullets as "• ". Everything else is left as it is.
+ */
+function plainText(markdown: string): string {
+  return markdown.split(/\r?\n/)
+    .filter((l) => !/^\s*```/.test(l))
+    .map((l) => l
+      .replace(/^\s{0,3}#{1,6}\s+/, '')
+      .replace(/^(\s*)[-*+]\s+/, '$1• ')
+      .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .replace(/`([^`\n]+)`/g, '$1'))
+    .join('\n');
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

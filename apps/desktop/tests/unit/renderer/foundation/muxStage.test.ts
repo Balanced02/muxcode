@@ -43,7 +43,9 @@ describe('.mux-stage', () => {
     expect(code).toMatch(/:root\[data-theme='light'\] \.mux-stage \.shiki-token\s*\{\s*color: var\(--shiki-dark, inherit\);/);
   });
 
-  it('stops the Agents views\' live loops under reduced motion', () => {
-    expect(code).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.mux-live-pulse,\s*\.mux-ghost-breathe\s*\{\s*animation-name: none;/);
+  it('stops the Agents views\' live loops (and the web monitor\'s loading bar) under reduced motion', () => {
+    expect(code).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.mux-live-pulse,\s*\.mux-ghost-breathe,\s*\.mux-web-loading\s*\{\s*animation-name: none;/);
+    // The web monitor's loading bar holds still as a 40 % segment (the desk texture paints it that way).
+    expect(code).toMatch(/\.mux-web-loading\s*\{\s*width: 40%;\s*transform: none;/);
   });
 });

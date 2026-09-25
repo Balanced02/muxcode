@@ -3,7 +3,8 @@
 // Graph when unset; picking a view saves `agentsView`; Office is offered only when it is built and this Mac can run it, and
 // otherwise stays focusable but disabled with the reason as its tooltip and accessible text. The header toggle is the per-window
 // choice and never writes here (agentsTabViews.test.tsx). Below it, Mouse wheel: Zooms when unset, and picking saves `graphMouseWheel`
-// (what a plain notch does on the graph, agentsGraph.test.tsx).
+// (what a plain notch does on the graph, agentsGraph.test.tsx). Last, the switch that lets web monitors show MuxCode's own picture of
+// a fetched page: on when unset.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '@shared/models';
@@ -82,5 +83,23 @@ describe('Settings › Agents view', () => {
     renderSettings({ graphMouseWheel: 'scroll' });
     const wheel = screen.getByRole('radiogroup', { name: 'Mouse wheel' });
     expect(within(wheel).getByRole('radio', { name: 'Scrolls' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('Show fetched pages on agent monitors: on when unset, and switching saves agentPageSnapshots (ARCHITECTURE §5.8f)', async () => {
+    renderSettings();
+    const toggle = screen.getByRole('switch', { name: 'Show fetched pages on agent monitors' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    // It says honestly what turning it on means.
+    expect(screen.getByText('MuxCode loads the page itself, without scripts or cookies, public sites only.')).toBeTruthy();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.app.updateSettings).toHaveBeenCalledWith({ agentPageSnapshots: false }));
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.app.updateSettings).toHaveBeenCalledWith({ agentPageSnapshots: true }));
+  });
+
+  it('Show fetched pages shows a stored off', () => {
+    renderSettings({ agentPageSnapshots: false });
+    expect(screen.getByRole('switch', { name: 'Show fetched pages on agent monitors' }).getAttribute('aria-checked')).toBe('false');
   });
 });

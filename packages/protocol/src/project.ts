@@ -9,6 +9,7 @@
 // and SessionManager is holding, so a projection that wrote into them would trim the desktop's transcript too.
 
 import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
+import type { AgentActivity } from '@shared/transcript/agentActivity';
 import { toBlobRef } from './blobs';
 
 /** A tool result's text keeps this much (UTF-16 code units). */
@@ -111,4 +112,26 @@ export function projectItem(item: ChatItem, o: ProjectOptions = {}): ChatItem {
 /** The projected list. The array is new; unchanged items are the same objects. */
 export function projectItems(items: readonly ChatItem[], o: ProjectOptions = {}): ChatItem[] {
   return items.map((item) => projectItem(item, o));
+}
+
+/**
+ * Agent activity as a phone receives it (session.agentActivity, conversations:watchAgents): without what main adds for the desktop's
+ * monitors (ARCHITECTURE §5.8f) — a web call's page picture (`snapshot`: a muxcode-image:// URL only the Mac can load, of a page the
+ * Mac loaded on its own) and a Read's lines from disk (`content`: file contents never leave the Mac). Everything else is kept. Copies
+ * only what it changes; the input is never mutated.
+ */
+export function projectAgentActivity(agents: readonly AgentActivity[]): AgentActivity[] {
+  return agents.map((a) => {
+    const preview = a.current?.preview;
+    if (!a.current || !preview) return a;
+    if (preview.kind === 'web' && 'snapshot' in preview) {
+      const { snapshot: _snapshot, ...rest } = preview;
+      return { ...a, current: { ...a.current, preview: rest } };
+    }
+    if (preview.kind === 'read' && 'content' in preview) {
+      const { content: _content, ...rest } = preview;
+      return { ...a, current: { ...a.current, preview: rest } };
+    }
+    return a;
+  });
 }

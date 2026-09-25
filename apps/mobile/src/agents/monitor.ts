@@ -2,7 +2,8 @@
 // it, and a page in a pager that swipes from agent to agent in wall order.
 //
 // The same view model as the wall (`@shared/agents/viewModel`), shown larger: the whole diff with its line numbers instead of the four
-// newest rows, a command's output tail, a read's path and range (never the file), a search's first matches. What the model does not
+// newest rows, a command's output tail, a read's path and range (never the file), a search's first matches, a fetch's address and
+// what came back (never the Mac's picture of the page), a web search's result titles. What the model does not
 // know is not drawn — a recent call carries no diff counts, so the activity list shows none — and the transcript is a separate tab,
 // fetched on demand (`conversations.agentTranscript`, one round trip, paged at 300 items by the `pageLimit` guard).
 //
@@ -15,7 +16,7 @@ import {
 import type { AgentToolStatus } from '@shared/transcript/agentActivity';
 import { formatClock, formatElapsed, plural, timeAgo } from '@shared/format';
 
-import { diffLines, readRange, type DiffLineView } from './wall';
+import { diffLines, readRange, webSearchMeta, webText, type DiffLineView } from './wall';
 
 export type MonitorScreen =
   | { kind: 'diff'; path: string; rows: (DiffLineView & { hunkStart: boolean })[]; summary: string; add: number; del: number; running: boolean; truncated: boolean }
@@ -104,6 +105,14 @@ function screenOf(n: AgentNode, now: number): MonitorScreen {
     }
     case 'search':
       return { kind: 'search', title: `${s.tool} "${s.pattern}"`, ...(s.meta ? { meta: s.meta } : {}), lines: s.lines };
+    case 'web': {
+      const t = webText(s);
+      // The whole of what came back (the Mac already capped it), not only its first line.
+      const detail = s.callStatus === 'ok' || s.callStatus === 'error' ? (s.result || t.detail) : t.detail;
+      return { kind: 'text', title: t.title, ...(t.tone ? { tone: t.tone } : {}), ...(detail ? { detail } : {}) };
+    }
+    case 'websearch':
+      return { kind: 'search', title: `WebSearch "${s.query}"`, meta: webSearchMeta(s), lines: s.results.map((r) => `${r.title} · ${r.domain}`) };
     case 'queued':
       return { kind: 'text', title: 'Queued · waiting to start', ...(s.queuedAt != null ? { detail: `Waiting for ${formatMSS(now - s.queuedAt)}` } : {}) };
     case 'starting':

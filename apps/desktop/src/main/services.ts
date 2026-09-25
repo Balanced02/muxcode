@@ -33,6 +33,7 @@ import { ConversationStore } from './sessions/ConversationStore';
 import { limitLabel } from './sessions/history';
 import { createNotificationService, type NotificationHost, type NotificationService } from './sessions/notifier';
 import { AgentActivityWatcher } from './sessions/agentActivity';
+import { PageSnapshots, type PageCapturer } from './agents/PageSnapshots';
 import { SessionManager } from './sessions/SessionManager';
 import { TranscriptIndex } from './sessions/TranscriptIndex';
 import { StaleSessions } from './sessions/StaleSessions';
@@ -102,6 +103,13 @@ export interface CreateServicesOptions {
   onSettingsChanged?: (settings: AppSettings) => void;
   probeDir?: string;                                   // default paths.probeDir() (<userData>/probe)
   loginDir?: string;                                   // default paths.loginDir() (<userData>/login, 0700)
+  /**
+   * §5.8f: the off-screen page capturer (index.ts: createOffscreenCapturer). Without it there are no page snapshots: web monitors show
+   * the address, the prompt and the result only (tests, the preview mock).
+   */
+  pageCapturer?: PageCapturer;
+  /** §5.8f: the E2E override (snapshotTestOverride): loopback pages may be captured too. Never set by a packaged app. */
+  snapshotAllowLocal?: boolean;
   // ---- test seams (never passed by index.ts) ----
   captureShellEnv?: (o: { shell: string; timeoutMs?: number }) => Promise<ShellEnvCaptureResult>;
   gitBinaryDeps?: GitBinaryDeps;
@@ -134,6 +142,8 @@ export interface Services {
   readonly sessions: SessionManager;
   /** Live per-agent activity (conversations.watchAgents): tails sub-agent transcripts only while a view watches. */
   readonly agentActivity: AgentActivityWatcher;
+  /** §5.8f: MuxCode's own pictures of the pages agents fetch (served at muxcode-image://snapshot/<id>.jpg); absent without a capturer. */
+  readonly pageSnapshots?: PageSnapshots;
   /** Tool-result images (screenshots) served as muxcode-image:// URLs (index.ts registers the protocol). */
   readonly toolImages: ToolImageStore;
   /** Dropped or pasted media with no path on disk, saved under <home>/.muxcode/attachments/<conversationId>/ (conversations.saveAttachment). */
@@ -330,6 +340,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   binaryNotice(binaryInfo);
 
   let usage: UsageMonitor | undefined;
+  // §5.8f: built after the settings (they read them); updateSettings reaches them through these late-bound refs.
+  let pageSnapshotsRef: PageSnapshots | undefined;
+  let agentActivityRef: AgentActivityWatcher | undefined;
   // Notifications (§5.8b): built here so it reads the same `settings()` as everything else, and so `updateSettings` can nudge the
   // dock badge the moment the owner turns it off.
   const notifications = o.notificationHost ? createNotificationService({ settings, ...o.notificationHost }) : undefined;
@@ -350,6 +363,11 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       binaryNotice(binaryInfo);
     }
     usage?.syncAccounts();
+    // §5.8f: page snapshots off drops every picture kept (and stops the captures under way); either way the monitors re-emit.
+    if ((next.agentPageSnapshots !== false) !== (current.agentPageSnapshots !== false)) {
+      if (next.agentPageSnapshots === false) pageSnapshotsRef?.clear();
+      agentActivityRef?.refresh();
+    }
     try {
       o.onSettingsChanged?.(settingsStore.get());
     } catch (err) {
@@ -474,14 +492,25 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     },
   });
   if (notifications) sessions.notifications = notifications;
+  // §5.8f: pictures of the pages agents fetch, only with a capturer (index.ts), and only while Settings › Show fetched pages is on.
+  const pageSnapshots = o.pageCapturer
+    ? new PageSnapshots({ capturer: o.pageCapturer, enabled: () => settings().agentPageSnapshots !== false, allowLocal: o.snapshotAllowLocal === true })
+    : undefined;
+  pageSnapshotsRef = pageSnapshots;
   // What each sub-agent is doing now, from its own transcript (§5.8 · TF 5.8): the conversation's latest segment is the one its agents write under.
+  // Its monitors get a Read's lines from the conversation's own cwd and a WebFetch's page picture (§5.8f), the latter only once no
+  // approval can be pending for the call.
   const agentActivity = new AgentActivityWatcher({
     transcriptFor: (conversationId) => {
       const segments = store.getConversation(conversationId)?.segments ?? [];
       const latest = segments.reduce<(typeof segments)[number] | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
       return latest?.transcriptPath || undefined;
     },
+    cwdFor: (conversationId) => store.getConversation(conversationId)?.cwd || undefined,
+    ...(pageSnapshots ? { snapshots: pageSnapshots } : {}),
+    approvalPending: (conversationId, toolUseId) => sessions.permissionPending(conversationId, toolUseId),
   });
+  agentActivityRef = agentActivity;
 
   // 12. terminals (the SAME lock as the chat sessions: one writer per Claude session id, §0 rule 6)
   const terminals = new TerminalManager({
@@ -508,7 +537,11 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   monitor.on('changed', (states) => send({ type: 'usage.changed', states }));
   store.on('conversation', (conversation) => send({ type: 'conversation.updated', conversation }));
   store.on('projects', (projects) => send({ type: 'projects.changed', projects }));
-  sessions.on('event', (e: MuxEvent) => send(e));
+  sessions.on('event', (e: MuxEvent) => {
+    send(e);
+    // §5.8f: an approval answered (or a process gone) may let a waiting web call's page load now.
+    if (e.type === 'session.state' && agentActivity.awaitingApproval(e.state.conversationId)) agentActivity.refresh(e.state.conversationId);
+  });
   agentActivity.on('event', (e: MuxEvent) => send(e));
   sessions.on('auth-failed', ({ accountId }: { accountId: string }) => {
     void accounts.refresh(accountId).catch(() => undefined);
@@ -618,7 +651,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
     accounts, usage: monitor, store, index, stale, sessions, agentActivity, toolImages, attachments, browserProfiles, agentBrowser, terminals, routines,
-    prompts, remote, ...(notifications ? { notifications } : {}),
+    prompts, remote, ...(notifications ? { notifications } : {}), ...(pageSnapshots ? { pageSnapshots } : {}),
     electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
@@ -656,6 +689,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         await remote.dispose().catch((err: unknown) => console.error('[muxcode] shutting down remote control failed', err));
         await Promise.allSettled([...scopes.keys()].map((owner) => releaseOwner(owner)));
         agentActivity.dispose();
+        pageSnapshots?.dispose();
         const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose(), probesStopped]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);

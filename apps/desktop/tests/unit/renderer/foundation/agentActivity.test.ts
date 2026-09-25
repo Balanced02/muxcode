@@ -27,7 +27,7 @@ describe('mock watchAgents', () => {
     // transcript yet, wfa-7 runs on the CLI's prose alone, and the finished terminal workflow is older than the 15 min seed window.
     expect(ids).toEqual([
       'agent-explore-auth', 'agent-migration-tests', 'agent-spacing-audit', 'agent-berth-types', 'agent-tide-sweep', 'agent-dues-check',
-      'agent-failed-lint', 'wfa-0', 'wfa-1', 'wfa-2', 'wfa-6', 'wfa-9', 'wfa-10',
+      'agent-failed-lint', 'agent-research-berths', 'wfa-0', 'wfa-1', 'wfa-2', 'wfa-6', 'wfa-9', 'wfa-10',
     ].sort());
     expect(seed.find((a) => a.agentId === 'agent-spacing-audit')).toMatchObject({ state: 'done' });
     expect(seed.find((a) => a.agentId === 'wfa-2')).toMatchObject({ runId: 'wf_00000000-000' });
@@ -37,9 +37,9 @@ describe('mock watchAgents', () => {
     await vi.advanceTimersByTimeAsync(12_000);
     expect(events.length).toBeGreaterThan(5);
     const seen = events.flatMap((e) => e.agents);
-    // Every kind of monitor shows up: a diff, a command with its test run, a file read, a search.
+    // Every kind of monitor shows up: a diff, a command with its test run, a file read, a search, a web search and a fetched page.
     const kinds = new Set(seen.map((a) => a.current?.preview?.kind).filter(Boolean));
-    expect([...kinds].sort()).toEqual(['bash', 'edit', 'read', 'search']);
+    expect([...kinds].sort()).toEqual(['bash', 'edit', 'read', 'search', 'web', 'websearch']);
     expect(seen.some((a) => a.state === 'tool')).toBe(true);
     expect(seen.some((a) => a.testSummary?.framework === 'vitest')).toBe(true);
 
@@ -47,6 +47,48 @@ describe('mock watchAgents', () => {
     const count = events.length;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(events.length).toBe(count);
+  });
+
+  it('the researcher shows every monitor enrichment, decorated like main (§5.8f): a page picture, results, lines, hidden, local', async () => {
+    vi.useFakeTimers();
+    const mux = createMockMux();
+    const events: ActivityEvent[] = [];
+    mux.onEvent((e) => {
+      if (e.type === 'session.agentActivity') events.push(e);
+    });
+    await mux.conversations.watchAgents(MOCK_MAIN_CONVERSATION_ID);
+    await vi.advanceTimersByTimeAsync(45_000);
+    const views = events.flatMap((e) => e.agents).filter((a) => a.agentId === 'agent-research-berths');
+    const previews = views.map((a) => a.current?.preview).filter((p) => p != null);
+    const webs = previews.filter((p) => p.kind === 'web');
+    // The page loads for one step after the call opens, then MuxCode's picture is ready (the mock's own inline image).
+    expect(webs.some((p) => p.url === 'https://docs.example.com/berths' && p.snapshot?.state === 'loading')).toBe(true);
+    const ready = webs.find((p) => p.url === 'https://docs.example.com/berths' && p.snapshot?.state === 'ready');
+    expect(ready?.snapshot).toMatchObject({ width: 1024, height: 640 });
+    expect(ready?.snapshot?.src).toMatch(/^data:image\/(png|jpeg);base64,/);
+    // Once the result is in: what Claude found, as plain text (the fold strips the markdown).
+    expect(webs.some((p) => p.result?.startsWith('A 12 m berth costs 42 per night in high season.'))).toBe(true);
+    // A local address is never loaded.
+    expect(webs.find((p) => p.url.startsWith('http://localhost'))?.snapshot).toEqual({ state: 'blocked', reason: 'local' });
+    const search = previews.find((p) => p.kind === 'websearch' && (p.results?.length ?? 0) > 0);
+    expect(search).toMatchObject({ query: 'harbor berth pricing', count: 3 });
+    // A read's lines from its file, the range inside them; a secrets file hidden.
+    const read = previews.find((p) => p.kind === 'read' && p.content?.state === 'lines');
+    expect(read).toMatchObject({ path: 'src/reports/dues.ts', startLine: 10, content: { firstLine: 7, totalLines: 27 } });
+    expect(previews.some((p) => p.kind === 'read' && p.path === '.env' && p.content?.state === 'hidden' && p.content.reason === 'secret')).toBe(true);
+    expect(previews.some((p) => p.kind === 'search' && p.pattern === 'duesFor' && p.mode === 'content' && (p.lines?.length ?? 0) > 0)).toBe(true);
+    // A thinking researcher keeps its last call on screen (the renderer lingers on it): the views say thinking with a web current.
+    expect(views.some((a) => a.state === 'thinking' && a.current?.preview?.kind === 'web' && a.current.status === 'ok')).toBe(true);
+
+    // Snapshots off in the settings: every page is "off", and nothing is loaded.
+    await mux.app.updateSettings({ agentPageSnapshots: false });
+    const from = events.length;
+    await vi.advanceTimersByTimeAsync(45_000);
+    const later = events.slice(from).flatMap((e) => e.agents).filter((a) => a.agentId === 'agent-research-berths')
+      .map((a) => a.current?.preview).filter((p) => p?.kind === 'web');
+    expect(later.length).toBeGreaterThan(0);
+    for (const p of later) expect(p?.kind === 'web' && p.snapshot).toEqual({ state: 'blocked', reason: 'off' });
+    await mux.conversations.unwatchAgents(MOCK_MAIN_CONVERSATION_ID);
   });
 
   it('has nothing for a session without background work, and refuses an unknown one', async () => {

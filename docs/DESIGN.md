@@ -727,16 +727,57 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   the desk texture's geometry, from one set of numbers (ARCHITECTURE §6 `screenGeometry`), so the texture and the crisp overlay show the
   same rows: a long command output ends on the same line, its test result, on both. Kinds: **edit** (the last hunk's rows from just
   before its first change, with line numbers and the diff washes; footer "Edit schedule.ts · +6 −3 · hunk 2 of 2"), **command** (`$
-  command`, the output tail, stderr in `error-text`, a ✓ / ✗ test line; "running 0:12", "done" or "error"), **read** (its path and "Lines
-  40–70 of 212"), **search** (Grep / Glob "pattern", its meta and matches), **tool** (any other call: its text and status), **prose** (the
+  command`, the output tail, stderr in `error-text`, a ✓ / ✗ test line; "running 0:12", "done" or "error"), **read**, **search**, **web**
+  and **web search** (below), **tool** (any other call: its text and status), **prose** (the
   CLI's progress report and "updated 8s ago", while no transcript has been seen), **thinking**, **no activity** ("No activity for 4m"),
   **wrapping up**, **paused**, **queued** ("Queued · waiting to start", "for 0:42"), **starting**, **done** ("Finished in 1m 52s" or
   "Reused a cached result", calls and tokens, the test line, the agent's summary), **failed** (the error) and **stopped / ended / didn't
   finish**. States without a call are a centred mark over a line or two; "last: <call>" names the most recent finished call.
+  - **Read** is an **editor** over the file's own lines, which MuxCode reads from disk (ARCHITECTURE §5.8f): a tab with the file name (the
+    panel and the desk; not a card), numbered code rows (the diff's gutter and text columns), the range the Read asked for washed in the
+    agent's colour (14 %) with a left bar (2 px; 5 px on the desk), starting two lines above it; a read of the whole file highlights
+    nothing. Footer "Read berths.ts · Lines 6–8 of 8" (or "212 lines"). **Contents hidden** is a **placard**, not a line: on the desk and
+    in the panel an icon on a disc (a lock for a secrets file, a crossed folder for outside the project, binary, a file with a warning for
+    too large, a crossed file for unreadable), the reason — "Contents hidden: this looks like a secrets file", "Contents hidden: outside
+    this session's project", "Binary file: contents not shown", "Too large to show here", "Couldn't read this file" — the rule behind it
+    in one line ("Files that look like keys, tokens or .env files are never shown.", "Only files inside this session's project are
+    shown.", "Only text files are shown.", "Files over 4 MB are not read.", "It may have moved, or it cannot be opened."), the range and
+    its meter; the desk keeps the editor tab above it; a card shows the icon over the reason. Footer "Read .env · contents hidden".
+    Without lines yet: the path and range (the panel: "Reading…").
+  - **Search** (Grep / Glob) is a **search panel**: the pattern in a box with a search icon and, on its right, the glob and "in <path>";
+    the count ("3 matches", "Searching…", "No matches"; under the box from five rows up); then each file once (a file icon, the path in
+    `text` 500) with its numbered matching lines under it; "More in the full result" when cut. Footer `Grep "freeBerths" · 1 match`.
+  - **Web search** is a **results page**: the query in the box (with "only a.com" or "not b.com" when the call limited its domains), the
+    count ("3 results", "Searching the web…", "No results", "The search failed" in `error-text`), then each result's title in
+    `primary-text` (sans) with its address under it ("docs.example.com › berths"; on a card: one row, the domain on the right). Footer
+    `search "harbor berth pricing" · 3 results`.
+  - **Web** (a WebFetch) is a **mini browser**: traffic-light dots (error / warning / success at 70 %), an address pill (a padlock for
+    https, else a globe; the host in `text-2`, the path in `text-4`), then the page — **MuxCode's own picture of it** (loaded by MuxCode
+    without scripts or cookies, public sites only; scaled to the page's width, anchored at the top), a thin sliding `primary` loading bar
+    while it loads (still under reduced motion, and on the desk texture) — and a sheet over the page's lower part: "Asked of the page"
+    (muted) with the prompt while the call runs, then "What Claude found" with the result's text (markdown marks removed); "Redirected to
+    <host>, not followed" (muted), "The server answered 404" (`error-text`), "The fetch failed" (`error-text`) with the error, "Denied"
+    (muted), or "Nothing came back.". **Without a picture the page is a placard**, never one line on a blank page: an icon on a disc
+    (`surface-3`; the error wash for a failure), the host as its title, the notice under it, and the rule or failure in one line, over a
+    taller sheet. Notices (exact texts): "Loading the page…" (a pulsing globe; "MuxCode loads it itself, without scripts or cookies."),
+    "Snapshots are off" ("Turned off in Settings › Appearance."), "Local address: not loaded" ("MuxCode never loads pages on this Mac or
+    its network."), "Not a web address: not loaded", "Waiting until the fetch is allowed" (an hourglass; MuxCode never loads a page an
+    approval could still refuse), "Couldn't load: timeout", "Not a web page: nothing to show", "Blank without scripts: nothing to show",
+    "Couldn't load: the page crashed", "Not loaded: too many pages at once", "Couldn't load the page", and "Couldn't show the picture" when
+    the picture itself fails to load; timeout, crashed and error are `error-text`, the rest muted. With no picture asked for (a phone, the
+    fold alone) the placard shows the host alone. Sizes: the **card** (the bar with a globe or padlock and the domain; the picture, else
+    the notice under its icon, else the prompt; a one-line strip once the call ended — "✓ " and the result's first line, "✗ The fetch
+    failed", "✗ HTTP 404", "↪ Redirected to <host>"); the **panel** (a 32 px chrome, the page, the sheet at most 45 % of it, 55 % over a
+    placard); the **desk** (48 px chrome, a 484 px page, a 176 px sheet of four lines over a picture, a 200 px sheet of five without one).
+    The close-up's crisp overlay lays out the placard at the texture's boxes (ARCHITECTURE §6 `placardLayout`).
+  - **Linger:** a thinking agent keeps its last web, web search, read or search call on screen (ok or error), so what came back is seen at
+    all; its activity line still says Thinking. After an edit, a command or a denied call the screen is Thinking as before.
 - **Honest data, in every Agents view.** Only what MuxCode has a source for is drawn — the task frames and journals (ARCHITECTURE §5.8) and
   the agents' own transcripts (§5.8e). Never shown, because nothing reports them: step counts, open slots, handoff arrows or marks,
   reviewer notes, a per-agent context meter, an edit cursor line, "Follow live" / "Follow edits", "next: hand off", "seat free" or "N
-  notes" tags, a "You" prompt card, a per-agent Stop inside a workflow, a read's file contents, and syntax colours on a monitor. Test counts
+  notes" tags, a "You" prompt card, a per-agent Stop inside a workflow, and syntax colours on a monitor. A file's lines are shown only from
+  disk, inside the session's project, never for a secret-looking file or lines that look like a credential; a page's picture is only
+  MuxCode's own, loaded without scripts or cookies, never of a host on the Mac or its network (ARCHITECTURE §5.8f). Test counts
   come only from an agent's own test summary, and only for the call on screen. Counts of a live run read "so far". Waiting agents are
   ghosts or holograms, never empty desks or placeholder cards.
 - **Transcript drawer:** clicking an agent (standalone or workflow) row in List, or **Open transcript** in the Office close-up, opens a
@@ -751,7 +792,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   as an overview and the close-up you get by clicking an agent's monitor. **Built:** **Live graph** as the Graph view (the default) and
   **Night shift** as the Office view — with the List, which is no drawn style, they are the tab's three views and the three choices of
   Settings › Appearance › Agents view. Under it, **Mouse wheel** (Zooms | Scrolls) is what a plain mouse wheel does on the Graph
-  (Gestures, above). **Recorded only**, not built, kept for a later style picker in Settings: the other four.
+  (Gestures, above), and under that the switch **Show fetched pages on agent monitors** ("MuxCode loads the page itself, without scripts
+  or cookies, public sites only.", on by default): off, a web monitor says "Snapshots are off" and MuxCode loads nothing. **Recorded only**, not built, kept for a later style picker in Settings: the other four.
   - **Live graph** (`graph-2d`, built — the Graph view above): DOM + SVG, no new dependencies. The workflow's phases as columns of agent
     cards wired lead → agent and phase → phase, each card showing its live diff, command output or test results, over a timeline of
     spawns, finishes and failures. The sample also drew step counts, open slots, handoff arrows and reviewer notes; MuxCode has no data for

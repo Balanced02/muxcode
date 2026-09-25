@@ -88,6 +88,34 @@ function readBar(s: { startLine?: number; endLine?: number; totalLines?: number 
   return { from, to };
 }
 
+/**
+ * A WebFetch as words: the host, and what Claude asked of the page while it runs or what came back once it ended. A phone never gets
+ * the Mac's picture of the page (REMOTE.md §7: `projectAgentActivity` drops it), so this is all a phone monitor says about a fetch.
+ */
+export function webText(s: Extract<ScreenModel, { kind: 'web' }>): { title: string; detail?: string; tone?: 'error' | 'muted' } {
+  const host = s.domain || s.url;
+  const firstLine = (t?: string) => t?.split('\n').find((l) => l.trim() !== '');
+  switch (s.callStatus) {
+    case 'running':
+      return { title: `Fetching ${host}`, ...(s.prompt ? { detail: `Asked: ${s.prompt}` } : {}) };
+    case 'error':
+      return { title: `Couldn't fetch ${host}`, tone: 'error', ...(firstLine(s.result) ? { detail: firstLine(s.result) } : {}) };
+    case 'denied':
+      return { title: `Fetch denied: ${host}`, tone: 'muted' };
+    default: {
+      const title = s.redirect ? `${host} redirects to ${s.redirect}` : s.status != null && s.status >= 400 ? `${host} answered ${s.status}` : `Fetched ${host}`;
+      return { title, ...(s.status != null && s.status >= 400 ? { tone: 'error' as const } : {}), detail: firstLine(s.result) ?? 'Nothing came back.' };
+    }
+  }
+}
+
+/** A WebSearch's footer: "searching…", "3 results", or how the call ended. */
+export function webSearchMeta(s: Extract<ScreenModel, { kind: 'websearch' }>): string {
+  if (s.callStatus === 'running') return 'searching…';
+  if (s.callStatus === 'ok') return plural(s.count ?? s.results.length, 'result');
+  return s.callStatus === 'error' ? 'the search failed' : 'denied';
+}
+
 /** A tile's screen, from the view model's ScreenModel. */
 export function miniScreen(screen: ScreenModel, now: number, o: { stateLabel: string } = { stateLabel: '' }): MiniScreen {
   switch (screen.kind) {
@@ -107,6 +135,13 @@ export function miniScreen(screen: ScreenModel, now: number, o: { stateLabel: st
     }
     case 'search':
       return { kind: 'lines', lines: [`${screen.tool} "${screen.pattern}"`, ...screen.lines.slice(0, TILE_LINES - 2)], ...(screen.meta ? { footer: screen.meta } : {}) };
+    case 'web':
+      return { kind: 'text', ...webText(screen) };
+    case 'websearch':
+      return {
+        kind: 'lines', lines: [`"${screen.query}"`, ...screen.results.slice(0, TILE_LINES - 2).map((r) => r.title)], footer: webSearchMeta(screen),
+        ...(screen.callStatus === 'running' ? { footerTone: 'primary' as const } : screen.callStatus === 'error' ? { footerTone: 'error' as const } : {}),
+      };
     case 'tool':
       return { kind: 'text', title: screen.tool, detail: screen.text };
     case 'prose':

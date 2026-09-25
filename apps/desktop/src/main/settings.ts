@@ -35,6 +35,7 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     notifications: { ...NOTIFICATION_DEFAULTS },   // all three events on, badge on, Glass / Tink (§5.8b)
     agentsView: 'graph',             // the Agents tab opens on the phase graph (DESIGN §6.1 "Agents view styles")
     graphMouseWheel: 'zoom',         // a plain mouse-wheel notch zooms the Agents graph; a trackpad still pans (DESIGN §6.1 Zoom)
+    agentPageSnapshots: true,        // WebFetch monitors show MuxCode's own picture of the page (§5.8f, DESIGN §6.1)
   };
 }
 
@@ -102,5 +103,6 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   out.notifications = migrateNotifications(r.notifications, defaults.notifications ?? NOTIFICATION_DEFAULTS);
   if (r.agentsView === 'graph' || r.agentsView === 'office' || r.agentsView === 'list') out.agentsView = r.agentsView;
   if (r.graphMouseWheel === 'zoom' || r.graphMouseWheel === 'scroll') out.graphMouseWheel = r.graphMouseWheel;
+  if (bool(r.agentPageSnapshots)) out.agentPageSnapshots = r.agentPageSnapshots;
   return out;
 }

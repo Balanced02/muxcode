@@ -55,6 +55,9 @@ export const SETTINGS_NEVER = [
   // Notifications are how the Mac gets the owner's attention while they are away from it. A phone that could silence them — or
   // turn them all on at 3 a.m. — would be deciding what the owner hears in a room it is not in (REMOTE.md §3.3).
   'notifications',
+  // It decides whether the Mac fetches web pages on its own (ARCHITECTURE §5.8f); a phone never shows the pictures, so it has no
+  // reason to switch it.
+  'agentPageSnapshots',
 ] as const satisfies readonly (keyof AppSettings)[];
 
 type ClassifiedSetting = (typeof SETTINGS_FREE)[number] | (typeof SETTINGS_NEEDS_RULES)[number] | (typeof SETTINGS_NEVER)[number];

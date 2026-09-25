@@ -45,10 +45,13 @@ function CallStatus({ status }: { status: AgentToolStatus }) {
   return <CircleX size={12} aria-label="failed" className="text-error" />;
 }
 
+/** Screens whose title bar names what they work on (a path, a command, a pattern, a domain, a query), as the texture does. */
+const TITLED: ReadonlySet<AgentNode['screen']['kind']> = new Set(['edit', 'bash', 'read', 'search', 'tool', 'web', 'websearch']);
+
 /** The crisp monitor: the texture's layout (64 px title bar, SCREEN_ROWS 28 px rows, 44 px footer) as DOM text. */
 function StageMonitor({ node, now }: { node: AgentNode; now: number }) {
   const lines = screenLines(node.screen, SCREEN_ROWS, now);
-  const titled = node.screen.kind === 'edit' || node.screen.kind === 'bash' || node.screen.kind === 'read' || node.screen.kind === 'search' || node.screen.kind === 'tool';
+  const titled = TITLED.has(node.screen.kind);
   const clock = node.live && node.counters.elapsedMs != null ? tagClock(node.counters.elapsedMs) : '';
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-terminal" style={agentStyle(node.color)}>

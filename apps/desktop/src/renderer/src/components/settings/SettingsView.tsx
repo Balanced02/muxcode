@@ -205,6 +205,15 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
               ]}
             />
           </Row>
+          {/* ARCHITECTURE §5.8f: a WebFetch monitor shows MuxCode's own picture of the page. On unless turned off. */}
+          <Row>
+            <Switch
+              label="Show fetched pages on agent monitors"
+              description="MuxCode loads the page itself, without scripts or cookies, public sites only."
+              checked={settings.agentPageSnapshots !== false}
+              onCheckedChange={(v) => void updateSettings({ agentPageSnapshots: v })}
+            />
+          </Row>
         </Section>
 
         <AboutSection home={home} />

@@ -24,6 +24,8 @@ describe('settings defaults (§5.1c)', () => {
       agentsView: 'graph',
       // A plain mouse-wheel notch zooms the graph; a trackpad still pans (DESIGN §6.1, Zoom).
       graphMouseWheel: 'zoom',
+      // WebFetch monitors show MuxCode's own picture of the page (ARCHITECTURE §5.8f, DESIGN §6.1).
+      agentPageSnapshots: true,
     });
     expect(d.notifications).toEqual(NOTIFICATION_DEFAULTS);
     expect('defaultAccountId' in d).toBe(false);
@@ -156,6 +158,15 @@ describe('settings defaults (§5.1c)', () => {
     }
     const set = migrateSettings({ graphMouseWheel: 'scroll' }, d);
     expect(migrateSettings({ ...set, graphMouseWheel: undefined }, d).graphMouseWheel).toBe('zoom');
+  });
+
+  it('agentPageSnapshots (§5.8f): a boolean, default true; anything else falls back; undefined clears it to true', () => {
+    const d = defaultSettings(HOME, () => false);
+    expect(d.agentPageSnapshots).toBe(true);
+    for (const v of [true, false]) expect(migrateSettings({ agentPageSnapshots: v }, d).agentPageSnapshots).toBe(v);
+    for (const bad of ['no', 'false', 1, 0, null, {}, []]) expect(migrateSettings({ agentPageSnapshots: bad }, d).agentPageSnapshots).toBe(true);
+    const off = migrateSettings({ agentPageSnapshots: false }, d);
+    expect(migrateSettings({ ...off, agentPageSnapshots: undefined }, d).agentPageSnapshots).toBe(true);
   });
 
   it('claudeInChrome (TF 5.13): a boolean, default false, clearable', () => {

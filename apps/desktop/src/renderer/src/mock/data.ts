@@ -140,6 +140,8 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     notifications: { ...NOTIFICATION_DEFAULTS },
     // The shipped default: a plain mouse-wheel notch zooms the Agents graph (DESIGN §6.1, Zoom).
     graphMouseWheel: 'zoom',
+    // The shipped default: WebFetch monitors show MuxCode's own picture of the page (DESIGN §6.1).
+    agentPageSnapshots: true,
   };
   const binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',

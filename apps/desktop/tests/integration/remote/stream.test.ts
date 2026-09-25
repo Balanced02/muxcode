@@ -151,6 +151,68 @@ describe('streaming a turn', () => {
     expect(h.services.agentActivity.refs(conversationId)).toBe(0);
   });
 
+  it('never gives a phone the desktop\'s page pictures or a Read\'s lines from disk (§5.8f), in events or in the watch reply', async () => {
+    await h.cleanup();
+    const captured: string[] = [];
+    h = await startHarness({
+      pageCapturer: {
+        capture: async (url) => {
+          captured.push(url);
+          return { ok: true, jpeg: Buffer.alloc(64, 1), width: 1024, height: 640 };
+        },
+        owns: () => false,
+        dispose: () => undefined,
+      },
+    });
+    await h.startRemote({ clock: 'real' });
+    const { conversationId } = await seedProject(h);
+    const { probe } = await h.pair();
+    probe.subscribe({ focus: conversationId, agents: [conversationId] });
+    await h.api.conversations.send(conversationId, 'Research the berths');
+    const transcript = await waitFor(() => h.services.store.getConversation(conversationId)?.segments.at(-1)?.transcriptPath, 'the transcript');
+    const subagents = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents');
+    fs.mkdirSync(subagents, { recursive: true });
+    let n = 0;
+    const record = (agentId: string, type: 'user' | 'assistant', message: unknown) => `${JSON.stringify({
+      type, isSidechain: true, agentId, uuid: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, timestamp: new Date().toISOString(),
+      cwd: h.repo, message,
+    })}\n`;
+    // One agent thinking after a WebFetch (its page is loaded), one reading a project file (its lines are read from disk).
+    fs.appendFileSync(path.join(subagents, 'agent-a6666666666666666.jsonl'), [
+      record('a6666666666666666', 'user', { role: 'user', content: 'Find the berth price.' }),
+      record('a6666666666666666', 'assistant', { id: 'msg_w', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_w', name: 'WebFetch', input: { url: 'https://example.com/berths', prompt: 'Price?' } }] }),
+      record('a6666666666666666', 'user', { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_w', content: 'A berth costs 42.' }] }),
+    ].join(''));
+    fs.appendFileSync(path.join(subagents, 'agent-a7777777777777777.jsonl'), [
+      record('a7777777777777777', 'user', { role: 'user', content: 'Read the app.' }),
+      record('a7777777777777777', 'assistant', { id: 'msg_r', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_r', name: 'Read', input: { file_path: path.join(h.repo, 'src', 'app.ts') } }] }),
+    ].join(''));
+    const enriched = (events: readonly MuxEvent[]) => events.some((e) => e.type === 'session.agentActivity'
+      && e.agents.some((a) => a.current?.preview?.kind === 'web' && a.current.preview.snapshot?.state === 'ready')
+      && e.agents.some((a) => a.current?.preview?.kind === 'read' && a.current.preview.content?.state === 'lines'));
+
+    await h.api.conversations.watchAgents(conversationId);   // the window's Agents tab: pictures and lines
+    await waitFor(() => enriched(h.events), 'the desktop\'s decorated monitors');
+    expect(captured).toEqual(['https://example.com/berths']);
+
+    const seed = await probe.api.conversations.watchAgents(conversationId);
+    expect(seed.map((a) => a.agentId).sort()).toEqual(['a6666666666666666', 'a7777777777777777']);
+    expect(seed.find((a) => a.agentId === 'a6666666666666666')?.current?.preview).toMatchObject({ kind: 'web', result: 'A berth costs 42.' });
+    expect(seed.find((a) => a.agentId === 'a7777777777777777')?.current?.preview).toMatchObject({ kind: 'read', path: 'src/app.ts' });
+    fs.appendFileSync(path.join(subagents, 'agent-a6666666666666666.jsonl'), record('a6666666666666666', 'user', { role: 'user', content: 'And the fees?' }));
+    await waitFor(() => probe.events.some((e) => e.type === 'session.agentActivity' && e.agents.length === 2), 'the phone\'s agent activity');
+    const phone = JSON.stringify([seed, probe.events.filter((e) => e.type === 'session.agentActivity')]);
+    expect(phone).not.toContain('"snapshot"');
+    expect(phone).not.toContain('"content"');
+    expect(phone).not.toContain('muxcode-image://snapshot');
+    expect(phone).not.toContain('export const app');
+    // The desktop still has both.
+    expect(enriched(h.events)).toBe(true);
+
+    await probe.api.conversations.unwatchAgents(conversationId);
+    await h.api.conversations.unwatchAgents(conversationId);
+  });
+
   it('moves a phone that is on the Sessions list within one live flush, with no conversation focused', async () => {
     await h.startRemote({ clock: 'real' });
     const { conversationId } = await seedProject(h);

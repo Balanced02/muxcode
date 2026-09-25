@@ -1,7 +1,8 @@
 // The big monitor for one agent (DESIGN §6.1 "Agents view styles"; graph-2d closeup.png), opened from a Graph card. Live monitor:
-// the call on screen at full size — an edit as a real diff, a command with its output tail and test line, a read as its path and
-// range (no invented file content), a search with its matches — beside NOW / ACTIVITY / TESTS / DETAILS. Transcript: the agent's
-// read-only transcript, fetched when opened, on Refresh, and once when the agent stops being live (never polled).
+// the call on screen at full size — an edit as a real diff, a command with its output tail and test line, a read as an editor over the
+// lines main read from disk (or why they are hidden; never invented), a search panel, a results page, a web fetch's browser frame —
+// beside NOW / ACTIVITY / TESTS / DETAILS. Transcript: the agent's read-only transcript, fetched when opened, on Refresh, and once
+// when the agent stops being live (never polled).
 //
 // Read-only: the only action is Stop, and only for a standalone live chat agent (a workflow has one Stop, in the header). Esc
 // closes it (useEscapeToClose, captured so it never reaches the session) and focus goes back to the card.
@@ -22,7 +23,8 @@ import { AgentTranscriptBody } from './AgentTranscriptBody';
 import { hunksToPatch } from './hunksToPatch';
 import { MonitorScreen } from './MonitorScreen';
 import { MonitorSidebar } from './MonitorSidebar';
-import { screenLines } from './screenLines';
+import { LargePlacard } from './Placard';
+import { readHiddenPlacard, readMeterOf, readRangeText, screenLines } from './screenLines';
 
 export interface AgentMonitorPanelProps {
   conversationId: string;
@@ -58,14 +60,35 @@ function LargeMonitor({ screen, now }: { screen: ScreenModel; now: number }) {
       </div>
     );
   }
-  if (screen.kind === 'read') {
-    const { startLine, endLine, totalLines } = screen;
-    const range = startLine != null
-      ? `Lines ${startLine}${endLine != null && endLine !== startLine ? `–${endLine}` : ''}${totalLines != null ? ` of ${totalLines}` : ''}`
-      : totalLines != null ? `${totalLines} lines` : 'Whole file';
+  // A read with its lines from disk is an editor (the default branch below); without them, a centred card: why they are hidden,
+  // "Reading…" while main looks, or the path and range alone.
+  if (screen.kind === 'read' && screen.content?.state !== 'lines') {
+    const { startLine, endLine, totalLines, content } = screen;
+    const range = readRangeText(screen);
     const meter = totalLines && startLine != null ? { left: ((startLine - 1) / totalLines) * 100, width: (((endLine ?? startLine) - startLine + 1) / totalLines) * 100 } : undefined;
+    const hidden = content?.state === 'hidden' ? content.reason : undefined;
+    if (hidden) {
+      // Hidden: the placard — the path, why (MuxCode's rule, not a guess about the file), the range and where it sits in the file.
+      const c = readHiddenPlacard(hidden);
+      const where = readMeterOf(screen);
+      return (
+        <div className="flex min-h-0 flex-1 rounded-card border border-border bg-terminal" data-testid="monitor-large" data-screen="read" data-read={`hidden:${hidden}`}>
+          <LargePlacard
+            c={{ icon: c.icon, tone: 'muted', title: screen.path, titleMono: true, text: c.text, ...(c.detail ? { detail: c.detail } : {}), ...(where ? { meter: where } : {}) }}
+            className="min-h-0 flex-1 p-6"
+            textProps={{ 'data-testid': 'read-hidden', 'data-reason': hidden }}
+          >
+            <span className="mt-1 font-mono text-[12px] text-text-3">{range}</span>
+          </LargePlacard>
+        </div>
+      );
+    }
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-card border border-border bg-terminal p-6 text-center" data-testid="monitor-large" data-screen="read">
+      <div
+        className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-card border border-border bg-terminal p-6 text-center"
+        data-testid="monitor-large"
+        data-screen="read"
+      >
         <span className="max-w-full truncate font-mono text-[13px] text-text">{screen.path}</span>
         <span className="text-[12px] text-text-3">{range}</span>
         {meter && (
@@ -73,7 +96,7 @@ function LargeMonitor({ screen, now }: { screen: ScreenModel; now: number }) {
             <span className="absolute inset-y-0 rounded-full bg-[var(--agent-c)]" style={{ left: `${meter.left}%`, width: `${Math.max(1, meter.width)}%` }} />
           </span>
         )}
-        <span className="text-[11px] text-text-4">Reading. The file's contents are not shown here.</span>
+        <span className="text-[11px] text-text-4">{screen.running ? 'Reading…' : "Reading. The file's contents are not shown here."}</span>
       </div>
     );
   }

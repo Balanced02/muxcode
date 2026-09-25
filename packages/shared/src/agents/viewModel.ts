@@ -6,7 +6,10 @@
 // HONEST DATA ONLY. Every field below comes from `BackgroundTask` / `WorkflowAgentView` (the CLI's task frames, workflow progress and
 // on-disk journals) or from `AgentActivity` (the agents' own transcripts, §5.8e). The design samples also drew step counts, open
 // slots, handoff arrows, reviewer notes, a context meter per agent, an edit cursor line and a per-agent Stop inside a workflow;
-// MuxCode has no data for any of those, so the model has no field for them and a view cannot draw them by accident.
+// MuxCode has no data for any of those, so the model has no field for them and a view cannot draw them by accident. Two things on
+// a monitor come from main rather than the transcript (§5.8f): a Read's lines as they are on disk, only inside the session's project
+// and never from a secret-looking file, and a fetched page's picture, MuxCode's own snapshot loaded without scripts or cookies. Main
+// adds them to its view (`content`, `snapshot`); the model passes them through and never makes either up.
 //
 // Two sources, combined (§5.8e): the activity fold knows what an agent is doing NOW, but it has no `error` state and cannot tell that
 // an agent died mid-call (a long Bash can rightly write nothing for minutes). So the task side always decides failure and endings,
@@ -15,7 +18,9 @@
 import { accountMonogram } from '../accounts';
 import { formatElapsed, plural, timeAgo } from '../format';
 import type { AgentsViewKind } from '../models';
-import type { AgentActivity, AgentCurrentTool, AgentToolStatus } from '../transcript/agentActivity';
+import type {
+  AgentActivity, AgentCurrentTool, AgentToolPreview, AgentToolStatus, GrepMode, PageSnapshotRef, ReadContent, WebSearchHit,
+} from '../transcript/agentActivity';
 import type { BackgroundTask, BgStatus, WorkflowAgentView } from '../transcript/background';
 import type { TestSummary } from '../transcript/testSummary';
 import type { Hunk } from '../transcript/tools';
@@ -179,9 +184,26 @@ export type ScreenModel =
     /** The test run THIS command printed (preview.test, the same parser as testSummary). */
     test?: TestSummary; running: boolean; at: number;
   }
-  /** A file read: the path and the range only. There is no file content to show, and none is invented. */
-  | { kind: 'read'; path: string; startLine?: number; endLine?: number; totalLines?: number }
-  | { kind: 'search'; tool: 'Grep' | 'Glob'; pattern: string; meta?: string; lines: string[] }
+  /**
+   * A file read: the path and the range, and the file's lines as main read them from disk (`content`, §5.8f: only inside the
+   * session's project, never a secret-looking file), or why they are hidden. Without `content` there is none to show, and none is
+   * invented.
+   */
+  | { kind: 'read'; path: string; startLine?: number; endLine?: number; totalLines?: number; content?: ReadContent; running?: boolean }
+  | {
+    kind: 'search'; tool: 'Grep' | 'Glob'; pattern: string; glob?: string; path?: string; mode?: GrepMode; meta?: string;
+    lines: string[]; truncated?: boolean; running?: boolean;
+  }
+  /** A WebFetch: the address, what Claude asked of the page, its answer, and MuxCode's own picture of the page (§5.8f). */
+  | {
+    kind: 'web'; url: string; domain: string; secure: boolean; prompt?: string; result?: string; status?: number; redirect?: string;
+    snapshot?: PageSnapshotRef; callStatus: AgentToolStatus; at: number;
+  }
+  /** A WebSearch: the query and the links it returned. */
+  | {
+    kind: 'websearch'; query: string; allowedDomains?: string[]; blockedDomains?: string[]; results: WebSearchHit[]; count?: number;
+    callStatus: AgentToolStatus; at: number;
+  }
   | { kind: 'tool'; tool: string; text: string; status: AgentToolStatus }
   /** The CLI's own activity prose (lastToolSummary / lastActivity), up to 10 s stale (TF 5.8). */
   | { kind: 'prose'; text: string; tool?: string; updatedAt?: number }
@@ -334,11 +356,55 @@ function screenFromCurrent(c: AgentCurrentTool): ScreenModel {
         test: p.test, running, at: c.at,
       };
     case 'read':
-      return { kind: 'read', path: p.path, startLine: p.startLine, endLine: p.endLine, totalLines: p.totalLines };
+      return { kind: 'read', path: p.path, startLine: p.startLine, endLine: p.endLine, totalLines: p.totalLines, content: p.content, running };
     case 'search':
-      return { kind: 'search', tool: p.tool, pattern: p.pattern, meta: p.meta, lines: p.lines ?? [] };
+      return {
+        kind: 'search', tool: p.tool, pattern: p.pattern, glob: p.glob, path: p.path, mode: p.mode, meta: p.meta, lines: p.lines ?? [],
+        truncated: !!p.truncated, running,
+      };
+    case 'web':
+      return {
+        kind: 'web', url: p.url, domain: p.domain, secure: p.secure, prompt: p.prompt, result: p.result, status: p.status, redirect: p.redirect,
+        snapshot: p.snapshot, callStatus: c.status, at: c.at,
+      };
+    case 'websearch':
+      return {
+        kind: 'websearch', query: p.query, allowedDomains: p.allowedDomains, blockedDomains: p.blockedDomains, results: p.results ?? [],
+        count: p.count, callStatus: c.status, at: c.at,
+      };
     default:
       return { kind: 'tool', tool: c.tool, text: c.text, status: c.status };
+  }
+}
+
+/**
+ * Calls whose result is worth looking at after it lands: while the agent thinks right after one of these (ok or failed), its monitor
+ * keeps the call on screen — what Claude found on the page, the search results, the lines it read, the matches — instead of the
+ * Thinking status. Without this a finished call's result would never be seen: it is replaced the moment it lands.
+ */
+const LINGER_KINDS: ReadonlySet<AgentToolPreview['kind']> = new Set<AgentToolPreview['kind']>(['web', 'websearch', 'read', 'search']);
+
+function lingering(act: AgentActivity | undefined): AgentCurrentTool | undefined {
+  const c = act?.current;
+  if (!c || (c.status !== 'ok' && c.status !== 'error') || !c.preview || !LINGER_KINDS.has(c.preview.kind)) return undefined;
+  return c;
+}
+
+/** The parts of a preview main adds after the fact (a page picture turning ready, a read's lines arriving): a memoised view repaints. */
+function previewRev(p: AgentToolPreview | undefined): string {
+  switch (p?.kind) {
+    case 'web':
+      return `${p.snapshot?.state ?? ''}:${p.snapshot?.reason ?? ''}:${p.snapshot?.src ?? ''}`;
+    case 'read': {
+      const c = p.content;
+      return c ? `${c.state}:${c.state === 'lines' ? `${c.firstLine}+${c.lines.length}` : c.reason}` : '';
+    }
+    case 'websearch':
+      return String(p.results?.length ?? '');
+    case 'search':
+      return String(p.lines?.length ?? '');
+    default:
+      return '';
   }
 }
 
@@ -383,8 +449,11 @@ function buildScreen(f: NodeFacts): ScreenModel {
       if (f.act?.state === 'tool' && f.act.current) return screenFromCurrent(f.act.current);
       if (f.prose) return { kind: 'prose', text: f.prose, tool: f.proseTool, updatedAt: f.proseAt };
       return { kind: 'tool', tool: f.act?.current?.tool ?? 'tool', text: f.act?.current?.text ?? 'Working', status: 'running' };
-    case 'thinking':
+    case 'thinking': {
+      const keep = lingering(f.act);
+      if (keep) return screenFromCurrent(keep);
       return { kind: 'thinking', last, ...withTest };
+    }
     case 'quiet':
       return { kind: 'quiet', since: f.act?.updatedAt, last, ...withTest };
     case 'wrapping':
@@ -405,6 +474,11 @@ function buildScreen(f: NodeFacts): ScreenModel {
 }
 
 function buildLine(f: NodeFacts, screen: ScreenModel, label: string, now: number): ActivityLine {
+  // A thinking agent says so, whatever its monitor keeps on screen (a lingering read, search or page).
+  if (f.state === 'thinking') {
+    const test = lastCallTest(f.act);
+    return { icon: 'think', verb: label, ...(test ? { meta: testMeta(test) } : {}) };
+  }
   switch (screen.kind) {
     case 'edit':
       return { icon: 'edit', verb: 'Editing', target: basename(screen.path), meta: { kind: 'diff', add: screen.additions, del: screen.deletions } };
@@ -423,6 +497,16 @@ function buildLine(f: NodeFacts, screen: ScreenModel, label: string, now: number
     }
     case 'search':
       return { icon: 'search', verb: 'Searching', target: `"${screen.pattern}"`, ...(screen.meta ? { meta: { kind: 'text' as const, text: screen.meta } } : {}) };
+    case 'web':
+      return {
+        icon: 'web', verb: 'Browsing', target: screen.domain || screen.url,
+        ...(screen.status != null && screen.status >= 400 ? { meta: { kind: 'text' as const, text: String(screen.status) } } : {}),
+      };
+    case 'websearch':
+      return {
+        icon: 'web', verb: 'Searching the web', target: `"${screen.query}"`,
+        ...(screen.count != null ? { meta: { kind: 'text' as const, text: plural(screen.count, 'result') } } : {}),
+      };
     case 'tool':
       return { icon: f.toolKind ?? 'other', verb: WORKING_LABEL[f.toolKind ?? 'other'], target: f.act?.current?.target || screen.text };
     case 'prose':
@@ -486,7 +570,7 @@ function finishNode(
     f.state, f.toolKind ?? '', act?.updatedAt ?? '', act?.current?.toolUseId ?? '', act?.current?.status ?? '', act?.testSummary?.at ?? '',
     f.counters.toolCalls ?? '', f.counters.tokens ?? '', base.lastProgressAt ?? '', f.error ?? '', f.summary ?? '', f.prose ?? '',
     base.name, base.agentType ?? '', base.model ?? '', base.attempt ?? '', base.isolation ?? '', base.branch ?? '', base.colorIndex,
-    f.timing.queuedAt ?? '', f.timing.startedAt ?? '', f.timing.endedAt ?? '',
+    f.timing.queuedAt ?? '', f.timing.startedAt ?? '', f.timing.endedAt ?? '', previewRev(act?.current?.preview),
   ].join('|');
   const { lastProgressAt, ...rest } = base;
   return {

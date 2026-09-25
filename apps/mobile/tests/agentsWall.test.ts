@@ -11,7 +11,7 @@ import type { BackgroundTask } from '@shared/transcript/background';
 
 import { asActivity, asTasks } from '@mobile/agents/decode';
 import { leadPage, monitorPage, pagerCaption } from '@mobile/agents/monitor';
-import { TILE_LINES, leadTile, miniScreen, phaseStrip, readRange, tileDiffWindow, wallModel } from '@mobile/agents/wall';
+import { TILE_LINES, leadTile, miniScreen, phaseStrip, readRange, tileDiffWindow, wallModel, webText } from '@mobile/agents/wall';
 
 import { ACCOUNTS, ACTIVITY, CARER, CW, NOW, PROJECTS, SEC, TASKS, WF_AGENTS, WORKFLOW } from './story';
 
@@ -106,6 +106,37 @@ describe('the mini screens', () => {
     expect(miniScreen({ kind: 'prose', text: 'Searching for syncCalendar in src/' } as never, NOW))
       .toEqual({ kind: 'text', title: 'Searching for syncCalendar in src/' });
     expect(miniScreen({ kind: 'failed', error: 'Typecheck failed\nsrc/a.ts(3,1)' } as never, NOW)).toEqual({ kind: 'text', tone: 'error', title: 'Failed', detail: 'Typecheck failed' });
+  });
+});
+
+describe('web monitors on a phone: words only, never the Mac\'s picture', () => {
+  const web = { kind: 'web', url: 'https://docs.example.com/berths', domain: 'docs.example.com', secure: true, at: NOW } as const;
+
+  it('a fetch says its host and what was asked while it runs, then the first line of what came back', () => {
+    expect(miniScreen({ ...web, callStatus: 'running', prompt: 'What does a berth cost?' }, NOW))
+      .toEqual({ kind: 'text', title: 'Fetching docs.example.com', detail: 'Asked: What does a berth cost?' });
+    expect(miniScreen({ ...web, callStatus: 'ok', result: '\nA 12 m berth costs 42.\n• Power included' }, NOW))
+      .toEqual({ kind: 'text', title: 'Fetched docs.example.com', detail: 'A 12 m berth costs 42.' });
+    expect(webText({ ...web, callStatus: 'ok', status: 404, result: 'The server returned HTTP 404 Not Found.' }))
+      .toEqual({ title: 'docs.example.com answered 404', tone: 'error', detail: 'The server returned HTTP 404 Not Found.' });
+    expect(webText({ ...web, callStatus: 'ok', redirect: 'example.org' }).title).toBe('docs.example.com redirects to example.org');
+    expect(webText({ ...web, callStatus: 'error', result: 'Could not fetch' })).toEqual({ title: "Couldn't fetch docs.example.com", tone: 'error', detail: 'Could not fetch' });
+    expect(webText({ ...web, callStatus: 'denied' })).toEqual({ title: 'Fetch denied: docs.example.com', tone: 'muted' });
+    // A snapshot a newer Mac might still send is never drawn: the phone's screens have no field for it.
+    const withPicture = { ...web, callStatus: 'ok' as const, result: 'ok', snapshot: { state: 'ready' as const, src: 'muxcode-image://snapshot/' + 'a'.repeat(32) + '.jpg' } };
+    expect(JSON.stringify(miniScreen(withPicture, NOW))).not.toContain('muxcode-image');
+  });
+
+  it('a web search lists its result titles, and its count once it ends', () => {
+    const hits = [
+      { title: 'Berth pricing guide', url: 'https://docs.example.com/berths', domain: 'docs.example.com' },
+      { title: 'Harbor fees', url: 'https://example.org/fees', domain: 'example.org' },
+      { title: 'Marina rates', url: 'https://example.net/rates', domain: 'example.net' },
+    ];
+    const search = { kind: 'websearch', query: 'harbor berth pricing', results: hits, count: 3, callStatus: 'ok', at: NOW } as const;
+    expect(miniScreen(search, NOW)).toEqual({ kind: 'lines', lines: ['"harbor berth pricing"', 'Berth pricing guide', 'Harbor fees'], footer: '3 results' });
+    expect(miniScreen({ ...search, results: [], count: undefined, callStatus: 'running' }, NOW))
+      .toEqual({ kind: 'lines', lines: ['"harbor berth pricing"'], footer: 'searching…', footerTone: 'primary' });
   });
 });
 

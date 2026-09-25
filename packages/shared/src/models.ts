@@ -668,6 +668,7 @@ export interface AppSettings {
   notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
   agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
   graphMouseWheel?: GraphMouseWheel;   // default 'zoom' (undefined reads as 'zoom'): what a plain mouse-wheel notch does on the Agents graph (DESIGN §6.1)
+  agentPageSnapshots?: boolean;   // default true (undefined reads as true): WebFetch monitors show MuxCode's own snapshot of the page (§5.8f, DESIGN §6.1)
 }
 
 /** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */

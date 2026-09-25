@@ -3,8 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatItem, ToolResultView } from '@shared/chat';
 import { MAX_STRUCTURED_CHARS, MAX_TOOL_RESULT_CHARS } from '@shared/transcript/reducer';
+import type { AgentActivity } from '@shared/transcript/agentActivity';
 import {
-  WIRE_STRUCTURED_CHARS, WIRE_THINKING_CHARS, WIRE_TOOL_TEXT_CHARS, projectItem, projectItems,
+  WIRE_STRUCTURED_CHARS, WIRE_THINKING_CHARS, WIRE_TOOL_TEXT_CHARS, projectAgentActivity, projectItem, projectItems,
 } from '@protocol/project';
 import type { KeptBytes } from '@protocol/project';
 
@@ -112,5 +113,48 @@ describe('projectItems', () => {
   it('leaves a tool call with no result alone', () => {
     const item = tool(undefined);
     expect(projectItem(item)).toBe(item);
+  });
+});
+
+describe('projectAgentActivity (ARCHITECTURE §5.8f)', () => {
+  const base = { recent: [], updatedAt: 10 };
+  const call = { toolUseId: 'toolu_1', tool: 'WebFetch', target: 'example.com/berths', status: 'ok' as const, at: 5, text: 'fetch example.com' };
+  const agents: AgentActivity[] = [
+    {
+      ...base, agentId: 'a1', state: 'thinking',
+      current: {
+        ...call, preview: {
+          kind: 'web', url: 'https://example.com/berths', domain: 'example.com', secure: true, prompt: 'Price?', result: 'A berth costs 42.',
+          snapshot: { state: 'ready', id: 'ab'.repeat(16), src: `muxcode-image://snapshot/${'ab'.repeat(16)}.jpg`, width: 1024, height: 640 },
+        },
+      },
+    },
+    {
+      ...base, agentId: 'a2', state: 'tool',
+      current: {
+        ...call, tool: 'Read', status: 'running', text: 'read src/berths.ts', preview: {
+          kind: 'read', path: 'src/berths.ts', startLine: 6, endLine: 8,
+          content: { state: 'lines', firstLine: 3, lines: ['// three', 'export function freeBerths() {}'], totalLines: 20 },
+        },
+      },
+    },
+    { ...base, agentId: 'a3', state: 'tool', current: { ...call, tool: 'Bash', text: 'bash ls', preview: { kind: 'bash', command: 'ls' } } },
+    { ...base, agentId: 'a4', state: 'thinking' },
+  ];
+
+  it('drops the page picture and the file lines, keeps everything else, and never mutates its input', () => {
+    const before = JSON.stringify(agents);
+    const out = projectAgentActivity(agents);
+    expect(JSON.stringify(agents)).toBe(before);
+    expect(out).toHaveLength(4);
+    expect(out[0]!.current!.preview).toEqual({
+      kind: 'web', url: 'https://example.com/berths', domain: 'example.com', secure: true, prompt: 'Price?', result: 'A berth costs 42.',
+    });
+    expect(out[0]).toMatchObject({ agentId: 'a1', state: 'thinking', current: { toolUseId: 'toolu_1', status: 'ok' } });
+    expect(out[1]!.current!.preview).toEqual({ kind: 'read', path: 'src/berths.ts', startLine: 6, endLine: 8 });
+    expect(out[2]).toBe(agents[2]);   // nothing to drop: the same object
+    expect(out[3]).toBe(agents[3]);
+    expect(JSON.stringify(out)).not.toContain('muxcode-image');
+    expect(JSON.stringify(out)).not.toContain('freeBerths');
   });
 });

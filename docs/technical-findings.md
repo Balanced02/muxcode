@@ -2071,6 +2071,31 @@ kind of thing a host either uses or trips over later.
 - **A resumed *or forked* transcript's totals continue**: the result frame's `total_cost_usd` and `modelUsage` carry on from what the
   transcript saved rather than starting at zero — which matters to anyone summing them across a handoff (§3.5).
 
+### 5.16 WebFetch, WebSearch, Read and Grep in transcripts (CLI 2.1.280)
+
+Read from the pinned binary (`@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`) and checked against its strings. [S] **Cite this
+subsection as TF 5.16.** MuxCode's agent monitors parse these (ARCHITECTURE §5.8e, §5.8f); decode leniently.
+
+- **WebFetch** input `{ url, prompt }`. The tool_result's content is the `result` string: the small model's answer to the prompt about
+  the page, in markdown. The structured copy (`toolUseResult` — present in the main transcript, usually absent from sub-agent records)
+  is `{ bytes, code, codeText, result, durationMs, url }`.
+  - It upgrades `http:` to `https:` before fetching, and refuses a host name without a dot ("WebFetch cannot fetch localhost or other
+    hostnames without a dot…").
+  - An HTTP error's result text is "The server returned HTTP <code> <codeText>." (a `Retry-After: n` line may follow), then "The response
+    body was not retrieved. …".
+  - A redirect to another host is not followed: the text starts "REDIRECT DETECTED: The URL redirects to a location that was not fetched
+    automatically.", then "Original URL: …", "Redirect URL (from the server's Location header — server-supplied, not verified): <url>"
+    (or "Redirect URL: (withheld …)") and "Status: <code> <text>".
+- **WebSearch** input `{ query, allowed_domains?, blocked_domains? }`. The tool_result's content, trimmed, is `Web search results for
+  query: "<query>"` and a blank line, then per result entry either a commentary paragraph, `Links: ` + a JSON array of `{ title, url }`,
+  or `No links found.` (each followed by a blank line), then "REMINDER: You MUST include the sources above in your response to the user
+  using markdown hyperlinks." The structured copy is `{ query, results: (string | { tool_use_id, content: { title, url }[] })[],
+  durationSeconds, searchCount? }`.
+- **Read** input `{ file_path (absolute), offset? (the 1-based first line), limit? (a line count) }`; the result's lines are numbered
+  `"     12\t…"` (or `12→…`).
+- **Grep** in content mode answers `<abs path>:<n>:<text>` per line (`:` a match, `-` a context line with `-C`, `--` between groups); in
+  files mode one absolute path per line after "Found N files". `output_mode` is `content`, `files_with_matches` or `count`.
+
 ---
 
 ## 6. Prior art and UX recommendations

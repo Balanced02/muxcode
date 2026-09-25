@@ -22,7 +22,7 @@
 //                  claude_enterprise->enterprise, anything else->pro
 //
 // Control files in <configDir> (checked on every use, so tests can change them while a process runs)
-//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents | plan | question   (beats FAKE_CLAUDE_SCENARIO)
+//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents | plan | question | monitors   (beats FAKE_CLAUDE_SCENARIO)
 //                       question: an AskUserQuestion call (a single-choice and a multi-select question) raised as can_use_tool with
 //                             requires_user_interaction (asked in every mode but dontAsk); the allow's updatedInput.answers become the
 //                             CLI's tool result text, none at all "The user did not answer the questions." (TF 5.5)
@@ -37,6 +37,18 @@
 //                             writing journal.jsonl + agent .meta.json + a run snapshot under the session dir; the tasks stay running
 //                             after the turn idles (so the session stays "running") and settle on the stop_task control request. If the
 //                             prompt matches /permission/i, it also raises a Write permission (pending) so "awaiting" can win over them.
+//                       monitors: launches ONE standalone background sub-agent ("Research berth pricing", type researcher; task_started /
+//                             background_tasks_changed / task_progress + its .meta.json), replies "Started a researcher for: <prompt>",
+//                             then a stepper APPENDS its transcript (subagents/agent-<id>.jsonl, isSidechain records, tool_use ids
+//                             toolu_mon_<n>) in 13 steps: 1 WebSearch "harbor berth pricing", 2 its result (TF 5.16 text, three Links),
+//                             3 WebFetch FAKE_CLAUDE_MONITOR_URL (default https://example.com/berths), 4 its markdown result, 5 a thinking
+//                             block + Read <cwd>/src/berths.ts offset 6 limit 3 + the real lines, 6 Read <cwd>/.env + a placeholder line,
+//                             7 Grep freeBerths in <cwd>/src (content, -n) + the real matches, 8 Glob src/**/*.ts + the real files,
+//                             9 WebFetch FAKE_CLAUDE_MONITOR_URL2 (default https://example.org/fees), 10 its result, 11 WebFetch
+//                             http://192.168.1.1/admin, 12 its tool_use_error, 13 the final text (end_turn), then a `completed`
+//                             task_notification and background_tasks_changed []. Pacing: FAKE_CLAUDE_MONITOR_GATE=<dir> writes step n only
+//                             once <dir>/go-<n> exists, then creates <dir>/done-<n>; without it a step every FAKE_CLAUDE_MONITOR_STEP_MS
+//                             (default 1500), steps 4 and 10 after FAKE_CLAUDE_MONITOR_FETCH_MS (default 4000). stop_task stops it (`stopped`).
 //   .fake-usage.json    get_usage response (beats FAKE_USAGE_JSON); a bare rate_limits object is wrapped automatically
 //   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON)
 //   .fake-max-effort    organisation effort cap (low|medium|high|xhigh|max; beats FAKE_CLAUDE_MAX_EFFORT): get_settings applies at most it
@@ -1406,6 +1418,7 @@ class Engine {
       else if (scenario === 'todo') await this.todoTurn(turn, started, promptText);
       else if (scenario === 'edit') await this.editTurn(turn, started, promptText);
       else if (scenario === 'agents') await this.agentsTurn(turn, started, promptText);
+      else if (scenario === 'monitors') await this.monitorsTurn(turn, started, promptText);
       else if (scenario === 'plan') await this.planTurn(turn, started, promptText);
       else if (scenario === 'question') await this.questionTurn(turn, started, promptText);
       else if (scenario === 'chrome') await this.chromeTurn(turn, started, promptText);
@@ -2104,8 +2117,82 @@ class Engine {
     this.emit(this.resultFrame({ text: reply, usage, started }));
   }
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // Scenario `monitors`: one background researcher whose transcript grows step by step (ARCHITECTURE §5.8f; TF 5.16 result formats).
+  // All labels, URLs and file contents are SYNTHETIC placeholders.
+
+  /** Launch the researcher, reply, end the turn; the stepper keeps writing its transcript after the turn (the task stays running). */
+  async monitorsTurn(turn, started, promptText) {
+    const S = this.S;
+    this.launchMonitorAgent();
+    const reply = `Started a researcher for: ${promptText}`;
+    const usage = this.usageFor(24, promptText.length);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage, started }));
+  }
+
+  launchMonitorAgent() {
+    const S = this.S;
+    const sessionDir = path.join(path.dirname(S.transcriptPath), S.sid);
+    const agentId = `a${hex(16)}`;
+    const toolUseId = `toolu_${rand(8)}`;
+    const model = 'claude-sonnet-4-6';
+    const startedAtMs = Date.now();
+    const description = 'Research berth pricing';
+    this.emit(this.sys('task_started', { task_id: agentId, task_type: 'local_agent', description, subagent_type: 'researcher', is_backgrounded: true, spawn_depth: 1, tool_use_id: toolUseId, prompt: 'AGENT PROMPT — MUST NOT BE STORED' }));
+    this.emit(this.sys('background_tasks_changed', { tasks: [{ task_id: agentId, task_type: 'local_agent', description }] }));
+    this.emit(this.sys('task_progress', { task_id: agentId, description: 'Searching the web', subagent_type: 'researcher', last_tool_name: 'WebSearch', usage: { total_tokens: 400, tool_uses: 1, duration_ms: 10 } }));
+    const subagents = path.join(sessionDir, 'subagents');
+    fs.mkdirSync(subagents, { recursive: true });
+    writeJsonAtomic(path.join(subagents, `agent-${agentId}.meta.json`), { agentType: 'researcher', description, toolUseId, spawnDepth: 1, requestShape: 'background', requestNonInteractive: true, model });
+    const st = {
+      agentId, toolUseId, model, startedAtMs, description, cwd: S.cwd, sid: S.sid, branch: S.branch,
+      file: path.join(subagents, `agent-${agentId}.jsonl`), lastUuid: null, stopped: false, done: false,
+    };
+    this.monitorState = st;
+    void this.runMonitorSteps(st).catch(() => undefined);
+  }
+
+  /** Writes the researcher's 13 steps, each when its gate opens (or on the clock). */
+  async runMonitorSteps(st) {
+    const gate = env.FAKE_CLAUDE_MONITOR_GATE || '';
+    const stepMs = intEnv('FAKE_CLAUDE_MONITOR_STEP_MS', 1500);
+    const fetchMs = intEnv('FAKE_CLAUDE_MONITOR_FETCH_MS', 4000);
+    const unrefSleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
+    for (let n = 1; n <= 13; n++) {
+      if (gate) {
+        while (!st.stopped && !exists(path.join(gate, `go-${n}`))) await unrefSleep(50);
+      } else {
+        await unrefSleep(n === 4 || n === 10 ? fetchMs : stepMs);
+      }
+      if (st.stopped) return;
+      writeMonitorStep(st, n);
+      if (gate) {
+        try {
+          fs.mkdirSync(gate, { recursive: true });
+          fs.writeFileSync(path.join(gate, `done-${n}`), '');
+        } catch {
+          /* the test cleans its gate dir up */
+        }
+      }
+    }
+    if (st.stopped) return;
+    st.done = true;
+    this.emit(this.sys('task_notification', { task_id: st.agentId, status: 'completed', summary: `${st.description} finished`, usage: { total_tokens: 3200, tool_uses: 8, duration_ms: Date.now() - st.startedAtMs } }));
+    this.emit(this.sys('background_tasks_changed', { tasks: [] }));
+  }
+
   /** Honour a stop_task control request: settle the named background task (emit a `stopped` task_notification + an updated level signal). */
   handleStopTask(taskId) {
+    const mon = this.monitorState;
+    if (mon && mon.agentId === taskId) {
+      if (mon.stopped || mon.done) return;
+      mon.stopped = true;
+      this.emit(this.sys('task_notification', { task_id: taskId, status: 'stopped', summary: `Agent "${mon.description}" was stopped`, usage: { total_tokens: 900, tool_uses: 2, duration_ms: Date.now() - mon.startedAtMs } }));
+      this.emit(this.sys('background_tasks_changed', { tasks: [] }));
+      return;
+    }
     const st = this.agentsState;
     if (!st || !st.live.has(taskId)) return;
     st.live.delete(taskId);
@@ -2172,6 +2259,120 @@ function writeAgentsDisk(sessionDir, o) {
   const script = "export const meta = {\n  name: 'Verify',\n  description: 'Verify the changes',\n  phases: [\n    { title: 'Plan' },\n    { title: 'Implement' },\n    { title: 'Verify' },\n  ],\n};\nexport default async function run() { /* placeholder */ }\n";
   fs.mkdirSync(path.join(sessionDir, 'workflows', 'scripts'), { recursive: true });
   fs.writeFileSync(path.join(sessionDir, 'workflows', 'scripts', `Verify-${o.runId}.js`), script);
+}
+
+/** One `monitors` step: the records it appends to the researcher's transcript (see the scenario in the header). */
+function writeMonitorStep(st, n) {
+  const records = [];
+  const base = (type) => ({
+    parentUuid: st.lastUuid, isSidechain: true, userType: 'external', cwd: st.cwd, sessionId: st.sid, version: VERSION,
+    gitBranch: st.branch, entrypoint: 'cli', type, agentId: st.agentId,
+  });
+  const push = (rec) => {
+    records.push(rec);
+    st.lastUuid = rec.uuid;
+  };
+  const usage = { input_tokens: 4, cache_creation_input_tokens: 100, cache_read_input_tokens: 2000, output_tokens: 20 };
+  const assistant = (content, stopReason) => push({
+    ...base('assistant'), uuid: uuid(), requestId: `req_${rand(8)}`, timestamp: new Date().toISOString(),
+    message: { id: `msg_${rand(8)}`, type: 'message', role: 'assistant', model: st.model, content, stop_reason: stopReason, stop_sequence: null, usage },
+  });
+  const call = (id, name, input) => {
+    assistant([{ type: 'tool_use', id, name, input }], 'tool_use');
+    st.lastCallUuid = st.lastUuid;
+  };
+  const result = (id, content, isError = false) => push({
+    ...base('user'), uuid: uuid(), timestamp: new Date().toISOString(), sourceToolAssistantUUID: st.lastCallUuid,
+    message: { role: 'user', content: [{ tool_use_id: id, type: 'tool_result', content, ...(isError ? { is_error: true } : {}) }] },
+  });
+  const src = path.join(st.cwd, 'src');
+  switch (n) {
+    case 1:
+      push({ ...base('user'), uuid: uuid(), promptId: `prompt_${rand(6)}`, timestamp: new Date().toISOString(), message: { role: 'user', content: 'Find what a 12 m berth costs per night.' } });
+      call('toolu_mon_1', 'WebSearch', { query: 'harbor berth pricing' });
+      break;
+    case 2:
+      result('toolu_mon_1', 'Web search results for query: "harbor berth pricing"\n\nLinks: [{"title":"Berth pricing guide","url":"https://docs.example.com/berths"},{"title":"Harbor fees","url":"https://example.org/fees"},{"title":"Marina rates","url":"https://www.example.net/rates"}]\n\nThe berth pricing guide lists nightly rates by length.\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks.');
+      break;
+    case 3:
+      call('toolu_mon_3', 'WebFetch', { url: env.FAKE_CLAUDE_MONITOR_URL || 'https://example.com/berths', prompt: 'What does a 12 m berth cost per night?' });
+      break;
+    case 4:
+      result('toolu_mon_3', 'A **12 m berth** costs 42 per night in high season.\n\n- Low season: 30 per night\n- Power hook-up included');
+      break;
+    case 5: {
+      assistant([{ type: 'thinking', thinking: 'The page gives the rate; check how the app computes free berths.', signature: '' }], null);
+      const file = path.join(src, 'berths.ts');
+      call('toolu_mon_5', 'Read', { file_path: file, offset: 6, limit: 3 });
+      const text = readText(file);
+      if (text === null || text === undefined) result('toolu_mon_5', 'File does not exist.', true);
+      else result('toolu_mon_5', text.split('\n').slice(5, 8).map((line, i) => `${String(i + 6).padStart(6)}\t${line}`).join('\n'));
+      break;
+    }
+    case 6:
+      call('toolu_mon_6', 'Read', { file_path: path.join(st.cwd, '.env') });
+      result('toolu_mon_6', '     1\tHARBOR_MODE=placeholder');
+      break;
+    case 7: {
+      call('toolu_mon_7', 'Grep', { pattern: 'freeBerths', path: src, output_mode: 'content', '-n': true });
+      const lines = [];
+      for (const f of monitorFiles(src)) {
+        (readText(f) ?? '').split('\n').forEach((line, i) => {
+          if (line.includes('freeBerths')) lines.push(`${f}:${i + 1}:${line}`);
+        });
+      }
+      result('toolu_mon_7', lines.length ? lines.join('\n') : 'No matches found');
+      break;
+    }
+    case 8: {
+      call('toolu_mon_8', 'Glob', { pattern: 'src/**/*.ts' });
+      const files = monitorFiles(src).filter((f) => f.endsWith('.ts'));
+      result('toolu_mon_8', files.length ? files.join('\n') : 'No files found');
+      break;
+    }
+    case 9:
+      call('toolu_mon_9', 'WebFetch', { url: env.FAKE_CLAUDE_MONITOR_URL2 || 'https://example.org/fees', prompt: 'List the harbour fees.' });
+      break;
+    case 10:
+      result('toolu_mon_9', 'Harbour dues are 5 per metre per night.');
+      break;
+    case 11:
+      call('toolu_mon_11', 'WebFetch', { url: 'http://192.168.1.1/admin', prompt: 'Read the router page.' });
+      break;
+    case 12:
+      result('toolu_mon_11', '<tool_use_error>Could not fetch http://192.168.1.1/admin</tool_use_error>', true);
+      break;
+    case 13:
+      assistant([{ type: 'text', text: 'A 12 m berth costs 42 per night.' }], 'end_turn');
+      break;
+    default:
+      return;
+  }
+  fs.mkdirSync(path.dirname(st.file), { recursive: true });
+  fs.appendFileSync(st.file, records.map((r) => `${JSON.stringify(r)}\n`).join(''));
+}
+
+/** Every file under `dir` (node_modules and dot-dirs skipped), sorted: the `monitors` Grep and Glob results. */
+function monitorFiles(dir) {
+  const out = [];
+  const walk = (d) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (e.name !== 'node_modules' && !e.name.startsWith('.')) walk(p);
+      } else if (e.isFile()) {
+        out.push(p);
+      }
+    }
+  };
+  walk(dir);
+  return out.sort();
 }
 
 /** The run snapshot workflows/<runId>.json, written only when the run ends (§2.5). status: completed | failed | killed. */

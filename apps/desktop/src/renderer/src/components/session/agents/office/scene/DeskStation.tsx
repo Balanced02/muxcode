@@ -19,6 +19,8 @@ import { glowColor } from '@shared/agents/identity';
 import type { MotionBudget } from '../../useMotionBudget';
 import type { DeskPlacement } from '../officeLayout';
 import { deskPose } from '../officeModel';
+import { isSnapshotSrc } from '../../monitor/snapshotSrc';
+import { useSnapshotImage } from '../../monitor/useSnapshotImage';
 import { drawScreen, SCREEN_H, SCREEN_W, screenSignature, type ScreenPalette } from '../screens/drawScreen';
 import type { OfficeAssets } from './loadOfficeAssets';
 import { createMannequin, type Mannequin } from './Mannequin';
@@ -250,6 +252,11 @@ function DeskStationImpl({ assets, runtime, node, placement, motion, palette, no
     invalidate();
   }, [build, pose.clip, pose.held, pose.beam, pose.collar, pose.screen, animate, assets, key, runtime, invalidate]);
 
+  // A web fetch's page picture (MuxCode's own, §5.8f): a CORS load, so drawing it keeps the texture clean. The desk repaints when it
+  // arrives or fails (its status is in the signature); the hook re-renders this memoised desk on its own.
+  const shot = node.screen.kind === 'web' ? node.screen.snapshot : undefined;
+  const snap = useSnapshotImage(shot?.state === 'ready' && isSnapshotSrc(shot.src) ? shot.src : undefined);
+
   // The screen: repainted only when what it shows changes. While the window is hidden the clock is not advanced.
   const lastNow = useRef(now);
   if (motion !== 'hidden') lastNow.current = now;
@@ -257,13 +264,13 @@ function DeskStationImpl({ assets, runtime, node, placement, motion, palette, no
   useEffect(() => {
     // Nobody sees a hidden window: paint nothing, and catch up (the signature differs) when it shows again.
     if (!build || motion === 'hidden') return;
-    const sig = `${screenSignature(node, paintAt)}|${palette.terminal}|${palette.text}`;
+    const sig = `${screenSignature(node, paintAt, snap.status)}|${palette.terminal}|${palette.text}`;
     if (sig === build.signature) return;
     build.signature = sig;
-    drawScreen(build.ctx, node, paintAt, palette);
+    drawScreen(build.ctx, node, paintAt, palette, snap);
     build.screenTex.needsUpdate = true;
     invalidate();
-  }, [build, node, paintAt, palette, motion, invalidate]);
+  }, [build, node, paintAt, palette, motion, invalidate, snap]);
 
   useFrame((_, dt) => {
     if (!build) return;

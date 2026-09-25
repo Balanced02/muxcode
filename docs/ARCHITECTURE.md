@@ -144,6 +144,11 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     sessions/history.ts       per-segment history from transcripts (fork dedupe, dividers, limit items, subagent nesting), tail info, small helpers
     sessions/backgroundDisk.ts disk-sourced background tasks for a session: journals, run snapshots, script meta, agent metas + liveness (§5.8 · TF 5.8)
     sessions/notifier.ts      the notifications service: what to say, when, which sound, and the dock badge (§5.8b; electron passed in by index.ts)
+    agents/PageSnapshots.ts   pictures of the pages agents fetch: the URL policy, the queue and the LRU of JPEGs (no electron) (§5.8f)
+    agents/offscreenCapturer.ts the locked-down off-screen window that takes them: no scripts, in-memory partition (§5.8f)
+    agents/snapshotProxy.ts   that window's only way out: a 127.0.0.1 proxy that resolves, checks and pins every address (§5.8f)
+    agents/snapshotProtocol.ts muxcode-image://snapshot/<id>.jpg answers, readable (CORS) by the app's own origin only (§5.8f)
+    agents/readWindow.ts      a Read monitor's lines from disk, inside the conversation's cwd only; agents/secretFiles.ts what it never shows (§5.8f)
     terminal/TerminalManager.ts node-pty terminals: login shell (default) or interactive claude; transcript tail for limits
     git/GitService.ts         git via execFile: status/diff/commit/branches, worktrees, clone, watch (§5.11)
     files/FileService.ts      Files tab list/read/search and editing (open/write/create/rename/remove) inside a cwd (§5.12)
@@ -651,6 +656,7 @@ export interface AppSettings {
   notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
   agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
   graphMouseWheel?: GraphMouseWheel;   // default 'zoom' (undefined reads as 'zoom'): what a plain mouse-wheel notch does on the Agents graph (DESIGN §6.1 Gestures)
+  agentPageSnapshots?: boolean;   // default true (undefined reads as true): WebFetch monitors show MuxCode's own picture of the page (§5.8f, DESIGN §6.1)
 }
 
 /** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */
@@ -1209,7 +1215,9 @@ app 7, setup 3, accounts 14, usage 3, projects 8, conversations 39, git 8, files
 terminal 4, storage 3, remote 7. (`conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`,
 §5.8, `listModels`, §5.5/§5.8, `watchAgents`/`unwatchAgents`, §5.8e, and `saveAttachment`, §5.12b. `browser` gained `watch`/`unwatch`
 and then the in-app browser's `setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`
-and `activities`, §5.19a.)
+and `activities`, §5.19a.) The agents' monitor enrichments (§5.8f) added no channel and no event type: `session.agentActivity` and
+`conversations.watchAgents` carry the new preview kinds (`web`, `websearch`, `read` with `content`, `search` with `mode`) in the shapes
+they already had.
 
 Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
 `files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
@@ -1322,7 +1330,7 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
 // newAccountDirPrefix '<home>/.claude-', defaultPermissionMode 'default', worktreesRoot '<home>/.muxcode/worktrees',
 // reposRoots defaultReposRoots(home, exists), rightPanelOpen true, offerShellAliases true (defaultAccountId unset),
 // notifications { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' } (§5.8b),
-// agentsView 'graph' (DESIGN §6.1), graphMouseWheel 'zoom' (DESIGN §6.1 Gestures)
+// agentsView 'graph' (DESIGN §6.1), graphMouseWheel 'zoom' (DESIGN §6.1 Gestures), agentPageSnapshots true (§5.8f)
 export function migrateSettings(raw: unknown, defaults: AppSettings): AppSettings;
 // known keys with the right type override the defaults; unknown keys and bad values are dropped; non-objects -> defaults
 ```
@@ -1340,6 +1348,10 @@ anything else falls back to the default. It is a free setting for a paired devic
 actually run is not a setting: the renderer decides that each run (§6 Agents tab), so a stored `'office'` on a Mac without WebGL 2 opens
 Graph under a banner and stays stored. `graphMouseWheel` keeps only `'zoom'` or `'scroll'`, anything else falling back to `'zoom'`; it is
 free for a paired device too, for the same reason as `agentsView`: it only changes how the Mac's own screen answers the Mac's own mouse.
+`agentPageSnapshots` keeps only a boolean (anything else reads as the default, on). Flipping it re-emits every watched conversation's
+agents (`AgentActivityWatcher.refresh()`), and turning it off also clears `PageSnapshots` (§5.8f): the captures under way stop and every
+picture kept is dropped. A paired device can never change it (`SETTINGS_NEVER`, REMOTE.md §3.3): it decides whether the Mac loads web
+pages on its own, and a phone never shows the pictures.
 
 ### 5.2 `env/shellEnv.ts`, `env/childEnv.ts`
 ```ts
@@ -2557,6 +2569,125 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   `backgroundDisk` check (newest few workflows/agents, gated on `parentAlive` from `findLiveHolders` / the pty pid) so an idle session with a
   running terminal workflow still reports it. The status is `running` while any background task runs (mission rule, §3).
 
+### 5.8f Monitor enrichments: page snapshots and read windows (`agents/*`, `sessions/agentActivity.ts`)
+
+The owner saw a WebFetch on an agent's monitor as a black screen with one line, "fetch example.com · running…". So the monitors show what
+MuxCode can honestly know on its own: a **picture of the page** a WebFetch is reading, which MuxCode loads itself, locked down, and a
+**Read's lines from disk**. Both are added by main to a copy of each view it emits (§5.8e); the pure fold never holds them. Both are
+desktop only.
+
+- **Decoration** (`AgentActivityWatcher`, whose options gain `cwdFor(id)`, `snapshots` — a `PageSnapshotSource` (`peek`, `request`,
+  `on/off('changed')`) — `approvalPending(id, toolUseId)`, `readWindow` and the `prefetchGraceMs` seam). For each view whose agent is
+  live (`tool` or `thinking`):
+  - **web** → `preview.snapshot: PageSnapshotRef { state: loading | ready | blocked | failed; reason?; id?; src?; width?; height? }`.
+    A picture kept for the URL is used as it is. Otherwise: a call whose result is in (`ok`) is loaded — the CLI fetched it already; a
+    **running** call is loaded only once MuxCode knows no approval can stop it: `approvalPending` is `false` and
+    `SNAPSHOT_PREFETCH_GRACE_MS` (1 s) has passed since the call appeared (`loading` meanwhile, one re-emit timer per conversation). While
+    it is `true` or `undefined` the ref is `blocked/approval`, and the next `session.state` for that conversation re-emits it. An error or
+    denied call with nothing kept gets no snapshot (its sheet says what happened). This is what keeps MuxCode from loading, first, a URL the
+    owner or the CLI is about to refuse — a prompt-injected exfiltration URL.
+  - **read** → `preview.content: ReadContent` (`{ state: 'lines', firstLine, lines, totalLines, truncated? }` or `{ state: 'hidden',
+    reason: 'secret' | 'outside' | 'binary' | 'large' | 'unreadable' }`), read once per tool_use id (at most 64 kept per conversation,
+    dropped when the watch follows a new transcript) with the conversation's cwd as the only root; a denied call is never read.
+  - `refresh(id?)` re-emits a watched conversation (or all); `awaitingApproval(id)` says whether its last emit had a call waiting;
+    `PageSnapshots`' `changed` re-emits every conversation that shows a web call. The slow tick compares the undecorated views, so it
+    never starts a load or a read by itself.
+- **Knowing no approval is pending** (`SessionManager.permissionPending(conversationId, toolUseId)`): `true` while a live chat process
+  has a `can_use_tool` prompt open for that call (a sub-agent's included, TF 5.5) or once the CLI reported denying it without asking
+  (`system/permission_denied`: a deny rule, don't-ask, an async agent's auto-deny; the last 64 per live session); `false` otherwise;
+  `undefined` — MuxCode cannot know — with no live chat process (a terminal session's prompts are invisible to it: its pictures wait for
+  the result) and in **`auto` mode**, where a classifier decides without a prompt and may refuse seconds later (TF 5.9).
+- **The policy, the queue and the cache** (`PageSnapshots`, no electron): `snapshotUrlPolicy(url, { allowLocal })` refuses anything but
+  http(s) (`scheme`) and every host on this Mac or its network (`local`: `hostIsLocal` = favicons.ts' `isLocalNetworkHost` names and
+  ranges plus `ipIsLocal` — 0/8, 10/8, 100.64/10, 127/8, 169.254/16 (the cloud metadata address), 172.16/12, 192.0/16, 192.168/16,
+  198.18/15, 224/3 (multicast, reserved, broadcast), `::`, `::1`, fc00::/7, fe80::/10, fec0::/10, ff00::/8, IPv4-compatible IPv6
+  (always), and IPv4-mapped, NAT64 and 6to4 addresses judged by the IPv4 address they carry; WHATWG URL has already turned 2130706433,
+  0x7f.1, 127.1 and 0177.0.0.1 into 127.0.0.1). The cache key is the URL without userinfo or fragment; what is loaded is that with `http:` upgraded to `https:`, as the
+  CLI's WebFetch does (TF 5.16). `peek(url)` starts nothing; `request(url)` queues a capture and answers `{ state: 'loading', id }`
+  (`id` 32 random hex). `SNAPSHOT_CONCURRENCY` 2 at once; past `SNAPSHOT_QUEUE_MAX` 6 waiting the oldest becomes `failed/skipped` for
+  `SNAPSHOT_SKIP_HOLD_MS` 15 s and is forgotten; an LRU of `SNAPSHOT_CACHE_MAX` 40 entries by use, each kept `SNAPSHOT_TTL_MS` 10 min (a
+  capture under way is never evicted), JPEGs of at most `SNAPSHOT_MAX_BYTES` 400 KB, in memory only (≤ 16 MB; never on disk, never in the
+  project). `image(id)` serves a ready picture; `clear()` aborts the captures under way and forgets everything; the setting is read on
+  every call, and off answers `blocked/off` with no capture at all. Settled refs: `ready { src: muxcode-image://snapshot/<id>.jpg, width,
+  height }`, `blocked/local` (the capture found a local address), `failed/timeout | not-page | blank | crashed | error`.
+- **The browser that takes them** (`createOffscreenCapturer({ BrowserWindow, session, app }, { userAgent })`, electron by `import type`
+  only). A page an agent fetches is untrusted, and loading it is MuxCode's own request from the owner's Mac, so the browser can do almost
+  nothing:
+  - an in-memory partition, `SNAPSHOT_PARTITION` = `mux-page-snapshots` (never `persist:`), `cache: false`, shared with nothing; the
+    User-Agent is `chromeLikeUserAgent(app.userAgentFallback)` (no "Electron/" or "MuxCode/" token); spell check off;
+  - at most `SNAPSHOT_CONCURRENCY` windows, `show: false`, 1280 × 800 at device scale 1 (`offscreen: { deviceScaleFactor: 1 }`),
+    `focusable: false`, `skipTaskbar`, and `javascript: false`, `sandbox`, `contextIsolation`, no node (frames and workers too), no
+    preload key at all, `webSecurity`, no insecure content, `webgl: false`, `plugins: false`, `devTools: false`, `disableDialogs`,
+    audio muted; each is reused and destroyed after `SNAPSHOT_IDLE_MS` (60 s) unused;
+  - **every permission denied** (request, check, device), **downloads cancelled** (the capture is `not-page`), `setWindowOpenHandler` →
+    deny, `will-navigate` / `will-redirect` / `will-frame-navigate` to anything but http(s) to a public host prevented, webviews refused,
+    HTTP auth cancelled (`login`), **no client certificate ever chosen** and **a server certificate that does not verify always refused**
+    (app `select-client-certificate` and `certificate-error`, answered for the capturer's own windows only);
+  - `webRequest.onBeforeRequest` judges every request (the page, each redirect, each subresource): `data:` for subresources only, http(s)
+    only, never a local host by name, and a name only when every address `dns.lookup(all)` gives within 2 s is public (a failure or a
+    timeout refuses it). A cancelled main frame for a local reason ends the capture as `local`; a cancelled subresource is just dropped.
+    `onBeforeSendHeaders` deletes `Cookie` and `Authorization`, `onHeadersReceived` every `Set-Cookie`, in any case;
+  - **every connection goes through `snapshotProxy.ts`** (below), set as the session's only proxy with `<-loopback>`, so not even
+    localhost is reached directly. Chromium resolves nothing itself; no page loads until the proxy is set, and a proxy that cannot start
+    fails the capture (the next one tries again). The proxy refusing the page's own host ends the capture as `local`. A response that
+    reached an address other than the proxy's own and local (it should never happen) ends it as `local` too;
+  - a capture: `loadURL` raced with the 8 s timeout, then 250 ms for late paint, then `capturePage()` (the last full offscreen `paint`
+    frame when that comes back empty); on the timeout the page is stopped and whatever painted is the picture (nothing: `timeout`).
+    One colour only (16 × 10 samples within 6 of the first) is `blank` (no scripts: a single-page app paints nothing). The picture is
+    the top of the page at 1024 px wide (1024 × 640 for a 1280 × 800 viewport), JPEG 72 (50 when too big, refused past 400 KB). A crashed
+    or unresponsive renderer ends the capture as `crashed` and its window is destroyed; the next capture makes a new one. Afterwards the
+    window goes back to `about:blank` at 1 fps (10 while loading).
+- **The pin** (`startSnapshotProxy({ resolve?, allowLoopback(), onRefused? })`, node only, on 127.0.0.1 at a free port): favicons.ts'
+  resolve-and-pin (§5.19a), applied to a browser whose sockets are Chromium's. An https page arrives as `CONNECT host:port`, a plain
+  http one as an absolute-form GET. The proxy refuses a local name or literal outright (403 to a CONNECT; a plain request just gets its
+  connection closed, so Chromium never draws a proxy error page as the site's), then resolves the name itself through `pinnedLookup`: every
+  address it answers must be public (loopback only under the override), one local answer refuses it (`ELOCALADDRESS`, `onRefused`), a
+  failed or slow lookup (5 s) fails it, and the socket connects to exactly the addresses checked. A name that answers public to the early
+  check and 127.0.0.1 a moment later (DNS rebinding) is refused here and never reached, and a `<link rel=preconnect>` to a LAN address —
+  which never becomes a webRequest — goes through the proxy too. Only GET and HEAD, no upgrades; `Cookie`, `Authorization`, `Proxy-*` and
+  hop-by-hop headers are not forwarded and `Set-Cookie` is not returned; an origin-form request (anything but a proxy request, a browser
+  page DNS-rebinding onto the port) gets 400. Each connection may bring `SNAPSHOT_PROXY_MAX_BYTES` (24 MB) from the site and sit idle
+  15 s; at most 48 connections.
+- **Serving them** (`snapshotResponse(url, origin, source, isAppOrigin)`, pure): `muxcode-image://snapshot/<32 lowercase hex>.jpg`
+  exactly (decoded first; `..`, `%2e%2e`, other extensions, uppercase, a query or extra segments are 404), a ready picture only, with
+  `Content-Type: image/jpeg`, `Cache-Control: private, max-age=600, immutable`, `X-Content-Type-Options: nosniff`, `Vary: Origin`, and
+  `Access-Control-Allow-Origin` only for the app's own origin — the built app's file:// page sends `null` (`file://` is accepted too),
+  the dev server its own origin; a 404 carries the same headers. The Office draws the picture into a WebGL texture, which needs a
+  CORS-clean image: the renderer loads it with `crossOrigin="anonymous"` (a CORS load succeeds clean or fails; it never taints). The
+  scheme is handled on the default session only, so a page inside the snapshot partition can never reach it (onBeforeRequest refuses
+  the scheme there anyway). The activity carries the URL, never bytes.
+- **Read windows** (`readWindow({ file, root, startLine?, maxBytes? })`, never throws), in this order, each step final: a secret-looking
+  name (`isSecretPath`, case-insensitive: `.env*`, `.envrc`, keys and certificates `*.pem .key .p12 .pfx .jks .keystore .kdbx .p8 .ppk`,
+  `*.tfvars`, `*.tfstate`, keychains, `id_rsa*`-style keys, anything named `*credential*` or `*secret*`, `.npmrc`, `.netrc`, `.pypirc`,
+  `.pgpass`, `.htpasswd`, `.dockercfg`, `.git-credentials`, `.claude.json`, `service-account*.json`, token files, and anything under
+  `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.password-store` or `keychains`) is `secret` and never opened; the path must
+  resolve inside the root after realpath (`FileService.resolveInside`: `..`, an absolute path elsewhere and a symlink out are `outside`;
+  missing or unreadable is `unreadable`); the real path is checked for a secret name again (an innocent symlink to `.env`); it is opened
+  `O_NOFOLLOW | O_NONBLOCK` (a FIFO does not block), and must be a regular file of at most `READ_MAX_BYTES` (4 MB, else `large`) with no
+  NUL in its first 8 KB and valid UTF-8 (else `binary`); a BOM is dropped. The window is `readWindowRange(startLine, totalLines)`
+  (shared, pure): from `READ_CONTEXT_BEFORE` (3) lines above the range, `READ_WINDOW_LINES` (40) lines, each clipped to
+  `READ_LINE_CHARS` (160). Lines that hold anything that looks like a credential (`containsSecret`: check-privacy's SECRET_RULES —
+  Anthropic, GitHub, AWS and Slack tokens, private keys, JWTs, bearer headers, npm auth tokens — with no exemptions) make it `secret`.
+  **Known limits:** a hard link inside the project to a secret file outside it passes the path checks (it has no "real" path elsewhere;
+  the content check still hides key material); a parent directory swapped for a symlink between the check and the open is not caught
+  (the one who could do that is the agent itself, which can read the file anyway); and the lines are read when MuxCode gets to them, so
+  they can differ from what Claude read if the file changed in between.
+- **The E2E override:** `snapshotTestOverride(env, app.isPackaged)` is true only when the app is **not packaged** AND (`MUXCODE_E2E` is
+  exactly `1` or `NODE_ENV` is `test`) AND `MUXCODE_SNAPSHOT_ALLOW_LOCAL` is exactly `1`. It lets **loopback** through (127/8, ::1,
+  localhost, *.localhost; not upgraded to https), never a LAN, link-local or metadata address, and main logs one warning when it is on.
+  In a packaged build it is dead code. The E2E harness drops every inherited `MUXCODE_*` variable, so only journey 24 sets it.
+- **Windows:** snapshot windows are BrowserWindows, so everything in index.ts that enumerates windows goes through `appWindows()`
+  (`getAllWindows()` without the capturer's, `owns(webContents)`): the event targets, the UI scale, the theme background, the window-state
+  save and the notification host's window list and focus.
+- **Phones** (REMOTE.md §2): `projectAgentActivity` (`@protocol/project`) copies a view without `snapshot` (web) and `content` (read) — for
+  every `session.agentActivity` event a device is sent and for its `conversations:watchAgents` reply. The pictures' URLs mean nothing off
+  the Mac, and file contents never leave it. `agentPageSnapshots` is a `SETTINGS_NEVER` field.
+- **Privacy, and what is left open:** MuxCode's load makes requests Claude's fetch did not (the page's styles, images and fonts,
+  third-party pixels) from the Mac's own address with a plain Chrome User-Agent; Settings › Appearance › Show fetched pages turns it off.
+  A running call is loaded 1 s after it appears when a live chat session shows no prompt for it: a PreToolUse hook slower than that which
+  then refuses, or the CLI's own domain check refusing the site afterwards, could still let MuxCode load a URL that is then refused (JS
+  off, no cookies). Without scripts many single-page apps paint nothing (`blank`) and consent walls show up in the pictures.
+
 ### 5.8e Live agent activity (`sessions/agentActivity.ts`, `shared/transcript/agentActivity.ts`, `shared/transcript/testSummary.ts`)
 
 What each of a session's agents is doing **now**, structured — the diff it is writing, the command it ran and its output, the file it is
@@ -2580,8 +2711,18 @@ activity comes from the agents' own transcripts as they are written.
   the TF 4.2 synthetic API-error record's `stop_sequence`) with no call open, on a `structured_output` attachment or a successful
   StructuredOutput result, or on a user interrupt (which settles open calls as `error`); a prompt, a `queued_command`, a tool_use or a
   non-error block resets it; `idle` after `AGENT_IDLE_MS` (180 s, the TF 5.8 watchdog) with nothing open; otherwise `thinking`.
-  `current.preview` is capped and structured: an edit's hunks (additions/deletions), a Bash command with its output tail and a parsed
-  `test`, a Read's path and line range, a Grep/Glob's pattern and matches (24 lines × 200 chars at most). `recent` keeps the last 12 calls.
+  `current.preview` is capped and structured (`AgentToolPreview`, six kinds): an **edit**'s hunks (additions/deletions), a **bash** command
+  with its output tail and a parsed `test`, a **read**'s path and line range, a Grep/Glob **search**'s pattern, glob, path, Grep's
+  `mode` (`output_mode`: content | files_with_matches | count) and its first `PREVIEW_RESULT_LINES` (16) result lines, a WebFetch
+  (**web**: the URL ≤ `WEB_URL_MAX` 2048, its domain without "www.", `secure`, the prompt as one line ≤ 400 chars, and once the result
+  lands — not when denied — its text as plain text (markdown marks removed) ≤ `WEB_RESULT_LINES` 16 lines and `WEB_RESULT_CHARS` 1200,
+  an HTTP `status` from `toolUseResult.code`, "The server returned HTTP 404…" or a REDIRECT DETECTED block's "Status: 301", and that
+  block's target host as `redirect`; TF 5.16) and a WebSearch (**websearch**: the query, `allowed_domains` / `blocked_domains` ≤ 8
+  each, and once it succeeds its links in order, deduped by URL, http(s) only, ≤ `WEBSEARCH_RESULTS_MAX` 10 with titles ≤ 160 and URLs ≤
+  300 chars, `count` before the cap — from the structured `results` when the record has them, else every "Links: [...]" line of the
+  text, with a per-pair fallback for a cut-short array; TF 5.16). Every string is capped (24 lines × 200 chars at most elsewhere).
+  **The fold never holds a page picture or a file's lines:** main adds those to a copy of each view it emits (`snapshot`, `content`;
+  §5.8f), so this file stays pure and a phone's projection can drop them. `recent` keeps the last 12 calls.
   The fold does **not** know an agent died mid-call — a long Bash or a nested Agent can rightly write nothing for minutes — and it has no
   `error` state: views combine it with `BackgroundTask.status` / `WorkflowAgentView.state` for failure and for stopped or ended agents.
 - **testSummary** (pure): vitest, jest, mocha, pytest, go test, cargo test and node:test summaries → `{ framework, passed, failed,
@@ -2595,7 +2736,9 @@ activity comes from the agents' own transcripts as they are written.
 - **Remote:** both channels are `allow`, the same class as `agentTranscript` (it is the same data). The event reaches a device only when
   it both called `watchAgents` and names the conversation in its subscription's `agents` list (REMOTE.md §2) — being focused on the
   conversation is not enough, or a Mac window watching it would push up to four events a second of previews at a phone that asked for
-  none.
+  none. What reaches it is `projectAgentActivity`'s copy (§5.8f): never a page picture, never a file's lines.
+- **Size:** the decoration makes a view bigger — per agent up to ~4 KB for a web call, ~5 KB for a web search and ~6.5 KB for a read's
+  40 lines (more when a line is all characters JSON escapes) — so 64 agents at 4 events a second is the worst case a window receives.
 
 ### 5.8d Clearing the context (`/clear`, `conversations.clearContext`)
 
@@ -2966,6 +3109,7 @@ export interface CreateServicesOptions {
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
   keychain?: KeychainProbe /* systemKeychain */; resolveBinary?: (s: AppSettings) => Promise<BinaryInfo> /* resolveClaudeBinary */;
   gitBinary?: string /* resolveGitBinary(baseEnv.PATH) */; notificationHost?: NotificationHost /* §5.8b */; probeDir?: string; loginDir?: string;
+  pageCapturer?: PageCapturer /* §5.8f createOffscreenCapturer; none: no page pictures */; snapshotAllowLocal?: boolean /* §5.8f E2E override */;
   // test seams, never passed by index.ts:
   captureShellEnv?: (o: { shell: string; timeoutMs?: number }) => Promise<ShellEnvCaptureResult>; gitBinaryDeps?: GitBinaryDeps;
   gitWatch?: GitServiceOptions['watch']; ptySpawn?: PtySpawn; storeDebounceMs?: number;
@@ -2975,6 +3119,7 @@ export interface Services {
   baseEnv(): Env; binary(): BinaryInfo; gitBinary: string;
   git; files; repos; activity; login; accounts; usage; store; index; sessions; toolImages; attachments /* AttachmentStore, §5.12b */;
   browserProfiles; agentBrowser; terminals; routines; prompts; remote /* RemoteService, §5.20 */; notifications? /* NotificationService, §5.8b */; electron;
+  pageSnapshots? /* PageSnapshots, §5.8f: only with a pageCapturer */;
   onEvent(cb: (e: MuxEvent) => void): () => void;            // every MuxEvent for the renderer
   notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to each window load
   handlersFor(owner: string): MuxHandlers;                     // one handlers object per renderer webContents (owner = webContents id)
@@ -3121,10 +3266,21 @@ walks `IPC_CHANNELS`):
 **Bootstrap and lifecycle** (`index.ts`):
 - `app.setName('MuxCode')`, `app.setPath('userData', MUXCODE_USER_DATA)` and the single-instance lock stay first; a second instance
   shows (or re-creates) the main window.
-- Tool images (§5.8): `protocol.registerSchemesAsPrivileged` registers `muxcode-image` (standard, secure) before ready; `whenReady` installs
-  `protocol.handle('muxcode-image', …)`, which serves `services.toolImages.fileFor(url)` through `net.fetch(file://…)` and 404s anything else.
-  The renderer CSP allows `img-src 'self' data: blob: muxcode-image:`. `createServices` builds the store on `<userData>/cache/tool-images`,
-  prunes it and exposes it as `Services.toolImages`.
+- Tool images (§5.8): `protocol.registerSchemesAsPrivileged` registers `muxcode-image` (standard, secure, **corsEnabled**) before ready;
+  `whenReady` installs `protocol.handle('muxcode-image', …)` on the default session, which first answers `snapshot/<id>.jpg` from
+  `services.pageSnapshots` (`snapshotResponse`, §5.8f: CORS for the app's own origin only), then serves `services.toolImages.fileFor(url)`
+  through `net.fetch(file://…)` and 404s anything else. `corsEnabled` is for the Office's WebGL texture of a page picture; a tool image is
+  a plain no-cors `<img>` and is unaffected. The renderer CSP is unchanged: `img-src 'self' data: blob: muxcode-image:`. `createServices`
+  builds the store on `<userData>/cache/tool-images`, prunes it and exposes it as `Services.toolImages`.
+- Page pictures (§5.8f): `whenReady` creates `createOffscreenCapturer({ BrowserWindow, session, app }, { userAgent:
+  chromeLikeUserAgent(app.userAgentFallback) })` (not on the preview mock; its session and proxy start on the first capture) and passes
+  it to `createServices` with `snapshotAllowLocal = snapshotTestOverride(process.env, app.isPackaged)` (one console warning when true).
+  `createServices` builds `PageSnapshots` over it, reading `agentPageSnapshots` on every call, and hands it to the agent watcher with
+  `cwdFor` and `approvalPending` (`sessions.permissionPending`); a `session.state` event re-emits a conversation whose web call waits for
+  an approval; `dispose()` disposes it (the windows and the proxy close). Every window enumeration in index.ts — the event targets, the UI
+  scale, `nativeTheme` 'updated', the startup notices, the window-state save before quit, the notification host's `getAllWindows` /
+  `getFocusedWindow`, the menu's and the pickers' focused window — goes through `appWindows()` / `focusedAppWindow()`, which leave the
+  capturer's off-screen windows out.
 - `whenReady`: load `<userData>/window-state.json`, install the application menu, `registerIpc(ipcMain, resolver, { isTrustedSender })`,
   start `createServices` **and create the window at once** (a deviation from the checklist order, so the window is not blank for the
   shell-env capture and `--version` runs): until the services exist, every handler awaits them; a startup failure rejects every call with
@@ -4934,7 +5090,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
 
   | Module (`components/session/agents/…`, or `@shared/agents/…` where marked) | Role · props |
   |---|---|
-  | `agentsViewModel.ts` → `@shared/agents/viewModel` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (15 kinds), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock; views memoise on it). The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
+  | `agentsViewModel.ts` → `@shared/agents/viewModel` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (17 kinds: `web` { url, domain, secure, prompt?, result?, status?, redirect?, snapshot?, callStatus, at } and `websearch` { query, allowedDomains?, blockedDomains?, results, count?, callStatus, at } besides the others; `read` also carries `content?` and `running?`, `search` `mode?` and `running?`), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock — including a web call's snapshot state and src, a read's content, a search's lines; views memoise on it). **Linger:** while an agent is thinking right after a web, websearch, read or search call that ended (ok or error, not denied), its screen stays that call — so "What Claude found", the results and the file's lines are seen at all — while its activity line reads Thinking; after an edit, a command or a denial it is the thinking screen as before. The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
   | `agentIdentity.ts` → `@shared/agents/identity` | Pure. `AGENT_COLORS` (`BROWSER_PROFILE_COLORS` without #D97757: six), `agentColor(i)`, `slotColorIndex(slot)`, `standaloneColorIndexes(tasks)` (start-time rank, then id), `glowColor(hex)` (35% toward white) |
   | `AgentsHeaderBar.tsx` | `{ model: AgentsViewModel; tasks; resolved: ResolvedAgentsView; onViewChange(view); onScopeChange(key); onStopWorkflow(taskId): Promise<void> }`; measures itself for DESIGN §6.1's breakpoints |
   | `AgentsList.tsx` | `{ conversationId; tasks; now; onStop(taskId) }`: `AgentRow`, `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
@@ -4944,7 +5100,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   | `graph/graphLayout.ts` | Pure, fixed heights, never measures the DOM. `layoutGraph({ scope, width, height, doneOpen?, queuedOpen?, forceRail? }) → { density, metrics, world, lead, columns: ColumnLayout[] (items with a `form` 'full' \| 'monitor' \| 'row' and a `lane`; `lanes`), edges, fitScale }`; `FULL` / `STANDARD` / `COMPACT` / `RAIL`, `FULL_MIN_SCALE` 0.85, `STANDARD_MIN_SCALE` 0.8, `MIN_FIT_SCALE` 0.75, `MAX_LANES` 4, `STANDARD_MAX_CARD_W` 300, `showsMonitor(node)` (live and not starting, or failed), `splitLanes`, `doneFoldsByDefault`, `fitZoom`, `clampZoom` (the user range `ZOOM_MIN` 0.25 – `ZOOM_MAX` 2, deliberately apart from the density thresholds: widening it never changes what Fit picks), `navItems` (each lane a keyboard column) |
   | `graph/wheelZoom.ts` | Pure: the wheel, trackpad and pinch rules (DESIGN §6.1 Gestures) and the zoom maths. `wheelEvidence(e, pageZoom?) → 'notch' \| 'continuous' \| 'unsure'` — an event's own fields: LINE / PAGE deltas are a notch; a pixel delta, on the one axis that moved (vertical, or sideways alone for Shift + a wheel), is a notch only when its wheelDelta × the UI scale is a whole, non-zero number of 120-ticks against the delta (Blink divides wheelDelta by the page zoom: 120 / 109 / 80 at 100 / 110 / 150 %), a vertical one has no sideways part, and it is not the trackpad relation \|wheelDelta\| ≈ 3 × \|delta\| (true at every zoom); whole ticks that are also that relation are 'unsure'. `classifyWheel(e, { pageZoom?, sinceContinuousMs?, sinceNotchMs? }) → 'notch' \| 'continuous'` — continuous evidence or within `TRACKPAD_HOLD_MS` (250) of it is continuous; 'unsure' is a notch within 250 ms of a notch (mid-spin), else continuous. `trackWheel(e, t, memory, pageZoom?) → { device, memory }` with `WheelMemory { continuousAt; notchAt }` / `emptyWheelMemory()`: only continuous evidence starts or extends the hold, never a held or unsure event. The DOM side is measured (Electron 44.4.1 through `sendInputEvent`, `tools/wheel-probe.mjs`; headless Chrome at a real DSF 2, which scales neither delta); the device side (a notch = whole ticks with an accelerated ~4 px delta, a trackpad = ticks of delta / 40) is from Chromium's macOS event builder, with no physical device measured. `wheelPixels` (LINE × `LINE_PX` 40, PAGE × the viewport). `wheelAction(e, device, { mouseWheel, page, pageZoom? }) → zoom { log } \| pan { dx, dy } \| none`: ⌘ / Ctrl zoom (a notch ± ln `ZOOM_STEP` 1.15, continuous −deltaY × the UI scale × `ZOOM_PER_PX` 0.01 clamped to ± `MAX_EVENT_PX` 30), then Shift pans sideways, then a plain notch zooms under 'zoom', else pan. `WheelFrame` / `emptyWheelFrame` / `addToFrame` / `applyWheelFrame` (a frame's zooms multiply about its latest pointer, pans add). `zoomAbout(view, factor, px, py)` (the point under the pointer stays; clamped; six decimals; returns the same view at a limit) and `zoomSteps(view, n, px, py)` |
   | `graph/AgentCard.tsx` · `PhaseColumn.tsx` · `LeadNode.tsx` · `GraphRail.tsx` · `GraphEdges.tsx` · `ZoomControls.tsx` · `AgentsTimeline.tsx` · `agentVisuals.tsx` · `useGraphKeyboard.ts` | `AgentCard` / `StandardAgentCard` / `CompactAgentCard`, memoised on `rev`, the elapsed second and — for a live or queued card — `now`'s second · the column and its stacks · `{ scope; density: 'full' \| 'standard' \| 'compact'; accountAlias?; model?; navId; tabIndex }` · `{ mode: 'graph' \| 'panel' }` (the narrow layout, or the listbox beside the panel) · SVG edges · zoom: `{ zoom; onZoomOut; onZoomIn; onFit; onReset; canZoomOut; canZoomIn }`, the readout a button back to 100 % with `ZOOM_HINT` as its tooltip · `timelineHeight(lanes, wide)` · pills, dots, monograms, `StateCountList` · roving focus (`nextNavItem`) and `zoomKey(e) → 'in' \| 'out' \| 'fit' \| undefined` (+ or =, -, 0; unmodified, not already handled, not from a text field) |
-  | `monitor/MonitorScreen.tsx` · `screenGeometry.ts` · `screenLines.ts` · `AgentMonitorPanel.tsx` · `MonitorSidebar.tsx` · `hunksToPatch.ts` | `{ screen; size: 'mini' \| 'large' \| 'stage'; now; barRight?; bar?; rows? }` (mini 7 rows, large 40, stage `SCREEN_ROWS`) · pure constants shared by the desk texture and the close-up's DOM monitor, so both show the same rows: `SCREEN_W` 1024, `SCREEN_H` 640, `SCREEN_BAR_H` 64, `SCREEN_FOOT_H` 44, `SCREEN_ROW_H` 28, `SCREEN_ROWS_GAP` 12, `SCREEN_ROWS` = ⌊(640 − 64 − 44 − 16) / 28⌋ = 18 · `screenLines(screen, maxRows, now) → { bar, rows, footer? }`, pure: the one row source for every monitor, DOM or canvas · the panel `{ conversationId; node; now; width; onClose; onPrev?; onNext?; onStop }` · NOW / ACTIVITY / TESTS / DETAILS · capped hunks recounted into a patch for `DiffView` |
+  | `monitor/MonitorScreen.tsx` · `screenGeometry.ts` · `screenLines.ts` · `AgentMonitorPanel.tsx` · `MonitorSidebar.tsx` · `hunksToPatch.ts` | `{ screen; size: 'mini' \| 'large' \| 'stage'; now; barRight?; bar?; rows? }` (mini 7 rows, large 40, stage `SCREEN_ROWS`); rows carry `data-row` (their kind), code rows `data-no` and `data-hl`, a read's root `data-read` (`lines` \| `hidden:<reason>`) · pure constants shared by the desk texture and the close-up's DOM monitor, so both show the same rows: `SCREEN_W` 1024, `SCREEN_H` 640, `SCREEN_BAR_H` 64, `SCREEN_FOOT_H` 44, `SCREEN_ROW_H` 28, `SCREEN_ROWS_GAP` 12, `SCREEN_ROWS` = ⌊(640 − 64 − 44 − 16) / 28⌋ = 18; the web frame's `WEB_CHROME_H` 48, `WEB_LOAD_BAR_H` 4, `WEB_PAGE_H` 484, `WEB_SHEET_H` 176 (4 lines), `WEB_BARE_SHEET_H` 200 (5 lines, with no picture), `WEB_INSET` 24, the pill and dots; the placard's `PLACARD_DISC` 96, `PLACARD_ICON_SIZE` 46, `PLACARD_TITLE_H` 42, `PLACARD_TEXT_H` 34, `PLACARD_DETAIL_H` 30, its meter, `READ_PLACARD_TOP` / `READ_PLACARD_H`, and `placardLayout(top, height, { text, detail, meter? })`, the one layout both painters use · `screenLines(screen, maxRows, now) → { bar, rows, footer? }`, pure: the one row source for every monitor, DOM or canvas. Row kinds: add, del, ctx, hunk, cmd, out, err, text, meta, and the editor's `code` (`no`, `hl`) and `tab`, the search panel's `query` (`note`: glob · path), `file` and `match`, the results page's `result` and `url`. A read with lines is an editor (a tab from 12 rows up, code rows, the asked range highlighted unless it is the whole file); hidden, a placard (`readHiddenPlacard`: `READ_HIDDEN_TEXT`, `READ_HIDDEN_DETAIL`, an icon); a search groups each file's matches; a web search is the query box, the count and each result (title and address from 12 rows up, title and domain below). `webFrame(web) → { address, loading, image?, notice?: { text, tone, icon, detail? }, sheet? }` is the web monitor's one source (DOM and canvas): the picture only when ready and `isSnapshotSrc`; the notices and sheets of DESIGN §6.1 · `WebScreen.tsx`: the mini browser frame at each size (`data-testid` monitor-web, web-address, web-snapshot with `data-state`, web-loading, web-notice, web-sheet / -title / -body, web-strip); `Placard.tsx`: `LargePlacard`, `StagePlacard` (the texture's boxes), `PLACARD_ICON` · `snapshotSrc.ts` `isSnapshotSrc` (muxcode-image://snapshot/<32 hex>.jpg, or the mock's data:image), `useSnapshotImage(src)` over `lib/snapshotImages.ts` (not a store: an LRU of 16 `HTMLImageElement`s, `crossOrigin = 'anonymous'` set before `src`, shared by the DOM `<img>`s and the desk textures) · the panel `{ conversationId; node; now; width; onClose; onPrev?; onNext?; onStop }` (a hidden read: a `LargePlacard` with `data-testid` read-hidden) · NOW / ACTIVITY / TESTS / DETAILS · capped hunks recounted into a patch for `DiffView` |
   | `office/OfficeSlot.tsx` · `StageLoading.tsx` · `officeTypes.ts` · `officeAvailability.ts` · `webglSupport.ts` | Main chunk, no three import: the lazy slot, the loading stage, `OfficeViewProps`, the flag and the probe |
   | `office/OfficeView.tsx` (default export) · `office/{officeLayout, officeSeats, officeModel, tagPlacement, quadToMatrix3d}.ts` · `office/scene/*` · `office/screens/drawScreen.ts` · `office/hud/{OfficeHud, OfficeCloseup, hudStore}` | The lazy Office chunk (below) |
 
@@ -4985,6 +5141,11 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     decides whether a repaint is needed. The geometry is `monitor/screenGeometry.ts`, which `drawScreen` imports (and re-exports as
     `SCREEN_W` / `SCREEN_H` / `SCREEN_ROWS`) and which `OfficeCloseup`'s `StageMonitor` and `MonitorScreen`'s `stage` size use too, so
     the crisp close-up overlay shows exactly the rows the texture paints — a long command output's same tail, its test line last.
+    `drawScreen(…, img?)` also paints the editor, search-panel and results-page rows, a hidden read's tab and placard, and a web fetch's
+    frame (chrome, address pill with padlock or globe, the picture cover-top under a 40 % wash of the terminal colour so a white page
+    stays under the bloom threshold, a still loading bar, the sheet; with no picture the placard over the bare sheet). `img` is
+    `DeskStation`'s `useSnapshotImage` status and element; it is drawn only once `ready`, and its status is in `screenSignature`, so the
+    texture repaints when it arrives or fails. The placard's icons are drawn from lines and arcs (`placardGlyph`).
   - **Frames** (DESIGN §7). `FrameTicker` asks for a frame at most every 1/30 s from `requestAnimationFrame`, only while `motion ===
     'animate'` and `runtime.anyMoving()` (a clip that is not held, a spawn beam, a glide, a cross-fade); otherwise its loop stops, and a
     mover's registration wakes it. Data changes, resizes and cuts invalidate on their own. `OfficeCanvas` (memo) re-renders the Canvas only
@@ -5492,7 +5653,14 @@ behaviours it emulates track the pinned binary (the effort/ultracode coupling be
   (an AskUserQuestion call with a single-choice and a multi-select question, raised as `can_use_tool` with `requires_user_interaction` in every
   mode but dontAsk; the allow's `updatedInput.answers` become the CLI's tool result text, TF 5.5) | `chrome` (with `--chrome`: `navigate` to
   example.com/pricing then a `computer` screenshot returning a 4×3 PNG image block, each asking `can_use_tool` with `tool_kind: 'browser'`, the
-  CLI's description and a session `ClaudeInChromeDomain` suggestion unless bypass or an accepted suggestion allowed the host, TF 5.13); a `<dir>/.fake-scenario` file beats the env var and is re-read every turn.
+  CLI's description and a session `ClaudeInChromeDomain` suggestion unless bypass or an accepted suggestion allowed the host, TF 5.13) |
+  `monitors` (§5.8f; journey 24: one standalone background researcher, "Research berth pricing", whose sub-agent transcript grows one
+  step at a time — a WebSearch with its TF 5.16 result, a WebFetch of `FAKE_CLAUDE_MONITOR_URL` and its markdown result, a Read of
+  `src/berths.ts` lines 6–8 answered from the real file, a Read of `.env`, a Grep for `freeBerths` and a Glob over `src/**/*.ts`
+  answered from the real files, a WebFetch of `FAKE_CLAUDE_MONITOR_URL2`, a WebFetch of `http://192.168.1.1/admin` that fails, then its
+  answer and a completed task notification. With `FAKE_CLAUDE_MONITOR_GATE=<dir>` step n is written only once `<dir>/go-<n>` exists and
+  then `<dir>/done-<n>` appears; without it a step every `FAKE_CLAUDE_MONITOR_STEP_MS` (1500), the fetch results after
+  `FAKE_CLAUDE_MONITOR_FETCH_MS` (4000)); a `<dir>/.fake-scenario` file beats the env var and is re-read every turn.
   Claude in Chrome: `--chrome` adds `claude-in-chrome` to init `mcp_servers` and its tools to `tools`; `mcp_call` answers
   `list_connected_browsers` (JSON from `FAKE_CLAUDE_CHROME_BROWSERS`, default one "Chrome"; `[]` = the CLI's not-connected text) and
   `select_browser` (saves `chromeExtension.pairedDeviceId` in the fake profile's global config); `FAKE_CLAUDE_CHROME_UNWIRED` accepts the flag
@@ -6234,3 +6402,59 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
 - **Verified** against a fixture store on a Pixel 10 Pro emulator, dark and light, compared with the samples; unit tests for every
   pure module (`inboxDeck`, `inboxMemory`, `inboxMotion`, `agentsWall`, `agentWatches`, the data store's agents routing) and the shared
   ones (`agents/tasks`, `inbox/digest`, `limitName`).
+
+### 9.23 Agent monitors show real content: the page, the file, the results
+- **Owner feedback:** with a screenshot of a Night shift close-up whose monitor read only "fetch example.com · running…" on a big black
+  screen: "for the agents monitor, if it's a web-fetch, can't we display the fetched page on their monitors? now it just looks like a
+  black screen with one line". They chose a **real picture of the page**, taken by MuxCode itself, locked down, while Claude reads it and
+  then Claude's findings; and to fill the other sparse monitors with what MuxCode has — a Read's lines from disk, a WebSearch's results,
+  a Grep's or Glob's matches.
+- **Built (§5.8e, new §5.8f, §5.10, §6; DESIGN §6.1 Monitor screens; REMOTE.md §2, §3.3; TF 5.16):**
+  - The fold gains **web** and **websearch** previews and Grep's `mode`, parsed from real 2.1.280 records (TF 5.16); `PREVIEW_RESULT_LINES`
+    goes 12 → 16 to fill the desk's rows. Main decorates a copy of each view with `snapshot` (web) and `content` (read); the fold never
+    holds either.
+  - **Page pictures** (`agents/PageSnapshots.ts`, `offscreenCapturer.ts`, `snapshotProxy.ts`, `snapshotProtocol.ts`): an off-screen
+    window in an in-memory partition with JavaScript off, no cookies, no permissions, no downloads, no popups, no auth, no client
+    certificate, public hosts only, an 8 s limit, two at a time, an LRU of 40 JPEGs for 10 min, served at
+    `muxcode-image://snapshot/<id>.jpg` with CORS for the app's own origin only (the scheme gains `corsEnabled`; the CSP is unchanged).
+    A running WebFetch is loaded only once MuxCode knows no approval can stop it. `AppSettings.agentPageSnapshots` (default on;
+    Settings › Appearance › "Show fetched pages on agent monitors") turns it all off and clears the pictures; a phone can never switch it.
+  - **Read windows** (`agents/readWindow.ts`, `secretFiles.ts`): 40 lines around the range, from inside the conversation's cwd only, never
+    for a secret-looking name (before and after realpath) or lines that look like a credential, text files of at most 4 MB.
+  - **The monitors** (`WebScreen`, `Placard`, `screenLines` row kinds, `drawScreen`): a mini browser, an editor with the range
+    highlighted, a search panel, a results page — at the card, panel and desk sizes, dark and light (the desk is always dark), the desk
+    texture and the close-up's crisp overlay from one geometry. A thinking agent keeps its last web, search or read call on screen (the
+    linger), so what came back is seen at all.
+  - **Phones** get neither pictures nor file lines (`projectAgentActivity` on every event and on the `watchAgents` reply).
+- **Security review of the loader, and what it fixed:**
+  - **DNS rebinding.** The capturer checked a page's name against DNS in `onBeforeRequest`, but Chromium then resolved it again on its
+    own, so a name answering public to the check and 127.0.0.1 to the connection reached the Mac (only the response's `details.ip`
+    caught it, after the request had gone out); and a `<link rel=preconnect>`, which is never a webRequest, opened a connection to any
+    address unchecked. Now every connection goes through `snapshotProxy.ts` (`<-loopback>`: localhost too), which resolves the name
+    itself, checks every address, and connects to exactly the address it checked — favicons.ts' resolve-and-pin, for a browser whose
+    sockets are Chromium's. It also caps what one connection may bring (24 MB) and how long it may sit idle. Verified in Electron 44.4.1:
+    an http page arrives as an absolute-form request and an https one as a CONNECT tunnel that renders; a refused CONNECT fails the load
+    with ERR_TUNNEL_CONNECTION_FAILED and a refused http request with ERR_EMPTY_RESPONSE, the site seeing nothing. `snapshotProxy.test.ts`
+    pins it with real sockets and a stubbed resolver (a name nothing else can resolve reaches the checked address; a rebinding answer, a
+    mixed answer, and 21 local names and literals are refused); without the pin 6 of its 10 tests fail. Journey 24 asserts every request
+    reached the local server through the proxy.
+  - **A running WebFetch the CLI refuses without a prompt.** "No prompt open 1 s after the call" was taken to mean "allowed". In `auto`
+    mode a classifier decides with no prompt and may refuse seconds later, and a deny rule or an async agent's auto-deny closes the call
+    with no prompt at all — so MuxCode could load, first, the very URL the CLI refused (a prompt-injected exfiltration URL).
+    `permissionPending` now answers `undefined` (cannot know: the picture waits for the result) in `auto` mode, and `true` once the CLI
+    reported the call denied (`system/permission_denied`). Two integration tests (a denied prompt; auto mode) fail without it.
+  - **Hardening:** a server certificate that does not verify is refused for a snapshot page by an explicit `certificate-error` handler
+    (Chromium's default already refused it: ERR_CERT_AUTHORITY_INVALID, measured), so no later app-wide handler can trust one there.
+  - **Checked and holding:** loopback, LAN, CGNAT, link-local and the metadata address, in every IPv4 notation WHATWG URL accepts and in
+    IPv6 (mapped, compatible, NAT64, 6to4, unique- and link-local), by name, by redirect and by subresource; non-http schemes; downloads;
+    popups; permission, auth and client-certificate prompts; a huge or endless page (the 8 s limit, the byte cap); a renderer crash (the
+    window is replaced); memory (two windows destroyed when idle, 40 pictures ≤ 16 MB); the E2E override (dead code when packaged,
+    loopback only); phones; the Read guard (`..`, symlinks, case variants of secret names, binary, oversized files, FIFOs); traversal on
+    the image protocol (`..`, `%2e%2e`, uppercase, other extensions: 404). Known limits are listed in §5.8f.
+- **Visual pass:** the states without a picture or without lines were still a large empty page with one grey line — exactly the
+  complaint. They are now a **placard** (DESIGN §6.1): an icon on a disc, the host (or the reason), the notice (or the range), and the
+  rule behind it in one line, over a taller sheet with what Claude asked or found; a hidden read keeps its editor tab over one. The
+  desk texture and the close-up's overlay lay it out from one function (`placardLayout`).
+- **The phone** shares the view model, so its wall and monitor (`apps/mobile/src/agents/wall.ts`, `monitor.ts`) learned the two new
+  screen kinds: a fetch in words (its host; what was asked; the first line, or on the monitor all, of what came back; a 4xx status or a
+  redirect said so) and a web search's query, titles and count. Never a picture: none reaches a phone.

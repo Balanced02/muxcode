@@ -37,6 +37,7 @@ import {
 } from '../../fixtures/home.mjs';
 import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
 import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
+import type { PageCapturer } from '../../../src/main/agents/PageSnapshots';
 
 const USER = 'alex';
 const APP_VERSION = '0.1.0-test';
@@ -44,6 +45,10 @@ const APP_VERSION = '0.1.0-test';
 export interface HarnessOptions {
   /** Extra environment for the fake CLI: `FAKE_CLAUDE_SLOW_MS` and friends, when a test needs a turn that really streams. */
   claudeEnv?: Record<string, string>;
+  /** A page capturer (ARCHITECTURE §5.8f): the graph then builds page snapshots for web monitors. Default: none. */
+  pageCapturer?: PageCapturer;
+  /** The E2E override (snapshotTestOverride): loopback pages may be captured. Default false, as in every real app. */
+  snapshotAllowLocal?: boolean;
 }
 
 export interface StartRemoteOptions {
@@ -171,6 +176,8 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
     gitBinaryDeps: { developerToolsInstalled: async () => true },
     probeDir: path.join(userData, 'probe'), loginDir: path.join(userData, 'login'),
     gitWatch: () => () => {}, ptySpawn: pty.spawn, storeDebounceMs: 5,
+    ...(o.pageCapturer ? { pageCapturer: o.pageCapturer } : {}),
+    ...(o.snapshotAllowLocal ? { snapshotAllowLocal: true } : {}),
   });
   fs.mkdirSync(path.join(userData, 'probe'), { recursive: true });
   services.onEvent((e) => events.push(e));

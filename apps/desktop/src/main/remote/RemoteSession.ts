@@ -31,13 +31,14 @@ import {
   TokenBucket, closeCodeForBye, isSessionError, type RemoteSession as HostSession, type SessionClose,
 } from '@protocol/session';
 import { DEFAULT_TIMEOUT_MS, MAX_INFLIGHT_REQUESTS, REMOTE_RATE_LIMITS, buildPolicyView, capActive, timeoutFor } from '@protocol/policy';
-import { projectItems } from '@protocol/project';
+import { projectAgentActivity, projectItems } from '@protocol/project';
 import { PROTOCOL_SUPPORT, negotiateVersion } from '@protocol/version';
 import { isIpcChannel } from '@protocol/channels';
 import type { IpcChannel, ResultOf } from '@protocol/channels';
 import type { RecordChannel } from '@protocol/crypto';
 import type { MuxEvent } from '@shared/ipc';
 import type { ChatItem } from '@shared/chat';
+import type { AgentActivity } from '@shared/transcript/agentActivity';
 import type { RemoteCaps, RemoteDeviceInfo } from '@shared/models';
 import type { RemoteDispatch } from './dispatch';
 import type { RemoteBlobs } from './blobs';
@@ -428,6 +429,8 @@ export class RemoteSession {
     const conversationId = typeof (value as { conversationId?: unknown })?.conversationId === 'string'
       ? (value as { conversationId: string }).conversationId
       : undefined;
+    // §5.8f: the watch's seed without the desktop's page pictures and file lines (an array, so before the record check below).
+    if (ch === 'conversations:watchAgents' && Array.isArray(value)) return { value: projectAgentActivity(value as AgentActivity[]) };
     if (!isRecord(value)) return { value };
     if (ch === 'conversations:open' || ch === 'conversations:loadEarlier') {
       const items = Array.isArray(value.items) ? project(value.items as ChatItem[]) : value.items;
@@ -471,8 +474,10 @@ export class RemoteSession {
 
   private event(e: MuxEvent): void {
     if (this.done || !this.greeted) return;
-    const kept = filterEvent(e, this.streamable());
-    if (!kept) return;
+    const filtered = filterEvent(e, this.streamable());
+    if (!filtered) return;
+    // §5.8f: a phone never gets the desktop's page pictures or a Read's lines from disk.
+    const kept: MuxEvent = filtered.type === 'session.agentActivity' ? { ...filtered, agents: projectAgentActivity(filtered.agents) } : filtered;
     this.seenTypes.add(kept.type);
     this.coalescer.add(kept);
     if (laneForEvent(kept) === 'live') this.livePending = true;

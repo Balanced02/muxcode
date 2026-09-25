@@ -282,8 +282,12 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
    `git.changed` to the cwds this device watches, and `session.agentActivity` (ARCHITECTURE §5.8e) to the conversations the device names in
    `sub.agents` — and never in low-data mode. Being focused on a conversation is not enough: a Mac window watching its agents would otherwise
    push up to four events a second of code previews at a phone that asked for none. A phone that wants them calls
-   `conversations:watchAgents` **and** lists the conversation in `agents`, the way `git.watch` pairs with `cwds`. Always send `session.state` (small, and it drives every badge and the
-   Inbox), `notice`, `summaries.changed`, `conversation.updated`, and the list events.
+   `conversations:watchAgents` **and** lists the conversation in `agents`, the way `git.watch` pairs with `cwds`. What it gets is
+   `projectAgentActivity`'s copy (`@protocol/project`), for the events and for the `watchAgents` reply alike: **never a page picture**
+   (a WebFetch monitor's `snapshot`, a `muxcode-image://snapshot/…` URL of a page the Mac loaded on its own) **and never a file's lines**
+   (a Read monitor's `content`, read from the Mac's disk; ARCHITECTURE §5.8f). The URL, the prompt, the result's text, the search results
+   and the read's path and range stay. Always send `session.state` (small, and it drives every badge and the Inbox), `notice`,
+   `summaries.changed`, `conversation.updated`, and the list events.
 2. **Coalesce.** A keyed pending map drained by **two clocks, one per urgency**, because the traffic has two urgencies and they do not
    line up with the focus.
    - The **`live`** lane — `session.state`, `summaries.changed`, `usage.changed`, `notice`, `conversation.updated`, the list events —
@@ -436,10 +440,12 @@ discriminate by argument:
 - **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `uiScale`, `warnThresholdPct`, `idlePollMinutes`,
   `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `defaultBrowserProfileId`, `rightPanelOpen`, `offerShellAliases`,
   `defaultAccountId`, `agentsView`, `graphMouseWheel` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
-  `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (nine fields): `claudeBinary`,
+  `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (ten fields): `claudeBinary`,
   `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete` — those decide which binary runs and
   where files land; `notifications`, because notifications are how the Mac gets the owner's attention while they are away from it, and a
-  phone that could silence them — or turn them all on at 3 a.m. — would be deciding what the owner hears in a room it is not in; and
+  phone that could silence them — or turn them all on at 3 a.m. — would be deciding what the owner hears in a room it is not in;
+  `agentPageSnapshots`, because it decides whether the Mac loads web pages on its own (ARCHITECTURE §5.8f), and a phone never shows the
+  pictures, so it has no reason to switch it; and
   the listener's own two, `remoteEnabled` and `remotePort`, because a device that could patch the port could move the listener out from
   under the owner and one that could patch the switch could keep it bound (they are also `remote:*` channels, and §1.4 puts that whole
   group out of reach). Those three lists cover every field of `AppSettings` as it stands: an `Exclude<>` check in `guards.ts` fails
@@ -921,8 +927,9 @@ words, where the running and idle sessions are (on Sessions — the deck holds o
 
 **The Agents wall** (`app/agents/[id]`) is reached from the deck's footer and from the session header. A phase strip, then a tile per
 agent in phase order, the lead first, each with a mini monitor of what it is doing now: the diff being written, the command and its
-output tail, the file and range being read (never its contents), a search and its first matches, the CLI's own progress line for an
-agent whose transcript has not been read yet, and a ghost for a queued one. Tap a tile for its monitor full screen
+output tail, the file and range being read (never its contents), a search and its first matches, a web fetch as words — its host and
+what was asked, then the first line of what came back (never the Mac's picture of the page) — a web search's query and result titles, the
+CLI's own progress line for an agent whose transcript has not been read yet, and a ghost for a queued one. Tap a tile for its monitor full screen
 (`app/agents/[id]/[key]`): the whole hunk, the recent calls, the details, and a Transcript tab; swipe from agent to agent. Stop is per
 workflow, as on the Mac.
 
@@ -942,8 +949,8 @@ What they cannot do, and say where it matters:
   `session.background` streams only for the focused conversation. The phone has no low-data switch of its own yet; the Mac's coalescer
   drops `session.agentActivity` whenever one is set.
 - **Trimmed data.** Tool results arrive trimmed to 8 KB (§2.4 step 4), an agent's transcript is read at most 300 items at a time (the
-  `pageLimit` guard), and a read's monitor shows a path and a range, never the file. No Office view and no browser pages: those stay on
-  the Mac (§1.4).
+  `pageLimit` guard), and a read's monitor shows a path and a range, never the file; a web fetch's, the address and the text Claude got
+  back, never a picture (`projectAgentActivity` strips both, §2.4). No Office view and no browser pages: those stay on the Mac (§1.4).
 
 ---
 

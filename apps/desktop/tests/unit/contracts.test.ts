@@ -26,7 +26,8 @@ import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
 import type * as Background from '@shared/transcript/background';
 import type {
-  AgentActivity, AgentActivityState, AgentCurrentTool, AgentToolCall, AgentToolPreview, AgentToolStatus,
+  AgentActivity, AgentActivityState, AgentCurrentTool, AgentToolCall, AgentToolPreview, AgentToolStatus, GrepMode, PageSnapshotReason,
+  PageSnapshotRef, PageSnapshotState, ReadContent, WebSearchHit,
 } from '@shared/transcript/agentActivity';
 import type * as AgentActivityShared from '@shared/transcript/agentActivity';
 import type { TestFramework, TestSummary } from '@shared/transcript/testSummary';
@@ -101,6 +102,8 @@ import type * as McpServer from '../../src/main/browser/mcpServer';
 import type * as Chrome from '../../src/main/browser/chrome';
 import type * as Keys from '../../src/main/browser/keys';
 import type * as AgentWatch from '../../src/main/sessions/agentActivity';
+import type * as PageSnaps from '../../src/main/agents/PageSnapshots';
+import type * as ReadWin from '../../src/main/agents/readWindow';
 
 type Env = Record<string, string | undefined>;
 type ModelEntry = {
@@ -171,6 +174,8 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<AppSettings['agentsView']>().toEqualTypeOf<'graph' | 'office' | 'list' | undefined>();
     // what a plain mouse-wheel notch does on the Agents graph (DESIGN §6.1, Zoom); undefined reads as 'zoom'
     expectTypeOf<AppSettings['graphMouseWheel']>().toEqualTypeOf<'zoom' | 'scroll' | undefined>();
+    // whether WebFetch monitors show MuxCode's own picture of the page (§5.8f, DESIGN §6.1); undefined reads as true
+    expectTypeOf<AppSettings['agentPageSnapshots']>().toEqualTypeOf<boolean | undefined>();
     expectTypeOf<LiveSessionState['browser']>().toEqualTypeOf<AgentBrowserSessionState | undefined>();
     expectTypeOf<AgentBrowserSessionState>().toEqualTypeOf<{ profileId: string; connected: boolean; sites: string[] }>();
     // context window + auto-compact (EXTRAS_SPEC Feature 1; captured from get_context_usage): both undefined when unknown
@@ -829,6 +834,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['remove']>().toEqualTypeOf<(conversationId: string, opts?: RemoveConversationOptions) => Promise<RemoveConversationResult>>();
     expectTypeOf<M['previewRemove']>().toEqualTypeOf<(conversationId: string) => Promise<RemoveConversationPreview>>();
     expectTypeOf<M['liveState']>().toEqualTypeOf<(conversationId: string) => LiveSessionState | undefined>();
+    expectTypeOf<M['permissionPending']>().toEqualTypeOf<(conversationId: string, toolUseId: string) => boolean | undefined>();
     expectTypeOf<M['refreshHistory']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
   });
 });
@@ -881,8 +887,25 @@ describe('ARCHITECTURE §5.8 live agent activity', () => {
     expectTypeOf<AgentToolPreview>().toEqualTypeOf<
       | { kind: 'edit'; path: string; hunks: Hunk[]; additions: number; deletions: number; truncated?: true }
       | { kind: 'bash'; command: string; description?: string; output?: string; outputLines?: number; stderr?: true; truncated?: true; test?: TestSummary }
-      | { kind: 'read'; path: string; startLine?: number; endLine?: number; totalLines?: number }
-      | { kind: 'search'; tool: 'Grep' | 'Glob'; pattern: string; glob?: string; path?: string; meta?: string; lines?: string[]; truncated?: true }>();
+      | { kind: 'read'; path: string; startLine?: number; endLine?: number; totalLines?: number; content?: ReadContent }
+      | { kind: 'search'; tool: 'Grep' | 'Glob'; pattern: string; glob?: string; path?: string; mode?: GrepMode; meta?: string; lines?: string[]; truncated?: true }
+      | {
+        kind: 'web'; url: string; domain: string; secure: boolean; prompt?: string; result?: string; status?: number; redirect?: string; truncated?: true;
+        snapshot?: PageSnapshotRef }
+      | {
+        kind: 'websearch'; query: string; allowedDomains?: string[]; blockedDomains?: string[]; results?: WebSearchHit[]; count?: number; truncated?: true }>();
+    // §5.8f monitor enrichments: what main adds to a copy of each view
+    expectTypeOf<PageSnapshotState>().toEqualTypeOf<'loading' | 'ready' | 'blocked' | 'failed'>();
+    expectTypeOf<PageSnapshotReason>().toEqualTypeOf<
+      'off' | 'local' | 'scheme' | 'approval' | 'timeout' | 'not-page' | 'blank' | 'crashed' | 'skipped' | 'error'>();
+    expectTypeOf<PageSnapshotRef>().toEqualTypeOf<{
+      state: PageSnapshotState; reason?: PageSnapshotReason; id?: string; src?: string; width?: number; height?: number }>();
+    expectTypeOf<ReadContent>().toEqualTypeOf<
+      | { state: 'lines'; firstLine: number; lines: string[]; totalLines: number; truncated?: true }
+      | { state: 'hidden'; reason: 'secret' | 'outside' | 'binary' | 'large' | 'unreadable' }>();
+    expectTypeOf<WebSearchHit>().toEqualTypeOf<{ title: string; url: string; domain: string }>();
+    expectTypeOf<GrepMode>().toEqualTypeOf<'content' | 'files_with_matches' | 'count'>();
+    expectTypeOf<typeof AgentActivityShared.readWindowRange>().toEqualTypeOf<(startLine: number | undefined, totalLines: number) => { first: number; last: number }>();
     expectTypeOf<AgentActivity>().toEqualTypeOf<{
       agentId: string; runId?: string; state: AgentActivityState; current?: AgentCurrentTool; recent: AgentToolCall[]; updatedAt: number;
       testSummary?: TestSummary & { at: number } }>();
@@ -899,7 +922,40 @@ describe('ARCHITECTURE §5.8 live agent activity', () => {
     expectTypeOf<ConstructorParameters<typeof AgentWatch.AgentActivityWatcher>>().toEqualTypeOf<[o: AgentWatch.AgentActivityWatcherOptions]>();
     expectTypeOf<AgentWatch.AgentActivityWatcherOptions>().toEqualTypeOf<{
       transcriptFor(conversationId: string): string | undefined;
-      now?: () => number; throttleMs?: number; seedBytes?: number; seedRecentMs?: number; tickMs?: number; pollMs?: number; stringDiff?: StringDiff }>();
+      cwdFor?(conversationId: string): string | undefined;
+      snapshots?: AgentWatch.PageSnapshotSource;
+      approvalPending?(conversationId: string, toolUseId: string): boolean | undefined;
+      readWindow?: (r: ReadWin.ReadWindowRequest) => Promise<ReadContent>;
+      now?: () => number; throttleMs?: number; seedBytes?: number; seedRecentMs?: number; tickMs?: number; pollMs?: number; stringDiff?: StringDiff;
+      prefetchGraceMs?: number }>();
+    expectTypeOf<AgentWatch.PageSnapshotSource>().toEqualTypeOf<{
+      peek(url: string): PageSnapshotRef | undefined;
+      request(url: string): PageSnapshotRef;
+      on(event: 'changed', listener: () => void): unknown;
+      off(event: 'changed', listener: () => void): unknown }>();
+    expectTypeOf<W['refresh']>().toEqualTypeOf<(conversationId?: string) => void>();
+    expectTypeOf<W['awaitingApproval']>().toEqualTypeOf<(conversationId: string) => boolean>();
+    // §5.8f page snapshots and read windows
+    expectTypeOf<ReadWin.ReadWindowRequest>().toEqualTypeOf<{ file: string; root: string; startLine?: number; maxBytes?: number }>();
+    expectTypeOf<typeof ReadWin.readWindow>().toEqualTypeOf<(r: ReadWin.ReadWindowRequest) => Promise<ReadContent>>();
+    expectTypeOf<PageSnaps.CaptureResult>().toEqualTypeOf<
+      | { ok: true; jpeg: Buffer; width: number; height: number }
+      | { ok: false; reason: 'local' | 'timeout' | 'not-page' | 'blank' | 'crashed' | 'error' }>();
+    expectTypeOf<PageSnaps.PageCapturer>().toEqualTypeOf<{
+      capture(url: string, o: { timeoutMs: number; allowLocal: boolean; signal: AbortSignal }): Promise<PageSnaps.CaptureResult>;
+      owns(contents: { id: number }): boolean;
+      dispose(): void }>();
+    type P = PageSnaps.PageSnapshots;
+    expectTypeOf<P>().toExtend<EventEmitter>();
+    expectTypeOf<P['peek']>().toEqualTypeOf<(url: string) => PageSnapshotRef | undefined>();
+    expectTypeOf<P['request']>().toEqualTypeOf<(url: string) => PageSnapshotRef>();
+    expectTypeOf<P['image']>().toEqualTypeOf<(id: string) => Buffer | undefined>();
+    expectTypeOf<P['clear']>().toEqualTypeOf<() => void>();
+    expectTypeOf<P['dispose']>().toEqualTypeOf<() => void>();
+    expectTypeOf<P>().toExtend<AgentWatch.PageSnapshotSource>();
+    expectTypeOf<typeof PageSnaps.snapshotUrlPolicy>().toEqualTypeOf<(url: string, o: { allowLocal: boolean }) =>
+      | { ok: true; key: string; load: string } | { ok: false; reason: 'scheme' | 'local' }>();
+    expectTypeOf<typeof PageSnaps.snapshotTestOverride>().toEqualTypeOf<(env: Record<string, string | undefined>, packaged: boolean) => boolean>();
     expectTypeOf<W['watch']>().toEqualTypeOf<(conversationId: string) => Promise<AgentActivity[]>>();
     expectTypeOf<W['unwatch']>().toEqualTypeOf<(conversationId: string) => void>();
     expectTypeOf<W['snapshot']>().toEqualTypeOf<(conversationId: string) => AgentActivity[]>();
@@ -1172,7 +1228,12 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     const agentActivity = await import('@shared/transcript/agentActivity');
     expect(fnNames(agentActivity, ['createAgentActivityFold', 'applyAgentRecord', 'agentActivityView'])).toEqual([]);
     expect([agentActivity.AGENT_RECENT_MAX, agentActivity.AGENT_IDLE_MS, agentActivity.PREVIEW_MAX_LINES, agentActivity.PREVIEW_LINE_CHARS,
-      agentActivity.PREVIEW_OUTPUT_LINES, agentActivity.PREVIEW_RESULT_LINES]).toEqual([12, 180_000, 24, 200, 16, 12]);
+      agentActivity.PREVIEW_OUTPUT_LINES, agentActivity.PREVIEW_RESULT_LINES]).toEqual([12, 180_000, 24, 200, 16, 16]);
+    // §5.8f: the web, websearch and read-window caps, and the read window both sides compute
+    expect(fnNames(agentActivity, ['readWindowRange'])).toEqual([]);
+    expect([agentActivity.WEB_URL_MAX, agentActivity.WEB_PROMPT_CHARS, agentActivity.WEB_RESULT_CHARS, agentActivity.WEB_RESULT_LINES,
+      agentActivity.WEBSEARCH_RESULTS_MAX, agentActivity.WEBSEARCH_TITLE_CHARS, agentActivity.WEBSEARCH_URL_CHARS, agentActivity.WEBSEARCH_DOMAINS_MAX,
+      agentActivity.READ_WINDOW_LINES, agentActivity.READ_LINE_CHARS, agentActivity.READ_CONTEXT_BEFORE]).toEqual([2048, 400, 1200, 16, 10, 160, 300, 8, 40, 160, 3]);
     expect(fnNames(await import('@shared/transcript/testSummary'), ['testSummary'])).toEqual([]);
     expect(fnNames(accounts, ['crossesOrgBoundary'])).toEqual([]);
     const browser = await import('@shared/browser');
@@ -1263,6 +1324,28 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(agentWatch, ['AgentActivityWatcher', 'isAgentLine', 'agentOfFile', 'mainStringDiff'])).toEqual([]);
     expect([agentWatch.AGENT_ACTIVITY_THROTTLE_MS, agentWatch.AGENT_SEED_BYTES, agentWatch.AGENT_SEED_RECENT_MS, agentWatch.AGENT_SEED_MAX_FILES,
       agentWatch.AGENT_ACTIVITY_MAX_AGENTS, agentWatch.AGENT_ACTIVITY_TICK_MS]).toEqual([250, 64 * 1024, 15 * 60_000, 32, 64, 5_000]);
+    expect(agentWatch.SNAPSHOT_PREFETCH_GRACE_MS).toBe(1_000);
+    // §5.8f page snapshots and read windows: no electron at import time (the capturer takes Electron's objects as arguments)
+    const snaps = await import('../../src/main/agents/PageSnapshots');
+    expect(fnNames(snaps, ['PageSnapshots', 'snapshotImageUrl', 'snapshotUrlPolicy', 'snapshotTestOverride'])).toEqual([]);
+    expect([snaps.SNAPSHOT_CACHE_MAX, snaps.SNAPSHOT_TTL_MS, snaps.SNAPSHOT_TIMEOUT_MS, snaps.SNAPSHOT_CONCURRENCY, snaps.SNAPSHOT_QUEUE_MAX])
+      .toEqual([40, 10 * 60_000, 8_000, 2, 6]);
+    expect(snaps.SNAPSHOT_ID_RE.source).toBe('^[0-9a-f]{32}$');
+    const capturer = await import('../../src/main/agents/offscreenCapturer');
+    expect(fnNames(capturer, ['createOffscreenCapturer', 'chromeLikeUserAgent'])).toEqual([]);
+    expect(capturer.SNAPSHOT_PARTITION).toBe('mux-page-snapshots');
+    const snapProtocol = await import('../../src/main/agents/snapshotProtocol');
+    expect(fnNames(snapProtocol, ['snapshotResponse'])).toEqual([]);
+    expect(snapProtocol.SNAPSHOT_HOST).toBe('snapshot');
+    const readWin = await import('../../src/main/agents/readWindow');
+    expect(fnNames(readWin, ['readWindow'])).toEqual([]);
+    expect(readWin.READ_MAX_BYTES).toBe(4 * 1024 * 1024);
+    expect(fnNames(await import('../../src/main/agents/secretFiles'), ['isSecretPath', 'containsSecret'])).toEqual([]);
+    // §5.8f the snapshot browser's pinning proxy: the only way out of its session
+    const proxy = await import('../../src/main/agents/snapshotProxy');
+    expect(fnNames(proxy, ['startSnapshotProxy', 'pinnedLookup'])).toEqual([]);
+    expect([proxy.SNAPSHOT_PROXY_HOST, proxy.SNAPSHOT_PROXY_MAX_BYTES, proxy.SNAPSHOT_PROXY_IDLE_MS, proxy.SNAPSHOT_PROXY_CONNECT_MS, proxy.SNAPSHOT_PROXY_MAX_CONNECTIONS, proxy.LOCAL_ADDRESS])
+      .toEqual(['127.0.0.1', 24 * 1024 * 1024, 15_000, 5_000, 48, 'ELOCALADDRESS']);
     // agent browser (§5.19)
     expect(fnNames(await import('../../src/main/browser/BrowserProfiles'), ['BrowserProfiles'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/AgentBrowser'), ['AgentBrowser', 'BrowserSession'])).toEqual([]);

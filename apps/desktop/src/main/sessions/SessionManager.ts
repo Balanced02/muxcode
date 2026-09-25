@@ -150,6 +150,8 @@ export const CLEAR_BUSY_MESSAGE = 'Wait for this turn to finish, or press esc to
 export const CLEAR_QUEUED_MESSAGE = 'Send or take back the queued messages before clearing the context.';
 export const DENY_MESSAGE = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
 const INIT_TIMEOUT_MS = 60_000;
+/** §5.8f: tool calls remembered as denied without a prompt (permissionPending), per live session. */
+const DENIED_KEPT = 64;
 const CONTROL_TIMEOUT_MS = 10_000;
 const CONTEXT_USAGE_TIMEOUT_MS = 3_000;
 const INTERRUPT_WAIT_MS = 5_000;
@@ -217,6 +219,8 @@ function isUltracodeUnavailable(msg: string): boolean {
 interface Live {
   id: string;
   state: LiveSessionState;
+  /** §5.8f: tool calls the CLI reported denying without a prompt (system/permission_denied), newest last, at most DENIED_KEPT. */
+  deniedCalls?: string[];
   tx: TranscriptState;
   loaded: boolean;
   loading?: Promise<void>;
@@ -1880,6 +1884,20 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * §5.8f: whether this tool call may still be waiting on (or was refused by) a permission decision, as a live CHAT process shows it:
+   * true while its prompt is open (a sub-agent's included: its can_use_tool carries the call's tool_use_id) and once the CLI reported
+   * denying it without one (system/permission_denied); false when neither. Undefined when MuxCode cannot know: no live chat process (a
+   * terminal session's prompts are invisible to it), or the session is in `auto` mode, where a classifier decides without a prompt and
+   * may take seconds to refuse (TF 5.9). Cheap (no clone): the agent watcher asks on every emit.
+   */
+  permissionPending(conversationId: string, toolUseId: string): boolean | undefined {
+    const live = this.lives.get(conversationId);
+    if (!live || live.state.mode !== 'chat' || !this.procAlive(live)) return undefined;
+    if (live.state.pendingPermissions.some((p) => p.toolUseId === toolUseId) || live.deniedCalls?.includes(toolUseId)) return true;
+    return live.state.permissionMode === 'auto' ? undefined : false;
+  }
+
+  /**
    * git.previewRemoveWorktree (additive): what removing the session's app-created worktree deletes. `changedFiles` from its git status,
    * `ignoredFiles` from GitService.ignoredFiles (`git worktree remove` deletes those silently, even without --force).
    */
@@ -3450,6 +3468,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         else if (frame.subtype === 'ai_title' || frame.subtype === 'ai-title') {
           const t = frame.aiTitle ?? frame.title;
           if (typeof t === 'string') this.setAutoTitle(live.id, t);
+        }
+        else if (frame.subtype === 'permission_denied' && typeof frame.tool_use_id === 'string') {
+          // §5.8f: a call refused without a prompt (a deny rule, dontAsk, an async agent, the auto classifier) is never "allowed".
+          (live.deniedCalls ??= []).push(frame.tool_use_id);
+          if (live.deniedCalls.length > DENIED_KEPT) live.deniedCalls.splice(0, live.deniedCalls.length - DENIED_KEPT);
         }
         // §B: task_started/updated/progress/notification/background_tasks_changed and init feed the background reducer. applyBackgroundFrame
         // ignores every other subtype; a task_notification flushes the throttle at once so a completion is not held back up to 250 ms.

@@ -2,7 +2,7 @@
 // activity): scopes, the task × activity state combination, slot keys and colours, columns, connectors, timeline, lines and screens,
 // announcements and the effective-view rules. Placeholder data only (Harbor paths).
 import { describe, expect, it } from 'vitest';
-import type { AgentActivity, AgentCurrentTool } from '@shared/transcript/agentActivity';
+import type { AgentActivity, AgentCurrentTool, ReadContent } from '@shared/transcript/agentActivity';
 import type { BackgroundTask, WorkflowAgentView } from '@shared/transcript/background';
 import { AGENT_COLORS, agentColor, glowColor, standaloneColorIndexes } from '@shared/agents/identity';
 import {
@@ -381,10 +381,10 @@ describe('lines and screens', () => {
     expect(node(act('ag', { state: 'thinking', current: bashDone })).line.meta).toBeUndefined();
   });
 
-  it('a read shows its range and never any content', () => {
+  it('a read shows its range, and no content unless main read it from disk', () => {
     const read = call({ tool: 'Read', text: 'read src/a.ts', preview: { kind: 'read', path: 'src/berths/types.ts', startLine: 40, endLine: 70, totalLines: 212 } });
     const n = node(act('ag', { state: 'tool', current: read }));
-    expect(n.screen).toEqual({ kind: 'read', path: 'src/berths/types.ts', startLine: 40, endLine: 70, totalLines: 212 });
+    expect(n.screen).toEqual({ kind: 'read', path: 'src/berths/types.ts', startLine: 40, endLine: 70, totalLines: 212, running: true });
     expect(n.line).toEqual({ icon: 'read', verb: 'Reading', target: 'types.ts', meta: { kind: 'text', text: 'L40–70' } });
   });
 
@@ -395,6 +395,115 @@ describe('lines and screens', () => {
     expect(node(act('ag', { state: 'tool', current: web })).line).toEqual({ icon: 'web', verb: 'Browsing', target: 'https://example.com/docs' });
     expect(node(act('ag', { state: 'thinking', current: bashDone })).screen).toEqual({ kind: 'thinking', last: 'bash npm test -- berths' });
     expect(node(act('ag', { state: 'idle', updatedAt: NOW - 4 * MIN })).line).toEqual({ icon: 'quiet', verb: 'No activity', meta: { kind: 'text', text: 'for 4m' } });
+  });
+
+  describe('monitor enrichments (§5.8f): web, websearch, read lines, search panel, and the linger', () => {
+    const SRC = `muxcode-image://snapshot/${'b'.repeat(32)}.jpg`;
+    const webCall = (p: Partial<AgentCurrentTool> = {}, preview: Partial<Extract<NonNullable<AgentCurrentTool['preview']>, { kind: 'web' }>> = {}) => call({
+      tool: 'WebFetch', toolUseId: 'toolu_web', target: 'https://docs.example.com/berths', text: 'fetch docs.example.com',
+      preview: { kind: 'web', url: 'https://docs.example.com/berths', domain: 'docs.example.com', secure: true, prompt: 'Rates?', ...preview },
+      ...p,
+    });
+    const searchCall = call({
+      tool: 'WebSearch', toolUseId: 'toolu_ws', status: 'ok', endedAt: NOW - 500, text: 'search harbor berth pricing',
+      preview: {
+        kind: 'websearch', query: 'harbor berth pricing', allowedDomains: ['example.com'], count: 3,
+        results: [{ title: 'Berth pricing guide', url: 'https://docs.example.com/berths', domain: 'docs.example.com' }],
+      },
+    });
+    const readCall = (content?: ReadContent, status: AgentCurrentTool['status'] = 'running') => call({
+      tool: 'Read', toolUseId: 'toolu_read', status, ...(status !== 'running' ? { endedAt: NOW - 500 } : {}), text: 'read src/reports/dues.ts',
+      preview: { kind: 'read', path: 'src/reports/dues.ts', startLine: 10, endLine: 15, totalLines: 27, ...(content ? { content } : {}) },
+    });
+    const grepCall = call({
+      tool: 'Grep', toolUseId: 'toolu_grep', status: 'ok', endedAt: NOW - 500, text: 'grep duesFor',
+      preview: { kind: 'search', tool: 'Grep', pattern: 'duesFor', glob: '*.ts', path: 'src', mode: 'content', meta: '2 matches', lines: ['src/a.ts:1:x', 'src/a.ts:2:y'], truncated: true },
+    });
+    const lines = (): ReadContent => ({ state: 'lines', firstLine: 7, lines: ['a', 'b'], totalLines: 27 });
+
+    it('maps each preview to its screen, field for field', () => {
+      const snapshot = { state: 'ready' as const, id: 'b'.repeat(32), src: SRC, width: 1024, height: 640 };
+      const w = node(act('ag', { state: 'tool', current: webCall({}, { snapshot, status: 200, result: 'Found it', redirect: undefined }) }));
+      expect(w.screen).toEqual({
+        kind: 'web', url: 'https://docs.example.com/berths', domain: 'docs.example.com', secure: true, prompt: 'Rates?', result: 'Found it', status: 200,
+        snapshot, callStatus: 'running', at: NOW - 3_000,
+      });
+      expect(w.line).toEqual({ icon: 'web', verb: 'Browsing', target: 'docs.example.com' });
+      expect(w.toolKind).toBe('web');
+      expect(node(act('ag', { state: 'tool', current: webCall({}, { status: 404 }) })).line.meta).toEqual({ kind: 'text', text: '404' });
+      expect(node(act('ag', { state: 'tool', current: webCall({}, { domain: '', url: 'weird' }) })).line.target).toBe('weird');
+
+      const ws = node(act('ag', { state: 'tool', current: { ...searchCall, status: 'running', endedAt: undefined } }));
+      expect(ws.screen).toEqual({
+        kind: 'websearch', query: 'harbor berth pricing', allowedDomains: ['example.com'], count: 3, callStatus: 'running', at: NOW - 3_000,
+        results: [{ title: 'Berth pricing guide', url: 'https://docs.example.com/berths', domain: 'docs.example.com' }],
+      });
+      expect(ws.line).toEqual({ icon: 'web', verb: 'Searching the web', target: '"harbor berth pricing"', meta: { kind: 'text', text: '3 results' } });
+
+      expect(node(act('ag', { state: 'tool', current: readCall(lines()) })).screen).toEqual({
+        kind: 'read', path: 'src/reports/dues.ts', startLine: 10, endLine: 15, totalLines: 27, content: lines(), running: true,
+      });
+      expect(node(act('ag', { state: 'tool', current: { ...grepCall, status: 'running' } })).screen).toEqual({
+        kind: 'search', tool: 'Grep', pattern: 'duesFor', glob: '*.ts', path: 'src', mode: 'content', meta: '2 matches',
+        lines: ['src/a.ts:1:x', 'src/a.ts:2:y'], truncated: true, running: true,
+      });
+    });
+
+    it('lingers: a thinking agent keeps its last web, websearch, read or search call on screen (ok or failed)', () => {
+      const cases: [AgentCurrentTool, string][] = [
+        [webCall({ status: 'ok', endedAt: NOW - 500 }, { result: 'A 12 m berth costs 42 per night.' }), 'web'],
+        [webCall({ status: 'error', endedAt: NOW - 500 }, { result: 'Could not fetch' }), 'web'],
+        [searchCall, 'websearch'],
+        [readCall(lines(), 'ok'), 'read'],
+        [grepCall, 'search'],
+        [{ ...grepCall, status: 'error' }, 'search'],
+      ];
+      for (const [c, kind] of cases) {
+        const n = node(act('ag', { state: 'thinking', current: c }));
+        expect(n.screen.kind, c.tool).toBe(kind);
+        // The line still says what the agent is doing: thinking.
+        expect(n.state).toBe('thinking');
+        expect(n.stateLabel).toBe('Thinking');
+        expect(n.line).toEqual({ icon: 'think', verb: 'Thinking' });
+      }
+      const w = node(act('ag', { state: 'thinking', current: cases[0]![0] })).screen;
+      expect(w).toMatchObject({ kind: 'web', callStatus: 'ok', result: 'A 12 m berth costs 42 per night.' });
+    });
+
+    it('does not linger after a denied call, an edit or a command, nor for a quiet, wrapping or finished agent', () => {
+      expect(node(act('ag', { state: 'thinking', current: webCall({ status: 'denied', endedAt: NOW - 500 }) })).screen.kind).toBe('thinking');
+      expect(node(act('ag', { state: 'thinking', current: { ...edit, status: 'ok', endedAt: NOW - 500 } })).screen.kind).toBe('thinking');
+      expect(node(act('ag', { state: 'thinking', current: bashDone })).screen.kind).toBe('thinking');
+      // A running call while thinking cannot happen in the fold; if it did, it would not linger either.
+      expect(node(act('ag', { state: 'thinking', current: webCall() })).screen.kind).toBe('thinking');
+      expect(node(act('ag', { state: 'idle', current: grepCall, updatedAt: NOW - 4 * MIN })).screen.kind).toBe('quiet');
+      expect(node(act('ag', { state: 'done', current: grepCall })).screen.kind).toBe('wrapping');
+      const finished = scopeOf([task({ id: 'ag', status: 'completed' })], [act('ag', { state: 'done', current: grepCall })]).byKey.ag!;
+      expect(finished.screen.kind).toBe('done');
+    });
+
+    it('while lingering, the thinking line is today\'s, test counts included (lastCallTest decides, whatever the screen shows)', () => {
+      const summary = { framework: 'vitest' as const, passed: 3, failed: 0, at: NOW - 500 };
+      const n = node(act('ag', { state: 'thinking', current: readCall(lines(), 'ok'), testSummary: summary }));
+      expect(n.screen.kind).toBe('read');
+      expect(n.line).toEqual({ icon: 'think', verb: 'Thinking', meta: { kind: 'test', passed: 3, failed: 0 } });
+    });
+
+    it('rev changes when the picture\'s state or src changes and when a read\'s lines arrive, so memoised views repaint', () => {
+      const rev = (c: AgentCurrentTool) => node(act('ag', { state: 'tool', current: c })).rev;
+      const loading = rev(webCall({}, { snapshot: { state: 'loading', id: 'b'.repeat(32) } }));
+      const ready = rev(webCall({}, { snapshot: { state: 'ready', id: 'b'.repeat(32), src: SRC } }));
+      const other = rev(webCall({}, { snapshot: { state: 'ready', id: 'c'.repeat(32), src: SRC.replace(/b+/, 'c'.repeat(32)) } }));
+      const blocked = rev(webCall({}, { snapshot: { state: 'blocked', reason: 'approval' } }));
+      const off = rev(webCall({}, { snapshot: { state: 'blocked', reason: 'off' } }));
+      expect(new Set([rev(webCall()), loading, ready, other, blocked, off]).size).toBe(6);
+      const noLines = rev(readCall());
+      const withLines = rev(readCall(lines()));
+      const hidden = rev(readCall({ state: 'hidden', reason: 'secret' }));
+      expect(new Set([noLines, withLines, hidden]).size).toBe(3);
+      expect(rev(readCall(lines()))).toBe(withLines);
+      expect(rev({ ...grepCall, preview: { ...grepCall.preview!, lines: ['a'] } as AgentCurrentTool['preview'] })).not.toBe(rev(grepCall));
+    });
   });
 
   it('done: the summary, else "Finished in"; failed: the error; queued: how long it has waited', () => {
