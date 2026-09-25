@@ -2,6 +2,7 @@
 // arrows. Up/Down move within a column; Left/Right jump to the item nearest in height in the next column that has items (the lead
 // is column −1); Home/End go to the first and last item. Enter and Space are the focused button's own (open the monitor, toggle a
 // stack). No ⌘[ / ⌘] (⌘[ is Back) and no ⌘↵ (interrupt-and-send): plain arrows only, and only inside the graph.
+// The zoom keys (zoomKey) are the viewport's: + or = in, - out, 0 Fit, unmodified only, because ⌘+ / ⌘− / ⌘0 are the app's text size.
 
 import { useCallback, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
 import type { NavItem } from './graphLayout';
@@ -46,6 +47,31 @@ export function nextNavItem(items: readonly NavItem[], currentId: string, key: s
       }
       return best;
     }
+    default:
+      return undefined;
+  }
+}
+
+export type ZoomKey = 'in' | 'out' | 'fit';
+
+/** Where a typed + or 0 is text, not a command: never taken from these. */
+const TEXT_ENTRY = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="searchbox"]';
+
+/**
+ * The graph's zoom keys, while focus is inside it: + or = zoom in, - zooms out, 0 fits. Unmodified only (Shift is how + is typed on
+ * most layouts), so ⌘+ / ⌘− / ⌘0 stay the app's text size (DESIGN §7), and never from a text field or a key something already took.
+ */
+export function zoomKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; defaultPrevented?: boolean; target: EventTarget | null }): ZoomKey | undefined {
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return undefined;
+  if (typeof Element !== 'undefined' && e.target instanceof Element && e.target.closest(TEXT_ENTRY)) return undefined;
+  switch (e.key) {
+    case '+':
+    case '=':
+      return 'in';
+    case '-':
+      return 'out';
+    case '0':
+      return 'fit';
     default:
       return undefined;
   }

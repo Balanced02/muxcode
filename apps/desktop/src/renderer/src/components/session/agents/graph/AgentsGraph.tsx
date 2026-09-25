@@ -6,9 +6,26 @@
 // Layout is pure (graphLayout) from the measured size: a rail under 640 px, else full, standard or compact by the Fit scale. Pan and zoom are
 // a transform on one world div; Fit re-applies on first layout, resize and density change until the user pans or zooms. Under
 // reduced motion nothing eases (useMotionBudget). No hard-coded colours: every tint is a --mux-* token or the agent's --agent-c.
+//
+// Gestures (DESIGN §6.1 Zoom; the owner's Z1–Z7): ⌘ / Ctrl + wheel and a pinch zoom about the pointer; a plain mouse-wheel notch zooms
+// too (Settings › Mouse wheel, AppSettings.graphMouseWheel) while a trackpad's scroll pans; Shift + wheel pans sideways (wheelZoom.ts
+// decides, one animation frame at a time). Left-drag on empty canvas and middle-drag anywhere pan; a double-click on empty canvas zooms
+// in a step about the point (⌥ out). + / = / - / 0 zoom and fit while focus is inside the graph. 25–200 %.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
+import type { GraphMouseWheel } from '@shared/models';
 import { cn } from '../../../../lib/cn';
+import { useAppStore } from '../../../../state/appStore';
 import type { AgentsScope, NodeTone } from '../agentsViewModel';
 import { AgentMonitorPanel } from '../monitor/AgentMonitorPanel';
 import { useElementSize } from '../useElementSize';
@@ -18,10 +35,21 @@ import { StateDot } from './agentVisuals';
 import { AgentsTimeline, timelineHeight } from './AgentsTimeline';
 import { GraphEdges } from './GraphEdges';
 import { GraphRail } from './GraphRail';
-import { clampZoom, fitZoom, itemId, layoutGraph, navItems, RAIL_BELOW, ZOOM_MAX, ZOOM_MIN, type GraphLayout, type NavItem } from './graphLayout';
+import { fitZoom, itemId, layoutGraph, navItems, RAIL_BELOW, ZOOM_MAX, ZOOM_MIN, type GraphLayout, type NavItem } from './graphLayout';
 import { LeadNode } from './LeadNode';
 import { PhaseColumn } from './PhaseColumn';
-import { useGraphKeyboard, type GraphKeyboard } from './useGraphKeyboard';
+import { useGraphKeyboard, zoomKey, type GraphKeyboard } from './useGraphKeyboard';
+import {
+  addToFrame,
+  applyWheelFrame,
+  classifyWheel,
+  emptyWheelFrame,
+  wheelAction,
+  zoomAbout,
+  zoomSteps,
+  type ViewState,
+  type WheelFrame,
+} from './wheelZoom';
 import { ZoomControls } from './ZoomControls';
 
 export interface AgentsGraphProps {
@@ -34,6 +62,8 @@ export interface AgentsGraphProps {
   onStopAgent(taskId: string): Promise<void>;
   accountAlias?: string;
   model?: string;
+  /** Says something in the tab's polite live region (the zoom level after a zoom key). */
+  onAnnounce?(text: string): void;
 }
 
 /** Before the first measurement (and in jsdom without a ResizeObserver stub) the graph lays out for a mid-size main column. */
@@ -41,15 +71,16 @@ const FALLBACK = { width: 1024, height: 720 };
 /** Beside the monitor panel the rail is 256 px wide, and hidden under this tab width. */
 const PANEL_RAIL_MIN = 900;
 const PANEL_RAIL_W = 256;
-const ZOOM_STEP = 1.2;
 
-export function AgentsGraph({ conversationId, scope, now, motion, openKey, onOpen, onStopAgent, accountAlias, model }: AgentsGraphProps) {
+export function AgentsGraph({ conversationId, scope, now, motion, openKey, onOpen, onStopAgent, accountAlias, model, onAnnounce }: AgentsGraphProps) {
   const [rootRef, measured] = useElementSize<HTMLDivElement>();
   const width = measured.width || FALLBACK.width;
   const height = measured.height || FALLBACK.height;
   const [doneOpen, setDoneOpen] = useState<Record<string, boolean>>({});
   const [queuedOpen, setQueuedOpen] = useState<string[]>([]);
   const [timelineOpen, setTimelineOpen] = useState<boolean>();
+  const mouseWheel = useAppStore((s) => s.settings?.graphMouseWheel) ?? 'zoom';
+  const pageZoom = useAppStore((s) => s.settings?.uiScale) ?? 1;
 
   // Folding choices belong to one scope.
   useEffect(() => {
@@ -142,6 +173,9 @@ export function AgentsGraph({ conversationId, scope, now, motion, openKey, onOpe
           keyboard={keyboard}
           controls={viewportControls}
           legend={<GraphLegend scope={scope} />}
+          mouseWheel={mouseWheel}
+          pageZoom={pageZoom}
+          onAnnounce={onAnnounce}
         >
           <GraphEdges edges={layout.edges} width={layout.world.w} height={layout.world.h} />
           <div className="absolute" style={{ left: layout.lead.x, top: layout.lead.y, width: layout.lead.w, height: layout.lead.h }}>
@@ -181,17 +215,18 @@ export function AgentsGraph({ conversationId, scope, now, motion, openKey, onOpe
 
 // ---- viewport ---------------------------------------------------------------------------------------------------------------------
 
-interface ViewState {
-  x: number;
-  y: number;
-  z: number;
-}
-
 function fitView(layout: GraphLayout, width: number): ViewState {
   const z = fitZoom(layout);
   const w = layout.world.w * z;
   return { x: w <= width ? Math.round((width - w) / 2) : 16, y: 16, z };
 }
+
+/** Not the canvas: a drag or a double-click starting on these is theirs (a card, a stack, the lead, the zoom bar, the legend). */
+const NOT_CANVAS = 'button, a, input, textarea, select, [data-nav-id], [data-testid="zoom-controls"], [data-testid="graph-legend"]';
+const onCanvas = (target: EventTarget) => !(target as Element).closest?.(NOT_CANVAS);
+const percent = (z: number) => `${Math.round(z * 100)}%`;
+/** A float's worth of slack at the ends of the range, so 25 % and 200 % disable their buttons. */
+const EDGE = 1e-6;
 
 interface GraphViewportProps {
   layout: GraphLayout;
@@ -203,17 +238,24 @@ interface GraphViewportProps {
   keyboard: GraphKeyboard;
   controls: { current: { reveal(item: NavItem): void } | null };
   legend: ReactNode;
+  mouseWheel: GraphMouseWheel;
+  pageZoom: number;
+  onAnnounce?(text: string): void;
   children: ReactNode;
 }
 
-function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboard, controls, legend, children }: GraphViewportProps) {
+function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboard, controls, legend, mouseWheel, pageZoom, onAnnounce, children }: GraphViewportProps) {
   const [view, setView] = useState<ViewState>(() => fitView(layout, width));
   const [easing, setEasing] = useState(false);
+  const [grabbing, setGrabbing] = useState(false);
   const moved = useRef(false);
   const el = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ id: number; x: number; y: number; vx: number; vy: number } | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
+  // The wheel listener is attached once; it reads these through refs.
+  const wheelPrefs = useRef({ mouseWheel, pageZoom, width, height });
+  wheelPrefs.current = { mouseWheel, pageZoom, width, height };
 
   // Fit on first layout, on resize, on a density change, on a new scope and when the world grows or shrinks (agents joining a column,
   // a stack opened) — until the user pans or zooms. Without the world size a live column could grow past the bottom at a stale zoom.
@@ -230,18 +272,27 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitKey]);
 
+  /** Every pan and zoom goes through here; a user one stops auto-Fit until Fit is pressed (Z7). */
   const apply = useCallback((next: ViewState, ease: boolean, user = true) => {
     if (user) moved.current = true;
+    viewRef.current = next;
     setEasing(ease);
     setView(next);
   }, []);
 
-  const zoomAbout = useCallback((factor: number, px: number, py: number, ease: boolean) => {
-    const v = viewRef.current;
-    const z = clampZoom(v.z * factor);
-    if (z === v.z) return;
-    apply({ z, x: px - ((px - v.x) * z) / v.z, y: py - ((py - v.y) * z) / v.z }, ease);
+  /** `n` steps about a viewport point, eased (the buttons, the keys, a double-click). Returns the zoom it lands on. */
+  const step = useCallback((n: number, px: number, py: number): number => {
+    const next = zoomSteps(viewRef.current, n, px, py);
+    if (next !== viewRef.current) apply(next, true);
+    return next.z;
   }, [apply]);
+
+  const fit = (): number => {
+    moved.current = false;
+    const next = fitView(layout, width);
+    apply(next, true, false);
+    return next.z;
+  };
 
   // A focused card is panned into view.
   controls.current = {
@@ -262,27 +313,54 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
     },
   };
 
-  // Wheel pans; ctrl+wheel (a trackpad pinch) zooms about the pointer. Not passive: the page must not scroll under the graph.
+  // The wheel (wheelZoom.ts): each event is classified and turned into a zoom or a pan at once, and a frame's worth is applied in one
+  // go on the next animation frame, so a 120 Hz trackpad or a fast spin costs one render a frame. Not passive: the page must not
+  // scroll (or Chromium zoom) under the graph.
   useEffect(() => {
     const node = el.current;
     if (!node) return;
+    let frame: WheelFrame | null = null;
+    let raf: number | null = null;
+    let lastContinuous = -Infinity;
+    const flush = () => {
+      raf = null;
+      const f = frame;
+      frame = null;
+      if (!f) return;
+      const next = applyWheelFrame(viewRef.current, f);
+      if (next !== viewRef.current) apply(next, false);
+    };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (e.ctrlKey) {
-        const r = node.getBoundingClientRect();
-        zoomAbout(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top, false);
-      } else {
-        const v = viewRef.current;
-        apply({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }, false);
-      }
+      const prefs = wheelPrefs.current;
+      const legacy = e as WheelEvent & { wheelDeltaX?: number; wheelDeltaY?: number };
+      const sample = {
+        deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey,
+        wheelDeltaX: legacy.wheelDeltaX, wheelDeltaY: legacy.wheelDeltaY,
+      };
+      const device = classifyWheel(sample, { pageZoom: prefs.pageZoom, sinceContinuousMs: e.timeStamp - lastContinuous });
+      if (device === 'continuous') lastContinuous = e.timeStamp;
+      const action = wheelAction(sample, device, { mouseWheel: prefs.mouseWheel, page: { w: prefs.width, h: prefs.height }, pageZoom: prefs.pageZoom });
+      if (action.kind === 'none') return;
+      const r = node.getBoundingClientRect();
+      frame = addToFrame(frame ?? emptyWheelFrame(), action, { x: e.clientX - r.left, y: e.clientY - r.top });
+      raf ??= requestAnimationFrame(flush);
     };
     node.addEventListener('wheel', onWheel, { passive: false });
-    return () => node.removeEventListener('wheel', onWheel);
-  }, [apply, zoomAbout]);
+    return () => {
+      node.removeEventListener('wheel', onWheel);
+      if (raf !== null) cancelAnimationFrame(raf);
+    };
+  }, [apply]);
 
+  // Left-drag on empty canvas pans; middle-drag pans from anywhere, cards included. The default is prevented so a drag never starts a
+  // text selection (select-none covers the canvas, this covers anything selectable a drag passes over) or a middle-click autoscroll.
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || (e.target as HTMLElement).closest('button, [data-nav-id], [data-testid="zoom-controls"], a, input')) return;
+    const middle = e.button === 1;
+    if (!middle && (e.button !== 0 || !onCanvas(e.target))) return;
+    e.preventDefault();
     drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
+    setGrabbing(true);
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -291,14 +369,34 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
     apply({ ...viewRef.current, x: d.vx + e.clientX - d.x, y: d.vy + e.clientY - d.y }, false);
   };
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (drag.current?.id === e.pointerId) drag.current = null;
+    if (drag.current?.id !== e.pointerId) return;
+    drag.current = null;
+    setGrabbing(false);
   };
 
-  const grid = 20 * view.z;
+  // A double-click on empty canvas zooms in a step about the point (⌥: out). On a card it stays the card's (its click opens it).
+  const onDoubleClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onCanvas(e.target)) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    step(e.altKey ? -1 : 1, e.clientX - r.left, e.clientY - r.top);
+  };
+
+  // + / = / - / 0 while focus is anywhere inside the viewport (the cards, the lead, the zoom bar); the level goes to the live region.
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const key = zoomKey(e);
+    if (!key) return;
+    e.preventDefault();
+    if (key === 'fit') onAnnounce?.(`Zoom to fit, ${percent(fit())}`);
+    else onAnnounce?.(`Zoom ${percent(step(key === 'in' ? 1 : -1, width / 2, height / 2))}`);
+  };
+
+  // The dots keep at least 10 px apart when zoomed far out, so 25 % is a calm grid rather than a grey wash.
+  const pitch = 20 * view.z;
+  const grid = pitch < 10 ? pitch * 2 : pitch;
   return (
     <div
       ref={el}
-      className="relative min-h-0 flex-1 cursor-grab touch-none overflow-hidden select-none active:cursor-grabbing"
+      className={cn('relative min-h-0 flex-1 touch-none overflow-hidden select-none', grabbing ? 'cursor-grabbing' : 'cursor-grab')}
       style={{
         height,
         backgroundImage: 'radial-gradient(color-mix(in srgb, var(--mux-text) 7%, transparent) 1px, transparent 1px)',
@@ -309,6 +407,8 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      onDoubleClick={onDoubleClick}
+      onKeyDown={onKeyDown}
       data-testid="graph-viewport"
     >
       <div
@@ -334,14 +434,15 @@ function GraphViewport({ layout, width, height, motion, scopeKey, label, keyboar
         <div className="pointer-events-auto">
           <ZoomControls
             zoom={view.z}
-            canZoomOut={view.z > ZOOM_MIN}
-            canZoomIn={view.z < ZOOM_MAX}
-            onZoomOut={() => zoomAbout(1 / ZOOM_STEP, width / 2, height / 2, true)}
-            onZoomIn={() => zoomAbout(ZOOM_STEP, width / 2, height / 2, true)}
-            onFit={() => {
-              moved.current = false;
-              apply(fitView(layout, width), true, false);
+            canZoomOut={view.z > ZOOM_MIN + EDGE}
+            canZoomIn={view.z < ZOOM_MAX - EDGE}
+            onZoomOut={() => step(-1, width / 2, height / 2)}
+            onZoomIn={() => step(1, width / 2, height / 2)}
+            onReset={() => {
+              const next = zoomAbout(viewRef.current, 1 / viewRef.current.z, width / 2, height / 2);
+              if (next !== viewRef.current) apply(next, true);
             }}
+            onFit={fit}
           />
         </div>
       </div>

@@ -638,10 +638,15 @@ export interface AppSettings {
   remotePort?: number;             // default 7845; an ephemeral port is used instead when that one is taken (docs/REMOTE.md §2.2)
   notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
   agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
+  graphMouseWheel?: GraphMouseWheel;   // default 'zoom' (undefined reads as 'zoom'): what a plain mouse-wheel notch does on the Agents graph (DESIGN §6.1 Gestures)
 }
 
 /** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */
 export type AgentsViewKind = 'graph' | 'office' | 'list';
+
+/** Settings › Appearance › Mouse wheel: 'zoom' — a plain notch zooms the graph about the pointer; 'scroll' — it pans. A trackpad's scroll
+ *  always pans, and ⌘ / Ctrl + wheel and a pinch always zoom (graph/wheelZoom.ts). */
+export type GraphMouseWheel = 'zoom' | 'scroll';
 
 /** §5.8b. `null` silences a family; an unknown sound name falls back to the default, never to silence. */
 export interface NotificationSettings {
@@ -1305,7 +1310,7 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
 // newAccountDirPrefix '<home>/.claude-', defaultPermissionMode 'default', worktreesRoot '<home>/.muxcode/worktrees',
 // reposRoots defaultReposRoots(home, exists), rightPanelOpen true, offerShellAliases true (defaultAccountId unset),
 // notifications { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' } (§5.8b),
-// agentsView 'graph' (DESIGN §6.1)
+// agentsView 'graph' (DESIGN §6.1), graphMouseWheel 'zoom' (DESIGN §6.1 Gestures)
 export function migrateSettings(raw: unknown, defaults: AppSettings): AppSettings;
 // known keys with the right type override the defaults; unknown keys and bad values are dropped; non-objects -> defaults
 ```
@@ -1321,7 +1326,8 @@ without restating the other five. Inside the group each switch must be a boolean
 `SYSTEM_SOUNDS`; anything else falls back to the default, never to silence. `agentsView` keeps only `'graph'`, `'office'` or `'list'`;
 anything else falls back to the default. It is a free setting for a paired device (REMOTE.md §3.3, `SETTINGS_FREE`). Whether Office can
 actually run is not a setting: the renderer decides that each run (§6 Agents tab), so a stored `'office'` on a Mac without WebGL 2 opens
-Graph under a banner and stays stored.
+Graph under a banner and stays stored. `graphMouseWheel` keeps only `'zoom'` or `'scroll'`, anything else falling back to `'zoom'`; it is
+free for a paired device too, for the same reason as `agentsView`: it only changes how the Mac's own screen answers the Mac's own mouse.
 
 ### 5.2 `env/shellEnv.ts`, `env/childEnv.ts`
 ```ts
@@ -4756,7 +4762,8 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     — so live work picks the scope only until one is on screen, and the default rule (the live workflow with the most live agents, ties
     newest; live sub-agents; the newest workflow; any sub-agents) applies again only when the shown scope is gone. Because it lives in the
     store, per conversation, leaving the tab or the session and coming back shows the same scope; a reload forgets it. One polite live
-    region (Graph and Office only) carries `announce(prev, next)`, at most one sentence every 2 s; a scope switch is not announced.
+    region (Graph and Office only) carries `announce(prev, next)`, at most one sentence every 2 s; a scope switch is not announced. The
+    Graph's zoom keys say the level they land on there too (`AgentsGraph`'s `onAnnounce`), and the agents' next sentence waits 2 s behind it.
   - **Live activity is watched once, here.** `useAgentActivity(conv, enabled)` is the tab's only caller of
     `lib/agentActivity.watchAgentActivity`, with `enabled` = something drawable and the effective view Graph or Office. The Graph, the
     monitor panel, the Office chunk and its close-up get the nodes (each carrying its `activity`) through props: no second watch, no
@@ -4777,7 +4784,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     probes once per run — `getContext('webgl2', { failIfMajorPerformanceCaveat: true })` on a throwaway canvas, released at once with
     `WEBGL_lose_context.loseContext()` so the probe holds no context — and fails with `OFFICE_UNSUPPORTED` ("Office needs WebGL 2 with
     hardware graphics, which isn't available here."). Settings › Appearance › Agents view offers the same three, Office disabled on the
-    probe's reason.
+    probe's reason; the Mouse wheel row under it (Zooms | Scrolls) writes `graphMouseWheel`.
   - **`state/agentsViewStore.ts`** (zustand, **in memory only**): `byConv[conv] = { view?, scopeKey?, shownKey?, openKey? }` and `office: {
     issue?: { reason, retryable }, losses }`. `setView` (the header toggle; lasts for the window run — `AppSettings.agentsView` is the only
     persisted preference), `setScope` (also clears `openKey`), `setShown(conv, key)` (the scope on screen; a no-op when unchanged), `setOpen` (`openKey` is the `AgentNode.key` whose monitor is open, shared, so the Graph
@@ -4799,9 +4806,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   | `AgentsList.tsx` | `{ conversationId; tasks; now; onStop(taskId) }`: `AgentRow`, `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
   | `AgentTranscriptDrawer.tsx`, `monitor/AgentTranscriptBody.tsx` | The body `{ conversationId; target: { taskId?, agentId?, runId? }; reloadToken?; onStatus? }` (fetch, skeleton, error, `TRANSCRIPT_LIMIT` 200 and its note) was extracted from the drawer, which renders it; the Graph panel's Transcript tab renders it too |
   | `useAgentActivity.ts` · `useMotionBudget.ts` · `useElementSize.ts` · `useEscapeToClose.ts` | The one watch (above) · `'hidden' \| 'still' \| 'animate'` from `visibilityState`, then `prefers-reduced-motion` (both listened to; DESIGN §7) · a callback ref + ResizeObserver, measured in a layout effect so the first paint has the size · Esc for the monitors (below) |
-  | `graph/AgentsGraph.tsx` | `{ conversationId; scope; now; motion; openKey?; onOpen(key?); onStopAgent(taskId); accountAlias?; model? }`: the viewport (one world div under `translate() scale()`, pan, zoom, Fit), lead, columns, edges, legend and timeline — or, with `openKey`, the rail and `monitor/AgentMonitorPanel`. `data-density` is full, standard, compact, rail or panel |
-  | `graph/graphLayout.ts` | Pure, fixed heights, never measures the DOM. `layoutGraph({ scope, width, height, doneOpen?, queuedOpen?, forceRail? }) → { density, metrics, world, lead, columns: ColumnLayout[] (items with a `form` 'full' \| 'monitor' \| 'row' and a `lane`; `lanes`), edges, fitScale }`; `FULL` / `STANDARD` / `COMPACT` / `RAIL`, `FULL_MIN_SCALE` 0.85, `STANDARD_MIN_SCALE` 0.8, `MIN_FIT_SCALE` 0.75, `MAX_LANES` 4, `STANDARD_MAX_CARD_W` 300, `showsMonitor(node)` (live and not starting, or failed), `splitLanes`, `doneFoldsByDefault`, `fitZoom`, `clampZoom` (0.5–1.5), `navItems` (each lane a keyboard column) |
-  | `graph/AgentCard.tsx` · `PhaseColumn.tsx` · `LeadNode.tsx` · `GraphRail.tsx` · `GraphEdges.tsx` · `ZoomControls.tsx` · `AgentsTimeline.tsx` · `agentVisuals.tsx` · `useGraphKeyboard.ts` | `AgentCard` / `StandardAgentCard` / `CompactAgentCard`, memoised on `rev`, the elapsed second and — for a live or queued card — `now`'s second · the column and its stacks · `{ scope; density: 'full' \| 'standard' \| 'compact'; accountAlias?; model?; navId; tabIndex }` · `{ mode: 'graph' \| 'panel' }` (the narrow layout, or the listbox beside the panel) · SVG edges · zoom · `timelineHeight(lanes, wide)` · pills, dots, monograms, `StateCountList` · roving focus (`nextNavItem`) |
+  | `graph/AgentsGraph.tsx` | `{ conversationId; scope; now; motion; openKey?; onOpen(key?); onStopAgent(taskId); accountAlias?; model?; onAnnounce?(text) }`: the viewport (one world div under `translate() scale()`, pan, zoom, Fit), lead, columns, edges, legend and timeline — or, with `openKey`, the rail and `monitor/AgentMonitorPanel`. `data-density` is full, standard, compact, rail or panel. The viewport reads `AppSettings.graphMouseWheel` and `uiScale` from `appStore`; one non-passive `wheel` listener runs each event through `wheelZoom` and applies a frame's worth on the next `requestAnimationFrame`; left-drag on canvas and middle-drag anywhere pan (the pointerdown default prevented: no selection, no autoscroll); `onDoubleClick` on canvas steps about the point (⌥ out); `onKeyDown` takes `zoomKey`s from anywhere inside the viewport. Every user pan or zoom sets `moved` (auto-Fit off); Fit and 0 clear it. Buttons, keys, double-click, reset and Fit ease 160 ms only under `motion === 'animate'` |
+  | `graph/graphLayout.ts` | Pure, fixed heights, never measures the DOM. `layoutGraph({ scope, width, height, doneOpen?, queuedOpen?, forceRail? }) → { density, metrics, world, lead, columns: ColumnLayout[] (items with a `form` 'full' \| 'monitor' \| 'row' and a `lane`; `lanes`), edges, fitScale }`; `FULL` / `STANDARD` / `COMPACT` / `RAIL`, `FULL_MIN_SCALE` 0.85, `STANDARD_MIN_SCALE` 0.8, `MIN_FIT_SCALE` 0.75, `MAX_LANES` 4, `STANDARD_MAX_CARD_W` 300, `showsMonitor(node)` (live and not starting, or failed), `splitLanes`, `doneFoldsByDefault`, `fitZoom`, `clampZoom` (the user range `ZOOM_MIN` 0.25 – `ZOOM_MAX` 2, deliberately apart from the density thresholds: widening it never changes what Fit picks), `navItems` (each lane a keyboard column) |
+  | `graph/wheelZoom.ts` | Pure: the wheel, trackpad and pinch rules (DESIGN §6.1 Gestures) and the zoom maths. `classifyWheel(e, { pageZoom?, sinceContinuousMs? }) → 'notch' \| 'continuous'` — LINE / PAGE deltas are a notch; a pixel delta is a notch only when `wheelDeltaY` × the UI scale is a whole, non-zero number of 120-ticks against `deltaY` (Blink divides wheelDelta by the page zoom: 120 / 109 / 80 at 100 / 110 / 150 %), with no sideways part, not the trackpad relation \|wheelDeltaY\| ≈ 3 × \|deltaY\| (true at every zoom), and not within `TRACKPAD_HOLD_MS` (250) of a continuous event; unsure is continuous. The DOM side is measured (Electron 44.4.1 through `sendInputEvent`, `tools/wheel-probe.mjs`; headless Chrome at a real DSF 2, which scales neither delta); the device side (a notch = whole ticks with an accelerated ~4 px delta, a trackpad = ticks of delta / 40) is from Chromium's macOS event builder, with no physical device measured. `wheelPixels` (LINE × `LINE_PX` 40, PAGE × the viewport). `wheelAction(e, device, { mouseWheel, page, pageZoom? }) → zoom { log } \| pan { dx, dy } \| none`: ⌘ / Ctrl zoom (a notch ± ln `ZOOM_STEP` 1.15, continuous −deltaY × the UI scale × `ZOOM_PER_PX` 0.01 clamped to ± `MAX_EVENT_PX` 30), then Shift pans sideways, then a plain notch zooms under 'zoom', else pan. `WheelFrame` / `emptyWheelFrame` / `addToFrame` / `applyWheelFrame` (a frame's zooms multiply about its latest pointer, pans add). `zoomAbout(view, factor, px, py)` (the point under the pointer stays; clamped; six decimals; returns the same view at a limit) and `zoomSteps(view, n, px, py)` |
+  | `graph/AgentCard.tsx` · `PhaseColumn.tsx` · `LeadNode.tsx` · `GraphRail.tsx` · `GraphEdges.tsx` · `ZoomControls.tsx` · `AgentsTimeline.tsx` · `agentVisuals.tsx` · `useGraphKeyboard.ts` | `AgentCard` / `StandardAgentCard` / `CompactAgentCard`, memoised on `rev`, the elapsed second and — for a live or queued card — `now`'s second · the column and its stacks · `{ scope; density: 'full' \| 'standard' \| 'compact'; accountAlias?; model?; navId; tabIndex }` · `{ mode: 'graph' \| 'panel' }` (the narrow layout, or the listbox beside the panel) · SVG edges · zoom: `{ zoom; onZoomOut; onZoomIn; onFit; onReset; canZoomOut; canZoomIn }`, the readout a button back to 100 % with `ZOOM_HINT` as its tooltip · `timelineHeight(lanes, wide)` · pills, dots, monograms, `StateCountList` · roving focus (`nextNavItem`) and `zoomKey(e) → 'in' \| 'out' \| 'fit' \| undefined` (+ or =, -, 0; unmodified, not already handled, not from a text field) |
   | `monitor/MonitorScreen.tsx` · `screenGeometry.ts` · `screenLines.ts` · `AgentMonitorPanel.tsx` · `MonitorSidebar.tsx` · `hunksToPatch.ts` | `{ screen; size: 'mini' \| 'large' \| 'stage'; now; barRight?; bar?; rows? }` (mini 7 rows, large 40, stage `SCREEN_ROWS`) · pure constants shared by the desk texture and the close-up's DOM monitor, so both show the same rows: `SCREEN_W` 1024, `SCREEN_H` 640, `SCREEN_BAR_H` 64, `SCREEN_FOOT_H` 44, `SCREEN_ROW_H` 28, `SCREEN_ROWS_GAP` 12, `SCREEN_ROWS` = ⌊(640 − 64 − 44 − 16) / 28⌋ = 18 · `screenLines(screen, maxRows, now) → { bar, rows, footer? }`, pure: the one row source for every monitor, DOM or canvas · the panel `{ conversationId; node; now; width; onClose; onPrev?; onNext?; onStop }` · NOW / ACTIVITY / TESTS / DETAILS · capped hunks recounted into a patch for `DiffView` |
   | `office/OfficeSlot.tsx` · `StageLoading.tsx` · `officeTypes.ts` · `officeAvailability.ts` · `webglSupport.ts` | Main chunk, no three import: the lazy slot, the loading stage, `OfficeViewProps`, the flag and the probe |
   | `office/OfficeView.tsx` (default export) · `office/{officeLayout, officeSeats, officeModel, tagPlacement, quadToMatrix3d}.ts` · `office/scene/*` · `office/screens/drawScreen.ts` · `office/hud/{OfficeHud, OfficeCloseup, hudStore}` | The lazy Office chunk (below) |
@@ -6031,3 +6039,29 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
 - **Not built from those phases:** the phone's sealed offline cache and its local notifications (REMOTE.md §0 and §6).
 - **A design of its own.** The phone has its own ten-screen design and its own type ramp, a step down from the desktop's because a phone is
   held closer; the sessions that are waiting on you lift out of their project groups into one block at the top of Sessions.
+
+### 9.21 The Agents graph takes mouse zoom
+- **Owner feedback:** "in the agent bit, the graph section, should be able to support mouse zoom commands". Before this, a plain wheel
+  panned and only Ctrl + wheel (a pinch) zoomed, by e^(−deltaY / 100). So ⌘ + scroll, the first thing a Mac user tries, panned, and one
+  Windows-sized notch (deltaY 100) was a 2.7× jump straight into the 50–150 % clamp.
+- **Built (DESIGN §6.1 Zoom and Gestures, §7 Agents graph keys; §6 `graph/wheelZoom.ts`):** ⌘ / Ctrl + wheel zooms about the pointer
+  for a mouse and a trackpad, and a pinch stays smooth. A plain mouse-wheel notch zooms one step (× 1.15) about the pointer, while a
+  trackpad's two-finger scroll still pans; the new `AppSettings.graphMouseWheel` ('zoom' default | 'scroll'; §2, §5.1c; free for a
+  paired device, REMOTE.md §3.3) turns the plain-wheel zoom off. Shift + wheel pans sideways. Wheel events are coalesced per animation
+  frame. + / = / − / 0 zoom and fit while focus is inside the graph (never ⌘+ / ⌘− / ⌘0, the text size), and the level is announced in
+  the tab's live region. A double-click on empty canvas steps in (⌥ out); a middle-drag pans from anywhere; a drag never selects text.
+  The user range widens to 25–200 %, apart from the density thresholds, so Fit is unchanged; the readout resets to 100 % and its
+  tooltip names the gestures. Office and List are untouched.
+- **Measured, and what it changed:** `tools/wheel-probe.mjs` sends the wheel events Chromium's macOS builder makes through Electron
+  44.4.1's `sendInputEvent` and reads them back. At 100 % a notch is `wheelDeltaY` 120 with `deltaY` ≈ 4 px, and a trackpad is
+  `wheelDeltaY` 3 × `deltaY`. But Blink divides `wheelDeltaY` by the page zoom too (109 at 110 %, 80 at 150 %), so a "multiple of
+  120" rule would have missed every notch at any UI scale but 100 %: the classifier multiplies the UI scale back. The trackpad relation
+  holds at every zoom. Headless Chrome at a real device scale factor of 2 still reads 120; Playwright's emulated scale factor halves
+  it, which is why the screenshots use a real one.
+- **Open:** the device side — what macOS and a physical notched mouse, Magic Mouse or trackpad put into those events — comes from
+  Chromium's source, not a measurement. The rules are conservative, so a wheel they miss pans rather than a trackpad zooming; a hand
+  check in `npm run dev` with each device is still owed.
+  Tests: `tests/unit/renderer/session/agents/wheelZoom.test.ts`, the zoom block of `agentsGraph.test.tsx` (real WheelEvents, keys,
+  double-click, drags), `settings/agentsView.test.tsx`, `settings.test.ts`, `contracts.test.ts` and the protocol's `guards.test.ts`.
+- **Also:** `scripts/check-privacy.mjs` skips a `.git` *file*, as it already skipped the directory. In a linked worktree that file is
+  git's pointer to the real repository, with its absolute path, so the check failed in every worktree on a file git can never track.

@@ -138,6 +138,8 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
     defaultEffort: null,
     // The shipped defaults, so Settings › Notifications shows what a new install looks like (DESIGN §6.16).
     notifications: { ...NOTIFICATION_DEFAULTS },
+    // The shipped default: a plain mouse-wheel notch zooms the Agents graph (DESIGN §6.1, Zoom).
+    graphMouseWheel: 'zoom',
   };
   const binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',

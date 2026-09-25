@@ -434,7 +434,7 @@ discriminate by argument:
   is free. `default`, `acceptEdits`, `plan` and `auto` are free.
 - **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `uiScale`, `warnThresholdPct`, `idlePollMinutes`,
   `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `defaultBrowserProfileId`, `rightPanelOpen`, `offerShellAliases`,
-  `defaultAccountId`, `agentsView` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
+  `defaultAccountId`, `agentsView`, `graphMouseWheel` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
   `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (nine fields): `claudeBinary`,
   `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete` — those decide which binary runs and
   where files land; `notifications`, because notifications are how the Mac gets the owner's attention while they are away from it, and a

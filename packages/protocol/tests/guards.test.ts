@@ -40,6 +40,9 @@ describe('settingsPatch', () => {
     // Which view the Agents tab opens with is a display preference, like the theme (DESIGN §6.1 "Agents view styles").
     expect(SETTINGS_FREE).toContain('agentsView');
     expect(run({ agentsView: 'list' })).toEqual([{ agentsView: 'list' }]);
+    // So is what the mouse wheel does on the Agents graph: it only changes how the Mac's own screen responds to its own mouse.
+    expect(SETTINGS_FREE).toContain('graphMouseWheel');
+    expect(run({ graphMouseWheel: 'scroll' })).toEqual([{ graphMouseWheel: 'scroll' }]);
   });
 
   it('refuses the fields that decide which binary runs and where files land', () => {

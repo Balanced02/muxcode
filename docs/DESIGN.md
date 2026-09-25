@@ -593,10 +593,31 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     the end labels sit inside the axis). Height 46 + 16 × lanes, whole lanes only — at most four on a tab 1100 px or wider, three below; the
     rest scroll, the axis outside the scroll. It collapses to a 28 px "Timeline ▸" row in the rail and on a tab under 560 px tall; the row
     and the heading toggle it.
-  - **Zoom** (bottom right, a 32 px `elevated` bar): Zoom out · the real percentage (a compact graph held at 75% reads "75%") · Zoom in ·
-    **Fit**. Drag or the wheel pans; ctrl + wheel (a pinch) zooms about the pointer, 50–150%. Fit applies itself on first layout, on a
-    resize, a density or scope change and whenever the graph grows or shrinks, until the user pans or zooms. **Legend** (bottom left):
-    only the states the scope has.
+  - **Zoom** (bottom right, a 32 px `elevated` bar): Zoom out (tooltip shortcut "−") · the real percentage (a compact graph held at 75%
+    reads "75%"), which is a button: it goes back to **100% about the centre**, and its tooltip names the gestures — "Reset to 100% · ⌘ +
+    scroll or pinch to zoom · drag to pan" · Zoom in ("+") · **Fit** ("0"). The user's range is **25–200%**: 25% shows a crowded
+    workflow whole, 200% makes a mini monitor readable. It is kept apart from the density thresholds above, so Fit still picks full,
+    standard, compact or rail exactly as before. One step is × 1.15, and a step back is ÷ 1.15. Fit applies itself on first layout, on a
+    resize, a density or scope change and whenever the graph grows or shrinks, until the user pans or zooms by any of the gestures below;
+    Fit (or 0) turns it back on. Below 50% the dot grid doubles its pitch, so it stays a grid rather than a grey wash. **Legend** (bottom
+    left): only the states the scope has.
+  - **Gestures** (`graph/wheelZoom.ts`; the owner asked for mouse zoom):
+    - **⌘ + scroll or Ctrl + scroll** zooms about the pointer, with a mouse or a trackpad. A **pinch** is the same gesture and follows the
+      fingers at any UI scale (× e^(−deltaY / 100), at most × 1.35 per event). A mouse-wheel notch is exactly one step, however far macOS accelerated it.
+    - **A plain mouse wheel** zooms about the pointer, one step per notch. Settings › Appearance › **Mouse wheel** decides this:
+      **Zooms** (the default) or **Scrolls** (the wheel pans, and only ⌘ / Ctrl + scroll zooms). **A trackpad's two-finger scroll
+      always pans.** The browser does not say which device sent a wheel event, so the graph infers it, conservatively. A notch is
+      a whole number of Chromium wheel ticks (wheelDeltaY 120 each, divided by the UI scale) with no sideways part, not a trackpad's
+      wheelDeltaY = 3 × deltaY, and never within 250 ms of trackpad input. A wheel it misses pans, as the graph always did, rather than
+      a trackpad jumping the zoom mid-scroll.
+    - **Shift + scroll** pans sideways, in either setting.
+    - **Drag** to pan: empty canvas with the left button, or anywhere (cards included) with the middle button. A drag never selects text.
+    - **Double-click** empty canvas to zoom in one step about the point; **⌥ + double-click** zooms out one step. On a card a
+      double-click does whatever the card does.
+    - **Keys** (§7): **+** or **=** zoom in, **−** zooms out and **0** fits, while focus is inside the graph. The new level is announced
+      in the tab's polite live region ("Zoom 98%", "Zoom to fit, 85%").
+    - Wheel events are applied once per animation frame. The buttons, the keys, a double-click and Fit ease over 160 ms (nothing eases
+      under reduced motion, §7); the wheel, a pinch and a drag follow the hand.
   - **Expanded monitor panel** (a card clicked, or ↵): the canvas becomes the rail — a 256 px list of every agent beside the panel, hidden
     under 900 px — and the panel (radius 12, `bg`). Header 62 px: a 32 px monogram, the name 15/600, the state pill, LIVE, a mono meta line
     (type · model · worktree · retry · "started 2m ago" · tokens); a **Live monitor | Transcript** segmented control (sm, "Monitor");
@@ -611,7 +632,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     tokens). **Transcript:** the agent's read-only transcript (the drawer's body), fetched on open, on Refresh, and once when the agent
     stops being live — never polled. Footer 40 px: "Read-only · watching live" (or "Read-only"), the elapsed time, and "esc Back to graph".
   - **Keys and ARIA:** the canvas is one `group` ("Agents graph: <scope>") with one Tab stop; the arrows rove over the lead, the cards and
-    the stack rows (§7). Each column is a `list` ("Phase 1 Implement, 1 of 3 done so far"); each card one `button` named "<name>, <state>,
+    the stack rows, and + / = / − / 0 zoom and fit (§7). Each column is a `list` ("Phase 1 Implement, 1 of 3 done so far"); each card one `button` named "<name>, <state>,
     <activity line>" and described by its meta; monitors and edges are `aria-hidden`. Beside the panel the rail is a listbox whose
     selection follows focus. Esc closes the panel and focus returns to the card that opened it.
 - **Night shift (the Office view; "Agents view styles" below).** A real-time three.js room, loaded only when opened (ARCHITECTURE §6): a dark
@@ -725,7 +746,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Agents view styles (MuxCode addition; `designs/agents-view/`):** six drawn directions for showing the Agents tab's agents at work, each
   as an overview and the close-up you get by clicking an agent's monitor. **Built:** **Live graph** as the Graph view (the default) and
   **Night shift** as the Office view — with the List, which is no drawn style, they are the tab's three views and the three choices of
-  Settings › Appearance › Agents view. **Recorded only**, not built, kept for a later style picker in Settings: the other four.
+  Settings › Appearance › Agents view. Under it, **Mouse wheel** (Zooms | Scrolls) is what a plain mouse wheel does on the Graph
+  (Gestures, above). **Recorded only**, not built, kept for a later style picker in Settings: the other four.
   - **Live graph** (`graph-2d`, built — the Graph view above): DOM + SVG, no new dependencies. The workflow's phases as columns of agent
     cards wired lead → agent and phase → phase, each card showing its live diff, command output or test results, over a timeline of
     spawns, finishes and failures. The sample also drew step counts, open slots, handoff arrows and reviewer notes; MuxCode has no data for
@@ -1424,8 +1446,9 @@ both rows are written to the same rule — **say what is on disk, in bytes, befo
   and sets `animation-name: none` on `mux-live-pulse` and `mux-ghost-breathe`.
 - **The Agents views' motion budget** (§6.1; one hook, three levels). **animate** — the Office renders on demand, at most **30 frames a
   second** and only while something moves (a clip that is not held, a spawn ring's breath, a camera glide, a clip cross-fade), never at
-  the display's rate and never on an idle timer; overview ↔ close-up is a 480 ms ease-in-out glide; the Graph eases the zoom buttons, Fit and
-  the pan to a focused card over 160 ms (drags, the wheel and pinches follow the hand). **still** (`prefers-reduced-motion`) — the camera
+  the display's rate and never on an idle timer; overview ↔ close-up is a 480 ms ease-in-out glide; the Graph eases the zoom buttons, the
+  zoom keys, a double-click zoom, the readout's reset, Fit and the pan to a focused card over 160 ms (drags, the wheel and pinches follow
+  the hand). **still** (`prefers-reduced-motion`) — the camera
   cuts (the close-up is there in one frame, not after 480 ms), every clip is held at frame 0, the rings hold still, nothing eases, and the
   Office renders only for data: a changed agent, the once-a-second clock of a live or queued one, a resize — about 3 frames a second in a
   busy room. **hidden** (the window is not visible) — the frame ticker stops, and the desk screens are not repainted (their clocks do not
@@ -1456,8 +1479,22 @@ both rows are written to the same rule — **say what is on disk, in bytes, befo
   | ↓ | While browsing sent messages, on the last row: the next one, then the draft again (⌃N too) |
   | esc | Interrupt when focused in a running session (queued messages return to the composer) |
   | any character | On a session's Chat tab with the composer unfocused: type it into the composer (Type to focus, below) |
+
 - **Focus ring:** 2 px with a 1 px offset — `primary` at 78% in dark (3.12:1 at its worst), `primary-text` at 90% in light (3.80:1 at its
   worst). 60% of `primary` measured under 3:1 on every dark surface, and in light `primary` at 85% measured 2.57:1 on `chrome-selected` (§2).
+
+**Agents graph keys (§6.1; the Graph view, while focus is inside it — the lead, a card, a stack or the zoom bar).** Unmodified only, so
+⌘+ / ⌘− / ⌘0 stay the text size above; Shift is allowed, because that is how + is typed. Never taken from a text field, or from a key
+something else already handled.
+
+| Key | In the Agents graph |
+|---|---|
+| ← → ↑ ↓ | Move between the lead, the cards and the stacks (↑ ↓ within a column, ← → to the nearest item in the next one) |
+| Home / End | The first / the last item |
+| ↵ / Space | Open the focused card's monitor; open or close a stack |
+| + or = / − | Zoom in / out one step (× 1.15) about the centre; the level is announced |
+| 0 | Fit (and auto-Fit is back on) |
+| esc | With the monitor panel open: close it, and focus returns to the card that opened it |
 
 **Browser keys (§6.14; the Browser tab and the dock).** Scoped to a browser that has the keyboard — its page, its address bar or one of its
 buttons — and nowhere else; outside it every key keeps its app meaning.

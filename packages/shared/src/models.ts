@@ -667,10 +667,17 @@ export interface AppSettings {
   remotePort?: number;             // default REMOTE_DEFAULT_PORT (7845); the app falls back to an ephemeral port when it is taken (§2.2)
   notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
   agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
+  graphMouseWheel?: GraphMouseWheel;   // default 'zoom' (undefined reads as 'zoom'): what a plain mouse-wheel notch does on the Agents graph (DESIGN §6.1)
 }
 
 /** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */
 export type AgentsViewKind = 'graph' | 'office' | 'list';
+
+/**
+ * Settings › Appearance › Mouse wheel (DESIGN §6.1 "Live graph", Zoom): with 'zoom' a plain mouse-wheel notch zooms the Agents graph
+ * about the pointer; with 'scroll' it pans, as a trackpad's two-finger scroll always does. ⌘ / Ctrl + wheel and a pinch zoom either way.
+ */
+export type GraphMouseWheel = 'zoom' | 'scroll';
 
 // ---- remote control (docs/REMOTE.md) ----
 // These live here rather than in `packages/protocol` because both the wire contract and the desktop's own `remote` IPC group need

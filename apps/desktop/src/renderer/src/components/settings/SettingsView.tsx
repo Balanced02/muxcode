@@ -3,12 +3,12 @@
 // defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · browser ·
 // notifications (DESIGN §6.16, settings.notifications) ·
 // remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance (theme, text size,
-// the Agents tab's default view) ·
+// the Agents tab's default view, what the mouse wheel does on its graph) ·
 // about (version, data folder) + re-run setup.
 
 import { FolderOpen, FolderPlus, RefreshCw, RotateCcw, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { AgentsViewKind, AppSettings, PermissionMode } from '@shared/models';
+import type { AgentsViewKind, AppSettings, GraphMouseWheel, PermissionMode } from '@shared/models';
 import { CHROME_EXTENSION_URL } from '@shared/chrome';
 import { ALL_MODES, DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { DEFAULT_UI_SCALE, ZOOM_STEPS, zoomPercent } from '@shared/zoom';
@@ -190,6 +190,20 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
             description="What a session's Agents tab opens with. Graph shows phases and live monitors; Office is the 3D night-shift room; List is the plain list."
           >
             <AgentsViewSetting value={settings.agentsView ?? 'graph'} onChange={(v) => void updateSettings({ agentsView: v })} />
+          </Row>
+          <Row
+            label="Mouse wheel"
+            description="On the Agents graph. Zooms: a mouse wheel zooms about the pointer, and a trackpad still scrolls. Scrolls: the wheel scrolls too. ⌘ + scroll and a pinch zoom either way."
+          >
+            <SegmentedControl<GraphMouseWheel>
+              aria-label="Mouse wheel"
+              value={settings.graphMouseWheel ?? 'zoom'}
+              onValueChange={(v) => void updateSettings({ graphMouseWheel: v })}
+              options={[
+                { value: 'zoom', label: 'Zooms' },
+                { value: 'scroll', label: 'Scrolls' },
+              ]}
+            />
           </Row>
         </Section>
 

@@ -400,6 +400,12 @@ function walk(dir) {
       scanName(rel);
       walk(abs);
     } else if (entry.isFile()) {
+      // In a linked worktree (`git worktree add`) or a submodule, `.git` is a file: git's pointer to the real repository, holding its
+      // absolute path. It is never repo content (git cannot track a `.git`), so it is skipped like the `.git` directory.
+      if (rel === '.git') {
+        skipped.push({ rel, reason: 'git pointer file' });
+        continue;
+      }
       if (gitIgnored.has(rel)) {
         skipped.push({ rel, reason: 'gitignored' });
         continue;

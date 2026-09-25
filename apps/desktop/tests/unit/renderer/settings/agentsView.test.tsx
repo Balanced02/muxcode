@@ -2,7 +2,8 @@
 // Settings › Appearance › Agents view (DESIGN §6.1 "Agents view styles"): the persisted default a session's Agents tab opens with.
 // Graph when unset; picking a view saves `agentsView`; Office is offered only when it is built and this Mac can run it, and
 // otherwise stays focusable but disabled with the reason as its tooltip and accessible text. The header toggle is the per-window
-// choice and never writes here (agentsTabViews.test.tsx).
+// choice and never writes here (agentsTabViews.test.tsx). Below it, Mouse wheel: Zooms when unset, and picking saves `graphMouseWheel`
+// (what a plain notch does on the graph, agentsGraph.test.tsx).
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '@shared/models';
@@ -60,5 +61,26 @@ describe('Settings › Agents view', () => {
     fireEvent.click(office);
     expect(api.app.updateSettings).not.toHaveBeenCalled();
     expect(within(group).getByRole('radio', { name: 'List' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('Mouse wheel reads Zooms when unset, and picking Scrolls or Zooms saves graphMouseWheel', async () => {
+    renderSettings();
+    const wheel = screen.getByRole('radiogroup', { name: 'Mouse wheel' });
+    expect(within(wheel).getByRole('radio', { name: 'Zooms' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(wheel).getByRole('radio', { name: 'Scrolls' }).getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(within(wheel).getByRole('radio', { name: 'Scrolls' }));
+    await waitFor(() => expect(api.app.updateSettings).toHaveBeenCalledWith({ graphMouseWheel: 'scroll' }));
+    await waitFor(() => expect(within(wheel).getByRole('radio', { name: 'Scrolls' }).getAttribute('aria-checked')).toBe('true'));
+    fireEvent.click(within(wheel).getByRole('radio', { name: 'Zooms' }));
+    await waitFor(() => expect(api.app.updateSettings).toHaveBeenCalledWith({ graphMouseWheel: 'zoom' }));
+    // The row says what it is for, and that a trackpad and ⌘ + scroll keep their meaning.
+    expect(screen.getByText('Mouse wheel', { selector: 'div' })).toBeTruthy();
+    expect(screen.getByText(/On the Agents graph\. Zooms: a mouse wheel zooms about the pointer, and a trackpad still scrolls\./)).toBeTruthy();
+  });
+
+  it('Mouse wheel shows a stored Scrolls', () => {
+    renderSettings({ graphMouseWheel: 'scroll' });
+    const wheel = screen.getByRole('radiogroup', { name: 'Mouse wheel' });
+    expect(within(wheel).getByRole('radio', { name: 'Scrolls' }).getAttribute('aria-checked')).toBe('true');
   });
 });

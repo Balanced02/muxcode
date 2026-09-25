@@ -103,6 +103,11 @@ export function AgentsTab({ conversationId, account, model }: AgentsTabProps) {
       setAnnouncement(text);
     }
   }, [view.scope, effective]);
+  // The Graph's zoom keys say the level they land on in the same region; the agents' next sentence waits its 2 s behind it.
+  const say = useCallback((text: string) => {
+    announced.current.at = Date.now();
+    setAnnouncement(text);
+  }, []);
 
   const onViewChange = useCallback((v: AgentsViewKind) => useAgentsViewStore.getState().setView(conversationId, v), [conversationId]);
   const onScopeChange = useCallback((key: string) => useAgentsViewStore.getState().setScope(conversationId, key), [conversationId]);
@@ -179,6 +184,7 @@ export function AgentsTab({ conversationId, account, model }: AgentsTabProps) {
           onStopAgent={onStop}
           accountAlias={account?.alias}
           model={model}
+          onAnnounce={say}
         />
       )}
       {effective !== 'list' && (

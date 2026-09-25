@@ -36,7 +36,7 @@ export const REMOTE_PAGE_LIMIT = 300;
 export const SETTINGS_FREE = [
   'theme', 'warnThresholdPct', 'idlePollMinutes', 'defaultPermissionMode', 'defaultEffort',
   'claudeInChrome', 'defaultBrowserProfileId', 'rightPanelOpen', 'offerShellAliases', 'defaultAccountId',
-  'uiScale', 'agentsView',
+  'uiScale', 'agentsView', 'graphMouseWheel',
 ] as const satisfies readonly (keyof AppSettings)[];
 
 /** These decide how permissions behave, so they are a `rules` privilege rather than a preference. */

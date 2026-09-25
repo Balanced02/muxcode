@@ -169,6 +169,8 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<AppSettings['defaultBrowserProfileId']>().toEqualTypeOf<string | undefined>();
     // the Agents tab's default view (DESIGN §6.1 "Agents view styles"); undefined reads as 'graph'
     expectTypeOf<AppSettings['agentsView']>().toEqualTypeOf<'graph' | 'office' | 'list' | undefined>();
+    // what a plain mouse-wheel notch does on the Agents graph (DESIGN §6.1, Zoom); undefined reads as 'zoom'
+    expectTypeOf<AppSettings['graphMouseWheel']>().toEqualTypeOf<'zoom' | 'scroll' | undefined>();
     expectTypeOf<LiveSessionState['browser']>().toEqualTypeOf<AgentBrowserSessionState | undefined>();
     expectTypeOf<AgentBrowserSessionState>().toEqualTypeOf<{ profileId: string; connected: boolean; sites: string[] }>();
     // context window + auto-compact (EXTRAS_SPEC Feature 1; captured from get_context_usage): both undefined when unknown

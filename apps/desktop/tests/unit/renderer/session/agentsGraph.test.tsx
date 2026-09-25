@@ -4,6 +4,9 @@
 // (a live diff from the seeded activity, the Transcript tab's agentTranscript call, Esc captured before the session sees it), the
 // per-agent Stop that only a standalone live chat agent gets, test counts only from a testSummary, no step or slot wording, and the
 // density the measured size picks (full, standard, compact, rail). The tab's size comes from a stubbed ResizeObserver. Placeholder data only (Harbor).
+// Zoom and pan (DESIGN §6.1 Zoom, the owner's Z1–Z7): real WheelEvents (⌘, Ctrl, Shift; deltaMode 0 and 1; Chromium's notch and trackpad
+// deltas, wheelDelta set on the event as Chromium would), one frame's events applied together, the zoom keys and the live region, a
+// double-click, left and middle drags, the 25–200 % range, the readout's reset, auto-Fit, reduced motion and Settings › Mouse wheel.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '@shared/models';
@@ -14,6 +17,8 @@ import { api } from '../../../../src/renderer/src/lib/api';
 import { useAgentsViewStore } from '../../../../src/renderer/src/state/agentsViewStore';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { useBackgroundStore } from '../../../../src/renderer/src/state/backgroundStore';
+import { zoomKey } from '../../../../src/renderer/src/components/session/agents/graph/useGraphKeyboard';
+import { ZOOM_HINT } from '../../../../src/renderer/src/components/session/agents/graph/ZoomControls';
 import { installDomShims } from './fixtures';
 
 const CONV = 'conv-agents-graph';
@@ -328,5 +333,339 @@ describe('Agents Graph', () => {
     expect(panel().getAttribute('aria-label')).toBe('Monitor: Code reviewer');
     // Too narrow for the rail beside it.
     expect(screen.queryByRole('listbox', { name: 'Agents' })).toBeNull();
+  });
+});
+
+// ---- zoom and pan -----------------------------------------------------------------------------------------------------------------
+
+const viewport = () => screen.getByTestId('graph-viewport');
+const world = () => screen.getByTestId('graph-world');
+const readout = () => screen.getByTestId('zoom-readout');
+/** The world's translate and scale, read back from its transform. */
+function view(): { x: number; y: number; z: number } {
+  const m = /translate\((-?[\d.e+-]+)px, (-?[\d.e+-]+)px\) scale\((-?[\d.e+-]+)\)/.exec(world().style.transform);
+  if (!m) throw new Error(`no transform: ${world().style.transform}`);
+  return { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) };
+}
+/** The world point under viewport point (px, py). */
+const worldAt = (v: { x: number; y: number; z: number }, px: number, py: number) => ({ x: (px - v.x) / v.z, y: (py - v.y) / v.z });
+
+type WheelInit = WheelEventInit & { wheelDeltaX?: number; wheelDeltaY?: number };
+/** A real WheelEvent on the viewport. jsdom has no wheelDelta: set it as Chromium would (wheelZoom.ts's header). */
+function wheelOn(init: WheelInit): WheelEvent {
+  const { wheelDeltaX, wheelDeltaY, ...rest } = init;
+  const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...rest });
+  if (wheelDeltaX !== undefined) Object.defineProperty(e, 'wheelDeltaX', { value: wheelDeltaX });
+  if (wheelDeltaY !== undefined) Object.defineProperty(e, 'wheelDeltaY', { value: wheelDeltaY });
+  viewport().dispatchEvent(e);
+  return e;
+}
+const nextFrame = () => act(async () => {
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+});
+/** One wheel event, then the animation frame that applies it. */
+async function wheel(init: WheelInit): Promise<WheelEvent> {
+  const e = wheelOn(init);
+  await nextFrame();
+  return e;
+}
+/** A slow mouse-wheel notch on macOS Chromium: 0.1 line × 40 px of deltaY, one raw click (120) of wheelDeltaY. */
+const NOTCH = 4.000244140625;
+const notchIn = { deltaY: -NOTCH, wheelDeltaY: 120 };
+const notchOut = { deltaY: NOTCH, wheelDeltaY: -120 };
+const announcer = () => screen.getByTestId('agents-announcer');
+
+describe('Agents Graph zoom and pan', () => {
+  it('a plain mouse-wheel notch zooms one step about the pointer, and a notch back returns (Z3, Z2)', async () => {
+    await renderGraph();
+    const v0 = view();
+    const e = await wheel({ ...notchIn, clientX: 300, clientY: 200 });
+    // Not passive: the page never scrolls under the graph.
+    expect(e.defaultPrevented).toBe(true);
+    const v1 = view();
+    expect(v1.z).toBeCloseTo(v0.z * 1.15, 5);
+    // The world point under the pointer stays under it.
+    expect(worldAt(v1, 300, 200).x).toBeCloseTo(worldAt(v0, 300, 200).x, 6);
+    expect(worldAt(v1, 300, 200).y).toBeCloseTo(worldAt(v0, 300, 200).y, 6);
+    expect(readout().textContent).toBe(`${Math.round(v1.z * 100)}%`);
+    await wheel({ ...notchOut, clientX: 300, clientY: 200 });
+    expect(view().z).toBeCloseTo(v0.z, 6);
+    // A LINE-mode notch (deltaMode 1, as Firefox sends) is a step too.
+    await wheel({ deltaMode: 1, deltaY: -3, clientX: 300, clientY: 200 });
+    expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+  });
+
+  it('⌘ + wheel and Ctrl + wheel zoom for a mouse and a trackpad; a plain trackpad scroll pans (Z1)', async () => {
+    await renderGraph();
+    const v0 = view();
+    await wheel({ ...notchIn, metaKey: true, clientX: 500, clientY: 300 });
+    expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+    await wheel({ ...notchIn, ctrlKey: true, clientX: 500, clientY: 300 });
+    expect(view().z).toBeCloseTo(v0.z * 1.15 ** 2, 5);
+    // ⌘ + a trackpad's scroll zooms exponentially: e^(−10 / 100).
+    const v1 = view();
+    await wheel({ metaKey: true, deltaY: 10, wheelDeltaY: -30, clientX: 500, clientY: 300 });
+    expect(view().z).toBeCloseTo(v1.z * Math.exp(-0.1), 5);
+    // A plain two-finger scroll pans, both axes, and never zooms.
+    const v2 = view();
+    await wheel({ deltaX: 5, deltaY: 12, wheelDeltaX: -15, wheelDeltaY: -36 });
+    expect(view().z).toBe(v2.z);
+    expect(view().x).toBeCloseTo(v2.x - 5, 6);
+    expect(view().y).toBeCloseTo(v2.y - 12, 6);
+  });
+
+  it('a pinch (Ctrl, small fractional deltas) follows the fingers; one huge event is clamped (Z1, Z2)', async () => {
+    await renderGraph();
+    const v0 = view();
+    await wheel({ ctrlKey: true, deltaY: -2.5, clientX: 400, clientY: 250 });
+    expect(view().z).toBeCloseTo(v0.z * Math.exp(0.025), 5);
+    const v1 = view();
+    await wheel({ ctrlKey: true, deltaY: -400, clientX: 400, clientY: 250 });
+    expect(view().z).toBeCloseTo(v1.z * Math.exp(0.3), 5);
+    expect(worldAt(view(), 400, 250).x).toBeCloseTo(worldAt(v1, 400, 250).x, 6);
+  });
+
+  it('at a 110 % UI scale a notch (wheelDeltaY 109, as Electron 44 reports it) is still one step, and a pinch keeps pace', async () => {
+    useAppStore.setState({ settings: { agentsView: 'graph', uiScale: 1.1 } as AppSettings });
+    await renderGraph();
+    const v0 = view();
+    await wheel({ deltaY: -3.6365855035654957, wheelDeltaY: 109, clientX: 300, clientY: 200 });
+    expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+    // Blink divided the pinch's deltaY by 1.1; it is multiplied back.
+    const v1 = view();
+    await wheel({ ctrlKey: true, deltaY: -2.5 / 1.1, clientX: 300, clientY: 200 });
+    expect(view().z).toBeCloseTo(v1.z * Math.exp(0.025), 5);
+  });
+
+  it('one animation frame applies all its wheel events at once', async () => {
+    await renderGraph();
+    const v0 = view();
+    // Frames run when this test says so.
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => frames.push(cb));
+    act(() => {
+      for (let i = 0; i < 3; i++) wheelOn({ ...notchIn, metaKey: true, clientX: 400, clientY: 250 });
+    });
+    // Three events asked for one frame, and nothing moved before it (act has flushed any render they caused)...
+    expect(raf).toHaveBeenCalledTimes(1);
+    expect(view()).toEqual(v0);
+    act(() => frames.splice(0).forEach((cb) => cb(performance.now())));
+    // ...which applies all three steps in one go.
+    expect(view().z).toBeCloseTo(v0.z * 1.15 ** 3, 5);
+    // The next event asks for the next frame.
+    act(() => {
+      wheelOn({ ...notchOut, metaKey: true, clientX: 400, clientY: 250 });
+    });
+    expect(raf).toHaveBeenCalledTimes(2);
+    act(() => frames.splice(0).forEach((cb) => cb(performance.now())));
+    expect(view().z).toBeCloseTo(v0.z * 1.15 ** 2, 5);
+  });
+
+  it('a notch-shaped event straight after trackpad input is the trackpad\'s momentum: it pans', async () => {
+    await renderGraph();
+    const v0 = view();
+    wheelOn({ deltaX: 1, deltaY: 6, wheelDeltaX: -3, wheelDeltaY: -18 });
+    await wheel({ ...notchOut });
+    expect(view().z).toBe(v0.z);
+    expect(view().y).toBeCloseTo(v0.y - 6 - NOTCH, 6);
+  });
+
+  it('Shift + wheel pans sideways, whatever the setting (Z3)', async () => {
+    await renderGraph();
+    const v0 = view();
+    // macOS turns Shift + a wheel into deltaX...
+    await wheel({ shiftKey: true, deltaX: NOTCH, wheelDeltaX: -120 });
+    expect(view()).toEqual({ ...v0, x: v0.x - NOTCH });
+    // ...while a trackpad's vertical scroll keeps deltaY: still sideways, and never a zoom.
+    await wheel({ shiftKey: true, deltaY: 6, wheelDeltaY: -18 });
+    expect(view().y).toBe(v0.y);
+    expect(view().x).toBeCloseTo(v0.x - NOTCH - 6, 6);
+    // A LINE is 40 px.
+    await wheel({ shiftKey: true, deltaMode: 1, deltaY: 3 });
+    expect(view().x).toBeCloseTo(v0.x - NOTCH - 6 - 120, 6);
+    expect(view().z).toBe(v0.z);
+  });
+
+  it('with Settings › Mouse wheel "Scrolls" a plain notch pans (lines in px), and ⌘ + wheel still zooms', async () => {
+    useAppStore.setState({ settings: { agentsView: 'graph', graphMouseWheel: 'scroll' } as AppSettings });
+    await renderGraph();
+    const v0 = view();
+    await wheel({ ...notchOut });
+    expect(view().z).toBe(v0.z);
+    expect(view().y).toBeCloseTo(v0.y - NOTCH, 6);
+    await wheel({ deltaMode: 1, deltaY: 3 });
+    expect(view().y).toBeCloseTo(v0.y - NOTCH - 120, 6);
+    await wheel({ ...notchIn, metaKey: true, clientX: 400, clientY: 250 });
+    expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+  });
+
+  it('+ = - zoom and 0 fits while focus is inside the graph, said in the live region; ⌘+ ⌘− ⌘0 stay the app\'s (Z4)', async () => {
+    await renderGraph();
+    const lead = screen.getByTestId('lead-node');
+    lead.focus();
+    const v0 = view();
+    expect(fireEvent.keyDown(lead, { key: '+' })).toBe(false);
+    expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+    expect(announcer().textContent).toBe(`Zoom ${Math.round(v0.z * 1.15 * 100)}%`);
+    fireEvent.keyDown(lead, { key: '=' });
+    expect(view().z).toBeCloseTo(v0.z * 1.15 ** 2, 5);
+    fireEvent.keyDown(lead, { key: '-' });
+    expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+    // The keys zoom about the centre, and focus stays where it was.
+    expect(document.activeElement).toBe(lead);
+
+    const before = view();
+    for (const key of ['+', '=', '-', '0']) {
+      expect(fireEvent.keyDown(lead, { key, metaKey: true })).toBe(true);
+      expect(fireEvent.keyDown(lead, { key, ctrlKey: true })).toBe(true);
+    }
+    expect(view()).toEqual(before);
+
+    fireEvent.keyDown(lead, { key: '0' });
+    expect(view()).toEqual(v0);
+    expect(announcer().textContent).toBe(`Zoom to fit, ${Math.round(v0.z * 100)}%`);
+    // From the zoom bar too: it is inside the graph's viewport.
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Zoom in' }), { key: '-' });
+    expect(view().z).toBeCloseTo(v0.z / 1.15, 5);
+    // The arrows still rove.
+    fireEvent.keyDown(lead, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(card('Schedule writer'));
+  });
+
+  it('never takes + or 0 from a text field', () => {
+    const input = document.createElement('input');
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    const box = document.createElement('span');
+    box.setAttribute('role', 'textbox');
+    for (const target of [input, editable, box]) {
+      expect(zoomKey({ key: '+', metaKey: false, ctrlKey: false, altKey: false, target })).toBeUndefined();
+      expect(zoomKey({ key: '0', metaKey: false, ctrlKey: false, altKey: false, target })).toBeUndefined();
+    }
+    expect(zoomKey({ key: '+', metaKey: false, ctrlKey: false, altKey: false, target: document.createElement('button') })).toBe('in');
+  });
+
+  it('a double-click on empty canvas zooms in a step about the point, ⌥ out; on a card or the zoom bar it does not (Z5)', async () => {
+    await renderGraph();
+    const v0 = view();
+    fireEvent.doubleClick(viewport(), { clientX: 600, clientY: 300 });
+    const v1 = view();
+    expect(v1.z).toBeCloseTo(v0.z * 1.15, 5);
+    expect(worldAt(v1, 600, 300).x).toBeCloseTo(worldAt(v0, 600, 300).x, 6);
+    expect(worldAt(v1, 600, 300).y).toBeCloseTo(worldAt(v0, 600, 300).y, 6);
+    // Empty space inside the world is canvas too.
+    fireEvent.doubleClick(world(), { clientX: 600, clientY: 300 });
+    expect(view().z).toBeCloseTo(v0.z * 1.15 ** 2, 5);
+    fireEvent.doubleClick(viewport(), { clientX: 600, clientY: 300, altKey: true });
+    expect(view().z).toBeCloseTo(v0.z * 1.15, 5);
+
+    const at = view();
+    fireEvent.doubleClick(card('Code reviewer'), { clientX: 600, clientY: 300 });
+    fireEvent.doubleClick(screen.getByTestId('lead-node'), { clientX: 100, clientY: 300 });
+    fireEvent.doubleClick(screen.getByTestId('zoom-controls'), { clientX: 1300, clientY: 700 });
+    expect(view()).toEqual(at);
+  });
+
+  it('left-drag on empty canvas and middle-drag from anywhere pan; neither can start a text selection (Z5)', async () => {
+    await renderGraph();
+    const vp = viewport();
+    const v0 = view();
+    // The default is prevented: no text selection, no middle-click autoscroll.
+    expect(fireEvent.pointerDown(vp, { button: 0, pointerId: 1, clientX: 100, clientY: 100 })).toBe(false);
+    fireEvent.pointerMove(vp, { pointerId: 1, clientX: 140, clientY: 90 });
+    fireEvent.pointerUp(vp, { pointerId: 1 });
+    expect(view()).toEqual({ ...v0, x: v0.x + 40, y: v0.y - 10 });
+
+    // A left-drag from a card is the card's.
+    const reviewer = card('Code reviewer');
+    expect(fireEvent.pointerDown(reviewer, { button: 0, pointerId: 2, clientX: 300, clientY: 300 })).toBe(true);
+    fireEvent.pointerMove(vp, { pointerId: 2, clientX: 360, clientY: 300 });
+    fireEvent.pointerUp(vp, { pointerId: 2 });
+    expect(view()).toEqual({ ...v0, x: v0.x + 40, y: v0.y - 10 });
+
+    // A middle-drag pans even from a card.
+    expect(fireEvent.pointerDown(reviewer, { button: 1, pointerId: 3, clientX: 300, clientY: 300 })).toBe(false);
+    fireEvent.pointerMove(vp, { pointerId: 3, clientX: 330, clientY: 320 });
+    fireEvent.pointerUp(vp, { pointerId: 3 });
+    expect(view()).toEqual({ ...v0, x: v0.x + 70, y: v0.y + 10 });
+    // The right button is not a drag.
+    expect(fireEvent.pointerDown(vp, { button: 2, pointerId: 4, clientX: 300, clientY: 300 })).toBe(true);
+    fireEvent.pointerMove(vp, { pointerId: 4, clientX: 400, clientY: 400 });
+    expect(view()).toEqual({ ...v0, x: v0.x + 70, y: v0.y + 10 });
+    expect(vp.className).toContain('select-none');
+  });
+
+  it('zooms from 25 % to 200 %; the readout goes back to 100 % about the centre and names the gestures (Z6)', async () => {
+    await renderGraph();
+    const lead = screen.getByTestId('lead-node');
+    for (let i = 0; i < 20; i++) fireEvent.keyDown(lead, { key: '-' });
+    expect(readout().textContent).toBe('25%');
+    expect(screen.getByRole('button', { name: 'Zoom out' }).hasAttribute('disabled')).toBe(true);
+    for (let i = 0; i < 20; i++) await wheel({ ...notchIn, metaKey: true, clientX: 400, clientY: 250 });
+    expect(readout().textContent).toBe('200%');
+    expect(screen.getByRole('button', { name: 'Zoom in' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: 'Zoom out' }).hasAttribute('disabled')).toBe(false);
+
+    const v1 = view();
+    const cx = size.width / 2;
+    const cy = parseFloat(viewport().style.height) / 2;
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom 200%, reset to 100%' }));
+    const v2 = view();
+    expect(v2.z).toBe(1);
+    expect(worldAt(v2, cx, cy).x).toBeCloseTo(worldAt(v1, cx, cy).x, 6);
+    expect(worldAt(v2, cx, cy).y).toBeCloseTo(worldAt(v1, cx, cy).y, 6);
+    expect(readout().textContent).toBe('100%');
+    expect(ZOOM_HINT).toContain('⌘ + scroll or pinch to zoom · drag to pan');
+    fireEvent.focus(readout());
+    expect((await screen.findByRole('tooltip')).textContent).toContain(ZOOM_HINT);
+  });
+
+  it('a user zoom stops auto-Fit; 0 (or Fit) brings it back (Z7)', async () => {
+    await renderGraph();
+    const lead = screen.getByTestId('lead-node');
+    const fit0 = view();
+    fireEvent.keyDown(lead, { key: '+' });
+    const zoomed = view();
+    // The world grows (the done stack opens): auto-Fit would re-fit it, but the user has zoomed.
+    fireEvent.click(screen.getByRole('button', { name: '2 done, show them' }));
+    expect(view()).toEqual(zoomed);
+    fireEvent.keyDown(lead, { key: '0' });
+    const refit = view();
+    expect(refit).not.toEqual(zoomed);
+    // Fit is auto-Fit again: folding the stack re-fits to the first picture.
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 2 done' }));
+    expect(view()).toEqual(fit0);
+    // A double-click and a wheel zoom stop it too.
+    fireEvent.doubleClick(viewport(), { clientX: 600, clientY: 300 });
+    const dbl = view();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 done' }));
+    expect(view()).toEqual(dbl);
+  });
+
+  it('eases a key or button zoom over 160 ms, never a wheel, and nothing under reduced motion (Z7)', async () => {
+    await renderGraph();
+    const lead = screen.getByTestId('lead-node');
+    fireEvent.keyDown(lead, { key: '+' });
+    expect(world().style.transition).toBe('transform 160ms ease-out');
+    await wheel({ ...notchIn, clientX: 300, clientY: 200 });
+    expect(world().style.transition).toBe('none');
+    cleanup();
+
+    const had = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (q: string) => ({ matches: q.includes('reduce'), media: q, addEventListener() {}, removeEventListener() {} }),
+    });
+    try {
+      await renderGraph();
+      fireEvent.keyDown(screen.getByTestId('lead-node'), { key: '+' });
+      expect(world().style.transition).toBe('none');
+      fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+      fireEvent.doubleClick(viewport(), { clientX: 600, clientY: 300 });
+      expect(world().style.transition).toBe('none');
+    } finally {
+      if (had) Object.defineProperty(window, 'matchMedia', had);
+      else delete (window as { matchMedia?: unknown }).matchMedia;
+    }
   });
 });

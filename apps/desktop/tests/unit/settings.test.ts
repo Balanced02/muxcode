@@ -22,6 +22,8 @@ describe('settings defaults (§5.1c)', () => {
       notifications: { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' },
       // The Agents tab opens on the phase graph (DESIGN §6.1 "Agents view styles").
       agentsView: 'graph',
+      // A plain mouse-wheel notch zooms the graph; a trackpad still pans (DESIGN §6.1, Zoom).
+      graphMouseWheel: 'zoom',
     });
     expect(d.notifications).toEqual(NOTIFICATION_DEFAULTS);
     expect('defaultAccountId' in d).toBe(false);
@@ -143,6 +145,17 @@ describe('settings defaults (§5.1c)', () => {
     }
     const set = migrateSettings({ agentsView: 'list' }, d);
     expect(migrateSettings({ ...set, agentsView: undefined }, d).agentsView).toBe('graph');
+  });
+
+  it('graphMouseWheel (DESIGN §6.1 Zoom): zoom or scroll; default zoom; anything else falls back; undefined clears it to zoom', () => {
+    const d = defaultSettings(HOME, () => false);
+    expect(d.graphMouseWheel).toBe('zoom');
+    for (const v of ['zoom', 'scroll'] as const) expect(migrateSettings({ graphMouseWheel: v }, d).graphMouseWheel).toBe(v);
+    for (const bad of ['Zoom', 'pan', 'scrolls', '', 0, false, null, {}, ['scroll']]) {
+      expect(migrateSettings({ graphMouseWheel: bad }, d).graphMouseWheel).toBe('zoom');
+    }
+    const set = migrateSettings({ graphMouseWheel: 'scroll' }, d);
+    expect(migrateSettings({ ...set, graphMouseWheel: undefined }, d).graphMouseWheel).toBe('zoom');
   });
 
   it('claudeInChrome (TF 5.13): a boolean, default false, clearable', () => {

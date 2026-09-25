@@ -67,8 +67,13 @@ export const STANDARD_MIN_SCALE = 0.8;
 export const MAX_LANES = 4;
 /** Fit never goes below this: the view pans instead. */
 export const MIN_FIT_SCALE = 0.75;
-export const ZOOM_MIN = 0.5;
-export const ZOOM_MAX = 1.5;
+/**
+ * The user's zoom range (the wheel, a pinch, the keys, the buttons): 25 % shows a crowded workflow whole, 200 % makes a mini monitor
+ * readable. Deliberately apart from the density thresholds above: Fit picks full, standard, compact or rail from those alone, so
+ * widening this range never changes what Fit shows.
+ */
+export const ZOOM_MIN = 0.25;
+export const ZOOM_MAX = 2;
 /** Queued ghosts shown in a column before the rest fold into "+N queued". */
 export const QUEUED_SHOWN = 3;
 /** A column's done nodes fold by default when there are this many and the column (or scope) is busy. */
@@ -380,6 +385,7 @@ export function fitZoom(layout: GraphLayout): number {
   return layout.density === 'rail' ? 1 : Math.max(MIN_FIT_SCALE, Math.min(1, layout.fitScale));
 }
 
+/** The user zoom clamped to ZOOM_MIN–ZOOM_MAX. Fit does not go through it (fitZoom). */
 export function clampZoom(z: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
 }
