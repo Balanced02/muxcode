@@ -495,9 +495,20 @@ export function assistantReply(page: Page, text: string | RegExp): Locator {
   return page.getByTestId('assistant-turn').filter({ hasText: text });
 }
 
-/** Waits until the session is idle again (no Stop button in the composer). */
+/**
+ * Waits until the session is idle again: the composer shows no Stop button, and still shows none twice more over the next 300 ms. One
+ * look is not enough: every agent browser call MuxCode allows by itself goes through `requires_action` and back to `running` (the CLI
+ * reports `requires_action` when it asks), which hides the Stop button for a moment mid-turn — a single look could land in that gap and
+ * take a running turn for an idle one (journey 20 step 12c then saw "Claude is using it" 10 s after "idle", the turn still running).
+ */
 export async function waitIdle(page: Page, timeout = 20_000): Promise<void> {
-  await expect(page.getByTestId('composer').getByRole('button', { name: 'Stop' })).toHaveCount(0, { timeout });
+  const stop = page.getByTestId('composer').getByRole('button', { name: 'Stop' });
+  await expect(async () => {
+    for (let i = 0; i < 3; i++) {
+      if (i) await page.waitForTimeout(150);
+      expect(await stop.count()).toBe(0);
+    }
+  }).toPass({ timeout, intervals: [50, 100, 250] });
 }
 
 export function sidebarRow(page: Page, title: string | RegExp): Locator {

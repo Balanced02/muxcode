@@ -22,7 +22,9 @@ import {
   CURSOR_PROBE, DEVICE_PIXEL_RATIO, FAVICON_LINKS, FOCUSED_SELECT_PROBE, SELECT_APPLY, SELECT_DESCRIBE, SELECT_PROBE, VISIBILITY_STATE,
 } from '../../../../src/main/browser/pageScripts';
 import { JsonStore } from '../../../../src/main/store/jsonStore';
-import { BACKGROUND_AFTER_MS, REASSERT_AFTER_MS, type CdpLike } from '../../../../src/main/browser/TabDriver';
+import {
+  BACKGROUND_AFTER_MS, CAST_COMMIT_RESTART_MS, CAST_WATCHDOG_MAX, CAST_WATCHDOG_MS, REASSERT_AFTER_MS, type CdpLike,
+} from '../../../../src/main/browser/TabDriver';
 import { makeTempDir } from '../../../fixtures/home.mjs';
 
 const CHROME: ChromeInstall = { found: true, appPath: '/Applications/Google Chrome.app', executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', version: '152.0.7977.83' };
@@ -1352,6 +1354,157 @@ describe('the in-app browser: frames (D4)', () => {
   });
 });
 
+describe('the in-app browser: a cast that goes silent (the cast watchdog, TF 5.14 [E])', () => {
+  const count = (cdp: FakeCdp, method: string) => cdp.methods().filter((m) => m === method).length;
+  const wire = (cdp: FakeCdp) => ({ shots: count(cdp, 'Page.captureScreenshot'), stops: count(cdp, 'Page.stopScreencast'), starts: count(cdp, 'Page.startScreencast') });
+  /** Watching one tab at a size, its cast started and alive (one frame came). */
+  const casting = async () => {
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    await until(() => expect(count(cdp, 'Page.startScreencast')).toBe(1));
+    return { r, page, cdp };
+  };
+  const commit = (cdp: FakeCdp, url = 'https://harbor.example.com/latency') => cdp.emit('Page.frameNavigated', { frame: { id: 'main', loaderId: `L${url.length}`, url } });
+
+  it('no cast frame 250 ms after the owner\'s input: one screenshot, then the cast is started again; a frame in time stands it down', async () => {
+    const { r, page, cdp } = await casting();
+    cdp.frame();
+    await sleep(250);   // past the prime: the cast sent a frame
+    const at = wire(cdp);
+    expect(at.shots).toBe(0);
+
+    // The page repaints after the press: nothing to do.
+    r.down(page, 300, 300);
+    r.up(page, 300, 300);
+    await sleep(CAST_WATCHDOG_MS / 2);
+    cdp.frame();
+    await sleep(CAST_WATCHDOG_MS + 100);
+    expect(wire(cdp)).toEqual(at);
+
+    // A press after which nothing comes: not before 250 ms, then a screenshot as a frame, THEN stop and start at the same box.
+    const drawn = r.frames.length;
+    r.down(page, 300, 300);
+    r.up(page, 300, 300);
+    await sleep(CAST_WATCHDOG_MS - 80);
+    expect(wire(cdp)).toEqual(at);
+    await until(() => expect(wire(cdp)).toEqual({ shots: at.shots + 1, stops: at.stops + 1, starts: at.starts + 1 }));
+    const order = cdp.methods().filter((m) => m === 'Page.captureScreenshot' || m.endsWith('Screencast'));
+    expect(order.slice(-3)).toEqual(['Page.captureScreenshot', 'Page.stopScreencast', 'Page.startScreencast']);
+    expect(cdp.of('Page.startScreencast').at(-1)).toEqual(cdp.of('Page.startScreencast')[0]);
+    await until(() => expect(r.frames.length).toBe(drawn + 1));   // the screenshot, drawn at once
+    // No prime of its own after the restart: the screenshot was just taken.
+    await sleep(300);
+    expect(wire(cdp).shots).toBe(at.shots + 1);
+  });
+
+  it('keys, the wheel and the toolbar arm it too; a moving pointer does not', async () => {
+    const { r, page, cdp } = await casting();
+    cdp.frame();
+    await sleep(250);
+    let at = wire(cdp);
+    r.input(page, { kind: 'mouse', type: 'move', x: 10, y: 10, button: 'none', buttons: 0, clickCount: 0, modifiers: 0 });
+    await sleep(CAST_WATCHDOG_MS + 150);
+    expect(wire(cdp)).toEqual(at);
+    r.input(page, { kind: 'key', type: 'down', key: 'a', code: 'KeyA', keyCode: 65, text: 'a', location: 0, repeat: false, modifiers: 0 });
+    await until(() => expect(wire(cdp).starts).toBe(at.starts + 1));
+    cdp.frame();   // the restart's first frame: alive again
+    at = wire(cdp);
+    r.input(page, { kind: 'wheel', x: 10, y: 10, deltaX: 0, deltaY: 120, modifiers: 0 });
+    await until(() => expect(wire(cdp).starts).toBe(at.starts + 1));
+    cdp.frame();
+    at = wire(cdp);
+    await r.browser.navigate(r.conv, page.targetId, { kind: 'reload' });
+    await until(() => expect(wire(cdp).starts).toBe(at.starts + 1));
+  });
+
+  it('gives up after CAST_WATCHDOG_MAX restarts that bring no frame, and starts again once a frame came', async () => {
+    const { r, page, cdp } = await casting();
+    cdp.frame();
+    await sleep(250);
+    const at = wire(cdp);
+    for (let i = 1; i <= CAST_WATCHDOG_MAX; i += 1) {
+      r.down(page);
+      r.up(page);
+      await until(() => expect(wire(cdp).starts).toBe(at.starts + i));
+    }
+    r.down(page);
+    r.up(page);
+    await sleep(CAST_WATCHDOG_MS + 200);
+    expect(wire(cdp)).toEqual({ shots: at.shots + CAST_WATCHDOG_MAX, stops: at.stops + CAST_WATCHDOG_MAX, starts: at.starts + CAST_WATCHDOG_MAX });
+    cdp.frame();
+    r.down(page);
+    r.up(page);
+    await until(() => expect(wire(cdp).starts).toBe(at.starts + CAST_WATCHDOG_MAX + 1));
+  });
+
+  it('never revives a crashed tab, and waits for an agent screenshot of the tab to end before taking its own', async () => {
+    const { r, page, cdp } = await casting();
+    cdp.frame();
+    await sleep(250);
+    let at = wire(cdp);
+
+    // An agent screenshot runs across the moment the watchdog fires: no screenshot of ours overlaps it; after it, the revival.
+    let finish!: () => void;
+    const shot = r.session.agentScreenshot(page as unknown as Page, () => new Promise<void>((res) => { finish = res; }));
+    await until(() => expect(r.session.isShooting(page as unknown as Page)).toBe(true));
+    r.down(page);
+    r.up(page);
+    await sleep(CAST_WATCHDOG_MS + 150);
+    expect(wire(cdp)).toEqual(at);
+    finish();
+    await shot;
+    await until(() => expect(wire(cdp)).toEqual({ shots: at.shots + 1, stops: at.stops + 1, starts: at.starts + 1 }));
+    cdp.frame();
+
+    // Crashed: its view says so; no screenshot and no start go to the dead renderer.
+    cdp.emit('Inspector.targetCrashed', {});
+    await until(() => expect(r.view().tabs[0]!.crashed).toBe(true));
+    at = wire(cdp);
+    await r.browser.navigate(r.conv, page.targetId, { kind: 'back' });
+    r.down(page);
+    r.up(page);
+    await sleep(CAST_WATCHDOG_MS + 200);
+    expect(wire(cdp)).toEqual(at);
+  });
+
+  it('a main-frame commit right after the cast (re)started, before its first frame, restarts it at once; later ones are the watchdog\'s', async () => {
+    const { cdp } = await casting();
+    // The cast just started and has sent nothing: the commit restarts it (no screenshot).
+    commit(cdp);
+    await until(() => expect(wire(cdp)).toMatchObject({ stops: 1, starts: 2 }));
+    expect(wire(cdp).shots).toBe(0);
+    expect(cdp.of('Page.startScreencast')[1]).toEqual(cdp.of('Page.startScreencast')[0]);
+    // A frame since that start: the next commit restarts nothing, and a frame after it keeps the watchdog quiet.
+    cdp.frame();
+    let at = wire(cdp);
+    commit(cdp, 'https://harbor.example.com/tides');
+    await sleep(CAST_WATCHDOG_MS / 2);
+    cdp.frame();
+    await sleep(CAST_WATCHDOG_MS + 100);
+    expect(wire(cdp)).toEqual(at);
+    // A commit after which nothing comes: the watchdog's screenshot and restart.
+    commit(cdp, 'https://harbor.example.com/moorings');
+    await until(() => expect(wire(cdp)).toEqual({ shots: at.shots + 1, stops: at.stops + 1, starts: at.starts + 1 }));
+    // A same-document navigation commits nothing.
+    cdp.frame();
+    at = wire(cdp);
+    cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: 'https://harbor.example.com/moorings#b' });
+    await sleep(CAST_WATCHDOG_MS + 150);
+    expect(wire(cdp)).toEqual(at);
+    // A start long enough before the commit is not the one it silences: no restart at the commit (the prime's screenshot aside).
+    const r2 = await casting();
+    await sleep(CAST_COMMIT_RESTART_MS + 50);
+    const before = wire(r2.cdp);
+    commit(r2.cdp);
+    await sleep(CAST_WATCHDOG_MS / 2);
+    expect(wire(r2.cdp)).toEqual(before);
+  });
+});
+
 describe('the in-app browser: following the agent (D6, D7, C11)', () => {
   it('follows the agent\'s tab by default; the owner picking a tab or clicking stops it, moves do not; Follow Claude jumps back', async () => {
     const r = await inApp();
@@ -2042,7 +2195,10 @@ describe('the in-app browser: the page\'s connection and crashes (M3, M4)', () =
     await until(() => expect(r.views.at(-1)!.tabs[0]!.crashed).toBeUndefined());
     await until(() => expect(fresh.of('Page.startScreencast')).toHaveLength(freshCasts + 1));
     expect(sizeWire(fresh)).toEqual(['1000x700']);   // ...and laid out at it once the page is back
-    // An ordinary navigation, with no crash before it, restarts nothing.
+    // An ordinary navigation, with no crash before it and the cast sending frames, restarts nothing (one right after a start that has
+    // sent nothing yet would: the cast watchdog's tests).
+    fresh.frame();
+    await sleep(5);
     fresh.emit('Page.frameNavigated', { frame: { id: 'main', url: 'https://harbor.example.com/tides' } });
     await sleep(50);
     expect(fresh.of('Page.startScreencast')).toHaveLength(freshCasts + 1);

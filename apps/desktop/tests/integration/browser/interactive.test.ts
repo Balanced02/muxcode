@@ -912,6 +912,86 @@ describe.skipIf(skip)('the in-app browser on the installed Chrome (headless, dis
     }
   }, 120_000);
 
+  it('a cast restarted just before its background tab navigates keeps sending frames: every press still paints (5 same-site tabs open)', async (ctx) => {
+    if (!chrome.found || chrome.tooOld) ctx.skip();
+    // Measured on Chrome 153 (TF 5.14 [E]): a tab that is not its window's front tab (every tab MuxCode makes is a background one, §5.19),
+    // whose screencast is restarted a few ms before a cross-document navigation commits, sends no frame after the commit — however the
+    // page paints — until the next Page.startScreencast. In the app (journey 20 step 14): the Browser tab mounted again (a second watch's
+    // screenshot, the tab's size, the cast restarted at its box) and the owner's address went out right after. Here the owner's navigation
+    // goes out d ms after the restart's startScreencast is answered, d = 0…5 ms three times over. Without the restart at the commit and
+    // the watchdog, 4 to 9 of these 18 went silent in each of 6 runs (all with d ≤ 4 ms; a navigation 10 ms or more after the start never
+    // did, TF 5.14).
+    let afterStart: (() => void) | undefined;
+    const r = await rig('Harbor silent cast', {
+      openCdp: async (context, page) => {
+        const cdp = await context.newCDPSession(page);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const send = (method: string, params?: object) => (cdp.send as any)(method, params);
+        return {
+          send: (method: string, params?: object) => {
+            const sent = send(method, params);
+            if (method === 'Page.startScreencast' && afterStart) {
+              const then = afterStart;
+              afterStart = undefined;
+              sent.then(then, then);
+            }
+            return sent;
+          },
+          on: (event: string, listener: (p: unknown) => void) => cdp.on(event as never, listener as never),
+          off: (event: string, listener: (p: unknown) => void) => cdp.off(event as never, listener as never),
+          detach: () => cdp.detach(),
+        } as CdpLike;
+      },
+    });
+    try {
+      const TAB = { width: 1000, height: 700, zoom: 1, dpr: 2 };
+      const DOCK = { width: 360, height: 240, zoom: 1, dpr: 2 };
+      r.browser.setViewport(r.conv, 'tab', TAB);
+      await r.browser.watch(r.conv);
+      // Five tabs of the same site first: the tab watched below is not the window's front tab.
+      for (let i = 0; i < 5; i += 1) await r.browser.openUserTab(r.conv, `${base}/?extra=${i}`);
+      const tab = await r.browser.openUserTab(r.conv, `${base}/`);
+      await vi.waitFor(() => expect(r.lastView().viewedTabId).toBe(tab.id), { timeout: 5_000 });
+      await frameAfter(r, 0);
+      const silent: string[] = [];
+      for (const d of [0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5]) {
+        await r.browser.navigate(r.conv, tab.id, { kind: 'url', input: `${base}/` });
+        await sleep(300);
+        // The dock takes the page: its size laid out and the cast restarted at its box (a frame of the page at the dock's size)…
+        r.browser.setViewport(r.conv, 'tab', null);
+        void r.browser.watch(r.conv);   // the dock's surface mounting (its size comes a few ms after its watch, as in the app)
+        await sleep(3);
+        r.browser.setViewport(r.conv, 'dock', DOCK);
+        await vi.waitFor(() => expect(r.frames.at(-1)).toMatchObject({ viewportWidth: 800, viewportHeight: 533 }), { timeout: 10_000, interval: 5 });
+        await sleep(200);
+        // …and hands it back to the Browser tab: its watch's screenshot, its size, the cast restarted at its box — and d ms after that
+        // start was answered, the owner's address.
+        const restarted = new Promise<void>((resolve) => {
+          afterStart = resolve;
+        });
+        r.browser.setViewport(r.conv, 'dock', null);
+        void r.browser.watch(r.conv);
+        await sleep(3);
+        r.browser.setViewport(r.conv, 'tab', TAB);
+        await Promise.race([restarted, sleep(10_000).then(() => Promise.reject(new Error('the Browser tab\'s return restarted no cast')))]);
+        await sleep(d);
+        await r.browser.navigate(r.conv, tab.id, { kind: 'url', input: `${base}/latency` });
+        await sleep(500);
+        let painted = 0;
+        for (let i = 0; i < 3; i += 1) {
+          const before = r.frames.length;
+          r.click(500, 350);   // the page flips its colour on every press
+          if (await frameAfter(r, before, 1_500).then(() => true, () => false)) painted += 1;
+          await sleep(150);
+        }
+        if (painted < 3) silent.push(`d=${d} ms: ${painted}/3 presses painted`);
+      }
+      expect(silent, silent.join('; ')).toEqual([]);
+    } finally {
+      await r.dispose();
+    }
+  }, 180_000);
+
   it('a certificate error is "broken" with its https address, never the lock; plain http carries no lock (M3, self-signed local server)', async (ctx) => {
     if (!chrome.found || chrome.tooOld || !httpsBase) ctx.skip();
     const r = await rig('Harbor certificate');

@@ -1924,6 +1924,27 @@ Chrome on their screen); its first run is the **A visible window** block below.
   arrive labelled with the new size (2000×1270 labelled 1000×700) [E]. Calling `startScreencast` again with a new box does not reliably
   replace a frame already encoded at the old box; stop then start does [E]. Chrome sends the next frame only after `Page.screencastFrameAck`
   (the protocol's flow control) [I]. `captureScreenshot` takes 45–55 ms [E].
+- **A cast restarted just before a commit can go silent for good** (measured 2026-09-25, Chrome 153.0.8010.53 headless: raw CDP in a
+  scratch script, then `interactive.test.ts`). A tab that is not its window's front tab — every tab after the first, since all are made
+  with `Target.createTarget {background: true}` (§5.19) — whose screencast was stopped and started again, and whose main frame then
+  commits a cross-document navigation before that start's first frame, sends **no screencast frame after the commit**, however the page
+  paints, until the next `Page.startScreencast`; the next start brings frames at once (every stalled trial), and a fresh screencast from
+  another session on the same tab gets frames meanwhile (the app's own probe, journey 20) [E]. Raw CDP, 5 other tabs, a
+  `captureScreenshot`, a size set and a stop + start, then `Page.navigate` 1–6 ms after the start answered (`frameNavigated` 4.5–17 ms
+  after it; 4.5–11 ms in the trials that stalled): stalled 10 of 12, 3 of 12 and 9 of 24 in three runs; with the other 5 tabs on another
+  site (another renderer process) 10 of 12, so sharing a renderer is not it; 1 other tab 8 of 12; **no other tab 0 of 12, and the watched
+  tab made first (the front tab) 0 of 12 and 0 of 24**; no screenshot 1 of 12 and 6 of 24; no restart (the cast running through the
+  screenshot, the size and the navigation) 0 of 12; the navigation 10–400 ms after the start 0 of 12 [E]. The main frame's
+  `Page.frameNavigated` marks it: of 120 trials without a fix, no frame followed it in any of the 18 that stalled, and at least one did
+  in all 102 others (2–10 ms after it in the 9 logged in full) [E]. There is no lifecycle `commit` event (with
+  `Page.setLifecycleEventsEnabled` the new document's first one is `init`, 0.1–0.3 ms before `frameNavigated`), and a second
+  `screencastVisibilityChanged {visible: true}` about 1 ms after `frameNavigated` comes either way, so neither tells [E]. Restarting the
+  cast on that `frameNavigated`: 0 of 12 and 0 of 24 stalled (9 of 24 without, same run); on lifecycle `init`: 0 of 12 [E]. In the app
+  (journey 20 step 14, before the fix): the Browser tab mounted again after the dock, its watch primed a screenshot, the tab's size
+  restarted the cast, the owner's address went out 1 ms after `startScreencast` answered and committed 5 ms later; the first press showed
+  only through the 200 ms prime, and the next eight got no changed frame in 3 s each [E]. The in-app test (5 same-site tabs, the dock's
+  size then the Browser tab's, the owner's address 0–5 ms after the restart, 18 trials) had 4 to 9 silent trials in each of 6 runs
+  without the fix, none in 10 runs with it [E]. Hence the restart at the commit and the cast watchdog (ARCHITECTURE §5.19a **Frames**).
 - **Background tabs in headless are visible.** Tabs made with `Target.createTarget {background: true}` — the first and second tab of a
   window, and a `newWindow` one — all report `document.visibilityState` 'visible' and `hasFocus()` true, get
   `Page.screencastVisibilityChanged {visible: true}` and stream about 60 fps on an animated page [E]. A visible window's background tab

@@ -376,6 +376,27 @@ describe('"/" command menu', () => {
     await screen.findByRole('listbox', { name: 'Commands' });
   });
 
+  it('esc never opens the menu: on a "/" draft the first key after the focus comes back fires onSelect too, and for esc it is ignored', async () => {
+    // Journey 19 once saw the menu open after esc: the focus had left the composer (the blur closes the menu), and esc came with the
+    // focus back — React fires onSelect for that first key after onKeyDown, which found the "/" draft and opened the menu again.
+    vi.spyOn(api.conversations, 'slashCommands').mockResolvedValue(LIST);
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
+    act(() => textarea().focus());
+    type('/');
+    await screen.findByRole('listbox', { name: 'Commands' });
+    act(() => textarea().blur());
+    await waitFor(() => expect(menu()).toBeNull());
+    act(() => textarea().focus());
+    fireEvent.keyDown(textarea(), { key: 'Escape' });
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(menu()).toBeNull();
+    // Any other first key after a focus still shows the command under the caret, as before.
+    act(() => textarea().blur());
+    act(() => textarea().focus());
+    fireEvent.keyDown(textarea(), { key: 'ArrowRight' });
+    await screen.findByRole('listbox', { name: 'Commands' });
+  });
+
   it('↵ on a fully typed name sends it; /model, /effort and /clear run through MuxCode', async () => {
     vi.spyOn(api.conversations, 'slashCommands').mockResolvedValue(LIST);
     const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);

@@ -196,6 +196,10 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
 
   // The draft the menu was dismissed on (esc): moving the caret doesn't bring it back, typing does.
   const slashDismissed = useRef<string | null>(null);
+  // An Esc keydown is being handled. The first key after the textarea takes the focus also fires React's onSelect, AFTER onKeyDown and
+  // in the same event: with the menus closed meanwhile (the focus had left, and the blur closes them), that onSelect reopened the "/"
+  // menu on a "/" draft — Esc, of all keys, opened it. Esc never opens a menu.
+  const escaping = useRef(false);
   const updateSlash = useCallback((text: string, caret: number, o: { typed?: boolean } = {}) => {
     if (o.typed) slashDismissed.current = null;
     const next = slashDismissed.current === text || recalledText.current === text ? null : activeSlash(text, caret);
@@ -366,6 +370,10 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       }
     }
     if (e.key === 'Escape') {
+      escaping.current = true;
+      queueMicrotask(() => {
+        escaping.current = false;
+      });
       if (mention || slash) {
         e.preventDefault();
         if (slash) slashDismissed.current = draft;
@@ -607,6 +615,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               onPaste={onPaste}
               onFocus={refreshHistory}   // messages sent from other sessions or windows meanwhile
               onSelect={(e) => {
+                if (escaping.current) return;
                 updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
                 updateSlash(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
               }}

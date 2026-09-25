@@ -67,6 +67,21 @@ export const REASSERT_AFTER_MS = 150;
 const REASSERT_MAX = 5;
 /** A screenshot put off while an agent screenshot of the tab runs is tried again after this long. */
 const SHOOTING_RETRY_MS = 50;
+/**
+ * The cast watchdog. No cast frame this long after the owner's input, or after the tab's main frame committed a new document, while the
+ * tab casts: one screenshot shows the page as it is now, and the screencast is started again. Measured on Chrome 153 (TF 5.14 [E]): a
+ * screencast (re)started a few ms before a cross-document navigation of a background tab commits sends nothing after the commit, however
+ * the page paints, until the next Page.startScreencast. A page the input does not repaint sends nothing either: that costs one screenshot
+ * and a restart, whose first frame then says the cast is alive.
+ */
+export const CAST_WATCHDOG_MS = 250;
+/** Watchdog restarts in a row with no cast frame after any of them: beyond this none until a cast frame comes (a tab Chrome won't draw). */
+export const CAST_WATCHDOG_MAX = 2;
+/**
+ * A main-frame commit this soon after the cast was (re)started, with no cast frame since the start, restarts the cast at once (TF 5.14
+ * [E]: that start is the one the commit leaves silent; frames flowing before the commit keep flowing after it).
+ */
+export const CAST_COMMIT_RESTART_MS = 1_000;
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
   return new Promise((resolve) => {
@@ -228,6 +243,12 @@ export class TabDriver {
   private casting = false;
   private castBox?: { width: number; height: number };
   private lastCastFrameAt = 0;
+  /** When Page.startScreencast last went out, and when any cast frame last arrived (a dropped one too: the cast is alive). */
+  private castStartedAt = 0;
+  private castHeardAt = 0;
+  /** The cast watchdog's timer (CAST_WATCHDOG_MS), and its restarts since the last cast frame. */
+  private castWatch?: ReturnType<typeof setTimeout>;
+  private castRevivals = 0;
   private primeTimer?: ReturnType<typeof setTimeout>;
   private captureMode: 'hidden' | 'input' | undefined;
   private captureTimer?: ReturnType<typeof setTimeout>;
@@ -412,10 +433,15 @@ export class TabDriver {
       // A new box restarts the cast: a frame already encoded at the old box can still arrive after a mere second start, and on a still
       // page nothing would replace it (TF 5.14 [E]). A fresh start sends a frame at the new box.
       if (restart) await this.cdp.send('Page.stopScreencast').catch(() => undefined);
-      await this.cdp.send('Page.startScreencast', { format: 'jpeg', quality: FRAME_QUALITY, maxWidth: box.width, maxHeight: box.height, everyNthFrame: 1 })
-        .catch(() => undefined);
+      await this.sendStart(box);
     }
     this.schedulePrime();
+  }
+
+  private sendStart(box: { width: number; height: number }): Promise<void> {
+    this.castStartedAt = this.now();
+    return this.cdp.send('Page.startScreencast', { format: 'jpeg', quality: FRAME_QUALITY, maxWidth: box.width, maxHeight: box.height, everyNthFrame: 1 })
+      .then(() => undefined, () => undefined);
   }
 
   async stopCast(): Promise<void> {
@@ -424,6 +450,9 @@ export class TabDriver {
     this.castBox = undefined;
     if (this.primeTimer) clearTimeout(this.primeTimer);
     if (this.inputWatch) clearTimeout(this.inputWatch);
+    if (this.castWatch) clearTimeout(this.castWatch);
+    this.castWatch = undefined;
+    this.castRevivals = 0;
     if (this.backgroundTimer) clearTimeout(this.backgroundTimer);
     this.backgroundTimer = undefined;
     this.exitCapture();
@@ -548,6 +577,8 @@ export class TabDriver {
     // Acked FIRST, before any other work: Chrome sends the next frame only after the ack (TF 5.14).
     void this.cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => undefined);
     if (!this.casting || this.disposed) return;
+    this.castHeardAt = this.now();   // the cast is alive (even if this frame is not drawn): the watchdog stands down
+    this.castRevivals = 0;
     // An agent screenshot of the tab runs: Chrome lays the page out at its CSS-pixel scale meanwhile, and a frame painted then shows it at
     // half its size (measured on Chrome 153, TF 5.14 [E]: 400×267 for 800×533). Not drawn; a frame is primed once the screenshot is done.
     if (this.host.shooting?.(this)) {
@@ -643,11 +674,26 @@ export class TabDriver {
     this.url = pageUrl(p.frame);
     this.worldId = undefined;   // a new document: the isolated world goes with the old one
     this.dropSelect(false);
+    const wasCrashed = this.isCrashed;
     this.recovered();   // a page again, however it came (targetReloadedAfterCrash says so too); a no-op when none crashed
+    if (!wasCrashed) this.castCommitted();   // after a crash, recovered() starts the cast again itself
     void this.refreshHistory();
     void this.refreshTitle();
     this.host.state(this);
   };
+
+  /**
+   * The main frame committed a new document while the tab casts (Page.frameNavigated: cross-document only). Measured on Chrome 153 (TF 5.14
+   * [E]): when the cast was (re)started just before the commit and had sent nothing yet, a background tab's cast can stay silent from the
+   * commit on — no frame, however the page paints, until the next startScreencast. Such a start is made again now (no screenshot: the
+   * restart's own first frame, or else the watchdog's, shows the page); whatever the cast did before, the watchdog looks at the quiet
+   * after the commit.
+   */
+  private castCommitted(): void {
+    if (!this.casting || this.disposed || this.isCrashed) return;
+    if (this.castHeardAt <= this.castStartedAt && this.now() - this.castStartedAt < CAST_COMMIT_RESTART_MS) void this.restartCast(false);
+    this.watchCast();
+  }
 
   private onSecurity = (p: { visibleSecurityState?: { securityState?: string } }): void => {
     const next = tabSecurity(p.visibleSecurityState?.securityState);
@@ -709,14 +755,54 @@ export class TabDriver {
     ]);
   }
 
-  private async restartCast(): Promise<void> {
+  /** Stops and starts the screencast at its box; then a prime `prime` ms later (none: false). */
+  private async restartCast(prime: number | false = 0): Promise<void> {
     if (!this.casting || this.disposed) return;
     await this.cdp.send('Page.stopScreencast').catch(() => undefined);
     const box = this.castBox;
     if (!this.casting || this.disposed || !box) return;
-    await this.cdp.send('Page.startScreencast', { format: 'jpeg', quality: FRAME_QUALITY, maxWidth: box.width, maxHeight: box.height, everyNthFrame: 1 })
-      .catch(() => undefined);
-    this.schedulePrime(0);
+    await this.sendStart(box);
+    if (prime !== false) this.schedulePrime(prime);
+  }
+
+  /**
+   * The cast watchdog (CAST_WATCHDOG_MS), armed by the owner's input and by a main-frame commit while the tab casts. A later arm replaces
+   * an earlier one: it is the quiet after the last of them that counts.
+   */
+  private watchCast(): void {
+    if (!this.casting || this.disposed) return;
+    const since = this.now();
+    if (this.castWatch) clearTimeout(this.castWatch);
+    this.castWatch = setTimeout(() => {
+      this.castWatch = undefined;
+      void this.reviveCast(since);
+    }, CAST_WATCHDOG_MS);
+  }
+
+  /**
+   * No cast frame since `since`: one screenshot (the prime's path: one at a time, never over an agent screenshot, a size change waits for
+   * it), then the cast is started again. At most CAST_WATCHDOG_MAX in a row without a cast frame, so it can never loop; and nothing for a
+   * tab a restart cannot bring back — a crashed one (a size or a start would reach a dead renderer; its view says it crashed), one a
+   * dialog holds (it answers nothing until it closes), a visible window's background tab (Chrome draws none) or one in capture mode
+   * (screenshots come already).
+   */
+  private async reviveCast(since: number): Promise<void> {
+    // A frame in the very millisecond of the arm is not taken as one after it: one restart too many costs nothing, a frozen page does.
+    if (!this.casting || this.disposed || this.castHeardAt > since) return;
+    if (this.isCrashed || this.host.blocked(this) || this.captureMode || this.background) return;
+    if (this.castRevivals >= CAST_WATCHDOG_MAX) return;
+    if (this.host.shooting?.(this)) {
+      // An agent screenshot of the tab runs (cast frames are dropped meanwhile, and no screenshot of ours may overlap it): after it.
+      this.castWatch ??= setTimeout(() => {
+        this.castWatch = undefined;
+        void this.reviveCast(since);
+      }, SHOOTING_RETRY_MS);
+      return;
+    }
+    this.castRevivals += 1;
+    await this.capture();
+    if (!this.casting || this.disposed || this.castHeardAt > since || this.isCrashed) return;
+    await this.restartCast(false);
   }
 
   private onWithinDocument = (p: { frameId: string; url: string }): void => {
@@ -799,6 +885,7 @@ export class TabDriver {
   private noteOwnerInput(): void {
     const now = this.now();
     this.hotUntil = now + HOT_MS;
+    this.watchCast();
     if (!this.o.visibleWindow || !this.casting || this.captureMode) return;
     // A visible window can stop casting a tab it hides (TF 5.14, Step S1): no frame soon after the owner acted → screenshots instead.
     if (this.inputWatch) clearTimeout(this.inputWatch);
@@ -1139,7 +1226,7 @@ export class TabDriver {
     if (!o.tabGone) this.releaseAll();
     this.disposed = true;
     this.queue = [];
-    for (const t of [this.primeTimer, this.captureTimer, this.inputWatch, this.reassertTimer, this.backgroundTimer]) if (t) clearTimeout(t);
+    for (const t of [this.primeTimer, this.captureTimer, this.inputWatch, this.reassertTimer, this.backgroundTimer, this.castWatch]) if (t) clearTimeout(t);
     this.captureMode = undefined;
     this.cdp.off('Page.frameStartedLoading', this.onStartedLoading);
     this.cdp.off('Page.frameStoppedLoading', this.onStoppedLoading);

@@ -144,7 +144,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
                               activity (§5.19 · §5.19a)
     browser/BrowserSession.ts one session's tabs (the agent's and the owner's), the agent's current tab, notices, prompts (§5.19 · §5.19a)
     browser/Viewer.ts         one watched session: surfaces' sizes, the viewed tab, follow, the frame throttle, cursor, icons (§5.19a)
-    browser/TabDriver.ts      one tab's own DevTools session: layout size, screencast / capture, ordered input, probes, navigation (§5.19a)
+    browser/TabDriver.ts      one tab's own DevTools session: layout size, screencast / capture / cast watchdog, ordered input, probes, navigation (§5.19a)
     browser/keys.ts           the owner's keys → Input.dispatchKeyEvent, with the Mac editing-command table (pure) (§5.19a · TF 5.14)
     browser/pageScripts.ts    the scripts run in a page: isolated-world probes, main-world clipboard events (§5.19a)
     browser/clipboard.ts      ⌘C / ⌘X / ⌘V against the Mac's clipboard, never Chrome's (§5.19a · TF 5.14)
@@ -4175,6 +4175,21 @@ tab's driver only (not Playwright's `page.screencast`); an unviewed tab's frame,
   it would map the owner's clicks wrongly.
 - A new box restarts the cast (`stopScreencast`, then `startScreencast`): a second start alone does not reliably replace a frame already
   encoded at the old box, and on a still page nothing else would.
+- **A cast that goes silent** (measured 2026-09-25, Chrome 153, TF 5.14 [E]): a cast (re)started a few ms before a cross-document
+  navigation of a tab that is not its window's front tab — every tab but the first, since all are made in the background (§5.19) — can
+  send nothing after the commit, however the page paints, until the next `startScreencast`; the page froze in the surface (journey 20
+  step 14: the Browser tab's return restarted the cast, the owner's address went out 1 ms later). Two answers in the driver:
+  - *At the commit*: a main-frame `Page.frameNavigated` (cross-document only) less than 1 s (`CAST_COMMIT_RESTART_MS`) after the cast was
+    (re)started, with no cast frame since that start, restarts the cast at once (stop, start at the same box, no screenshot). A cast whose
+    frames were flowing before a commit keeps them after it, so nothing else restarts.
+  - *The cast watchdog*, the safety net: while the tab casts, the owner's input (anything but a pointer move; the toolbar's address, Back,
+    Forward and Reload too) and every main-frame commit arm a 250 ms timer (`CAST_WATCHDOG_MS`; a later arm replaces an earlier one). No
+    cast frame by then (any cast frame counts, one dropped as stale or during an agent screenshot too) → one screenshot through the prime's
+    path (one at a time, never over an agent screenshot — then tried again 50 ms later —, and a size change waits for it), drawn at
+    once, then stop and start at the same box with no prime after. At most 2 such restarts in a row without a cast frame
+    (`CAST_WATCHDOG_MAX`), so it can never loop; none for a crashed tab (its view says so), one a JS dialog holds, a visible window's
+    background tab (Chrome draws none) or one in capture mode (screenshots come already). A page the input does not repaint costs one
+    screenshot and one restart, whose first frame stands the watchdog down.
 - **Throttle** (`Viewer.FrameThrottle`), leading and TRAILING: at most one frame per 16 ms (`FRAME_MIN_GAP_MS`, 60 fps) and 48 MB/s
   (`FRAME_BYTES_PER_S`, burst `FRAME_BURST_BYTES` 8 MB); a frame that must wait replaces an older waiting one, with one timer for the
   earliest moment it may go. The last frame is never lost, so a page that settles always shows its final state.
@@ -5073,7 +5088,9 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   never offers `/clear` (reset, new) or `/exit`. Rows show `/name` in mono, the argument hint dimmed and the description. ↑↓ move; Tab
   completes the highlighted entry to "/name "; ↵ completes it when its name or alias starts with what is typed (or it was arrowed to) and
   otherwise sends what is typed, so a fully typed name runs and "/clear" never turns into "/compact". Esc closes the menu, which then stays
-  closed until the text changes. On send, `nativeSlashAction` intercepts `/model <id>` (`sessionStore.setModel`),
+  closed until the text changes, and never opens one: the first key after the composer takes the focus also fires React's `onSelect`
+  (after `onKeyDown`), which reopened the menu on a "/" draft the blur had closed (journey 19); for an Esc it does nothing. On send,
+  `nativeSlashAction` intercepts `/model <id>` (`sessionStore.setModel`),
   `/effort <level|ultracode|default>` (`sessionStore.setEffortChoice` — the **ordered pick** of §5.8, so a typed level turns ultracode off
   exactly as dragging to that stop does, and `/effort ultracode` is that stop) and `/rename <title>` (`rename`), so the header and the stored
   session agree with the CLI; `/clear` (`/reset`, `/new`) clears the context in place (§5.8d) and `/exit` is refused with a `warn` notice
