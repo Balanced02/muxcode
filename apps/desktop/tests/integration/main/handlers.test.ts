@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, splitChannel, type CreateConversationOptions, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { AccountUsageState, LiveSessionState } from '@shared/models';
-import { commandsProbeArgs } from '../../../src/main/claude/args';
+import { commandsProbeArgs, probeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
@@ -78,6 +78,15 @@ function snapshot(dir: string): Map<string, string> {
   };
   walk(dir);
   return out;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function waitFor<T>(fn: () => T | undefined | null | false, what: string, timeoutMs = 15_000): Promise<T> {
@@ -925,6 +934,38 @@ describe('handlers', () => {
     }
     expect(JSON.parse(fs.readFileSync(path.join(userData, 'conversations.json'), 'utf8')).conversations[0].title).toBe('Carer home layout pass');
     await expect(api.conversations.create(project.id, { accountId: personal.id })).rejects.toThrow();
+  });
+
+  it('dispose ends a usage probe still running (one that came due while the windows were being asked): no CLI outlives the quit', async () => {
+    // A graph whose CLI never answers get_usage: the usage probe hangs (its own timeout is 20 s), onboarding's probes (no get_usage) do not.
+    const data = path.join(outside, 'userData-probe-at-quit');
+    fs.mkdirSync(path.join(data, 'probe'), { recursive: true });
+    const x = await createServices({
+      home: h.home, userData: data, user: USER, electron: electron(), keychain,
+      baseEnv: { ...fakeClaudeEnv(h.home, { extra: { FAKE_CLAUDE_LOG: logFile, FAKE_CLAUDE_HANG: 'get_usage' } }), SHELL: '/bin/sh' },
+      resolveBinary: async () => ({ path: FAKE_CLAUDE_BIN, version: '2.1.273', source: 'env' }),
+      gitBinaryDeps: { developerToolsInstalled: async () => true },
+      probeDir: path.join(data, 'probe'), loginDir: path.join(data, 'login'), gitWatch: () => () => {}, ptySpawn: pty.spawn, storeDebounceMs: 5,
+    });
+    try {
+      const xa = x.handlersFor('window-1');
+      const scan = await xa.setup.scan();
+      const def = scan.candidates.find((c) => c.configDir === null)!;
+      const [personal] = await xa.setup.importCandidates([{ key: def.key, alias: def.proposedAlias }]);
+      const before = readInvocationLog(logFile).length;
+      const refreshed = xa.usage.refresh(personal!.id);
+      const probe = await waitFor(() => readInvocationLog(logFile).slice(before).find((l) => JSON.stringify(l.argv) === JSON.stringify(probeArgs())),
+        'the usage probe to start');
+      await new Promise((r) => setTimeout(r, 300));             // initialize answered; get_usage hangs
+      expect(alive(probe.pid)).toBe(true);
+      const t0 = Date.now();
+      await x.dispose();
+      expect(alive(probe.pid)).toBe(false);                      // gone before dispose resolved, not 20 s later
+      expect(Date.now() - t0).toBeLessThan(8_000);
+      await refreshed;
+    } finally {
+      await x.dispose();
+    }
   });
 });
 

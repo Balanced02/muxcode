@@ -594,7 +594,8 @@ refusing — and an automatic revoke after 30 days with no handshake.
 ### 5.1 The listener
 
 `apps/desktop/src/main/remote/server.ts`: `ws` on a `node:http` server inside Electron main, no framework, on the order of 200 lines.
-It is not bound at all unless remote access is on; it is bound and unbound with that switch, closed on `before-quit`, and closed with
+It is not bound at all unless remote access is on; it is bound and unbound with that switch, closed with `bye{reason:'quit'}` once a
+quit can no longer be called off (the first `will-quit`, after every window has closed: `ARCHITECTURE.md` §5.10), and closed with
 `bye{reason:'sleep'}` on `powerMonitor 'suspend'`.
 
 The pre-handshake surface is deliberately tiny, because §1.1 and §1.3 put it in reach of anything on the network: check the remote

@@ -114,6 +114,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     paths.ts                  home/userData/probe/login dirs (honours MUXCODE_HOME, MUXCODE_USER_DATA)
     processGroup.ts           killProcessGroup(pid, signal): kill(-pid) for the CLI's and ptys' process groups
     exitWatchdog.ts           armExitWatchdog(ms): the /bin/sh that ends a quit whose Electron shutdown stalls (§5.10)
+    quitSequence.ts           createQuitSequence: the windows are asked before anything stops; the answer and stop bounds (§5.10)
     settings.ts               AppSettings defaults + tolerant migrate (§5.1c)
     store/jsonStore.ts        atomic JSON persistence (write tmp + rename), debounced
     env/shellEnv.ts           capture login-shell env once
@@ -1478,15 +1479,22 @@ export interface ProbeResult {
   usage?: GetUsageResponse;
 }
 export async function probeAccount(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
-  cwd: string; usage: boolean; timeoutMs?: number }): Promise<ProbeResult>;
+  cwd: string; usage: boolean; timeoutMs?: number; tracker?: ProbeTracker }): Promise<ProbeResult>;
 // spawn(probeArgs) -> initialize -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
+export class ProbeTracker {            // the probes one service graph has running (services.ts: usage, AccountService, ProjectCommands)
+  get closed(): boolean; get size(): number; add(p: ClaudeProcess): void; delete(p: ClaudeProcess): void;
+  close(graceMs?: number /* PROBE_STOP_GRACE_MS 1 s */): Promise<void>;   // quit (§5.10): end every probe still running, refuse new ones
+}
 ```
 Implemented behaviour (additive: `accountFromInitialize`, `modelsFromInitialize`, `DEFAULT_PROBE_TIMEOUT_MS` 20 s, `PROBE_EXIT_GRACE_MS` 3 s):
 env = `buildChildEnv(baseEnv, { configDir })`; `initialize` is sent with no payload. Never throws: an invalid `configDir`, a spawn failure, an
 early exit (the error names the exit code and the last stderr line), or the overall timeout (the process is SIGKILLed) give `ok: false`.
 When `initialize` succeeded but `get_usage` failed, `account`/`models` are kept and `ok` is false. After success stdin is closed;
 `waitForExit(3000)` sends SIGTERM at 3 s and SIGKILL 2 s later. `timeoutMs` NaN means the default; `Infinity` (or > 2^31-1 ms) means no
-overall timeout.
+overall timeout. With a `tracker` the running process is registered until it has exited; `tracker.close()` (the quit, once it can no
+longer be called off: `services.dispose()`) closes each one's stdin and sends SIGTERM, then `waitForExit(PROBE_STOP_GRACE_MS)` escalates
+to SIGTERM and SIGKILL, and a probe on a closed tracker spawns nothing (`ok: false`, "MuxCode is quitting"). A probe in flight when MuxCode
+quits never outlives it: a usage wake-up can come due while the windows are still being asked.
 
 **`list_models` enrichment (TF 5.6).** After `initialize`, the probe additionally sends the `list_models` control request
 (`{ subtype: 'list_models' }`) and MERGES any models it returns that `initialize` omitted into `ProbeResult.models` — deduped by `value`, the
@@ -1506,10 +1514,10 @@ started IN the project also runs its hooks, plugins and MCP servers. So the "/" 
 ```ts
 export interface CommandsProbeResult { ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }
 export async function probeCommands(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
-  cwd: string; addDirs: string[]; timeoutMs?: number }): Promise<CommandsProbeResult>;
+  cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: ProbeTracker }): Promise<CommandsProbeResult>;
 // spawn(commandsProbeArgs({ addDirs })) in the neutral probe folder -> initialize -> closeInput -> wait exit (kill after 3 s)
 ```
-The same process handling as `probeAccount` (shared runner: env, 20 s overall timeout, 3 s exit grace, never throws, redacted errors). The
+The same process handling as `probeAccount` (shared runner: env, 20 s overall timeout, 3 s exit grace, the tracker, never throws, redacted errors). The
 add-dir folders' `.claude/commands` and `.claude/skills` load labelled "(project)" exactly as for a session started there, while settings,
 hooks, plugins and MCP servers come from the neutral folder, and `disableAllHooks` keeps the profile's own SessionStart hooks from running.
 Not listed (a running session lists them): commands from plugins that only the project's settings enable, and MCP prompts.
@@ -2974,7 +2982,7 @@ export interface Services {
                                                                //   and unwatch its browsers (unless another window still watches),
                                                                //   close its terminals (reload / crash / destroy); idempotent
   start(): void;                                               // usage.start(), routines.start(), remote.start() (never awaited)
-  dispose(): Promise<void>;                                    // quit sequence (remote first, so every phone gets a `bye`; the dock badge is cleared), idempotent
+  dispose(): Promise<void>;                                    // quit sequence, only once the quit can no longer be called off (§5.10; remote first, so every phone gets a `bye`; the dock badge is cleared), idempotent
 }
 export async function createServices(o: CreateServicesOptions): Promise<Services>;
 export type BackfillRoutine = Pick<Routine, 'id' | 'name' | 'projectId' | 'createdAt' | 'runs'>;          // a RoutineView is one
@@ -3000,6 +3008,7 @@ baseEnv  = login-shell capture (runShellEnvCapture, 5 s) ─ fallback? → backg
 binary   = resolveBinary(settings)                        (re-resolved when claudeBinary / customBinaryPath change)
 git      = GitService{ baseEnv, gitBinary = resolveGitBinary(baseEnv.PATH) }  → files = FileService{git}, repos = RecentRepos{roots, git}
 activity = ActivityLog{ JsonStore activity.json }
+probes   = ProbeTracker   (§5.5: handed to every probe below — accounts', usage's, projectCommands' — and close()d in dispose())
 login    = LoginRunner{ binary, baseEnv, loginDir, cwd: probeDir }
 accounts = AccountService{ accounts.json, home, user, probeCwd, binary, baseEnv, settings, keychain, login, openExternal, updateSettings,
                            activity, gitInfo: git.info, discoverRepos: repos.discover }
@@ -3127,14 +3136,41 @@ walks `IPC_CHANNELS`):
   check; the page never navigates away. Renderer permission requests and checks are denied (`session.defaultSession`
   permission handlers) except `clipboard-sanitized-write`; notifications and the clipboard go through main.
 - `window-all-closed` keeps the app running on macOS; `activate` (Dock click) shows the main window or re-creates it after it was closed.
-- `before-quit` (first time): `preventDefault`, save the window state, `services.dispose()` (`usage.stop()`, release every window,
-  `Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose()])` (every agent Chrome closes),
-  `login.dispose()`, `git.dispose()`, flush the settings, conversation, activity, routine, prompt history and browser profile stores) and the window-state flush, bounded by 10 s; then `app.quit()` again.
-- `will-quit` (every window has closed: a window whose `beforeunload` refuses, as UnsavedChangesGuard does with unsaved edits, calls the
-  quit off before this, and the app stays open with nothing armed): `session.defaultSession.flushStorageData()` (the renderer's
-  localStorage is on disk now, not somewhere inside Electron's shutdown), then `armExitWatchdog(EXIT_GRACE_MS = 5 s)` (`exitWatchdog.ts`).
-  Why: past `quit`, Electron and Chromium shut down natively with no JS of ours left to run, and that shutdown waits for work running on
-  Chromium's thread-pool workers, the best-effort ones at background QoS (priority 4). While every core is busy with ordinary-priority
+- **The quit sequence** (`quitSequence.ts`, pure: `index.ts` hands it `app.quit`, the windows and the services' dispose, and wires
+  `before-quit`, `will-quit` and every window's `will-prevent-unload` to it). **Nothing stops until the quit can no longer be called off.**
+  Every way to quit runs one order in Electron 44, checked against the real binary with a scratch app logging each event: ⌘Q and the app
+  menu's Quit (role `quit` is `app.quit()`), the Dock's Quit and the quit Apple event macOS sends every app at logout, restart and
+  shutdown (`NSApp terminate:`, the same `Browser::Quit`), SIGTERM, SIGINT and SIGHUP (launchd's at shutdown), and Playwright's
+  `app.close()`. There is no update restart (no auto-updater). The order: `before-quit` → every window's `close`, then its page's
+  `beforeunload`, all windows at once → each window closes as its page agrees → the last one closed → `will-quit` → `quit`. A page that
+  refuses (UnsavedChangesGuard with unsaved edits: "Save your changes before closing?") makes its webContents emit `will-prevent-unload`,
+  and Electron calls the whole quit off there: no `will-quit`, and the next `app.quit()` starts again at `before-quit`. An `app.quit()`
+  while a quit is under way does nothing at all, not even `before-quit`; with no window open, `will-quit` follows `before-quit` at once.
+  So the veto lands after `before-quit` and before `will-quit`. (Stopping the services at `before-quit`, as the app once did, left a
+  called-off quit with a window open on sessions, terminals, the agent browser and the remote listener that were all gone.) Phases:
+  - `before-quit` (`asking`): save the window state; arm the answer bound, `QUIT_ANSWER_TIMEOUT_MS` = 5 s. A `will-prevent-unload` while
+    asking calls the quit off: back to `idle`, the bound cleared. Nothing was stopped, nothing armed, no timer is left, and the next quit
+    asks again. It is read in a microtask, after every listener: a later listener that overrides the refusal (`preventDefault`, as
+    journey 11's `afterAll` does) lets the quit go on. A window whose page agreed has closed by then, as for any window closed by hand
+    (its terminals and watches released); MuxCode itself only ever has one window. **A renderer that never answers:** Chromium goes on
+    with the close after about a second by itself, but waits forever while a debugger is attached (DevTools, Playwright), and Electron
+    only emits `unresponsive` 5 s in. When the bound runs out, the windows still open are destroyed (no `beforeunload`), which lets the
+    quit go on: a Mac shutting down never waits on a hung renderer.
+  - the first `will-quit` (`stopping`): every window has closed, so nothing can call the quit off any more. `preventDefault` (Electron
+    drops its own quit), then `services.dispose()` (`usage.stop()`, `routines.stop()`, close the graph's `ProbeTracker` (§5.5: a probe
+    still running is ended, and none starts after it: a usage wake-up can come due while the windows are being asked, and nothing else
+    stops the probe it started), release every window, `Promise.allSettled([terminals.dispose(),
+    sessions.dispose(), accounts.dispose(), agentBrowser.dispose()])` (every agent Chrome closes), `login.dispose()`, `git.dispose()`,
+    flush the settings, conversation, activity, routine, prompt history and browser profile stores) and the window-state flush, bounded
+    by `QUIT_TIMEOUT_MS` = 10 s (a stop that fails is logged); then `app.quit()` again. While stopping, a `before-quit` (a second ⌘Q, the
+    Dock's Quit) is prevented and a `will-quit` held, no window opens (`showMainWindow` returns none for `activate`, a second instance,
+    a notification click or a menu action), and a page that refuses is overridden. A quit that got this far before `whenReady` (a SIGTERM
+    at launch) leaves `whenReady` nothing to start.
+  - the final pass (`exiting`): `before-quit` goes through with no window left to ask, and its `will-quit` runs
+    `session.defaultSession.flushStorageData()` (the renderer's localStorage is on disk now, not somewhere inside Electron's shutdown),
+    then `armExitWatchdog(EXIT_GRACE_MS = 5 s)` (`exitWatchdog.ts`), once.
+  Why the watchdog: past `quit`, Electron and Chromium shut down natively with no JS of ours left to run, and that shutdown waits for
+  work running on Chromium's thread-pool workers, the best-effort ones at background QoS (priority 4). While every core is busy with ordinary-priority
   work (a build, a test suite) those get no CPU. Measured under 28 busy processes on 16 cores: the quit sequence was done in under a
   second, and the process was still running more than 60 s later with its windows long gone, its main thread waiting and six threads
   runnable at priority 4. The watchdog is a `/bin/sh` child (POSIX sh only; no stdio; env `PATH=/usr/bin:/bin` and nothing else). Its
@@ -3145,9 +3181,14 @@ walks `IPC_CHANNELS`):
   handed on, and touches nothing else MuxCode started: the CLI and ptys (stopped by `dispose()`), the agent's Chrome and a sign-in
   Chrome (which the quit leaves running) all run from their own paths, in their own process groups. Every store and the DOM storage are
   flushed before it is armed, so a kill only cuts Chromium's own shutdown work short. A quit therefore ends at most about 5 s after
-  its windows have closed. Journey 23 stalls the main thread in a `quit` listener: the watchdog ends the app about 5 s later, a setting
-  and a localStorage value written just before survive, a normal quit exits 0 with nothing killed, nothing of the app's process group is
-  left behind, and a quit called off by unsaved edits is still open 7 s later with no watchdog running.
+  its windows have closed and its services have stopped; with a hung renderer, 5 s of answer bound come first.
+  `tests/unit/main/quitSequence.test.ts` drives the sequence through a fake Electron that plays the order above. Journey 23 stalls the
+  main thread in a `quit` listener: the watchdog ends the app about 5 s later, a setting and a localStorage value written just before
+  survive, a normal quit exits 0 with nothing killed, and nothing of the app's process group is left behind. A quit called off by unsaved
+  edits (Cancel) is still open 7 s later with no watchdog running, with a second, clean window closed and the dirty one open; SIGTERM and
+  the quit Apple event (sent to that pid) are called off the same way; a turn that was streaming finishes, the session answers again and
+  the same shell still echoes. Saved, the next quit exits 0 well inside its bound, a Dock click while it stops opens no window, and no
+  CLI or shell outlives it. A renderer hung in a busy loop (Playwright attached) holds a quit for the 5 s bound, then the app exits.
 - `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only) loads the UI on the mock and builds no services and no IPC handlers; the menu still
   sends `menu` events (the renderer reads them from `window.mux.onEvent`).
 - Isolation / tests: `MUXCODE_HOME` set → no login-shell capture (the real user's rc files are not run for a temp HOME; `baseEnv` =

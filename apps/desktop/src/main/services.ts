@@ -19,7 +19,7 @@ import { PromptHistory, type PromptHistoryFile } from './prompts/PromptHistory';
 import { RoutineService, type RoutinesFile } from './routines/RoutineService';
 import { resolveClaudeBinary } from './claude/binary';
 import { systemKeychain, type KeychainProbe } from './claude/keychain';
-import { accountFromInitialize, mergeModels, modelsFromInitialize, probeAccount } from './claude/probe';
+import { accountFromInitialize, mergeModels, modelsFromInitialize, probeAccount, probeCommands, ProbeTracker } from './claude/probe';
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
 import { AttachmentStore } from './files/AttachmentStore';
@@ -279,6 +279,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
 
   // 1. dirs
   const probeCwd = o.probeDir ?? defaultProbeDir();
+  // Every probe this graph starts (usage, accounts, project commands): dispose() ends the ones still running and starts no more (§5.10).
+  const probes = new ProbeTracker();
   const loginCwd = o.loginDir ?? defaultLoginDir();
 
   // 2. settings
@@ -382,6 +384,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     home, user: o.user ?? osUser(), probeCwd, binary, baseEnv: baseEnvFn, settings, keychain: o.keychain ?? systemKeychain, login,
     openExternal: (url) => o.electron.openExternal(url), updateSettings, activity,
     gitInfo: () => git.info(), discoverRepos: () => repos.discover(),
+    probe: (p) => probeAccount({ ...p, tracker: probes }),
   });
   await accounts.load();
 
@@ -390,7 +393,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     accounts: () => accounts.list(),
     settings,
     probe: async (a) => {
-      const r = await probeAccount({ binary: binaryInfo.path, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true });
+      const r = await probeAccount({ binary: binaryInfo.path, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
       try {
         accounts.applyProbeResult(a.id, r);
       } catch {
@@ -415,6 +418,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // 11. sessions (the "/" menu lists a project's commands before its session process runs: a commands probe per profile and project, §5.5)
   const projectCommands = new ProjectCommands({
     binary: () => binaryInfo.path, baseEnv: baseEnvFn, home, probeCwd, linksDir: path.join(userData, 'command-links'),
+    probe: (p) => probeCommands({ ...p, tracker: probes }),
   });
   const toolImages = new ToolImageStore({ dir: path.join(userData, 'cache', 'tool-images') });
   void toolImages.prune();
@@ -643,13 +647,16 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         disposed = true;
         monitor.stop();
         routines.stop();
+        // A probe still running (a usage wake-up that came due while the windows were being asked) must not outlive the app, and none
+        // may start from here on (an account refresh finishing, a project's commands).
+        const probesStopped = probes.close();
         notifications?.dispose();   // the dock badge does not outlive the app
         // Before the scopes are released: every phone gets `bye{reason:'quit'}` and the socket is unbound, rather than the owner's
         // device watching a connection die without being told why (§9).
         await remote.dispose().catch((err: unknown) => console.error('[muxcode] shutting down remote control failed', err));
         await Promise.allSettled([...scopes.keys()].map((owner) => releaseOwner(owner)));
         agentActivity.dispose();
-        const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose()]);
+        const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose(), probesStopped]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
         git.dispose();

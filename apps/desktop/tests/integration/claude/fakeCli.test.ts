@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { commandsProbeArgs, probeArgs, sessionArgs } from '../../../src/main/claude/args';
 import { ClaudeProcess, ControlRequestError } from '../../../src/main/claude/ClaudeProcess';
-import { probeAccount, probeCommands } from '../../../src/main/claude/probe';
+import { probeAccount, probeCommands, ProbeTracker } from '../../../src/main/claude/probe';
 import { buildChildEnv } from '../../../src/main/env/childEnv';
 import {
   addProfile, FAKE_CLAUDE_BIN, fakeClaudeEnv, listTranscripts, makeTempHome, makeUsage, readInvocationLog, setScenario, setUsage,
@@ -156,6 +156,50 @@ describe('probeAccount', () => {
       expect(r.error).toMatch(/CLAUDE_CONFIG_DIR/);
     }
     expect(readInvocationLog(logFile)).toHaveLength(before);   // nothing was spawned
+  });
+});
+
+describe('ProbeTracker (the quit ends the probes still running: ARCHITECTURE §5.5, §5.10)', () => {
+  it('a probe on a tracker is registered while it runs and let go when it is done', async () => {
+    const tracker = new ProbeTracker();
+    const running = probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, baseEnv: baseEnv(), cwd: probeCwd, usage: true, tracker });
+    expect(tracker.size).toBe(1);
+    const r = await running;
+    expect(r.ok).toBe(true);
+    expect(tracker.size).toBe(0);
+    expect(tracker.closed).toBe(false);
+  });
+
+  it('close() ends a probe still running (a get_usage that never answers): it returns ok:false at once and its process is gone', async () => {
+    const tracker = new ProbeTracker();
+    const before = readInvocationLog(logFile).length;
+    const running = probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: workDir, baseEnv: baseEnv({ FAKE_CLAUDE_HANG: 'get_usage' }), cwd: probeCwd,
+      usage: true, timeoutMs: 60_000, tracker });
+    let pid: number | undefined;
+    for (let i = 0; i < 200 && pid === undefined; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      pid = readInvocationLog(logFile)[before]?.pid;
+    }
+    expect(pid).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 300));   // well into the probe: initialize answered, get_usage hangs
+    const t0 = Date.now();
+    await tracker.close();
+    expect(alive(pid!)).toBe(false);
+    const r = await running;
+    expect(Date.now() - t0).toBeLessThan(5_000);                 // not the 60 s the probe would have waited
+    expect(r.ok).toBe(false);
+    expect(tracker.size).toBe(0);
+  });
+
+  it('after close(), a probe starts nothing: ok:false, and no process was spawned', async () => {
+    const tracker = new ProbeTracker();
+    await tracker.close();
+    const before = readInvocationLog(logFile).length;
+    const account = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, baseEnv: baseEnv(), cwd: probeCwd, usage: true, tracker });
+    const commands = await probeCommands({ binary: FAKE_CLAUDE_BIN, configDir: null, baseEnv: baseEnv(), cwd: probeCwd, addDirs: [projectCwd], tracker });
+    expect(account).toMatchObject({ ok: false, error: 'MuxCode is quitting' });
+    expect(commands).toMatchObject({ ok: false, error: 'MuxCode is quitting' });
+    expect(readInvocationLog(logFile)).toHaveLength(before);
   });
 });
 

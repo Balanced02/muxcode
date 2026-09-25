@@ -3,15 +3,21 @@
 // its background-QoS workers, which get no CPU), long after the windows had gone. The exit watchdog armed on `will-quit` ends the process
 // EXIT_GRACE_MS (5 s) later. The stall is made here by blocking the main thread in a `quit` listener, which looks the same from outside:
 // no window, no JS, no exit. What was written just before the quit survives the kill: a setting (MuxCode's own store) and a localStorage
-// value (Chromium's). A quit that does not stall ends by itself, and no watchdog outlives either. And a quit the owner calls off — unsaved
-// edits, "Save your changes before closing?" — arms nothing: the app is still there long after the watchdog's time would have run out.
+// value (Chromium's). A quit that does not stall ends by itself, and no watchdog outlives either.
+// A quit the owner calls off — unsaved edits, "Save your changes before closing?", Cancel — stops nothing and arms nothing, whichever way
+// it came (app.quit() as ⌘Q and the menu, launchd's SIGTERM, the quit Apple event of the Dock and a logout): the app is still there long
+// after the watchdog's time would have run out, a turn that was streaming finishes, the session answers again and the same shell still
+// echoes. Then the next quit ends in time, opens no window for a Dock click while it stops, and leaves no CLI or shell behind. And a
+// window whose renderer never answers (Playwright is attached as a debugger, so Chromium waits for it forever, as it would with DevTools
+// open) cannot hold a quit either.
 // Placeholder data only (Harbor).
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  accountsByAlias, addProjectViaApi, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mux, readJsonMaybe, setupAccountsViaApi,
-  type Launched, type World,
+  accountsByAlias, addProjectViaApi, assistantReply, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mux, readJsonMaybe,
+  sendMessage, setupAccountsViaApi, waitIdle, type Launched, type World,
 } from '../support/harness';
 
 test.describe.configure({ mode: 'serial' });
@@ -26,6 +32,10 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  // A failed step can leave unsaved edits, which would call this quit off too: close regardless.
+  await s?.app.evaluate(({ BrowserWindow }) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.on('will-prevent-unload', (e) => e.preventDefault());
+  }).catch(() => undefined);
   await s?.app.close();
   disposeWorld(w);
 });
@@ -42,6 +52,46 @@ function watchdogsOf(pid: number): string[] {
 function groupOf(pid: number): string[] {
   return execFileSync('ps', ['-ax', '-o', 'pgid=,pid=,comm='], { encoding: 'utf8' }).split('\n')
     .filter((line) => line.trim().split(/\s+/)[0] === String(pid));
+}
+
+/** Those of these pids still running a fake CLI or a shell (the CLI and the ptys run in their own process groups, not the app's). */
+function stillRunning(pids: number[]): string[] {
+  return pids.flatMap((pid) => {
+    try {
+      const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+      return /fake-claude|zsh/.test(command) ? [`${pid} ${command}`] : [];
+    } catch {
+      return [];   // gone
+    }
+  });
+}
+
+/** Every fake CLI the app started (FAKE_CLAUDE_LOG: one JSON line per invocation). */
+function cliPids(): number[] {
+  return readFileSync(w.logFile, 'utf8').split('\n').filter(Boolean).map((line) => (JSON.parse(line) as { pid: number }).pid);
+}
+
+/** The dock's visible screen text, rows joined, whitespace removed (as journey 07 reads it). */
+async function screenText(dock: Locator): Promise<string> {
+  return dock.locator('.xterm-rows').evaluate((el) => {
+    const rows = Array.from((el as unknown as { children: ArrayLike<{ textContent: string | null }> }).children);
+    return rows.map((r) => r.textContent ?? '').join('').replace(/\s+/g, '');
+  });
+}
+
+/**
+ * The quit Apple event, to this pid only: what the Dock's Quit sends, and what macOS sends every app at logout, restart and shutdown
+ * (NSRunningApplication.terminate; a bundle id would reach every Electron.app running, other checkouts' test runs included).
+ */
+function sendQuitAppleEvent(pid: number): void {
+  const js = `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).terminate;`;
+  expect(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { encoding: 'utf8' }).trim()).toBe('true');
+}
+
+async function typeInto(page: Page, dock: Locator, command: string): Promise<void> {
+  await dock.getByTestId('terminal-host').click();
+  await page.keyboard.type(command);
+  await page.keyboard.press('Enter');
 }
 
 test('a quit whose Electron shutdown stalls still ends within seconds, and what was written just before survives', async () => {
@@ -82,13 +132,24 @@ test('a quit whose Electron shutdown stalls still ends within seconds, and what 
   await expect.poll(() => groupOf(normal.pid!), { timeout: 2_000 }).toEqual([]);
 });
 
-test('a quit called off by unsaved edits arms no watchdog: the app is still there well after its time would have run out', async () => {
+test('a quit called off by unsaved edits stops nothing and arms nothing; the next quit still ends in time and leaves nothing behind', async () => {
+  test.setTimeout(120_000);
   s ??= await launch(w);
   const { page, app } = s;
   page.on('dialog', () => undefined);   // the refusal is MuxCode's own dialog; Playwright must not answer a browser one
   const project = await addProjectViaApi(page, w.repo);
   const accounts = await accountsByAlias(page);
   const session = await createSessionViaApi(page, project.id, { accountId: accounts.claude!.id, title: 'Berth notes' });
+
+  // The session's shell, and its pid: the same shell must answer after the quit is called off.
+  await gotoHash(page, `#/s/${session.id}/chat`);
+  const dock = page.getByTestId('terminal-dock');
+  await expect.poll(() => screenText(dock), { timeout: 20_000 }).toContain('harbor%');
+  await typeInto(page, dock, 'echo shell=$$');
+  await expect.poll(async () => /shell=(\d+)/.exec(await screenText(dock))?.[1] ?? '').toMatch(/^\d+$/);
+  const shellPid = Number(/shell=(\d+)/.exec(await screenText(dock))![1]);
+
+  // An unsaved edit in the Files tab.
   await gotoHash(page, `#/s/${session.id}/files`);
   const row: Locator = page.locator('[data-testid="files-list"] button[data-row="README.md"]');
   await row.click();
@@ -96,8 +157,23 @@ test('a quit called off by unsaved edits arms no watchdog: the app is still ther
   await expect(lines).toContainText('Harbor', { timeout: 20_000 });
   await lines.click();
   await page.keyboard.type('draft ');
-  await expect(page.locator('[data-testid="editor-tab"][data-path="README.md"]')).toHaveAttribute('data-dirty', 'true');
+  const readme = page.locator('[data-testid="editor-tab"][data-path="README.md"]');
+  await expect(readme).toHaveAttribute('data-dirty', 'true');
 
+  // A turn streaming while the quit is asked for (the fake CLI's `slow` reply takes about 5 s).
+  writeFileSync(path.join(w.defaultProfile, '.fake-scenario'), 'slow\n');
+  await gotoHash(page, `#/s/${session.id}/chat`);
+  await sendMessage(page, 'Walk me through the berth schedule');
+  await expect(page.getByTestId('composer').getByRole('button', { name: 'Stop' })).toBeVisible();
+
+  // A second window, clean. MuxCode itself only ever has one; Electron asks every window at once, and a clean one closes as it agrees.
+  await app.evaluate(({ BrowserWindow }) => {
+    const extra = new BrowserWindow({ show: false, width: 400, height: 300 });
+    void extra.loadURL('about:blank');
+  });
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2);
+
+  // ⌘Q and the app menu's Quit are app.quit().
   const proc = app.process();
   await app.evaluate(({ app: electronApp }) => electronApp.quit());
   const ask = page.getByRole('dialog', { name: 'Save your changes before closing?' });
@@ -107,5 +183,93 @@ test('a quit called off by unsaved edits arms no watchdog: the app is still ther
   expect(proc.exitCode).toBeNull();
   await expect(ask).toBeVisible();
   expect(watchdogsOf(proc.pid!)).toEqual([]);
-  await ask.getByTestId('unsaved-discard').click();   // afterAll quits the app once the window has gone
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(ask).toHaveCount(0);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);   // the clean one closed; this one stays
+
+  // The other ways in run the same order and are called off the same way: launchd's SIGTERM at shutdown, and the quit Apple event.
+  for (const [how, send] of [['SIGTERM', () => process.kill(proc.pid!, 'SIGTERM')], ['the quit Apple event', () => sendQuitAppleEvent(proc.pid!)]] as const) {
+    send();
+    await expect(ask, how).toBeVisible({ timeout: 15_000 });
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    await expect(ask, how).toHaveCount(0);
+    expect(proc.exitCode, how).toBeNull();
+  }
+
+  // Nothing was stopped: the turn that was streaming finished, the session answers a new message, and the same shell still echoes.
+  await expect(assistantReply(page, /Slow reply to: Walk me through the berth schedule\..*word25/)).toBeVisible({ timeout: 20_000 });
+  await waitIdle(page);
+  writeFileSync(path.join(w.defaultProfile, '.fake-scenario'), 'ok\n');
+  await sendMessage(page, 'Which berth is free?');
+  await expect(assistantReply(page, 'Echo: Which berth is free?')).toBeVisible({ timeout: 20_000 });
+  await typeInto(page, dock, 'echo still-$((6*7)) shell=$$');
+  await expect.poll(() => screenText(dock)).toContain(`still-42shell=${shellPid}`);
+  expect(watchdogsOf(proc.pid!)).toEqual([]);
+
+  // Saved, the page lets its window close: this quit goes through, within its bound, and no CLI or shell outlives the app.
+  await gotoHash(page, `#/s/${session.id}/files`);
+  await lines.click();
+  await page.keyboard.press('Meta+S');
+  await expect(readme).not.toHaveAttribute('data-dirty', 'true');
+  const clis = cliPids();
+  expect(clis.length).toBeGreaterThan(0);
+  expect(stillRunning([shellPid, ...clis]).length).toBeGreaterThan(0);   // the session's CLI and the shell are running now
+  // A Dock click while the services stop opens no window (it would show them gone).
+  const marks = path.join(w.root, 'stopping-marks.log');
+  await app.evaluate(({ app: electronApp, BrowserWindow }, file) => {
+    const fs = (process as unknown as { getBuiltinModule(id: 'node:fs'): typeof import('node:fs') }).getBuiltinModule('node:fs');
+    electronApp.once('will-quit', () => {
+      electronApp.emit('activate');
+      fs.appendFileSync(file, `windows while stopping: ${BrowserWindow.getAllWindows().length}\n`);
+    });
+  }, marks);
+  const started = Date.now();
+  await app.close();
+  const took = Date.now() - started;
+  s = undefined;
+  expect(readFileSync(marks, 'utf8')).toBe('windows while stopping: 0\n');
+  console.log(`[e2e] the quit after a called-off one ended after ${took} ms (exit ${proc.exitCode})`);
+  expect(proc.exitCode).toBe(0);
+  expect(proc.signalCode).toBeNull();
+  expect(took).toBeLessThan(15_000);   // QUIT_TIMEOUT_MS bounds the stop; nothing here should come near it
+  await expect.poll(() => stillRunning([shellPid, ...clis]), { timeout: 5_000 }).toEqual([]);
+  await expect.poll(() => watchdogsOf(proc.pid!), { timeout: 2_000 }).toEqual([]);
+  await expect.poll(() => groupOf(proc.pid!), { timeout: 2_000 }).toEqual([]);
+});
+
+test('a window whose renderer never answers cannot hold a quit: it is closed after the answer time and the app exits', async () => {
+  test.setTimeout(60_000);
+  s ??= await launch(w);
+  const { page, app } = s;
+  await mux(page, 'app.getInfo');   // the page is up and talking to main
+  const proc = app.process();
+  // When main starts the quit (Playwright's app.close() first spends a few seconds of its own on a page that no longer answers).
+  const marks = path.join(w.root, 'quit-marks.log');
+  await app.evaluate(({ app: electronApp }, file) => {
+    const fs = (process as unknown as { getBuiltinModule(id: 'node:fs'): typeof import('node:fs') }).getBuiltinModule('node:fs');
+    electronApp.once('before-quit', () => fs.appendFileSync(file, `before-quit ${Date.now()}\n`));
+  }, marks);
+  let exitedAt = 0;
+  proc.once('exit', () => {
+    exitedAt = Date.now();
+  });
+  // The renderer's main thread never comes back. Playwright is attached to the page as a debugger, so Chromium waits for its
+  // beforeunload answer forever, as it would with DevTools open; without a debugger it gives up after about a second by itself.
+  await page.evaluate(() => {
+    setTimeout(() => {
+      for (;;) { /* hung */ }
+    }, 50);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await app.close();
+  s = undefined;
+  const askedAt = Number(/before-quit (\d+)/.exec(readFileSync(marks, 'utf8'))?.[1]);
+  const took = exitedAt - askedAt;
+  console.log(`[e2e] a quit with a hung renderer ended ${took} ms after it began (${proc.signalCode ?? `exit ${proc.exitCode}`})`);
+  expect(took).toBeGreaterThanOrEqual(4_000);   // the window was given its time to answer (QUIT_ANSWER_TIMEOUT_MS, 5 s)…
+  expect(took).toBeLessThan(20_000);            // …and not for ever: then the stop (QUIT_TIMEOUT_MS) and Electron's own shutdown
+  // An exit of its own, or the exit watchdog's kill if Chromium's shutdown stalls after the hung renderer: bounded either way.
+  expect(proc.exitCode === 0 || proc.signalCode === 'SIGKILL').toBe(true);
+  await expect.poll(() => watchdogsOf(proc.pid!), { timeout: 2_000 }).toEqual([]);
+  await expect.poll(() => groupOf(proc.pid!), { timeout: 2_000 }).toEqual([]);
 });

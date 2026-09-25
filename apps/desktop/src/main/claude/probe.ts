@@ -1,7 +1,7 @@
 // Zero-cost probes, no model call (docs/ARCHITECTURE.md §5.5, TF 5.6, TF 4.3, TF 4.7): the account probe (initialize + get_usage) and the
 // commands probe (initialize with the project folders added, hooks off). initialize is sent WITHOUT systemPrompt; no MCP servers are started
 // (probeArgs); stdin is closed afterwards and the process is given 3 s to exit before it is killed. Never throws: every failure, including a
-// bad configDir, is `ok: false`.
+// bad configDir, is `ok: false`. A ProbeTracker lets the quit end the probes still running (ARCHITECTURE §5.10).
 
 import type { AccountModel, SlashCommandInfo } from '@shared/models';
 import { EFFORT_LEVELS } from '@shared/effort';
@@ -16,6 +16,48 @@ export const PROBE_EXIT_GRACE_MS = 3_000;
 /** Best-effort `list_models` after initialize (SPEC FEATURE 2): bounded so a CLI that ignores or is slow to answer it never stalls the
  *  probe — on timeout the initialize model list is kept. The real 2.1.273 CLI answers from its local catalog near-instantly. */
 export const LIST_MODELS_TIMEOUT_MS = 2_000;
+/** ProbeTracker.close(): how long a probe gets after its stdin is closed and it is sent SIGTERM, before the escalation of waitForExit. */
+export const PROBE_STOP_GRACE_MS = 1_000;
+
+/**
+ * The probes one service graph has running (services.ts hands it to every probe it starts: the usage monitor's, AccountService's and
+ * ProjectCommands'). The quit closes it once nothing can call the quit off any more: every probe still running has its stdin closed and
+ * gets SIGTERM, then SIGTERM and SIGKILL (to its process group) through waitForExit's escalation, and a probe asked for after that starts
+ * nothing (ok: false). A probe in flight when MuxCode quits must not outlive it (§5.10): a usage wake-up can come due while the windows
+ * are still being asked.
+ */
+export class ProbeTracker {
+  private readonly live = new Set<ClaudeProcess>();
+  private isClosed = false;
+
+  get closed(): boolean {
+    return this.isClosed;
+  }
+
+  /** The probe processes still running. */
+  get size(): number {
+    return this.live.size;
+  }
+
+  add(p: ClaudeProcess): void {
+    this.live.add(p);
+  }
+
+  delete(p: ClaudeProcess): void {
+    this.live.delete(p);
+  }
+
+  /** Ends every probe still running (resolves once each has exited) and refuses new ones. Idempotent. */
+  async close(graceMs = PROBE_STOP_GRACE_MS): Promise<void> {
+    this.isClosed = true;
+    const running = [...this.live];
+    for (const p of running) {
+      p.closeInput();
+      p.kill('SIGTERM');
+    }
+    await Promise.all(running.map((p) => p.waitForExit(graceMs)));
+  }
+}
 
 export interface ProbeResult {
   ok: boolean; durationMs: number; error?: string;
@@ -135,10 +177,11 @@ function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-type ProbeTarget = { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>; cwd: string; timeoutMs?: number };
+type ProbeTarget = { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>; cwd: string; timeoutMs?: number;
+  tracker?: ProbeTracker };
 
 export async function probeAccount(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
-  cwd: string; usage: boolean; timeoutMs?: number }): Promise<ProbeResult> {
+  cwd: string; usage: boolean; timeoutMs?: number; tracker?: ProbeTracker }): Promise<ProbeResult> {
   // spawn(probeArgs) -> initialize -> list_models (best effort) -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
   const result: ProbeResult = { ok: false, durationMs: 0 };
   return runProbe(o, probeArgs(), result, async (p) => {
@@ -171,7 +214,7 @@ export async function probeAccount(o: { binary: string; configDir: string | null
  * initialize only. `commands` is set when initialize lists them; ok: false as for probeAccount.
  */
 export async function probeCommands(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
-  cwd: string; addDirs: string[]; timeoutMs?: number }): Promise<CommandsProbeResult> {
+  cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: ProbeTracker }): Promise<CommandsProbeResult> {
   // spawn(commandsProbeArgs) -> initialize -> closeInput -> wait exit (kill after 3 s)
   const result: CommandsProbeResult = { ok: false, durationMs: 0 };
   return runProbe(o, commandsProbeArgs({ addDirs: o.addDirs }), result, async (p) => {
@@ -184,7 +227,7 @@ export async function probeCommands(o: { binary: string; configDir: string | nul
  * One probe process: spawn `args` in `o.cwd` with buildChildEnv(baseEnv, { configDir }), run `work`, then close stdin and give the process
  * 3 s to exit — or SIGKILL it when the overall timeout (default 20 s; NaN = default, Infinity or > 2^31-1 ms = none) passes first. Never
  * throws: a spawn failure, an early exit or a failed request leaves `ok: false` with the error (plus the last stderr line, redacted), and
- * whatever `work` already put in `result`.
+ * whatever `work` already put in `result`. With a closed `tracker` (MuxCode is quitting) nothing is spawned.
  */
 async function runProbe<R extends { ok: boolean; durationMs: number; error?: string }>(o: ProbeTarget, args: string[], result: R,
   work: (p: ClaudeProcess) => Promise<void>): Promise<R> {
@@ -193,11 +236,17 @@ async function runProbe<R extends { ok: boolean; durationMs: number; error?: str
   let proc: ClaudeProcess | undefined;
   let timer: NodeJS.Timeout | undefined;
   let env: Record<string, string> = {};
+  if (o.tracker?.closed) {
+    result.error = 'MuxCode is quitting';
+    result.durationMs = Date.now() - started;
+    return result;
+  }
 
   try {
     env = buildChildEnv(o.baseEnv, { configDir: o.configDir });
     proc = ClaudeProcess.spawn({ binary: o.binary, cwd: o.cwd, env, args, onFrame: () => { /* nothing to render */ } });
     const p = proc;
+    o.tracker?.add(p);
 
     const timedOut = new Promise<'timeout'>((resolve) => {
       if (timeoutMs <= MAX_TIMER_MS) timer = setTimeout(() => resolve('timeout'), timeoutMs);
@@ -227,6 +276,7 @@ async function runProbe<R extends { ok: boolean; durationMs: number; error?: str
     }
   } finally {
     if (timer) clearTimeout(timer);
+    if (proc) o.tracker?.delete(proc);
   }
   result.durationMs = Date.now() - started;
   return result;

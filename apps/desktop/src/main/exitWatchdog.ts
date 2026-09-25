@@ -11,8 +11,9 @@
 // is still running when its time is up. Chromium's helper processes (GPU, network service, renderers: the helper apps in the bundle's
 // Frameworks folder) are killed with it; left alone they are orphans that can starve just the same. Nothing else MuxCode started is
 // touched: the CLI and terminals (stopped by the quit sequence), the agent's Chrome and a sign-in Chrome (which the quit leaves running)
-// all run from their own paths. index.ts arms it on `will-quit`: every window has closed (so no "Save your changes?" can still keep the
-// app open), every store is flushed, and so is Chromium's DOM storage. A kill can only cut Chromium's own shutdown work short.
+// all run from their own paths. index.ts arms it on the final `will-quit` (quitSequence.ts): every window has closed (so no "Save your
+// changes?" can still keep the app open), every store is flushed, and so is Chromium's DOM storage. A kill can only cut Chromium's own
+// shutdown work short.
 //
 // It has no stdio and no pipe to MuxCode (Node closes its handles while it tears down, which would look like an exit). It watches its
 // own parent instead: while that is still MuxCode's pid, MuxCode is alive; when MuxCode exits, launchd adopts the watchdog at once.

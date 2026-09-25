@@ -545,10 +545,15 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
       usage?: GetUsageResponse }>();
     expectTypeOf<typeof Probe.commandsFromList>().toEqualTypeOf<(commands: unknown) => SlashCommandInfo[] | undefined>();
     expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; configDir: string | null; baseEnv: Env;
-      cwd: string; usage: boolean; timeoutMs?: number }) => Promise<Probe.ProbeResult>>();
+      cwd: string; usage: boolean; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.ProbeResult>>();
+    expectTypeOf<Probe.ProbeTracker['closed']>().toEqualTypeOf<boolean>();
+    expectTypeOf<Probe.ProbeTracker['size']>().toEqualTypeOf<number>();
+    expectTypeOf<Probe.ProbeTracker['add']>().toEqualTypeOf<(p: P) => void>();
+    expectTypeOf<Probe.ProbeTracker['delete']>().toEqualTypeOf<(p: P) => void>();
+    expectTypeOf<Probe.ProbeTracker['close']>().toEqualTypeOf<(graceMs?: number) => Promise<void>>();
     expectTypeOf<Probe.CommandsProbeResult>().toEqualTypeOf<{ ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }>();
     expectTypeOf<typeof Probe.probeCommands>().toEqualTypeOf<(o: { binary: string; configDir: string | null; baseEnv: Env;
-      cwd: string; addDirs: string[]; timeoutMs?: number }) => Promise<Probe.CommandsProbeResult>>();
+      cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.CommandsProbeResult>>();
 
     expectTypeOf<ProjectCmds.CommandFolders>().toEqualTypeOf<{ dirs: string[]; mainCommands?: string }>();
     expectTypeOf<typeof ProjectCmds.commandFolders>().toEqualTypeOf<(cwd: string, home: string) => Promise<ProjectCmds.CommandFolders>>();

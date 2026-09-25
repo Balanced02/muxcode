@@ -17,6 +17,7 @@ import { createEventSender, registerIpc } from './ipc/register';
 import { buildAppMenuTemplate } from './menu';
 import { trackPageLifecycle } from './pageLifecycle';
 import { homeDir, userDataDir } from './paths';
+import { createQuitSequence } from './quitSequence';
 import { createServices, type Services } from './services';
 import { electronNotificationHost, launchNotificationTarget, type NotificationTarget } from './sessions/notifier';
 import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
@@ -53,6 +54,11 @@ const DARK_BG = '#16181C';
 const LIGHT_BG = '#FAFAF9';
 /** The quit sequence gets this long before the app exits anyway (a hung CLI or git must not keep MuxCode open). */
 const QUIT_TIMEOUT_MS = 10_000;
+/**
+ * A quit gives its windows this long to close or refuse (quitSequence.ts). Chromium closes a window whose renderer does not answer
+ * after about a second by itself, except while a debugger is attached; Electron then calls the window unresponsive after 5 s, so do we.
+ */
+const QUIT_ANSWER_TIMEOUT_MS = 5_000;
 /** Once every window has closed, Electron's own shutdown gets this long before the exit watchdog ends the process (exitWatchdog.ts). */
 const EXIT_GRACE_MS = 5_000;
 
@@ -76,6 +82,37 @@ let windowState: JsonStore<WindowStateFile> | undefined;
 const loadedContents = new Set<number>();
 /** Events aimed at a window whose page has not loaded yet (a menu action, or the session a notification click asks for). */
 const pendingEvents = new Map<number, MuxEvent[]>();
+
+/**
+ * Quit sequence (§5.10, quitSequence.ts): the windows are asked first — each page's beforeunload, where unsaved edits call the quit off —
+ * and only once every window has closed does anything stop: the services (bounded by QUIT_TIMEOUT_MS), then the final will-quit flushes
+ * the DOM storage and arms the exit watchdog. A quit called off stops nothing and arms nothing.
+ */
+const quitSequence = createQuitSequence({
+  quit: () => app.quit(),
+  windows: () => BrowserWindow.getAllWindows(),
+  onAsk: () => {
+    for (const w of BrowserWindow.getAllWindows()) saveWindowState(w);
+  },
+  async stop() {
+    const s = services ?? (servicesReady ? await Promise.race([servicesReady.catch(() => undefined), delay(QUIT_TIMEOUT_MS / 2)]) : undefined);
+    await Promise.allSettled([s?.dispose(), windowState?.flush()]);
+  },
+  // Every window has closed and everything has stopped. What MuxCode keeps is on disk already; the renderer's localStorage is written now
+  // too, rather than somewhere inside Electron's own shutdown. That shutdown can stall for over a minute on a Mac whose every core is busy,
+  // with no JS of ours left to notice: the exit watchdog ends the process if it is still here EXIT_GRACE_MS from now (exitWatchdog.ts).
+  onExit: () => {
+    try {
+      session.defaultSession.flushStorageData();
+    } catch {
+      /* no session: nothing to write */
+    }
+    armExitWatchdog(EXIT_GRACE_MS);
+  },
+  answerTimeoutMs: QUIT_ANSWER_TIMEOUT_MS,
+  stopTimeoutMs: QUIT_TIMEOUT_MS,
+  log: (message, err) => console.error(message, err),
+});
 
 /** Renderer permissions (Electron session permission handlers) the app grants: everything else is denied. */
 const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set(['clipboard-sanitized-write']);
@@ -255,7 +292,9 @@ async function startServices(): Promise<Services> {
  * page has loaded (a window re-created by the click starts empty).
  */
 function openNotificationTarget(target: NotificationTarget): void {
-  deliver(showMainWindow(), target.kind === 'session'
+  const win = showMainWindow();
+  if (!win) return;
+  deliver(win, target.kind === 'session'
     ? { type: 'session.open', conversationId: target.conversationId }
     : { type: 'routines.open', ...(target.routineId ? { routineId: target.routineId } : {}) });
 }
@@ -331,6 +370,8 @@ function createMainWindow(): BrowserWindow {
   contents.on('will-navigate', (event, url) => {
     if (url !== contents.getURL()) event.preventDefault();
   });
+  // The page refused to close (unsaved edits): during a quit, that calls the quit off (quitSequence.ts).
+  contents.on('will-prevent-unload', (event) => quitSequence.pageRefused(event));
 
   // Per-window resources (git watch refs, terminals) are released when the page really goes away: a committed navigation or reload, an
   // error page, a crash or close (§5.10). Not on did-start-navigation: it also fires for a navigation will-navigate cancels (a file
@@ -362,10 +403,15 @@ function createMainWindow(): BrowserWindow {
   return win;
 }
 
-/** Shows the main window (re-creating it after it was closed, macOS keeps the app running). */
-function showMainWindow(): BrowserWindow {
-  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
-  else if (NEVER_ACTIVATE) {
+/**
+ * Shows the main window (re-creating it after it was closed, macOS keeps the app running). None once a quit is past asking: every window
+ * has closed and the services are stopping, and a window opened now would show them gone (or call off the final pass).
+ */
+function showMainWindow(): BrowserWindow | undefined {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (quitSequence.committed()) return undefined;
+    mainWindow = createMainWindow();
+  } else if (NEVER_ACTIVATE) {
     // A menu action with no focused window (every one, in a test run: the app is never active) lands here: shown, never focused.
     if (!mainWindow.isVisible()) mainWindow.showInactive();
   } else {
@@ -386,7 +432,8 @@ function deliver(win: BrowserWindow, event: MuxEvent): void {
 /** One `menu` event to the focused window (or the main window, re-created when needed); delivered once the page has loaded. */
 function sendMenuAction(action: MenuAction): void {
   const focused = BrowserWindow.getFocusedWindow();
-  deliver(focused && !focused.isDestroyed() ? focused : showMainWindow(), { type: 'menu', action });
+  const win = focused && !focused.isDestroyed() ? focused : showMainWindow();
+  if (win) deliver(win, { type: 'menu', action });
 }
 
 function installMenu(): void {
@@ -420,6 +467,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    // A quit that got past asking before the app was ready (a SIGTERM at launch) has already stopped: start nothing behind it.
+    if (quitSequence.committed()) return;
     app.setAboutPanelOptions({ applicationName: 'MuxCode', applicationVersion: app.getVersion() });
     // Electron grants renderer permission requests by default. The app needs none (clipboard and notifications go through main), except
     // the sanitized clipboard write the preview mock uses (no more than app.copyText already allows).
@@ -470,36 +519,11 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  // Quit sequence (§5.10): stop polling, stop sessions and terminals gracefully, flush every store; bounded by QUIT_TIMEOUT_MS.
-  let quitState: 'running' | 'stopping' | 'done' = 'running';
-  app.on('before-quit', (event) => {
-    if (quitState === 'done') return;
-    event.preventDefault();
-    if (quitState === 'stopping') return;
-    quitState = 'stopping';
-    for (const w of BrowserWindow.getAllWindows()) saveWindowState(w);
-    const shutdown = (async () => {
-      const s = services ?? (servicesReady ? await Promise.race([servicesReady.catch(() => undefined), delay(QUIT_TIMEOUT_MS / 2)]) : undefined);
-      await Promise.allSettled([s?.dispose(), windowState?.flush()]);
-    })();
-    void Promise.race([shutdown, delay(QUIT_TIMEOUT_MS)]).then(() => {
-      quitState = 'done';
-      app.quit();
-    });
-  });
-
-  // Every window has closed, so the quit can no longer be called off (a "Save your changes?" refusing its window's close stops it
-  // before this). What MuxCode keeps is on disk already; the renderer's localStorage is written now too, rather than somewhere inside
-  // Electron's own shutdown. That shutdown can stall for over a minute on a Mac whose every core is busy, with no JS of ours left to
-  // notice: the exit watchdog ends the process if it is still here EXIT_GRACE_MS from now (exitWatchdog.ts).
-  app.on('will-quit', () => {
-    try {
-      session.defaultSession.flushStorageData();
-    } catch {
-      /* no session: nothing to write */
-    }
-    armExitWatchdog(EXIT_GRACE_MS);
-  });
+  // Quit sequence (§5.10, quitSequence.ts). before-quit: the windows are about to be asked (a page with unsaved edits calls the quit off
+  // before will-quit). The first will-quit: every window has closed, so nothing can call it off any more; it is held while the services
+  // stop, and app.quit() runs the final pass, whose will-quit flushes the DOM storage and arms the exit watchdog.
+  app.on('before-quit', (event) => quitSequence.beforeQuit(event));
+  app.on('will-quit', (event) => quitSequence.willQuit(event));
 }
 
 function delay(ms: number): Promise<undefined> {
