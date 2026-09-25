@@ -1208,8 +1208,10 @@ profile opens pages already signed in, in its own tabs, and asks once per site. 
     in its window (TF 5.14: 0 frames in 1.5 s), so neither the previous tab's dimmed page nor an empty canvas may pass for it. Over the
     page, the stage (`surface`) shows an empty state — `md` in the Browser tab, `sm` in the dock: an eye-off tile, "Chrome doesn't draw
     background tabs of a visible window." and "Bring this tab to the front in Chrome's window to see it here. With Show window off, every tab
-    shows." The tab keeps its chip, and its first frame (the owner brought it to the front in Chrome's own window) replaces the state at
-    once. MuxCode never brings the tab or the window forward itself; a headless profile never shows this.
+    shows." The state is opaque: a screenshot of the tab (Chrome answers one even for a tab it does not paint) is a frozen picture and
+    must not pass for it either. The tab keeps its chip, and its first cast frame (the owner brought it to the front in Chrome's own
+    window) replaces the state at once. MuxCode never brings the tab or the window forward itself; a headless profile never shows this,
+    and neither does a minimised window (a screenshot of it is the page as it is).
   - **What the page asks, drawn by MuxCode** (a screencast cannot show them):
     - **Dialog card** (alert, confirm, prompt, "Leave site?"): non-modal, 24 from the stage's top, centred, `min(360, stage − 24)` wide,
       `surface`, a `border-strong` line, radius 12, 16 padding, the popover shadow; the page behind it scrimmed at 50 %, and nothing reaches

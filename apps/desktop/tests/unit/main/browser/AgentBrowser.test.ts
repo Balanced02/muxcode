@@ -2413,22 +2413,70 @@ describe('the in-app browser: a visible Chrome window (Show window; TF 5.14)', (
     // Nothing was activated to get there (afterEach checks every DevTools session for Target.activateTarget / Page.bringToFront).
   }, 10_000);
 
-  it('never calls a tab that gets a frame a background tab (a minimised or covered window\'s front tab still screenshots)', async () => {
-    const r = await inApp({ showWindow: true, onCdp: (cdp) => { cdp.probe = (fn) => (fn === VISIBILITY_STATE ? 'hidden' : undefined); } });
+  /** What Chrome 153 did in the live run (TF 5.14): the page says it is hidden, no cast frame ever comes, but a screenshot of it answers. */
+  const neverCast = (cdp: FakeCdp) => {
+    cdp.probe = (fn) => (fn === VISIBILITY_STATE ? 'hidden' : undefined);
+  };
+  /** Its window is minimised (Browser.getWindowForTarget): every tab is hidden, and screenshots are the page as it is. */
+  const minimised = (cdp: FakeCdp) => {
+    neverCast(cdp);
+    const send = cdp.send.bind(cdp);
+    (cdp as unknown as { send(method: string, params?: Record<string, unknown>): Promise<unknown> }).send = async (method, params) => (
+      method === 'Browser.getWindowForTarget' ? (cdp.sent.push({ method }), { windowId: 7, bounds: { windowState: 'minimized' } }) : send(method, params));
+  };
+
+  it('a tab that only screenshots, never casts, and says it is hidden is a background tab: the prime\'s still does not hide it (the live run\'s frozen picture)', async () => {
+    const r = await inApp({ showWindow: true, onCdp: neverCast });
     await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
     await r.browser.watch(r.conv);
-    await sleep(BACKGROUND_AFTER_MS + 400);
-    expect(r.frames.length).toBeGreaterThan(0);   // the prime's screenshot
-    expect(r.view().tabs[0]!.background).toBeUndefined();
+    const page = r.context.opened[0]!;
+    const flag = () => r.view().tabs.find((t) => t.id === page.targetId)?.background;
+    await until(() => expect(r.frames.length).toBeGreaterThan(0));   // the prime's screenshot, drawn
+    expect(flag()).toBeUndefined();
+    await until(() => expect(flag()).toBe(true), BACKGROUND_AFTER_MS + 1_500);
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.background).toBe(true));   // announced: the view shows the placeholder
+    expect(r.cdpOf(page).methods()).toContain('Browser.getWindowForTarget');
+    // More screenshots (a prime after a resize) still say nothing about whether Chrome draws it: the flag stays.
+    const shots = r.cdpOf(page).of('Page.captureScreenshot').length;
+    r.browser.setViewport(r.conv, 'tab', { width: 1100, height: 750, zoom: 1, dpr: 2 });
+    await until(() => expect(r.cdpOf(page).of('Page.captureScreenshot').length).toBeGreaterThan(shots));
+    await sleep(100);
+    expect(flag()).toBe(true);
+    // Its first cast frame (the owner brought it to the front in Chrome's own window) clears it.
+    r.cdpOf(page).frame({ deviceWidth: 1100, deviceHeight: 750 });
+    await until(() => expect(flag()).toBeUndefined());
+    await until(() => expect(r.views.at(-1)!.tabs[0]!.background).toBeUndefined());
   }, 10_000);
 
-  it('never calls a headless Chrome\'s tab a background tab: headless draws every tab (TF 5.14 [E])', async () => {
-    const r = await inApp({ showWindow: false, onCdp: background });
-    await r.run('open_tab', { url: 'https://harbor.example.com/' });
-    await r.browser.watch(r.conv);
+  it('never calls a tab that casts a background tab, nor one of a minimised window (its screenshots are the page as it is)', async () => {
+    const casting = await inApp({ showWindow: true, onCdp: neverCast });
+    await casting.run('open_tab', { url: 'https://harbor.example.com/' });
+    await casting.browser.watch(casting.conv);
+    const cast = casting.cdpOf(casting.context.opened[0]!);
+    await until(() => expect(cast.methods()).toContain('Page.startScreencast'));
+    cast.frame();
+    const min = await inApp({ showWindow: true, onCdp: minimised });
+    await min.run('open_tab', { url: 'https://harbor.example.com/' });
+    await min.browser.watch(min.conv);
     await sleep(BACKGROUND_AFTER_MS + 400);
-    expect(r.view().tabs[0]!.background).toBeUndefined();
-    expect(r.cdpOf(r.context.opened[0]!).of('Runtime.callFunctionOn').some((p) => p!.functionDeclaration === VISIBILITY_STATE)).toBe(false);
+    expect(casting.view().tabs[0]!.background).toBeUndefined();
+    expect(min.view().tabs[0]!.background).toBeUndefined();
+    expect(min.cdpOf(min.context.opened[0]!).methods()).toContain('Browser.getWindowForTarget');
+    expect(min.frames.length).toBeGreaterThan(0);
+  }, 10_000);
+
+  it('never calls a headless Chrome\'s tab a background tab, even one that only screenshots and says it is hidden: headless draws every tab (TF 5.14 [E])', async () => {
+    for (const onCdp of [background, neverCast]) {
+      const r = await inApp({ showWindow: false, onCdp });
+      await r.run('open_tab', { url: 'https://harbor.example.com/' });
+      await r.browser.watch(r.conv);
+      await sleep(BACKGROUND_AFTER_MS + 400);
+      expect(r.view().tabs[0]!.background).toBeUndefined();
+      const cdp = r.cdpOf(r.context.opened[0]!);
+      expect(cdp.of('Runtime.callFunctionOn').some((p) => p!.functionDeclaration === VISIBILITY_STATE)).toBe(false);
+      expect(cdp.methods()).not.toContain('Browser.getWindowForTarget');
+    }
   }, 10_000);
 
   it('status says what the RUNNING Chrome is (its launch mode, not the stored setting) and whether a browser tool runs on the profile', async () => {

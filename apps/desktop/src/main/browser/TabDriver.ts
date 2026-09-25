@@ -30,12 +30,14 @@ export const PRIME_AFTER_MS = 200;
 /** A visible window: no screencast frame this long after the owner's input → screenshots instead (capture mode). */
 export const CAPTURE_MODE_AFTER_MS = 300;
 /**
- * A visible window: a cast tab that has sent no frame this long after its cast started (or after Chrome said it went hidden), neither
- * cast nor captured, and whose page says it is hidden, is a background tab Chrome does not draw (TF 5.14 [E], Chrome 153: 0 frames in
- * 1.5 s). The view says so (`BrowserTab.background`) rather than keep a stale frame. Never fixed by activating the tab (§5.19 Focus).
+ * A visible window: a cast tab that has sent no CAST frame this long after its cast started (or after Chrome said it went hidden), whose
+ * page says it is hidden, and whose window is not minimised, is a background tab Chrome does not draw (TF 5.14 [E], Chrome 153: 0 frames
+ * in 1.5 s). Screenshots do not count: the prime's answers even for such a tab, and left the view on one still of it for good (inferred
+ * from the live run, TF 5.14 [I]). The view says so (`BrowserTab.background`) rather than keep a frozen frame. Never fixed by activating the tab (§5.19 Focus).
  */
 export const BACKGROUND_AFTER_MS = 1_000;
-/** How long the page gets to say whether it is hidden; a page that doesn't answer (a dialog holds it) is not called a background tab. */
+/** How long the page gets to say whether it is hidden (and Chrome which state its window is in); a page that doesn't answer (a dialog holds
+ *  it) is not called a background tab. */
 const VISIBILITY_PROBE_MS = 300;
 /** Input sends pipelined at once (Chrome runs a session's Input.* in order); beyond this, moves collapse into one. */
 export const INPUT_IN_FLIGHT_MAX = 8;
@@ -215,7 +217,7 @@ export class TabDriver {
   readonly createdAt: number;
   /** Chrome's verdict on the page it shows (undefined until Chrome says). */
   security?: BrowserTabSecurity;
-  /** A visible window's background tab: Chrome draws no frame of it (BACKGROUND_AFTER_MS). Any frame of it clears it. */
+  /** A visible window's background tab: Chrome casts no frame of it (BACKGROUND_AFTER_MS). Its first cast frame clears it. */
   background = false;
 
   private readonly now: () => number;
@@ -460,9 +462,11 @@ export class TabDriver {
   }
 
   /**
-   * A visible window only: in BACKGROUND_AFTER_MS, a tab that has drawn nothing since now and whose page says it is hidden is a background
-   * tab (a still page gets a frame from the prime by then, and the front tab of a minimised or covered window from its screenshots). The
-   * flag outlives the cast, so coming back to the tab shows the placeholder at once; its first frame clears it.
+   * A visible window only: in BACKGROUND_AFTER_MS, a tab whose cast has sent no frame since now, whose page says it is hidden and whose
+   * window is not minimised is a background tab. A captured frame proves nothing: Chrome answers a screenshot of a tab it never paints
+   * (the prime's did, TF 5.14 [I]), so only a cast frame says Chrome draws it. A minimised window's tabs are hidden too, but a screenshot
+   * of a minimised window is the page as it is (AgentBrowser.setWindowVisible), which capture mode shows: not a background tab. The flag outlives the cast, so coming back to the
+   * tab shows the placeholder at once; its first cast frame clears it.
    */
   private scheduleBackgroundCheck(): void {
     if (!this.o.visibleWindow || this.disposed) return;
@@ -475,15 +479,17 @@ export class TabDriver {
   }
 
   private async checkBackground(from: number): Promise<void> {
-    const undrawn = () => this.casting && !this.disposed && this.lastFrameAt < from && !this.isCrashed && !this.host.blocked(this);
+    const undrawn = () => this.o.visibleWindow && this.casting && !this.disposed && this.castHeardAt < from && !this.isCrashed && !this.host.blocked(this);
     if (this.background || !undrawn()) return;
     const r = await withTimeout(this.callInWorld(VISIBILITY_STATE, [], true), VISIBILITY_PROBE_MS);
     if (r?.value !== 'hidden' || this.background || !undrawn()) return;
+    const w = await withTimeout(this.cdp.send<{ bounds?: { windowState?: string } }>('Browser.getWindowForTarget'), VISIBILITY_PROBE_MS);
+    if (w?.bounds?.windowState === 'minimized' || this.background || !undrawn()) return;
     this.background = true;
     this.host.state(this);
   }
 
-  /** A frame of the tab went out: Chrome draws it (again), so it is not a background tab now. */
+  /** A cast frame of the tab came: Chrome draws it (again), so it is not a background tab now. */
   private drawn(): void {
     if (!this.background || this.disposed) return;
     this.background = false;
@@ -519,8 +525,7 @@ export class TabDriver {
       if (!this.casting || this.disposed || !shot?.data) return;
       const data = Buffer.from(shot.data, 'base64');
       const size = jpegSize(data);
-      this.lastFrameAt = this.now();
-      this.drawn();
+      this.lastFrameAt = this.now();   // a screenshot is no word that Chrome draws the tab: the background flag stays (checkBackground)
       this.host.frame(this, {
         data, width: size?.width ?? 0, height: size?.height ?? 0, captured: true,
         viewportWidth: viewport?.width ?? 0, viewportHeight: viewport?.height ?? 0,
@@ -579,6 +584,7 @@ export class TabDriver {
     if (!this.casting || this.disposed) return;
     this.castHeardAt = this.now();   // the cast is alive (even if this frame is not drawn): the watchdog stands down
     this.castRevivals = 0;
+    this.drawn();   // and Chrome draws the tab: not a background one
     // An agent screenshot of the tab runs: Chrome lays the page out at its CSS-pixel scale meanwhile, and a frame painted then shows it at
     // half its size (measured on Chrome 153, TF 5.14 [E]: 400×267 for 800×533). Not drawn; a frame is primed once the screenshot is done.
     if (this.host.shooting?.(this)) {
@@ -588,7 +594,6 @@ export class TabDriver {
     const now = this.now();
     this.lastCastFrameAt = now;
     this.lastFrameAt = now;
-    this.drawn();
     if (this.captureMode === 'input') this.exitCapture();   // it casts after all
     const data = Buffer.from(p.data, 'base64');
     const size = jpegSize(data);

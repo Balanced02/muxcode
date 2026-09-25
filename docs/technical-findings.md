@@ -1958,8 +1958,10 @@ Chrome on their screen); its first run is the **A visible window** block below.
   owner's new tab, navigating it and closing it never changed the frontmost app [E]. But:
   (1) a never-activated **background tab** of a visible window (the owner's new tab, made with `Target.createTarget {background: true}`)
   produced **0 screencast frames in 1.5 s** while viewed: Chrome does not paint the background tabs of a visible window, so the in-app
-  browser cannot show them [E] — it says so instead (ARCHITECTURE §5.19a **A visible window**; the tab is told by no frame for 1 s and
-  `document.visibilityState` 'hidden' [I]);
+  browser cannot show them [E] — it says so instead (ARCHITECTURE §5.19a **A visible window**). In that run the view still called it
+  "a background tab: false": the check then counted any frame, cast or captured, and the prime's screenshot, which Chrome answers for a
+  tab it does not paint, had come within the second [I]. So the tab is told by no CAST frame for 1 s, `document.visibilityState`
+  'hidden' and a window that is not minimised (`Browser.getWindowForTarget`) [I], not re-measured headful yet;
   (2) an **`alert()`** raised on the page by the owner's click made the throwaway Chrome the **frontmost app**: Chrome raises its window
   for a JS dialog in a visible window, although MuxCode shows and answers the dialog itself [E]. The run stopped at that assertion, so the
   steps after it (a minimised window's front tab, an override larger than the window, a right click, injected ⌘ combos) were not
@@ -2037,7 +2039,8 @@ Chrome on their screen); its first run is the **A visible window** block below.
   detaching the session: before bounding each step, an unwatch with an `alert()` up never returned, which also held up archiving the
   session and a re-watch [E]. Hence the in-app browser caps a driver's attach at 1 s and each detach step at 500 ms (ARCHITECTURE §5.19a).
 - **Open (headful, `tests/live/browserHeadful.test.ts`, `MUXCODE_LIVE=1` with the owner present).** Whether a minimised window's front
-  tab still casts or screenshots; whether an override larger than the window streams whole, clipped or scaled; whether injected ⌘S / ⌘P /
+  tab still casts or screenshots; whether a covered window's front tab reports 'hidden' and stops casting (it would then be called a
+  background tab); whether the background tab of (1) is now called one (no cast frame, 'hidden', window not minimised); whether an override larger than the window streams whole, clipped or scaled; whether injected ⌘S / ⌘P /
   ⌘W / ⌘Q reach Chrome's own accelerators; whether a right click shows a native menu that raises Chrome; whether restoring a minimised
   window (`Browser.setWindowBounds {windowState: 'normal'}`, the browser chip's Show window) activates Chrome — each checked with `lsappinfo
   front` before and after. The test now records the dialog of (2) as known Chrome behaviour instead of failing on it, dismisses it, brings

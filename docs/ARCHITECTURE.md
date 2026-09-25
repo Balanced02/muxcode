@@ -4405,13 +4405,20 @@ viewed (0 in 1.5 s) — Chrome does not paint the background tabs of a visible w
 brings Chrome to the front. Show window stays, as a fallback for sites that refuse a headless browser, but the app says what it costs and
 makes leaving it one click. Nothing here ever activates a window or a tab (§5.19 **Focus**).
 - *Background tabs* (`TabDriver`, visible windows only): when a cast starts, its box changes, or Chrome says the tab went hidden, and in
-  the next `BACKGROUND_AFTER_MS` (1 s) the tab has sent no frame, cast or captured (a still page gets one from the prime by then, and a
-  minimised or covered window's front tab from its screenshots), the isolated world asks `document.visibilityState` (at most 300 ms; a tab
-  held by a dialog, or crashed, is never asked). 'hidden' sets `driver.background`, which `tabOf` carries as `BrowserTab.background`; any
-  frame of the tab, or `screencastVisibilityChanged {visible: true}`, clears it. The flag outlives the cast, so coming back to the tab shows
-  the placeholder at once. The renderer (`BrowserView`) lays `BackgroundTab` (`BrowserPrompts.tsx`) over the surface while the viewed tab
-  has it — "Chrome doesn't draw background tabs of a visible window." — instead of the previous tab's dimmed frame or nothing; the surface
-  stays mounted underneath, so the tab's first frame draws the moment the owner brings it to the front in Chrome's own window.
+  the next `BACKGROUND_AFTER_MS` (1 s) the tab has sent no **cast** frame, the isolated world asks `document.visibilityState` (at most
+  300 ms; a tab held by a dialog, or crashed, is never asked), then Chrome its window's state (`Browser.getWindowForTarget`, 300 ms).
+  'hidden' in a window that is not minimised sets `driver.background`, which `tabOf` carries as `BrowserTab.background`; any cast frame
+  of the tab (one dropped as stale or during an agent screenshot too), or `screencastVisibilityChanged {visible: true}`, clears it.
+  **Screenshots count for nothing either way**: Chrome answers a screenshot of a tab it never paints, so the prime's still of a
+  never-activated background tab used to pass for a frame of it, and the view stayed on that frozen picture for good (the live run said
+  "background: false", TF 5.14 [I]); a later screenshot (a prime after a resize, capture mode) neither clears the flag. A minimised
+  window's tabs are hidden too, but a screenshot of a minimised window is the page as it is (measured for the agent's screenshots:
+  `AgentBrowser.setWindowVisible`, Chrome 153) and capture mode shows them, so it is never flagged; a covered window's front tab is
+  unmeasured (TF 5.14 Open). A headless tab is never probed or flagged. The flag outlives the
+  cast, so coming back to the tab shows the placeholder at once. The renderer (`BrowserView`) lays `BackgroundTab` (`BrowserPrompts.tsx`)
+  over the surface while the viewed tab has it — "Chrome doesn't draw background tabs of a visible window." — opaque, instead of the
+  previous tab's dimmed frame, nothing, or a still of this one; the surface stays mounted underneath, so the tab's first frame draws the
+  moment the owner brings it to the front in Chrome's own window.
 - *The launch mode is the truth* (`AgentBrowser.status`): `windowVisible` is present for a running Chrome launched with a window, whatever
   the stored `showWindow` says now, and `agentActive` while a browser tool runs for any session on the profile (`agentActiveOn`; a change
   of it is sent as a `browser.status` event, once per busy / idle turn; every status sent resets what that turn is compared with, so a
