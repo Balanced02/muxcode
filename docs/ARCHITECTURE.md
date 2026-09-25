@@ -84,6 +84,9 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     agents/viewModel.ts       the Agents views' one view model: buildAgentsView, scopes, nodes, lines, screens (pure) (§6)
     agents/identity.ts        AGENT_COLORS, agentColor, slotColorIndex, standaloneColorIndexes, glowColor (pure) (§6)
     agents/tasks.ts           isTaskLive, elapsedMs, canStopTask (pure) (§6)
+apps/mobile/                  the Expo phone app (docs/REMOTE.md §7): src/session (the store over the connection, agentWatches.ts),
+                              src/approvals, src/inbox (the Inbox deck over @shared/inbox/model), src/agents (the Agents wall over
+                              @shared/agents/viewModel), src/composer, src/auth, src/remote, src/state, src/theme
 packages/protocol/            @muxcode/protocol — the remote-control wire contract, reached through the `@protocol` alias
   src/                        pure TS, no node/electron/react-native (asserted by a test): frames, ArgsOf/ResultOf, REMOTE_POLICY,
                               the argument guards, the event pipeline, the client proxy. Module list: docs/REMOTE.md §7
@@ -6173,3 +6176,20 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   focused elsewhere kept + / − / 0 meant for the graph; a press on the canvas now focuses the graph.
 - **Also:** `scripts/check-privacy.mjs` skips a `.git` *file*, as it already skipped the directory. In a linked worktree that file is
   git's pointer to the real repository, with its absolute path, so the check failed in every worktree on a file git can never track.
+
+### 9.22 The phone's Inbox deck and Agents wall, on the desktop's own models
+- **Owner direction:** "One by one", chosen from three sampled directions for bringing Mission Control's Inbox and the Agents views to the
+  phone: the Inbox is a deck, one decision per screen with the desktop detail pane's context; the Agents view is a wall of live monitors.
+- **The shared move (§6, "Shared with the phone").** The inbox model, the cleared log, the digest, what a request is, the Agents view
+  model, the identity colours and the task facts moved unchanged into `packages/shared` (`@shared/inbox/*`, `@shared/permissionRequest`,
+  `@shared/agents/*`), with `cardTime` and `limitName` beside their neighbours. The renderer imports them from `@shared` and re-exports
+  nothing; `mission/inbox/inboxLayout.ts` keeps what only the desktop has, and `MissionInboxView` passes its Myers line diff in as
+  `RowContext.editHunks`. Desktop behaviour is unchanged; the tests moved with the code.
+- **The phone** (REMOTE.md §7, §7.1): `apps/mobile/src/inbox` (`deck.ts`, `memory.ts`, `motion.ts` and the RN deck), `src/agents`
+  (`decode.ts`, `wall.ts`, `monitor.ts` and the RN wall and monitor), `src/session/agentWatches.ts` (the `sub.agents` + `watchAgents`
+  pairing), the Inbox tab in place of Approvals, `app/agents/[id]` and `app/agents/[id]/[key]`, and an agents button in the session
+  header. The old `approvals/inbox.ts` list is gone: the queue sheet reads the deck. **No protocol or policy change**: every call is an
+  existing `allow` (or `cap: write` for Commit), and `sub.agents` already existed for exactly this.
+- **Verified** against a fixture store on a Pixel 10 Pro emulator, dark and light, compared with the samples; unit tests for every
+  pure module (`inboxDeck`, `inboxMemory`, `inboxMotion`, `agentsWall`, `agentWatches`, the data store's agents routing) and the shared
+  ones (`agents/tasks`, `inbox/digest`, `limitName`).

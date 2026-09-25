@@ -1,30 +1,29 @@
-// The tab bar. Sessions, which is what the app is for; Approvals, which is what a notification opens; and Settings, where the
-// paired Mac lives. Approvals sits between them because that is the order of urgency, not the order they were built in
-// (docs/REMOTE.md §7: "the Approvals inbox — every `pendingPermissions` from every live session in one list").
+// The tab bar. Sessions, which is what the app is for; Inbox, which is what needs the owner, one decision at a time; and Settings,
+// where the paired Mac lives. Inbox sits between them because that is the order of urgency, not the order they were built in
+// (docs/REMOTE.md §7: the Inbox deck grew out of the Approvals list, which survives as its queue sheet).
 //
 // The bar is the one piece of chrome that earns glass: it floats over a scrolling list of sessions, and on iOS 26 the list
 // really does refract under it. `Glass` decides at runtime which of the three renderings that becomes; the transcript below it
 // stays on a flat `bg`, because legibility wins.
 //
 // The canvas draws it at 18 pt icons over a 10.5/500 word, the chosen tab in #F3F3F2 and the rest in #6B6E74 — colour carries
-// the selection, never weight — and it hangs a terracotta pill off the Approvals icon with the number of requests waiting.
+// the selection, never weight — and it hangs a terracotta pill off the Inbox icon with the number of sessions that need the owner.
 //
-// That number is `approvalInbox()`, the same function the inbox screen lists from, so the badge and the screen can never
-// disagree: both are derived from `LiveSessionState.pendingPermissions` and neither remembers anything. It needs the store,
-// which is why the bar is wrapped in `LiveRemote` — the same module singleton each screen mounts (src/session/live.tsx), so
-// this adds a subscriber rather than a second connection.
+// That number is the deck's own count (`useDeckCount`, src/inbox/deck.ts `buildDeck`), the same one beside the Inbox's title, so
+// the badge and the screen can never disagree. It needs the store, which is why the bar is wrapped in `LiveRemote` — the same
+// module singleton each screen mounts (src/session/live.tsx), so this adds a subscriber rather than a second connection.
 
 import { Tabs } from 'expo-router/js-tabs';
-import MessageSquare from 'lucide-react-native/icons/message-square';
+import Inbox from 'lucide-react-native/icons/inbox';
 import PanelTop from 'lucide-react-native/icons/panel-top';
 import Settings from 'lucide-react-native/icons/settings';
-import { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { approvalInbox } from '../../src/approvals/inbox';
 import { Glass, Text } from '../../src/components';
+import { useDeckCount } from '../../src/inbox/useDeck';
 import { LiveRemote } from '../../src/session/live';
 import { useCatalogue } from '../../src/session/remote';
+import { useNow } from '../../src/session/useNow';
 import { useTheme } from '../../src/theme';
 
 /** The canvas's 18 pt glyph. Its 1.4 px stroke is 1.9 in lucide's 24-unit viewBox once it is drawn at 18. */
@@ -44,10 +43,10 @@ export default function TabsLayout() {
 
 function TabBar() {
   const theme = useTheme();
-  const { summaries, projects } = useCatalogue();
-  // Only the count: the entries themselves are rebuilt by the inbox screen, and a bar that re-rendered on every field of every
-  // request would re-render on every frame of a running session.
-  const waiting = useMemo(() => approvalInbox(summaries, projects).length, [summaries, projects]);
+  const catalogue = useCatalogue();
+  // Only the count: the deck itself is rebuilt by the Inbox screen. The clock is only for a settling card's few seconds.
+  const now = useNow(10_000);
+  const waiting = useDeckCount(catalogue, now);
 
   return (
     <Tabs
@@ -80,14 +79,14 @@ function TabBar() {
         }}
       />
       <Tabs.Screen
-        name="approvals"
+        name="inbox"
         options={{
-          title: 'Approvals',
+          title: 'Inbox',
           // The count is said out loud here rather than left to a pill a screen reader would read as a bare number.
-          tabBarAccessibilityLabel: waiting > 0 ? `Approvals, ${waiting} waiting` : 'Approvals',
+          tabBarAccessibilityLabel: waiting > 0 ? `Inbox, ${waiting} need you` : 'Inbox',
           tabBarIcon: ({ color }) => (
             <View>
-              <MessageSquare color={color} size={ICON_SIZE} strokeWidth={STROKE} />
+              <Inbox color={color} size={ICON_SIZE} strokeWidth={STROKE} />
               {waiting > 0 ? <WaitingBadge count={waiting} /> : null}
             </View>
           ),
@@ -104,7 +103,7 @@ function TabBar() {
   );
 }
 
-/** The terracotta pill on the Approvals glyph: 14 pt tall, a full round, and wider than it is tall once the count is two digits. */
+/** The terracotta pill on the Inbox glyph: 14 pt tall, a full round, and wider than it is tall once the count is two digits. */
 function WaitingBadge({ count }: { count: number }) {
   const theme = useTheme();
   return (

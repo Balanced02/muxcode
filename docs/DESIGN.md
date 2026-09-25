@@ -1383,15 +1383,47 @@ that never arrives is indistinguishable from a broken one, and the owner would b
 ### 6.17 The companion phone app (MuxCode addition; docs/REMOTE.md §7 · ARCHITECTURE §4c)
 The phone's ten screens come from their own canvas — "MuxCode Companion App", flat frames at 393×852 — rather than from the .pen file, which has no
 mobile artboards. It is the same system in a smaller room: the §2 tokens value for value, Geist Sans and Geist Mono, hairlines instead of shadows, one
-accent. Its ramp is a step down from the desktop's, because a phone is held closer: **page title 22/600** at 27.5 (Sessions, Approvals), **screen-header
+accent. Its ramp is a step down from the desktop's, because a phone is held closer: **page title 22/600** at 27.5 (Sessions, Inbox), **screen-header
 title 17/600** beside a back chevron (Enter address, Continue with <alias>), **row title 13.5/600** at 17.55 in a 64 pt row, body 13.5, secondary 12,
 mono 11.5, meta 11, and the uppercase section label 10.5/600 at 0.63 tracking. Screen gutter 20, list gutter 16, card gutter 14; buttons 50 pt for a
 full-width call to action and 44 pt in a row of them.
 - **Sessions.** The sessions waiting on the owner are lifted out of their project groups into one block at the top: a 2 px `warning` rail down the left,
   a 6 % `warning` wash, rounded on the right only, under an uppercase amber "Awaiting you". It is the reason the app exists, so it is the first thing
   under the title. Then the project groups, their rows separated by `border-soft` hairlines.
-- **Approvals.** A count pill beside the title — `primary` at 18 % under a 45 % hairline, the number in `primary-text`. A **dangerous** request inverts
-  the card: `error` at 6 % under a 40 % hairline, the payload's mono in `error`, and the affirmative becomes a **hold** rather than a tap.
+- **Approvals card.** A **dangerous** request inverts the card: `error` at 6 % under a 40 % hairline, the payload's mono in `error`, and the
+  affirmative becomes a **hold** rather than a tap.
+- **Inbox — the deck** (the tab that was Approvals; the owner's "One by one" direction, REMOTE.md §7.1). The title carries the same count pill
+  (`primary` at 18 % under a 45 % hairline, the number in `primary-text`) and a 44 pt list button for the queue sheet. Under it the **strip**: one
+  4 pt segment per decision this phone cleared today (`success`) and per session that needs the owner (a 40 % `warning` outline, the one on
+  screen filled `warning`), 3 apart, proportional past 24; then "1 of 4 · oldest first" and "✓ 3 cleared today" in meta. **One card** fills the
+  rest: `surface`, radius 14, a `border-soft` hairline in dark and `border` plus a whisper of shadow in light, padding 14/16, gaps of 10. Top to
+  bottom: the kicker (a 6 pt dot and the uppercase section label in the kind's tone — `warning`, `error` for a failed turn, `purple` for a
+  review — and "Waiting 6m" with a clock at the right), the session title at 17/600, a meta line (project · mono branch · 18 pt account badge
+  and mono alias · mode) whose dots never start or end a line, Claude's words beside a 20 pt clay asterisk tile in `transcript` 13.5, the
+  action, then "In this session" pinned above the footer (26 pt rows: a check, the verb at 12, the mono target, `+18 −4`, the age). The
+  footer is a 48 pt bar under a hairline: "5 agents · Watch" (or "Open session") in `text-2` on the left, "Next: <title> ›" in `primary-text`
+  on the right. Two cards peek under it (inset 22 and 30, at 75 % and 45 %). After a decision a **confirmation** takes the title row for
+  2.4 s — `success-soft` under a 30 % `success` hairline, radius 12, "✓ **Allowed** · Carer home layout pass" and "Your Mac has it" — while
+  the next card arrives from a quarter of the width in 160 ms (a cut under Reduce motion). The permission card sits in the deck as it is,
+  with "Or deny with a note for Claude…" under it: a 50 pt field with a 36 pt send square. A question sits on the card unframed. The limit,
+  error and review cards are a heading (a 15 pt icon in the kind's tone and a 13/500 line), a sentence, and 44 pt buttons; a disabled
+  button keeps its place and the Mac's sentence sits under it.
+- **Everything in the deck** (the queue sheet). A sheet with an × at 44 pt: 60 pt rows with a 28 pt kind tile (the tone at 14 % under 30 %), the
+  title at 13.5/600 with the project in meta, the desktop's row line (the verb in its tone, then mono or plain), the time or "ON SCREEN", the
+  account badge; the row on screen on `surface-3`. Then a 44 pt `surface` row "2 running and 2 idle sessions are on Sessions ›", and
+  "Cleared on this phone today" with 44 pt rows and "newest first · 1 earlier".
+- **Agents — the wall** (a pushed screen, from the deck's footer and a 44 pt agents button in the session header). A 52 pt header (chevron,
+  "Harbor · Carer home layout pass" over the workflow's name at 17/600, a 44 pt "…" for scopes and Stop), a LIVE line (a clay dot in an 18 %
+  halo, "4m 10s so far", then the state counts), the **phase strip** (cells on `surface`, radius 9: the mono number and the uppercase title,
+  18 pt agent marks, a 2 pt bar per agent in its tone, "1 of 1 done"), then **tiles** two across with 8 between: radius 11, the agent's circle
+  mark (its identity colour at 16 % under 60 %, a success tick once done) and its state pill, the name at 12/600 on two lines, a 68 pt
+  `terminal` inset holding the mini monitor in 9.5 mono (diff rows on the add and delete washes with their gutter, a command's tail and
+  "running 0:12" in `primary-text`, a read's path, range and a bar in the agent's colour), then one mono line of activity and one of
+  counts. A live tile is ringed in `primary` at 45 %; the lead's request in `warning-border`; a queued agent is a ghost — 62 % opacity and a
+  dashed ring in its colour. **The monitor full screen**: the header with a 32 pt mark, the pill, LIVE and a mono meta line, a two-segment
+  control (Live monitor | Transcript) on `surface-2`, the monitor in a `terminal` frame (a 34 pt path bar with LIVE, the hunk at 11.5/18 with
+  30 pt gutters, a 32 pt foot "Edit · +5 −1" and "writing…"), Activity rows of 32 and Details rows of 30; page dots and "3 of 6 · swipe for
+  Update the booking copy" at the foot. Agent marks are circles so an agent never reads as an account, which is a square.
 - **Transcript.** A user turn is a `surface-2` bubble; an assistant turn is bare `transcript` text on the background, and that contrast is the column's
   whole rhythm. Rows sit a uniform 18 apart. An account handoff is a centred caption between two hairlines — a seam, not a message.
 - **The Thinking sheet is one list** — the same seven choices the Mac's effort control offers (§4), in the same order, but a **list and not a
@@ -1402,6 +1434,10 @@ full-width call to action and 44 pt in a row of them.
   is greyed with the ultracode channel's own reason when that capability is not armed, so the reason sits on the row rather than in a note
   underneath. The composer's thinking chip reads "Ultracode" when it is on and the model can run it, else the effective level, else
   "Default thinking" (a chip is read on its own, without the sheet's title beside it).
+- **Where the Inbox and the wall depart from their samples.** The agents' monograms are the view model's own (`UT` for "Update the booking
+  copy", not the sample's `UB`), because the desktop's cards use the same letters; a workflow agent's worktree branch is not drawn, because
+  the task frames do not carry one; the phase progress reads the view model's "1 of 1 done so far"; and a digest lists up to three calls
+  where the sample drew two. The card's session line shows the summary's activity until the card's one round trip lands.
 - **Three deliberate departures from the canvas**, each because the canvas is a still and the app is not. The plan card shows the real
   `ExitPlanMode` answer set (`matchingExitPlanModeSuggestions`) rather than the canvas's simplified Deny/Allow. The danger button is worded per tool
   kind ("Hold to run it") rather than a flat "Hold to allow". And a diff's counts are computed from the patch, so the canvas's `+3 −1` renders as the

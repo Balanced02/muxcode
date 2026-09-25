@@ -1,0 +1,197 @@
+// One agent's monitor, full screen, swiping from agent to agent in wall order (docs/REMOTE.md §7; the d2 agents-open sample — the
+// Office close-up's ← → without the room). The lead's page says what the run is and what it is waiting on; each agent's page is its
+// whole monitor, its recent calls and its details, with its own transcript one tab away.
+//
+// The same live data as the wall (`useAgents` is reference-counted, so the wall underneath and this screen share one watch), and
+// live only while one of them is open.
+
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import type { ChatItem } from '@shared/chat';
+import { buildAgentsView } from '@shared/agents/viewModel';
+import { requestTarget, requestVerb } from '@shared/permissionRequest';
+
+import { leadPage, monitorPage, pagerCaption, type MonitorPage } from '../../../src/agents/monitor';
+import { AgentPageView, LeadPageView, PageHeader, type MonitorTab } from '../../../src/agents/MonitorView';
+import { wallModel } from '../../../src/agents/wall';
+import { Notice, Screen, Text, TranscriptList, TranscriptProvider } from '../../../src/components';
+import { deckMemory } from '../../../src/inbox/memory';
+import { LiveRemote } from '../../../src/session/live';
+import { useAgents, useCatalogue, useConversation, useRemoteStore, useSummary } from '../../../src/session/remote';
+import { buildRows } from '../../../src/session/rows';
+import { useNow } from '../../../src/session/useNow';
+import { useTheme } from '../../../src/theme';
+
+/** The Mac's `pageLimit` guard clamps a remote transcript read to this many items anyway (REMOTE.md §3.3). */
+const TRANSCRIPT_LIMIT = 300;
+
+export default function AgentMonitorScreen() {
+  return (
+    <LiveRemote>
+      <AgentPager />
+    </LiveRemote>
+  );
+}
+
+function AgentPager() {
+  const theme = useTheme();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const params = useLocalSearchParams<{ id: string; key: string; scope?: string }>();
+  const conversationId = typeof params.id === 'string' ? params.id : '';
+  const startKey = typeof params.key === 'string' ? params.key : '';
+  const scopeKey = typeof params.scope === 'string' ? params.scope : undefined;
+  const catalogue = useCatalogue();
+  const conv = useConversation(conversationId);
+  const summary = useSummary(conversationId);
+  const agents = useAgents(conversationId);
+  const now = useNow(1_000);
+
+  const view = useMemo(
+    () => buildAgentsView({ tasks: agents.tasks ?? [], ...(agents.activity ? { activity: agents.activity } : {}), now, ...(scopeKey ? { scopeKey } : {}) }),
+    [agents.tasks, agents.activity, now, scopeKey],
+  );
+  const lead = summary && conv.live ? { ...summary, live: conv.live } : summary;
+  const wall = wallModel(view, { ...(lead ? { summary: lead } : {}), projects: catalogue.projects, accounts: catalogue.accounts, now });
+  const order = useMemo(() => (wall ? wall.tiles.map((t) => ({ key: t.key, name: t.kind === 'lead' ? 'Lead session' : t.name })) : []), [wall]);
+
+  const [current, setCurrent] = useState(startKey);
+  const [tabs, setTabs] = useState<Record<string, MonitorTab>>({});
+  const list = useRef<FlatList<{ key: string; name: string }>>(null);
+  const index = Math.max(0, order.findIndex((p) => p.key === current));
+
+  const onScrollEnd = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const i = Math.round(e.nativeEvent.contentOffset.x / Math.max(1, width));
+    const page = order[i];
+    if (page) setCurrent(page.key);
+  }, [order, width]);
+
+  const answer = () => {
+    deckMemory.show(conversationId);
+    router.navigate('/inbox');
+  };
+
+  if (!wall || !view.scope) {
+    return (
+      <Screen>
+        <PageHeader context={summary?.conversation.title ?? 'Agents'} title="Agent" onBack={() => router.back()} />
+        <View style={{ padding: theme.layout.gutter }}>
+          {agents.loading ? <Notice title="Reading this session's agents…" /> : <Notice title="This agent is not in the session any more" detail="Its run may have ended and been cleared." />}
+        </View>
+      </Screen>
+    );
+  }
+  const scope = view.scope;
+  const request = lead?.live?.pendingPermissions[0];
+  const waiting = request ? `${requestVerb(request)} · ${requestTarget(request, lead?.conversation.cwd)}` : undefined;
+  const account = catalogue.accounts.find((a) => a.id === (lead?.live?.accountId ?? lead?.accountId));
+  const model = lead?.live?.model ?? lead?.conversation.model;
+
+  return (
+    <Screen>
+      <FlatList
+        ref={list}
+        data={order}
+        keyExtractor={(p) => p.key}
+        horizontal
+        pagingEnabled
+        showsHorizontalScrollIndicator={false}
+        initialScrollIndex={index}
+        getItemLayout={(_, i) => ({ length: width, offset: width * i, index: i })}
+        onMomentumScrollEnd={onScrollEnd}
+        renderItem={({ item: p }) => {
+          const node = scope.byKey[p.key];
+          return (
+            <View style={{ width, flex: 1 }}>
+              {p.key === 'lead' || !node ? (
+                <LeadPageView
+                  page={leadPage(scope, { ...(waiting ? { waiting } : {}), ...(account ? { accountAlias: account.alias } : {}), ...(model ? { model } : {}) })}
+                  onBack={() => router.back()}
+                  onAnswer={answer}
+                />
+              ) : (
+                <AgentPage
+                  conversationId={conversationId}
+                  page={monitorPage(node, scope, now)}
+                  tab={tabs[p.key] ?? 'live'}
+                  onTab={(t) => setTabs((all) => ({ ...all, [p.key]: t }))}
+                  onBack={() => router.back()}
+                  receiving={agents.live}
+                  cwd={lead?.conversation.cwd ?? ''}
+                />
+              )}
+            </View>
+          );
+        }}
+      />
+      <View style={[styles.pager, { paddingBottom: insets.bottom + 8, backgroundColor: theme.colours.bg }]} accessibilityElementsHidden>
+        <View style={styles.dots}>
+          {order.slice(0, 12).map((p, i) => (
+            <View key={p.key} style={[styles.dot, i === index ? styles.dotOn : null, { backgroundColor: i === index ? theme.colours.text : theme.colours.text4 }]} />
+          ))}
+        </View>
+        <Text variant="meta" numberOfLines={1}>{pagerCaption(order, order[index]?.key ?? '')}</Text>
+      </View>
+    </Screen>
+  );
+}
+
+function AgentPage({ conversationId, page, tab, onTab, onBack, receiving, cwd }: {
+  conversationId: string; page: MonitorPage; tab: MonitorTab; onTab(t: MonitorTab): void; onBack(): void; receiving: boolean; cwd: string;
+}) {
+  return (
+    <AgentPageView
+      page={page}
+      tab={tab}
+      onTab={onTab}
+      onBack={onBack}
+      receiving={receiving}
+      transcript={tab === 'transcript' && page.transcript ? <AgentTranscript conversationId={conversationId} target={page.transcript} cwd={cwd} /> : null}
+    />
+  );
+}
+
+/** The agent's own transcript: fetched when the tab opens, one round trip, read-only. */
+function AgentTranscript({ conversationId, target, cwd }: { conversationId: string; target: NonNullable<MonitorPage['transcript']>; cwd: string }) {
+  const theme = useTheme();
+  const store = useRemoteStore();
+  const catalogue = useCatalogue();
+  const [state, setState] = useState<{ items?: ChatItem[]; error?: string }>({});
+  useEffect(() => {
+    const api = store.api();
+    if (!api) {
+      setState({ error: 'Not connected to your Mac.' });
+      return;
+    }
+    let live = true;
+    api.conversations.agentTranscript(conversationId, { ...target, limit: TRANSCRIPT_LIMIT }).then(
+      (items) => live && setState({ items }),
+      (e: unknown) => live && setState({ error: e instanceof Error ? e.message : 'Your Mac did not send it.' }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [store, conversationId, target]);
+  const rows = useMemo(() => (state.items ? buildRows(state.items) : []), [state.items]);
+  const context = useMemo(() => ({ cwd, userInitial: 'Y', accountAlias: (id: string) => catalogue.accounts.find((a) => a.id === id)?.alias ?? id }), [cwd, catalogue.accounts]);
+  if (state.error) return <View style={{ padding: theme.layout.gutter }}><Notice title="No transcript" detail={state.error} /></View>;
+  if (!state.items) return <View style={styles.loading}><ActivityIndicator color={theme.colours.text3} /></View>;
+  if (rows.length === 0) return <View style={{ padding: theme.layout.gutter }}><Notice title="Nothing written yet" detail="This agent's transcript is empty so far." /></View>;
+  return (
+    <TranscriptProvider value={context}>
+      <TranscriptList rows={rows} bottomInset={96} />
+    </TranscriptProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  pager: { position: 'absolute', left: 0, right: 0, bottom: 0, alignItems: 'center', gap: 8, paddingTop: 10 },
+  dots: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  dotOn: { width: 16 },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+});

@@ -1,8 +1,9 @@
 // The approvals half, as the rest of the app sees it.
 //
-// What a screen needs is `ApprovalCard` — the whole card, its own state, its own failures — plus `approvalInbox` for a list of
-// them. The pure pieces are exported beside it because the session screen's own controls need two of them: `HoldToConfirm` and
-// `DANGER_NOTE.bypass` for the bypass switch, and `answerProblem` for any RemoteError that needs a sentence.
+// What a screen needs is `ApprovalCard` — the whole card, its own state, its own failures. Which requests wait, and in what order,
+// is the Inbox deck's (src/inbox/deck.ts, over the desktop's own model), not a list of this module's. The pure pieces are exported
+// beside it because the session screen's own controls need two of them: `HoldToConfirm` and `DANGER_NOTE.bypass` for the bypass
+// switch, and `answerProblem` for any RemoteError that needs a sentence.
 
 export { ApprovalCard, type AnsweredEvent, type ApprovalCardProps } from './ApprovalCard';
 export { SessionApprovalCard, type SessionApprovalCardProps } from './SessionApprovalCard';
@@ -35,7 +36,6 @@ export {
   type PlanChoice,
 } from './decisions';
 export { answerProblem, gateProblem, notConnectedProblem, type AnswerProblem } from './errors';
-export { approvalInbox, inboxLine, waitedLabel, type ApprovalEntry } from './inbox';
 export {
   asToolItem,
   latestPlanText,

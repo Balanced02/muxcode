@@ -30,6 +30,7 @@ import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory } from '@shared/ipc';
 import type { Account, AccountUsageState, AppSettings, Conversation, LiveSessionState, Project, SessionSummary } from '@shared/models';
 
+import type { AgentsView } from './agentWatches';
 import type { LoadedBlob } from './blobs';
 
 /** The eight states src/remote/machine.ts distinguishes. */
@@ -97,6 +98,13 @@ export interface RemoteStore {
   watch(conversationId: string): () => void;
   /** Fetch the page before the window. No-op when there is nothing earlier. */
   loadEarlier(conversationId: string): Promise<void>;
+  /** A session's agents: its background tasks and, while followed, what each agent is doing now. Same object until it changes. */
+  agents(conversationId: string): AgentsView;
+  /**
+   * Follow a session's agents live (`conversations.watchAgents` plus `sub.agents`, §2.4). Returns a release; reference-counted.
+   * Only a screen that draws the monitors calls it: the stream is up to four events a second.
+   */
+  watchAgents(conversationId: string): () => void;
   blob(ref: string): LoadedBlob | undefined;
   /** Asks for a blob's bytes. False when this build cannot fetch one, so a row can say so instead of spinning. */
   requestBlob(ref: string): boolean;
@@ -114,6 +122,7 @@ const UNPAIRED: RemoteStatus = Object.freeze({
 
 const EMPTY_CATALOGUE: RemoteCatalogue = Object.freeze({ summaries: NOTHING, projects: NOTHING, accounts: NOTHING, usage: NOTHING });
 const EMPTY_CONVERSATION: ConversationView = Object.freeze({ items: NOTHING, loading: false });
+const NO_AGENTS: AgentsView = Object.freeze({ loading: false, live: false });
 /** Paired into read-and-prompt and nothing more: what a device has before any capability is armed (REMOTE.md §3.2). */
 const NO_ACCESS: RemoteAccess = Object.freeze({ caps: noCaps() });
 
@@ -131,6 +140,8 @@ export const disconnectedStore: RemoteStore = Object.freeze({
   refresh: async () => {},
   watch: () => () => {},
   loadEarlier: async () => {},
+  agents: () => NO_AGENTS,
+  watchAgents: () => () => {},
   blob: () => undefined,
   requestBlob: () => false,
 });
@@ -207,4 +218,15 @@ export function useConversation(conversationId: string): ConversationView {
 export function useSummary(conversationId: string): SessionSummary | undefined {
   const { summaries } = useCatalogue();
   return useMemo(() => summaries.find((s) => s.conversation.id === conversationId), [summaries, conversationId]);
+}
+
+/**
+ * A session's agents, followed live for as long as the screen is mounted (and `live` is true). The Agents wall and the full-screen
+ * monitor call it; nothing else should, because following them is the heaviest stream the phone can ask for (§2.4).
+ */
+export function useAgents(conversationId: string, live = true): AgentsView {
+  const store = useRemoteStore();
+  useEffect(() => (live ? store.watchAgents(conversationId) : undefined), [store, conversationId, live]);
+  const select = useCallback((s: RemoteStore) => s.agents(conversationId), [conversationId]);
+  return useStoreValue(select);
 }

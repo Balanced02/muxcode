@@ -229,3 +229,57 @@ describe('the feed subscription', () => {
     expect(h.store.catalogue().projects).toEqual([HARBOR]);
   });
 });
+
+describe('a session\'s agents', () => {
+  it('follows them through the store: sub.agents, the seed, the live events, and a dropped link', async () => {
+    const signals: ((signal: SessionSignal) => void)[] = [];
+    const agentsSubs: string[][] = [];
+    const activity = [{ agentId: 'wfa-1', state: 'tool', recent: [], updatedAt: 4_000 }];
+    const api = {
+      // The welcome below runs the cold sync as ever; it finds nothing, which is not what this test is about.
+      accounts: { list: vi.fn(async () => []) },
+      usage: { getAll: vi.fn(async () => []) },
+      projects: { list: vi.fn(async () => []), summaries: vi.fn(async () => []) },
+      app: { getInfo: vi.fn(async () => ({ settings: {} })) },
+      conversations: {
+        backgroundTasks: vi.fn(async () => [{ id: 'wf', kind: 'workflow', status: 'running', background: true, source: 'live', title: 'Verify the release' }]),
+        watchAgents: vi.fn(async () => activity),
+        unwatchAgents: vi.fn(async () => {}),
+      },
+    } as unknown as MuxHandlers;
+    const store = createSessionStore({
+      onSignal(listener) {
+        signals.push(listener);
+        return () => {};
+      },
+      status: () => CONNECTED,
+      onStatusChange: () => () => {},
+      api: () => api,
+      access: () => ({ caps: noCaps() }),
+      focus: () => {},
+      agents: (ids) => agentsSubs.push(ids),
+    });
+    const send = (signal: SessionSignal) => signals.forEach((l) => l(signal));
+
+    const release = store.watchAgents('c1');
+    await flush();
+    expect(agentsSubs).toEqual([['c1']]);
+    expect(store.agents('c1')).toMatchObject({ live: true, activity });
+    expect(store.agents('c1').tasks).toHaveLength(1);
+
+    const next = [{ ...activity[0], updatedAt: 5_000 }];
+    send({ type: 'event', event: { type: 'session.agentActivity', conversationId: 'c1', agents: next } as unknown as MuxEvent });
+    expect(store.agents('c1').activity).toEqual(next);
+
+    send({ type: 'closed' });
+    expect(store.agents('c1').live).toBe(false);
+    send({ type: 'welcome' });
+    await flush();
+    expect(store.agents('c1').live).toBe(true);
+
+    release();
+    await flush();
+    expect(agentsSubs.at(-1)).toEqual([]);
+    expect(api.conversations.unwatchAgents).toHaveBeenCalled();
+  });
+});

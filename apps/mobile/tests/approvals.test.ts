@@ -1,4 +1,5 @@
-// The approvals half's pure parts: the decision shapes, the dangerous-call classification, the card's wording and the inbox.
+// The approvals half's pure parts: the decision shapes, the dangerous-call classification and the card's wording. Which requests
+// wait, and in what order, is the Inbox deck's (tests/inboxDeck.test.ts).
 //
 // The decision tests are written against the Mac's own validators (`matchingPermissionSuggestions`,
 // `matchingExitPlanModeSuggestions`, `sanitizeAnswers`) rather than against literals, because what matters is not the shape this
@@ -29,10 +30,9 @@ import {
   DENY_MESSAGE,
   KEEP_PLANNING_MESSAGE,
 } from '@mobile/approvals/decisions';
-import { approvalInbox, inboxLine, waitedLabel } from '@mobile/approvals/inbox';
 import { latestPlanText, requestTarget, requestTitle, requestVerb } from '@mobile/approvals/present';
 
-import { CLAUDE_WORK, HARBOR, TEMPO, assistant, conversation, live, summary, user } from './fixtures';
+import { HARBOR, assistant, user } from './fixtures';
 
 function request(o: Partial<PermissionRequest> & { toolName: string }): PermissionRequest {
   return { requestId: 'r1', toolUseId: 'tu1', input: {}, ...o };
@@ -213,60 +213,3 @@ describe('the card’s wording', () => {
   });
 });
 
-describe('the inbox', () => {
-  const NOW = 2_000_000;
-  const bash = { requestId: 'r1', toolUseId: 'tu1', toolName: 'Bash', input: {}, title: 'npm test -- CarerHome' };
-  const edit = { requestId: 'r2', toolUseId: 'tu2', toolName: 'Edit', input: { file_path: '/Users/alex/Projects/harbor/src/app.tsx' } };
-
-  const harbour = summary({
-    conversation: conversation('c1', 'Carer home layout pass', HARBOR.id, NOW - 600_000),
-    status: 'awaiting',
-    accountId: CLAUDE_WORK.id,
-    activity: { kind: 'question', text: 'npm test -- CarerHome', at: NOW - 240_000 },
-    live: live('c1', { phase: 'requires_action', pendingPermissions: [bash, edit] }),
-  });
-  const tempo = summary({
-    conversation: conversation('c2', 'Rate limit backoff', TEMPO.id, NOW - 30_000),
-    status: 'awaiting',
-    activity: { kind: 'question', text: 'Write', at: NOW - 20_000 },
-    live: live('c2', { phase: 'requires_action', pendingPermissions: [{ requestId: 'r3', toolUseId: 'tu3', toolName: 'Write', input: {} }] }),
-  });
-  const quiet = summary({ conversation: conversation('c3', 'Nothing waiting', HARBOR.id), status: 'idle', live: live('c3') });
-
-  it('lists every pending request across every session, newest first, keeping each session’s queue order', () => {
-    const entries = approvalInbox([harbour, tempo, quiet], [HARBOR, TEMPO]);
-    expect(entries.map((e) => e.key)).toEqual(['c2:r3', 'c1:r1', 'c1:r2']);
-    expect(entries.map((e) => e.projectName)).toEqual(['Tempo', 'Harbor', 'Harbor']);
-    expect(entries[1]).toMatchObject({ conversationId: 'c1', kind: 'tool', position: 1, waiting: 2, line: 'Bash · npm test -- CarerHome', sessionTitle: 'Carer home layout pass' });
-    expect(entries[2]).toMatchObject({ position: 2, waiting: 2 });
-  });
-
-  it('times the request the Mac timed, and refuses to invent one for the rest of the queue', () => {
-    const entries = approvalInbox([harbour], [HARBOR]);
-    expect(entries[0]!.askedAt).toBe(NOW - 240_000);
-    expect(entries[1]!.askedAt).toBeUndefined();
-    expect(waitedLabel(entries[0]!, NOW)).toBe('Waiting 4m');
-    expect(waitedLabel(entries[1]!, NOW)).toBe('Queued behind 1');
-  });
-
-  it('says "Waiting" with no time when the Mac did not say when it started', () => {
-    const noActivity = summary({
-      conversation: conversation('c4', 'x', HARBOR.id, NOW - 1_000),
-      status: 'awaiting',
-      live: live('c4', { pendingPermissions: [bash] }),
-    });
-    const entries = approvalInbox([noActivity], [HARBOR]);
-    expect(entries[0]!.askedAt).toBeUndefined();
-    expect(waitedLabel(entries[0]!, NOW)).toBe('Waiting');
-  });
-
-  it('counts what is waiting, for the line under the title', () => {
-    expect(inboxLine(approvalInbox([harbour, tempo], [HARBOR, TEMPO]))).toBe('3 requests in 2 sessions');
-    expect(inboxLine(approvalInbox([tempo], [TEMPO]))).toBe('1 request');
-    expect(inboxLine([])).toBe('');
-  });
-
-  it('is empty when nothing is pending — a session that is merely running is not an approval', () => {
-    expect(approvalInbox([quiet], [HARBOR])).toEqual([]);
-  });
-});

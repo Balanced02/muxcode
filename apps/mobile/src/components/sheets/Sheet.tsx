@@ -12,6 +12,7 @@
 //   - **The bottom inset is the sheet's own.** `Screen` deliberately excludes the bottom edge because the tab bar handles it;
 //     a sheet has no tab bar under it, so it insets itself or its last row sits on the home indicator.
 
+import X from 'lucide-react-native/icons/x';
 import type { ReactNode } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -28,9 +29,14 @@ export interface SheetProps {
   children: ReactNode;
   /** Pinned under the body, outside the scroll: Continue, Archive, Send. */
   footer?: ReactNode;
+  /**
+   * An × beside the title. A sheet that is a place of its own (the Inbox's queue) rather than a passing choice gets one, because
+   * the scrim above a tall sheet is a thin strip to aim at.
+   */
+  closeButton?: boolean;
 }
 
-export function Sheet({ open, onClose, title, subtitle, children, footer }: SheetProps) {
+export function Sheet({ open, onClose, title, subtitle, children, footer, closeButton }: SheetProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
 
@@ -65,11 +71,18 @@ export function Sheet({ open, onClose, title, subtitle, children, footer }: Shee
             style={[styles.grabber, { backgroundColor: theme.colours.text4 }]}
           />
 
-          <View style={[styles.heading, { paddingHorizontal: theme.layout.gutter }]}>
-            <Text variant="sheetTitle" numberOfLines={2}>
-              {title}
-            </Text>
-            {subtitle ? <Text variant="secondary">{subtitle}</Text> : null}
+          <View style={[styles.headingRow, { paddingHorizontal: theme.layout.gutter }]}>
+            <View style={styles.heading}>
+              <Text variant="sheetTitle" numberOfLines={2}>
+                {title}
+              </Text>
+              {subtitle ? <Text variant="secondary">{subtitle}</Text> : null}
+            </View>
+            {closeButton ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={`Close ${title}`} onPress={onClose} style={styles.close}>
+                <X size={20} strokeWidth={2} color={theme.colours.text3} />
+              </Pressable>
+            ) : null}
           </View>
 
           <ScrollView
@@ -97,7 +110,9 @@ const styles = StyleSheet.create({
   // 88 % rather than a fixed height: the tallest sheet here is a file search over a long list, and the shortest is three rows.
   sheet: { maxHeight: '88%', paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   grabber: { width: 36, height: 4, borderRadius: 2, alignSelf: 'center', marginTop: 2, marginBottom: 12 },
-  heading: { gap: 4, paddingBottom: 6 },
+  headingRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  heading: { flex: 1, gap: 4, paddingBottom: 6 },
+  close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginTop: -10, marginRight: -12 },
   body: { flexGrow: 0, flexShrink: 1 },
   bodyContent: { paddingTop: 6, paddingBottom: 8, gap: 10 },
   footer: { flexDirection: 'row', gap: 10, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth },

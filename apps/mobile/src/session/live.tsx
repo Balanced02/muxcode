@@ -58,9 +58,14 @@ const feed: SessionFeed = {
     return { caps: state.caps, ...(state.capsUntil !== undefined ? { capsUntil: state.capsUntil } : {}), ...(state.policy ? { policy: state.policy } : {}) };
   },
   focus(conversationId) {
-    // One focused conversation, and the Mac keeps streaming the previous one too (docs/REMOTE.md §2.4). Nothing else is
-    // subscribed in this phase: no terminals, and git watches belong to the Files and Git screens of phase 6.
+    // One focused conversation, and the Mac keeps streaming the previous one too (docs/REMOTE.md §2.4). No terminals, and git
+    // watches belong to the Files and Git screens of phase 6; the Agents screen adds its session to `agents` (below).
     remoteActions().subscribe({ focus: conversationId });
+  },
+  agents(conversationIds) {
+    // The sessions whose agents' live activity this phone draws (docs/REMOTE.md §2.4): the Mac sends `session.agentActivity` only
+    // for these, and only once `conversations.watchAgents` has been called for them too (src/session/agentWatches.ts).
+    remoteActions().subscribe({ agents: conversationIds });
   },
   forget(conversationId) {
     remoteActions().connection()?.forget(conversationId);

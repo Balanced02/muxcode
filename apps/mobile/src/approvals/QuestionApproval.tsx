@@ -69,7 +69,7 @@ export function QuestionApproval({ request, busy, answer, questions }: QuestionA
         {/* Skip is an allow with no answers, which tells Claude the user did not answer — not a deny, which would reject the call. */}
         <Button label="Skip" variant="secondary" size="regular" block busy={busy} onPress={() => answer(skipDecision())} />
         <Button
-          label="Submit answers"
+          label={questions.length > 1 ? 'Submit answers' : 'Submit answer'}
           variant="primary"
           size="regular"
           block

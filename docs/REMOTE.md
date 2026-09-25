@@ -9,7 +9,8 @@ over the same Wi-Fi. There is no hosted relay, no server to deploy, no account a
 price of that, no access away from home and no push notifications (§5, §6, §9).
 
 **This document is the contract.** Phases 0–5 (§8) are built, with two exceptions: the phone's sealed offline cache (§0, §2.5, §4.4) and its local
-notifications (§6) are specified here and **not built yet**, and the phone has three tabs (Sessions, Approvals and Settings), not the four §7 lists.
+notifications (§6) are specified here and **not built yet**, and the phone has three tabs (Sessions, Inbox and Settings), not the four §7 lists.
+From phase 6 the Agents view is built as a screen of its own, reached from a session (§7.1).
 Where the code lives: the wire envelope is `ARCHITECTURE.md` §4c, the `remote` IPC group is in §4,
 `RemoteService` is §5.20 and Settings › Remote is `DESIGN.md` §6.15. Later phases are open. Section numbers like (TF 8.2) point into
 `docs/technical-findings.md`, as everywhere else.
@@ -281,8 +282,8 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
    `git.changed` to the cwds this device watches, and `session.agentActivity` (ARCHITECTURE §5.8e) to the conversations the device names in
    `sub.agents` — and never in low-data mode. Being focused on a conversation is not enough: a Mac window watching its agents would otherwise
    push up to four events a second of code previews at a phone that asked for none. A phone that wants them calls
-   `conversations:watchAgents` **and** lists the conversation in `agents`, the way `git.watch` pairs with `cwds`. Always send `session.state` (small, and it drives every badge and the Approvals
-   inbox), `notice`, `summaries.changed`, `conversation.updated`, and the list events.
+   `conversations:watchAgents` **and** lists the conversation in `agents`, the way `git.watch` pairs with `cwds`. Always send `session.state` (small, and it drives every badge and the
+   Inbox), `notice`, `summaries.changed`, `conversation.updated`, and the list events.
 2. **Coalesce.** A keyed pending map drained by **two clocks, one per urgency**, because the traffic has two urgencies and they do not
    line up with the focus.
    - The **`live`** lane — `session.state`, `summaries.changed`, `usage.changed`, `notice`, `conversation.updated`, the list events —
@@ -742,14 +743,14 @@ What exists instead:
 - **The same firing rules**, derived from the `MuxEvent` stream exactly as before: `pendingPermissions` becoming non-empty with a
   1.5 s debounce and then at most one per session per 60 s, a limit block, a turn finishing after more than two minutes running,
   `phase: 'error'`, a routine failure. `SessionManager` needs no change and `sessions/notifier.ts` stays a desktop concern.
-- **The Approvals inbox and its badge are the mechanism**, as they always were. Permission cards are driven **only** by
+- **The Inbox and its badge are the mechanism**, as the Approvals list was before it (§7.1). Permission cards are driven **only** by
   `LiveSessionState.pendingPermissions` and never by a notification payload, so nothing can go stale into a wrong state; a vanished
   request resolves to "already answered on your Mac" by construction.
 - **Lock-screen Deny survives, in a reduced form.** The notification is local and the socket is live, so the deny action answers
   directly. It works while the app holds the socket, which in practice means while it is foregrounded or very recently backgrounded
   (§9). **Allow still opens the app** — deliberate friction, so a locked phone plus a shoulder-surfer cannot approve a tool call.
 
-**What the owner sees when the app is closed: nothing.** No banner, no badge, no record of what they missed beyond the Approvals list
+**What the owner sees when the app is closed: nothing.** No banner, no badge, no record of what they missed beyond the Inbox
 waiting for them when they next open the app — and the Mac's own desktop notifications firing at the keyboard as they always did. A
 session waiting on an approval simply waits. Say this where the owner will read it once, in Settings › Remote beside the master
 switch, rather than leaving them to infer it from silence: this feature is "pick up the phone and look", not "the phone taps you on the
@@ -830,10 +831,22 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           `switching.ts` turns a `SwitchPreview` / `HandoffPreview` into the account-switch sheet's states
   src/approvals/          the answers: `decisions.ts` builds each of the three cards' answers by running the Mac's own
                           validators (`matchingPermissionSuggestions`, `matchingExitPlanModeSuggestions`, `sanitizeAnswers`),
-                          `danger.ts` classifies a call as writing / deleting / running a command, `inbox.ts` folds every
-                          session's `pendingPermissions` into the Approvals list, `errors.ts` turns each `RemoteError` into a
-                          sentence that says whether the answer was sent, and `answer.ts` runs the `permissionAnswer` guard
-                          locally before the gate, beside the RN cards themselves
+                          `danger.ts` classifies a call as writing / deleting / running a command, `errors.ts` turns each
+                          `RemoteError` into a sentence that says whether the answer was sent, and `answer.ts` runs the
+                          `permissionAnswer` guard locally before the gate, beside the RN cards themselves. Which card a
+                          request gets and what it names are `@shared/permissionRequest`'s, re-exported here
+  src/inbox/              the Inbox deck (§7.1): `deck.ts` lays the desktop's own inbox model (`@shared/inbox/model`) out one
+                          card at a time — the card on screen and after a decision, the strip, each kind's words, the queue
+                          sheet, what a decision records — and `memory.ts` is what only this phone remembers (answered
+                          requests until the Mac drops them, dismissed errors, cards settling, "cleared today"); `motion.ts`
+                          is the slide or, under Reduce motion, the cut. Beside them the RN deck card, the limit, error and
+                          review actions, the header and the queue sheet
+  src/agents/             the Agents wall (§7.1): `decode.ts` reads `session.background` and `session.agentActivity` leniently,
+                          `wall.ts` lays `@shared/agents/viewModel` out as a phase strip and tiles of mini monitors, and
+                          `monitor.ts` is one agent full screen and the pager's caption; the RN tiles and monitor render them
+  src/session/agentWatches.ts  following a session's agents: `sub.agents` before `conversations.watchAgents`, reference-counted
+                          per session, serialised so no ref is left behind, re-watched on every `welcome`, and a seed never
+                          overwrites a newer event
   src/auth/               the phone's own gate: `gate.ts` is the five-minute re-auth window over an injected prompt, and
                           `localAuth.ts` is the `expo-local-authentication` half no test loads
   src/composer/           the write path's own pure half: `queue.ts` (send, queue, interrupt, take a queued message back),
@@ -860,9 +873,9 @@ Phase 1 briefly carried is gone.
 The mobile app follows `DESIGN.md`'s system — the same tokens, Geist Sans and Geist Mono, dark-first — ported into a React Native
 token module; the renderer's Tailwind, Radix and Monaco stack does not cross over. It may look **richer** than the desktop:
 `expo-glass-effect` (57.0.3) for iOS 26 glass surfaces, with `expo-blur` as the fallback on older systems. Screens are deliberately a
-*subset* with an explicit "Do this on the Mac" affordance rather than a half-finished clone; the tabs are Sessions, Approvals
-and Settings (an Accounts tab is planned and not built), and the Approvals inbox — every `pendingPermissions` from every live session in one list — is the screen the
-app exists for.
+*subset* with an explicit "Do this on the Mac" affordance rather than a half-finished clone; the tabs are Sessions, Inbox
+and Settings (an Accounts tab is planned and not built), and the Inbox — everything that needs the owner, one decision at a time —
+is the screen the app exists for (§7.1).
 
 **Running it on a device.** `ios/` and `android/` are gitignored (§11.2), so the native projects are generated on demand:
 `npm run prebuild -w apps/mobile` writes them from `app.config.ts`, and `npm run apk -w apps/mobile` goes on to produce
@@ -885,6 +898,52 @@ is native-rebuild-class whatever the file extension says. During development Met
 most of what OTA would buy. If reinstall friction ever becomes real, the option that keeps §0's "no relay, no server to run" closest to
 true is a self-hosted update server — and that is the form to revisit, not the hosted one.
 
+### 7.1 The Inbox and the Agents wall (phase 6, part)
+
+The owner chose these from three sampled directions ("One by one"). Both are the desktop's own models on a phone's screen:
+`@shared/inbox/model` decides which sessions need the owner and in what order, and `@shared/agents/viewModel` decides what every agent
+is doing, so the phone and the Mac cannot disagree about either (ARCHITECTURE §6, "Shared with the phone").
+
+**The Inbox is a deck** (`app/(tabs)/inbox.tsx`, the tab that was Approvals). One decision fills the screen, blocking first and then
+oldest first — the desktop inbox's order — with the context the desktop's detail pane gives it: the kicker and how long it has waited,
+the session, its branch, account and mode, the last thing Claude said, the action, the session's latest calls, and a footer with the
+way into the session (or "5 agents · Watch" when it has agents at work) and "Next", which skips without deciding. The kinds are the
+desktop's: a permission (a dangerous call is held, and may ask for Face ID, §3.4; "Or deny with a note…" under it), a plan, a question,
+a limit (continue on another account through the switch sheet, or resume at the reset — `continueOn` and `scheduleResumeAtReset`, both
+`allow`), a failed turn (reply in the session, continue elsewhere when the account is limited, or dismiss on this phone), and a
+finished session to review (its changed files from `git.status`, a commit box, archive). Acting slides the next card in by the
+desktop's rule (`advanceTarget` / `afterDecision`: the same session when it asked again, else where the decision was headed), with a
+confirmation over it for a moment — "Allowed · Carer home layout pass", your Mac has it; under Reduce motion it is a cut. A note typed
+for a request that has since been replaced is never sent to the new one. The strip counts what this phone cleared against what waits.
+The list button opens **Everything in the deck** — the old Approvals list, surviving as the queue: every card with the desktop's row
+words, where the running and idle sessions are (on Sessions — the deck holds only needs and reviews), and what this phone cleared today.
+
+**The Agents wall** (`app/agents/[id]`) is reached from the deck's footer and from the session header. A phase strip, then a tile per
+agent in phase order, the lead first, each with a mini monitor of what it is doing now: the diff being written, the command and its
+output tail, the file and range being read (never its contents), a search and its first matches, the CLI's own progress line for an
+agent whose transcript has not been read yet, and a ghost for a queued one. Tap a tile for its monitor full screen
+(`app/agents/[id]/[key]`): the whole hunk, the recent calls, the details, and a Transcript tab; swipe from agent to agent. Stop is per
+workflow, as on the Mac.
+
+What they cannot do, and say where it matters:
+- **No push.** The deck fills only while the app is open and on the Mac's network (§6, §9); its empty state says so.
+- **Commit and "Always allow" need the Mac's grants** — "Files and Git" (`write`) and "Permission rules" (`rules`), armed at the Mac
+  for eight hours (§3.2). Without them the buttons are drawn disabled with the Mac's own sentence, never hidden. Deny, deny with a note,
+  a plain allow, answers, continuing on another account and resuming at the reset are all free.
+- **Dangerous calls are held, not tapped,** and the phone's gate may ask for Face ID first (§3.4).
+- **"Cleared today" is this phone's own record.** Main keeps no decision log, so it lists only what this phone decided, in memory for as
+  long as the app runs; a decision made at the Mac simply leaves the deck. Dismissing an error is local too, as it is on the desktop.
+- **A card's full context costs a round trip.** Items stream only for the focused conversation and one previous (§2.4), so each card
+  makes one `conversations.open`; until it lands the card shows the summary's one-line activity. The footer's agent count needs the
+  session's task list, one `conversations.backgroundTasks` for a card with background work.
+- **Live monitors only while the Agents screen is open, and never in low-data mode.** The wall names the session in `sub.agents` and
+  calls `conversations:watchAgents` — both needed, §2.4 step 1 — and gives both back when it closes; it also focuses the session, since
+  `session.background` streams only for the focused conversation. The phone has no low-data switch of its own yet; the Mac's coalescer
+  drops `session.agentActivity` whenever one is set.
+- **Trimmed data.** Tool results arrive trimmed to 8 KB (§2.4 step 4), an agent's transcript is read at most 300 items at a time (the
+  `pageLimit` guard), and a read's monitor shows a path and a range, never the file. No Office view and no browser pages: those stay on
+  the Mac (§1.4).
+
 ---
 
 ## 8. Phases
@@ -899,7 +958,7 @@ Each phase is shippable on its own and each ends with something the owner can tr
 | **3** | **Pairing, and Settings › Remote.** The `remote` IPC group (all `never` remotely), the `remote.state` event, two new `ActivityKind`s, the master switch, the port setting, the address shown as the phone will use it, the QR with a live address, the two-step pairing dialog with the typed SAS, the devices list with per-capability switches and countdowns, manual-address help, `powerMonitor` suspend/resume, `before-quit`, and re-rendering the QR when an interface changes. `ARCHITECTURE.md` §4/§4c/§5.10/§5.20 and `DESIGN.md` §6.15 land in this same change. |
 | **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device, and on Android the cleartext declaration without which a release build cannot connect at all (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache (not built yet), Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac asleep", a connect that failed and "permission denied" each shown correctly rather than as a spinner. Note the phone never claims "the Mac is not listening": React Native hands it one opaque error, so a failed connect names its possibilities instead of asserting a cause (§9). |
 | **5** | **The write path and the Approvals inbox:** composer, send/interrupt/queue, permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6 (not built yet). Adversarial tests over the wire. |
-| **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. |
+| **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. Built so far: the Inbox deck, which replaced the Approvals list, and the Agents wall (§7.1). |
 | **7** | **Terminal behind `shell`:** the headless-xterm bridge, the network-less xterm WebView, the accessory key bar, snapshot-on-reattach. |
 | **8** | **Hardening and TestFlight:** control-lane padding, the elevated-action counter and audit entries, the `powerSaveBlocker` with its honest closed-lid copy, a **hostile-LAN simulator** (an on-path proxy, an ARP-spoofed address, a wrong static key, a replayed handshake, a peer that holds the socket open and drops frames), the lost-phone drill, the privacy decision about the Expo prebuild artefacts, TestFlight, and **this document revised against what actually shipped**. |
 
@@ -953,7 +1012,7 @@ State these in the UI, not only here. A feature that looks broken is worse than 
   say so. Because there are no notifications (§6), a sleeping Mac is simply silent: the work waits.
 - **No notifications when the app is closed, and iOS closes it quickly.** iOS suspends background sockets within seconds, so
   "connected" means "on screen, or very recently backgrounded", and there is no push to fill the gap (§6). A phone in a pocket will
-  not tell the owner that a session is waiting; the Approvals inbox on open is the mechanism. **This is the single biggest thing the
+  not tell the owner that a session is waiting; the Inbox on open is the mechanism. **This is the single biggest thing the
   LAN decision costs**, and the one to say out loud before anyone builds a habit around it.
 - **A locked phone drops the socket, and reconnecting is cheap.** One IK round trip plus a cold sync, which on a LAN is fast enough to
   feel instant, and the 90-second owner grace keeps the phone's pty and git watches alive across a lock-screen blip (§2.5).

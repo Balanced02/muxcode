@@ -20,6 +20,7 @@
 
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import ChevronLeft from 'lucide-react-native/icons/chevron-left';
+import Workflow from 'lucide-react-native/icons/workflow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -136,6 +137,9 @@ function SessionView() {
   const state = summary ? sessionStatus(summary, { accounts: catalogue.accounts, usage: catalogue.usage, now }) : undefined;
   // The worktree's branch, else the cwd's — read exactly as the sessions list reads it, so the two screens never disagree.
   const branch = summary?.branch ?? conversation?.worktree?.branch;
+  // Background work the session has run or is running: the way into its Agents wall (docs/REMOTE.md §7).
+  const background = summary?.backgroundTasks ?? live?.backgroundTasks;
+  const hasAgents = (background?.total ?? 0) > 0;
 
   const refresh = useCallback(() => {
     setRefreshing(true);
@@ -248,6 +252,16 @@ function SessionView() {
                 {conversation?.title ?? 'Session'}
               </Text>
             </View>
+            {hasAgents ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={background && background.running > 0 ? `Agents, ${background.running} running` : 'Agents'}
+                onPress={() => router.push(`/agents/${encodeURIComponent(conversationId)}`)}
+                style={styles.agents}
+              >
+                <Workflow size={18} strokeWidth={2} color={background && background.running > 0 ? theme.colours.primaryText : theme.colours.text3} />
+              </Pressable>
+            ) : null}
             <AccountBadge account={account} size="md" />
             <Pressable
               accessibilityRole="button"
@@ -445,6 +459,8 @@ const styles = StyleSheet.create({
   branch: { flexShrink: 1 },
   /** The 4 pt full stop between the branch and the live word. */
   metaDot: { width: 4, height: 4, borderRadius: 2 },
+  /** 44 pt square around an 18 pt glyph, pulled in so the glyph sits where a badge would. */
+  agents: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginHorizontal: -8 },
   /** The dots are drawn at their own size, so the row's right edge is the gutter itself. */
   more: { justifyContent: 'center' },
   dots: { flexDirection: 'row', alignItems: 'center', gap: 2.5 },

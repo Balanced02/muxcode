@@ -13,8 +13,9 @@
 // wait time on the right, the tool's name under it, then the body. A dangerous call is said with the card itself — a red
 // hairline and a red payload — rather than with an icon, because the thing that must be noticed is the whole card, not a glyph.
 
+import ArrowUp from 'lucide-react-native/icons/arrow-up';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import type { Account, PermissionRequest } from '@shared/models';
 
@@ -33,7 +34,7 @@ import { QuestionApproval } from './QuestionApproval';
 import { ToolApproval } from './ToolApproval';
 import { sendAnswer } from './answer';
 import { dangerOf, gatePrompt, type DangerKind } from './danger';
-import { approvalKind, approvalQuestions, isSensitive, type PermissionDecision } from './decisions';
+import { approvalKind, approvalQuestions, denyDecision, isSensitive, type PermissionDecision } from './decisions';
 import type { AnswerProblem } from './errors';
 import { requestDetail, requestTitle, requestVerb } from './present';
 
@@ -41,6 +42,8 @@ export interface AnsweredEvent {
   conversationId: string;
   requestId: string;
   behavior: 'allow' | 'deny';
+  /** What was sent: the Inbox records it in the desktop's words ("Denied with note", "Always allowed"). */
+  decision: PermissionDecision;
   /** The request was already gone at the Mac: nothing was sent, and the row should go. */
   gone?: boolean;
 }
@@ -76,6 +79,16 @@ export interface ApprovalCardProps {
   feedback?: { text: string; onConsumed(): void };
   /** Fired once the Mac has taken the answer, or once the request turns out to be gone. */
   onAnswered?(event: AnsweredEvent): void;
+  /**
+   * Drawn without its own frame: the Inbox deck's question card sits straight on the deck card, as the sample draws it. A dangerous
+   * tool card always keeps its frame, because the red frame is the warning.
+   */
+  bare?: boolean;
+  /**
+   * "Or deny with a note for Claude…" under an ordinary card (the Inbox deck; the desktop's deny note). The note belongs to the
+   * request it was typed for: when that request is replaced, the typed text goes with it and is never sent to the new one.
+   */
+  denyNote?: boolean;
 }
 
 /** What the card is showing about the request it is showing it about. */
@@ -154,11 +167,11 @@ export function ApprovalCard(props: ApprovalCardProps) {
           // "Keep planning" consumed the screen's text box. Cleared only now: text cleared before the Mac took it would be text
           // the owner has to type again.
           if (kind === 'plan' && decision.behavior === 'deny') feedback?.onConsumed();
-          onAnswered?.({ conversationId, requestId, behavior: decision.behavior });
+          onAnswered?.({ conversationId, requestId, behavior: decision.behavior, decision });
           return;
         }
         setOutcome({ requestId, problem: result.problem });
-        if (result.problem.gone) onAnswered?.({ conversationId, requestId, behavior: decision.behavior, gone: true });
+        if (result.problem.gone) onAnswered?.({ conversationId, requestId, behavior: decision.behavior, decision, gone: true });
       });
     },
     [access, conversationId, feedback, kind, onAnswered, request, store],
@@ -186,11 +199,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
   };
   const header = context !== undefined || account !== undefined || waited !== undefined || waiting > 1;
 
-  return (
-    <Card
-      fill="surface"
+  const bare = props.bare && !danger;
+  const Frame = bare ? View : Card;
+  const card = (
+    <Frame
+      {...(bare ? {} : { fill: 'surface' as const })}
       style={[
-        styles.card,
+        bare ? styles.bare : styles.card,
         // The dangerous card, in the canvas's own numbers: a 6 % red wash under a 40 % red hairline. Nothing else on the screen
         // is tinted, so one card being red is the whole signal.
         danger ? { backgroundColor: alpha(theme.colours.error, 6), borderColor: alpha(theme.colours.error, 40) } : null,
@@ -265,7 +280,52 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
       {/* Not connected, or a Mac whose policy has moved: the card still draws, and says why pressing anything would fail. */}
       {!respond.enabled && !sent ? <Text variant="meta">{respond.reason}</Text> : null}
-    </Card>
+    </Frame>
+  );
+  if (!props.denyNote || kind !== 'tool' || sent) return card;
+  return (
+    <View style={styles.withNote}>
+      {card}
+      <DenyNote requestId={request.requestId} busy={busy} disabled={!respond.enabled} onDeny={(note) => answer(denyDecision(note))} />
+    </View>
+  );
+}
+
+/**
+ * "Or deny with a note for Claude…": a deny carrying the owner's words, which is free under the `permissionAnswer` guard and so
+ * never held. The text is tagged with the request it was typed for and read only while that request is still the one on the card,
+ * so auto-advance can never send a note to the request that replaced it (the desktop's rule, ARCHITECTURE §6).
+ */
+function DenyNote({ requestId, busy, disabled, onDeny }: { requestId: string; busy: boolean; disabled: boolean; onDeny(note: string): void }) {
+  const theme = useTheme();
+  const [draft, setDraft] = useState<{ requestId: string; text: string }>({ requestId, text: '' });
+  const text = draft.requestId === requestId ? draft.text : '';
+  const ready = text.trim().length > 0 && !busy && !disabled;
+  const type = theme.type.body;
+  return (
+    <View style={[styles.note, { backgroundColor: theme.colours.surface2, borderColor: theme.colours.inputBorder, borderRadius: theme.radii.input }]}>
+      <TextInput
+        value={text}
+        onChangeText={(value) => setDraft({ requestId, text: value })}
+        editable={!busy && !disabled}
+        placeholder="Or deny with a note for Claude…"
+        placeholderTextColor={theme.colours.text4}
+        accessibilityLabel="Deny with a note for Claude"
+        multiline
+        style={[styles.noteInput, { color: theme.colours.text, fontFamily: type.fontFamily, fontSize: type.fontSize - 0.5 }]}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Deny with this note"
+        accessibilityState={{ disabled: !ready }}
+        disabled={!ready}
+        onPress={() => onDeny(text)}
+        hitSlop={6}
+        style={[styles.noteSend, { backgroundColor: ready ? theme.colours.primary : theme.colours.surface3, borderRadius: theme.radii.control }]}
+      >
+        <ArrowUp size={16} strokeWidth={2.2} color={ready ? theme.colours.onPrimaryLabel : theme.colours.text4} />
+      </Pressable>
+    </View>
   );
 }
 
@@ -275,6 +335,12 @@ function questionTitle(count: number): string {
 
 const styles = StyleSheet.create({
   card: { paddingVertical: 12, paddingHorizontal: 14, gap: 10 },
+  bare: { gap: 10 },
+  withNote: { gap: 10 },
+  // A 44 pt row at rest that grows with a longer note; the send button is 32 inside it, its target widened by the hit slop.
+  note: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 50, paddingLeft: 12, paddingRight: 6, paddingVertical: 6, borderWidth: StyleSheet.hairlineWidth },
+  noteInput: { flex: 1, minHeight: 36, maxHeight: 120, paddingVertical: 6 },
+  noteSend: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   context: { flex: 1, minWidth: 0 },
   aside: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },

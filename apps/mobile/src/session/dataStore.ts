@@ -21,6 +21,7 @@ import type { EarlierHistory, MuxEvent, OpenConversationResult } from '@shared/i
 import type { Account, AccountUsageState, AppInfo, Conversation, LiveSessionState, Project, SessionSummary } from '@shared/models';
 import { applyItemsEvent, type ItemsEntry, type ItemsUpdate } from '@shared/transcript/items';
 
+import { createAgentWatches, type AgentsApi } from './agentWatches';
 import type { LoadedBlob } from './blobs';
 import type { ConversationView, RemoteAccess, RemoteCatalogue, RemoteStatus, RemoteStore } from './remote';
 
@@ -44,6 +45,11 @@ export interface SessionFeed {
   access(): RemoteAccess;
   /** What the Mac should stream: the focused conversation, or nothing (`sub` frame, §2.4). */
   focus(conversationId: string | null): void;
+  /**
+   * The sessions whose live agent activity this device wants (`sub.agents`, §2.4). Optional: a feed without it never receives
+   * `session.agentActivity`, and the Agents screen says the monitors are not live.
+   */
+  agents?(conversationIds: string[]): void;
   /** Drop per-connection delta state for a conversation about to be re-opened. Optional: not every feed keeps any. */
   forget?(conversationId: string): void;
   /**
@@ -85,6 +91,13 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
   const emit = () => {
     for (const listener of [...listeners]) listener();
   };
+
+  // A session's agents: its task list, and while the Agents screen is open what each agent is doing (agentWatches.ts).
+  const agentWatches = createAgentWatches({
+    api: () => feed.api() as AgentsApi | null,
+    subscribe: (ids) => feed.agents?.(ids),
+    changed: emit,
+  });
 
   const entryFor = (id: string): Entry => {
     let entry = entries.get(id);
@@ -172,6 +185,10 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
       case 'usage.changed':
         catalogue = { ...catalogue, usage: event.states };
         emit();
+        return;
+      case 'session.background':
+      case 'session.agentActivity':
+        if (agentWatches.event(event)) emit();
         return;
       default:
         // Every other event belongs to a screen this phase does not have. Ignored, never fatal (CLAUDE.md: decode leniently).
@@ -272,6 +289,7 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
     switch (signal.type) {
       case 'welcome':
         void sync();
+        agentWatches.welcome();
         return;
       case 'event':
         applyEvent(signal.event);
@@ -291,6 +309,7 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
           entry.buffer = [];
           refresh(entry);
         }
+        agentWatches.closed();
         emit();
         return;
     }
@@ -350,6 +369,8 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
       entry.loading = false;
       if (refresh(entry)) emit();
     },
+    agents: (conversationId) => agentWatches.view(conversationId),
+    watchAgents: (conversationId) => agentWatches.watch(conversationId),
     blob: (ref) => feed.blob?.(ref),
     requestBlob: (ref) => {
       if (!feed.requestBlob) return false;
