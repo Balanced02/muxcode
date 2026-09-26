@@ -126,7 +126,8 @@ export function applyComputerVariant(variant: ComputerMockVariant, t0: number, s
   const state: ComputerState = notSetUp
     ? {
         included: variant !== 'missing', enabled: false, setupDone: false,
-        helper: variant === 'missing' ? { phase: 'off', error: 'Build the dev helper: `npm run helper:dev`' } : { phase: 'off' },
+        // Main reads the bundle's size whether or not the helper runs; a build without one has none.
+        helper: variant === 'missing' ? { phase: 'off', error: 'Build the dev helper: `npm run helper:dev`' } : { phase: 'off', build: 'release', bytes: MOCK_HELPER_BYTES },
         screenRecording: 'unknown', accessibility: 'unknown', muxcodeHolds: { screen: false, accessibility: false }, fuses: 'unknown',
       }
     : {
