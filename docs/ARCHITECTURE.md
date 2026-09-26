@@ -5250,14 +5250,16 @@ neither side can verify the other.
 passed through), else the dev helper if built, else "Build the dev helper: `npm run helper:dev`".
 
 **How it is tested.** Nothing in any test can raise a permission prompt: the real Screen Recording grant is the owner's manual step
-(`designs/exports/computer-control-manual-checklist.md`, the plan's §8.4 B). `npm run test:helper` (Swift, 56 tests: real audit tokens
-both ways against `/usr/bin/nc`, a stale token, the requirement strings and their injection, the exec screen, fuses, the policy (parity with
-`gen-computer-policy.ts`, look-alikes, fail closed), geometry, every view method's parameters, VIEW_FEATURES and the error codes against
-`wire.ts`, and the source-rule scan). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
+(`designs/exports/computer-control-manual-checklist.md`, the plan's §8.4 B). `npm run test:helper` (Swift, 61 tests: real audit tokens
+both ways against `/usr/bin/nc`, a stale token, the requirement strings and their injection, the exec screen (the debugger flag
+families), fuses, the policy (parity with `gen-computer-policy.ts`, look-alikes, fail closed), geometry, every view method's parameters,
+app identities and `AppScope` (bundle id AND signer), an ad-hoc copy of `/usr/bin/nc` read as not Apple's on disk and running, VIEW_FEATURES
+and the error codes against `wire.ts`, and the source-rule scan). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
 `tests/unit/main/computer/*` (the guard's decision table, audit/rules/lock/double Esc, the overlay manager and window options, the
 no-focus-theft scan), `tests/unit/scripts/computerHelperBuild.test.ts`, `tests/integration/computer/*` (HelperClient and ComputerService
 against the fake over real sockets: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
-helper's own never refusal, outlines, Esc Esc, Stop, setup), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
+helper's own never refusal, outlines, Esc Esc, Stop, setup; and the security review's cases: the system prompt hosts and background
+apps, an impostor under a shared bundle id, grants outliving bypass mode or a rule, Stop racing a call waiting on the helper), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
 host and end to end with the fake CLI's `computer` scenario), `tests/integration/remote/computer.test.ts` (a paired probe: no picture, no
 blob ref, what a phone may and may not do), and the protocol's policy/guard/projection tests. E2E (fake helper, hidden overlays):
 journeys 25 (setup) and 26 (looking, the card, the overlay's DOM and window options, the never list, bypass, two accounts at once, Stop),

@@ -744,6 +744,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const included = [...new Set(shot.windows.map((w) => names.get(lower(w.bundleId)) ?? w.bundleId))];
     const appsInShot = included.length ? included : [...names.values()];
     const label = appsInShot.join(', ');
+    // The outlines first, so the overlay's first "viewing" frame already draws them.
+    this.outline = shot.windows.map((w) => ({ frame: w.frame, bundleId: w.bundleId }));
     this.touched(ctx, rec, 'screenshot', { app: label }, true);
     for (const a of scope) {
       const g = rec.grants.get(appKey(a));
@@ -753,7 +755,6 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       tool: 'screenshot', outcome: 'screenshot', detail: `${label} on display ${shot.displayId} · ${shot.width} × ${shot.height}`,
       sha256: shot.sha256, level: 'see', ...(named ? { app: named.ref, ...this.warn(named) } : {}),
     });
-    this.outline = shot.windows.map((w) => ({ frame: w.frame, bundleId: w.bundleId }));
     this.refreshOverlay(shot.displayId);
     const content: McpContent[] = [
       { type: 'text', text: screenshotCaption(rec.shots, appsInShot, shot.displayId, shot.width, shot.height) },
