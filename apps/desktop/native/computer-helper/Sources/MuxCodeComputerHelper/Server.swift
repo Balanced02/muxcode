@@ -4,9 +4,14 @@
 // subdirectory is made 0700 and the socket 0600. The helper listens; MuxCode main connects. Every connection is verified (Peer.swift)
 // before a frame is read. One controller at a time: a second verified connection is answered `busy` and closed. Thirty seconds with no
 // controller and the helper removes its socket and exits. If the path stops being this helper's socket (removed, or replaced by
-// another listener), the helper binds it again. On a controller's disconnect it releases whatever it holds (nothing in Phase A: no
-// input exists yet) — the dead-man switch later phases fill in.
+// another listener), the helper binds it again. On a controller's disconnect it releases whatever it holds — the dead-man switch:
+// in Phase B the window watch, the Esc watch, the tcc poll and the overlay list (there is no input to let go of yet).
+//
+// Every method passes the gate first (Handshake.swift: hello first; a helper that is not its own responsible process refuses all but
+// hello and quit). The work of each lives in its own file: Displays, Apps, Windows, Capture (the only capture code), Keys (the only
+// event tap), Permissions (the only permission request).
 
+import CoreGraphics
 import Darwin
 import Foundation
 import HelperCore
@@ -27,6 +32,8 @@ final class Server: @unchecked Sendable {
 
   let identity: HelperIdentity
   let socketPath: String
+  /// The sealed never list; nil means it could not be loaded and every capture and every window title is refused (fail closed).
+  let policy: Policy?
   private let directory: String
   private let verifier: PeerVerifier
   private let queue = DispatchQueue(label: "app.muxcode.computer.server")        // all state below
@@ -41,12 +48,19 @@ final class Server: @unchecked Sendable {
   private var idleTimer: DispatchSourceTimer?
   private var rebindTimer: DispatchSourceTimer?
   private var fuseCache: [String: FuseSummary] = [:]
+  // The controller's Phase B state, all released on its disconnect.
+  private var overlayIds: Set<UInt32> = []
+  private var stopBar: CGRect?
+  private let windowWatch = WindowWatch()
+  private let tccWatch = TccWatch()
+  private let escapeWatch = EscapeWatch()
 
-  init(identity: HelperIdentity, directory: String, verifier: PeerVerifier) {
+  init(identity: HelperIdentity, directory: String, verifier: PeerVerifier, policy: Policy?) {
     self.identity = identity
     self.directory = directory
     self.socketPath = (directory as NSString).appendingPathComponent("ctl.sock")
     self.verifier = verifier
+    self.policy = policy
   }
 
   func start() throws {
@@ -181,6 +195,8 @@ final class Server: @unchecked Sendable {
           return
         }
         connection.helloDone = true
+        // The tcc poll runs for a controller that said hello, on a helper allowed to work at all.
+        if self.identity.responsibleSelf != false { self.startTccWatch(for: connection) }
         connection.send(okResponse(id: request.id, result: [
           "protocol": Wire.protocolVersion,
           "helperVersion": self.identity.version,
@@ -204,8 +220,153 @@ final class Server: @unchecked Sendable {
         connection.send(okResponse(id: request.id))
         self.exitCleanly()
       default:
-        connection.send(errorResponse(id: request.id, code: .unknownMethod, message: "This helper has no method \(request.method)."))
+        self.handleView(request, from: connection)
       }
+    }
+  }
+
+  // MARK: Phase B, view only (called on `queue`, after the gate)
+
+  private func handleView(_ request: Request, from connection: Connection) {
+    let id = request.id
+    let p = request.params
+    switch request.method {
+    case "displays":
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated { connection.send(okResponse(id: id, list: Displays.list())) }
+      }
+    case "apps":
+      connection.send(okResponse(id: id, list: Apps.list()))
+    case "resolveApp":
+      reply(id, connection, ResolveParams.parse(p).flatMap { Apps.resolve(bundleId: $0.bundleId) })
+    case "icon":
+      switch IconParams.parse(p) {
+      case .failure(let failure):
+        connection.send(errorResponse(id: id, failure: failure))
+      case .success(let icon):
+        DispatchQueue.main.async {
+          MainActor.assumeIsolated { self.reply(id, connection, Apps.icon(bundleId: icon.bundleId, px: icon.px)) }
+        }
+      }
+    case "windows":
+      switch WindowsParams.parse(p) {
+      case .failure(let failure):
+        connection.send(errorResponse(id: id, failure: failure))
+      case .success(let w):
+        // Titles are what Screen Recording guards; without the sealed policy the helper cannot tell whose titles it may show.
+        if w.titles && policy == nil {
+          connection.send(errorResponse(id: id, code: .internalError, message: Policy.missingMessage))
+          return
+        }
+        let scope = windowScope(w.bundleIds, titles: w.titles && Preflight.screenRecordingGranted(), connection: connection)
+        connection.send(okResponse(id: id, list: Windows.list(scope)))
+      }
+    case "watch":
+      switch WatchParams.parse(p) {
+      case .failure(let failure):
+        connection.send(errorResponse(id: id, failure: failure))
+      case .success(let w):
+        let bundleIds = w.bundleIds
+        let peerPid = connection.peer.pid
+        windowWatch.start(queue: queue, interval: w.interval, poll: { [weak self] in
+          guard let self else { return [] }
+          // Read on the queue each tick: setOverlays may change the overlays while the watch runs.
+          return Windows.list(WindowScope(bundleIds: bundleIds, titles: false, peerPid: peerPid, overlays: self.overlayIds, policy: self.policy))
+        }, emit: { [weak self, weak connection] windows in
+          guard let self, let connection, self.controller === connection else { return }
+          connection.send(event("windows", ["windows": windows]))
+        })
+        connection.send(okResponse(id: id))
+      }
+    case "unwatch", "stop":
+      // Phase B holds no input, so `stop` has only the watch to let go of; Esc stays watched until main turns it off.
+      windowWatch.stop()
+      connection.send(okResponse(id: id))
+    case "setOverlays":
+      switch OverlayParams.parse(p) {
+      case .failure(let failure):
+        connection.send(errorResponse(id: id, failure: failure))
+      case .success(let o):
+        overlayIds = Set(o.windowIds)
+        stopBar = o.stopBar
+        connection.send(okResponse(id: id))
+        let states = Windows.sharingStates(of: o.windowIds)
+        let unprotected = o.windowIds.filter { (states[$0] ?? 0) != 0 }.map { Int($0) }
+        connection.send(event("overlayCheck", ["ok": unprotected.isEmpty, "unprotected": unprotected]))
+      }
+    case "screenshot":
+      if policy == nil {
+        connection.send(errorResponse(id: id, code: .internalError, message: Policy.missingMessage))
+        return
+      }
+      switch ScreenshotParams.parse(p) {
+      case .failure(let failure):
+        connection.send(errorResponse(id: id, failure: failure))
+      case .success(let shot):
+        Capture.screenshot(shot, policy: policy, peerPid: connection.peer.pid) { result in
+          connection.send(Self.response(id, result))
+        }
+      }
+    case "requestPermission":
+      switch PermissionParams.parse(p) {
+      case .failure(let failure):
+        connection.send(errorResponse(id: id, failure: failure))
+      case .success(let permission) where permission.kind == .accessibility:
+        connection.send(errorResponse(id: id, code: .badRequest, message: PermissionParams.accessibilityNotYet))
+      case .success:
+        DispatchQueue.main.async {
+          MainActor.assumeIsolated { connection.send(okResponse(id: id, result: ["opened": PermissionRequest.screenRecording()])) }
+        }
+      }
+    case "keyWatch":
+      switch KeyWatchParams.parse(p) {
+      case .failure(let failure):
+        connection.send(errorResponse(id: id, failure: failure))
+      case .success(let k) where k.escape:
+        let available = escapeWatch.start { [weak self, weak connection] in
+          guard let self, let connection else { return }
+          self.queue.async {
+            guard self.controller === connection else { return }
+            connection.send(event("escape"))
+          }
+        }
+        connection.send(okResponse(id: id, result: ["available": available]))
+      case .success:
+        escapeWatch.stop()
+        connection.send(okResponse(id: id, result: ["available": EscapeWatch.grantAllowsTap()]))
+      }
+    #if MUX_DEV
+    case "captureDisplayForTest":
+      guard let displayId = jsonUInt32(p["displayId"]) else {
+        connection.send(errorResponse(id: id, code: .badRequest, message: "captureDisplayForTest needs a displayId."))
+        return
+      }
+      Capture.displayForTest(displayId: displayId) { result in connection.send(Self.response(id, result)) }
+    #endif
+    default:
+      connection.send(errorResponse(id: id, code: .unknownMethod, message: "This helper has no method \(request.method)."))
+    }
+  }
+
+  private func startTccWatch(for connection: Connection) {
+    tccWatch.start(queue: queue) { [weak self, weak connection] screenRecording, accessibility in
+      guard let self, let connection, self.controller === connection else { return }
+      connection.send(event("tcc", ["screenRecording": screenRecording, "accessibility": accessibility]))
+    }
+  }
+
+  private func windowScope(_ bundleIds: [String], titles: Bool, connection: Connection) -> WindowScope {
+    WindowScope(bundleIds: bundleIds, titles: titles, peerPid: connection.peer.pid, overlays: overlayIds, policy: policy)
+  }
+
+  private func reply(_ id: Int, _ connection: Connection, _ result: Result<[String: Any], HelperFailure>) {
+    connection.send(Self.response(id, result))
+  }
+
+  private static func response(_ id: Int, _ result: Result<[String: Any], HelperFailure>) -> [String: Any] {
+    switch result {
+    case .success(let value): return okResponse(id: id, result: value)
+    case .failure(let failure): return errorResponse(id: id, failure: failure)
     }
   }
 
@@ -218,8 +379,15 @@ final class Server: @unchecked Sendable {
     return summary
   }
 
-  /// The dead-man switch: on a controller's disconnect, let go of everything held. Phase A holds nothing (there is no input yet).
-  private func releaseEverything() {}
+  /// The dead-man switch: on a controller's disconnect, let go of everything it started. Phase B holds no input; what is left running
+  /// for a controller is the window watch, the Esc watch and the tcc poll, and the overlays it named belong to it too.
+  private func releaseEverything() {
+    windowWatch.stop()
+    escapeWatch.stop()
+    tccWatch.stop()
+    overlayIds = []
+    stopBar = nil
+  }
 
   private func armIdle() {
     idleTimer?.cancel()

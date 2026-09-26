@@ -15,6 +15,21 @@ public enum Build: String, Sendable {
 /// The methods Phase A answers besides hello (hello.features). Later phases add to it; main checks it before calling anything.
 public let phaseAFeatures = ["ping", "quit", "status"]
 
+/// wire.ts VIEW_FEATURES, in its order: what view-only computer control needs (Phase B). Main runs no computer tool on a helper that
+/// lacks any of them. WireTests reads wire.ts and pins the two lists together.
+public let viewFeatures = [
+  "displays", "apps", "resolveApp", "icon", "windows", "watch", "unwatch", "setOverlays", "screenshot", "requestPermission", "keyWatch", "stop",
+]
+
+/// What a Phase B helper answers besides hello.
+public let phaseBFeatures = phaseAFeatures + viewFeatures
+
+/// hello.features for this build. The dev helper also has captureDisplayForTest, the owner's manual check of whether a capture shows
+/// MuxCode's content-protected overlays (TF 5.17, still open); a release helper never answers it, so the gate calls it unknown.
+public func helperFeatures(build: Build) -> [String] {
+  build == .dev ? phaseBFeatures + ["captureDisplayForTest"] : phaseBFeatures
+}
+
 public let wrongLaunchMessage =
   "The helper was started the wrong way, so macOS would charge its permissions to another app. MuxCode restarts it."
 

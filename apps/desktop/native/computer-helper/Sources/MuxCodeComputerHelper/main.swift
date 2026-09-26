@@ -4,6 +4,9 @@
 // to the shells and commands MuxCode's sessions run. It trusts one peer, MuxCode main (Peer.swift), over one socket (Server.swift).
 //
 // Phase A: hello, ping, status (permission state read with preflight calls only: nothing here can raise a prompt) and quit.
+// Phase B, view only: displays, apps, windows and their watch, the overlay self-check, screenshots of the apps main names, the Esc
+// watch, and the one Screen Recording request (hello.features lists them). The never list comes from the sealed
+// Contents/Resources/computer-policy.json; without it the helper captures nothing.
 
 import AppKit
 import Foundation
@@ -26,10 +29,18 @@ let identity = HelperIdentity(
   bundleId: bundleId,
   bundlePath: bundle.bundleURL.path,
   responsibleSelf: isResponsibleForSelf(),
-  features: phaseAFeatures
+  features: helperFeatures(build: build)
 )
 if identity.responsibleSelf == false {
   log.notice("not its own responsible process (started directly, not through LaunchServices): refusing all work")
+}
+let policy: Policy?
+switch Policy.load(url: bundle.url(forResource: Policy.fileName, withExtension: "json")) {
+case .success(let loaded):
+  policy = loaded
+case .failure(let error):
+  policy = nil
+  log.error("no usable computer-policy.json (\(String(describing: error), privacy: .public)): every capture and window title is refused")
 }
 
 /// $(getconf DARWIN_USER_TEMP_DIR)<bundle id>: the per-user temp dir, which only this user can enter.
@@ -45,7 +56,8 @@ let verifier = PeerVerifier(policy: PeerVerifier.forThisHelper(bundle: bundle, b
 if case .refuseAll(let reason) = verifier.policy {
   log.error("every peer will be refused: \(reason, privacy: .public)")
 }
-let server = Server(identity: identity, directory: (userTempDirectory() as NSString).appendingPathComponent(bundleId), verifier: verifier)
+let server = Server(identity: identity, directory: (userTempDirectory() as NSString).appendingPathComponent(bundleId), verifier: verifier,
+                    policy: policy)
 do {
   try server.start()
 } catch {

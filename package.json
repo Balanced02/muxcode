@@ -24,7 +24,7 @@
     "build:helper": "npm run build:helper -w apps/desktop",
     "helper:dev": "npm run helper:dev -w apps/desktop",
     "test:helper": "npm run test:helper -w apps/desktop",
-    "helper:probe": "npm run helper:probe -w apps/desktop",
+    "helper:probe": "npm run helper:probe -w apps/desktop --",
     "mobile": "npm run start -w apps/mobile",
     "mobile:prebuild": "npm run prebuild -w apps/mobile",
     "dev:web": "npm run dev:web -w apps/desktop",

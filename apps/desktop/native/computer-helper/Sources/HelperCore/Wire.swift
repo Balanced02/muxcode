@@ -20,14 +20,37 @@ public enum FrameError: Error, Equatable {
   case badJSON
 }
 
-/// The error codes of schema v1 (wire.ts HelperErrorCode).
-public enum HelperErrorCode: String, Sendable {
+/// The error codes of schema v1, every one of wire.ts HelperErrorCode (WireTests pins the two lists together).
+public enum HelperErrorCode: String, Sendable, CaseIterable {
   case badRequest = "bad_request"
   case unknownMethod = "unknown_method"
   case version
   case busy
   case notAuthorized = "not_authorized"
+  case noScreenRecording = "no_screen_recording"
+  case noAccessibility = "no_accessibility"
+  case neverApp = "never_app"
+  case notFound = "not_found"
+  case noWindow = "no_window"
+  case covered
+  case secureInput = "secure_input"
+  case passwordField = "password_field"
+  case systemCombo = "system_combo"
+  case notFront = "not_front"
+  case stopped
+  case timeout
   case internalError = "internal"
+}
+
+/// A refusal on its way to becoming an error response.
+public struct HelperFailure: Error, Sendable, Equatable {
+  public let code: HelperErrorCode
+  public let message: String
+
+  public init(_ code: HelperErrorCode, _ message: String) {
+    self.code = code
+    self.message = message
+  }
 }
 
 /// Reassembles frames from socket reads. Not thread-safe: one decoder per connection, fed by that connection's reader.
@@ -95,6 +118,15 @@ public func parseRequest(_ frame: [String: Any]) -> Request? {
 
 public func okResponse(id: Int, result: [String: Any] = [:]) -> [String: Any] {
   ["id": id, "ok": true, "r": result]
+}
+
+/// A result that is a list (displays, apps, windows): `r` is an array rather than an object.
+public func okResponse(id: Int, list: [[String: Any]]) -> [String: Any] {
+  ["id": id, "ok": true, "r": list]
+}
+
+public func errorResponse(id: Int, failure: HelperFailure) -> [String: Any] {
+  errorResponse(id: id, code: failure.code, message: failure.message)
 }
 
 public func errorResponse(id: Int, code: HelperErrorCode, message: String) -> [String: Any] {

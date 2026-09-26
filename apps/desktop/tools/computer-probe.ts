@@ -11,13 +11,20 @@
 // permission state (preflight only: nothing prompts).
 // With --negative: /usr/bin/nc connecting to the socket is closed unanswered and counted in peerRefusals; and the helper binary
 // started directly (not through LaunchServices) reports responsibleSelf false, which main refuses to use.
+//
+// Phase B (view only): it also calls the methods that need NO grant — displays, apps, resolveApp, icon, windows (titles off, and
+// titles asked for without the grant), setOverlays and its overlayCheck event, watch/unwatch and its windows event, stop — and prints
+// counts and shapes only: no app name, bundle id, window title or path, so the output is safe to paste into a public issue. It NEVER
+// calls screenshot, requestPermission or keyWatch: those are the owner's steps at the Mac (plan §8.4), and the last two could raise
+// a macOS prompt.
 
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { version as appVersion } from '../package.json';
 import { helperChildEnv } from '../src/main/computer/helperEnv';
-import { HelperClient, type HelperTarget } from '../src/main/computer/HelperClient';
+import { HelperClient, HelperRequestError, type HelperTarget } from '../src/main/computer/HelperClient';
+import type { HelperEvent } from '../src/main/computer/wire';
 import { selectHelper } from '../src/main/computer/helperPaths';
 import { runPeercheck } from '../src/main/computer/peercheck';
 import net from 'node:net';
@@ -62,6 +69,53 @@ second.destroy();   // the helper answers a second controller `busy`; nothing wa
 report.peercheck = { ok: peer.ok, identifier: peer.identifier, sameTeam: peer.sameTeam, runtime: peer.runtime, mainExecutable: shown(peer.mainExecutable) };
 
 report.status = await client.request('status', {});
+
+// Phase B, the no-grant methods.
+const events: HelperEvent[] = [];
+client.on('event', (e: HelperEvent) => events.push(e));
+const errorCode = (e: unknown) => (e instanceof HelperRequestError ? e.code : String(e));
+const pngSize = (b64: string) => {
+  const png = Buffer.from(b64, 'base64');
+  const isPng = png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  return { isPng, bytes: png.length, width: isPng ? png.readUInt32BE(16) : null, height: isPng ? png.readUInt32BE(20) : null };
+};
+const displays = await client.request('displays', {});
+const mainDisplay = displays.find((d) => d.main);
+report.displays = { count: displays.length, main: mainDisplay ? { frame: mainDisplay.frame, visibleFrame: mainDisplay.visibleFrame, scale: mainDisplay.scale } : null };
+const apps = await client.request('apps', {});
+report.apps = {
+  count: apps.length,
+  signed: apps.filter((a) => a.signed).length,
+  platform: apps.filter((a) => a.platform).length,
+  platformWithTeam: apps.filter((a) => a.platform && a.teamId !== null).length,   // 0: Apple's own apps carry no team
+  active: apps.filter((a) => a.active).length,
+};
+const finder = await client.request('resolveApp', { bundleId: 'com.apple.finder' });
+report.resolveFinder = { platform: finder.platform, signed: finder.signed, teamId: finder.teamId, installed: finder.installed, running: finder.running, pids: finder.pids.length };
+report.resolveMissing = await client.request('resolveApp', { bundleId: 'com.example.not-installed' }).then(() => 'answered', errorCode);
+report.icon = pngSize((await client.request('icon', { bundleId: 'com.apple.finder', px: 64 })).png);
+// The frontmost app's windows; Finder's when no app is in front (a locked or idle Mac).
+const front = apps.find((a) => a.active);
+const windowsOf = front?.bundleId ?? 'com.apple.finder';
+const plain = await client.request('windows', { bundleIds: [windowsOf], titles: false });
+const titled = await client.request('windows', { bundleIds: [windowsOf], titles: true });
+report.windows = {
+  of: front ? 'the frontmost app' : 'Finder',
+  count: plain.length,
+  titles: plain.filter((w) => w.title !== undefined).length,                  // 0: none asked for
+  titlesAskedWithoutGrant: titled.filter((w) => w.title !== undefined).length, // 0 while Screen Recording is denied
+  onMainDisplay: plain.filter((w) => w.displayId === mainDisplay?.id).length,
+};
+await client.request('setOverlays', { windowIds: [], stopBar: null });
+await client.request('watch', { bundleIds: [windowsOf], maxHz: 4, owner: false });
+await new Promise((r) => setTimeout(r, 700));
+await client.request('unwatch', {});
+report.stop = await client.request('stop', {});
+report.events = {
+  overlayCheck: events.find((e) => e.ev === 'overlayCheck')?.d ?? null,
+  windows: events.filter((e) => e.ev === 'windows').length,   // 1: the baseline, then only changes
+  tcc: events.filter((e) => e.ev === 'tcc').length,
+};
 
 if (negative) {
   const before = (report.status as { peerRefusals: number }).peerRefusals;

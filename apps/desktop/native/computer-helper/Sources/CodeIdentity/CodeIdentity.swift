@@ -14,6 +14,8 @@ let solLocal: Int32 = 0
 let localPeerToken: Int32 = 0x006
 /// CS_RUNTIME in the CodeDirectory flags: the hardened runtime.
 public let csRuntimeFlag: UInt32 = 0x10000
+/// kSecCodeSignatureAdhoc: signed without a certificate (linker-signed binaries are ad hoc too).
+public let csAdhocFlag: UInt32 = 0x0002
 
 public struct SigningInfo: Sendable {
   public let identifier: String?
@@ -22,6 +24,20 @@ public struct SigningInfo: Sendable {
   public let mainExecutable: String?
   public let flags: UInt32
   public var runtime: Bool { flags & csRuntimeFlag != 0 }
+  public var adhoc: Bool { flags & csAdhocFlag != 0 }
+}
+
+/// Who signed an app, as the computer tools name it (@shared/computer AppRef): its team, whether it is Apple's own, whether its
+/// signature is a real one.
+public struct AppSignature: Equatable, Sendable {
+  /// nil for Apple's platform apps (and for unsigned or ad-hoc code, which has no team).
+  public let teamId: String?
+  /// Satisfies `anchor apple`: shipped by Apple.
+  public let platform: Bool
+  /// A valid signature that is not ad hoc, or platform.
+  public let signed: Bool
+
+  public static let unsigned = AppSignature(teamId: nil, platform: false, signed: false)
 }
 
 public enum CodeIdentity {
@@ -73,6 +89,39 @@ public enum CodeIdentity {
       mainExecutable: (dict[kSecCodeInfoMainExecutable as String] as? URL)?.path,
       flags: flags
     )
+  }
+
+  /// The running code of a pid. A pid can be reused, so this names an app for display and policy, never a peer to trust (peers are
+  /// named by audit token above).
+  public static func guest(pid: pid_t) -> SecCode? {
+    var code: SecCode?
+    let attributes = [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary
+    guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess else { return nil }
+    return code
+  }
+
+  /// The signature of a running app.
+  public static func signature(of code: SecCode) -> AppSignature {
+    guard let info = info(of: code) else { return .unsigned }
+    if check(code, requirement: "anchor apple") == errSecSuccess { return AppSignature(teamId: nil, platform: true, signed: true) }
+    let valid = SecCodeCheckValidity(code, [], nil) == errSecSuccess
+    return AppSignature(teamId: info.teamID, platform: false, signed: valid && !info.adhoc && info.identifier != nil)
+  }
+
+  /// The signature of an app on disk that may not be running. Only the signature and its certificates are checked, not every
+  /// resource: hashing all of Xcode would take minutes, and this answers "who signed it", not "is every file intact".
+  public static func signature(path: String) -> AppSignature {
+    var staticCode: SecStaticCode?
+    guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess, let staticCode,
+          let info = info(ofStatic: staticCode) else { return .unsigned }
+    let flags = SecCSFlags(rawValue: kSecCSDoNotValidateResources | kSecCSDoNotValidateExecutable)
+    var apple: SecRequirement?
+    if SecRequirementCreateWithString("anchor apple" as CFString, [], &apple) == errSecSuccess, let apple,
+       SecStaticCodeCheckValidity(staticCode, flags, apple) == errSecSuccess {
+      return AppSignature(teamId: nil, platform: true, signed: true)
+    }
+    let valid = SecStaticCodeCheckValidity(staticCode, flags, nil) == errSecSuccess
+    return AppSignature(teamId: info.teamID, platform: false, signed: valid && !info.adhoc && info.identifier != nil)
   }
 
   /// This process's own signing identity (its team is what both sides compare, and is never printed).

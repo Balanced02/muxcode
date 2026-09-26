@@ -12,8 +12,9 @@ let package = Package(
     .executable(name: "muxcode-peercheck", targets: ["PeerCheck"]),
   ],
   targets: [
-    // Pure and unit-tested: the frame codec, the handshake and method gate, requirement strings, the exec-time screen, fuses.
-    .target(name: "HelperCore"),
+    // Pure and unit-tested: the frame codec, the handshake and method gate, requirement strings, the exec-time screen, fuses, the
+    // never list, geometry, the Phase B parameters and the Stop-key rule.
+    .target(name: "HelperCore", linkerSettings: [.linkedFramework("CoreGraphics"), .linkedFramework("CryptoKit")]),
     // Code-signing identity of a socket peer and of this process (Security.framework, libbsm for audit_token_to_pid).
     .target(
       name: "CodeIdentity",
@@ -23,7 +24,10 @@ let package = Package(
     .executableTarget(
       name: "MuxCodeComputerHelper",
       dependencies: ["HelperCore", "CodeIdentity"],
-      linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("ApplicationServices"), .linkedFramework("Carbon")]
+      linkerSettings: [
+        .linkedFramework("AppKit"), .linkedFramework("ApplicationServices"), .linkedFramework("Carbon"), .linkedFramework("CoreGraphics"),
+        .linkedFramework("ScreenCaptureKit"), .linkedFramework("ImageIO"), .linkedFramework("UniformTypeIdentifiers"),
+      ]
     ),
     .executableTarget(name: "PeerCheck", dependencies: ["HelperCore", "CodeIdentity"]),
     .testTarget(name: "HelperCoreTests", dependencies: ["HelperCore", "CodeIdentity"]),
