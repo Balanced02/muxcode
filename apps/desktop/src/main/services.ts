@@ -363,6 +363,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   let usage: UsageMonitor | undefined;
   // §5.8f: built after the settings (they read them); updateSettings reaches them through these late-bound refs.
   let pageSnapshotsRef: PageSnapshots | undefined;
+  let computerRef: ComputerService | undefined;
   let agentActivityRef: AgentActivityWatcher | undefined;
   // Notifications (§5.8b): built here so it reads the same `settings()` as everything else, and so `updateSettings` can nudge the
   // dock badge the moment the owner turns it off.
@@ -384,6 +385,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       binaryNotice(binaryInfo);
     }
     usage?.syncAccounts();
+    computerRef?.settingsChanged(current, next);   // §5.21: the state again; turning it off stops every session using the Mac
     // §5.8f: page snapshots off drops every picture kept (and stops the captures under way); either way the monitors re-emit.
     if ((next.agentPageSnapshots !== false) !== (current.agentPageSnapshots !== false)) {
       if (next.agentPageSnapshots === false) pageSnapshotsRef?.clear();
@@ -522,6 +524,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     log: (line) => console.warn(line),
   });
   activityRef = activity;
+  computerRef = computer;
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
     toolImages: (image) => toolImages.put(image),

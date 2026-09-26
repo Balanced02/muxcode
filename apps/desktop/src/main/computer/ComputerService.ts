@@ -265,6 +265,21 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return this.getState();
   }
 
+  /**
+   * Settings › Computer control changed (services.ts calls this after every settings update): the state is sent again (`enabled`,
+   * `setupDone`), and switching computer control OFF stops every session using the Mac at once — the guard would refuse their next call
+   * anyway, but a turn in the middle of looking should not keep its grants.
+   */
+  settingsChanged(prev: { computerControl?: boolean; computerSetupDone?: boolean }, next: { computerControl?: boolean; computerSetupDone?: boolean }): void {
+    if (prev.computerControl === next.computerControl && prev.computerSetupDone === next.computerSetupDone) return;
+    if (prev.computerControl === true && next.computerControl !== true) {
+      for (const rec of this.sessions.values()) {
+        if (rec.grants.size || rec.phase !== 'idle' || rec.inflight.size) void this.stop(rec.conversationId, 'settings');
+      }
+    }
+    this.emitState();
+  }
+
   /** The helper this service drives. */
   helper(): HelperClient | undefined {
     return this.client;
@@ -969,7 +984,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
     const rules = this.o.rules?.list() ?? [];
     const out = new Map<string, ComputerApp>();
-    if (await this.ensureHelperForSetup()) {
+    // Opening Settings before setup launches nothing: only a set-up (or switched-on) computer control starts the helper for the list.
+    const start = (this.o.setupDone?.() ?? false) || (this.o.enabled?.() ?? false);
+    if (start ? await this.ensureHelperForSetup() : this.helperReady()) {
       for (const a of await this.runningApps()) {
         const ref: AppRef = { bundleId: a.bundleId, teamId: a.teamId, name: a.name, platform: a.platform, signed: a.signed };
         if (out.has(appKey(ref))) continue;

@@ -26,7 +26,8 @@ export default defineConfig({
     resolve: { alias: sharedAlias },
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/preload/index.ts') },
+        // The app's preload (window.mux), and the computer-control overlay's (window.muxOverlay and nothing else, ARCHITECTURE §5.21).
+        input: { index: resolve(__dirname, 'src/preload/index.ts'), overlay: resolve(__dirname, 'src/preload/overlay.ts') },
       },
     },
   },
@@ -36,7 +37,8 @@ export default defineConfig({
     plugins: rendererPlugins(),
     build: {
       rollupOptions: {
-        input: { index: resolve(rendererRoot, 'index.html') },
+        // The app, and the computer-control overlay page its transparent per-display windows load (ARCHITECTURE §5.21).
+        input: { index: resolve(rendererRoot, 'index.html'), overlay: resolve(rendererRoot, 'overlay.html') },
       },
     },
   },

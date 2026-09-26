@@ -6,10 +6,14 @@
 // Playwright drives the page over CDP and emulates its focus, so the page behaves focused (`document.hasFocus()`, focus events) while
 // its window is not (`isFocused()` false). Other apps may come to the front meanwhile (the owner switching apps is not the app's doing);
 // the journey logs them and asserts only on the app under test. Placeholder data only (Harbor).
+//
+// The second case shows computer control's overlay windows for real (MUXCODE_COMPUTER_OVERLAY=show; ARCHITECTURE §5.21): transparent,
+// click-through panels over every display with a Stop bar. While Claude looks at an app, and through a click on the Stop bar, the app under
+// test is never frontmost and no overlay window ever has the focus. The border shows on the screen for a few seconds.
 import { expect, test } from '@playwright/test';
 import {
-  accountsByAlias, addProjectViaApi, assistantReply, clickMenu, composer, createSessionViaApi, createWorld, disposeWorld, launch, relaunch,
-  sendMessage, setupAccountsViaApi, waitIdle, watchFront, type Launched, type World,
+  accountsByAlias, addProjectViaApi, assistantReply, clickMenu, composer, createSessionViaApi, createWorld, disposeWorld, launch, mux, overlayPage,
+  relaunch, sendMessage, setComputerWorld, setupAccountsViaApi, waitIdle, watchFront, type Launched, type World,
 } from '../support/harness';
 
 let w: World | undefined;
@@ -58,5 +62,51 @@ test('the app under test is never the frontmost app: launch, reload, typing, a r
   const seen = await front.stop();
   console.log(`[e2e] frontmost apps while the journey ran: ${seen.fronts.length} (${seen.samples} samples)`);
   expect(seen.samples).toBeGreaterThan(10);   // it sampled throughout (about ten a second)
+  expect(seen.appInFront, 'samples in which the app under test was the frontmost app').toBe(0);
+});
+
+test('computer control\'s overlays, really shown, never bring MuxCode forward: viewing, and a click on the Stop bar', async () => {
+  test.setTimeout(120_000);
+  const front = watchFront(100);
+  disposeWorld(w);   // the first case's world (afterAll disposes the last one)
+  w = await createWorld('never-in-front-overlay');
+  setComputerWorld(w, { tcc: { screenRecording: 'granted', accessibility: 'denied' } });
+  const calls = { 'Look at the report': [
+    { tool: 'request_access', args: { app: 'com.apple.Preview', level: 'see', reason: 'To read the chart.' } },
+    { tool: 'screenshot', args: { app: 'com.apple.Preview' } },
+    { tool: 'wait', args: { seconds: 10 } },
+  ], '*': [] };
+  s = await launch(w, { MUXCODE_COMPUTER_OVERLAY: 'show', FAKE_CLAUDE_COMPUTER_CALLS: JSON.stringify(calls) });
+  await front.track(s.app);
+  const { page, app } = s;
+  await mux(page, 'app.updateSettings', { computerControl: true, computerSetupDone: true });
+  await setupAccountsViaApi(page);   // reloads the renderer
+  const project = await addProjectViaApi(page, w.repo);
+  const accounts = await accountsByAlias(page);
+  w.fx.setScenario(w.defaultProfile, 'computer');
+  const session = await createSessionViaApi(page, project.id, { accountId: accounts.claude!.id, title: 'Harbor report' });
+  await mux(page, 'conversations.setComputer', session.id, true);
+  await sendMessage(page, 'Look at the report');
+  await page.getByTestId('computer-card-allow').click({ timeout: 30_000 });
+
+  const overlay = await overlayPage(app);
+  await expect(overlay.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'viewing', { timeout: 15_000 });
+  const shown = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+    .filter((win) => win.webContents.getURL().endsWith('/overlay.html'))
+    .map((win) => ({ visible: win.isVisible(), focused: win.isFocused(), focusable: win.isFocusable() })));
+  expect(shown.length).toBeGreaterThanOrEqual(1);
+  for (const win of shown) expect(win).toEqual({ visible: true, focused: false, focusable: false });
+  await page.waitForTimeout(1_000);   // a second of sampling with the overlay on screen
+
+  // The Stop bar, clicked in the overlay's page (the bar's own handler): Claude stops, and still nothing came to the front.
+  await overlay.getByTestId('overlay-stop').evaluate((el) => (el as unknown as { click(): void }).click());
+  await expect(overlay.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'off', { timeout: 15_000 });
+  await waitIdle(page, 30_000);
+  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((x) => x.isFocused()).length)).toBe(0);
+  await app.close();
+  s = undefined;
+
+  const seen = await front.stop();
+  expect(seen.samples).toBeGreaterThan(10);
   expect(seen.appInFront, 'samples in which the app under test was the frontmost app').toBe(0);
 });

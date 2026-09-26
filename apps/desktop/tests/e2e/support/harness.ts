@@ -9,7 +9,9 @@
 import { _electron as electron, expect } from '@playwright/test';
 import type { ElectronApplication, Locator, Page } from '@playwright/test';
 import { execFile, execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { credentialsServiceName } from '../../../src/main/claude/keychain';
 
@@ -52,6 +54,11 @@ export interface World {
   repo: string;
   /** test-results/e2e/<journey> */
   shots: string;
+  /**
+   * Computer control's fake helper (ARCHITECTURE §5.21, tests/fixtures/fake-computer-helper.mjs), copied into the world: its world file
+   * (re-read on every request, so a journey changes the Mac mid-run), its request log, and its socket (short: sun_path is 104 bytes).
+   */
+  computer: { helper: string; world: string; log: string; socket: string };
 }
 
 export interface Launched {
@@ -64,7 +71,7 @@ export function scrubbedEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (/^(CLAUDE|ANTHROPIC_|MUXCODE_|FAKE_CLAUDE_|FAKE_LOGIN_|GIT_)/.test(k)) continue;
+    if (/^(CLAUDE|ANTHROPIC_|MUXCODE_|FAKE_CLAUDE_|FAKE_LOGIN_|FAKE_HELPER_|GIT_)/.test(k)) continue;
     if (['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'XDG_CONFIG_HOME', 'ZDOTDIR', 'BROWSER'].includes(k)) continue;
     env[k] = v;
   }
@@ -148,14 +155,23 @@ export async function createWorld(journey: string): Promise<World> {
     workProfile: path.join(home, '.claude-work'),
     repo: path.join(home, 'Projects', 'harbor'),
     shots: path.join(ROOT, 'test-results', 'e2e', journey),
+    computer: {
+      helper: path.join(root, 'bin', 'fake-computer-helper.mjs'),
+      world: path.join(root, 'computer-world.json'),
+      log: path.join(root, 'computer-helper.jsonl'),
+      socket: path.join(os.tmpdir(), `mcc-${randomBytes(4).toString('hex')}.sock`),
+    },
   };
   mkdirSync(home, { recursive: true });
   mkdirSync(w.userData, { recursive: true });
   mkdirSync(path.dirname(w.fakeBin), { recursive: true });
-  for (const f of ['fake-claude.mjs', 'fake-claude-interactive.mjs']) {
+  for (const f of ['fake-claude.mjs', 'fake-claude-interactive.mjs', 'fake-computer-helper.mjs']) {
     copyFileSync(path.join(path.dirname(fx.FAKE_CLAUDE_BIN), f), path.join(path.dirname(w.fakeBin), f));
   }
   chmodSync(w.fakeBin, 0o755);
+  chmodSync(w.computer.helper, 0o755);
+  // Computer control's fake Mac: nothing granted yet, the sealed never list, a Preview and a Notes window (journeys change it).
+  writeFileSync(w.computer.world, `${JSON.stringify({ tcc: { screenRecording: 'denied', accessibility: 'denied' } })}\n`);
   rmSync(w.shots, { recursive: true, force: true });
   mkdirSync(w.shots, { recursive: true });
 
@@ -181,9 +197,33 @@ export async function createWorld(journey: string): Promise<World> {
   return w;
 }
 
+/** The computer control fake helper's world, merged over what is there (the file is re-read on every request). */
+export function setComputerWorld(w: World, patch: Record<string, unknown>): void {
+  const current = JSON.parse(readFileSync(w.computer.world, 'utf8')) as Record<string, unknown>;
+  writeFileSync(w.computer.world, `${JSON.stringify({ ...current, ...patch })}\n`);
+}
+
+/** The fake helper's requests so far (method and params), oldest first. */
+export function computerRequests(w: World, method?: string): { m: string; p: Record<string, unknown> }[] {
+  if (!existsSync(w.computer.log)) return [];
+  return readFileSync(w.computer.log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { m?: string; p?: Record<string, unknown>; event?: string })
+    .filter((l): l is { m: string; p: Record<string, unknown> } => typeof l.m === 'string' && l.event === undefined && (method === undefined || l.m === method));
+}
+
+/** The overlay window of the first display (a hidden panel whose page still paints), once main has created it. */
+export async function overlayPage(app: ElectronApplication): Promise<Page> {
+  let found: Page | undefined;
+  await expect.poll(() => {
+    found = app.windows().find((p) => p.url().endsWith('/overlay.html'));
+    return !!found;
+  }, { timeout: 15_000 }).toBe(true);
+  return found!;
+}
+
 /** Removes the world's temp dir (kept with E2E_KEEP=1 for debugging). */
 export function disposeWorld(w: World | undefined): void {
   if (!w) return;
+  rmSync(w.computer.socket, { force: true });
   if (process.env.E2E_KEEP === '1') {
     console.log(`[e2e] kept ${w.root}`);
     return;
@@ -214,6 +254,13 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
       FAKE_CLAUDE_LOG: w.logFile,
       GIT_CONFIG_GLOBAL: w.gitconfig,
       GIT_CONFIG_NOSYSTEM: '1',
+      // Computer control (§5.21): the fake helper (unpackaged builds only honour it), spawned by main on its own socket, and the
+      // overlays kept off screen so a journey never covers the owner's display (their pages still paint; journeys read the DOM).
+      MUXCODE_COMPUTER_HELPER: `fake:${w.computer.helper}`,
+      MUXCODE_COMPUTER_SOCKET: w.computer.socket,
+      FAKE_HELPER_WORLD: w.computer.world,
+      FAKE_HELPER_LOG: w.computer.log,
+      MUXCODE_COMPUTER_OVERLAY: 'hidden',
       ...env,
     },
   });

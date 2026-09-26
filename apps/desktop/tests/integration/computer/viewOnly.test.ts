@@ -330,6 +330,27 @@ describe('Settings and setup', () => {
     expect(h.requests('icon')).toHaveLength(1);
   });
 
+  it('opening Settings before setup starts no helper; switching computer control off stops every session and says so', async () => {
+    settings = { computerControl: false, computerSetupDone: false };
+    const { s } = await make();
+    expect(await s.apps()).toEqual([]);
+    expect(h.requests()).toEqual([]);
+    expect(s.getState().helper.phase).toBe('off');
+    settings = { computerControl: true, computerSetupDone: true };
+    const states: unknown[] = [];
+    s.on('state', (st) => states.push(st));
+    s.settingsChanged({ computerControl: false, computerSetupDone: false }, settings);
+    expect(states).toHaveLength(1);
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    expect(s.sessionState('c1').grants).toHaveLength(1);
+    settings = { computerControl: false, computerSetupDone: true };
+    s.settingsChanged({ computerControl: true, computerSetupDone: true }, settings);
+    await waitFor(() => s.sessionState('c1').grants.length === 0, 'the grants to go');
+    expect(s.auditLog(10).some((e) => e.detail === 'stopped by settings')).toBe(true);
+    expect(textOf(await s.call(c, 'list_apps', {}))).toBe(COMPUTER_OFF);
+  });
+
   it('asks for Screen Recording through the helper; Accessibility is not asked for in view-only', async () => {
     const { s } = await make();
     await s.requestPermission('screenRecording');
