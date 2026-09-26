@@ -1,0 +1,225 @@
+// @vitest-environment jsdom
+// Settings › Computer control (plan §6.3, Direction B b-settings) against the mock backend's default computer state (computerMock
+// 'idle': set up, Screen Recording granted to the helper, the fuses still open, a few standing rules): the master switches and setup,
+// the five status cells, the lock holder with Stop, app by app with the owner's decisions (defaults a rule lifts, finance warned not
+// blocked), the never list (system UI in, finance out) with the owner's own entries, and the activity log that shows hashes, never text.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppSettings } from '@shared/models';
+import type { ComputerState } from '@shared/computer';
+import { ComputerControlSection } from '../../../../src/renderer/src/components/settings/ComputerControlSection';
+import { TooltipProvider } from '../../../../src/renderer/src/components/ui/Tooltip';
+import { api } from '../../../../src/renderer/src/lib/api';
+import { useAppStore } from '../../../../src/renderer/src/state/appStore';
+import { resetComputerIcons, useComputerStore } from '../../../../src/renderer/src/state/computerStore';
+import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
+import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
+import { installDomShims, seedAccounts } from '../session/fixtures';
+
+const SETTINGS = { computerControl: true, computerSetupDone: true, computerNewSessions: false } as AppSettings;
+let base: ComputerState;
+
+beforeAll(async () => {
+  installDomShims();
+  seedAccounts();
+  base = await api.computer.getState();
+});
+beforeEach(() => {
+  resetComputerIcons();
+  useComputerStore.setState({ state: base, status: 'ready', busy: {} });
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useUiStore.getState().closeAllOverlays();
+});
+
+async function renderSection(settings: AppSettings = SETTINGS) {
+  const view = render(<TooltipProvider><ComputerControlSection settings={settings} /></TooltipProvider>);
+  await waitFor(() => expect(screen.getAllByTestId('computer-audit-row').length).toBeGreaterThan(0));
+  return view;
+}
+const cell = (id: string) => screen.getByTestId(`computer-status-${id}`);
+
+describe('Settings › Computer control', () => {
+  it('the five cells: the helper, both permissions (granted to the helper), MuxCode holding neither, and the open fuses', async () => {
+    await renderSection();
+    expect(cell('helper').textContent).toBe('Helper runningMuxCode Computer Helper 0.1.0, signed');
+    expect(cell('screen').textContent).toBe('Screen RecordingGranted to the helper');
+    expect(cell('accessibility').textContent).toBe('AccessibilityNot needed yet: only clicking and typing use it');
+    expect(cell('accessibility').getAttribute('data-tone')).toBe('neutral');
+    expect(cell('holds').textContent).toBe('MuxCode holds neitherSo no command Claude runs inherits them');
+    expect(cell('holds').getAttribute('data-tone')).toBe('ok');
+    expect(cell('fuses').getAttribute('data-tone')).toBe('warn');
+    expect(cell('fuses').textContent).toContain('MuxCode’s fuses are open: another program could pose as MuxCode. A build step closes them.');
+  });
+
+  it('MuxCode holding a permission itself is an error, and refused connections are counted', async () => {
+    useComputerStore.setState({ state: { ...base, muxcodeHolds: { screen: true, accessibility: false }, helper: { ...base.helper, peerRefusals: 2 } } });
+    await renderSection();
+    expect(cell('holds').getAttribute('data-tone')).toBe('error');
+    expect(cell('holds').textContent).toContain('MuxCode holds Screen Recording');
+    expect(screen.getByTestId('computer-peer-refusals').textContent).toBe('The helper turned away 2 connections from something other than MuxCode.');
+  });
+
+  it('a test helper says so', async () => {
+    useComputerStore.setState({ state: { ...base, helper: { phase: 'ready', fake: true } } });
+    await renderSection();
+    expect(cell('helper').textContent).toBe('Helper runningTest helper');
+  });
+
+  it('the master switch and Run setup again', async () => {
+    const update = vi.spyOn(useAppStore.getState(), 'updateSettings').mockResolvedValue(undefined);
+    const navigate = vi.spyOn(useUiStore.getState(), 'navigate');
+    await renderSection();
+    const master = within(screen.getByTestId('computer-master-switch')).getByRole('switch');
+    expect(master.getAttribute('aria-checked')).toBe('true');
+    await act(async () => {
+      fireEvent.click(master);
+    });
+    expect(update).toHaveBeenCalledWith({ computerControl: false });
+    fireEvent.click(screen.getByTestId('computer-setup-button'));
+    expect(navigate).toHaveBeenCalledWith({ name: 'computerSetup' });
+    expect(screen.getByTestId('computer-setup-button').textContent).toBe('Run setup again');
+  });
+
+  it('before setup: the switches are off and disabled, and Set up… leads the way', async () => {
+    useComputerStore.setState({ state: { ...base, setupDone: false } });
+    await renderSection({ ...SETTINGS, computerSetupDone: false, computerControl: false });
+    const master = within(screen.getByTestId('computer-master-switch')).getByRole('switch');
+    expect(master.getAttribute('data-disabled')).toBe('');
+    expect(screen.getByTestId('computer-master-switch').textContent).toContain('Set it up first');
+    expect(screen.getByTestId('computer-setup-button').textContent).toBe('Set up…');
+  });
+
+  it('a build without the helper says so, and nothing else', () => {
+    useComputerStore.setState({ state: { ...base, included: false, helper: { phase: 'off', error: 'Build the dev helper: `npm run helper:dev`' } } });
+    render(<ComputerControlSection settings={SETTINGS} />);
+    expect(screen.getByTestId('computer-not-included').textContent).toContain('Computer control isn’t included in this build');
+    expect(screen.getByTestId('computer-not-included').textContent).toContain('npm run helper:dev');
+    expect(screen.queryByTestId('computer-apps-table')).toBeNull();
+  });
+
+  it('the lock holder: the session, its account, the actions, "across all N accounts", and Stop', async () => {
+    const stop = vi.spyOn(api.computer, 'stop').mockResolvedValue(undefined);
+    const summary = { conversation: { id: 'conv-x', title: 'Import from calendar' }, accountId: 'acc-claude', live: { computer: { actions: 18 } }, status: 'running' };
+    useProjectsStore.setState({ summaries: [summary as never] });
+    useComputerStore.setState({ state: { ...base, lock: { conversationId: 'conv-x', since: new Date(2026, 8, 26, 10, 38).getTime() } } });
+    await renderSection();
+    const lock = screen.getByTestId('computer-lock-card');
+    expect(lock.textContent).toContain('Import from calendar is controlling your Mac');
+    expect(lock.textContent).toContain('since 10:38');
+    expect(lock.textContent).toContain('18 actions');
+    expect(lock.textContent).toContain('the only session that can, across all 2 accounts');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-lock-stop'));
+    });
+    expect(stop).toHaveBeenCalledWith('conv-x');
+  });
+
+  it('the stop note offers double Esc only when the helper has Accessibility', async () => {
+    await renderSection();
+    expect(screen.getByTestId('computer-stop-note').textContent).toContain('Pressing Esc twice to stop needs Accessibility');
+    cleanup();
+    useComputerStore.setState({ state: { ...base, accessibility: 'granted' } });
+    await renderSection();
+    expect(screen.getByTestId('computer-stop-note').textContent).toContain('Pressing Esc twice anywhere stops it too; a single Esc still reaches your app.');
+  });
+});
+
+describe('app by app', () => {
+  it('rules and the kinds of app a card treats differently, with the default ceilings as defaults a rule or bypass lifts', async () => {
+    await renderSection();
+    const row = (id: string) => screen.getByTestId(`computer-app-${id}`);
+    expect(within(row('com.apple.iCal')).getByRole('img', { name: 'see: without asking' })).toBeTruthy();
+    expect(within(row('com.apple.iCal')).getByRole('combobox', { name: 'Rule for Calendar' }).textContent).toContain('View only · without asking');
+    expect(within(row('com.apple.iphonesimulator')).getByRole('combobox').textContent).toContain('Full · without asking');
+    expect(row('com.apple.Terminal').textContent).toContain('Stops at Click by default · a rule or bypass can allow more');
+    expect(row('com.apple.Terminal').textContent).not.toContain('Never');
+    expect(row('com.apple.Safari').textContent).toContain('Stops at See by default · a rule or bypass can allow more');
+    expect(within(row('com.apple.Safari')).getAllByLabelText('Only with a rule or bypass mode')).toHaveLength(2);
+    expect(row('com.apple.finder').textContent).toContain('Can read or write any file');
+  });
+
+  it('a finance app is allowed by rule and warned about, not blocked', async () => {
+    await renderSection();
+    const ledger = screen.getByTestId('computer-app-com.example.Ledgerline');
+    expect(within(ledger).getByTestId('computer-app-note').textContent).toBe('This is a finance/trading app: Claude could place trades or move money');
+    expect(within(ledger).getByRole('combobox').textContent).toContain('View only · without asking');
+  });
+
+  it('Add an app…: never-listed apps can’t be picked; a finance app shows the warning; Add rule stores it', async () => {
+    const setRule = vi.spyOn(api.computer, 'setRule');
+    await renderSection();
+    fireEvent.click(screen.getByTestId('computer-add-app'));
+    const dialog = await screen.findByRole('dialog');
+    const onePassword = within(dialog).getByRole('radio', { name: '1Password: never available (password managers)' }) as HTMLInputElement;
+    expect(onePassword.disabled).toBe(true);
+    expect(dialog.textContent).toContain('Never: System Settings');
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('radio', { name: 'Notes' }));
+    });
+    expect(within(dialog).queryByTestId('computer-add-app-warning')).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByTestId('computer-add-app-confirm'));
+    });
+    expect(setRule).toHaveBeenCalledWith(expect.objectContaining({ bundleId: 'com.apple.Notes' }), { mode: 'allow', level: 'see' });
+  });
+
+  it('the finance warning shows in Add an app… before a rule is added', async () => {
+    await renderSection();
+    fireEvent.click(screen.getByTestId('computer-add-app'));
+    const dialog = await screen.findByRole('dialog');
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('radio', { name: 'Ledgerline' }));
+    });
+    expect(within(dialog).getByTestId('computer-add-app-warning').textContent).toBe('This is a finance/trading app: Claude could place trades or move money');
+  });
+});
+
+describe('never', () => {
+  it('lists the built-in categories, system UI included and no finance row, plus the owner’s own with Remove', async () => {
+    const setRule = vi.spyOn(api.computer, 'setRule');
+    await renderSection();
+    const never = screen.getByTestId('computer-never-list');
+    for (const text of [
+      'MuxCode and its helper', 'Password managers and Keychain Access', 'Security, Touch ID and sign-in prompts', 'System Settings',
+      'The Dock, Control Center, Notification Center, Spotlight, the screenshot tools', 'Installers and the App Store',
+      'Script Editor, Automator, Shortcuts', 'Password fields, in any app', 'System shortcuts: ⌘Q ⌘Tab ⌘Space ⌥⌘Esc',
+    ]) expect(never.textContent).toContain(text);
+    expect(never.textContent).not.toMatch(/trading|finance/i);
+    expect(within(never).getByTestId('computer-never-com.apple.mail').textContent).toContain('Mail · added by you');
+    await act(async () => {
+      fireEvent.click(within(never).getByRole('button', { name: 'Remove Mail from the never list' }));
+    });
+    expect(setRule).toHaveBeenCalledWith(expect.objectContaining({ bundleId: 'com.apple.mail' }), null);
+  });
+});
+
+describe('the activity log', () => {
+  it('shows screenshots and typed text as hashes, never the text, and marks finance apps', async () => {
+    const secret = 'harbour-pin-2468-marker';
+    vi.spyOn(api.computer, 'auditLog').mockResolvedValue([
+      { ts: 3, accountId: 'acc-claude', tool: 'type_text', app: { bundleId: 'com.apple.Notes', teamId: null, name: 'Notes' }, level: 'type', outcome: 'done', detail: secret, textHmac: '3f9a00000000000000000000c21e', length: 24 },
+      { ts: 2, accountId: 'acc-claude', tool: 'screenshot', app: { bundleId: 'com.apple.Preview', teamId: null, name: 'Preview' }, level: 'see', outcome: 'screenshot', detail: 'Screenshot 3 of Preview', sha256: '9c1e0000000000000000000000004b07' },
+      { ts: 1, accountId: 'acc-claude', tool: 'request_access', app: { bundleId: 'com.example.Ledgerline', teamId: 'EXAMPLETM2', name: 'Ledgerline' }, level: 'see', outcome: 'granted', detail: 'View only · by your rule', warning: 'finance' },
+    ]);
+    await renderSection();
+    const log = screen.getByTestId('computer-audit-log');
+    const rows = screen.getAllByTestId('computer-audit-row');
+    expect(rows[0]!.textContent).toContain('24 characters');
+    expect(rows[0]!.textContent).toContain('3f9a…c21e');
+    expect(log.textContent).not.toContain(secret);
+    expect(rows[1]!.textContent).toContain('9c1e…4b07');
+    expect(rows[2]!.textContent).toContain('allowed');
+    expect(rows[2]!.textContent).toContain('Finance app');
+    expect(screen.getByText('Typed text and screenshots are logged as a hash, never as the text or the picture.')).toBeTruthy();
+  });
+
+  it('Reveal log asks main to show the file', async () => {
+    const reveal = vi.spyOn(api.computer, 'revealAuditLog').mockResolvedValue(undefined);
+    await renderSection();
+    fireEvent.click(screen.getByTestId('computer-reveal-log'));
+    expect(reveal).toHaveBeenCalled();
+  });
+});

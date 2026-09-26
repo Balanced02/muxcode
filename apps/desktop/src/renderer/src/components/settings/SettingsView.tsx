@@ -29,6 +29,7 @@ import { Select } from '../ui/Select';
 import { Banner, EmptyState, Skeleton } from '../ui/Surfaces';
 import { BackButton } from '../layout/BackButton';
 import { BrowserProfilesSection } from './BrowserProfilesSection';
+import { COMPUTER_SECTION_ID, ComputerControlSection } from './ComputerControlSection';
 import { officeAvailability } from '../session/agents/office/officeAvailability';
 import { NotificationsSection } from './NotificationsSection';
 import { RemoteSection } from './RemoteSection';
@@ -82,6 +83,18 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const theme = settings.theme;
   const home = appInfo?.home;
+  // `#/settings/computer-control` opens Settings at that section (the chip's "Open Settings", setup's Finish).
+  const section = useUiStore((s) => (s.route.name === 'settings' ? s.route.section : undefined));
+  useEffect(() => {
+    if (section !== 'computer-control') return;
+    // Scroll Settings' own scroller only: scrollIntoView would also scroll the window's root, which hides the title bar.
+    const frame = requestAnimationFrame(() => {
+      const el = document.getElementById(`${COMPUTER_SECTION_ID}-section`);
+      const scroller = el?.closest<HTMLElement>('[data-testid="settings-view"]');
+      if (el && scroller) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 24;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [section]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="settings-view">
@@ -155,6 +168,9 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
           </Row>
           <BrowserProfilesSection settings={settings} />
         </Section>
+
+        {/* Computer control (plan §6.3) sits after Browser: both are Claude reaching outside the session. */}
+        <ComputerControlSection settings={settings} />
 
         {/* Notifications sits next to Remote control: both are about a session reaching you when you are not looking at it. */}
         <NotificationsSection settings={settings} />
