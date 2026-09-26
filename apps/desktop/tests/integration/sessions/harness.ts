@@ -180,6 +180,7 @@ export async function makeHarness(): Promise<Harness> {
         call: (ctx, tool, args) => harness.computer!.call(ctx, tool, args),
         release: async (c, why) => harness.computer?.release(c, why),
         turnEnded: (c) => harness.computer?.turnEnded(c),
+        permissionModeChanged: (c, mode) => harness.computer?.permissionModeChanged?.(c, mode),
       },
     });
     sm.on('event', (e: MuxEvent) => events.push(e));

@@ -1260,7 +1260,8 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
       version: string;
       call(ctx: Sessions.ComputerCallContext, tool: string, args: Record<string, unknown>): Promise<McpServer.McpToolResult>;
       release(conversationId: string, why: 'stop' | 'exit' | 'archive' | 'off' | 'turnEnd'): Promise<void>;
-      turnEnded(conversationId: string): void }>();
+      turnEnded(conversationId: string): void;
+      permissionModeChanged?(conversationId: string, mode: PermissionMode): void }>();
     expectTypeOf<Sessions.ComputerCallContext>().toEqualTypeOf<{
       conversationId: string; accountId: string; accountAlias: string; sessionTitle: string; permissionMode: PermissionMode;
       toolUseId?: string; signal: AbortSignal;

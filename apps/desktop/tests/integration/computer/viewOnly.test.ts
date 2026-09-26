@@ -12,7 +12,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, UNSIGNED_WARNING, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import {
   COMPUTER_OFF, FINANCE_WARNING, NOT_SET_UP, NOTHING_ALLOWED, NO_SCREEN_RECORDING, PLAN_MODE, SCREENSHOT_RATE, appBackground, appNever,
-  appNotRunning, appSignersDiffer, stopped, unsignedNotRunning,
+  appNotRunning, appSignersDiffer, notAllowed, stopped, unsignedNotRunning,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
 import { ComputerRules } from '../../../src/main/computer/rules';
@@ -283,6 +283,55 @@ describe('an app is its bundle id AND its signer, all the way to the helper (sec
     }
     expect(cards).toEqual([]);
     expect(s.sessionState('c1').grants).toEqual([]);
+  });
+});
+
+describe('a grant bypass mode or a rule gave lasts only as long as the mode or the rule (security review)', () => {
+  it('leaving bypass mode takes its grants back: no card-free screenshot afterwards, and the audit says why', async () => {
+    const { s } = await make();
+    expect(textOf(await s.call(ctx({ mode: 'bypassPermissions' }).c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot 1 of Preview/);
+    expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ by: 'bypass' })]);
+    // The owner (or a phone with the bypass capability) switches the session back to default.
+    const def = ctx({ mode: 'default' });
+    expect(textOf(await s.call(def.c, 'screenshot', { app: 'Preview' }))).toBe(notAllowed('Preview'));
+    expect(textOf(await s.call(def.c, 'screenshot', {}))).toBe(NOTHING_ALLOWED);
+    expect(textOf(await s.call(def.c, 'list_windows', {}))).toBe(NOTHING_ALLOWED);
+    expect(def.cards).toEqual([]);
+    expect(s.sessionState('c1').grants).toEqual([]);
+    expect(s.auditLog(10).some((e) => e.outcome === 'stopped' && e.detail === 'access taken back: the session left bypass mode')).toBe(true);
+    // A grant the owner gave on a card is not bypass mode's: it stays when the mode changes.
+    await s.call(def.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await s.call(ctx({ mode: 'acceptEdits' }).c, 'list_apps', {});
+    expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ by: 'owner' })]);
+  });
+
+  it('SessionManager tells the service when the mode changes, and bypass grants go at once', async () => {
+    const { s } = await make();
+    await s.call(ctx({ mode: 'bypassPermissions' }).c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    const states: unknown[] = [];
+    s.on('session', (e) => states.push(e));
+    s.permissionModeChanged('c1', 'bypassPermissions');
+    expect(s.sessionState('c1').grants).toHaveLength(1);
+    s.permissionModeChanged('c1', 'default');
+    expect(s.sessionState('c1').grants).toEqual([]);
+    expect(states.length).toBeGreaterThan(0);
+  });
+
+  it('removing a standing rule takes back what it granted, in every session', async () => {
+    const { s } = await make();
+    const notes = { bundleId: 'com.apple.Notes', teamId: null, name: 'Notes', platform: true, signed: true };
+    s.setRule(notes, { mode: 'allow', level: 'see' });
+    const { c, cards } = ctx();
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Notes' }))).toMatch(/^Screenshot 1 of Notes/);
+    await s.call(ctx({ id: 'c2' }).c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ by: 'rule' })]);
+    expect(s.sessionState('c2').grants).toEqual([expect.objectContaining({ by: 'rule' })]);
+    s.setRule(notes, null);
+    expect(s.sessionState('c1').grants).toEqual([]);
+    expect(s.sessionState('c2').grants).toEqual([]);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Notes' }))).toBe(notAllowed('Notes'));
+    expect(cards).toEqual([]);
+    expect(s.auditLog(10).some((e) => e.detail === "access taken back: the user's rule changed")).toBe(true);
   });
 });
 

@@ -111,6 +111,23 @@ describe('computer control in SessionManager (scripted host)', () => {
     expect(computer.turns).toContain(conv.id);
   });
 
+  it('tells the host of every permission mode change, so what bypass mode granted goes when the session leaves it', async () => {
+    const computer = scriptedComputer();
+    const modes: [string, string][] = [];
+    H.computer = { ...computer.host, permissionModeChanged: (id, mode) => void modes.push([id, mode]) };
+    H.settings.computerControl = true;
+    H.settings.allowBypassPermissions = true;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    expect(modes.filter(([id]) => id === conv.id).map(([, m]) => m)).toEqual(['default']);
+    await H.sm.setPermissionMode(conv.id, 'bypassPermissions');
+    await H.waitFor(() => (H.state(conv.id)?.permissionMode === 'bypassPermissions' && H.state(conv.id)?.phase === 'idle' ? true : undefined), 'bypass');
+    await H.sm.setPermissionMode(conv.id, 'default');
+    await H.waitFor(() => (modes.at(-1)?.[1] === 'default' ? true : undefined), 'the host told of default');
+    // Told once per change, not on every state event.
+    expect(modes.filter(([id]) => id === conv.id).map(([, m]) => m)).toEqual(['default', 'bypassPermissions', 'default']);
+  });
+
   it('denies a tool under its prefix that is not its own, with no card', async () => {
     const computer = scriptedComputer();
     H.computer = computer.host;

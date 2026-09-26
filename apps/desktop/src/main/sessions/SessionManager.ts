@@ -139,6 +139,8 @@ export interface SessionComputerHost {
   release(conversationId: string, why: 'stop' | 'exit' | 'archive' | 'off' | 'turnEnd'): Promise<void>;
   /** onResult / idle: releases the lock (not the grants). */
   turnEnded(conversationId: string): void;
+  /** The session's permission mode changed (from emitState, the one choke point): leaving bypass mode takes back bypass mode's grants. */
+  permissionModeChanged?(conversationId: string, mode: PermissionMode): void;
 }
 
 /** One computer tool call, as SessionManager hands it to the host: who is asking, in which mode, and how to raise MuxCode's card. */
@@ -472,6 +474,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private readonly lives = new Map<string, Live>();
   private readonly timers = new Set<NodeJS.Timeout>();
   private readonly activeAccounts = new Map<string, number>();
+  /** conversationId -> the permission mode computer control last heard of (emitState tells it of each change). */
+  private readonly computerModes = new Map<string, PermissionMode>();
   /** cwd -> the git status summaries() uses: `value` once it has resolved (noteGitStatus compares against it). */
   private readonly gitCache = new Map<string, { at: number; status: Promise<GitStatus | undefined>; value?: GitStatus }>();
   private readonly tailCache = new Map<string, { key: string; activity?: SessionActivity }>();
@@ -2343,6 +2347,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.cancel(live.bgTimer);
       live.bgTimer = undefined;
       this.lives.delete(conversationId);
+      this.computerModes.delete(conversationId);
     }
 
     // Only now, with the process stopped and the live entry gone, can the store's segment list be complete.
@@ -2797,6 +2802,17 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
   private emitState(live: Live, o: { summaries?: boolean } = {}): void {
     this.emitEvent({ type: 'session.state', state: structuredClone(live.state) });
+    // Every mode change (the owner, a phone, the CLI's init, bypass switched off in Settings) is emitted here: computer control hears of
+    // each, so a grant bypass mode gave never outlives it (§5.21). After the event, since the host may emit a computer state of its own.
+    const mode = live.state.permissionMode;
+    if (this.computerModes.get(live.id) !== mode) {
+      this.computerModes.set(live.id, mode);
+      try {
+        this.o.computer?.permissionModeChanged?.(live.id, mode);
+      } catch (e) {
+        console.error('[SessionManager] computer permissionModeChanged threw', e);
+      }
+    }
     // The dock badge counts sessions waiting for the owner, and every path that adds or clears a card ends here (answered, cancelled,
     // the turn ending, a limit, the process exiting). Hooking the one choke point is why no card can leave the badge stuck (§5.8b).
     this.notifications?.waiting(live.id, live.state.pendingPermissions.length);

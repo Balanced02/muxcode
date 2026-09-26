@@ -15,13 +15,13 @@ import {
   type ComputerPhase, type ComputerRule, type ComputerSessionState, type ComputerState, type ComputerTestCapture, type ComputerToolName,
   type HelperPhase, type NeverReason, type OverlayAppChip, type TccState, computerActionLabel,
 } from '@shared/computer';
-import type { Conversation } from '@shared/models';
+import type { Conversation, PermissionMode } from '@shared/models';
 import type { McpContent, McpTool, McpToolResult } from '../browser/mcpServer';
 import type { ComputerAccessAnswer, ComputerCallContext, SessionComputerHost } from '../sessions/SessionManager';
 import type { ComputerAudit } from './audit';
 import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type ParsedArgs } from './computerTools';
 import {
-  MAX_LEVEL, checkCall, decideAccess, decideUse, type FeatureFacts, type GuardRefusal, type TargetApp,
+  MAX_LEVEL, checkCall, decideAccess, decideUse, grantStands, type FeatureFacts, type GuardRefusal, type TargetApp,
 } from './guard';
 import { HelperClient, HelperRequestError, type HelperClientOptions, type HelperClientState, type HelperTarget, type HelperTiming } from './HelperClient';
 import type { HelperSelection } from './helperPaths';
@@ -396,6 +396,15 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.refreshOverlay();
   }
 
+  /**
+   * The session's permission mode changed (SessionManager, from its one state choke point): leaving bypass mode takes back what bypass
+   * mode granted, at once, so the chip, the overlay and the next call agree. The next call would drop them anyway (run → pruneGrants).
+   */
+  permissionModeChanged(conversationId: string, mode: PermissionMode): void {
+    const rec = this.sessions.get(conversationId);
+    if (rec) this.pruneGrants(rec, mode);
+  }
+
   turnEnded(conversationId: string): void {
     this.lock.release(conversationId);
     const rec = this.sessions.get(conversationId);
@@ -410,6 +419,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private async run(ctx: ComputerCallContext, rec: SessionRec, p: ParsedArgs, signal: AbortSignal): Promise<McpToolResult> {
     const tool: ComputerToolName = p.tool;
     const asked = p.tool === 'request_access' ? p.level : undefined;
+    // What bypass mode or a rule gave and no longer would goes before anything reads the grants (seeable() included).
+    this.pruneGrants(rec, ctx.permissionMode);
     // Step 1–3 (guard.ts): the helper is started here on first use, when computer control is on and set up.
     if ((this.o.enabled?.() ?? false) && (this.o.setupDone?.() ?? false)) await this.ensureHelper();
     const facts: FeatureFacts = {
@@ -810,6 +821,27 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     rec.usedActions = 0;
   }
 
+  /**
+   * Drops the grants that no longer stand (guard.ts grantStands): bypass mode's when the session is not in it (skipped when `mode` is
+   * unknown), a rule's when the rule for that app no longer allows as much. Each is audited; the session and the overlay are updated.
+   */
+  private pruneGrants(rec: SessionRec, mode: PermissionMode | undefined): void {
+    let changed = false;
+    for (const [key, g] of rec.grants) {
+      if (g.by === 'bypass' && mode === undefined) continue;
+      const rule = g.by === 'rule' ? this.o.rules?.get(g.app) : undefined;
+      if (grantStands(g, { mode: mode ?? 'bypassPermissions', ...(rule ? { rule } : {}), app: { ref: g.app, category: null, signed: g.app.signed !== false } })) continue;
+      rec.grants.delete(key);
+      changed = true;
+      const why = g.by === 'bypass' ? 'the session left bypass mode' : "the user's rule changed";
+      this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, app: g.app, level: g.level, outcome: 'stopped', detail: `access taken back: ${why}` });
+    }
+    if (!changed) return;
+    if (!rec.grants.size) this.endUse(rec);
+    this.emitSession(rec);
+    this.refreshOverlay();
+  }
+
   private revokeAll(rec: SessionRec, why: string): void {
     if (!rec.grants.size) return;
     for (const g of rec.grants.values()) {
@@ -1089,12 +1121,16 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return this.o.rules?.list() ?? [];
   }
 
-  /** A standing rule; a new `never` also takes the app back from every session at once. */
+  /**
+   * A standing rule; a new `never` also takes the app back from every session at once, and a rule removed or lowered takes back what it
+   * had granted in every session (pruneGrants).
+   */
   setRule(app: unknown, rule: unknown): ComputerRule[] {
     if (!this.o.rules) throw new Error('Computer control rules are not available.');
     const list = this.o.rules.set(app, rule);
     const ownerNever = this.o.rules.ownerNever();
     for (const rec of this.sessions.values()) {
+      this.pruneGrants(rec, undefined);
       let changed = false;
       for (const [key, g] of rec.grants) {
         if (!ownerNever.has(g.app.bundleId)) continue;

@@ -2452,6 +2452,7 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     call(ctx: ComputerCallContext, tool: string, args: Record<string, unknown>): Promise<McpToolResult>;
     release(conversationId: string, why: 'stop' | 'exit' | 'archive' | 'off' | 'turnEnd'): Promise<void>;
     turnEnded(conversationId: string): void;           // the lock goes at a turn's end (the grants stay)
+    permissionModeChanged?(conversationId: string, mode: PermissionMode): void;   // from emitState, once per change: bypass grants go
   }
   export interface ComputerCallContext { conversationId; accountId; accountAlias; sessionTitle; permissionMode; toolUseId?; signal: AbortSignal;
     ask(req: ComputerAccessRequest, signal: AbortSignal): Promise<ComputerAccessAnswer> }
@@ -2486,7 +2487,9 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     `see` (`COMPUTER_PHONE_SEE_ONLY_MESSAGE`; the protocol guard refuses a phone first), a deny resolves `{denied, message?}`. An interrupt,
     Stop, a turn's end (result / idle), a limit, an auth failure and the process's exit withdraw every waiting card as `{cancelled}`.
   - `stop(id)` ends with `release(id, 'stop')` (grants go; a respawn stops the process without it, so grants survive a restart); `onExit`
-    aborts the server's calls, drops `computerMcp` and runs `release(id, 'exit')`. `onResult` and `idle` call `turnEnded`.
+    aborts the server's calls, drops `computerMcp` and runs `release(id, 'exit')`. `onResult` and `idle` call `turnEnded`. `emitState`,
+    the one choke point every mode change passes, calls `permissionModeChanged` whenever `state.permissionMode` differs from the last one
+    it reported for the conversation (so leaving bypass mode takes bypass mode's computer grants back at once, §5.21).
   - `LiveSessionState.computer` is `ComputerSessionState` (grants, phase, the action line, `holdsLock`, refused apps; no pixels) plus
     `connected: !!live.computerMcp`, present while the conversation has computer control on.
 - **Tool images (`sessions/toolImages.ts`; §3 ToolImageSink).** Screenshots and other images in tool results never travel as base64 in items:
@@ -5121,7 +5124,7 @@ frame from the helper that breaks the framing is treated as a crash. `hello.pid`
 
 **ComputerService** (`services.computer`; SessionManager's `SessionComputerHost`, §5.8): `getState(): ComputerState` (with `lock` while
 a click/type session holds it), `startHelper()`, `restartHelper()`, `refreshStatus()`, `helper()`, `sessionState(id)`,
-`declared/tools/instructions/version/call/release/turnEnded`, `stop(id?, by)`, `revokeApp`, `requestPermission`, `testCapture`, `apps`,
+`declared/tools/instructions/version/call/release/turnEnded/permissionModeChanged`, `stop(id?, by)`, `revokeApp`, `requestPermission`, `testCapture`, `apps`,
 `icons`, `rules`, `setRule`, `auditLog`, `revealAuditLog`, `overlayRequest`, `ownsOverlay`, `dispose()`; events `state` (→ the
 `computer.state` MuxEvent) and `session` (→ `sessions.setComputerState`). `included` is false when the build has no helper;
 `muxcodeHolds` is main's own non-prompting reading (`systemPreferences.getMediaAccessStatus('screen')`,
@@ -5162,7 +5165,12 @@ grant (`APP_NEVER`; no card, and the session's `refused` list names it), and lik
 an agent or a system prompt host is never offered (`APP_BACKGROUND`; what `list_apps` shows is what Claude may ask for); (5) a level this version cannot act at (`see` is `MAX_LEVEL`
 until the fuses close) → "only see" (`levelNotAvailable`); (6) the session's grant, else a standing rule (`allow` ≥ need, signed apps
 only, same bundle id AND signer; recorded as a grant `by: 'rule'`), else bypass mode (signed apps; `by: 'bypass'`, audited "auto-granted
-(bypass mode)"), else `NOT_ALLOWED` / `LEVEL_TOO_LOW`. `request_access`: already covered → "Already allowed"; a rule or bypass → granted
+(bypass mode)"), else `NOT_ALLOWED` / `LEVEL_TOO_LOW`. **Neither lasts longer than what gave it** (`grantStands`, the security review):
+a `by: 'bypass'` grant counts only while the session is in bypass mode, and a `by: 'rule'` grant only while the rule for that app still
+allows as much. ComputerService drops the ones that no longer stand — at the start of every call, when SessionManager reports a mode
+change (`SessionComputerHost.permissionModeChanged`, from `emitState`, so the owner, a phone, the CLI's init and bypass switched off in
+Settings all count), and in every session when a rule is removed or changed — each audited "access taken back: the session left bypass
+mode" / "…: the user's rule changed". `request_access`: already covered → "Already allowed"; a rule or bypass → granted
 with no card; asked above the default ceiling with neither → `CEILING`; otherwise **the card**, offering from `see` up to the ceiling
 and `MAX_LEVEL`. The owner's pick is checked again against the offered levels, and a phone's against `see`. Denied → `DENIED` (with the
 owner's note); no answer in 590 s → `NO_ANSWER`; Stop → `STOPPED`; the CLI's cancellation → "Not done: the call was cancelled."

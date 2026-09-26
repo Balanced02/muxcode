@@ -449,7 +449,9 @@ discriminate by argument:
   ("Turning computer control on is done at your Mac."); the phone's capability may relax this later.
 - **`permissionMode`** (`conversations:setPermissionMode`) — `bypassPermissions` needs the `bypass` cap **and** the existing
   `settings.allowBypassPermissions`; both gates, no new settings key. `dontAsk` maps to *deny* at runtime, so it increases safety and
-  is free. `default`, `acceptEdits`, `plan` and `auto` are free.
+  is free. `default`, `acceptEdits`, `plan` and `auto` are free. Entering bypass briefly buys nothing lasting in computer control: what
+  bypass mode granted a session there is taken back the moment the session leaves it (ARCHITECTURE §5.21), so switching back to a normal
+  mode brings MuxCode's cards back.
 - **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `uiScale`, `warnThresholdPct`, `idlePollMinutes`,
   `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `defaultBrowserProfileId`, `rightPanelOpen`, `offerShellAliases`,
   `defaultAccountId`, `agentsView`, `graphMouseWheel` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:

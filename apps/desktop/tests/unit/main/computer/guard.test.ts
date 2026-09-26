@@ -71,6 +71,15 @@ describe('steps 4–6: never, ceiling, grant (a tool using an app)', () => {
     ['a rule for the same id under another team does not', IMPOSTOR_FIGMA, 'see', facts(IMPOSTOR_FIGMA), notAllowed('Figma')],
     ['a rule for an unsigned app is ignored', UNSIGNED, 'see', facts(UNSIGNED, { rule: allow(UNSIGNED.ref, 'see') }), notAllowed('Tool')],
     ['bypass mode grants it', PREVIEW, 'see', facts(PREVIEW, { mode: 'bypassPermissions' }), { ok: true, level: 'see', by: 'bypass' }],
+    ["bypass mode's grant still covers it in bypass mode", PREVIEW, 'see', facts(PREVIEW, { mode: 'bypassPermissions', grants: [grant(PREVIEW, 'see', 'bypass')] }),
+      { ok: true, level: 'see', by: 'session' }],
+    ["bypass mode's grant is gone once the session leaves bypass mode", PREVIEW, 'see',
+      facts(PREVIEW, { mode: 'default', grants: [grant(PREVIEW, 'see', 'bypass')] }), notAllowed('Preview')],
+    ["a rule's grant is gone once the rule is", FIGMA, 'see', facts(FIGMA, { grants: [grant(FIGMA, 'see', 'rule')] }), notAllowed('Figma')],
+    ["a rule's grant stands while the rule does", FIGMA, 'see', facts(FIGMA, { grants: [grant(FIGMA, 'see', 'rule')], rule: allow(FIGMA.ref, 'see') }),
+      { ok: true, level: 'see', by: 'session' }],
+    ["the owner's grant stands whatever the mode", PREVIEW, 'see', facts(PREVIEW, { mode: 'plan', grants: [grant(PREVIEW, 'see', 'owner')] }),
+      { ok: true, level: 'see', by: 'session' }],
     ['bypass mode does not grant an unsigned app', UNSIGNED, 'see', facts(UNSIGNED, { mode: 'bypassPermissions' }), notAllowed('Tool')],
     ['auto mode is not bypass', PREVIEW, 'see', facts(PREVIEW, { mode: 'auto' }), notAllowed('Preview')],
     ['acceptEdits is not bypass', PREVIEW, 'see', facts(PREVIEW, { mode: 'acceptEdits' }), notAllowed('Preview')],
@@ -111,6 +120,10 @@ describe('steps 4–6: never, ceiling, grant (a tool using an app)', () => {
 describe('request_access', () => {
   it('already covered: nothing to ask', () => {
     expect(decideAccess('see', facts(PREVIEW, { grants: [grant(PREVIEW, 'see')] }))).toMatchObject({ kind: 'already', level: 'see' });
+  });
+  it("a grant bypass mode gave is not 'already allowed' once the session left it: the card again", () => {
+    expect(decideAccess('see', facts(PREVIEW, { mode: 'default', grants: [grant(PREVIEW, 'see', 'bypass')] }))).toMatchObject({ kind: 'ask' });
+    expect(decideAccess('see', facts(FIGMA, { grants: [grant(FIGMA, 'see', 'rule')] }))).toMatchObject({ kind: 'ask' });
   });
   it('a rule answers without a card; bypass too; an unsigned app always gets the card', () => {
     expect(decideAccess('see', facts(FIGMA, { rule: allow(FIGMA.ref, 'see') }))).toMatchObject({ kind: 'grant', by: 'rule', level: 'see' });

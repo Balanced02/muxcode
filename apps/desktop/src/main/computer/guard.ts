@@ -11,7 +11,8 @@
 //   5. ceiling   the DEFAULT ceiling (browsers see, terminals/IDEs click) caps a card and a session without a rule or bypass mode; a
 //                standing rule or bypass mode lifts it (owner decision 1)
 //   6. grant     the session's grant, else a standing rule, else bypass mode, else NOT_ALLOWED / LEVEL_TOO_LOW (or the card, for
-//                request_access)
+//                request_access). A grant bypass mode gave counts only while the session is in bypass mode, and one a rule gave only
+//                while that rule still allows as much (liveGrant): neither outlives what gave it (security review)
 // The owner-activity pause and the input rails (password fields, secure input, system combos) are the click/type phases' (C, D).
 
 import {
@@ -115,9 +116,26 @@ export function checkApp(app: TargetApp, ownerNever: ReadonlySet<string>): { pol
 }
 
 /** A standing rule counts only for a signed app: an unsigned one is asked every session (it can't be told from an impostor). */
-function ruleLevel(f: AppFacts): ComputerLevel | undefined {
+function ruleLevel(f: Pick<AppFacts, 'rule' | 'app'>): ComputerLevel | undefined {
   if (!f.rule || f.rule.mode !== 'allow' || !f.app.signed) return undefined;
   return f.rule.level;
+}
+
+/**
+ * Whether a session grant still stands. The owner's and the phone's stand until taken back; bypass mode's only while the session is in
+ * bypass mode (leaving it brings the cards back, as the CLI's own prompts come back); a rule's only while the rule for exactly this app
+ * still allows at least that level. ComputerService drops a grant that no longer stands (and audits it); the guard never counts one.
+ */
+export function grantStands(g: ComputerGrant, f: Pick<AppFacts, 'mode' | 'rule' | 'app'>): boolean {
+  if (g.by === 'bypass') return f.mode === 'bypassPermissions';
+  if (g.by === 'rule') return levelAtLeast(ruleLevel(f), g.level);
+  return true;
+}
+
+/** The session's grant for the app, if it still stands. */
+function liveGrant(f: AppFacts): ComputerGrant | undefined {
+  const g = f.grants.get(appKey(f.app.ref));
+  return g && grantStands(g, f) ? g : undefined;
 }
 
 /**
@@ -130,7 +148,7 @@ export function decideUse(tool: string, need: ComputerLevel, f: AppFacts): Grant
   const { policy } = checked;
   const name = f.app.ref.name;
   if (!levelAtLeast(MAX_LEVEL, need)) return refuse('LEVEL_NOT_AVAILABLE', levelNotAvailable(need));
-  const have = f.grants.get(appKey(f.app.ref))?.level;
+  const have = liveGrant(f)?.level;
   if (levelAtLeast(have, need)) return { ok: true, level: have!, by: 'session', policy };
   const ruled = ruleLevel(f);
   if (levelAtLeast(ruled, need)) return { ok: true, level: minLevel(ruled!, MAX_LEVEL), by: 'rule', policy };
@@ -154,7 +172,7 @@ export function decideAccess(asked: ComputerLevel, f: AppFacts): AccessDecision 
   if ('ok' in checked) return checked;
   const { policy } = checked;
   if (!levelAtLeast(MAX_LEVEL, asked)) return refuse('LEVEL_NOT_AVAILABLE', levelNotAvailable(asked));
-  const have = f.grants.get(appKey(f.app.ref))?.level;
+  const have = liveGrant(f)?.level;
   if (levelAtLeast(have, asked)) return { kind: 'already', level: have!, policy };
   const ruled = ruleLevel(f);
   if (levelAtLeast(ruled, asked)) return { kind: 'grant', level: minLevel(ruled!, MAX_LEVEL), by: 'rule', policy };
