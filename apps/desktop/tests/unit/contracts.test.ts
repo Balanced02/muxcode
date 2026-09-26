@@ -106,6 +106,10 @@ import type * as PageSnaps from '../../src/main/agents/PageSnapshots';
 import type * as ReadWin from '../../src/main/agents/readWindow';
 import type * as SharedComputer from '@shared/computer';
 import type * as HelperWire from '../../src/main/computer/wire';
+import type * as HelperPaths from '../../src/main/computer/helperPaths';
+import type * as HelperClientMod from '../../src/main/computer/HelperClient';
+import type * as ComputerSvc from '../../src/main/computer/ComputerService';
+import type * as Peercheck from '../../src/main/computer/peercheck';
 
 type Env = Record<string, string | undefined>;
 type ModelEntry = {
@@ -1200,7 +1204,7 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
   });
 });
 
-describe('ARCHITECTURE §5.21 computer control (Phase A: the contracts)', () => {
+describe('ARCHITECTURE §5.21 computer control (Phase A: the helper, the channel, the contracts)', () => {
   it('matches', () => {
     type C = typeof SharedComputer;
     expectTypeOf<C['COMPUTER_MCP_SERVER']>().toEqualTypeOf<'muxcode-computer'>();
@@ -1228,6 +1232,20 @@ describe('ARCHITECTURE §5.21 computer control (Phase A: the contracts)', () => 
     expectTypeOf<HelperWire.HelperResponse>().toEqualTypeOf<
       { id: number; ok: true; r?: unknown } | { id: number; ok: false; e: { code: string; message: string } }>();
     expectTypeOf<HelperWire.HelperEvent>().toEqualTypeOf<{ ev: string; d: Record<string, unknown> }>();
+    // Main's side.
+    expectTypeOf<HelperPaths.HelperSelection>().toEqualTypeOf<
+      | { kind: 'app'; build: 'release' | 'dev'; bundleId: string; appPath: string; executablePath: string; peercheckPath: string; socketPath: string }
+      | { kind: 'fake'; script: string; socketPath: string; fakeEnv: Record<string, string> }
+      | { kind: 'missing'; reason: string }>();
+    expectTypeOf<Peercheck.PeerVerdict>().toEqualTypeOf<{ ok: true; pid: number } | { ok: false; message: string; fatal: boolean; otherCopy?: number }>();
+    type HC = HelperClientMod.HelperClient;
+    expectTypeOf<HC['start']>().toEqualTypeOf<() => Promise<HelperClientMod.HelperClientState>>();
+    expectTypeOf<HC['stop']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<HC['request']>().toEqualTypeOf<<M extends HelperWire.HelperMethod>(method: M, params: HelperWire.ParamsOf<M>,
+      opts?: { timeoutMs?: number }) => Promise<HelperWire.ResultOf<M>>>();
+    type CS = ComputerSvc.ComputerService;
+    expectTypeOf<CS['getState']>().toEqualTypeOf<() => SharedComputer.ComputerState>();
+    expectTypeOf<CS['startHelper']>().toEqualTypeOf<() => Promise<SharedComputer.ComputerState>>();
     // SessionManager's host for Phase B: the types only (SessionManagerOptions does not carry it yet).
     expectTypeOf<Sessions.SessionComputerHost>().toEqualTypeOf<{
       declared(conversation: Conversation): boolean;

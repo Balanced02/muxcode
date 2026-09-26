@@ -1,0 +1,102 @@
+// Shared set-up for the computer helper integration tests (docs/ARCHITECTURE.md §5.21): the fake helper on a short socket path in the
+// OS temp dir, a world file the fake re-reads on every request, and its JSONL log. Nothing here touches a real profile or the real
+// helper's socket.
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { helperChildEnv } from '../../../src/main/computer/helperEnv';
+import { HelperClient, type HelperClientOptions, type HelperTarget, type HelperTiming } from '../../../src/main/computer/HelperClient';
+
+export const FAKE_HELPER = path.resolve(__dirname, '../../fixtures/fake-computer-helper.mjs');
+
+/** Fast enough for tests, slow enough not to flake: pings are off unless a test turns them on. */
+export const FAST: Partial<HelperTiming> = {
+  connectBudgetMs: 4_000,
+  connectRetryMs: 25,
+  pingEveryMs: 3_600_000,
+  pingTimeoutMs: 150,
+  killGraceMs: 500,
+  backoffMs: [20, 40, 80],
+  maxFailures: 3,
+  failureWindowMs: 60_000,
+  quitWaitMs: 1_000,
+};
+
+export interface LogLine { t: number; pid: number; m?: string; p?: Record<string, unknown>; event?: string; leakedKeys?: string[]; code?: number }
+
+export interface FakeWorld {
+  build?: 'dev' | 'release'; helperVersion?: string; protocol?: number; responsibleSelf?: boolean | null; features?: string[];
+  tcc?: { screenRecording?: string; accessibility?: string }; fuses?: string; peerRefusals?: number;
+  crashOn?: string; hang?: string | string[]; oversizeOn?: string; events?: { ev: string; d?: Record<string, unknown> }[];
+  emitOn?: Record<string, { ev: string; d?: Record<string, unknown> }[]>;
+  refuse?: boolean; idleExitMs?: number;
+}
+
+export class ComputerHarness {
+  readonly dir = mkdtempSync(path.join(os.tmpdir(), 'mcc-'));
+  /** Short on purpose: sun_path holds 104 bytes. */
+  readonly socketPath = path.join(os.tmpdir(), `mcc-${randomBytes(4).toString('hex')}.sock`);
+  readonly worldFile = path.join(this.dir, 'world.json');
+  readonly logFile = path.join(this.dir, 'helper.jsonl');
+  private readonly clients: HelperClient[] = [];
+
+  constructor(world: FakeWorld = {}) {
+    this.setWorld(world);
+  }
+
+  setWorld(world: FakeWorld): void {
+    writeFileSync(this.worldFile, JSON.stringify(world));
+  }
+
+  get target(): Extract<HelperTarget, { kind: 'fake' }> {
+    return { kind: 'fake', script: FAKE_HELPER, socketPath: this.socketPath, fakeEnv: { FAKE_HELPER_WORLD: this.worldFile, FAKE_HELPER_LOG: this.logFile } };
+  }
+
+  /** The env main would hand the helper, from a base that carries what must never reach it. */
+  childEnv = (): Record<string, string> =>
+    helperChildEnv({ ...process.env, CLAUDE_CONFIG_DIR: '/Users/alex/.claude-work', ANTHROPIC_API_KEY: 'sk-fake-0123456789', NODE_OPTIONS: '--inspect' },
+      this.dir);
+
+  client(o: Partial<HelperClientOptions> = {}): HelperClient {
+    const c = new HelperClient({ target: this.target, appVersion: '0.1.0', childEnv: this.childEnv, timing: FAST, ...o });
+    this.clients.push(c);
+    return c;
+  }
+
+  log(): LogLine[] {
+    try {
+      return readFileSync(this.logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as LogLine);
+    } catch {
+      return [];
+    }
+  }
+
+  requests(method?: string): LogLine[] {
+    return this.log().filter((l) => l.event === undefined && l.m !== undefined && (method === undefined || l.m === method));
+  }
+
+  async cleanup(): Promise<void> {
+    for (const c of this.clients) await c.stop().catch(() => undefined);
+    rmSync(this.dir, { recursive: true, force: true });
+    rmSync(this.socketPath, { force: true });
+  }
+}
+
+export async function waitFor(check: () => boolean, what: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+export function alive(pid: number | undefined): boolean {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
