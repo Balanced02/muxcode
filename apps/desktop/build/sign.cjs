@@ -1,4 +1,5 @@
-// electron-builder `afterPack`: give the packed .app a valid signature, from a stable identity when this Mac has one (ARCHITECTURE §5.8b).
+// electron-builder `afterPack`: give the packed .app a valid signature, from a stable identity when this Mac has one (ARCHITECTURE §5.8b),
+// and sign the computer helper inside it with the hardened runtime (§5.21).
 //
 // This is not cosmetic, and it is not about Gatekeeper. `mac.identity: null` tells electron-builder to skip signing entirely, which
 // leaves the bundle carrying the stock Electron binary's own linker signature. That signature says three wrong things:
@@ -16,52 +17,108 @@
 // "MuxCode Safe Storage") are keyed to the code's designated requirement. An ad-hoc signature's requirement is its cdhash, which
 // changes with every build — so every rebuild is a new app to macOS, and asks for every folder and the keychain again. A certificate
 // identity's requirement names the identifier and the certificate instead, which survive rebuilds: grant once, keep it.
+// The identity is picked by build/identity.cjs (shared with the dev computer helper's build). No notarization, and no hardened
+// runtime on MuxCode itself — this is a build for the Mac it was built on.
 //
-// So: `MUXCODE_SIGN_IDENTITY` when set (any `codesign --sign` value; `-` forces ad-hoc), else this Mac's first valid "Developer ID
-// Application" identity, else its first "Apple Development" one, else ad-hoc. Nothing personal is written into the repo: the identity
-// is looked up at build time, by its hash. No notarization and no hardened runtime — this is a build for the Mac it was built on.
-//
-// `--deep` because the Electron helpers inside Frameworks/ each carry their own signature and must be re-signed with the outer one.
-// It is deprecated for distribution signing and correct here: there is no entitlements file and no provisioning profile to preserve.
+// The order, inside-out (TF 5.17):
+//   1. `--deep` over the whole app, because the Electron helpers inside Frameworks/ each carry their own signature and must be
+//      re-signed with the outer one. It is deprecated for distribution signing and correct here: MuxCode has no entitlements file and
+//      no provisioning profile to preserve. It MUST stay first: a `--deep` pass re-signs Contents/Helpers too and strips the computer
+//      helper's hardened runtime (P7).
+//   2. Contents/Helpers/muxcode-peercheck: `--options runtime`, identifier app.muxcode.computer.peercheck.
+//   3. Contents/Helpers/MuxCode Computer Helper.app: `--options runtime` and build/computer-helper.entitlements (none).
+//   4. The app again, WITHOUT --deep, to re-seal it over the helper's new cdhash. (When MuxCode itself gains the hardened runtime or
+//      entitlements, they go on this line only.)
+//   5. `codesign --verify --deep --strict`, then ASSERT the helper and peercheck still carry the runtime flag, their identifiers, the
+//      app's team, and no entitlements: the outer seal records the nested cdhash, but verify still passes after the helper is re-signed
+//      WITHOUT the runtime, because its designated requirement is still met (P7). Nothing but this check would notice.
+// A build with MUXCODE_SKIP_HELPER=1 has no helper: steps 2–5's helper checks are skipped and the log says so.
 
 const { execFileSync, spawnSync } = require('node:child_process');
+const { existsSync } = require('node:fs');
 const path = require('node:path');
+const { pickIdentity, describeCode, CS_RUNTIME } = require('./identity.cjs');
 
-/** The code-signing identities this Mac has, from `security find-identity` (names and hashes only — never a key). */
-function codesigningIdentities() {
-  const out = spawnSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' });
-  if (out.status !== 0) return [];
-  return [...`${out.stdout ?? ''}`.matchAll(/^\s*\d+\)\s+([0-9A-F]{40})\s+"(.+)"$/gm)].map((m) => ({ hash: m[1], name: m[2] }));
+const HELPER_APP = 'MuxCode Computer Helper.app';
+const HELPER_ID = 'app.muxcode.computer';
+const PEERCHECK = 'muxcode-peercheck';
+const PEERCHECK_ID = 'app.muxcode.computer.peercheck';
+
+/** The entitlements a signature carries, as `codesign -d --entitlements - --xml` prints them; '' when there are none. */
+function entitlementsXml(target) {
+  const out = spawnSync('codesign', ['-d', '--entitlements', '-', '--xml', target], { encoding: 'utf8' });
+  return `${out.stdout ?? ''}`.trim();
 }
 
-/** What to pass to `codesign --sign`, and how to describe it in the build log (the kind of identity, not whose it is). */
-function pickIdentity() {
-  const forced = process.env.MUXCODE_SIGN_IDENTITY?.trim();
-  if (forced) return { sign: forced, kind: forced === '-' ? 'ad-hoc (MUXCODE_SIGN_IDENTITY)' : 'MUXCODE_SIGN_IDENTITY' };
-  const all = codesigningIdentities();
-  for (const kind of ['Developer ID Application', 'Apple Development']) {
-    const found = all.find((i) => i.name.startsWith(`${kind}:`));
-    if (found) return { sign: found.hash, kind };
+/** Whether an entitlements plist grants nothing: absent, or an empty <dict/>. */
+function grantsNothing(xml) {
+  if (xml === '') return true;
+  const body = /<plist[^>]*>([\s\S]*)<\/plist>/.exec(xml)?.[1]?.replace(/\s+/g, '') ?? xml;
+  return body === '<dict/>' || body === '<dict></dict>';
+}
+
+/**
+ * The checks of step 5, on what `codesign` reports (pure, unit-tested). Throws with the first problem. The team ids are compared here
+ * and never printed.
+ */
+function assertHelperSignature({ app, helper, peercheck, helperEntitlements, adHoc }) {
+  const problems = [];
+  if (helper.identifier !== HELPER_ID) problems.push(`the helper is signed as "${helper.identifier}", expected "${HELPER_ID}"`);
+  if (peercheck.identifier !== PEERCHECK_ID) problems.push(`peercheck is signed as "${peercheck.identifier}", expected "${PEERCHECK_ID}"`);
+  if (!((helper.flags ?? 0) & CS_RUNTIME)) problems.push('the helper lost the hardened runtime');
+  if (!((peercheck.flags ?? 0) & CS_RUNTIME)) problems.push('peercheck lost the hardened runtime');
+  if (!adHoc) {
+    const team = app.teamIdentifier;
+    if (!team || team === 'not set') problems.push('the app has no team');
+    else if (helper.teamIdentifier !== team || peercheck.teamIdentifier !== team) problems.push("the helper's team is not the app's");
   }
-  return { sign: '-', kind: 'ad-hoc (no signing identity on this Mac: every build asks for folder access again)' };
+  if (!grantsNothing(helperEntitlements)) problems.push('the helper carries entitlements');
+  if (problems.length) throw new Error(`Computer helper signature: ${problems.join('; ')}`);
 }
+
+exports.assertHelperSignature = assertHelperSignature;
+exports.grantsNothing = grantsNothing;
 
 exports.default = async function sign(context) {
   if (context.electronPlatformName !== 'darwin') return;
   const app = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   const identity = pickIdentity();
+  const codesign = (...args) => execFileSync('codesign', args, { stdio: 'inherit' });
 
-  // `--timestamp=none`: a secure timestamp is for notarized distribution and needs the network; this build never leaves the Mac.
-  execFileSync('codesign', ['--force', '--deep', '--timestamp=none', '--sign', identity.sign, app], { stdio: 'inherit' });
-  // Verified rather than assumed: a signature that does not verify is exactly the state this hook exists to prevent, and it fails
-  // silently at runtime — the app launches, and only notifications are missing.
-  execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
+  // 1. `--timestamp=none`: a secure timestamp is for notarized distribution and needs the network; this build never leaves the Mac.
+  codesign('--force', '--deep', '--timestamp=none', '--sign', identity.sign, app);
 
-  // `codesign -dv` writes its description to STDERR, not stdout, so both are read.
-  const described = spawnSync('codesign', ['-dv', app], { encoding: 'utf8' });
-  const identifier = /^Identifier=(.*)$/m.exec(`${described.stdout ?? ''}${described.stderr ?? ''}`)?.[1];
-  if (identifier !== context.packager.appInfo.id) {
-    throw new Error(`Signing left the identifier as "${identifier}", expected "${context.packager.appInfo.id}"`);
+  const helpers = path.join(app, 'Contents', 'Helpers');
+  const helperApp = path.join(helpers, HELPER_APP);
+  const peercheck = path.join(helpers, PEERCHECK);
+  const withHelper = existsSync(helperApp) && existsSync(peercheck);
+  if (withHelper) {
+    if (identity.adHoc) {
+      console.log("  • WARNING           Computer control needs a Developer ID or Apple Development identity: the helper can't verify MuxCode without a team.");
+    }
+    // 2–4: inside-out.
+    codesign('--force', '--timestamp=none', '--options', 'runtime', '--identifier', PEERCHECK_ID, '--sign', identity.sign, peercheck);
+    codesign('--force', '--timestamp=none', '--options', 'runtime', '--entitlements', path.join(__dirname, 'computer-helper.entitlements'),
+      '--sign', identity.sign, helperApp);
+    codesign('--force', '--timestamp=none', '--sign', identity.sign, app);
+  } else {
+    console.log("  • computer helper   not in this build (MUXCODE_SKIP_HELPER): Computer control isn't included in this build.");
   }
-  console.log(`  • signed            identifier=${identifier} identity=${identity.kind}`);
+
+  // 5. Verified rather than assumed: a signature that does not verify is exactly the state this hook exists to prevent, and it fails
+  // silently at runtime — the app launches, and only notifications are missing.
+  codesign('--verify', '--deep', '--strict', app);
+
+  const described = describeCode(app);
+  if (described.identifier !== context.packager.appInfo.id) {
+    throw new Error(`Signing left the identifier as "${described.identifier}", expected "${context.packager.appInfo.id}"`);
+  }
+  if (withHelper) {
+    assertHelperSignature({
+      app: described, helper: describeCode(helperApp), peercheck: describeCode(peercheck),
+      helperEntitlements: entitlementsXml(helperApp), adHoc: identity.adHoc,
+    });
+    console.log('  • computer helper   signed inside-out: hardened runtime on the helper and peercheck, same team as the app, no entitlements');
+  }
+  console.log(`  • signed            identifier=${described.identifier} identity=${identity.kind}`);
 };

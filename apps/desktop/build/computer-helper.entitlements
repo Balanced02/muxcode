@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- MuxCode Computer Helper (ARCHITECTURE §5.21): hardened runtime with NO entitlements. Not get-task-allow, not
+     disable-library-validation, not allow-dyld-environment-variables, not allow-jit, not automation.apple-events, and no App Sandbox
+     (Accessibility and event posting do not work sandboxed). build/sign.cjs asserts the signed helper carries none. -->
+<plist version="1.0">
+<dict/>
+</plist>

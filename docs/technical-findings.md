@@ -2096,6 +2096,61 @@ subsection as TF 5.16.** MuxCode's agent monitors parse these (ARCHITECTURE §5.
 - **Grep** in content mode answers `<abs path>:<n>:<text>` per line (`:` a match, `-` a context line with `-C`, `--` between groups); in
   files mode one absolute path per line after "Found N files". `output_mode` is `content`, `files_with_matches` or `count`.
 
+### 5.17 Computer control: the responsible process, audit tokens, and the helper's signature (macOS 27.0)
+
+Verified on macOS 27.0 (26A428) with Xcode 27.0 beta (Swift 6.4, SDK 27.0), Electron 44.4.1, 2026-09-26. **No permission was granted
+and no permission prompt appeared** at any step. **Cite this subsection as TF 5.17.** MuxCode's computer helper (ARCHITECTURE §5.21)
+rests on these facts. Placeholders: `<TEAMID>` is the signing team; `~` is the owner's home.
+
+**The architect's probes** (throwaway code in `/tmp/cc-plan-probe`; the plan's §1, verbatim with its tags):
+
+| # | Probe | Result |
+|---|---|---|
+| P1 | A Developer-ID-signed throwaway `Helper.app` (`LSUIElement`, hardened runtime) launched with `open -g -j` from a shell that MuxCode had spawned. It called `responsibility_get_pid_responsible_for_pid(getpid())` through `dlsym`. | ppid is `/sbin/launchd` and the **responsible pid is itself** [E]. |
+| P2 | The same binary spawned directly from that shell. | ppid is launchd (a background `&`), but the **responsible process is `/Applications/MuxCode.app/Contents/MacOS/MuxCode`** [E]. This is the grant-inheritance trap the design avoids: LaunchServices is required. |
+| P3 | Preflight only, no prompts: `CGPreflightScreenCaptureAccess`, `AXIsProcessTrusted`, `CGPreflightPostEventAccess`, `CGPreflightListenEventAccess`, `IsSecureEventInputEnabled`. | All false, and no UI appeared [E]. |
+| P3b | A listen-only `CGEvent.tapCreate` for **mouse** events (moved, down) with no grant. | **Created** [E]. Keyboard taps were not tried, because they may raise the Input Monitoring prompt [I]. |
+| P3c | `CGEventSource.secondsSinceLastEventType(.hidSystemState, .keyDown / .mouseMoved / any)` with no grant. | Readable [E]. |
+| P3d | `CGWindowListCopyWindowInfo` with no Screen Recording. | Bounds, owner name and pid, layer, and `kCGWindowSharingState` (0 and 1 both seen) are present. Window names are mostly absent [E]. |
+| P4 | A Unix socket with `getsockopt(fd, SOL_LOCAL=0, LOCAL_PEERTOKEN=6)`, then `SecCodeCopyGuestWithAttributes(kSecGuestAttributeAudit)`, then `SecCodeCheckValidity(requirement)`. | Works on **both** the accepting side (the helper sees the client's identifier and team) and the connecting side (the client sees the listener). A same-team requirement gives 0; node, which has no team, gives −67050 [E]. `audit_token_to_pid` needs `-lbsm` [E]. When the peer has already closed, the result is `ENOTCONN` [E]. |
+| P5 | Node: `net.Socket._handle.fd` exists (12). `spawn(verifier, [], {stdio: ['ignore', 'pipe', 'inherit', socket]})`: the child reads `LOCAL_PEERTOKEN` on fd 3. | Works in **9 ms** and reports the listener's identity [E]. **So main needs no native addon.** |
+| P6 | `KERN_PROCARGS2` from a same-user process. | It reads argv **and env** of a non-platform process (node) [E], but not the env of a platform binary (`/bin/sleep`) [E]. So the helper can screen MuxCode's exec-time env/argv, and **no secret may ever be passed to a helper through env or argv**. |
+| P7 | A nested helper in `Outer.app/Contents/Helpers/`. | Today's `codesign --force --deep` on the outer app **strips the helper's hardened runtime flag** (`flags=0x10000(runtime)` becomes `0x0`) [E]. Inside-out works: re-sign the helper with `--options runtime`, then re-sign the outer without `--deep`, and it verifies `--deep --strict` [E]. The outer seal records the nested cdhash and DR, **but verify still passes after the helper is re-signed without runtime**, because the DR is still satisfied [E]. So `sign.cjs` must assert the helper's flags itself. |
+| P8 | Signatures. | The dev Electron (`node_modules/electron/dist/Electron.app`) is ad hoc and linker-signed, with identifier `Electron`, no team, and a cdhash-only DR [E]. The installed MuxCode has `Identifier=app.muxcode`, a team, and `flags=0x0` [E]. |
+| P9 | Toolchain. | Xcode 27.0 (27A5218g) at `/Applications/Xcode-beta.app`, Swift 6.4, SDK 27.0 [E]. |
+| P10 | SDK headers. | `SCScreenshotManager.captureImage(contentFilter:configuration:)`; `SCContentFilter(display:including:exceptingWindows:)` with `includeMenuBar` (14.2, off by default for including-filters); the newer `captureScreenshot(contentFilter:configuration:)` (26.0) [E]. The `NSWindow.sharingType` header says nothing about ScreenCaptureKit [E], so **whether SCK honours content protection on macOS 27 is open**, and the design does not depend on it. |
+| P11 | Never-list data. | A finance app's bundle carries the category `public.app-category.finance` [E]; the tests use MetaTrader 5's published id `net.metaquotes.wine.MetaTrader5` as their example. Other ids read: Claude `com.anthropic.claudefordesktop`, Passwords `com.apple.Passwords`, System Settings `com.apple.systempreferences`, Script Editor `com.apple.ScriptEditor2`, Shortcuts `com.apple.shortcuts`, Automator `com.apple.Automator`, Installer `com.apple.installer`, Xcode `com.apple.dt.Xcode`, VS Code `com.microsoft.VSCode`, Terminal `com.apple.Terminal` [E]. |
+
+**Phase A, on the helpers MuxCode now builds** (`npm run helper:dev`, `npm run dist`; every run from a shell whose ancestry is
+`zsh ← claude ← MuxCode`, i.e. a MuxCode child shell):
+
+| # | Check | Result |
+|---|---|---|
+| A1 | The dev helper launched by main's own `HelperClient` (`open -g -j -a`), run as the dev Electron (`npm run helper:probe`). | `hello.responsibleSelf` **true**, parent pid 1 (launchd); peercheck: identifier `app.muxcode.computer.dev`, same team, hardened runtime; `status`: Screen Recording and Accessibility `denied` (preflight), fuses `open` (the stock dev Electron), no prompt [E]. |
+| A2 | The same helper binary started **directly** by the probe, and the release helper started directly from the shell. | `responsibleSelf` **false**; `status` answered `not_authorized` ("started the wrong way…"); main's HelperClient quit it and ended in `error` with that sentence [E]. The P2 trap is now a runtime assertion. |
+| A3 | **`open -a` hands the launched app `open`'s own environment**, not launchd's. | A variable on `open`'s command line (and `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`) appeared in the helper's `ps eww`; with `env -i HOME=… PATH=… MARKER=…` the helper had exactly those plus launchd's basics (`LOGNAME`, `SHELL`, `SSH_AUTH_SOCK`, `TMPDIR`, `USER`, `XPC_*`, `__CF*`) [E]. So main builds `open`'s env with `helperChildEnv()` (buildChildEnv minus the CLI's two keys): launched that way from a shell holding 12 `CLAUDE*`/`ANTHROPIC_*` variables, the helper had none [E]. The plan's "LaunchServices gives the helper launchd's environment" was wrong. |
+| A4 | Accepting side, dev: the dev helper's `cdhash H"<dev Electron cdhash>"` requirement. | Holds for the ad-hoc, linker-signed dev Electron (accepted) [E]; `node` and `/usr/bin/nc -U` are closed unanswered and counted in `peerRefusals` [E]. |
+| A5 | Connecting side: muxcode-peercheck with the connected socket as fd 3, spawned by Electron-as-node. | Reads the listener's identifier, same team and runtime flag in 11 ms (150 ms on the first, cold run) [E]. **Node stops reading a socket it lends to a child as stdio** (`ChildProcess.spawn`: `readStop()`, `pause()`, `readableFlowing = false`), so a later `'data'` listener gets nothing until `socket.resume()` [E]. |
+| A6 | Release, accepting side, with a throwaway stand-in "MuxCode" in `/tmp` (a Swift client signed `app.muxcode` by the same Developer ID, holding a copy of the signed release helper in `Contents/Helpers`; not in the repo). | Accepted: peercheck ok, `hello` `build: release`, `responsibleSelf: true` [E]. **Refused, each closed unanswered and counted** (`peerRefusals` 8): the same binary launched with `ELECTRON_RUN_AS_NODE=1`, with `NODE_OPTIONS`, with a `DYLD_*` variable, with `--inspect=9229`; an `app.muxcode` of the same team in **another bundle**; `app.muxcode.other` of the same team; an ad-hoc `app.muxcode`; `nc -U` [E]. |
+| A7 | The **real** built `MuxCode.app/Contents/MacOS/MuxCode` run with `ELECTRON_RUN_AS_NODE=1 … -e <connect>` from a MuxCode child shell, against the helper inside that same app; and `MuxCode Helper.app` (`app.muxcode.helper`) run the same way. | Both closed unanswered [E]. (Electron 44 also printed "Node.js environment variables are disabled because this process is invoked by other apps" for `NODE_OPTIONS` under RunAsNode [E]; RunAsNode itself ran.) |
+| A8 | Real audit tokens in `swift test`, against `/usr/bin/nc` as a child on both ends. | Identifier `com.apple.nc` read on the accepting and the connecting side; a requirement naming another identifier, a made-up team or another cdhash fails; nc's own cdhash passes; after nc exits its token no longer resolves [E]. |
+| A9 | Signing, `npm run dist` with a Developer ID. | `sign.cjs` order: `--deep`, peercheck and helper with `--options runtime`, the app again without `--deep`. Helper `flags=0x10000(runtime)`, identifier `app.muxcode.computer`, DR `identifier "app.muxcode.computer" and anchor apple generic and … certificate leaf[subject.OU] = <TEAMID>`, entitlements an empty `<dict>`; peercheck `flags=0x10000(runtime)`, `app.muxcode.computer.peercheck`; `codesign --verify --deep --strict` valid; the same in the DMG's copy [E]. `spctl -a -vv` rejects the app, the helper and (`-t exec`) peercheck alike: `source=Unnotarized Developer ID`, `origin=Developer ID Application: …` — what a Developer ID build without notarisation gets [E]. |
+| A10 | Lifetime. | `quit` and SIGTERM remove the socket; with no controller the helper exits after 30 s and removes it [E]. |
+
+**Limits, inferred [I].**
+- `KERN_PROCARGS2` is the process's own memory: code already running inside MuxCode (a native addon, a debugger) could rewrite it. The
+  exec-time screen stops the *launch* vectors (RunAsNode, `NODE_OPTIONS`, dyld injection — MuxCode has no hardened runtime, so dyld
+  honours `DYLD_*` —, `--inspect`); the fuse task and the hardened runtime on MuxCode are what close them for good. SIGUSR1 opening the
+  inspector in the running main is watched (`inspectorWatch.ts`), after the fact.
+- `responsibleSelf: null` (the private call gone in a future macOS) is reported, not refused.
+- Every copy of the release helper binds the same socket path; a stale copy is stopped by pid once peercheck names it.
+
+**Still open, and needs the owner at the Mac** (grants to the helper only): the plan's §1 list — whether SCK honours content protection
+on 27; whether `CGEventPostToPid` keys reach Cocoa apps and leave `.hidSystemState` idle alone; whether `eventSourceUserData` reaches our
+mouse tap; whether the Screen Recording grant needs a relaunch; how often 27 re-prompts; the overlay over full-screen Spaces and Mission
+Control; a `tools/call` held for minutes. For Phase A: the packaged app's own main as the accepted peer (it has no caller until Phase B
+wires `ComputerService`), and that the TCC prompt of Phase B names the helper, not MuxCode.
+
 ---
 
 ## 6. Prior art and UX recommendations

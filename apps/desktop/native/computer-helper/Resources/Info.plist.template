@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by apps/desktop/scripts/build-computer-helper.mjs; the __KEYS__ are filled in at build time. No usage-description keys:
+     Screen Recording and Accessibility have none, and the helper sends no Apple Events. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>__BUNDLE_ID__</string>
+  <key>CFBundleName</key><string>__NAME__</string>
+  <key>CFBundleDisplayName</key><string>__NAME__</string>
+  <key>CFBundleExecutable</key><string>MuxCodeComputerHelper</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>__VERSION__</string>
+  <key>CFBundleVersion</key><string>__VERSION__</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSUIElement</key><true/>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>NSHumanReadableCopyright</key><string>Copyright © 2026 MuxCode contributors</string>
+__EXTRA_KEYS__</dict>
+</plist>

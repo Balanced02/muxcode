@@ -9,9 +9,13 @@
 // there is no second copy of the protocol to keep in step. Nothing else in the repo needs this: the app is built by electron-vite
 // and the tests by vitest, and both already understand the aliases.
 //
+// A third thing bundlers allow and Node does not: `import { version } from '../../../package.json'` (main's env/childEnv.ts does it).
+// A JSON file imported without `with { type: 'json' }` is loaded here as a module with a default export and one named export per
+// top-level key, the way Vite serves it — so tools/computer-probe.ts can build its child env with the app's own buildChildEnv().
+//
 // Usage: `node --import ./tools/ts-aliases.mjs tools/remote-probe.ts …` (see `npm run probe -w apps/desktop`).
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -43,5 +47,16 @@ registerHooks({
       if (resolved) return { url: pathToFileURL(resolved).href, shortCircuit: true };
     }
     return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url.startsWith('file:') && url.endsWith('.json') && context.importAttributes?.type !== 'json') {
+      const data = JSON.parse(readFileSync(fileURLToPath(url), 'utf8'));
+      const keys = data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data).filter((k) => k !== 'default') : [];
+      // String export names (`export { v0 as "private" }`) take any key, reserved words included.
+      const source = [`const data = ${JSON.stringify(data)};`, 'export default data;',
+        ...keys.map((k, i) => `const v${i} = data[${JSON.stringify(k)}]; export { v${i} as ${JSON.stringify(k)} };`)].join('\n');
+      return { format: 'module', source, shortCircuit: true };
+    }
+    return next(url, context);
   },
 });

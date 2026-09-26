@@ -18,6 +18,14 @@ files:
   - '!**/node_modules/node-pty/{src,deps,third_party,scripts,typings,binding.gyp}'
   - '!**/node_modules/node-pty/build/{.deps,obj.target,node-addon-api}'
   - '!**/node_modules/node-pty/prebuilds/{win32-*,darwin-x64}'
+# The computer helper and its peer-check tool (ARCHITECTURE §5.21), built by `npm run build:helper` in predist and copied into
+# MuxCode.app/Contents/Helpers — NOT into app.asar. build/sign.cjs signs them there, inside-out, with the hardened runtime. A build
+# with MUXCODE_SKIP_HELPER=1 has neither (electron-builder warns that the source doesn't exist and carries on).
+extraFiles:
+  - from: 'native/computer-helper/dist/MuxCode Computer Helper.app'
+    to: 'Helpers/MuxCode Computer Helper.app'
+  - from: native/computer-helper/dist/muxcode-peercheck
+    to: Helpers/muxcode-peercheck
 asarUnpack:
   - node_modules/node-pty/**
   - node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**

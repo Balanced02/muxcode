@@ -1,0 +1,63 @@
+// MuxCode Computer Helper (docs/ARCHITECTURE.md §5.21, TF 5.17). An LSUIElement app with the `.accessory` activation policy and no
+// windows, ever. MuxCode main launches it with `/usr/bin/open -g -j -a <path>`, so LaunchServices starts it and it is its own
+// responsible process: the macOS grants of later phases (Screen Recording, Accessibility) belong to it, never to MuxCode.app and never
+// to the shells and commands MuxCode's sessions run. It trusts one peer, MuxCode main (Peer.swift), over one socket (Server.swift).
+//
+// Phase A: hello, ping, status (permission state read with preflight calls only: nothing here can raise a prompt) and quit.
+
+import AppKit
+import Foundation
+import HelperCore
+import os
+
+#if MUX_DEV
+let build = Build.dev
+#else
+let build = Build.release
+#endif
+
+signal(SIGPIPE, SIG_IGN)
+let log = Logger(subsystem: "app.muxcode.computer", category: "main")
+let bundle = Bundle.main
+let bundleId = bundle.bundleIdentifier ?? "app.muxcode.computer"
+let identity = HelperIdentity(
+  build: build,
+  version: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0",
+  bundleId: bundleId,
+  bundlePath: bundle.bundleURL.path,
+  responsibleSelf: isResponsibleForSelf(),
+  features: phaseAFeatures
+)
+if identity.responsibleSelf == false {
+  log.notice("not its own responsible process (started directly, not through LaunchServices): refusing all work")
+}
+
+/// $(getconf DARWIN_USER_TEMP_DIR)<bundle id>: the per-user temp dir, which only this user can enter.
+func userTempDirectory() -> String {
+  let size = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+  var buffer = [CChar](repeating: 0, count: max(size, 1))
+  confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+  let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+  return String(decoding: bytes, as: UTF8.self)
+}
+
+let verifier = PeerVerifier(policy: PeerVerifier.forThisHelper(bundle: bundle, build: build))
+if case .refuseAll(let reason) = verifier.policy {
+  log.error("every peer will be refused: \(reason, privacy: .public)")
+}
+let server = Server(identity: identity, directory: (userTempDirectory() as NSString).appendingPathComponent(bundleId), verifier: verifier)
+do {
+  try server.start()
+} catch {
+  log.error("could not listen: \(String(describing: error), privacy: .public)")
+  exit(1)
+}
+
+let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+signal(SIGTERM, SIG_IGN)
+terminate.setEventHandler { server.exitFromSignal() }
+terminate.resume()
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+app.run()

@@ -78,6 +78,8 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
                               rules (pure) (§5.19 · §5.19a · TF 5.14)
     attachments.ts            saveAttachment's rules: AttachmentUpload, MAX_ATTACHMENT_BYTES (25 MB), the safe file name, the too-large message, the chip label (pure) (§5.12b)
     permissionRequest.ts      what a pending request is: promptKind, questionsOf, asToolItem, requestVerb, requestTarget, EXIT_PLAN_MODE (pure) (§6)
+    computer.ts               computer control: levels, tools, AppRef/appKey, the never list, default ceilings, warnings, parseKeys /
+                              systemCombo, ComputerState and the grant types, the helper's policy document (pure) (§5.21)
     inbox/model.ts            the inbox model both clients run: buildInbox, classify, the order, the waits, rowLine, afterDecision… (pure) (§6)
     inbox/cleared.ts          "cleared today": ClearedEntry, appendCleared, parseClearedLog, todayEntries (pure) (§6)
     inbox/digest.ts           latestAssistantText, digestTools: what Claude last said and "In this session" (pure) (§6)
@@ -168,6 +170,14 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     browser/favicons.ts       tab icons: pick, fetch without cookies (≤ 32 KB) from a DNS-checked, pinned address, LRU (§5.19a)
     browser/mcpServer.ts      McpServerSession: the JSON-RPC side of an in-process (sdk) MCP server (§5.19 · TF 5.14)
     browser/browserTools.ts   the muxcode-browser tools and the site each call acts on (§5.19)
+    computer/wire.ts          the computer helper wire: schema v1, the frame codec, per-method timeouts (§5.21 · TF 5.17)
+    computer/helperPaths.ts   which helper, peercheck and socket: packaged / fake / dev / missing (§5.21)
+    computer/helperEnv.ts     helperChildEnv(): the env for `open` (which hands it to the helper), peercheck and the fake (§5.21)
+    computer/peercheck.ts     muxcode-peercheck on fd 3 and main's verdict on the listener (§5.21 · TF 5.17)
+    computer/HelperClient.ts  launch (open -g -j), connect, verify, hello, requests, events, ping, timeouts, crash recovery (§5.21)
+    computer/inspectorWatch.ts release only: a debugger opened in the running main turns computer control off for the run (§5.21)
+    computer/ComputerService.ts the Phase A skeleton: helper phase, TCC, fuses, MuxCode's own grants, getState(); not wired yet (§5.21)
+    computer/messages.ts      what the agent reads when computer control refuses or answers (§5.21)
   preload/index.ts            contextBridge: window.mux = MuxApi
   renderer/
     index.html
@@ -179,9 +189,14 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     src/components/…          UI (§6)
 tools/remote-probe.ts         the headless phone: pairs, prints the six digits, reconnects, streams a transcript (docs/REMOTE.md
                               §7). Run with `npm run probe -w apps/desktop`; tools/ts-aliases.mjs lets node run it from source
+tools/computer-probe.ts       the dev computer helper end to end with main's HelperClient, no grant (`npm run helper:probe`, §5.21)
+native/computer-helper/       MuxCode Computer Helper and muxcode-peercheck: a SwiftPM package (§5.21, BUILD-NOTES §12)
+scripts/build-computer-helper.mjs, scripts/gen-computer-policy.ts   build the helper (release unsigned / dev signed) and its policy
+build/identity.cjs, build/sign.cjs, build/computer-helper.entitlements   the signing identity, the inside-out signing order
 tests/                        (apps/desktop/tests)
   fixtures/fake-claude.mjs    protocol-speaking fake CLI (§7)
   fixtures/fake-claude.smoke.mjs  plain-node self-test of the fake: `node tests/fixtures/fake-claude.smoke.mjs [filter]`
+  fixtures/fake-computer-helper.mjs  the computer helper's wire with no Swift, no signature and no TCC (§5.21)
   fixtures/home.mjs (+ .d.mts) helpers to build temp HOME trees, profiles, transcripts, BROWSER capture, invocation log
   setup/scrubEnv.ts           vitest setupFile: deletes inherited CLAUDE*/ANTHROPIC_* env vars
   unit/contracts.test.ts      type-level transcription of §2–§5 signatures; update it with any contract change
@@ -4862,6 +4877,153 @@ headless phone the owner can run — as the device, on an injectable clock where
 
 ---
 
+### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phase A
+
+**Phase A is the foundation only: nothing reaches the UI, IPC, the phone or a session yet.** The plan is
+`designs/exports/computer-control-plan.md` (Direction B, with the owner's decisions of 2026-09-26 at its end, which override it). Phase A
+lands the separate signed helper app that will hold the macOS grants, the channel to it with mutual code-signature checks, the
+contracts later phases build on, the build and signing, and a fake helper. The verified facts are TF 5.17.
+
+**Why a separate app.** macOS charges Screen Recording and Accessibility to a process's *responsible* process. MuxCode is the
+responsible process of every CLI, shell and Bash command its sessions start, so a grant on MuxCode.app would be a grant to all of them
+(TF 5.17). The grants therefore go to **MuxCode Computer Helper**, launched through LaunchServices so that it is responsible for itself,
+and MuxCode.app never holds them. The helper trusts exactly one peer, MuxCode main, and main trusts exactly one listener, the helper.
+
+```text
+apps/desktop/native/computer-helper/          SwiftPM package (swift-tools 6.0, macOS 15, Swift 6 language mode); dist/ and .build/ are gitignored
+  Sources/HelperCore/     pure, unit-tested: Wire.swift (frame codec, request/response), Handshake.swift (hello, the method gate),
+                          PeerRules.swift (requirement strings, the exec-time argv/env screen, KERN_PROCARGS2 parsing), Fuses.swift
+  Sources/CodeIdentity/   audit token of a socket peer (LOCAL_PEERTOKEN) -> SecCode -> requirement check / signing info; this process's own
+  Sources/MuxCodeComputerHelper/   the app: main.swift, Server.swift (socket, one controller, idle exit, rebind), Peer.swift (who may
+                          connect), Permissions.swift (preflight only), Diagnostics.swift (responsible pid)
+  Sources/PeerCheck/      muxcode-peercheck: main's half of the mutual check (fd 3)
+  Tests/HelperCoreTests/  `npm run test:helper`: codec, gate, requirements, screen, fuses, real audit tokens over real sockets, source rules
+  Resources/Info.plist.template
+apps/desktop/src/main/computer/
+  wire.ts                 schema v1 (below), the frame codec, per-method timeouts, REQUIRED_FEATURES
+  helperPaths.ts          selectHelper(): which helper, peercheck and socket (packaged / fake / dev / missing)
+  peercheck.ts            runPeercheck() (the socket as the tool's fd 3) and judgePeer() (main's verdict)
+  helperEnv.ts            helperChildEnv(): the env for `open` (and so for the helper), peercheck and the fake
+  HelperClient.ts         launch (open -g -j), connect, verify, hello, requests, events, ping, timeouts, crash recovery, fake spawn
+  inspectorWatch.ts       release only: a debugger opened in the running main switches computer control off for the run
+  ComputerService.ts      the skeleton: helper phase, TCC, fuses, MuxCode's own grants, getState(); not wired to services.ts yet
+  messages.ts             what the agent will read (§5.4 of the plan, with the owner's changes); Phase A uses two of them
+packages/shared/src/computer.ts   levels, tools, AppRef/appKey, the never list, default ceilings, warnings, parseKeys/systemCombo,
+                          ComputerState and the grant/request types, computerPolicyDocument()
+apps/desktop/scripts/build-computer-helper.mjs, gen-computer-policy.ts   the build (below)
+apps/desktop/build/identity.cjs, sign.cjs, computer-helper.entitlements  identity choice and signing (below)
+apps/desktop/tools/computer-probe.ts          `npm run helper:probe`: the dev helper end to end, no grant
+apps/desktop/tests/fixtures/fake-computer-helper.mjs                     the fake helper
+```
+
+**Identity and layout.**
+
+| | Release | Dev |
+|---|---|---|
+| Bundle id / name | `app.muxcode.computer`, MuxCode Computer Helper | `app.muxcode.computer.dev`, MuxCode Computer Helper (Dev) — its own TCC identity |
+| Where | `MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app` (`extraFiles`, not in app.asar) | `native/computer-helper/dist/dev/` |
+| Peer check tool | `Contents/Helpers/muxcode-peercheck` (`app.muxcode.computer.peercheck`) | `dist/dev/muxcode-peercheck` |
+| Peer it accepts | `anchor apple generic and identifier "app.muxcode" and certificate leaf[subject.OU] = "<its own team>"`, the team read at runtime from its own signature (none is written anywhere) | `cdhash H"<the dev Electron's cdhash>"`, sealed into its Info.plist as `MuxDevPeerCDHash` by the dev build (`#if MUX_DEV`) |
+| Socket | `$(getconf DARWIN_USER_TEMP_DIR)app.muxcode.computer/ctl.sock` | `…/app.muxcode.computer.dev/ctl.sock` |
+
+`Info.plist`: `LSUIElement`, `LSMinimumSystemVersion 15.0`, `CFBundleShortVersionString` = MuxCode's `package.json` version (the release
+handshake requires an exact match), MuxCode's icon, no usage-description keys. `Contents/Resources/computer-policy.json` is generated
+from `@shared/computer` (`computerPolicyDocument()`: the never list and the system combos, no ceilings) and sealed by the signature; the
+helper will enforce it a second time from Phase B.
+
+**Launch and lifetime.**
+- Main runs `/usr/bin/open -g -j -a <helper path>`: never `-n`, never `-b`, never a direct spawn. LaunchServices starts it and it is its
+  own responsible process (TF 5.17). **`open` hands the app its own environment** (not launchd's; TF 5.17), so the env main gives
+  `open` is the helper's: `helperEnv.ts` `helperChildEnv()` — `buildChildEnv(…, { configDir: null })` without the CLI's
+  `CLAUDE_CODE_ENTRYPOINT` / `CLAUDE_AGENT_SDK_CLIENT_APP` — so no `CLAUDE*`, `ANTHROPIC_*`, `NODE_OPTIONS`, `AI_AGENT` or `DEBUG` reaches
+  it (the probe checks its `ps eww`). No secret may ever be passed to the helper in env or argv (any same-user process can read them,
+  TF 5.17). Then main connects, retrying every 150 ms for 5 s.
+- **The self-check.** `hello` answers `responsibleSelf` from the private `responsibility_get_pid_responsible_for_pid` (dlsym; `null`
+  when the call is gone, reported and not refused). When it is `false` the helper refuses every method but `hello` and `quit`
+  (`not_authorized`), and main quits it and launches it again; after five failures in 60 s it gives up with "The helper was started the
+  wrong way…".
+- `.accessory` activation policy, no windows. One controller: a second verified connection's first request is answered `busy`, then
+  closed. Thirty seconds with no controller and the helper removes its socket and exits. Every 2 s it checks that its socket path is
+  still its own socket and binds it again if not (a removed file, a squatter). On a controller's disconnect it releases what it holds —
+  nothing in Phase A (the dead-man switch later phases fill in). SIGTERM removes the socket and exits.
+
+**The channel and mutual authentication.** The per-user temp dir is the user's own and 0700; the helper makes its subdirectory 0700
+and the socket 0600, replacing a stale socket file. Both sides identify the other by **audit token, not pid**.
+- **The helper, on every connection, before it reads a frame** (`Peer.swift`): (1) the peer's audit token must satisfy the requirement
+  in the table — MuxCode's Electron helpers (`app.muxcode.helper*`), the CLI, zsh and every Bash command fail it; release only: (2) the
+  peer's main executable must be the `MuxCode.app` this helper sits in; (3) the peer's exec-time argv and env (`KERN_PROCARGS2`) must
+  carry none of `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`, `DYLD_*`, `--inspect*`, `--remote-debugging-*`, `--js-flags`, `-e`/`--eval`,
+  so MuxCode's own binary started by a child to pose as MuxCode is refused; then the token must still resolve (the pid was not reused).
+  A failure closes the socket unanswered and counts in `status.peerRefusals`. An ad-hoc helper (no team) refuses everyone.
+- **Main, before it writes a byte** (`peercheck.ts`): it spawns `muxcode-peercheck --expect-identifier <bundle id>` with the connected
+  socket as fd 3 (3 s budget, `helperChildEnv` env). The tool reads the *listener's* audit token and requires `anchor apple generic and
+  identifier "<id>" and certificate leaf[subject.OU] = "<its own team>"`, printing `{ok, pid, identifier, cdhash, mainExecutable,
+  sameTeam, runtime}` (never the team). `judgePeer` also requires the identifier, `sameTeam`, a real pid, and `mainExecutable` equal to
+  the helper main launched. Otherwise: "Something other than MuxCode's helper is listening at its address." (retried, then `error`);
+  `no_team` is fatal ("…this build is ad-hoc signed…"); our own helper at another path (a stale build) is stopped by pid and ours
+  launched. Node stops reading a socket lent to a child as stdio; HelperClient resumes it.
+- **Fake mode** skips peercheck (`ComputerState.helper.fake = true`).
+- **The one path the checks cannot see while the Electron fuses are open**: a same-user program sending SIGUSR1 to the *running* main
+  opens its inspector. `inspectorWatch.ts` polls `inspector.url()` once a second while a **release** helper is connected; if a debugger
+  is open, main quits the helper and computer control is off until MuxCode restarts (`INSPECTOR_OPENED_NOTICE`). Not for the fake or the
+  dev helper: Playwright's `_electron` drives E2E through that very inspector. The fuse task (owner decision 3: before Click and Type)
+  closes the path for good.
+
+**Framing, schema v1 and versioning** (`wire.ts`, `Wire.swift`, the fake's own codec). A frame is `[u32 BE length][UTF-8 JSON object]`,
+at most 32 MiB; a longer length (refused from the header alone), bad JSON or a non-object closes the connection. Requests
+`{id, m, p?}`, responses `{id, ok: true, r?} | {id, ok: false, e: {code, message}}`, events `{ev, d}`; unknown fields and events are
+ignored. `hello {protocol: 1, appVersion}` is always first (anything else but `quit` is `bad_request` before it) and returns
+`{protocol, helperVersion, build, pid, bundlePath, responsibleSelf, features}`. A different protocol, or in release another version,
+is `version`: main sends `quit` and launches the helper by path. `features` is the capability list; main requires `ping`, `status`,
+`quit`. `HelperMethods` in `wire.ts` is the whole v1 schema of the plan (§4.3); **Phase A implements `hello`, `ping`, `status`
+(`screenRecording`/`accessibility` from preflight calls only, `secureInput`, `fuses`, `peerRefusals`) and `quit`**. The error codes are
+the plan's `HelperErrorCode`.
+
+**Main's HelperClient** (`start`, `stop`, `restart`, `request(m, p, {timeoutMs})`, `state()`; events `state` and `event`). Timeouts:
+screenshot 10 s, input 5 s, `requestPermission` 60 s, the rest 3 s; two in a row mark the helper unhealthy: SIGTERM, SIGKILL after
+2 s, relaunch. A ping every 2 s; three missed, the same. A closed socket while ready is a crash: in-flight requests reject with
+`HELPER_RESTARTED` (nothing is replayed), relaunch after 0.5, 1, 2, 4 s; five failures within 60 s → phase `error` with a sentence. A
+frame from the helper that breaks the framing is treated as a crash. `hello.pid` must be the pid peercheck saw.
+
+**ComputerService** (skeleton): `getState(): ComputerState`, `startHelper()`, `restartHelper()`, `refreshStatus()`, `helper()`,
+`dispose()`, event `state`. `included` is false when the build has no helper; `muxcodeHolds` comes from main's own non-prompting checks
+(passed in; Phase B wires `systemPreferences`). It is not in `services.ts`, and no IPC channel exists: the pinned channel count (§4) is
+unchanged.
+
+**The contracts Phase A lands for later phases** (typecheck- and test-pinned in `contracts.test.ts`): `@shared/computer` (with the
+owner's decisions: the never list is MuxCode and its helper, Anthropic's apps, password managers and Keychain Access, security /
+authorisation prompts and the login window, System Settings, installers and script editors, plus the owner's own entries — finance and
+trading apps are **not** on it and carry `warning: 'finance'` instead; browsers `see` and terminals/IDEs `click` are **default**
+ceilings a standing rule or bypass lifts), `wire.ts`, `messages.ts`, and `SessionComputerHost` / `ComputerCallContext` /
+`ComputerAccessAnswer` in `sessions/SessionManager.ts` (types only; `SessionManagerOptions` does not carry a host yet).
+
+**Build and signing** (BUILD-NOTES §12). `npm run build:helper` (in `predist`) builds the release helper unsigned into
+`native/computer-helper/dist/`; electron-builder copies it into `Contents/Helpers` (`extraFiles`); `build/sign.cjs` signs inside-out:
+`--deep` over the app first (Electron's own helpers), then peercheck and the helper with `--options runtime` and no entitlements, then
+the app again **without** `--deep`, then `codesign --verify --deep --strict` and an assertion of the helper's and peercheck's runtime
+flag, identifiers, team and empty entitlements — a later `--deep` pass strips the helper's runtime and verify does not notice (TF 5.17).
+`npm run helper:dev` builds and signs the dev helper itself. `MUXCODE_SKIP_HELPER=1` builds none ("Computer control isn't included in
+this build."). The identity is `build/identity.cjs`'s (Developer ID first); with an ad-hoc identity the build warns, and at runtime
+neither side can verify the other.
+
+**Which helper main uses** (`selectHelper`): packaged — the one inside this app, whatever the environment says; unpackaged —
+`MUXCODE_COMPUTER_HELPER=fake:<path>` (the fake, spawned on `MUXCODE_COMPUTER_SOCKET` with `FAKE_HELPER_WORLD` and `FAKE_HELPER_LOG`
+passed through), else the dev helper if built, else "Build the dev helper: `npm run helper:dev`".
+
+**How it is tested.** `npm run test:helper` (Swift, 19 tests: real audit tokens both ways against `/usr/bin/nc`, a stale token, the
+requirement strings and their injection, the exec screen, fuses, and a source scan that keeps every prompting, capturing, input and
+window call out of Phase A). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`, `tests/unit/main/computer/*`,
+`tests/unit/scripts/computerHelperBuild.test.ts` (sign.cjs's assertions, the sealed policy, `MUXCODE_SKIP_HELPER`), and
+`tests/integration/computer/*` — the real HelperClient and ComputerService against the fake over real sockets, and the launch/verify
+seams for a squatter, an ad-hoc build and another copy. `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev
+Electron against the real dev helper (the owner's A1). No E2E journey drives it before Phase B.
+
+**Deferred to later phases** (plan §9): every other helper method (displays, apps, windows, capture, input, AX, `requestPermission`),
+the MCP server and guard, the overlay and UI, the IPC group, `services.ts` wiring, the phone, the E2E harness variables and journeys,
+and the Swift-side policy enforcement from `computer-policy.json`.
+
+---
+
 ## 6. UI (renderer)
 
 **`docs/DESIGN.md` is the UI spec.** Implement Variant A from `designs/designs.pen`, plus C's Mission Control. The fonts are Geist Sans and Geist Mono,
@@ -5757,7 +5919,11 @@ npm run typecheck    tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tscon
 npm test             vitest run (unit + integration with fake CLI)
 npm run test:e2e     playwright test (Electron, fake HOME + fake CLI)
 npm run test:live    MUXCODE_LIVE=1 vitest run tests/live   (real accounts; haiku; scratch cwd)
-npm run dist         electron-builder --mac dmg --arm64
+npm run dist         electron-builder --mac dmg --arm64   (predist builds the computer helper; sign.cjs signs it inside-out, §5.21)
+npm run build:helper node scripts/build-computer-helper.mjs   (the release helper, unsigned; MUXCODE_SKIP_HELPER=1 skips it)
+npm run helper:dev   node scripts/build-computer-helper.mjs --dev   (the dev helper, pinned to this checkout's Electron, signed)
+npm run test:helper  xcrun swift test --package-path native/computer-helper   (Swift; not part of npm test)
+npm run helper:probe ELECTRON_RUN_AS_NODE=1 electron … tools/computer-probe.ts [-- --negative]   (the dev helper end to end, no grant)
 
 helpers
 npm run dev:web      vite --config vite.renderer.config.ts   (renderer in a plain browser against the mock)
@@ -5765,7 +5931,7 @@ npm run build:web    vite build --config vite.renderer.config.ts   (-> out/rende
 npm run check:native ELECTRON_RUN_AS_NODE=1 electron scripts/check-native.cjs   (node-pty under Electron's ABI)
 npm run check:terminal ELECTRON_RUN_AS_NODE=1 electron scripts/check-terminal.cjs   (fake claude TUI through real node-pty, resume + fork)
 node tests/fixtures/fake-claude.smoke.mjs   self-test of the fake CLI (plain node, temp HOMEs only)
-pretest:e2e, predist electron-vite build   (so e2e and dist always use a fresh out/)
+pretest:e2e, predist electron-vite build   (so e2e and dist always use a fresh out/; predist also runs build:helper)
 postinstall          electron-builder install-app-deps   (rebuild node-pty for Electron)
 ```
 
@@ -6530,3 +6696,31 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   using it" still lit 10 s after the turn looked idle), was the E2E harness's single-look `waitIdle`, not this work: a self-allowed
   browser call's `requires_action` hides Stop for a moment mid-turn. Main had already made it take three looks; with the rebase, 12c
   passes.
+
+### 9.24 Computer control, Phase A: the helper, the channel, the contracts (no user-visible change)
+- **Plan:** `designs/exports/computer-control-plan.md` (Direction B), with the owner's decisions of 2026-09-26, which override it:
+  ceilings are defaults a standing rule or bypass lifts; finance and trading apps carry a warning and are not never-listed; the phases
+  run A → B → Electron-fuse hardening → C → D → E; the stop key is a double Esc.
+- **Built (§5.21, TF 5.17, BUILD-NOTES §12):** MuxCode Computer Helper (`app.muxcode.computer`, SwiftPM in `native/computer-helper/`)
+  with the channel, the self-check that it is its own responsible process (launched with `open -g -j`; otherwise it refuses all work),
+  and `hello` / `ping` / `status` (preflight only) / `quit`; `muxcode-peercheck`; audit-token code-requirement checks on both ends;
+  main's `HelperClient` (versioning, timeouts, ping, crash recovery), `helperPaths`, `helperEnv`, `peercheck`, `inspectorWatch` and a
+  `ComputerService` skeleton not yet wired to `services.ts`; the A0 contracts (`@shared/computer`, `computer/wire.ts`,
+  `computer/messages.ts`, `SessionComputerHost` types); the release build in `predist`, the dev variant (`npm run helper:dev`, its own
+  TCC identity), the inside-out signing order with the runtime assertion in `sign.cjs`; the fake helper; `npm run test:helper`,
+  `npm run helper:probe`. No IPC channel, event, setting, UI or E2E journey changed.
+- **Changed from the plan, and why:**
+  - The Swift helper implements only the channel, the self-check and `hello`/`ping`/`status`/`quit` (the brief for Phase A: no
+    capture, no input, no permission prompt); `displays`, `apps`, `resolveApp`, `icon`, `requestPermission` and
+    `captureDisplayForTest` move to Phase B. A source-scan test keeps every prompting, capturing, input and window call out.
+  - **`open -a` hands the helper `open`'s own environment** (TF 5.17 A3), not launchd's: `helperChildEnv()` builds it, and no secret may
+    ever go to the helper in env or argv.
+  - The exec-time screen also refuses `DYLD_*` (MuxCode has no hardened runtime, so dyld injection would pose as MuxCode) and
+    `--eval` / `--remote-debugging-pipe`.
+  - The inspector watch runs for release helpers only: Playwright drives E2E through main's inspector.
+  - `quit` is answered before `hello` too, so a helper whose `hello` was refused (another version) can still be told to go.
+  - A frame from the helper that breaks the framing kills and relaunches it (not just a reconnect); another copy of our own helper at
+    another path is stopped by the pid peercheck names.
+  - The probe is `tools/computer-probe.ts` (not `.cjs`), run from source like the remote probe.
+  - The never list follows the owner's list (no finance; no "system UI" category — Dock, Control Center, Spotlight — which the owner's
+    list does not name: the owner should confirm).

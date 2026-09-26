@@ -1,0 +1,6 @@
+{
+  "//": "scripts/ is ESM, so `node scripts/gen-computer-policy.ts` parses as a module instead of being reparsed as one (the same as tools/). Not a workspace: electron-builder ships only out/** and the helper's extraFiles.",
+  "name": "muxcode-scripts",
+  "private": true,
+  "type": "module"
+}

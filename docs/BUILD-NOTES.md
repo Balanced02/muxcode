@@ -261,6 +261,7 @@ They resolve to real types in both tsconfig projects: `skipLibCheck` is on, and 
   screenshots such as `test-results/smoke.png` sit beside it.
 - `electron-builder.yml`: appId `app.muxcode`, mac arm64 dmg, `identity: null`, `notarize: false`, `hardenedRuntime: false`, `asarUnpack`
   for node-pty and the CLI binary package. It excludes `out/renderer-web`, source maps, the SDK's JS and `.d.ts` bundles, and node-pty sources and tests.
+  `extraFiles` copies the computer helper and `muxcode-peercheck` into `Contents/Helpers` (§12).
 
 ## 8. How to run
 
@@ -449,3 +450,50 @@ the tab (the Graph, the List) is DOM and SVG and added no dependency.
   Measured during the build with the same flags, by throwaway scripts outside the repo (Apple M4 Max, ANGLE/Metal): Office ready in 0.8–4.5 s, 30 fps animating, 2.7–3.0 fps under emulated reduced
   motion, 0 fps for a finished room; 20 Office ↔ Graph round trips left one canvas and no "too many WebGL contexts" warning. Not yet
   checked: the Electron app with macOS Reduce Motion switched on.
+
+## 12. The computer helper: a Swift build inside an Electron app (2026-09-26)
+
+MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) are the repo's only Swift. They live in a SwiftPM package,
+`apps/desktop/native/computer-helper/` (swift-tools 6.0, macOS 15, Swift 6 language mode, no dependencies), and are built by
+`apps/desktop/scripts/build-computer-helper.mjs`.
+
+- **Toolchain.** `xcrun swift …`, so whichever Xcode `xcode-select -p` names builds it: on the machine this was written on, Xcode 27.0
+  beta at `/Applications/Xcode-beta.app`, Swift 6.4, SDK 27.0. The Command Line Tools alone are not enough for `swift test` (XCTest).
+  `xcrun swift build -c release --arch arm64` with a scratch dir per variant under `native/computer-helper/.build/` (gitignored,
+  like `dist/`), so a dev flag never lands in a release object file.
+- **Commands** (root pass-throughs exist for all four):
+  - `npm run build:helper`: the release helper into `native/computer-helper/dist/` — `MuxCode Computer Helper.app` (Info.plist from
+    `Resources/Info.plist.template` with MuxCode's `package.json` version, MuxCode's `build/icon.icns`, and
+    `Resources/computer-policy.json` from `scripts/gen-computer-policy.ts`) and `muxcode-peercheck`. **Unsigned**: `predist` runs it
+    after `electron-vite build`, electron-builder copies both into `MuxCode.app/Contents/Helpers` (`extraFiles`), and `build/sign.cjs`
+    signs them there.
+  - `npm run helper:dev`: the dev helper into `dist/dev/` — `app.muxcode.computer.dev`, "MuxCode Computer Helper (Dev)", built with
+    `-DMUX_DEV`, pinned to this checkout's dev Electron by cdhash (`MuxDevPeerCDHash` in its sealed Info.plist), and signed by the
+    script itself, inside-out, with the identity `build/identity.cjs` picks. **Rebuild it after every Electron update** (the cdhash
+    changes; the helper then refuses the new binary and main says so). It is a separate TCC identity: its grants never touch the
+    release helper's.
+  - `npm run test:helper`: `swift test` (19 tests). Not part of `npm test`: CI stays Node-only and never needs Swift or TCC.
+  - `npm run helper:probe [-- --negative]`: the dev helper end to end with main's own `HelperClient`, run as the dev Electron
+    (`ELECTRON_RUN_AS_NODE=1 electron --import ./tools/ts-aliases.mjs tools/computer-probe.ts`; `ts-aliases.mjs` now also loads a JSON
+    import without `with { type: 'json' }`, the way Vite does, so the probe can use main's `buildChildEnv`).
+- **`MUXCODE_SKIP_HELPER=1`** makes `build:helper` a no-op; electron-builder then warns that the `extraFiles` sources do not exist, and
+  `sign.cjs` logs that the build has no computer control. `apps/desktop/scripts/` and `tools/` are ESM (`package.json` `type: module`).
+- **The signing order and why** (`build/sign.cjs`, TF 5.17 P7):
+  1. `codesign --force --deep` over MuxCode.app — **first, and the only `--deep`**: it re-signs everything nested, and a `--deep` pass
+     after step 3 would strip the helper's hardened runtime again.
+  2. `Contents/Helpers/muxcode-peercheck`: `--options runtime --identifier app.muxcode.computer.peercheck`.
+  3. `Contents/Helpers/MuxCode Computer Helper.app`: `--options runtime --entitlements build/computer-helper.entitlements` (an empty
+     dict: no get-task-allow, no library-validation or dyld exceptions, no JIT, no Apple Events, no sandbox).
+  4. MuxCode.app again **without** `--deep`, to re-seal it over the helper's new cdhash. When MuxCode itself gains the hardened runtime
+     or entitlements, they go on this line only.
+  5. `codesign --verify --deep --strict`, then **assert** the helper's and peercheck's runtime flag, identifiers, the app's team (compared
+     in memory, never printed) and empty entitlements (`assertHelperSignature`, unit-tested): verify alone passes a helper re-signed
+     without the runtime, because its designated requirement is still met.
+  With an ad-hoc identity steps 2–4 still run and the build warns: without a team neither side can verify the other, so computer control
+  cannot work in such a build.
+- **What `npm run dist` reports** (2026-09-26, Developer ID, no notarisation): helper and peercheck `flags=0x10000(runtime)`, empty
+  entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a -vv` "rejected, source=Unnotarized
+  Developer ID" for the app, the helper and peercheck — the expected answer for a Developer ID build that is not notarised; a locally
+  built app carries no quarantine, so Gatekeeper does not assess it at launch.
+- **A dev MuxCode and a packaged MuxCode** each drive their own helper (different bundle ids and sockets). Two copies of the packaged app
+  share one socket path: the one main launched wins, and main stops the other by pid when peercheck names it.

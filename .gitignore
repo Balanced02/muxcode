@@ -5,6 +5,9 @@ out-dev
 out-play
 dist
 *.tsbuildinfo
+# SwiftPM (the computer helper, apps/desktop/native/computer-helper; its dist/ is covered above)
+.build/
+.swiftpm/
 
 # Test output and caches
 test-results/

@@ -28,6 +28,7 @@
     "src/main/**/*",
     "src/preload/**/*",
     "tools/**/*",
+    "scripts/**/*",
     "../../packages/shared/src/**/*",
     "../../packages/protocol/src/**/*",
     "tests/unit/**/*",
