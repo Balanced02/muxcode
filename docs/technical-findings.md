@@ -2145,11 +2145,24 @@ rests on these facts. Placeholders: `<TEAMID>` is the signing team; `~` is the o
 - `responsibleSelf: null` (the private call gone in a future macOS) is reported, not refused.
 - Every copy of the release helper binds the same socket path; a stale copy is stopped by pid once peercheck names it.
 
-**Still open, and needs the owner at the Mac** (grants to the helper only): the plan's §1 list — whether SCK honours content protection
-on 27; whether `CGEventPostToPid` keys reach Cocoa apps and leave `.hidSystemState` idle alone; whether `eventSourceUserData` reaches our
-mouse tap; whether the Screen Recording grant needs a relaunch; how often 27 re-prompts; the overlay over full-screen Spaces and Mission
-Control; a `tools/call` held for minutes. For Phase A: the packaged app's own main as the accepted peer (it has no caller until Phase B
-wires `ComputerService`), and that the TCC prompt of Phase B names the helper, not MuxCode.
+**Phase B (view only), 2026-09-26, same machine, still with no permission granted and no prompt** (`npm run test:helper`, `npm run
+helper:dev`, `npm run helper:probe [-- --negative]`, the Node suites against the fake helper):
+
+| # | Check | Result |
+|---|---|---|
+| B-a | The dev helper's view methods with every grant denied, launched by main's HelperClient (`helper:probe`). | `displays` (1), `apps` (running regular apps with team, platform, signed), `resolveApp` (Finder: platform, signed, `teamId: null`; a made-up id `not_found`), `icon` (a 64 × 64 PNG), `windows` for the frontmost app with `titles: true` (frames, no titles: no Screen Recording), `watch` (a baseline `windows` event), `setOverlays` (`overlayCheck {ok: true}`) — no prompt of any kind [E]. |
+| B-b | The order of a capture: the Screen Recording **preflight** before any ScreenCaptureKit call. | A helper without the grant answers `screenshot` with `no_screen_recording` and never reaches `SCShareableContent` [I from the code path; the tests never call a real capture]. P10's note stands: `SCShareableContent` itself may raise the prompt, so nothing calls it unpermitted. |
+| B-c | A keyboard event tap (the Stop key's Esc watch). | Not created without Accessibility or Input Monitoring (preflight), so it cannot raise the Input Monitoring prompt P3b warned of; `keyWatch {escape: true}` answers `available: false` in view-only [E by the code path; unverified live with a grant]. |
+| B-d | Reading another app's bundle (`Info.plist` category, icon, a static signature). | Limited to /Applications, /System, /Library and ~/Applications, because an app kept in Desktop, Documents, Downloads or iCloud could raise the "access files in…" prompt for the helper [I]; running apps' signatures come from their running code (the Phase A path) [E]. |
+
+**Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
+`designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
+the Screen Recording prompt names the helper and only the helper is listed (B1); whether the grant needs the helper relaunched (B2); how
+often 27 re-prompts (B6); the overlay over full-screen Spaces, Mission Control and several displays, and the front app unchanged (B4); the
+double Esc once the helper holds Accessibility (B5); a `request_access` held for minutes under the CLI's 600 s tool timeout, and an
+interrupt's `notifications/cancelled` withdrawing the card (B7); whether `CGEventPostToPid` keys reach Cocoa apps and leave
+`.hidSystemState` idle alone; whether `eventSourceUserData` reaches our mouse tap; the packaged app's own main as the accepted peer;
+whether reading a running app's signature in ~/Downloads is prompt-free under the release helper.
 
 ---
 

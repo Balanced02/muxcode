@@ -15,13 +15,18 @@ MuxCode is an open-source macOS Electron + React + TypeScript app that runs Clau
 - Talk to the CLI over the stream-json control protocol (`ClaudeProcess`). Never send `systemPrompt` in `initialize`. Always pass `--permission-mode`. Use `@anthropic-ai/claude-agent-sdk` for types and the pinned binary only.
 - Never write into, log out of, or delete a profile the app did not create.
 - One live writer per Claude session id, across chat and terminal.
-- Tests must not touch real profiles. Use `MUXCODE_HOME`, `MUXCODE_USER_DATA` and `MUXCODE_CLAUDE_BIN=tests/fixtures/fake-claude.mjs`, plus an injected fake keychain (`MUXCODE_KEYCHAIN_FILE` for the built app in E2E). Real-account tests live in `tests/live` and run only with `MUXCODE_LIVE=1`.
+- MuxCode.app itself never holds Screen Recording or Accessibility; only MuxCode Computer Helper does, launched through LaunchServices.
+- Tests must not touch real profiles. Use `MUXCODE_HOME`, `MUXCODE_USER_DATA` and `MUXCODE_CLAUDE_BIN=tests/fixtures/fake-claude.mjs`, plus an injected fake keychain (`MUXCODE_KEYCHAIN_FILE` for the built app in E2E). Real-account tests live in `tests/live` and run only with `MUXCODE_LIVE=1`. Computer control is tested against the fake helper (`MUXCODE_COMPUTER_HELPER=fake:tests/fixtures/fake-computer-helper.mjs`); nothing a test runs may raise a macOS permission prompt.
 
 ## Commands
 - `npm run dev`: run the app
 - `npm run typecheck`, `npm test`, `npm run test:e2e`, `npm run build`
 - `npm run check:privacy`: scans for personal data (local `.personal-denylist` + generic patterns)
 - `npm run test:live`: real accounts. Uses a haiku model and a scratch cwd, and cleans up its scratch session dirs.
+- `npm run build:helper`: builds MuxCode Computer Helper and `muxcode-peercheck` (release, unsigned; `predist` runs it). `MUXCODE_SKIP_HELPER=1` skips it.
+- `npm run helper:dev`: builds and signs the dev helper (`app.muxcode.computer.dev`, its own TCC identity). Rebuild it after every Electron update.
+- `npm run test:helper`: the Swift tests (not part of `npm test`).
+- `npm run helper:probe [-- --negative]`: runs main's HelperClient against the dev helper, with no permission granted.
 
 ## Conventions
 - Timestamps are epoch milliseconds everywhere in app code.

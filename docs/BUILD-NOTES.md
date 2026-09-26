@@ -253,7 +253,10 @@ They resolve to real types in both tsconfig projects: `skipLibCheck` is on, and 
   localhost in production: an injected script could otherwise reach local services such as the CLI's sign-in callback, TF 1.8); `worker-src
   'self' blob:`; `object-src 'none'`. Main denies renderer permission requests and checks except `clipboard-sanitized-write`.
 - Output: `package.json` has no `"type": "module"`, so main and preload build to CommonJS (`out/main/index.js`, `out/preload/index.js`). The
-  preload runs **sandboxed**: it bundles `@shared/ipc` and requires only `electron`.
+  preload runs **sandboxed**: it bundles `@shared/ipc` and requires only `electron`. Computer control adds a second preload input,
+  `out/preload/overlay.js` (`window.muxOverlay` for the overlay windows, ARCHITECTURE §5.21), and a second renderer input,
+  `out/renderer/overlay.html`; each preload must stay ONE self-contained file (a sandboxed preload cannot load a chunk), which holds as
+  long as neither imports a runtime value the other does — `@shared/ipc` only imports types from `@shared/computer`.
 - `vitest.config.ts`: node environment by default (renderer component tests opt in with `// @vitest-environment jsdom`). Includes
   `tests/unit/**/*.test.{ts,tsx}` and `tests/integration/**/*.test.ts`, or only `tests/live/**/*.test.ts` when `MUXCODE_LIVE=1`
   (with `passWithNoTests`). The setup file `tests/setup/scrubEnv.ts` deletes inherited `CLAUDE*` / `ANTHROPIC_*` / `AI_AGENT`.
@@ -472,8 +475,12 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
     script itself, inside-out, with the identity `build/identity.cjs` picks. **Rebuild it after every Electron update** (the cdhash
     changes; the helper then refuses the new binary and main says so). It is a separate TCC identity: its grants never touch the
     release helper's.
-  - `npm run test:helper`: `swift test` (19 tests). Not part of `npm test`: CI stays Node-only and never needs Swift or TCC.
-  - `npm run helper:probe [-- --negative]`: the dev helper end to end with main's own `HelperClient`, run as the dev Electron
+  - `npm run test:helper`: `swift test` (56 tests since Phase B). Not part of `npm test`: CI stays Node-only and never needs Swift or TCC.
+    The policy test runs `node --import ./tools/ts-aliases.mjs scripts/gen-computer-policy.ts` to compare the Swift reading of the
+    sealed never list with the TypeScript one (skipped when `node` is not on PATH); another reads `src/main/computer/wire.ts` to keep
+    VIEW_FEATURES and the error codes identical on both sides.
+  - `npm run helper:probe [-- --negative]` (the root script passes `-- --negative` through): the dev helper end to end with main's own
+    `HelperClient`, run as the dev Electron
     (`ELECTRON_RUN_AS_NODE=1 electron --import ./tools/ts-aliases.mjs tools/computer-probe.ts`; `ts-aliases.mjs` now also loads a JSON
     import without `with { type: 'json' }`, the way Vite does, so the probe can use main's `buildChildEnv`).
 - **`MUXCODE_SKIP_HELPER=1`** makes `build:helper` a no-op; electron-builder then warns that the `extraFiles` sources do not exist, and
@@ -495,5 +502,17 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
   entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a -vv` "rejected, source=Unnotarized
   Developer ID" for the app, the helper and peercheck — the expected answer for a Developer ID build that is not notarised; a locally
   built app carries no quarantine, so Gatekeeper does not assess it at launch.
+- **Phase B (view only) links** ScreenCaptureKit, CoreGraphics, ImageIO, UniformTypeIdentifiers and CryptoKit (Package.swift). Each
+  dangerous capability lives in ONE file, and `Tests/HelperCoreTests/SourceRulesTests.swift` fails the build's tests otherwise: capture in
+  `Capture.swift`, the keyboard tap in `Keys.swift`, the Screen Recording request and System Settings in `Permissions.swift`; posting
+  events, activating apps, opening windows and the Accessibility / Input Monitoring prompts appear nowhere in `Sources/`. Nothing a test
+  or the probe runs can raise a permission prompt: the probe calls no-grant methods only (never `screenshot`, `requestPermission` or
+  `keyWatch {escape: true}`), and granting Screen Recording to the helper is the owner's manual step
+  (`designs/exports/computer-control-manual-checklist.md`). A dev helper built before this checkout's `wire.ts` gained a method still
+  connects, and Settings shows it; no computer tool runs on it ("older than MuxCode") until `npm run helper:dev` again.
+- **E2E** uses the fake helper, never the Swift one: the harness copies `tests/fixtures/fake-computer-helper.mjs` into the world and
+  sets `MUXCODE_COMPUTER_HELPER=fake:<path>`, `MUXCODE_COMPUTER_SOCKET` (a short `os.tmpdir()` path: `sun_path` is 104 bytes),
+  `FAKE_HELPER_WORLD`, `FAKE_HELPER_LOG` and `MUXCODE_COMPUTER_OVERLAY=hidden` (the overlay windows paint but never cover the screen);
+  `scrubbedEnv()` strips `FAKE_HELPER_*`. A packaged build ignores all of them.
 - **A dev MuxCode and a packaged MuxCode** each drive their own helper (different bundle ids and sockets). Two copies of the packaged app
   share one socket path: the one main launched wins, and main stops the other by pid when peercheck names it.

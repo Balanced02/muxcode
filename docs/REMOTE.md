@@ -139,6 +139,8 @@ failing a call:
 | `conversations:saveAttachment` | It writes bytes the caller chose onto the Mac's disk, under a name derived from what the caller sent (ARCHITECTURE §5.12b): a phone that could reach it could plant files on the Mac. The phone's composer attaches project files by `@`-mention only, so it never needs it. The reason shipped to the phone: "Attaching a file writes it onto your Mac, so files are only attached at the Mac." |
 | `routines:create`, `routines:update` | A routine is the Mac's own timer (§0). One created from a phone would keep firing after that device was revoked, with whatever permission mode it was given. |
 | the whole `remote:*` group | **A stolen phone must never pair a second device or grant itself a capability.** |
+| `computer:startHelper`, `restartHelper`, `requestPermission`, `apps`, `icons`, `rules`, `setRule`, `auditLog`, `revealAuditLog` | Computer control (ARCHITECTURE §5.21) is set up, widened and audited only at the Mac: the helper and its permission prompts, the standing per-app rules, the app list and the log. Reason shipped: "Computer control is set up and changed only at your Mac." (`NEVER.computerSetup`). `computer:getState`, `computer:stop` and `computer:revokeApp` are `allow` at no capability (2/s each): taking access away is always safe. |
+| `computer:testCapture` | A picture of the Mac's screen. Reason shipped: "Pictures of your Mac's screen never go to the phone." (`NEVER.computerPixels`). |
 | `storage:scan`, `storage:remove` | The scan reads every profile MuxCode manages, which is materially wider than one session's footprint; the removal then unlinks files no MuxCode record claims, permanently. Both stay at the Mac, where every path can be seen first (§3.3). `storage:archived` is `allow` — see below. |
 
 ---
@@ -336,7 +338,12 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
 5. **Blobs.** `ToolResultImage.src` is rewritten from the content-addressed `TOOL_IMAGE_SCHEME` (`muxcode-image://`) to
    `muxblob://<sha>`, served from `ToolImageStore.fileFor()` through `ElectronBindings.imageThumbnail` (max 1024 px, JPEG q70) in
    64 KB chunks, and refused above `TOOL_IMAGE_MAX_BYTES` (8 MB). A Claude-in-Chrome screenshot becomes tens of kilobytes instead of
-   megabytes, and because the ref is a content hash the phone caches it forever with no revalidation.
+   megabytes, and because the ref is a content hash the phone caches it forever with no revalidation — **except `muxcode-computer`
+   screenshots, which are removed before projection: the phone never receives a picture of the Mac's screen, at any capability**
+   (ARCHITECTURE §5.21). `projectItem` drops the images of every computer tool result (a nested agent's too) before any ref is made, so
+   no `muxblob://` for one is ever registered or served; a browser screenshot beside it still travels. `conversations:agentTranscript`
+   replies go through the same projection. `computer.state` (the helper, permissions, the lock) is dropped by the filter; a session's own
+   `LiveSessionState.computer` (grants, the action line, no pixels) travels in `session.state`, which is what a phone's Stop needs.
 
 ### 2.5 Backpressure and resumption
 
@@ -426,23 +433,30 @@ a notice — the typed form cannot grey a row in advance the way the sheet does.
 
 ### 3.3 Guards
 
-Six guards, all pure argument validation in `packages/protocol/src/guards.ts`, because a rule keyed only by channel cannot
+Eight guards, all pure argument validation in `packages/protocol/src/guards.ts`, because a rule keyed only by channel cannot
 discriminate by argument:
 
 - **`permissionAnswer`** (`conversations:respondPermission`) — a deny, or an allow with no `updatedPermissions`, is free. With
   `updatedPermissions`, an entry whose canonical JSON is in `EXIT_PLAN_MODE_ANSWERS` is free, because those are a session-scoped
   `setMode` and never a profile write. Any other entry needs `rules`. The handler still runs
   `matchingPermissionSuggestions` / `matchingExitPlanModeSuggestions`, so the phone gains nothing by lying. This is the sharpest
-  control in the design.
+  control in the design. **Computer control's card** (ARCHITECTURE §5.21) is answered with a `muxcodeComputerGrant` entry: until the
+  phone's `computer` capability exists (the plan's Phase E), every such entry is refused `REMOTE_DENIED` ("Letting Claude use an app on
+  your Mac is only given at your Mac."), at every capability; mixed with any other entry it is `BAD_ARGS`. Denying the card is free.
+  Main holds a `remote:` owner to `see` on its own, whatever the guard says.
+- **`computerSwitch`** (`conversations:setComputer`) — turning computer control **off** for a session is free (it also takes the
+  session's grants back) and the call is dispatched with the id and `false` only; turning it **on** is refused at every capability
+  ("Turning computer control on is done at your Mac."); the phone's capability may relax this later.
 - **`permissionMode`** (`conversations:setPermissionMode`) — `bypassPermissions` needs the `bypass` cap **and** the existing
   `settings.allowBypassPermissions`; both gates, no new settings key. `dontAsk` maps to *deny* at runtime, so it increases safety and
   is free. `default`, `acceptEdits`, `plan` and `auto` are free.
 - **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `uiScale`, `warnThresholdPct`, `idlePollMinutes`,
   `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `defaultBrowserProfileId`, `rightPanelOpen`, `offerShellAliases`,
   `defaultAccountId`, `agentsView`, `graphMouseWheel` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
-  `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (ten fields): `claudeBinary`,
+  `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (thirteen fields): `claudeBinary`,
   `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete` — those decide which binary runs and
-  where files land; `notifications`, because notifications are how the Mac gets the owner's attention while they are away from it, and a
+  where files land; `computerControl`, `computerNewSessions` and `computerSetupDone`, because computer control is switched on and set up
+  only at the Mac (ARCHITECTURE §5.21); `notifications`, because notifications are how the Mac gets the owner's attention while they are away from it, and a
   phone that could silence them — or turn them all on at 3 a.m. — would be deciding what the owner hears in a room it is not in;
   `agentPageSnapshots`, because it decides whether the Mac loads web pages on its own (ARCHITECTURE §5.8f), and a phone never shows the
   pictures, so it has no reason to switch it; and
@@ -773,10 +787,10 @@ packages/protocol/        @muxcode/protocol — pure TS, no node/electron/react-
   src/frames.ts           the frame unions, lenient encode/decode
   src/channels.ts         ArgsOf<C>, ResultOf<C> derived from MuxHandlers
   src/policy.ts           RemoteCap, RemoteRule, REMOTE_POLICY + the Exclude<> exhaustiveness check
-  src/guards.ts           the six guards, pure argument validation
+  src/guards.ts           the eight guards, pure argument validation (computerSwitch and the computer branch of permissionAnswer, §3.3)
   src/coalesce.ts         the items/event coalescers and their cadences
   src/deltas.ts           DeltaEncoder (startsWith-guarded) and DeltaExpander
-  src/project.ts          the mobile projection: trimming, muxblob:// rewriting
+  src/project.ts          the mobile projection: trimming, muxblob:// rewriting, and removing every muxcode-computer picture (§2.4)
   src/noise/              CipherState, SymmetricState, HandshakeState, XXpsk0, IK
   src/crypto.ts           the record layer and SAS derivation; injected randomBytes
   src/client.ts           createRemoteMux: a MuxHandlers Proxy over IPC_CHANNELS, correlation, the in-flight cap, timeouts, cancel
