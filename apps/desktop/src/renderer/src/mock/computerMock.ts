@@ -25,7 +25,7 @@ import {
   type ComputerLevel, type ComputerRule, type ComputerSessionState, type ComputerState,
 } from '@shared/computer';
 import { canonicalJson } from '@shared/permissions';
-import { WARNING_TEXT } from '../lib/computer';
+import { WARNING_TEXT, cardTitle } from '../lib/computer';
 import { mockAppIcon } from './computerIcons';
 import type { MockContext } from './context';
 
@@ -95,7 +95,7 @@ export function mockComputerRequest(requestId: string, a: AppRef, asked: Compute
   }));
   return {
     requestId, toolName: 'mcp__muxcode-computer__request_access', displayName: 'Computer', toolUseId: `toolu_${requestId}`,
-    title: asked === 'see' ? `Let Claude see ${a.name}?` : `Let Claude control ${a.name}?`,
+    title: cardTitle(asked, a.name),   // as main words it (22af357): by the asked level, never "control" for a look
     description: `Allow Claude to ${asked === 'see' ? 'see' : asked === 'click' ? 'click in' : 'type in'} ${a.name} for this session?`,
     input: { app: a.bundleId, level: asked, reason }, computer, suggestions, createdAt: t0 - 20_000,
   };
