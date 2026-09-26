@@ -431,6 +431,9 @@ export class RemoteSession {
       : undefined;
     // §5.8f: the watch's seed without the desktop's page pictures and file lines (an array, so before the record check below).
     if (ch === 'conversations:watchAgents' && Array.isArray(value)) return { value: projectAgentActivity(value as AgentActivity[]) };
+    // An agent's own transcript is items like any page: trimmed, its images made blob refs — and a computer screenshot an agent took is
+    // removed, like the lead's (ARCHITECTURE §5.21: no picture of the Mac ever reaches a phone).
+    if (ch === 'conversations:agentTranscript' && Array.isArray(value)) return { value: project(value as ChatItem[]) };
     if (!isRecord(value)) return { value };
     if (ch === 'conversations:open' || ch === 'conversations:loadEarlier') {
       const items = Array.isArray(value.items) ? project(value.items as ChatItem[]) : value.items;

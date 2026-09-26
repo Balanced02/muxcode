@@ -3,13 +3,15 @@
 // An unprojected `conversations.open` really is megabytes: `MAX_TOOL_RESULT_CHARS` is 200 KB, `MAX_STRUCTURED_CHARS` 64 KB and a
 // history page is 300 items (shared/transcript/reducer.ts, window.ts). For the wire a tool result keeps its first 8 KB, a large
 // structured result is dropped, thinking keeps its first 8 KB, and a screenshot becomes a `muxblob://` ref instead of a URL only the
-// desktop can load.
+// desktop can load — except a `muxcode-computer` screenshot, which is removed outright: the phone never receives a picture of the Mac's
+// screen (ARCHITECTURE §5.21).
 //
 // Only touched items are cloned and the desktop's own items are never mutated: these are the very objects the renderer is rendering
 // and SessionManager is holding, so a projection that wrote into them would trim the desktop's transcript too.
 
 import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
 import type { AgentActivity } from '@shared/transcript/agentActivity';
+import { isComputerTool } from '@shared/computer';
 import { toBlobRef } from './blobs';
 
 /** A tool result's text keeps this much (UTF-16 code units). */
@@ -56,7 +58,7 @@ function projectImages(images: readonly ToolResultImage[], o: ProjectOptions): {
   return { images: out.length > 0 ? out : undefined, changed: changed || out.length !== images.length };
 }
 
-function projectResult(itemId: string, result: ToolResultView, o: ProjectOptions): ToolResultView | undefined {
+function projectResult(itemId: string, result: ToolResultView, o: ProjectOptions, pixelsOfTheMac = false): ToolResultView | undefined {
   const textCap = o.toolTextChars ?? WIRE_TOOL_TEXT_CHARS;
   const structuredCap = o.structuredChars ?? WIRE_STRUCTURED_CHARS;
   let next: ToolResultView | undefined;
@@ -77,7 +79,11 @@ function projectResult(itemId: string, result: ToolResultView, o: ProjectOptions
       trimmed.structuredTruncated = true;
     }
   }
-  if (result.images && result.images.length > 0) {
+  if (result.images && result.images.length > 0 && pixelsOfTheMac) {
+    // A picture of the Mac's screen never goes to a phone, at any capability (ARCHITECTURE §5.21, REMOTE.md §2.4 step 5): dropped
+    // before any ref is made, so no `muxblob://` for it is ever registered or served.
+    delete edit().images;
+  } else if (result.images && result.images.length > 0) {
     const { images, changed } = projectImages(result.images, o);
     if (changed) {
       const trimmed = edit();
@@ -95,7 +101,7 @@ function projectResult(itemId: string, result: ToolResultView, o: ProjectOptions
 export function projectItem(item: ChatItem, o: ProjectOptions = {}): ChatItem {
   if (item.kind === 'tool_use') {
     if (!item.result) return item;
-    const result = projectResult(item.id, item.result, o);
+    const result = projectResult(item.id, item.result, o, isComputerTool(item.name));
     return result ? { ...item, result } : item;
   }
   if (item.kind === 'thinking') {

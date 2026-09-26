@@ -27,7 +27,7 @@ import type { RemoteCaps } from '@shared/models';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { RemoteService } from '../../../src/main/remote/RemoteService';
 import type { RemoteLogLine } from '../../../src/main/remote/log';
-import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
+import { createServices, type CreateServicesOptions, type ElectronBindings, type Services } from '../../../src/main/services';
 import { RemoteProbe, type ProbeOptions } from '../../../tools/remote-probe';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
 import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
@@ -49,6 +49,8 @@ export interface HarnessOptions {
   pageCapturer?: PageCapturer;
   /** The E2E override (snapshotTestOverride): loopback pages may be captured. Default false, as in every real app. */
   snapshotAllowLocal?: boolean;
+  /** Computer control (ARCHITECTURE §5.21): the helper to use (the fake, in tests). Default: none included. */
+  computer?: CreateServicesOptions['computer'];
 }
 
 export interface StartRemoteOptions {
@@ -178,6 +180,7 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
     gitWatch: () => () => {}, ptySpawn: pty.spawn, storeDebounceMs: 5,
     ...(o.pageCapturer ? { pageCapturer: o.pageCapturer } : {}),
     ...(o.snapshotAllowLocal ? { snapshotAllowLocal: true } : {}),
+    ...(o.computer ? { computer: o.computer } : {}),
   });
   fs.mkdirSync(path.join(userData, 'probe'), { recursive: true });
   services.onEvent((e) => events.push(e));

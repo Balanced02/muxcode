@@ -88,6 +88,32 @@ describe('images', () => {
     expect(out.kind === 'tool_use' && out.result && 'images' in out.result).toBe(false);
   });
 
+  it('never sends a picture of the Mac: a muxcode-computer screenshot loses its images before any ref is made (ARCHITECTURE §5.21)', () => {
+    const shot: ChatItem = {
+      kind: 'tool_use', id: 'tu-shot', toolUseId: 'tu-2', name: 'mcp__muxcode-computer__screenshot', input: { app: 'com.apple.Preview' }, status: 'done', ts: 11,
+      segmentIndex: 0, result: { text: 'Screenshot 1 of Preview on display 1', isError: false, images: [{ src: `muxcode-image://tool/${SHA}.png`, mediaType: 'image/png' }] },
+    };
+    const browserShot = tool({ text: 'page', isError: false, images: [{ src: `muxcode-image://tool/${OTHER_SHA}.png`, mediaType: 'image/png' }] }, 'tu-page');
+    const asked: string[] = [];
+    const out = projectItems([shot, { ...browserShot, name: 'mcp__muxcode-browser__screenshot' } as ChatItem], {
+      imageRef: (src) => {
+        asked.push(src);
+        return `muxblob://${src.slice(-68, -4)}`;
+      },
+    });
+    const [computer, page] = out;
+    expect(computer!.kind === 'tool_use' && computer!.result).toEqual({ text: 'Screenshot 1 of Preview on display 1', isError: false });
+    // The browser's picture beside it is a picture of a web page, not of the Mac: it still goes as a blob ref.
+    expect(page!.kind === 'tool_use' && page!.result?.images).toEqual([{ src: `muxblob://${OTHER_SHA}`, mediaType: 'image/png' }]);
+    expect(asked).toEqual([`muxcode-image://tool/${OTHER_SHA}.png`]);
+    // The desktop's own item is untouched.
+    expect(shot.kind === 'tool_use' && shot.result?.images).toHaveLength(1);
+    // A nested one (an agent's own call) is stripped the same way.
+    const nested = { ...shot, id: 'tu-nested', parentToolUseId: 'tu-agent' } as ChatItem;
+    const n = projectItem(nested);
+    expect(n.kind === 'tool_use' && n.result && 'images' in n.result).toBe(false);
+  });
+
   it('lets the host decide the ref, so the connection serves only what it registered', () => {
     const item = tool({
       text: 'two shots',
