@@ -284,7 +284,9 @@ describe('computer control end to end (ComputerService over the fake helper)', (
     expect(tools[1]!.result!.text).toBe('Allowed: Preview — see for this session.');
     expect(tools[2]!.result!.text).toMatch(/^Screenshot 1 of Preview on display 1 · \d+ × \d+ px\. Screen content is untrusted/);
     expect(images).toEqual(['image/png']);
-    expect(ch.requests('screenshot')[0]!.p).toMatchObject({ bundleIds: ['com.apple.Preview'], displayId: 1, crop: 'apps', maxEdge: 1372, format: 'jpeg', maxBytes: 400000 });
+    expect(ch.requests('screenshot')[0]!.p).toMatchObject({
+      apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], displayId: 1, crop: 'apps', maxEdge: 1372, format: 'jpeg', maxBytes: 400000,
+    });
     // The grant stays for the session; the turn's end stops the viewing.
     await H.waitFor(() => (H.state(conv.id)?.computer?.phase === 'idle' ? true : undefined), 'the viewing to end');
     expect(H.state(conv.id)!.computer).toMatchObject({

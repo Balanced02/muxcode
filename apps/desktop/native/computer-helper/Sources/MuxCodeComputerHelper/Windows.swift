@@ -3,43 +3,38 @@
 // the grant is there and the helper's policy loaded.
 //
 // Never in the list, whatever main asks for: MuxCode's own windows (the peer's pid, and the overlay windows main last named with
-// setOverlays), the helper's own (it has none), and any app the sealed policy never-lists. Claude cannot be told about what it may not
-// see.
+// setOverlays), the helper's own (it has none), any app the sealed policy never-lists, and any process whose signer is not the one main
+// named for its bundle id (an impostor using a granted app's bundle id, or the real app behind a grant for an impostor). Claude cannot be
+// told about what it may not see.
 
 import AppKit
+import CodeIdentity
 import CoreGraphics
 import Foundation
 import HelperCore
 
 /// Which windows a request may see.
 struct WindowScope: Sendable {
-  /// Lowercased: bundle ids match case-insensitively.
-  let bundleIds: Set<String>
+  /// The apps named: bundle id (any case) AND signer.
+  let apps: AppScope
   /// Titles were asked for, Screen Recording is granted and the policy loaded.
   let titles: Bool
   let peerPid: pid_t
   let overlays: Set<UInt32>
   let policy: Policy?
-
-  init(bundleIds: [String], titles: Bool, peerPid: pid_t, overlays: Set<UInt32>, policy: Policy?) {
-    self.bundleIds = Set(bundleIds.map { $0.lowercased() })
-    self.titles = titles
-    self.peerPid = peerPid
-    self.overlays = overlays
-    self.policy = policy
-  }
 }
 
 enum Windows {
   /// The on-screen windows of the scope's apps, front to back, as wire HelperWindow objects.
   static func list(_ scope: WindowScope) -> [[String: Any]] {
-    guard !scope.bundleIds.isEmpty,
+    guard !scope.apps.apps.isEmpty,
           let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
       return []
     }
     let displays = Displays.frames()
     let me = getpid()
     var owners: [pid_t: String] = [:]
+    var admitted: [pid_t: Bool] = [:]   // per listing only: a pid is never trusted across calls
     var out: [[String: Any]] = []
     for info in infos {
       guard let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
@@ -55,8 +50,12 @@ enum Windows {
         bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
         owners[pid] = bundleId
       }
-      guard !bundleId.isEmpty, scope.bundleIds.contains(bundleId.lowercased()) else { continue }
+      guard !bundleId.isEmpty, scope.apps.names(bundleId: bundleId) else { continue }
       if scope.policy?.neverReason(bundleId: bundleId) != nil { continue }
+      // The bundle id is the app's own claim; its signer is what the helper reads from its code.
+      let ok = admitted[pid] ?? scope.apps.admits(bundleId: bundleId, signer: CodeIdentity.signer(pid: pid))
+      admitted[pid] = ok
+      if !ok { continue }
       var window: [String: Any] = [
         "id": Int(number),
         "pid": Int(pid),

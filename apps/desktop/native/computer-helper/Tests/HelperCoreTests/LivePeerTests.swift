@@ -101,4 +101,56 @@ final class LivePeerTests: XCTestCase {
     defer { close(fd) }
     XCTAssertNil(CodeIdentity.peerAuditToken(fd: fd))
   }
+
+  /// An app's signer comes from its code (security review of Phase B). Apple's own binary is `.apple`, on disk and running; an ad-hoc
+  /// copy of the very same binary — what a copied app renamed "Build Preview" under Messages' bundle id is — is neither Apple's nor a
+  /// team's: not signed, named by its own cdhash, so no grant or scope for Apple's app can cover it, nor a grant for it Apple's app.
+  /// Ad-hoc signing needs no identity and no keychain; the copy listens on a Unix socket only, so nothing asks for a permission.
+  /// The copy's cdhash on disk and running may differ: macOS 27's nc is `x86_64 arm64e arm64e.x1`, and the kernel runs the x1 slice
+  /// while a static read takes plain arm64e (TF 5.17 B-e) — which is why main asks an unsigned app to be running before it is granted.
+  func testAnAdHocCopyOfAnAppleBinaryIsNotApples() throws {
+    let apple = CodeIdentity.signature(path: nc)
+    XCTAssertEqual(apple.signer, .apple)
+    XCTAssertTrue(apple.signed)
+
+    let copy = "\(dir)/nc-copy"
+    try FileManager.default.copyItem(atPath: nc, toPath: copy)
+    let sign = Process()
+    sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    sign.arguments = ["--force", "--sign", "-", copy]
+    sign.standardOutput = FileHandle.nullDevice
+    sign.standardError = FileHandle.nullDevice
+    try sign.run()
+    sign.waitUntilExit()
+    try XCTSkipUnless(sign.terminationStatus == 0, "codesign could not ad-hoc sign a copy here")
+
+    let adhoc = CodeIdentity.signature(path: copy)
+    XCTAssertFalse(adhoc.platform)
+    XCTAssertFalse(adhoc.signed)
+    XCTAssertNil(adhoc.teamId)
+    let hash = try XCTUnwrap(adhoc.cdhash)
+    XCTAssertTrue(PeerRules.isCDHash(hash))
+    XCTAssertEqual(adhoc.signer, .unsigned(cdhash: hash))
+    XCTAssertNotEqual(adhoc.signer, apple.signer)
+
+    // Running, read by pid as Windows and Capture read every process they list or capture.
+    let real = try spawn(["-lU", "\(dir)/real.sock"])
+    defer { real.terminate() }
+    let fake = Process()
+    fake.executableURL = URL(fileURLWithPath: copy)
+    fake.arguments = ["-lU", "\(dir)/copy.sock"]
+    fake.standardInput = Pipe()
+    fake.standardOutput = FileHandle.nullDevice
+    fake.standardError = FileHandle.nullDevice
+    try fake.run()
+    defer { fake.terminate() }
+    XCTAssertEqual(CodeIdentity.signer(pid: real.processIdentifier), .apple)
+    guard case .unsigned(let running)? = CodeIdentity.signer(pid: fake.processIdentifier) else {
+      return XCTFail("the running ad-hoc copy is not read as unsigned")
+    }
+    XCTAssertTrue(PeerRules.isCDHash(try XCTUnwrap(running)))
+    let messagesGrant = AppScope([AppIdentity(bundleId: "com.apple.nc", signer: .apple)])
+    XCTAssertTrue(messagesGrant.admits(bundleId: "com.apple.nc", signer: CodeIdentity.signer(pid: real.processIdentifier)))
+    XCTAssertFalse(messagesGrant.admits(bundleId: "com.apple.nc", signer: CodeIdentity.signer(pid: fake.processIdentifier)))
+  }
 }

@@ -6,7 +6,7 @@
 // everywhere; "controlling" is reserved for click and type.
 
 import {
-  COMPUTER_GRANT_SUGGESTION, COMPUTER_LEVELS, levelAtLeast,
+  COMPUTER_GRANT_SUGGESTION, COMPUTER_LEVELS, appKey, levelAtLeast,
   type AppCeiling, type AppRef, type AppWarning, type ComputerAccessRequest, type ComputerAuditEntry, type ComputerGrant,
   type ComputerGrantSuggestion, type ComputerLevel, type ComputerRule, type ComputerRuleInput, type ComputerSessionState, type NeverReason,
 } from '@shared/computer';
@@ -216,9 +216,9 @@ export function bannerHeadline(phase: 'viewing' | 'controlling' | 'paused', gran
 
 // ---------------------------------------------------------------------------------------------------------------- misc
 
-/** The level a grant list gives an app, if any. */
-export function grantedLevel(grants: readonly ComputerGrant[], app: Pick<AppRef, 'bundleId' | 'teamId'>): ComputerLevel | undefined {
-  return grants.find((g) => g.app.bundleId === app.bundleId && g.app.teamId === app.teamId)?.level;
+/** The level a grant list gives an app (bundle id AND signer, @shared/computer appKey), if any. */
+export function grantedLevel(grants: readonly ComputerGrant[], app: Pick<AppRef, 'bundleId' | 'teamId' | 'platform' | 'cdhash'>): ComputerLevel | undefined {
+  return grants.find((g) => appKey(g.app) === appKey(app))?.level;
 }
 
 /** "3f9a…c21e": the head and tail of a hash, as the activity log shows typed text and screenshots. */

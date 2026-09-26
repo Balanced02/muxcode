@@ -258,7 +258,7 @@ final class Server: @unchecked Sendable {
           connection.send(errorResponse(id: id, code: .internalError, message: Policy.missingMessage))
           return
         }
-        let scope = windowScope(w.bundleIds, titles: w.titles && Preflight.screenRecordingGranted(), connection: connection)
+        let scope = windowScope(w.scope, titles: w.titles && Preflight.screenRecordingGranted(), connection: connection)
         connection.send(okResponse(id: id, list: Windows.list(scope)))
       }
     case "watch":
@@ -266,12 +266,12 @@ final class Server: @unchecked Sendable {
       case .failure(let failure):
         connection.send(errorResponse(id: id, failure: failure))
       case .success(let w):
-        let bundleIds = w.bundleIds
+        let apps = w.scope
         let peerPid = connection.peer.pid
         windowWatch.start(queue: queue, interval: w.interval, poll: { [weak self] in
           guard let self else { return [] }
           // Read on the queue each tick: setOverlays may change the overlays while the watch runs.
-          return Windows.list(WindowScope(bundleIds: bundleIds, titles: false, peerPid: peerPid, overlays: self.overlayIds, policy: self.policy))
+          return Windows.list(WindowScope(apps: apps, titles: false, peerPid: peerPid, overlays: self.overlayIds, policy: self.policy))
         }, emit: { [weak self, weak connection] windows in
           guard let self, let connection, self.controller === connection else { return }
           connection.send(event("windows", ["windows": windows]))
@@ -355,8 +355,8 @@ final class Server: @unchecked Sendable {
     }
   }
 
-  private func windowScope(_ bundleIds: [String], titles: Bool, connection: Connection) -> WindowScope {
-    WindowScope(bundleIds: bundleIds, titles: titles, peerPid: connection.peer.pid, overlays: overlayIds, policy: policy)
+  private func windowScope(_ apps: AppScope, titles: Bool, connection: Connection) -> WindowScope {
+    WindowScope(apps: apps, titles: titles, peerPid: connection.peer.pid, overlays: overlayIds, policy: policy)
   }
 
   private func reply(_ id: Int, _ connection: Connection, _ result: Result<[String: Any], HelperFailure>) {

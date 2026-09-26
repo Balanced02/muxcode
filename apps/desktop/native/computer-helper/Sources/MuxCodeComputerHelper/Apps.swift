@@ -1,6 +1,7 @@
 // Apps: which are running, who signed them, and their icons (docs/ARCHITECTURE.md §5.21). No grant is needed. An app is named by
-// its bundle id AND its signing team (@shared/computer AppRef), so an impostor re-using a bundle id is a different app to main's
-// grants; this file reads the team from the code's signature, never from anything the app says about itself.
+// its bundle id AND its signer (@shared/computer AppRef: Apple, a team verified against an Apple-issued certificate, or neither and
+// then its cdhash), so an impostor re-using a bundle id is a different app to main's grants; this file reads the signer from the code's
+// signature (CodeIdentity), never from anything the app says about itself.
 //
 // Nothing here launches, activates or hides an app: that is Phase C's one audited file.
 //
@@ -30,6 +31,7 @@ enum Apps {
         "teamId": signature.teamId.map { $0 as Any } ?? NSNull(),
         "platform": signature.platform,
         "signed": signature.signed,
+        "cdhash": signature.cdhash.map { $0 as Any } ?? NSNull(),
         "category": app.bundleURL.flatMap(category(bundleURL:)).map { $0 as Any } ?? NSNull(),   // nil unless readable
         "active": app.isActive,
         "hidden": app.isHidden,
@@ -61,6 +63,7 @@ enum Apps {
       "teamId": signature.teamId.map { $0 as Any } ?? NSNull(),
       "platform": signature.platform,
       "signed": signature.signed,
+      "cdhash": signature.cdhash.map { $0 as Any } ?? NSNull(),
       "category": category(bundleURL: url).map { $0 as Any } ?? NSNull(),
       "installed": installed != nil,
       "running": !running.isEmpty,

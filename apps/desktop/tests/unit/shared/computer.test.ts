@@ -2,7 +2,7 @@
 // ceilings, the finance warning, key parsing and the system combos Claude never presses.
 import { describe, expect, it } from 'vitest';
 import {
-  appKey, appPolicy, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerPolicyDocument, computerTarget, computerToolName,
+  appKey, appPolicy, appSignerLabel, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerPolicyDocument, computerTarget, computerToolName,
   isComputerTool, levelAtLeast, neverReason, parseKeys, systemCombo, type KeyCombo, type NeverReason,
 } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
@@ -37,6 +37,17 @@ describe('levels and tools', () => {
   it('keys an app by bundle id AND team, so an impostor with the same id is another app', () => {
     expect(appKey({ bundleId: 'com.example.notes', teamId: 'ABCDE12345' })).not.toBe(appKey({ bundleId: 'com.example.notes', teamId: 'ZZZZZ99999' }));
     expect(appKey({ bundleId: 'com.apple.Notes', teamId: null })).toBe('com.apple.Notes|apple');
+  });
+
+  it('keys an app with no team that is not Apple’s by its cdhash, never as Apple’s own (security review)', () => {
+    const adhoc = { bundleId: 'com.apple.MobileSMS', teamId: null, platform: false, cdhash: 'AB'.repeat(20) };
+    const messages = { bundleId: 'com.apple.MobileSMS', teamId: null, platform: true };
+    expect(appKey(adhoc)).toBe(`com.apple.MobileSMS|unsigned:${'ab'.repeat(20)}`);
+    expect(appKey(adhoc)).not.toBe(appKey(messages));
+    expect(appKey({ ...adhoc, cdhash: 'cd'.repeat(20) })).not.toBe(appKey(adhoc));
+    expect(appKey(messages)).toBe('com.apple.MobileSMS|apple');
+    expect([appSignerLabel(messages), appSignerLabel(adhoc), appSignerLabel({ teamId: 'ABCDE12345', platform: false })])
+      .toEqual(['Apple', 'not signed', 'team ABCDE12345']);
   });
 });
 

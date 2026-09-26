@@ -25,6 +25,12 @@ export type Pt = { x: number; y: number };
 export type Mod = 'cmd' | 'shift' | 'option' | 'ctrl' | 'fn';
 /** The app main's guard resolved for an action; the helper checks it again against what is really under the point or focus. */
 export type Expect = { pid: number; bundleId: string };
+/**
+ * An app as a grant names it (@shared/computer AppRef): its bundle id AND its signer — Apple (`platform`), a team, or, for code that is
+ * neither, its cdhash. `windows`, `watch` and `screenshot` take a list of these, and the helper counts a process only when its bundle
+ * id matches one AND its own signature (read by the helper, never taken from the app) is that one's signer.
+ */
+export type HelperAppIdentity = { bundleId: string; teamId: string | null; platform: boolean; cdhash?: string };
 
 export type HelperErrorCode = 'bad_request' | 'unknown_method' | 'version' | 'busy' | 'not_authorized' | 'no_screen_recording'
   | 'no_accessibility' | 'never_app' | 'not_found' | 'no_window' | 'covered' | 'secure_input' | 'password_field'
@@ -64,24 +70,27 @@ export interface HelperMethods {
   quit: [Record<string, never>, Record<string, never>];
   requestPermission: [{ kind: 'screenRecording' | 'accessibility' }, { opened: boolean }];
   displays: [Record<string, never>, { id: number; frame: Rect; visibleFrame: Rect; scale: number; main: boolean }[]];
+  /** `teamId` only when the helper verified it (an Apple-issued certificate for that team, or a Mac App Store signature); `signed` is
+   *  platform or such a team; `cdhash` is the running code's. */
   apps: [Record<string, never>, { pid: number; bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean;
-    category: string | null; active: boolean; hidden: boolean; bundlePath: string }[]];
+    cdhash: string | null; category: string | null; active: boolean; hidden: boolean; bundlePath: string }[]];
   /** `regular`: the app has a Dock presence (a running copy's activation policy is regular, else its Info.plist has neither
    *  LSUIElement nor LSBackgroundOnly); null when neither can be read without a prompt. Main refuses `false` (APP_BACKGROUND). */
   resolveApp: [{ bundleId: string }, { bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean;
-    category: string | null; installed: boolean; running: boolean; pids: number[]; regular: boolean | null }];
+    cdhash: string | null; category: string | null; installed: boolean; running: boolean; pids: number[]; regular: boolean | null }];
   icon: [{ bundleId: string; px: number }, { png: string }];
-  windows: [{ bundleIds: string[]; titles: boolean }, HelperWindow[]];
-  watch: [{ bundleIds: string[]; maxHz: number; owner: boolean }, Record<string, never>];
+  windows: [{ apps: HelperAppIdentity[]; titles: boolean }, HelperWindow[]];
+  watch: [{ apps: HelperAppIdentity[]; maxHz: number; owner: boolean }, Record<string, never>];
   unwatch: [Record<string, never>, Record<string, never>];
   activity: [Record<string, never>, { mouseIdleMs: number; keyIdleMs: number; front: { bundleId: string; name: string } | null }];
   setOverlays: [{ windowIds: number[]; stopBar: Rect | null }, Record<string, never>];
   /** `maxBytes` (Phase B): a JPEG over it is encoded again 10 quality points lower, down to 60 (the CLI's 512 KB image cap, TF 5.14);
-   *  `quality` in the result is the one used. Only the listed apps are in the picture; a never-listed one is `never_app`. */
-  screenshot: [{ bundleIds: string[]; displayId: number; crop: 'apps' | 'display'; maxEdge: number; format: 'jpeg' | 'png';
+   *  `quality` in the result is the one used. Only the listed apps are in the picture (bundle id AND signer); a never-listed one is
+   *  `never_app`. */
+  screenshot: [{ apps: HelperAppIdentity[]; displayId: number; crop: 'apps' | 'display'; maxEdge: number; format: 'jpeg' | 'png';
     quality?: number; maxBytes?: number; background: 'black' | 'clear' }, { data: string; mediaType: string; width: number; height: number;
     displayId: number; origin: Pt; scale: number; windows: { id: number; bundleId: string; frame: Rect }[]; sha256: string; quality?: number }];
-  patch: [{ bundleIds: string[]; at: Pt; size: number }, { sha256: string }];
+  patch: [{ apps: HelperAppIdentity[]; at: Pt; size: number }, { sha256: string }];
   hitTest: [Pt, { windowId: number; pid: number; bundleId: string | null; name: string; overlay: boolean; muxcode: boolean; stopBar: boolean }];
   elementAt: [Pt, { role: string; subrole?: string; label?: string } | null];
   focused: [Record<string, never>, { pid: number; bundleId: string | null; role?: string; subrole?: string; secure: boolean; secureInput: boolean }];

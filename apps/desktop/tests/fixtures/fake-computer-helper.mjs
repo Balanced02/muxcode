@@ -20,10 +20,13 @@
 //   that fails the signature check, and count it in peerRefusals)   idleExitMs (30000)
 //   Phase B (view only):
 //   displays [{id, frame, visibleFrame, scale, main}] (one 1512 × 982 display, id 1, scale 2)
-//   apps [{bundleId, name, teamId, pid, category, signed, platform, active, hidden}] (Finder, Preview, Notes)
+//   apps [{bundleId, name, teamId, pid, category, signed, platform, cdhash, active, hidden}] (Finder, Preview, Notes); `cdhash` names an
+//   app that is neither Apple's nor a team's, as the real helper reports it
 //   installed [{bundleId, name, teamId, category, signed, platform, regular}] (apps resolveApp finds that are not running; `regular`
 //   false for a menu bar or background app, LSUIElement / LSBackgroundOnly — a running app in `apps` is regular unless it says so)
-//   windows [{id, bundleId, frame, displayId, title, onScreen, layer}] (one window per running app)
+//   windows [{id, bundleId, pid, frame, displayId, title, onScreen, layer}] (one window per running app; `pid` names the owner when
+//   two apps share a bundle id, else it is the first app with that id). `windows`, `watch` and `screenshot` take `apps`
+//   [{bundleId, teamId, platform, cdhash?}] and count a window only when its owner's bundle id AND signer match one of them
 //   policy {never: {exact, prefix}} (the helper's sealed computer-policy.json; tests write computerPolicyDocument(); a small built-in
 //   list otherwise) — the fake refuses a never-listed app in `screenshot` exactly as the real helper does, so a main-side bug that
 //   forwards one shows up as a helper refusal
@@ -123,7 +126,7 @@ const view = { overlays: [], stopBar: null, watching: null, watchKey: '', keyWat
 
 const displaysOf = (w) => (Array.isArray(w.displays) && w.displays.length ? w.displays : DEFAULT_DISPLAYS);
 const appsOf = (w) => (Array.isArray(w.apps) ? w.apps : DEFAULT_APPS).map((a) => ({
-  pid: 0, teamId: null, category: null, signed: true, platform: a.teamId == null, active: false, hidden: false,
+  pid: 0, teamId: null, category: null, signed: true, platform: a.teamId == null && a.signed !== false, cdhash: null, active: false, hidden: false,
   bundlePath: `/Applications/${a.name ?? a.bundleId}.app`, name: a.bundleId, ...a,
 }));
 const windowsOf = (w) => (Array.isArray(w.windows) ? w.windows : DEFAULT_WINDOWS);
@@ -134,13 +137,25 @@ const neverOf = (w, bundleId) => {
   for (const [prefix, reason] of policy.prefix ?? []) if (id.startsWith(prefix)) return reason;
   return undefined;
 };
-const helperWindows = (w, bundleIds) => {
-  const wanted = new Set(bundleIds.map(lower));
+/** Who signed an app, as the real helper compares it: Apple, a (verified) team, or neither — then its cdhash. */
+const signerOfApp = (a) => (a.platform ? 'apple' : a.teamId && a.signed !== false ? `team:${a.teamId}` : `unsigned:${lower(a.cdhash)}`);
+const signerOfIdentity = (i) => (i.platform === true ? 'apple' : typeof i.teamId === 'string' ? `team:${i.teamId}` : `unsigned:${lower(i.cdhash)}`);
+/** A request's scope: `apps` [{bundleId, teamId, platform, cdhash?}] — a window counts only when its owner's bundle id AND signer match. */
+const scopeOf = (p) => {
+  const apps = Array.isArray(p.apps) ? p.apps.filter((i) => i && typeof i.bundleId === 'string') : [];
+  return { ids: apps.map((i) => i.bundleId), admits: (a) => apps.some((i) => lower(i.bundleId) === lower(a.bundleId) && signerOfIdentity(i) === signerOfApp(a)) };
+};
+/** The world's on-screen windows a scope admits. A window names its owner by `pid`, else the first app with its bundle id. */
+const helperWindows = (w, scope) => {
   const apps = appsOf(w);
-  return windowsOf(w).filter((x) => wanted.has(lower(x.bundleId)) && !view.overlays.includes(x.id)).map((x) => ({
-    id: x.id, pid: apps.find((a) => lower(a.bundleId) === lower(x.bundleId))?.pid ?? 0, bundleId: x.bundleId, frame: x.frame, layer: x.layer ?? 0,
-    onScreen: x.onScreen !== false, displayId: x.displayId ?? 1, sharing: 1, ...(x.title ? { title: x.title } : {}),
-  }));
+  return windowsOf(w).flatMap((x) => {
+    const owner = (x.pid ? apps.find((a) => a.pid === x.pid) : undefined) ?? apps.find((a) => lower(a.bundleId) === lower(x.bundleId));
+    if (!owner || !scope.admits(owner) || view.overlays.includes(x.id)) return [];
+    return [{
+      id: x.id, pid: owner.pid ?? 0, bundleId: x.bundleId, frame: x.frame, layer: x.layer ?? 0,
+      onScreen: x.onScreen !== false, displayId: x.displayId ?? 1, sharing: 1, ...(x.title ? { title: x.title } : {}),
+    }];
+  });
 };
 const COLOURS = [[0xd9, 0x77, 0x57], [0x6a, 0x9b, 0xcc], [0x78, 0x8c, 0x5d], [0xbc, 0x8c, 0xff]];
 /** A PNG of w × h pixels: black, with each rect painted in its own flat colour. */
@@ -297,18 +312,18 @@ function answer(socket, state, frame) {
       const a = running[0] ?? installed;
       if (!a) return fail('not_found', `No app ${p.bundleId} is installed.`);
       return ok({ bundleId: a.bundleId, name: a.name ?? a.bundleId, teamId: a.teamId ?? null, platform: a.platform ?? a.teamId == null,
-        signed: a.signed !== false, category: a.category ?? null, installed: true, running: running.length > 0, pids: running.map((r) => r.pid),
+        signed: a.signed !== false, cdhash: a.cdhash ?? null, category: a.category ?? null, installed: true, running: running.length > 0,
+        pids: running.map((r) => r.pid),
         regular: typeof a.regular === 'boolean' ? a.regular : true });
     }
     case 'icon':
       return ok({ png: png(2, 2, [{ x: 0, y: 0, w: 2, h: 2 }]).toString('base64') });
     case 'windows': {
-      const ids = Array.isArray(p.bundleIds) ? p.bundleIds : [];
       const titles = p.titles === true && w.tcc?.screenRecording === 'granted';
-      return ok(helperWindows(w, ids).map((x) => (titles ? x : (({ title: _t, ...rest }) => rest)(x))));
+      return ok(helperWindows(w, scopeOf(p)).map((x) => (titles ? x : (({ title: _t, ...rest }) => rest)(x))));
     }
     case 'watch':
-      view.watching = Array.isArray(p.bundleIds) ? p.bundleIds : [];
+      view.watching = scopeOf(p);
       view.watchKey = '';
       ok();
       sendWatch(socket);
@@ -337,13 +352,14 @@ function answer(socket, state, frame) {
       return ok();
     case 'screenshot': {
       if (w.tcc?.screenRecording !== 'granted') return fail('no_screen_recording', "The helper doesn't have Screen Recording permission.");
-      const ids = Array.isArray(p.bundleIds) ? p.bundleIds : [];
-      if (!ids.length) return fail('bad_request', 'screenshot needs bundleIds.');
+      const scope = scopeOf(p);
+      const ids = scope.ids;
+      if (!ids.length) return fail('bad_request', 'screenshot needs apps.');
       const never = ids.find((id) => neverOf(w, id));
       if (never) return fail('never_app', `${never} is never available.`);
       const display = displaysOf(w).find((d) => d.id === p.displayId);
       if (!display) return fail('not_found', `No display ${p.displayId}.`);
-      const wins = helperWindows(w, ids).filter((x) => x.onScreen && x.displayId === display.id);
+      const wins = helperWindows(w, scope).filter((x) => x.onScreen && x.displayId === display.id);
       if (!wins.length) return fail('no_window', 'None of those apps has a window on that display.');
       const crop = p.crop === 'display' ? display.frame
         : clampTo((({ x, y, w: cw, h: ch }) => ({ x: x - 8, y: y - 8, w: cw + 16, h: ch + 16 }))(union(wins.map((x) => x.frame))), display.frame);

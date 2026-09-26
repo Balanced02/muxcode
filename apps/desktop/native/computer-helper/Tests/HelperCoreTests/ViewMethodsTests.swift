@@ -52,7 +52,8 @@ final class ViewMethodsTests: XCTestCase {
 
   // MARK: parameters
 
-  let shot: [String: Any] = ["bundleIds": ["com.apple.finder"], "displayId": 1, "crop": "apps", "maxEdge": 1372, "format": "jpeg"]
+  let finder: [String: Any] = ["bundleId": "com.apple.finder", "teamId": NSNull(), "platform": true]
+  var shot: [String: Any] { ["apps": [finder], "displayId": 1, "crop": "apps", "maxEdge": 1372, "format": "jpeg"] }
 
   func with(_ base: [String: Any], _ changes: [String: Any?]) -> [String: Any] {
     var out = base
@@ -67,7 +68,8 @@ final class ViewMethodsTests: XCTestCase {
 
   func testScreenshotParams() throws {
     let p = try ScreenshotParams.parse(shot).get()
-    XCTAssertEqual(p.bundleIds, ["com.apple.finder"])
+    XCTAssertEqual(p.scope, AppScope([AppIdentity(bundleId: "com.apple.finder", signer: .apple)]))
+    XCTAssertEqual(p.scope.bundleIds, ["com.apple.finder"])
     XCTAssertEqual(p.displayId, 1)
     XCTAssertEqual(p.crop, .apps)
     XCTAssertEqual(p.maxEdge, 1372)
@@ -82,9 +84,11 @@ final class ViewMethodsTests: XCTestCase {
     XCTAssertNil(try ScreenshotParams.parse(with(shot, ["maxBytes": 0])).get().maxBytes)
     XCTAssertEqual(try ScreenshotParams.parse(with(shot, ["displayId": 4_294_967_295])).get().displayId, UInt32.max)
 
-    XCTAssertEqual(ScreenshotParams.parse(with(shot, ["bundleIds": []])), .failure(HelperFailure(.badRequest, "screenshot needs at least one app.")))
+    XCTAssertEqual(ScreenshotParams.parse(with(shot, ["apps": []])), .failure(HelperFailure(.badRequest, "screenshot needs at least one app.")))
     for bad: [String: Any?] in [
-      ["bundleIds": nil], ["bundleIds": "com.apple.finder"], ["bundleIds": [1]], ["bundleIds": [""]],
+      ["apps": nil], ["apps": "com.apple.finder"], ["apps": [1]], ["apps": [["bundleId": ""]]],
+      // The old shape: a bare list of bundle ids no longer names an app (it has no signer).
+      ["apps": nil, "bundleIds": ["com.apple.finder"]],
       ["displayId": nil], ["displayId": true], ["displayId": -1], ["displayId": 1.5], ["displayId": "1"],
       ["crop": "window"], ["crop": nil], ["maxEdge": 0], ["maxEdge": nil], ["format": "gif"], ["format": nil],
       ["quality": "high"], ["maxBytes": true], ["background": "white"], ["background": NSNull()],
@@ -96,7 +100,8 @@ final class ViewMethodsTests: XCTestCase {
   func testTheOrderAScreenshotIsRefusedIn() throws {
     let policy = try Policy(json: Data(#"{"version": 1, "never": {"exact": {"app.muxcode": "muxcode", "com.apple.systempreferences": "systemSettings"}, "prefix": [["app.muxcode.", "muxcode"]]}, "systemCombos": []}"#.utf8))
     let fine = try ScreenshotParams.parse(shot).get()
-    let never = try ScreenshotParams.parse(with(shot, ["bundleIds": ["com.apple.finder", "com.apple.SystemPreferences", "app.muxcode"]])).get()
+    let never = try ScreenshotParams.parse(with(shot, ["apps": [finder, ["bundleId": "com.apple.SystemPreferences", "platform": true],
+                                                                ["bundleId": "app.muxcode", "teamId": "ABCDE12345", "platform": false]]])).get()
     // No policy: refused before anything else is looked at.
     XCTAssertEqual(screenshotRefusal(never, policy: nil, screenRecording: false)?.code, .internalError)
     // A never-listed app is named, whatever the permission.
@@ -119,17 +124,61 @@ final class ViewMethodsTests: XCTestCase {
   }
 
   func testWindowsAndWatchParams() throws {
-    XCTAssertEqual(try WindowsParams.parse(["bundleIds": ["a.b"]]).get(), WindowsParams(bundleIds: ["a.b"], titles: false))
-    XCTAssertEqual(try WindowsParams.parse(["bundleIds": [], "titles": true]).get(), WindowsParams(bundleIds: [], titles: true))
-    XCTAssertEqual(code(WindowsParams.parse(["bundleIds": ["a.b"], "titles": 1])), .badRequest)
+    let ab: [String: Any] = ["bundleId": "a.b", "teamId": "ABCDE12345", "platform": false]
+    let scope = AppScope([AppIdentity(bundleId: "a.b", signer: .team("ABCDE12345"))])
+    XCTAssertEqual(try WindowsParams.parse(["apps": [ab]]).get(), WindowsParams(scope: scope, titles: false))
+    XCTAssertEqual(try WindowsParams.parse(["apps": [], "titles": true]).get(), WindowsParams(scope: AppScope([]), titles: true))
+    XCTAssertEqual(code(WindowsParams.parse(["apps": [ab], "titles": 1])), .badRequest)
     XCTAssertEqual(code(WindowsParams.parse([:])), .badRequest)
+    XCTAssertEqual(code(WindowsParams.parse(["bundleIds": ["a.b"]])), .badRequest)   // the old shape names no signer
 
-    XCTAssertEqual(try WatchParams.parse(["bundleIds": ["a.b"], "maxHz": 4, "owner": true]).get().hz, 4)
-    XCTAssertEqual(try WatchParams.parse(["bundleIds": ["a.b"], "maxHz": 0.2]).get().hz, 1)
-    XCTAssertEqual(try WatchParams.parse(["bundleIds": ["a.b"], "maxHz": 60]).get().hz, 10)
-    XCTAssertEqual(try WatchParams.parse(["bundleIds": ["a.b"], "maxHz": 10]).get().interval, 0.1, accuracy: 1e-9)
-    XCTAssertEqual(try WatchParams.parse(["bundleIds": ["a.b"]]).get().hz, WatchParams.defaultHz)
-    XCTAssertEqual(code(WatchParams.parse(["bundleIds": ["a.b"], "maxHz": "fast"])), .badRequest)
+    XCTAssertEqual(try WatchParams.parse(["apps": [ab], "maxHz": 4, "owner": true]).get().hz, 4)
+    XCTAssertEqual(try WatchParams.parse(["apps": [ab], "maxHz": 0.2]).get().hz, 1)
+    XCTAssertEqual(try WatchParams.parse(["apps": [ab], "maxHz": 60]).get().hz, 10)
+    XCTAssertEqual(try WatchParams.parse(["apps": [ab], "maxHz": 10]).get().interval, 0.1, accuracy: 1e-9)
+    XCTAssertEqual(try WatchParams.parse(["apps": [ab]]).get().hz, WatchParams.defaultHz)
+    XCTAssertEqual(try WatchParams.parse(["apps": [ab]]).get().scope, scope)
+    XCTAssertEqual(code(WatchParams.parse(["apps": [ab], "maxHz": "fast"])), .badRequest)
+    XCTAssertEqual(code(WatchParams.parse(["bundleIds": ["a.b"]])), .badRequest)
+  }
+
+  // MARK: an app is its bundle id AND its signer (security review)
+
+  func testAnAppIdentityNamesItsSigner() throws {
+    func parse(_ o: [String: Any]) -> AppIdentity? { AppScope.parse([o])?.apps.first }
+    let hash = String(repeating: "AB", count: 20)
+    XCTAssertEqual(parse(["bundleId": "com.apple.MobileSMS", "teamId": NSNull(), "platform": true])?.signer, .apple)
+    XCTAssertEqual(parse(["bundleId": "com.apple.MobileSMS", "platform": true])?.signer, .apple)
+    XCTAssertEqual(parse(["bundleId": "com.example.x", "teamId": "ABCDE12345", "platform": false])?.signer, .team("ABCDE12345"))
+    XCTAssertEqual(parse(["bundleId": "com.apple.MobileSMS", "teamId": NSNull(), "platform": false, "cdhash": hash])?.signer,
+                   .unsigned(cdhash: hash.lowercased()))
+    XCTAssertEqual(parse(["bundleId": "com.apple.MobileSMS", "teamId": NSNull(), "platform": false])?.signer, .unsigned(cdhash: nil))
+    // Refused, never guessed: no platform flag, a malformed team or hash, Apple's code with a team or a hash, a team with a hash.
+    for bad: [String: Any] in [
+      ["bundleId": "a.b", "teamId": NSNull()], ["bundleId": "a.b", "platform": 1], ["bundleId": "a.b", "teamId": "abcde12345", "platform": false],
+      ["bundleId": "a.b", "teamId": "ABCDE12345", "platform": true], ["bundleId": "a.b", "platform": true, "cdhash": hash],
+      ["bundleId": "a.b", "teamId": "ABCDE12345", "platform": false, "cdhash": hash], ["bundleId": "a.b", "platform": false, "cdhash": "xyz"],
+      ["bundleId": "", "platform": true], ["platform": true],
+    ] {
+      XCTAssertNil(AppScope.parse([bad]), "\(bad)")
+    }
+  }
+
+  func testAScopeAdmitsAProcessOnlyWhenItsSignerMatches() {
+    let hash = String(repeating: "ab", count: 20)
+    let impostorGrant = AppScope([AppIdentity(bundleId: "com.apple.MobileSMS", signer: .unsigned(cdhash: hash))])
+    // The real Messages has Messages' bundle id, but it is Apple's: a grant for the ad-hoc "Build Preview" does not show it.
+    XCTAssertTrue(impostorGrant.names(bundleId: "com.apple.mobilesms"))
+    XCTAssertFalse(impostorGrant.admits(bundleId: "com.apple.MobileSMS", signer: .apple))
+    XCTAssertTrue(impostorGrant.admits(bundleId: "COM.APPLE.MOBILESMS", signer: .unsigned(cdhash: hash)))
+    XCTAssertFalse(impostorGrant.admits(bundleId: "com.apple.MobileSMS", signer: .unsigned(cdhash: String(repeating: "cd", count: 20))))
+    // And the other way: a grant for Messages does not show an impostor under its bundle id, signed by a team or not at all.
+    let messages = AppScope([AppIdentity(bundleId: "com.apple.MobileSMS", signer: .apple)])
+    XCTAssertTrue(messages.admits(bundleId: "com.apple.MobileSMS", signer: .apple))
+    XCTAssertFalse(messages.admits(bundleId: "com.apple.MobileSMS", signer: .team("ZZZZZ99999")))
+    XCTAssertFalse(messages.admits(bundleId: "com.apple.MobileSMS", signer: .unsigned(cdhash: hash)))
+    XCTAssertFalse(messages.admits(bundleId: "com.apple.MobileSMS", signer: nil))   // unreadable code is in no scope
+    XCTAssertFalse(messages.admits(bundleId: "com.apple.Notes", signer: .apple))
   }
 
   func testOverlayParams() throws {

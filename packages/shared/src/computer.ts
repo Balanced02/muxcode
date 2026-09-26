@@ -34,11 +34,30 @@ export const COMPUTER_TOOL_LEVEL: Readonly<Record<ComputerToolName, ComputerLeve
 };
 
 /**
- * An app is its bundle id AND its signing team (`null` for Apple's own platform apps). Never matched by name alone: a grant for
- * (id, team A) does not cover (id, team B), so an impostor re-using a bundle id gets nothing.
+ * An app is its bundle id AND its signer: Apple (a platform app, `teamId: null`), a team (verified against an Apple-issued certificate
+ * by the helper), or neither — ad hoc, self-signed or unsigned code, named by its code directory hash (`cdhash`), which is all that
+ * tells one such app from another. Never matched by name alone: a grant for (id, team A) does not cover (id, team B), an ad-hoc copy
+ * never shares Apple's key, and the helper checks the signer of every process it lists or captures, so an impostor re-using a bundle
+ * id gets nothing of the real app (the security review of Phase B).
  */
-export interface AppRef { bundleId: string; teamId: string | null; name: string; platform?: boolean; signed?: boolean }
-export const appKey = (a: Pick<AppRef, 'bundleId' | 'teamId'>): string => `${a.bundleId}|${a.teamId ?? 'apple'}`;
+export interface AppRef {
+  bundleId: string; teamId: string | null; name: string; platform?: boolean; signed?: boolean;
+  /** Only for an app that is neither Apple's nor a team's: its code directory hash (40 hex). */
+  cdhash?: string;
+}
+/** The signer part of an app's key: 'apple', the team id, or `unsigned:<cdhash>`. A ref that says nothing of `platform` and has no
+ *  team (a rule written before the review) reads as Apple's. */
+export function appSigner(a: Pick<AppRef, 'teamId' | 'platform' | 'cdhash'>): string {
+  if (a.teamId) return a.teamId;
+  if (a.platform === false) return `unsigned:${(a.cdhash ?? '').toLowerCase()}`;
+  return 'apple';
+}
+export const appKey = (a: Pick<AppRef, 'bundleId' | 'teamId' | 'platform' | 'cdhash'>): string => `${a.bundleId}|${appSigner(a)}`;
+/** Who signed an app, in the card's and the tools' words: "Apple", "team ABCDE12345", "not signed". */
+export function appSignerLabel(a: Pick<AppRef, 'teamId' | 'platform'>): string {
+  if (a.teamId) return `team ${a.teamId}`;
+  return a.platform === false ? 'not signed' : 'Apple';
+}
 
 // ---------------------------------------------------------------------------------------------- the never list
 

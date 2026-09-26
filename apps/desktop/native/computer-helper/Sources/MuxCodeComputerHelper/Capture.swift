@@ -2,13 +2,14 @@
 // every capture goes through one door, `shareableContent`, which checks the Screen Recording PREFLIGHT first: without the grant the
 // helper answers `no_screen_recording` and never reaches a ScreenCaptureKit call, which could otherwise raise the prompt itself.
 //
-// A picture holds only the apps main named, and never:
+// A picture holds only the apps main named — bundle id AND signer, the signer read from each process's own code — and never:
 //   - MuxCode (the connected peer's pid is left out, whatever main asks — so Claude can't even see its own permission cards);
 //   - an app the sealed policy never-lists (a request naming one is refused outright, `never_app`, and the filter drops it anyway);
 //   - anything else on the screen: the filter INCLUDES apps rather than excluding some, so every other window, the desktop, the Dock
 //     and the menu bar are simply not drawn (the background is black, or clear for the setup test).
 // Whether ScreenCaptureKit also honours content protection on macOS 27 is still open (TF 5.17, P10); nothing here depends on it.
 
+import CodeIdentity
 import CoreGraphics
 import Foundation
 import HelperCore
@@ -59,11 +60,11 @@ enum Capture {
       reply(.failure(HelperFailure(.notFound, "No display has id \(p.displayId).")))
       return
     }
-    let wanted = Set(p.bundleIds.map { $0.lowercased() })
     let me = getpid()
     let apps = content.applications.filter { app in
-      wanted.contains(app.bundleIdentifier.lowercased()) && app.processID != peerPid && app.processID != me
+      p.scope.names(bundleId: app.bundleIdentifier) && app.processID != peerPid && app.processID != me
         && policy.neverReason(bundleId: app.bundleIdentifier) == nil
+        && p.scope.admits(bundleId: app.bundleIdentifier, signer: CodeIdentity.signer(pid: app.processID))
     }
     let pids = Set(apps.map(\.processID))
     let windows: [ShotWindow] = content.windows.compactMap { window in

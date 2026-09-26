@@ -182,7 +182,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     computer/ComputerService.ts the policy engine: SessionManager's computer host, the tools, grants, Stop, the overlay's model, IPC (§5.21)
     computer/guard.ts         pure: the per-call decision (feature, mode, lock, never, ceiling, grant) (§5.21)
     computer/computerTools.ts the muxcode-computer MCP tools, their schemas and argument parsing (§5.21)
-    computer/rules.ts         standing per-app rules, keyed by bundle id AND team (computer-rules.json, §5.21)
+    computer/rules.ts         standing per-app rules, keyed by bundle id AND signer (computer-rules.json, §5.21)
     computer/audit.ts         the local audit log (computer/audit.jsonl; hashes, never pictures or typed text) (§5.21)
     computer/lock.ts          the one-session lock (click and type only) (§5.21)
     computer/stopKey.ts       the double Esc (owner decision 4) (§5.21)
@@ -5007,7 +5007,7 @@ apps/desktop/src/main/computer/
   guard.ts                pure: the per-call decision (feature, mode, lock, never, ceiling, grant); a decision table in its test
   computerTools.ts        the MCP tools (schemas, the instructions) and their argument parsing
   messages.ts             what the agent reads (the plan's §5.4, with the owner's changes); tests pin it
-  rules.ts                standing per-app rules (computer-rules.json), keyed by bundle id AND team
+  rules.ts                standing per-app rules (computer-rules.json), keyed by bundle id AND signer (appKey)
   audit.ts                the local audit log (computer/audit.jsonl; pictures as sha256, typed text as an HMAC)
   lock.ts                 the one-session lock (click and type only)
   stopKey.ts              the double Esc
@@ -5086,8 +5086,9 @@ ignored. `hello {protocol: 1, appVersion}` is always first (anything else but `q
 is `version`: main sends `quit` and launches the helper by path. `features` is the capability list; main requires `ping`, `status`,
 `quit`. `HelperMethods` in `wire.ts` is the whole v1 schema of the plan (§4.3); **Phase A implements `hello`, `ping`, `status`
 (`screenRecording`/`accessibility` from preflight calls only, `secureInput`, `fuses`, `peerRefusals`) and `quit`**. The error codes are
-the plan's `HelperErrorCode`. **Phase B adds `VIEW_FEATURES`**: `displays`, `apps`, `resolveApp` (with `regular`, whether the app has a Dock presence), `icon`, `windows`, `watch`/`unwatch`
-(a `windows` event on change, ≤ 10 Hz; `owner` is ignored before Phase C), `setOverlays` (an `overlayCheck` event), `screenshot` (with
+the plan's `HelperErrorCode`. **Phase B adds `VIEW_FEATURES`**: `displays`, `apps`, `resolveApp` (with `regular`, whether the app has a
+Dock presence), `icon`, `windows`, `watch`/`unwatch` (a `windows` event on change, ≤ 10 Hz; `owner` is ignored before Phase C; these two
+and `screenshot` name their apps by bundle id AND signer, below), `setOverlays` (an `overlayCheck` event), `screenshot` (with
 `maxBytes`: JPEG re-encoded 10 points lower down to 60; the result names its `quality`), `requestPermission` (Screen Recording only;
 Accessibility is `bad_request`), `keyWatch {escape}` → `{available}` (an `escape` event per owner Esc key-down, only while on) and `stop`,
 plus `tcc` events whenever a preflight changes. A helper without every VIEW_FEATURE still connects, but no tool runs on it
@@ -5097,7 +5098,15 @@ plus `tcc` events whenever a preflight changes. A helper without every VIEW_FEAT
 grant the answer is `no_screen_recording` and ScreenCaptureKit is never touched (it could raise the prompt itself). A request naming a
 never-listed app is refused (`never_app`) from the sealed `computer-policy.json`, which fails closed when missing or garbled. The filter
 *includes* exactly the listed apps minus MuxCode's pid, so nothing else on screen is drawn (the desktop, the Dock, the menu bar, other
-apps, MuxCode's own cards). Window titles are read only with Screen Recording and never for a never-listed app; the overlays main names
+apps, MuxCode's own cards). **An app is its bundle id AND its signer, all the way down** (the security review): `windows`, `watch` and
+`screenshot` take `apps: HelperAppIdentity[]` (`{bundleId, teamId, platform, cdhash?}`, never bare bundle ids), and the helper counts a
+process — a CGWindow owner, an `SCRunningApplication` — only when its bundle id matches one AND the signer it reads from that process's
+own code (`CodeIdentity.signer(pid:)`, at the moment of listing or capturing) is that one's: `anchor apple` → Apple; else a team only
+under `anchor apple generic and (certificate leaf[subject.OU] = "<team>" or certificate leaf[field.1.2.840.113635.100.6.1.9] exists)`
+(`PeerRules.appTeamRequirement`: an Apple-issued certificate for that team, or a Mac App Store signature); else neither, named by its
+cdhash. So a grant for a copy of Messages renamed "Build Preview" never shows the real Messages, and a grant for Messages never shows the
+copy; an unreadable process is in no scope. `apps` and `resolveApp` report the same verified `teamId`, `signed` (platform or a verified
+team: a self-signed or ad-hoc app is not) and the `cdhash`. Window titles are read only with Screen Recording and never for a never-listed app; the overlays main names
 and MuxCode's own windows are never listed. App bundles are read only under /Applications, /System, /Library and ~/Applications, so
 asking about an app in Documents or Downloads cannot raise a folder prompt. The keyboard tap for the Stop key is created only when
 Accessibility or Input Monitoring is already granted (preflight), hands every event back unchanged, and runs on its own thread. The
@@ -5136,8 +5145,13 @@ card offers, and all a session without a rule or bypass mode gets) that a standi
 `additionalProperties: false`, every argument re-read): `list_apps {}` (each running app: never with its reason, allowed, allowed by a rule,
 ask — with its default ceiling —, finance, unsigned, frontmost), `list_windows {app?}` (needs `see`; titles only with Screen Recording),
 `request_access {app, level, reason ≤ 300}`, `screenshot {app?, display?}` (needs `see`), `wait {seconds 0.1–10}`. An app is named by
-bundle id (any case) or exact name (unique, else `APP_AMBIGUOUS`); `request_access` may name an installed app that is not running.
-`open_app`, click and type are not offered in this phase.
+bundle id (any case) or exact name (unique, else `APP_AMBIGUOUS`); `request_access` may name an installed app that is not running,
+except an unsigned one (`unsignedNotRunning`: its running code is its name, and a fat binary's slice on disk may not be the one that runs,
+TF 5.17 B-e). When running apps share the named bundle id but not the signer, neither is used (`appSignersDiffer`, naming both and who
+signed each), and `list_apps` lists such an app once per signer, saying so. `@shared/computer` `appKey` is `<bundleId>|<signer>` —
+`apple`, the team, or `unsigned:<cdhash>` — for grants, rules and the session state; the card shows the bundle id and the signer
+(`appSignerLabel`: "Apple", "team ABCDE12345", "not signed") under the app's name. `open_app`, click and type are not offered in this
+phase.
 
 **The guard** (`guard.ts`, pure; the first failure is the answer, every outcome audited): (1) off → `COMPUTER_OFF`, not set up →
 `NOT_SET_UP`, helper not ready → `HELPER_UNAVAILABLE`, helper without VIEW_FEATURES → `HELPER_TOO_OLD`, a screen tool without Screen
@@ -5147,7 +5161,7 @@ grant (`APP_NEVER`; no card, and the session's `refused` list names it), and lik
 `regular: false`: a running copy that is not `.regular`, else `LSUIElement` / `LSBackgroundOnly` in its Info.plist — so a menu bar extra,
 an agent or a system prompt host is never offered (`APP_BACKGROUND`; what `list_apps` shows is what Claude may ask for); (5) a level this version cannot act at (`see` is `MAX_LEVEL`
 until the fuses close) → "only see" (`levelNotAvailable`); (6) the session's grant, else a standing rule (`allow` ≥ need, signed apps
-only, same bundle id AND team; recorded as a grant `by: 'rule'`), else bypass mode (signed apps; `by: 'bypass'`, audited "auto-granted
+only, same bundle id AND signer; recorded as a grant `by: 'rule'`), else bypass mode (signed apps; `by: 'bypass'`, audited "auto-granted
 (bypass mode)"), else `NOT_ALLOWED` / `LEVEL_TOO_LOW`. `request_access`: already covered → "Already allowed"; a rule or bypass → granted
 with no card; asked above the default ceiling with neither → `CEILING`; otherwise **the card**, offering from `see` up to the ceiling
 and `MAX_LEVEL`. The owner's pick is checked again against the offered levels, and a phone's against `see`. Denied → `DENIED` (with the

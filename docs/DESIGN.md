@@ -1549,8 +1549,9 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   (the helper holds Accessibility; never in Phase B).
 - **The card** (`computer-card`; `PermissionCard` picks it for `request.computer`, above the composer and in Mission Control): radius 12,
   `border-strong`, `tool-card` (light `surface`). **Head** on `warning-soft` over a `warning-border` line: a 34 px tile, the 14.5/600 title **by the
-  level Claude asked for** — "Let Claude see Preview?" / "Let Claude click in Figma?" / "Let Claude control Figma?" — over the session, the
-  account and "for this session only", "1 of 3" when several wait, and a `warning-text` chip, ShieldAlert + "Computer control". Then:
+  level Claude asked for** — "Let Claude see Preview?" / "Let Claude click in Figma?" / "Let Claude control Figma?" — then **which app that
+  is**, whatever it calls itself: a mono 11 `text-3` line, the bundle id and who signed it ("com.apple.Preview · Apple", "com.figma.Desktop ·
+  team ABCDE12345", "org.example.tool · not signed"; `computer-card-identity`) — over the session, the account and "for this session only", "1 of 3" when several wait, and a `warning-text` chip, ShieldAlert + "Computer control". Then:
   - **In Claude's words** (section label, Claude mark): the reason, 13 `transcript`, selectable.
   - **The matrix** "Choose what Claude may do in Preview", heads **See · Click · Type & keys**: 40-tall radio rows (radius 9) **View only** /
     **Click** / **Full control** with their checks (Type's `warning`) and a `text-3` note: "Screenshots of Preview only" / "Click and scroll, no

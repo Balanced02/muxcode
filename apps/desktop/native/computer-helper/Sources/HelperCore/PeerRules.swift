@@ -40,6 +40,18 @@ public enum PeerRules {
     return "cdhash H\"\(cdhash.lowercased())\""
   }
 
+  /// What makes an app's team id true (security review of Phase B): its signature chains to an Apple-issued certificate whose leaf
+  /// names that team — or it is a Mac App Store signature, which Apple itself makes (the leaf is Apple's, OU and all, and the code
+  /// directory's team is what Apple wrote). A self-signed or ad-hoc copy can write any team into its code directory; it fails this.
+  /// nil for a malformed team.
+  public static func appTeamRequirement(team: String) -> String? {
+    guard isTeamID(team) else { return nil }
+    return "anchor apple generic and (certificate leaf[subject.OU] = \"\(team)\" or certificate leaf[field.\(macAppStoreOID)] exists)"
+  }
+
+  /// The Mac App Store application-signing marker on a leaf certificate.
+  public static let macAppStoreOID = "1.2.840.113635.100.6.1.9"
+
   /// What muxcode-peercheck requires of the listener: the helper's identifier, signed by peercheck's own team.
   public static func helperRequirement(identifier: String, team: String) -> String? {
     guard isIdentifier(identifier), isTeamID(team) else { return nil }
@@ -84,7 +96,8 @@ public enum PeerRules {
 
 /// A process's exec-time argv and env, as sysctl KERN_PROCARGS2 returns them. Readable for a same-user process that is not a platform
 /// binary (TF 5.17). It is the process's own memory, so a process running code of its own could rewrite it: this screen stops the
-/// launch vectors (RunAsNode, NODE_OPTIONS, dyld injection, --inspect), and the Electron fuses are what close them for good.
+/// launch vectors (RunAsNode, NODE_OPTIONS, dyld injection, the debugger flag families), and the Electron fuses are what close them for
+/// good.
 public struct ProcArgs: Equatable {
   public let executable: String
   public let argv: [String]

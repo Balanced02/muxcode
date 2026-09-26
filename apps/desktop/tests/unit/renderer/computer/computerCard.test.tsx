@@ -67,6 +67,19 @@ function setup(requests: PermissionRequest[]) {
 }
 
 describe('the computer card', () => {
+  it('says which app it is under the name: the bundle id and who signed it, so a name alone cannot pass for another app', () => {
+    // "Build Preview" is a copy of an app under Messages' bundle id: the card must not let the name hide that.
+    const impostor: AppRef = { bundleId: 'com.apple.MobileSMS', name: 'Build Preview', teamId: null, platform: false, signed: false, cdhash: 'ab'.repeat(20) };
+    setup([request('c0', { app: impostor, unsigned: true })]);
+    expect(screen.getByTestId('computer-card-identity').textContent).toBe('com.apple.MobileSMS · not signed');
+    cleanup();
+    setup([request('c1', { app: FIGMA })]);
+    expect(screen.getByTestId('computer-card-identity').textContent).toBe('com.figma.Desktop · team EXAMPLETM1');
+    cleanup();
+    setup([request('c2', { app: PREVIEW })]);
+    expect(screen.getByTestId('computer-card-identity').textContent).toBe('com.apple.Preview · Apple');
+  });
+
   it('names the app, the session, the account and "for this session only", with Claude’s reason labelled as Claude’s', () => {
     const { card } = setup([request('c1', { app: PREVIEW })]);
     expect(card().getAttribute('role')).toBe('alertdialog');

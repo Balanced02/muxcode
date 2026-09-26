@@ -110,7 +110,8 @@ final class PolicyTests: XCTestCase {
   }
 
   func testWithoutAPolicyEveryScreenshotIsRefused() throws {
-    let shot = try ScreenshotParams.parse(["bundleIds": ["com.apple.finder"], "displayId": 1, "crop": "apps", "maxEdge": 1372, "format": "jpeg"]).get()
+    let finder: [String: Any] = ["bundleId": "com.apple.finder", "teamId": NSNull(), "platform": true]
+    let shot = try ScreenshotParams.parse(["apps": [finder], "displayId": 1, "crop": "apps", "maxEdge": 1372, "format": "jpeg"]).get()
     XCTAssertEqual(screenshotRefusal(shot, policy: nil, screenRecording: true), HelperFailure(.internalError, Policy.missingMessage))
     XCTAssertEqual(Policy.missingMessage, "The helper's policy file is missing, so it refuses to capture anything.")
   }

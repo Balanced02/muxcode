@@ -70,6 +70,14 @@ export const unknownDisplay = (display: number, known: number[]): string =>
   `There is no display ${display}. The displays are ${known.join(', ')}.`;
 export const appAmbiguous = (app: string, matches: { name: string; bundleId: string }[]): string =>
   `“${app}” matches several apps: ${matches.map((m) => `${m.name} (${m.bundleId})`).join(', ')}. Use the bundle id.`;
+/** Running apps share the named bundle id but not the signer (an impostor, or two builds of one app): MuxCode won't guess which. */
+export const appSignersDiffer = (bundleId: string, apps: { name: string; signer: string }[]): string =>
+  `Several running apps use the bundle id ${bundleId} but are signed differently: ${apps.map((a) => `${a.name} (${a.signer})`).join(', ')}. ` +
+  "MuxCode can't tell which one is meant, so it uses neither. Ask the user to quit the one that shouldn't be running.";
+/** An unsigned app that is not running: its code on disk need not be the code that will run (a fat binary's slices differ), and its
+ *  code is all that names it (TF 5.17 B-e). */
+export const unsignedNotRunning = (app: string): string =>
+  `${app} isn't signed by a developer, so MuxCode can only tell which app it is while it runs. Ask the user to open it, then call request_access again.`;
 export const appNever = (app: string, reason: NeverReason): string =>
   `${app} is never available to Claude (${NEVER_REASON_TEXT[reason]}). Don't try to work around this; ask the user to do this part.`;
 /** An app with no Dock presence (LSUIElement, LSBackgroundOnly, or running as an accessory): menu bar extras, agents and the system's

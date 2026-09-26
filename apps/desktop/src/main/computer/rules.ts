@@ -20,8 +20,9 @@ export const neverRuleMessage = (app: string, why: string): string => `${app} is
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/;
 const TEAM_ID = /^[A-Z0-9]{10}$/;
+const CDHASH = /^[0-9A-Fa-f]{40}$/;
 
-/** An AppRef from the renderer or the file, cleaned: a bundle id, a team (or null for Apple's own apps), a name. */
+/** An AppRef from the renderer or the file, cleaned: a bundle id, a team (or null for Apple's own apps and unsigned ones), a name. */
 export function cleanAppRef(v: unknown): AppRef | undefined {
   if (!isObj(v)) return undefined;
   if (typeof v.bundleId !== 'string' || !BUNDLE_ID.test(v.bundleId)) return undefined;
@@ -31,6 +32,8 @@ export function cleanAppRef(v: unknown): AppRef | undefined {
   const ref: AppRef = { bundleId: v.bundleId, teamId, name };
   if (typeof v.platform === 'boolean') ref.platform = v.platform;
   if (typeof v.signed === 'boolean') ref.signed = v.signed;
+  // The cdhash names an app that is neither Apple's nor a team's (@shared/computer appKey); a malformed one is dropped, not guessed.
+  if (teamId === null && ref.platform === false && typeof v.cdhash === 'string' && CDHASH.test(v.cdhash)) ref.cdhash = v.cdhash.toLowerCase();
   return ref;
 }
 

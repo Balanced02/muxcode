@@ -118,7 +118,7 @@ test('the card asks in MuxCode\'s own words; Allow viewing; the overlay and the 
   await expect.poll(() => computerRequests(w, 'keyWatch').map((r) => r.p.escape).at(-1)).toBe(false);
   const live = await liveComputer(page, sessionA.id);
   expect(live).toMatchObject({ phase: 'idle', holdsLock: false, grants: [{ app: { bundleId: 'com.apple.Preview' }, level: 'see', by: 'owner' }] });
-  expect(computerRequests(w, 'screenshot').at(-1)!.p).toMatchObject({ bundleIds: ['com.apple.Preview'] });
+  expect(computerRequests(w, 'screenshot').at(-1)!.p).toMatchObject({ apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }] });
   await shoot(page, w, '03-after');
 });
 

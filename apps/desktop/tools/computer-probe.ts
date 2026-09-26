@@ -97,8 +97,12 @@ report.icon = pngSize((await client.request('icon', { bundleId: 'com.apple.finde
 // The frontmost app's windows; Finder's when no app is in front (a locked or idle Mac).
 const front = apps.find((a) => a.active);
 const windowsOf = front?.bundleId ?? 'com.apple.finder';
-const plain = await client.request('windows', { bundleIds: [windowsOf], titles: false });
-const titled = await client.request('windows', { bundleIds: [windowsOf], titles: true });
+// The app as a grant names it: bundle id AND signer, which the helper checks against every window's owner.
+const frontApp = front ?? apps.find((a) => a.bundleId === 'com.apple.finder');
+const scope = [{ bundleId: windowsOf, teamId: frontApp?.platform ? null : frontApp?.teamId ?? null, platform: frontApp?.platform ?? true,
+  ...(frontApp && !frontApp.platform && !frontApp.teamId && frontApp.cdhash ? { cdhash: frontApp.cdhash } : {}) }];
+const plain = await client.request('windows', { apps: scope, titles: false });
+const titled = await client.request('windows', { apps: scope, titles: true });
 report.windows = {
   of: front ? 'the frontmost app' : 'Finder',
   count: plain.length,
@@ -107,7 +111,7 @@ report.windows = {
   onMainDisplay: plain.filter((w) => w.displayId === mainDisplay?.id).length,
 };
 await client.request('setOverlays', { windowIds: [], stopBar: null });
-await client.request('watch', { bundleIds: [windowsOf], maxHz: 4, owner: false });
+await client.request('watch', { apps: scope, maxHz: 4, owner: false });
 await new Promise((r) => setTimeout(r, 700));
 await client.request('unwatch', {});
 report.stop = await client.request('stop', {});

@@ -1,5 +1,6 @@
 // The computer control card (plan §6.2, Direction B sample b-approval): MuxCode's own card, raised by the muxcode-computer server when
-// Claude calls request_access (never by the CLI). The head names the app, the session, the account and "for this session only"; Claude's
+// Claude calls request_access (never by the CLI). The head names the app, then which app that is — its bundle id and who signed it —,
+// the session, the account and "for this session only"; Claude's
 // reason is labelled as Claude's words; a See / Click / Type & keys matrix chooses what Claude may do, preselecting what it asked for; the
 // warnings (finance, a shell, any file, an unsigned app) sit under the matrix; a locked line says what stays blocked whatever is chosen;
 // Allow names the chosen level. Presentational like PermissionCard: the container owns the chosen level, the keys and the answering.
@@ -9,7 +10,7 @@
 
 import { Check, Lock, Minus, ShieldAlert, TriangleAlert } from 'lucide-react';
 import { useId, type KeyboardEvent, type ReactNode } from 'react';
-import type { ComputerAccessRequest, ComputerLevel } from '@shared/computer';
+import { appSignerLabel, type ComputerAccessRequest, type ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import {
   ALLOW_LABEL, LEVEL_COLUMN, LEVEL_NAME, UNSIGNED_TEXT, cardFootnote, cardTitle, computerCardModel, type CardOption,
@@ -73,6 +74,10 @@ export function ComputerAccessCard({
           <AppIcon app={req.app} size={34} />
           <div className="min-w-0 flex-1">
             <div id={titleId} className="truncate text-[14.5px] font-semibold text-text">{cardTitle(req.asked, app)}</div>
+            {/* Which app this is, whatever it calls itself: a copy of Messages renamed "Build Preview" still reads com.apple.MobileSMS. */}
+            <div className="mt-px truncate font-mono text-[11px] text-text-3" data-testid="computer-card-identity">
+              {req.app.bundleId} · {appSignerLabel(req.app)}
+            </div>
             <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-text-2">
               {summary && <span className="truncate">{summary.conversation.title}</span>}
               {summary && <span aria-hidden>·</span>}

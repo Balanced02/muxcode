@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events';
 import { readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
-  appKey, appPolicy, levelAtLeast,
+  appKey, appPolicy, appSignerLabel, levelAtLeast,
   type AppPolicy, type AppRef, type ComputerAccessRequest, type ComputerApp, type ComputerAuditEntry, type ComputerGrant, type ComputerLevel,
   type ComputerPhase, type ComputerRule, type ComputerSessionState, type ComputerState, type ComputerTestCapture, type ComputerToolName,
   type HelperPhase, type NeverReason, type OverlayAppChip, type TccState, computerActionLabel,
@@ -29,13 +29,13 @@ import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
   CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, FINANCE_WARNING, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, NEVER_REASON_TEXT,
-  NOTHING_ALLOWED, NO_SCREEN_RECORDING, SCREENSHOT_RATE, alreadyAllowed, appAmbiguous, appNever, appNotRunning, denied, granted, noAnswer,
-  noWindow, noWindowOnDisplay, screenshotCaption, stopped, unknownDisplay,
+  NOTHING_ALLOWED, NO_SCREEN_RECORDING, SCREENSHOT_RATE, alreadyAllowed, appAmbiguous, appNever, appNotRunning, appSignersDiffer, denied,
+  granted, noAnswer, noWindow, noWindowOnDisplay, screenshotCaption, stopped, unknownDisplay, unsignedNotRunning,
 } from './messages';
 import { OFF_INPUT, OverlayManager, type ComputerUiBindings, type OverlayInput } from './overlay';
 import type { ComputerRules } from './rules';
 import { DoubleEsc } from './stopKey';
-import { VIEW_FEATURES, type HelperStatus, type HelperWindow, type Rect } from './wire';
+import { VIEW_FEATURES, type HelperAppIdentity, type HelperStatus, type HelperWindow, type Rect } from './wire';
 
 /** How long a card waits for the owner before the tool answers NO_ANSWER (under the CLI's 600 s tool timeout). */
 export const ASK_TIMEOUT_MS = 590_000;
@@ -122,8 +122,22 @@ interface SessionRec {
   usedActions: number;
 }
 
-type HelperApp = { pid: number; bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean; category: string | null;
-  active: boolean; hidden: boolean; bundlePath: string };
+type HelperApp = { pid: number; bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean; cdhash?: string | null;
+  category: string | null; active: boolean; hidden: boolean; bundlePath: string };
+
+/** An AppRef from what the helper reports. The cdhash is kept only for an app that is neither Apple's nor a team's: it is its name. */
+export function refOf(a: { bundleId: string; teamId: string | null; name: string; platform: boolean; signed: boolean; cdhash?: string | null }): AppRef {
+  return {
+    bundleId: a.bundleId, teamId: a.teamId, name: a.name, platform: a.platform, signed: a.signed,
+    ...(!a.platform && !a.teamId && a.cdhash ? { cdhash: a.cdhash.toLowerCase() } : {}),
+  };
+}
+
+/** What the helper checks every process against for a grant: its bundle id and its signer (wire.ts HelperAppIdentity). */
+export function identityOf(r: AppRef): HelperAppIdentity {
+  const platform = r.teamId === null && r.platform !== false;
+  return { bundleId: r.bundleId, teamId: platform ? null : r.teamId, platform, ...(!platform && !r.teamId && r.cdhash ? { cdhash: r.cdhash } : {}) };
+}
 
 const text = (t: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 const refusal = (r: GuardRefusal): McpToolResult => text(r.text, r.isError);
@@ -426,27 +440,32 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return (await this.client!.request('apps', {})) as HelperApp[];
   }
 
-  /** An app the model named: a bundle id (any case) or an exact name, among the running apps; a bundle id may name an installed one. */
+  /**
+   * An app the model named: a bundle id (any case) or an exact name, among the running apps; a bundle id may name an installed one.
+   * When running apps share the bundle id but not the signer (an impostor, or two builds of one app), neither is picked: a name or a
+   * bundle id could mean either, and the card would name one app while the owner thinks of the other (security review).
+   */
   private async resolve(arg: string, allowInstalled: boolean): Promise<{ app: TargetApp; running: boolean } | { error: string }> {
     const apps = await this.runningApps();
+    const pick = (a: HelperApp): TargetApp => ({ ref: refOf(a), category: a.category, signed: a.signed });
     const byId = apps.filter((a) => lower(a.bundleId) === lower(arg));
-    const pick = (a: HelperApp): TargetApp => ({
-      ref: { bundleId: a.bundleId, teamId: a.teamId, name: a.name, platform: a.platform, signed: a.signed }, category: a.category, signed: a.signed,
-    });
-    if (byId.length) return { app: pick(byId[0]!), running: true };
-    const byName = apps.filter((a) => lower(a.name) === lower(arg));
-    const ids = [...new Map(byName.map((a) => [a.bundleId, a])).values()];
+    const named = byId.length ? byId : apps.filter((a) => lower(a.name) === lower(arg));
+    const ids = [...new Map(named.map((a) => [lower(a.bundleId), a])).values()];
     if (ids.length > 1) return { error: appAmbiguous(arg, ids) };
-    if (ids.length === 1) return { app: pick(ids[0]!), running: true };
+    if (ids.length === 1) {
+      const bundleId = ids[0]!.bundleId;
+      const signers = [...new Map(apps.filter((a) => lower(a.bundleId) === lower(bundleId)).map((a) => [appKey(refOf(a)), a])).values()];
+      if (signers.length > 1) return { error: appSignersDiffer(bundleId, signers.map((a) => ({ name: a.name, signer: appSignerLabel(a) }))) };
+      return { app: pick(named[0]!), running: true };
+    }
     if (allowInstalled && /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(arg)) {
       try {
         const r = await this.client!.request('resolveApp', { bundleId: arg });
         if (r.installed) {
+          // Neither Apple's nor a team's: named by the cdhash of the code that runs, which a copy on disk cannot promise.
+          if (!r.running && !r.platform && !r.teamId) return { error: unsignedNotRunning(r.name) };
           return {
-            app: {
-              ref: { bundleId: r.bundleId, teamId: r.teamId, name: r.name, platform: r.platform, signed: r.signed }, category: r.category, signed: r.signed,
-              regular: typeof r.regular === 'boolean' ? r.regular : null,
-            },
+            app: { ref: refOf(r), category: r.category, signed: r.signed, regular: typeof r.regular === 'boolean' ? r.regular : null },
             running: r.running,
           };
         }
@@ -480,11 +499,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
     const seen = new Set<string>();
     const lines: string[] = [];
+    // A bundle id two signers share is listed once per signer, each saying who signed it: that is how the model tells them apart.
+    const signersOf = (id: string) => new Set(apps.filter((x) => lower(x.bundleId) === lower(id)).map((x) => appKey(refOf(x)))).size;
     for (const a of apps) {
-      if (seen.has(lower(a.bundleId))) continue;
-      seen.add(lower(a.bundleId));
+      const ref = refOf(a);
+      if (seen.has(appKey(ref))) continue;
+      seen.add(appKey(ref));
       const policy = appPolicy(a.bundleId, a.category, ownerNever);
-      const ref: AppRef = { bundleId: a.bundleId, teamId: a.teamId, name: a.name };
       const grant = rec.grants.get(appKey(ref));
       const rule = this.o.rules?.get(ref);
       let status: string;
@@ -493,8 +514,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       else if (rule?.mode === 'allow' && a.signed) status = `allowed by the user's rule (${rule.level}); call request_access to use it`;
       else if (policy.ceiling) status = `ask with request_access (a ${policy.ceiling.category === 'browser' ? 'browser' : 'terminal or IDE'}: up to ${policy.ceiling.level} unless the user allows more)`;
       else status = 'ask with request_access';
-      const notes = [policy.warning === 'finance' ? 'finance/trading app' : undefined, a.signed ? undefined : 'unsigned', a.active ? 'frontmost' : undefined]
-        .filter(Boolean);
+      const notes = [
+        policy.warning === 'finance' ? 'finance/trading app' : undefined, a.signed ? undefined : 'unsigned',
+        signersOf(a.bundleId) > 1 ? `signed by ${appSignerLabel(a)}, and another running app uses the same bundle id` : undefined,
+        a.active ? 'frontmost' : undefined,
+      ].filter(Boolean);
       lines.push(`${a.name} (${a.bundleId}) — ${status}${notes.length ? ` · ${notes.join(' · ')}` : ''}`);
     }
     this.touched(ctx, rec, 'list_apps', {});
@@ -521,22 +545,23 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   }
 
   private async listWindows(ctx: ComputerCallContext, rec: SessionRec, appArg: string | undefined): Promise<McpToolResult> {
-    let bundleIds: string[];
+    let scope: AppRef[];
     const names = new Map<string, string>();
     if (appArg) {
       const r = await this.resolve(appArg, false);
       if ('error' in r) return text(r.error, true);
       const refused = this.useApp(ctx, rec, 'list_windows', r.app);
       if (refused) return refused;
-      bundleIds = [r.app.ref.bundleId];
+      scope = [r.app.ref];
       names.set(lower(r.app.ref.bundleId), r.app.ref.name);
     } else {
       const seeable = this.seeable(rec);
       if (!seeable.length) return text(NOTHING_ALLOWED, true);
-      bundleIds = seeable.map((g) => g.app.bundleId);
+      scope = seeable.map((g) => g.app);
       for (const g of seeable) names.set(lower(g.app.bundleId), g.app.name);
     }
-    const windows = await this.client!.request('windows', { bundleIds, titles: this.tcc?.screenRecording === 'granted' });
+    // The helper lists a window only when its owner's bundle id AND signer are a granted app's (wire.ts HelperAppIdentity).
+    const windows = await this.client!.request('windows', { apps: scope.map(identityOf), titles: this.tcc?.screenRecording === 'granted' });
     const lines = windows.filter((w) => w.onScreen).map((w) => {
       const app = names.get(lower(w.bundleId ?? '')) ?? w.bundleId ?? 'an app';
       const title = w.title ? `“${w.title}”` : 'a window';
@@ -607,7 +632,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     rec.shotTimes = rec.shotTimes.filter((t) => now - t < 1_000);
     if (rec.shotTimes.length >= SCREENSHOTS_PER_SECOND) return text(SCREENSHOT_RATE, true);
 
-    let bundleIds: string[];
+    let scope: AppRef[];
     const names = new Map<string, string>();
     let named: TargetApp | undefined;
     if (appArg) {
@@ -616,16 +641,18 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       const refused = this.useApp(ctx, rec, 'screenshot', r.app);
       if (refused) return refused;
       named = r.app;
-      bundleIds = [r.app.ref.bundleId];
+      scope = [r.app.ref];
       names.set(lower(r.app.ref.bundleId), r.app.ref.name);
     } else {
       const seeable = this.seeable(rec);
       if (!seeable.length) return text(NOTHING_ALLOWED, true);
-      bundleIds = seeable.map((g) => g.app.bundleId);
+      scope = seeable.map((g) => g.app);
       for (const g of seeable) names.set(lower(g.app.bundleId), g.app.name);
     }
+    const apps = scope.map(identityOf);
+    const bundleIds = scope.map((a) => a.bundleId);
     const displays = await this.client!.request('displays', {});
-    const windows = (await this.client!.request('windows', { bundleIds, titles: false })).filter((w) => w.onScreen);
+    const windows = (await this.client!.request('windows', { apps, titles: false })).filter((w) => w.onScreen);
     let displayId: number;
     if (displayArg !== undefined) {
       if (!displays.some((d) => d.id === displayArg)) return text(unknownDisplay(displayArg, displays.map((d) => d.id)), true);
@@ -650,7 +677,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     rec.shotTimes.push(this.now());
     try {
       shot = await this.client!.request('screenshot', {
-        bundleIds, displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'jpeg', quality: 80, maxBytes: SHOT_MAX_BYTES, background: 'black',
+        apps, displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'jpeg', quality: 80, maxBytes: SHOT_MAX_BYTES, background: 'black',
       });
     } catch (e) {
       if (e instanceof HelperRequestError) {
@@ -673,8 +700,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const appsInShot = included.length ? included : [...names.values()];
     const label = appsInShot.join(', ');
     this.touched(ctx, rec, 'screenshot', { app: label }, true);
-    for (const id of bundleIds) {
-      const g = [...rec.grants.values()].find((x) => lower(x.app.bundleId) === lower(id));
+    for (const a of scope) {
+      const g = rec.grants.get(appKey(a));
       if (g) rec.used.set(appKey(g.app), { name: g.app.name, level: 'see' });
     }
     this.audit(ctx, {
@@ -897,16 +924,16 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   /** The outlines follow the subject's granted apps' windows (the helper's `windows` events, at most 10 a second, on change only). */
   private setWatch(rec: SessionRec | undefined): void {
     if (!this.overlay || !this.helperReady()) return;
-    const ids = rec ? [...rec.grants.values()].map((g) => g.app.bundleId).sort() : [];
-    const key = ids.join('\n');
+    const grants = rec ? [...rec.grants.values()].sort((a, b) => appKey(a.app).localeCompare(appKey(b.app))) : [];
+    const key = grants.map((g) => appKey(g.app)).join('\n');
     if (key === (this.watching ?? '')) return;
     this.watching = key || undefined;
-    if (!ids.length) {
+    if (!grants.length) {
       this.outline = [];
       void this.client!.request('unwatch', {}).catch(() => undefined);
       return;
     }
-    void this.client!.request('watch', { bundleIds: ids, maxHz: 10, owner: false }).catch(() => undefined);
+    void this.client!.request('watch', { apps: grants.map((g) => identityOf(g.app)), maxHz: 10, owner: false }).catch(() => undefined);
   }
 
   /** The helper's Esc watch is on exactly while the overlay shows (owner decision 4: two Esc stop; one Esc still reaches the app). */
@@ -982,18 +1009,20 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (!app) throw new Error(appNotRunning(wanted || 'an app'));
     const policy = appPolicy(app.bundleId, app.category, ownerNever);
     if (policy.never) throw new Error(appNever(app.name, policy.never));
-    const windows = (await this.client!.request('windows', { bundleIds: [app.bundleId], titles: false })).filter((w) => w.onScreen);
+    const ref = refOf(app);
+    const scope = [identityOf(ref)];
+    const windows = (await this.client!.request('windows', { apps: scope, titles: false })).filter((w) => w.onScreen);
     if (!windows.length) throw new Error(noWindow(app.name));
     const displayId = windows[0]!.displayId;
     const displays = await this.client!.request('displays', {});
     const display = displays.find((d) => d.id === displayId);
     const shot = await this.client!.request('screenshot', {
-      bundleIds: [app.bundleId], displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'png', background: 'clear',
+      apps: scope, displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'png', background: 'clear',
     });
     this.o.audit?.append({ app: { bundleId: app.bundleId, teamId: app.teamId, name: app.name }, outcome: 'screenshot', detail: 'setup test screenshot', sha256: shot.sha256 });
     return {
       dataUrl: `data:${shot.mediaType};base64,${shot.data}`, width: shot.width, height: shot.height,
-      app: { bundleId: app.bundleId, teamId: app.teamId, name: app.name, platform: app.platform, signed: app.signed },
+      app: ref,
       display: { w: display?.frame.w ?? 0, h: display?.frame.h ?? 0 },
     };
   }
@@ -1014,7 +1043,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const start = (this.o.setupDone?.() ?? false) || (this.o.enabled?.() ?? false);
     if (start ? await this.ensureHelperForSetup() : this.helperReady()) {
       for (const a of await this.runningApps()) {
-        const ref: AppRef = { bundleId: a.bundleId, teamId: a.teamId, name: a.name, platform: a.platform, signed: a.signed };
+        const ref = refOf(a);
         if (out.has(appKey(ref))) continue;
         const rule = rules.find((r) => appKey(r.app) === appKey(ref));
         out.set(appKey(ref), { app: ref, running: true, active: a.active, policy: appPolicy(a.bundleId, a.category, ownerNever), ...(rule ? { rule } : {}) });

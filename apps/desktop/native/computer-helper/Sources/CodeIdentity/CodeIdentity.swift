@@ -27,17 +27,43 @@ public struct SigningInfo: Sendable {
   public var adhoc: Bool { flags & csAdhocFlag != 0 }
 }
 
-/// Who signed an app, as the computer tools name it (@shared/computer AppRef): its team, whether it is Apple's own, whether its
-/// signature is a real one.
+/// Who signed an app, as the computer tools name it (@shared/computer AppRef): Apple, a team, or neither. Read from the code's own
+/// signature and checked, never taken from what the code says about itself: a team counts only when an Apple-issued certificate for
+/// it (or a Mac App Store signature) backs it (PeerRules.appTeamRequirement). An ad-hoc or self-signed copy of any app — which can
+/// write any team, or none, into its code directory — is "neither", named by its cdhash, so it never passes for Apple's own app or for
+/// the team it claims (security review of Phase B).
 public struct AppSignature: Equatable, Sendable {
-  /// nil for Apple's platform apps (and for unsigned or ad-hoc code, which has no team).
+  /// The verified team; nil for Apple's platform apps and for code that is neither.
   public let teamId: String?
   /// Satisfies `anchor apple`: shipped by Apple.
   public let platform: Bool
-  /// A valid signature that is not ad hoc, or platform.
+  /// Platform, or a verified team.
   public let signed: Bool
+  /// The code directory hash (lowercase hex), when the code has one.
+  public let cdhash: String?
 
-  public static let unsigned = AppSignature(teamId: nil, platform: false, signed: false)
+  public init(teamId: String?, platform: Bool, signed: Bool, cdhash: String?) {
+    self.teamId = teamId
+    self.platform = platform
+    self.signed = signed
+    self.cdhash = cdhash?.lowercased()
+  }
+
+  /// What the helper compares with a request's AppScope.
+  public var signer: Signer {
+    if platform { return .apple }
+    if let teamId { return .team(teamId) }
+    return .unsigned(cdhash: cdhash)
+  }
+
+  public static let unsigned = AppSignature(teamId: nil, platform: false, signed: false, cdhash: nil)
+
+  /// From what a signature satisfies: Apple's anchor, else the verified team, else neither.
+  static func judged(info: SigningInfo, platform: Bool, teamVerified: Bool) -> AppSignature {
+    if platform { return AppSignature(teamId: nil, platform: true, signed: true, cdhash: info.cdhash) }
+    if teamVerified, let team = info.teamID { return AppSignature(teamId: team, platform: false, signed: true, cdhash: info.cdhash) }
+    return AppSignature(teamId: nil, platform: false, signed: false, cdhash: info.cdhash)
+  }
 }
 
 public enum CodeIdentity {
@@ -103,9 +129,16 @@ public enum CodeIdentity {
   /// The signature of a running app.
   public static func signature(of code: SecCode) -> AppSignature {
     guard let info = info(of: code) else { return .unsigned }
-    if check(code, requirement: "anchor apple") == errSecSuccess { return AppSignature(teamId: nil, platform: true, signed: true) }
-    let valid = SecCodeCheckValidity(code, [], nil) == errSecSuccess
-    return AppSignature(teamId: info.teamID, platform: false, signed: valid && !info.adhoc && info.identifier != nil)
+    let platform = check(code, requirement: "anchor apple") == errSecSuccess
+    let team = platform ? false : info.teamID.flatMap(PeerRules.appTeamRequirement(team:)).map { check(code, requirement: $0) == errSecSuccess } ?? false
+    return .judged(info: info, platform: platform, teamVerified: team)
+  }
+
+  /// The signer of a running process by pid, for the scope of a `windows`, `watch` or `screenshot` request; nil when its code cannot
+  /// be read (then it is in no scope). A pid can be reused, so this is asked at the moment of listing or capturing, never cached.
+  public static func signer(pid: pid_t) -> Signer? {
+    guard let code = guest(pid: pid), info(of: code) != nil else { return nil }
+    return signature(of: code).signer
   }
 
   /// The signature of an app on disk that may not be running. Only the signature and its certificates are checked, not every
@@ -115,13 +148,14 @@ public enum CodeIdentity {
     guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess, let staticCode,
           let info = info(ofStatic: staticCode) else { return .unsigned }
     let flags = SecCSFlags(rawValue: kSecCSDoNotValidateResources | kSecCSDoNotValidateExecutable)
-    var apple: SecRequirement?
-    if SecRequirementCreateWithString("anchor apple" as CFString, [], &apple) == errSecSuccess, let apple,
-       SecStaticCodeCheckValidity(staticCode, flags, apple) == errSecSuccess {
-      return AppSignature(teamId: nil, platform: true, signed: true)
+    func satisfies(_ text: String) -> Bool {
+      var requirement: SecRequirement?
+      guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
+      return SecStaticCodeCheckValidity(staticCode, flags, requirement) == errSecSuccess
     }
-    let valid = SecStaticCodeCheckValidity(staticCode, flags, nil) == errSecSuccess
-    return AppSignature(teamId: info.teamID, platform: false, signed: valid && !info.adhoc && info.identifier != nil)
+    let platform = satisfies("anchor apple")
+    let team = platform ? false : info.teamID.flatMap(PeerRules.appTeamRequirement(team:)).map(satisfies) ?? false
+    return .judged(info: info, platform: platform, teamVerified: team)
   }
 
   /// This process's own signing identity (its team is what both sides compare, and is never printed).

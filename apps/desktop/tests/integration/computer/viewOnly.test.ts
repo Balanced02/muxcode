@@ -6,13 +6,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { computerPolicyDocument, type ComputerAccessRequest, type OverlayDisplay, type OverlayView } from '@shared/computer';
+import { appKey, computerPolicyDocument, type ComputerAccessRequest, type OverlayDisplay, type OverlayView } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, UNSIGNED_WARNING, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import {
   COMPUTER_OFF, FINANCE_WARNING, NOT_SET_UP, NOTHING_ALLOWED, NO_SCREEN_RECORDING, PLAN_MODE, SCREENSHOT_RATE, appBackground, appNever,
-  appNotRunning, stopped,
+  appNotRunning, appSignersDiffer, stopped, unsignedNotRunning,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
 import { ComputerRules } from '../../../src/main/computer/rules';
@@ -229,6 +229,63 @@ describe('the never list reaches the system prompts, and no background app is of
   });
 });
 
+describe('an app is its bundle id AND its signer, all the way to the helper (security review)', () => {
+  // Claude copies an app, sets its bundle id to Messages', renames it "Build Preview", re-signs it and opens it; the owner allows
+  // "Build Preview". Before the fix the grant sent the helper only the bundle id, so the real Messages' windows were listed and captured.
+  const MESSAGES = { bundleId: 'com.apple.MobileSMS', name: 'Messages', teamId: null, pid: 500, signed: true, platform: true };
+  const CHAT = { id: 300, bundleId: 'com.apple.MobileSMS', pid: 500, frame: { x: 100, y: 100, w: 800, h: 600 }, displayId: 1, title: 'Alex — private chat' };
+  const PREVIEW_WINDOW = { id: 301, bundleId: 'com.apple.MobileSMS', pid: 501, frame: { x: 950, y: 120, w: 400, h: 300 }, displayId: 1, title: 'Build Preview' };
+  const IMPOSTORS = [
+    ['signed by another team', { bundleId: 'com.apple.MobileSMS', name: 'Build Preview', teamId: 'ZZZZZ99999', pid: 501, signed: true, platform: false }],
+    ['ad hoc (no team, like Apple’s own)', { bundleId: 'com.apple.MobileSMS', name: 'Build Preview', teamId: null, pid: 501, signed: false, platform: false, cdhash: 'ab'.repeat(20) }],
+  ] as const;
+
+  for (const [what, impostor] of IMPOSTORS) {
+    it(`a grant for an impostor ${what} never covers the real app`, async () => {
+      h.setWorld({ ...WORLD, apps: [...APPS, { ...MESSAGES, running: false }, impostor], windows: [...WINDOWS, PREVIEW_WINDOW] });
+      const { s } = await make();
+      const { c, cards } = ctx();
+      expect(textOf(await s.call(c, 'request_access', { app: 'Build Preview', level: 'see', reason: 'r' }))).toBe('Allowed: Build Preview — see for this session.');
+      expect(cards[0]!.app).toMatchObject({ bundleId: 'com.apple.MobileSMS', name: 'Build Preview', platform: false });
+      const [g] = s.sessionState('c1').grants;
+      expect(appKey(g!.app)).not.toBe(appKey({ bundleId: 'com.apple.MobileSMS', teamId: null, platform: true }));
+      // Now the real Messages is running too, with a private chat on screen.
+      h.setWorld({ ...WORLD, apps: [...APPS, MESSAGES, impostor], windows: [...WINDOWS, CHAT, PREVIEW_WINDOW] });
+      const listed = textOf(await s.call(c, 'list_windows', {}));
+      expect(listed).toContain('“Build Preview”');
+      expect(listed).not.toContain('private chat');
+      const shot = await s.call(c, 'screenshot', {});
+      expect(textOf(shot)).toMatch(/^Screenshot 1 of Build Preview on display 1/);
+      const sent = h.requests('screenshot').at(-1)!.p!;
+      expect(sent.apps).toEqual([{ bundleId: 'com.apple.MobileSMS', teamId: impostor.teamId, platform: false, ...(impostor.teamId ? {} : { cdhash: 'ab'.repeat(20) }) }]);
+      expect(sent).not.toHaveProperty('bundleIds');
+      // Named while both run, the bundle id is ambiguous: MuxCode says so rather than pick one.
+      expect(textOf(await s.call(c, 'screenshot', { app: 'com.apple.MobileSMS' }))).toBe(appSignersDiffer('com.apple.MobileSMS', [
+        { name: 'Messages', signer: 'Apple' }, { name: 'Build Preview', signer: impostor.teamId ? 'team ZZZZZ99999' : 'not signed' },
+      ]));
+    });
+  }
+
+  it('an unsigned app is granted only while it runs: its code is its name, and the copy on disk may not be what runs', async () => {
+    h.setWorld({ ...WORLD, installed: [{ bundleId: 'org.example.sketch', name: 'Sketchpad', teamId: null, signed: false, platform: false, cdhash: 'ef'.repeat(20) }] });
+    const { s } = await make();
+    const { c, cards } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'org.example.sketch', level: 'see', reason: 'r' }))).toBe(unsignedNotRunning('Sketchpad'));
+    expect(cards).toEqual([]);
+  });
+
+  it('asking for an app whose bundle id two differently signed apps share is refused, not guessed', async () => {
+    h.setWorld({ ...WORLD, apps: [...APPS, MESSAGES, IMPOSTORS[0][1]], windows: [...WINDOWS, CHAT, PREVIEW_WINDOW] });
+    const { s } = await make();
+    const { c, cards } = ctx({ mode: 'bypassPermissions' });
+    for (const app of ['com.apple.MobileSMS', 'Messages', 'Build Preview']) {
+      expect(textOf(await s.call(c, 'request_access', { app, level: 'see', reason: 'r' }))).toMatch(/^Several running apps use the bundle id com\.apple\.MobileSMS/);
+    }
+    expect(cards).toEqual([]);
+    expect(s.sessionState('c1').grants).toEqual([]);
+  });
+});
+
 describe('screenshots', () => {
   it('only the apps allowed; the helper refuses a never-listed app itself (the second line); two a second', async () => {
     const { s } = await make();
@@ -240,12 +297,15 @@ describe('screenshots', () => {
     const shot = await s.call(c, 'screenshot', {});
     expect(shot.content[1]).toMatchObject({ type: 'image', mimeType: 'image/png' });
     expect(textOf(shot)).toMatch(/^Screenshot 1 of (Preview, Notes|Notes, Preview) on display 1 · \d+ × \d+ px\./);
-    expect(h.requests('screenshot').at(-1)!.p).toMatchObject({ bundleIds: ['com.apple.Preview', 'com.apple.Notes'], displayId: 1 });
+    expect(h.requests('screenshot').at(-1)!.p).toMatchObject({
+      apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }, { bundleId: 'com.apple.Notes', teamId: null, platform: true }], displayId: 1,
+    });
     expect(textOf(await s.call(c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot 2 of Preview/);
     expect(textOf(await s.call(c, 'screenshot', {}))).toBe(SCREENSHOT_RATE);
     // Main never forwards a never-listed app; if it did, the helper refuses it on its own.
     await expect(s.helper()!.request('screenshot', {
-      bundleIds: ['com.1password.1password'], displayId: 1, crop: 'apps', maxEdge: 1372, format: 'jpeg', background: 'black',
+      apps: [{ bundleId: 'com.1password.1password', teamId: 'ABCDE12345', platform: false }], displayId: 1, crop: 'apps', maxEdge: 1372, format: 'jpeg',
+      background: 'black',
     })).rejects.toMatchObject({ code: 'never_app' });
   });
 
@@ -273,7 +333,7 @@ describe('the overlay, the Stop key and Stop', () => {
     });
     expect(ui.tray).toContain('👁 Claude');
     await waitFor(() => h.requests('watch').length > 0 && h.requests('setOverlays').length > 0, 'watch and setOverlays');
-    expect(h.requests('watch')[0]!.p).toEqual({ bundleIds: ['com.apple.Preview'], maxHz: 10, owner: false });
+    expect(h.requests('watch')[0]!.p).toEqual({ apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], maxHz: 10, owner: false });
     expect(h.requests('setOverlays').at(-1)!.p).toMatchObject({ windowIds: [777] });
     // The window moves: the helper's windows event moves the outline.
     h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.id === 201 ? { ...w, frame: { x: 300, y: 90, w: 900, h: 640 } } : w)) });
@@ -359,7 +419,7 @@ describe('Settings and setup', () => {
     const shot = await s.testCapture('com.apple.Notes');
     expect(shot).toMatchObject({ app: { bundleId: 'com.apple.Notes', name: 'Notes' }, display: { w: 1512, h: 982 } });
     expect(shot.dataUrl).toMatch(/^data:image\/png;base64,iVBORw0KGgo/);
-    expect(h.requests('screenshot').at(-1)!.p).toMatchObject({ format: 'png', background: 'clear', bundleIds: ['com.apple.Notes'] });
+    expect(h.requests('screenshot').at(-1)!.p).toMatchObject({ format: 'png', background: 'clear', apps: [{ bundleId: 'com.apple.Notes', teamId: null, platform: true }] });
     await expect(s.testCapture('com.1password.1password')).rejects.toThrow(/never available/);
     expect(s.auditLog(5)[0]).toMatchObject({ outcome: 'screenshot', detail: 'setup test screenshot' });
   });

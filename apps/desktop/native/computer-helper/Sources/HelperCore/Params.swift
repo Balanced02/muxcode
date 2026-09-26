@@ -45,6 +45,91 @@ public func jsonRect(_ value: Any?) -> CGRect? {
 
 private func bad(_ message: String) -> HelperFailure { HelperFailure(.badRequest, message) }
 
+// MARK: which apps a request may see
+
+/// Who signed an app, as main's grants name it (@shared/computer appKey) and as the helper reads it from a running process's own
+/// signature (CodeIdentity), never from anything the app says about itself: Apple's platform code, a team verified against an
+/// Apple-issued certificate (or a Mac App Store signature), or neither — then the code directory hash, the only thing that tells one
+/// such app from another.
+public enum Signer: Equatable, Hashable, Sendable {
+  case apple
+  case team(String)
+  case unsigned(cdhash: String?)
+}
+
+/// An app a request names: its bundle id AND its signer (wire.ts HelperAppIdentity `{bundleId, teamId, platform, cdhash?}`).
+public struct AppIdentity: Equatable, Sendable {
+  public let bundleId: String
+  public let signer: Signer
+
+  public init(bundleId: String, signer: Signer) {
+    self.bundleId = bundleId
+    self.signer = signer
+  }
+
+  static func parse(_ value: Any?) -> AppIdentity? {
+    guard let o = value as? [String: Any], let id = o["bundleId"] as? String, !id.isEmpty, id.count <= 255,
+          let platform = jsonBool(o["platform"]) else { return nil }
+    let team: String?
+    switch o["teamId"] {
+    case nil, is NSNull: team = nil
+    case let t as String where PeerRules.isTeamID(t): team = t
+    default: return nil
+    }
+    var cdhash: String?
+    if let raw = o["cdhash"], !(raw is NSNull) {
+      guard let h = raw as? String, PeerRules.isCDHash(h) else { return nil }
+      cdhash = h.lowercased()
+    }
+    if platform {
+      guard team == nil, cdhash == nil else { return nil }   // Apple's own code has no team, and a cdhash would name a build
+      return AppIdentity(bundleId: id, signer: .apple)
+    }
+    if let team {
+      guard cdhash == nil else { return nil }
+      return AppIdentity(bundleId: id, signer: .team(team))
+    }
+    return AppIdentity(bundleId: id, signer: .unsigned(cdhash: cdhash))
+  }
+}
+
+/// The apps a `windows`, `watch` or `screenshot` request may see. A process counts only when its bundle id (any case) AND its signer
+/// match one entry: a grant for "Build Preview" signed ad hoc under Messages' bundle id never shows the real Messages.
+public struct AppScope: Equatable, Sendable {
+  public let apps: [AppIdentity]
+
+  public init(_ apps: [AppIdentity]) {
+    self.apps = apps
+  }
+
+  /// The bundle ids as main wrote them (the never check names them).
+  public var bundleIds: [String] { apps.map(\.bundleId) }
+
+  /// Whether any entry has this bundle id: the cheap test before a process's signature is read.
+  public func names(bundleId: String) -> Bool {
+    let id = bundleId.lowercased()
+    return apps.contains { $0.bundleId.lowercased() == id }
+  }
+
+  /// Whether a process with this bundle id and signer is in scope. An unknown signer (the code could not be read) never is.
+  public func admits(bundleId: String, signer: Signer?) -> Bool {
+    guard let signer else { return false }
+    let id = bundleId.lowercased()
+    return apps.contains { $0.bundleId.lowercased() == id && $0.signer == signer }
+  }
+
+  /// `apps` from a request: a list of identities; anything malformed is nil (bad_request), never guessed.
+  public static func parse(_ value: Any?) -> AppScope? {
+    guard let list = value as? [Any] else { return nil }
+    var out: [AppIdentity] = []
+    for item in list {
+      guard let identity = AppIdentity.parse(item) else { return nil }
+      out.append(identity)
+    }
+    return AppScope(out)
+  }
+}
+
 private func requiredBundleId(_ p: [String: Any], method: String) -> Result<String, HelperFailure> {
   guard let id = p["bundleId"] as? String, !id.isEmpty, id.count <= 255 else { return .failure(bad("\(method) needs a bundleId.")) }
   return .success(id)
@@ -73,19 +158,23 @@ public struct IconParams: Equatable, Sendable {
 }
 
 public struct WindowsParams: Equatable, Sendable {
-  public let bundleIds: [String]
+  public let scope: AppScope
   public let titles: Bool
 
   public static func parse(_ p: [String: Any]) -> Result<WindowsParams, HelperFailure> {
-    guard let ids = jsonBundleIds(p["bundleIds"]) else { return .failure(bad("windows needs bundleIds, a list of bundle ids.")) }
+    guard let scope = AppScope.parse(p["apps"]) else { return .failure(bad(appsMessage("windows"))) }
     if p["titles"] != nil && jsonBool(p["titles"]) == nil { return .failure(bad("windows' titles is true or false.")) }
-    return .success(WindowsParams(bundleIds: ids, titles: jsonBool(p["titles"]) ?? false))
+    return .success(WindowsParams(scope: scope, titles: jsonBool(p["titles"]) ?? false))
   }
+}
+
+func appsMessage(_ method: String) -> String {
+  "\(method) needs apps, a list of {bundleId, teamId, platform, cdhash?}."
 }
 
 public struct WatchParams: Equatable, Sendable {
   public static let minHz = 1.0, maxHz = 10.0, defaultHz = 4.0
-  public let bundleIds: [String]
+  public let scope: AppScope
   public let hz: Double
 
   /// The poll interval in seconds.
@@ -93,10 +182,10 @@ public struct WatchParams: Equatable, Sendable {
 
   /// `owner` (the owner-activity events) is Phase C's and is ignored here.
   public static func parse(_ p: [String: Any]) -> Result<WatchParams, HelperFailure> {
-    guard let ids = jsonBundleIds(p["bundleIds"]) else { return .failure(bad("watch needs bundleIds, a list of bundle ids.")) }
+    guard let scope = AppScope.parse(p["apps"]) else { return .failure(bad(appsMessage("watch"))) }
     if p["maxHz"] != nil && jsonNumber(p["maxHz"]) == nil { return .failure(bad("watch's maxHz is a number.")) }
     let hz = jsonNumber(p["maxHz"]) ?? defaultHz
-    return .success(WatchParams(bundleIds: ids, hz: min(max(hz, minHz), maxHz)))
+    return .success(WatchParams(scope: scope, hz: min(max(hz, minHz), maxHz)))
   }
 }
 
@@ -163,7 +252,7 @@ public struct ScreenshotParams: Equatable, Sendable {
   public static let qualityFloor = 60
   public static let minEdge = 16, maxEdgeLimit = 8192
 
-  public let bundleIds: [String]
+  public let scope: AppScope
   public let displayId: UInt32
   public let crop: Crop
   public let maxEdge: Int
@@ -173,8 +262,8 @@ public struct ScreenshotParams: Equatable, Sendable {
   public let background: Background
 
   public static func parse(_ p: [String: Any]) -> Result<ScreenshotParams, HelperFailure> {
-    guard let ids = jsonBundleIds(p["bundleIds"]) else { return .failure(bad("screenshot needs bundleIds, a list of bundle ids.")) }
-    guard !ids.isEmpty else { return .failure(bad("screenshot needs at least one app.")) }
+    guard let scope = AppScope.parse(p["apps"]) else { return .failure(bad(appsMessage("screenshot"))) }
+    guard !scope.apps.isEmpty else { return .failure(bad("screenshot needs at least one app.")) }
     guard let display = jsonUInt32(p["displayId"]) else { return .failure(bad("screenshot needs a displayId.")) }
     guard let cropRaw = p["crop"] as? String, let crop = Crop(rawValue: cropRaw) else { return .failure(bad("screenshot's crop is apps or display.")) }
     guard let edge = jsonNumber(p["maxEdge"]), edge >= 1 else { return .failure(bad("screenshot needs a maxEdge in pixels.")) }
@@ -193,7 +282,7 @@ public struct ScreenshotParams: Equatable, Sendable {
       background = .black
     }
     return .success(ScreenshotParams(
-      bundleIds: ids, displayId: display, crop: crop, maxEdge: min(max(Int(edge), minEdge), maxEdgeLimit), format: format,
+      scope: scope, displayId: display, crop: crop, maxEdge: min(max(Int(edge), minEdge), maxEdgeLimit), format: format,
       quality: min(max(quality, 1), 100), maxBytes: maxBytes, background: background
     ))
   }
@@ -218,7 +307,7 @@ public struct ScreenshotParams: Equatable, Sendable {
 /// without ever reaching the capture calls that could raise a prompt.
 public func screenshotRefusal(_ p: ScreenshotParams, policy: Policy?, screenRecording: Bool) -> HelperFailure? {
   guard let policy else { return HelperFailure(.internalError, Policy.missingMessage) }
-  if let (id, reason) = policy.firstNeverListed(p.bundleIds) {
+  if let (id, reason) = policy.firstNeverListed(p.scope.bundleIds) {
     return HelperFailure(.neverApp, Policy.neverAppMessage(bundleId: id, reason: reason))
   }
   if !screenRecording { return HelperFailure(.noScreenRecording, noScreenRecordingMessage) }

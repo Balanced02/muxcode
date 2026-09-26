@@ -14,6 +14,13 @@ final class PeerRulesTests: XCTestCase {
     XCTAssertEqual(PeerRules.devPeerRequirement(cdhash: String(repeating: "AB", count: 20)), "cdhash H\"\(String(repeating: "ab", count: 20))\"")
   }
 
+  func testAnAppsTeamIsTrueOnlyUnderAnAppleIssuedCertificate() {
+    XCTAssertEqual(PeerRules.appTeamRequirement(team: team),
+                   #"anchor apple generic and (certificate leaf[subject.OU] = "ABCDE12345" or certificate leaf[field.1.2.840.113635.100.6.1.9] exists)"#)
+    XCTAssertNil(PeerRules.appTeamRequirement(team: #"X" or anchor trusted"#))
+    XCTAssertNil(PeerRules.appTeamRequirement(team: ""))
+  }
+
   func testNothingCanBeInjectedIntoARequirement() {
     XCTAssertNil(PeerRules.releasePeerRequirement(team: #"X" or anchor apple"#))
     XCTAssertNil(PeerRules.releasePeerRequirement(team: "abcde12345"))   // team ids are upper case

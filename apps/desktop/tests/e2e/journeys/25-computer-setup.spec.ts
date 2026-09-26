@@ -93,7 +93,7 @@ test('step 3: a test screenshot of exactly one app, then Finish turns computer c
   await expect(shot).toHaveAttribute('src', /^data:image\/png;base64,/, { timeout: 15_000 });
   const capture = computerRequests(w, 'screenshot').at(-1)!;
   expect(capture.p).toMatchObject({ crop: 'apps', format: 'png', background: 'clear' });
-  expect(capture.p.bundleIds).toHaveLength(1);
+  expect(capture.p.apps).toHaveLength(1);   // one app, named by bundle id AND signer
   await expect(page.getByTestId('computer-setup')).toContainText(/Only .+ window/);
   await expect(page.getByTestId('computer-setup')).toContainText(/Scaled to \d+ × \d+/);
   await shoot(page, w, '06-test-screenshot');
