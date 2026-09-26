@@ -12,6 +12,7 @@
 // FileWriteOutput, BashOutput, WebFetchOutput); every field is read leniently and text fallbacks cover transcripts without them.
 
 import { BROWSER_MCP_SERVER, isAgentBrowserTool } from '../browser';
+import { COMPUTER_MCP_SERVER, computerTarget, computerToolName, isComputerTool } from '../computer';
 import type { ChatItem } from '../chat';
 import { CHROME_MCP_SERVER, isChromeTool } from '../chrome';
 import { plural } from '../format';
@@ -62,6 +63,7 @@ export function toolVerb(item: ToolItem): string {
   if (item.name === 'AskUserQuestion') return 'Question';
   if (isChromeTool(item.name)) return 'Chrome';
   if (isAgentBrowserTool(item.name)) return 'Browser';
+  if (isComputerTool(item.name) && computerToolName(item.name)) return 'Computer';
   const mcp = parseMcpName(item.name);
   return mcp ? mcp.server : item.name;
 }
@@ -112,6 +114,7 @@ export function toolTarget(item: ToolItem, cwd?: string): string {
       const mcp = parseMcpName(item.name);
       if (mcp?.server === CHROME_MCP_SERVER) return chromeTarget(mcp.tool, i);
       if (mcp?.server === BROWSER_MCP_SERVER) return agentBrowserTarget(mcp.tool, i);
+      if (mcp?.server === COMPUTER_MCP_SERVER && computerToolName(item.name)) return computerTarget(item.name, i, item.result?.text);
       const firstArg = Object.values(i).find((v) => typeof v === 'string' || typeof v === 'number');
       const arg = firstArg === undefined ? '' : oneLine(String(firstArg));
       if (mcp) return arg ? `${mcp.tool}  ${arg}` : mcp.tool;
@@ -203,7 +206,7 @@ export function toolMeta(item: ToolItem, o: ToolMetaOptions = {}): ToolMeta {
       // Images an MCP tool returned: Claude in Chrome's (TF 5.13) and the agent browser's (TF 5.14) are screenshots.
       const images = item.result?.images?.length ?? 0;
       if (images === 0) return {};
-      const screenshots = isChromeTool(item.name) || isAgentBrowserTool(item.name);
+      const screenshots = isChromeTool(item.name) || isAgentBrowserTool(item.name) || isComputerTool(item.name);
       return { text: screenshots ? (images === 1 ? 'screenshot' : `${images} screenshots`) : plural(images, 'image') };
     }
   }

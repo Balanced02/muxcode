@@ -223,7 +223,7 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<ActivityEntry>().toEqualTypeOf<{
       id: string; ts: number;
       kind: 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created' | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran'
-        | 'device_paired' | 'device_allowed' | 'device_revoked';
+        | 'device_paired' | 'device_allowed' | 'device_revoked' | 'computer_used';
       text: string; projectId?: string; conversationId?: string; accountId?: string }>();
     expectTypeOf<GitStatus>().toEqualTypeOf<{ isRepo: boolean; root?: string; branch?: string; head?: string; upstream?: string; ahead: number; behind: number;
       files: { path: string; oldPath?: string; status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?'; staged: boolean; unstaged: boolean; additions: number; deletions: number; binary?: boolean }[];
@@ -262,7 +262,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 39, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 4, storage: 3, remote: 7 });
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 40, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 4, storage: 3, remote: 7, computer: 13 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -727,10 +727,10 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<Conversations.ConversationsFile>().toEqualTypeOf<{ version: 1; conversations: Conversation[] }>();
     expectTypeOf<Conversations.ProjectPatch>().toEqualTypeOf<ProjectPatch>();
     expectTypeOf<Conversations.ConversationPatch>().toEqualTypeOf<
-      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId'>>>();
+      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId' | 'computer'>>>();
     expectTypeOf<Conversations.NewConversationInput>().toEqualTypeOf<{ projectId: string; cwd?: string; title?: string;
       model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
-      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean; browserProfileId?: string; routineId?: string }>();
+      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean; browserProfileId?: string; computer?: boolean; routineId?: string }>();
     expectTypeOf<Conversations.NewSegmentInput>().toEqualTypeOf<Omit<Segment, 'id' | 'index'>>();
     expectTypeOf<Conversations.ConversationStoreOptions>().toEqualTypeOf<{ dir: string; debounceMs?: number; now?: () => number; newId?: () => string;
       realpath?: (p: string) => Promise<string> }>();
@@ -785,7 +785,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       onInitialize?: (accountId: string, init: InitializeResponse) => void;
       projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
       toolImages?: Reducer.ToolImageSink;
-      browser?: Sessions.SessionBrowserHost }>();
+      browser?: Sessions.SessionBrowserHost;
+      computer?: Sessions.SessionComputerHost }>();
     expectTypeOf<Sessions.SessionBrowserHost>().toEqualTypeOf<{
       hasProfile(profileId: string): boolean;
       tools(): McpServer.McpTool[];
@@ -817,7 +818,11 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['setBrowserProfile']>().toEqualTypeOf<(conversationId: string, profileId: string | null) => Promise<void>>();
     expectTypeOf<M['releaseBrowser']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['setPermissionMode']>().toEqualTypeOf<(conversationId: string, mode: PermissionMode) => Promise<void>>();
-    expectTypeOf<M['respondPermission']>().toEqualTypeOf<(conversationId: string, requestId: string, decision: Sessions.PermissionDecision) => Promise<void>>();
+    expectTypeOf<M['respondPermission']>().toEqualTypeOf<(conversationId: string, requestId: string, decision: Sessions.PermissionDecision,
+      opts?: Sessions.PermissionAnswerOptions) => Promise<void>>();
+    expectTypeOf<Sessions.PermissionAnswerOptions>().toEqualTypeOf<{ owner?: string }>();
+    expectTypeOf<M['setComputer']>().toEqualTypeOf<(conversationId: string, on: boolean) => Promise<void>>();
+    expectTypeOf<M['setComputerState']>().toEqualTypeOf<(conversationId: string, state: SharedComputer.ComputerSessionState | undefined) => void>();
     expectTypeOf<M['previewSwitch']>().toEqualTypeOf<(conversationId: string, toAccountId: string) => Promise<SwitchPreview>>();
     expectTypeOf<M['handoffPreview']>().toEqualTypeOf<(conversationId: string, toAccountId: string) => Promise<HandoffPreview>>();
     expectTypeOf<M['regenerateHandoffSummary']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }) => Promise<HandoffPackage>>();
@@ -1204,13 +1209,13 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
   });
 });
 
-describe('ARCHITECTURE §5.21 computer control (Phase A: the helper, the channel, the contracts)', () => {
+describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the channel, the guard, the IPC)', () => {
   it('matches', () => {
     type C = typeof SharedComputer;
     expectTypeOf<C['COMPUTER_MCP_SERVER']>().toEqualTypeOf<'muxcode-computer'>();
     expectTypeOf<SharedComputer.ComputerLevel>().toEqualTypeOf<'see' | 'click' | 'type'>();
     expectTypeOf<SharedComputer.NeverReason>().toEqualTypeOf<
-      'muxcode' | 'anthropic' | 'passwords' | 'security' | 'systemSettings' | 'installer' | 'scripting' | 'owner'>();
+      'muxcode' | 'anthropic' | 'passwords' | 'security' | 'systemSettings' | 'systemUi' | 'installer' | 'scripting' | 'owner'>();
     expectTypeOf<SharedComputer.AppPolicy>().toEqualTypeOf<{ never?: SharedComputer.NeverReason; ceiling?: SharedComputer.AppCeiling;
       warning?: 'files' | 'shell' | 'finance' }>();
     expectTypeOf<C['appPolicy']>().toEqualTypeOf<(bundleId: string, category: string | null, ownerNever: ReadonlySet<string>) => SharedComputer.AppPolicy>();
@@ -1246,7 +1251,8 @@ describe('ARCHITECTURE §5.21 computer control (Phase A: the helper, the channel
     type CS = ComputerSvc.ComputerService;
     expectTypeOf<CS['getState']>().toEqualTypeOf<() => SharedComputer.ComputerState>();
     expectTypeOf<CS['startHelper']>().toEqualTypeOf<() => Promise<SharedComputer.ComputerState>>();
-    // SessionManager's host for Phase B: the types only (SessionManagerOptions does not carry it yet).
+    // SessionManager's host (Phase B): ComputerService implements it.
+    expectTypeOf<CS>().toExtend<Sessions.SessionComputerHost>();
     expectTypeOf<Sessions.SessionComputerHost>().toEqualTypeOf<{
       declared(conversation: Conversation): boolean;
       tools(): McpServer.McpTool[];
@@ -1261,7 +1267,36 @@ describe('ARCHITECTURE §5.21 computer control (Phase A: the helper, the channel
       ask(req: SharedComputer.ComputerAccessRequest, signal: AbortSignal): Promise<Sessions.ComputerAccessAnswer> }>();
     expectTypeOf<Sessions.ComputerAccessAnswer>().toEqualTypeOf<
       { granted: SharedComputer.ComputerLevel; by: 'owner' | 'phone' } | { denied: true; message?: string } | { cancelled: true }>();
-    expectTypeOf<Sessions.SessionManagerOptions>().not.toHaveProperty('computer');
+    // Phase B: the IPC group, the event, the domain additions, the overlay's own channel.
+    expectTypeOf<MuxApi['computer']>().toEqualTypeOf<{
+      getState(): Promise<SharedComputer.ComputerState>;
+      startHelper(): Promise<SharedComputer.ComputerState>;
+      restartHelper(): Promise<SharedComputer.ComputerState>;
+      requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<SharedComputer.ComputerState>;
+      testCapture(bundleId: string): Promise<SharedComputer.ComputerTestCapture>;
+      apps(): Promise<SharedComputer.ComputerApp[]>;
+      icons(bundleIds: string[]): Promise<Record<string, string>>;
+      rules(): Promise<SharedComputer.ComputerRule[]>;
+      setRule(app: SharedComputer.AppRef, rule: SharedComputer.ComputerRuleInput): Promise<SharedComputer.ComputerRule[]>;
+      stop(conversationId?: string): Promise<void>;
+      revokeApp(conversationId: string, bundleId: string): Promise<void>;
+      auditLog(limit?: number): Promise<SharedComputer.ComputerAuditEntry[]>;
+      revealAuditLog(): Promise<void> }>();
+    expectTypeOf<MuxApi['conversations']['setComputer']>().toEqualTypeOf<(id: string, on: boolean) => Promise<void>>();
+    expectTypeOf<Extract<MuxEvent, { type: 'computer.state' }>>().toEqualTypeOf<{ type: 'computer.state'; state: SharedComputer.ComputerState }>();
+    expectTypeOf<Conversation['computer']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<LiveSessionState['computer']>().toEqualTypeOf<SharedComputer.ComputerSessionState | undefined>();
+    expectTypeOf<PermissionRequest['computer']>().toEqualTypeOf<SharedComputer.ComputerAccessRequest | undefined>();
+    expectTypeOf<AppSettings['computerControl']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<AppSettings['computerNewSessions']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<AppSettings['computerSetupDone']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<SharedComputer.OverlayView>().toEqualTypeOf<{ model: SharedComputer.OverlayModel; display: SharedComputer.OverlayDisplay; theme: 'dark' | 'light' }>();
+    expectTypeOf<SharedComputer.MuxOverlayApi>().toEqualTypeOf<{
+      onModel(cb: (view: SharedComputer.OverlayView) => void): () => void; stop(): Promise<void>; pointer(overBar: boolean): void }>();
+    expectTypeOf<typeof SharedComputer.OVERLAY_MODEL_CHANNEL>().toEqualTypeOf<'mux:computer-overlay'>();
+    expectTypeOf<typeof SharedComputer.OVERLAY_REQUEST_CHANNEL>().toEqualTypeOf<'mux:overlay'>();
+    expectTypeOf<HelperWire.ParamsOf<'keyWatch'>>().toEqualTypeOf<{ escape: boolean }>();
+    expectTypeOf<HelperWire.ResultOf<'keyWatch'>>().toEqualTypeOf<{ available: boolean }>();
   });
 });
 

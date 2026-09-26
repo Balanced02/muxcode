@@ -15,6 +15,7 @@ import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
 import type { ActivityLog } from '../activity/ActivityLog';
 import type { AttachmentStore } from '../files/AttachmentStore';
+import type { ComputerService, StopBy } from '../computer/ComputerService';
 import type { FileService } from '../files/FileService';
 import type { GitService } from '../git/GitService';
 import type { RecentRepos } from '../repos/RecentRepos';
@@ -62,6 +63,8 @@ export interface HandlerDeps {
   attachments: AttachmentStore;
   /** Notifications (§5.8b): `app.testNotification` is the only handler that touches it. Absent in a headless graph. */
   notifications?: NotificationService;
+  /** Computer control (§5.21): the helper, the guard, rules and the audit log. */
+  computer: ComputerService;
 }
 
 /** What one owner (window) holds. `released` is set when the owner went away; late results of its calls are undone. */
@@ -346,8 +349,10 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       checkChrome: (id) => sessions.checkChrome(id),
       selectChromeBrowser: (id, deviceId) => sessions.selectChromeBrowser(id, deviceId),
       setBrowserProfile: (id, profileId) => sessions.setBrowserProfile(id, typeof profileId === 'string' ? profileId : null),
+      setComputer: (id, on) => sessions.setComputer(id, on === true),
       setPermissionMode: (id, mode) => sessions.setPermissionMode(id, mode),
-      respondPermission: (id, requestId, decision) => sessions.respondPermission(id, requestId, decision),
+      // The owner goes with the answer: a paired phone (`remote:<deviceId>`) may only ever allow viewing an app (§5.21).
+      respondPermission: (id, requestId, decision) => sessions.respondPermission(id, requestId, decision, { owner: scope.owner }),
       previewSwitch: (id, toAccountId) => sessions.previewSwitch(id, toAccountId),
       handoffPreview: (id, toAccountId) => sessions.handoffPreview(id, toAccountId),
       regenerateHandoffSummary: (id, toAccountId, opts) => sessions.regenerateHandoffSummary(id, toAccountId, opts),
@@ -629,6 +634,32 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       remove: (reviewed) => d.stale.remove(reviewed),
     },
 
+    // §5.21. The guard, the rules and the audit live in ComputerService; these only check their arguments. A paired phone reaches
+    // getState, stop and revokeApp only (REMOTE_POLICY), and its Stop is audited as the phone's.
+    computer: {
+      getState: async () => d.computer.getState(),
+      startHelper: () => d.computer.startHelper(),
+      restartHelper: () => d.computer.restartHelper(),
+      requestPermission: (kind) => {
+        if (kind !== 'screenRecording' && kind !== 'accessibility') throw new Error('Unknown permission');
+        return d.computer.requestPermission(kind);
+      },
+      testCapture: (bundleId) => d.computer.testCapture(typeof bundleId === 'string' ? bundleId : ''),
+      apps: () => d.computer.apps(),
+      icons: (bundleIds) => d.computer.icons(bundleIds),
+      rules: async () => d.computer.rules(),
+      setRule: async (app, rule) => d.computer.setRule(app, rule),
+      stop: async (conversationId) => {
+        const by: StopBy = scope.owner.startsWith('remote:') ? `phone:${scope.owner.slice('remote:'.length)}` : conversationId ? 'chip' : 'settings';
+        await d.computer.stop(typeof conversationId === 'string' && conversationId ? conversationId : undefined, by);
+      },
+      revokeApp: async (conversationId, bundleId) => {
+        if (typeof conversationId !== 'string' || typeof bundleId !== 'string') throw new Error('Unknown app');
+        d.computer.revokeApp(conversationId, bundleId);
+      },
+      auditLog: async (limit) => d.computer.auditLog(typeof limit === 'number' ? limit : undefined),
+      revealAuditLog: async () => d.computer.revealAuditLog(),
+    },
     remote: {
       getState: async () => d.remote.state(),
       setEnabled: (on) => d.remote.setEnabled(on === true),

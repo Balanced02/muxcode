@@ -1425,6 +1425,7 @@ class Engine {
       else if (scenario === 'question') await this.questionTurn(turn, started, promptText);
       else if (scenario === 'chrome') await this.chromeTurn(turn, started, promptText);
       else if (scenario === 'browser') await this.browserTurn(turn, started, promptText);
+      else if (scenario === 'computer') await this.computerTurn(turn, started, promptText);
       else await this.okTurn(turn, started, promptText, userRec.uuid);
     } catch (e) {
       if (!(e instanceof Aborted)) throw e;
@@ -1737,7 +1738,10 @@ class Engine {
   async callSdkTool(server, tool, args, toolUseId) {
     this.mcpSeq = (this.mcpSeq ?? 1) + 1;
     const params = { name: tool, arguments: args, _meta: { 'claudecode/toolUseId': toolUseId, progressToken: this.mcpSeq } };
-    const r = await this.host.request({ subtype: 'mcp_message', server_name: server, message: { jsonrpc: '2.0', id: this.mcpSeq, method: 'tools/call', params } });
+    // An interrupt while the call waits sends notifications/cancelled for it, as the CLI does (the host ends a waiting card with it).
+    this.pendingMcp = { server, requestId: this.mcpSeq };
+    const r = await this.host.request({ subtype: 'mcp_message', server_name: server, message: { jsonrpc: '2.0', id: this.mcpSeq, method: 'tools/call', params } })
+      .finally(() => { this.pendingMcp = undefined; });
     if (r.error) return { isError: true, content: [{ type: 'text', text: String(r.error) }] };
     const res = r.mcp_response;
     if (res?.error) return { isError: true, content: [{ type: 'text', text: String(res.error.message) }] };
@@ -1822,6 +1826,43 @@ class Engine {
     await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: this.usageFor(8, 0) });
     S.okTurns++;
     this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 3 }));
+  }
+
+  /**
+   * `computer` scenario: MuxCode's computer control (muxcode-computer, ARCHITECTURE §5.21): list_apps, then request_access for Preview at
+   * `see`, then a screenshot of it. FAKE_CLAUDE_COMPUTER_CALLS (a JSON array of {tool, args?}, or an object of such arrays keyed by a
+   * phrase of the prompt, '*' for any other) replaces them, exactly like FAKE_CLAUDE_BROWSER_CALLS.
+   */
+  async computerTurn(turn, started, promptText) {
+    const S = this.S;
+    const usage = this.usageFor(30, promptText.length);
+    const server = 'muxcode-computer';
+    const known = this.sdkServers?.get(server);
+    if (!known || known.failed) {
+      const reply = "Computer control isn't connected in this session.";
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
+      S.okTurns++;
+      this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 1 }));
+      return;
+    }
+    await this.assistantMessage(turn, [{ type: 'text', text: "I'll look at the report in Preview." }], { stopReason: 'tool_use', usage });
+    const scripted = (env.FAKE_CLAUDE_COMPUTER_CALLS || '').trim();
+    let calls = [
+      { tool: 'list_apps', args: {} },
+      { tool: 'request_access', args: { app: 'com.apple.Preview', level: 'see', reason: 'To read the chart in the report you have open.' } },
+      { tool: 'screenshot', args: { app: 'com.apple.Preview' } },
+    ];
+    if (scripted) {
+      const parsed = JSON.parse(scripted);
+      calls = Array.isArray(parsed)
+        ? parsed
+        : (Object.entries(parsed).find(([phrase]) => phrase !== '*' && promptText.includes(phrase))?.[1] ?? parsed['*'] ?? []);
+    }
+    for (const c of calls) await this.sdkToolCall(turn, server, String(c.tool), c.args && typeof c.args === 'object' ? c.args : {});
+    const reply = 'Done on the Mac.';
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: this.usageFor(8, 0) });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage, started, numTurns: calls.length + 1 }));
   }
 
   /** One Claude in Chrome call: asks per site (can_use_tool, tool_kind browser) unless the mode or a session rule allows it (TF 5.13). */
@@ -2575,6 +2616,13 @@ function streamJsonMode(args) {
       }
       case 'interrupt': {
         const cancelled = req.cancel_queued ? queue.splice(0).length : undefined;
+        const waiting = engine.pendingMcp;
+        if (waiting) {
+          void engine.host.request({
+            subtype: 'mcp_message', server_name: waiting.server,
+            message: { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: waiting.requestId, reason: 'The user interrupted' } },
+          }).catch(() => undefined);
+        }
         if (engine.current) engine.current.abort();
         return success(id, { still_queued: queue.map((q) => q.uuid).filter(Boolean), ...(cancelled !== undefined ? { cancelled } : {}) });
       }

@@ -56,6 +56,8 @@ export interface Harness {
   toolImages?: SessionManagerOptions['toolImages'];
   /** The manager's agent browser host (§5.19); default: none, so no session gets browser tools. */
   browser?: SessionManagerOptions['browser'];
+  /** The manager's computer control host (§5.21); default: none, so no session declares muxcode-computer. */
+  computer?: SessionManagerOptions['computer'];
   store: ConversationStore;
   activity: ActivityLog;
   usage: UsageMonitor;
@@ -169,6 +171,15 @@ export async function makeHarness(): Promise<Harness> {
         call: (c, p, tool, args, ctx) => harness.browser!.call(c, p, tool, args, ctx),
         siteFor: (c, p, tool, args) => harness.browser?.siteFor(c, p, tool, args),
         release: async (c) => harness.browser?.release(c),
+      },
+      computer: {
+        declared: (c) => harness.computer?.declared(c) ?? false,
+        tools: () => harness.computer?.tools() ?? [],
+        get instructions() { return harness.computer?.instructions ?? ''; },
+        get version() { return harness.computer?.version ?? '0.0.0'; },
+        call: (ctx, tool, args) => harness.computer!.call(ctx, tool, args),
+        release: async (c, why) => harness.computer?.release(c, why),
+        turnEnded: (c) => harness.computer?.turnEnded(c),
       },
     });
     sm.on('event', (e: MuxEvent) => events.push(e));

@@ -1,21 +1,70 @@
-// Computer control's service in main (docs/ARCHITECTURE.md §5.21). Phase A is its skeleton: which helper this build has, the
-// helper's phase, the permission state the helper reports, MuxCode's own grants (which must stay empty), the fuses, and getState().
-// Nothing calls it yet: no IPC channel, no MCP server and no UI reach it until Phase B wires it into services.ts. No electron import;
-// the Electron-only readings (systemPreferences, settings) come in as functions.
+// Computer control's service in main (docs/ARCHITECTURE.md §5.21): the ONLY policy engine. It owns the helper (HelperClient), the
+// per-session grants, the standing rules, the audit log, the one-session lock, the Stop key and the overlay, and it is the
+// `SessionComputerHost` SessionManager declares the in-process `muxcode-computer` MCP server with. No electron import: the Electron
+// pieces (systemPreferences, the overlay windows, the tray) come in as functions and bindings.
+//
+// Phase B is view only: list_apps, list_windows, request_access, screenshot, wait. Every call runs the guard (guard.ts) first, and
+// every decision and action is audited. The helper enforces the never list a second time from its sealed policy (TF 5.17).
 
 import { EventEmitter } from 'node:events';
-import type { ComputerState, HelperPhase, TccState } from '@shared/computer';
-import { HelperClient, type HelperClientOptions, type HelperClientState, type HelperTarget, type HelperTiming } from './HelperClient';
+import {
+  appKey, appPolicy, levelAtLeast,
+  type AppPolicy, type AppRef, type ComputerAccessRequest, type ComputerApp, type ComputerAuditEntry, type ComputerGrant, type ComputerLevel,
+  type ComputerPhase, type ComputerRule, type ComputerSessionState, type ComputerState, type ComputerTestCapture, type ComputerToolName,
+  type HelperPhase, type NeverReason, type OverlayAppChip, type TccState, computerActionLabel,
+} from '@shared/computer';
+import type { Conversation } from '@shared/models';
+import type { McpContent, McpTool, McpToolResult } from '../browser/mcpServer';
+import type { ComputerAccessAnswer, ComputerCallContext, SessionComputerHost } from '../sessions/SessionManager';
+import type { ComputerAudit } from './audit';
+import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type ParsedArgs } from './computerTools';
+import {
+  MAX_LEVEL, checkCall, decideAccess, decideUse, type FeatureFacts, type GuardRefusal, type TargetApp,
+} from './guard';
+import { HelperClient, HelperRequestError, type HelperClientOptions, type HelperClientState, type HelperTarget, type HelperTiming } from './HelperClient';
 import type { HelperSelection } from './helperPaths';
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
-import type { HelperStatus } from './wire';
+import { ComputerLock } from './lock';
+import {
+  CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, FINANCE_WARNING, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, NEVER_REASON_TEXT,
+  NOTHING_ALLOWED, NO_SCREEN_RECORDING, SCREENSHOT_RATE, alreadyAllowed, appAmbiguous, appNever, appNotRunning, denied, granted, noAnswer,
+  noWindow, noWindowOnDisplay, screenshotCaption, stopped, unknownDisplay,
+} from './messages';
+import { OFF_INPUT, OverlayManager, type ComputerUiBindings, type OverlayInput } from './overlay';
+import type { ComputerRules } from './rules';
+import { DoubleEsc } from './stopKey';
+import { VIEW_FEATURES, type HelperStatus, type HelperWindow, type Rect } from './wire';
+
+/** How long a card waits for the owner before the tool answers NO_ANSWER (under the CLI's 600 s tool timeout). */
+export const ASK_TIMEOUT_MS = 590_000;
+/** A session that looked and then made no computer call for this long stops "viewing" (the overlay goes). */
+export const VIEW_IDLE_MS = 60_000;
+/** At most this many screenshots per session per second. */
+export const SCREENSHOTS_PER_SECOND = 2;
+/** The model's pictures: fit this box, JPEG, stepping quality down while over the byte cap (the CLI's image cap is 512 KB, TF 5.14). */
+export const SHOT_MAX_EDGE = 1372;
+export const SHOT_MAX_BYTES = 400_000;
+export const ICON_PX = 64;
+export const ICON_MAX_BYTES = 16 * 1024;
+/** After a permission request, main re-reads the helper's status every second for this long (the setup page follows it). */
+export const TCC_POLL_MS = 1_000;
+export const TCC_POLL_FOR_MS = 120_000;
+
+export type StopBy = 'esc' | 'bar' | 'chip' | 'tray' | 'settings' | `phone:${string}`;
+
+export const WARNING_SENTENCE: Readonly<Record<NonNullable<AppPolicy['warning']>, string>> = {
+  finance: FINANCE_WARNING,
+  files: 'Can read or write any file.',
+  shell: 'Clicking in a terminal can run commands.',
+};
+export const UNSIGNED_WARNING = "This app isn't signed by a developer: MuxCode can't tell it from an impostor.";
 
 export interface ComputerServiceOptions {
   selection: () => HelperSelection;
   appVersion: string;
   /** helperEnv.ts helperChildEnv(baseEnv, home): `open` hands it to the helper itself. */
   childEnv: () => Record<string, string>;
-  /** settings.computerControl and settings.computerSetupDone (Phase B adds both keys). */
+  /** settings.computerControl and settings.computerSetupDone. */
   enabled?: () => boolean;
   setupDone?: () => boolean;
   /** MuxCode.app's own grants, read without prompting (systemPreferences.getMediaAccessStatus('screen'), isTrustedAccessibilityClient(false)). */
@@ -23,13 +72,68 @@ export interface ComputerServiceOptions {
   /** node:inspector url(), for the release-only inspector watch. */
   inspectorUrl?: () => string | undefined;
   notice?: (text: string) => void;
+  // ---- Phase B
+  rules?: ComputerRules;
+  audit?: ComputerAudit;
+  /** The overlay windows and the menu-bar item (electronOverlay.ts); absent headless. */
+  ui?: ComputerUiBindings;
+  /** Stop interrupts the session's turn (SessionManager.interrupt); the queue stays. */
+  interrupt?: (conversationId: string) => Promise<void>;
+  /** One activity entry when a session stops using the Mac. */
+  activity?: (entry: { conversationId: string; accountId: string; text: string }) => void;
+  revealPath?: (p: string) => void;
+  now?: () => number;
+  askTimeoutMs?: number;
+  viewIdleMs?: number;
   /** Test seams. */
   client?: (o: HelperClientOptions) => HelperClient;
   timing?: Partial<HelperTiming>;
   log?: (line: string) => void;
 }
 
-export class ComputerService extends EventEmitter {
+interface LastShot {
+  displayId: number; origin: { x: number; y: number }; scale: number; width: number; height: number;
+  bundleIds: string[]; windows: { id: number; bundleId: string; frame: Rect }[]; at: number;
+}
+
+interface SessionRec {
+  conversationId: string;
+  accountId: string;
+  accountAlias: string;
+  sessionTitle: string;
+  grants: Map<string, ComputerGrant>;
+  phase: ComputerPhase;
+  action?: string;
+  actions: number;
+  since?: number;
+  refused: { app: AppRef; reason: NeverReason | 'ceiling' }[];
+  inflight: Set<AbortController>;
+  /** Why the in-flight calls were aborted: a Stop (they answer STOPPED) or a release (CANCELLED). */
+  abortedBy?: StopBy | 'release';
+  lastShot?: LastShot;
+  shots: number;
+  shotTimes: number[];
+  lastActiveAt: number;
+  viewTimer?: NodeJS.Timeout;
+  /** What this span of use touched, for the activity entry when it ends. */
+  used: Map<string, { name: string; level: ComputerLevel }>;
+  usedActions: number;
+}
+
+type HelperApp = { pid: number; bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean; category: string | null;
+  active: boolean; hidden: boolean; bundlePath: string };
+
+const text = (t: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
+const refusal = (r: GuardRefusal): McpToolResult => text(r.text, r.isError);
+const lower = (s: string) => s.toLowerCase();
+
+const STOP_WORDS: Readonly<Record<string, 'Esc' | 'the Stop button' | 'their phone'>> = {
+  esc: 'Esc', bar: 'the Stop button', chip: 'the Stop button', tray: 'the Stop button', settings: 'the Stop button',
+};
+
+export class ComputerService extends EventEmitter implements SessionComputerHost {
+  readonly instructions = COMPUTER_INSTRUCTIONS;
+  readonly version: string;
   private readonly o: ComputerServiceOptions;
   private client: HelperClient | undefined;
   private clientState: HelperClientState | undefined;
@@ -38,11 +142,40 @@ export class ComputerService extends EventEmitter {
   private tcc: { screenRecording: TccState; accessibility: TccState } | undefined;
   private offForThisRun: string | undefined;
   private stopWatch: (() => void) | undefined;
+  private readonly sessions = new Map<string, SessionRec>();
+  private readonly lock: ComputerLock;
+  private readonly overlay: OverlayManager | undefined;
+  private readonly esc: DoubleEsc;
+  private escAvailable = false;
+  private escArmed = false;
+  private watching: string | undefined;
+  private outline: { frame: Rect; bundleId: string }[] = [];
+  private readonly iconCache = new Map<string, string>();
+  private overlayWarned = false;
+  private tccPoll: NodeJS.Timeout | undefined;
+  private tccPollUntil = 0;
+  private disposed = false;
 
   constructor(o: ComputerServiceOptions) {
     super();
     this.o = o;
+    this.version = o.appVersion;
+    this.lock = new ComputerLock((id) => this.lockReleased(id));
+    this.esc = new DoubleEsc(() => void this.stop(undefined, 'esc'), () => this.now());
+    this.overlay = o.ui ? new OverlayManager({
+      ui: o.ui,
+      onStop: () => void this.stop(undefined, 'bar'),
+      onLayout: (layout) => {
+        if (this.helperReady()) void this.client!.request('setOverlays', layout).catch(() => undefined);
+      },
+    }) : undefined;
   }
+
+  private now(): number {
+    return this.o.now?.() ?? Date.now();
+  }
+
+  // ============================================================================================ state
 
   getState(): ComputerState {
     const selection = this.o.selection();
@@ -60,6 +193,7 @@ export class ComputerService extends EventEmitter {
       error = client?.error;
     }
     const unknown: TccState = 'unknown';
+    const lock = this.lock.holder();
     return {
       included: selection.kind !== 'missing',
       enabled: this.o.enabled?.() ?? false,
@@ -75,6 +209,24 @@ export class ComputerService extends EventEmitter {
       accessibility: this.tcc?.accessibility ?? unknown,
       muxcodeHolds: this.o.muxcodeHolds?.() ?? { screen: false, accessibility: false },
       fuses: this.status?.fuses ?? 'unknown',
+      ...(lock ? { lock } : {}),
+    };
+  }
+
+  /** The session's computer state as LiveSessionState carries it (`connected` is SessionManager's to set). */
+  sessionState(conversationId: string): ComputerSessionState {
+    const rec = this.sessions.get(conversationId);
+    const holds = this.lock.holder()?.conversationId === conversationId;
+    if (!rec) return { connected: false, grants: [], phase: 'idle', holdsLock: holds, actions: 0 };
+    return {
+      connected: false,
+      grants: [...rec.grants.values()].map((g) => ({ ...g, app: { ...g.app } })),
+      phase: rec.phase,
+      holdsLock: holds,
+      ...(rec.action ? { action: rec.action } : {}),
+      actions: rec.actions,
+      ...(rec.since !== undefined ? { since: rec.since } : {}),
+      ...(rec.refused.length ? { refused: rec.refused.map((r) => ({ ...r })) } : {}),
     };
   }
 
@@ -104,7 +256,7 @@ export class ComputerService extends EventEmitter {
     if (this.client?.state().phase === 'ready') {
       try {
         this.status = await this.client.request('status', {});
-        this.tcc = { screenRecording: this.status.screenRecording, accessibility: this.status.accessibility };
+        this.setTcc({ screenRecording: this.status.screenRecording, accessibility: this.status.accessibility });
       } catch (e) {
         this.o.log?.(`[computer] status failed: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -113,15 +265,822 @@ export class ComputerService extends EventEmitter {
     return this.getState();
   }
 
-  /** The helper this service drives, for Phase B's tools. */
+  /** The helper this service drives. */
   helper(): HelperClient | undefined {
     return this.client;
   }
 
+  private helperReady(): boolean {
+    return this.client?.state().phase === 'ready';
+  }
+
+  private helperCurrent(): boolean {
+    const features = this.client?.state().hello?.features ?? [];
+    return VIEW_FEATURES.every((f) => features.includes(f));
+  }
+
+  /** The helper, started when computer control is on and set up (it idles out on its own when MuxCode lets go of it). */
+  private async ensureHelper(): Promise<boolean> {
+    if (this.helperReady()) return true;
+    if (this.offForThisRun || !(this.o.enabled?.() ?? false)) return false;
+    await this.startHelper();
+    return this.helperReady();
+  }
+
+  // ============================================================================================ SessionComputerHost
+
+  declared(conversation: Conversation): boolean {
+    return (this.o.enabled?.() ?? false) && conversation.computer === true && this.o.selection().kind !== 'missing';
+  }
+
+  tools(): McpTool[] {
+    return computerToolList();
+  }
+
+  async call(ctx: ComputerCallContext, tool: string, args: Record<string, unknown>): Promise<McpToolResult> {
+    if (!isOfferedTool(tool)) return text(COMPUTER_UNKNOWN_TOOL_MESSAGE, true);
+    const rec = this.rec(ctx);
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (ctx.signal.aborted) controller.abort();
+    else ctx.signal.addEventListener('abort', onAbort, { once: true });
+    rec.inflight.add(controller);
+    rec.lastActiveAt = this.now();
+    this.armViewIdle(rec);
+    try {
+      const parsed = parseArgs(tool, args);
+      if ('error' in parsed) return text(parsed.error, true);
+      const result = await this.run(ctx, rec, parsed, controller.signal);
+      if (controller.signal.aborted) return this.abortedResult(rec);
+      return result;
+    } catch (e) {
+      if (controller.signal.aborted) return this.abortedResult(rec);
+      return text(this.helperErrorText(e), true);
+    } finally {
+      ctx.signal.removeEventListener('abort', onAbort);
+      rec.inflight.delete(controller);
+      if (rec.inflight.size === 0) rec.abortedBy = undefined;
+    }
+  }
+
+  async release(conversationId: string, why: 'stop' | 'exit' | 'archive' | 'off' | 'turnEnd'): Promise<void> {
+    const rec = this.sessions.get(conversationId);
+    if (why === 'turnEnd') {
+      this.turnEnded(conversationId);
+      return;
+    }
+    if (rec) {
+      this.abortCalls(rec, 'release');
+      if (why !== 'exit') {
+        // Grants survive a restart of the session's process (like the agent browser's sites), never a Stop, an archive, turning computer
+        // control off for the session, or quitting MuxCode.
+        this.revokeAll(rec, why === 'stop' ? 'the session was stopped' : why === 'archive' ? 'the session was archived' : 'computer control was turned off for the session');
+      }
+      this.endUse(rec);
+    }
+    this.lock.release(conversationId);
+    if (rec) this.emitSession(rec);
+    this.refreshOverlay();
+  }
+
+  turnEnded(conversationId: string): void {
+    this.lock.release(conversationId);
+    const rec = this.sessions.get(conversationId);
+    if (!rec) return;
+    this.endUse(rec);
+    this.emitSession(rec);
+    this.refreshOverlay();
+  }
+
+  // ============================================================================================ the tools
+
+  private async run(ctx: ComputerCallContext, rec: SessionRec, p: ParsedArgs, signal: AbortSignal): Promise<McpToolResult> {
+    const tool: ComputerToolName = p.tool;
+    const asked = p.tool === 'request_access' ? p.level : undefined;
+    // Step 1–3 (guard.ts): the helper is started here on first use, when computer control is on and set up.
+    if ((this.o.enabled?.() ?? false) && (this.o.setupDone?.() ?? false)) await this.ensureHelper();
+    const facts: FeatureFacts = {
+      enabled: this.o.enabled?.() ?? false,
+      setupDone: this.o.setupDone?.() ?? false,
+      helperReady: this.helperReady(),
+      helperCurrent: this.helperCurrent(),
+      screenRecording: this.tcc?.screenRecording ?? 'unknown',
+      mode: ctx.permissionMode,
+      conversationId: ctx.conversationId,
+      ...(this.lock.holder() ? { lockHolder: this.lock.holder()!.conversationId } : {}),
+    };
+    const stop = checkCall(tool, facts, asked);
+    if (stop) {
+      this.audit(ctx, { tool, outcome: 'refused', detail: stop.code });
+      return refusal(stop);
+    }
+    switch (p.tool) {
+      case 'list_apps': return this.listApps(ctx, rec);
+      case 'list_windows': return this.listWindows(ctx, rec, p.app);
+      case 'request_access': return this.requestAccess(ctx, rec, p.app, p.level, p.reason, signal);
+      case 'screenshot': return this.screenshot(ctx, rec, p.app, p.display);
+      case 'wait': return this.wait(p.seconds, signal);
+    }
+  }
+
+  private async runningApps(): Promise<HelperApp[]> {
+    return (await this.client!.request('apps', {})) as HelperApp[];
+  }
+
+  /** An app the model named: a bundle id (any case) or an exact name, among the running apps; a bundle id may name an installed one. */
+  private async resolve(arg: string, allowInstalled: boolean): Promise<{ app: TargetApp; running: boolean } | { error: string }> {
+    const apps = await this.runningApps();
+    const byId = apps.filter((a) => lower(a.bundleId) === lower(arg));
+    const pick = (a: HelperApp): TargetApp => ({
+      ref: { bundleId: a.bundleId, teamId: a.teamId, name: a.name, platform: a.platform, signed: a.signed }, category: a.category, signed: a.signed,
+    });
+    if (byId.length) return { app: pick(byId[0]!), running: true };
+    const byName = apps.filter((a) => lower(a.name) === lower(arg));
+    const ids = [...new Map(byName.map((a) => [a.bundleId, a])).values()];
+    if (ids.length > 1) return { error: appAmbiguous(arg, ids) };
+    if (ids.length === 1) return { app: pick(ids[0]!), running: true };
+    if (allowInstalled && /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(arg)) {
+      try {
+        const r = await this.client!.request('resolveApp', { bundleId: arg });
+        if (r.installed) {
+          return {
+            app: { ref: { bundleId: r.bundleId, teamId: r.teamId, name: r.name, platform: r.platform, signed: r.signed }, category: r.category, signed: r.signed },
+            running: r.running,
+          };
+        }
+      } catch (e) {
+        if (!(e instanceof HelperRequestError && e.code === 'not_found')) throw e;
+      }
+    }
+    return { error: appNotRunning(arg) };
+  }
+
+  private appFacts(ctx: ComputerCallContext, rec: SessionRec, app: TargetApp) {
+    const rules = this.o.rules;
+    return {
+      app,
+      ownerNever: rules?.ownerNever() ?? new Set<string>(),
+      grants: rec.grants,
+      ...(rules?.get(app.ref) ? { rule: rules.get(app.ref)! } : {}),
+      mode: ctx.permissionMode,
+    };
+  }
+
+  private noteRefusal(rec: SessionRec, app: AppRef, r: GuardRefusal): void {
+    const reason: NeverReason | 'ceiling' | undefined = r.never ?? (r.code === 'CEILING' ? 'ceiling' : undefined);
+    if (!reason) return;
+    rec.refused = [...rec.refused.filter((x) => x.app.bundleId !== app.bundleId), { app, reason }];
+    this.emitSession(rec);
+  }
+
+  private async listApps(ctx: ComputerCallContext, rec: SessionRec): Promise<McpToolResult> {
+    const apps = await this.runningApps();
+    const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
+    const seen = new Set<string>();
+    const lines: string[] = [];
+    for (const a of apps) {
+      if (seen.has(lower(a.bundleId))) continue;
+      seen.add(lower(a.bundleId));
+      const policy = appPolicy(a.bundleId, a.category, ownerNever);
+      const ref: AppRef = { bundleId: a.bundleId, teamId: a.teamId, name: a.name };
+      const grant = rec.grants.get(appKey(ref));
+      const rule = this.o.rules?.get(ref);
+      let status: string;
+      if (policy.never) status = `never available (${NEVER_REASON_TEXT[policy.never]})`;
+      else if (grant) status = `allowed: ${grant.level}`;
+      else if (rule?.mode === 'allow' && a.signed) status = `allowed by the user's rule (${rule.level}); call request_access to use it`;
+      else if (policy.ceiling) status = `ask with request_access (a ${policy.ceiling.category === 'browser' ? 'browser' : 'terminal or IDE'}: up to ${policy.ceiling.level} unless the user allows more)`;
+      else status = 'ask with request_access';
+      const notes = [policy.warning === 'finance' ? 'finance/trading app' : undefined, a.signed ? undefined : 'unsigned', a.active ? 'frontmost' : undefined]
+        .filter(Boolean);
+      lines.push(`${a.name} (${a.bundleId}) — ${status}${notes.length ? ` · ${notes.join(' · ')}` : ''}`);
+    }
+    this.touched(ctx, rec, 'list_apps', {});
+    this.audit(ctx, { tool: 'list_apps', outcome: 'done', detail: `${lines.length} apps` });
+    return text(lines.length ? lines.join('\n') : 'No apps are running.');
+  }
+
+  /** The apps this session may see, as bundle ids (a grant, or a rule/bypass recorded as one). */
+  private seeable(rec: SessionRec): ComputerGrant[] {
+    const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
+    return [...rec.grants.values()].filter((g) => levelAtLeast(g.level, 'see') && !appPolicy(g.app.bundleId, null, ownerNever).never);
+  }
+
+  /** Runs the use check for a named app; records a rule's or bypass mode's grant. */
+  private useApp(ctx: ComputerCallContext, rec: SessionRec, tool: ComputerToolName, app: TargetApp): McpToolResult | undefined {
+    const d = decideUse(tool, 'see', this.appFacts(ctx, rec, app));
+    if (!d.ok) {
+      this.noteRefusal(rec, app.ref, d);
+      this.audit(ctx, { tool, app: app.ref, outcome: 'refused', detail: d.code, ...this.warn(app) });
+      return refusal(d);
+    }
+    if (d.by === 'rule' || d.by === 'bypass') this.recordGrant(ctx, rec, app, d.level, d.by);
+    return undefined;
+  }
+
+  private async listWindows(ctx: ComputerCallContext, rec: SessionRec, appArg: string | undefined): Promise<McpToolResult> {
+    let bundleIds: string[];
+    const names = new Map<string, string>();
+    if (appArg) {
+      const r = await this.resolve(appArg, false);
+      if ('error' in r) return text(r.error, true);
+      const refused = this.useApp(ctx, rec, 'list_windows', r.app);
+      if (refused) return refused;
+      bundleIds = [r.app.ref.bundleId];
+      names.set(lower(r.app.ref.bundleId), r.app.ref.name);
+    } else {
+      const seeable = this.seeable(rec);
+      if (!seeable.length) return text(NOTHING_ALLOWED, true);
+      bundleIds = seeable.map((g) => g.app.bundleId);
+      for (const g of seeable) names.set(lower(g.app.bundleId), g.app.name);
+    }
+    const windows = await this.client!.request('windows', { bundleIds, titles: this.tcc?.screenRecording === 'granted' });
+    const lines = windows.filter((w) => w.onScreen).map((w) => {
+      const app = names.get(lower(w.bundleId ?? '')) ?? w.bundleId ?? 'an app';
+      const title = w.title ? `“${w.title}”` : 'a window';
+      return `${app} · ${title} · ${Math.round(w.frame.w)} × ${Math.round(w.frame.h)} at (${Math.round(w.frame.x)}, ${Math.round(w.frame.y)}) · display ${w.displayId}`;
+    });
+    this.touched(ctx, rec, 'list_windows', appArg ? { app: names.values().next().value } : {}, true);
+    this.audit(ctx, { tool: 'list_windows', outcome: 'done', detail: `${lines.length} windows` });
+    return text(lines.length ? lines.join('\n') : `No window of ${[...names.values()].join(', ')} is on screen.`);
+  }
+
+  private async requestAccess(ctx: ComputerCallContext, rec: SessionRec, appArg: string, level: ComputerLevel, reason: string,
+    signal: AbortSignal): Promise<McpToolResult> {
+    const r = await this.resolve(appArg, true);
+    if ('error' in r) return text(r.error, true);
+    const app = r.app;
+    const d = decideAccess(level, this.appFacts(ctx, rec, app));
+    if ('ok' in d) {
+      this.noteRefusal(rec, app.ref, d);
+      this.audit(ctx, { tool: 'request_access', app: app.ref, level, outcome: 'refused', detail: d.code, ...this.warn(app) });
+      return refusal(d);
+    }
+    const finance = d.policy.warning === 'finance';
+    this.touched(ctx, rec, 'request_access', { app: app.ref.name });
+    if (d.kind === 'already') return text(alreadyAllowed(app.ref.name, d.level));
+    if (d.kind === 'grant') {
+      this.recordGrant(ctx, rec, app, d.level, d.by);
+      return text(granted(app.ref.name, d.level, d.by, finance));
+    }
+    const warnings = [
+      ...(d.policy.warning ? [WARNING_SENTENCE[d.policy.warning]] : []),
+      ...(app.signed ? [] : [UNSIGNED_WARNING]),
+    ];
+    const request: ComputerAccessRequest = {
+      app: { ...app.ref }, asked: level, options: d.options, ...(d.policy.ceiling ? { ceiling: d.policy.ceiling } : {}),
+      reason, warnings, ...(app.signed ? {} : { unsigned: true }),
+    };
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), this.o.askTimeoutMs ?? ASK_TIMEOUT_MS);
+    const both = AbortSignal.any([signal, timeout.signal]);
+    let answer: ComputerAccessAnswer;
+    try {
+      answer = await ctx.ask(request, both);
+    } finally {
+      clearTimeout(timer);
+    }
+    if ('granted' in answer) {
+      // SessionManager only lets through a level the card offered; checked again here, because a grant is the whole point.
+      if (!d.options.includes(answer.granted)) return text(denied(app.ref.name), true);
+      if (answer.by === 'phone' && answer.granted !== 'see') return text(denied(app.ref.name), true);
+      this.recordGrant(ctx, rec, app, answer.granted, answer.by);
+      return text(granted(app.ref.name, answer.granted, answer.by, finance));
+    }
+    if ('denied' in answer) {
+      this.audit(ctx, { tool: 'request_access', app: app.ref, level, outcome: 'denied', detail: answer.message ? 'denied with a note' : 'denied', ...this.warn(app) });
+      return text(denied(app.ref.name, answer.message), true);
+    }
+    if (signal.aborted) return this.abortedResult(rec);
+    if (timeout.signal.aborted) {
+      this.audit(ctx, { tool: 'request_access', app: app.ref, level, outcome: 'denied', detail: 'no answer' });
+      return text(noAnswer(app.ref.name), true);
+    }
+    return text(CANCELLED, true);
+  }
+
+  private async screenshot(ctx: ComputerCallContext, rec: SessionRec, appArg: string | undefined, displayArg: number | undefined): Promise<McpToolResult> {
+    // At most two pictures a second per session: counted when a picture is asked of the helper, not for a call refused before that.
+    const now = this.now();
+    rec.shotTimes = rec.shotTimes.filter((t) => now - t < 1_000);
+    if (rec.shotTimes.length >= SCREENSHOTS_PER_SECOND) return text(SCREENSHOT_RATE, true);
+
+    let bundleIds: string[];
+    const names = new Map<string, string>();
+    let named: TargetApp | undefined;
+    if (appArg) {
+      const r = await this.resolve(appArg, false);
+      if ('error' in r) return text(r.error, true);
+      const refused = this.useApp(ctx, rec, 'screenshot', r.app);
+      if (refused) return refused;
+      named = r.app;
+      bundleIds = [r.app.ref.bundleId];
+      names.set(lower(r.app.ref.bundleId), r.app.ref.name);
+    } else {
+      const seeable = this.seeable(rec);
+      if (!seeable.length) return text(NOTHING_ALLOWED, true);
+      bundleIds = seeable.map((g) => g.app.bundleId);
+      for (const g of seeable) names.set(lower(g.app.bundleId), g.app.name);
+    }
+    const displays = await this.client!.request('displays', {});
+    const windows = (await this.client!.request('windows', { bundleIds, titles: false })).filter((w) => w.onScreen);
+    let displayId: number;
+    if (displayArg !== undefined) {
+      if (!displays.some((d) => d.id === displayArg)) return text(unknownDisplay(displayArg, displays.map((d) => d.id)), true);
+      displayId = displayArg;
+    } else if (named) {
+      // The display holding most of the app's frontmost on-screen window (CGWindowList lists front to back).
+      const front = windows.find((w) => lower(w.bundleId ?? '') === lower(named!.ref.bundleId));
+      if (!front) return text(noWindow(named.ref.name));
+      displayId = front.displayId;
+    } else {
+      const last = rec.lastShot?.displayId;
+      const withWindows = new Set(windows.map((w) => w.displayId));
+      displayId = last !== undefined && withWindows.has(last) ? last
+        : displays.find((d) => d.main && withWindows.has(d.id))?.id ?? windows[0]?.displayId ?? displays.find((d) => d.main)?.id ?? 0;
+    }
+    const onDisplay = windows.filter((w) => w.displayId === displayId);
+    if (!onDisplay.length) {
+      const list = [...names.values()];
+      return text(named && !windows.length ? noWindow(named.ref.name) : noWindowOnDisplay(list, displayId));
+    }
+    let shot;
+    rec.shotTimes.push(this.now());
+    try {
+      shot = await this.client!.request('screenshot', {
+        bundleIds, displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'jpeg', quality: 80, maxBytes: SHOT_MAX_BYTES, background: 'black',
+      });
+    } catch (e) {
+      if (e instanceof HelperRequestError) {
+        if (e.code === 'never_app') return text(HELPER_REFUSED_NEVER, true);
+        if (e.code === 'no_screen_recording') {
+          void this.refreshStatus();
+          return text(NO_SCREEN_RECORDING, true);
+        }
+        if (e.code === 'no_window') return text(noWindowOnDisplay([...names.values()], displayId));
+        if (e.code === 'not_found') return text(unknownDisplay(displayId, displays.map((d) => d.id)), true);
+      }
+      throw e;
+    }
+    rec.shots += 1;
+    rec.lastShot = {
+      displayId: shot.displayId, origin: shot.origin, scale: shot.scale, width: shot.width, height: shot.height, bundleIds,
+      windows: shot.windows, at: this.now(),
+    };
+    const included = [...new Set(shot.windows.map((w) => names.get(lower(w.bundleId)) ?? w.bundleId))];
+    const appsInShot = included.length ? included : [...names.values()];
+    const label = appsInShot.join(', ');
+    this.touched(ctx, rec, 'screenshot', { app: label }, true);
+    for (const id of bundleIds) {
+      const g = [...rec.grants.values()].find((x) => lower(x.app.bundleId) === lower(id));
+      if (g) rec.used.set(appKey(g.app), { name: g.app.name, level: 'see' });
+    }
+    this.audit(ctx, {
+      tool: 'screenshot', outcome: 'screenshot', detail: `${label} on display ${shot.displayId} · ${shot.width} × ${shot.height}`,
+      sha256: shot.sha256, level: 'see', ...(named ? { app: named.ref, ...this.warn(named) } : {}),
+    });
+    this.outline = shot.windows.map((w) => ({ frame: w.frame, bundleId: w.bundleId }));
+    this.refreshOverlay(shot.displayId);
+    const content: McpContent[] = [
+      { type: 'text', text: screenshotCaption(rec.shots, appsInShot, shot.displayId, shot.width, shot.height) },
+      { type: 'image', data: shot.data, mimeType: shot.mediaType },
+    ];
+    return { content };
+  }
+
+  private wait(seconds: number, signal: AbortSignal): Promise<McpToolResult> {
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve(text(`Waited ${seconds} s.`));
+      };
+      const timer = setTimeout(done, Math.round(seconds * 1000));
+      signal.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  // ============================================================================================ grants, use, stop
+
+  private rec(ctx: Pick<ComputerCallContext, 'conversationId' | 'accountId' | 'accountAlias' | 'sessionTitle'>): SessionRec {
+    let rec = this.sessions.get(ctx.conversationId);
+    if (!rec) {
+      rec = {
+        conversationId: ctx.conversationId, accountId: ctx.accountId, accountAlias: ctx.accountAlias, sessionTitle: ctx.sessionTitle,
+        grants: new Map(), phase: 'idle', actions: 0, refused: [], inflight: new Set(), shots: 0, shotTimes: [], lastActiveAt: this.now(),
+        used: new Map(), usedActions: 0,
+      };
+      this.sessions.set(ctx.conversationId, rec);
+    }
+    rec.accountId = ctx.accountId;
+    rec.accountAlias = ctx.accountAlias;
+    rec.sessionTitle = ctx.sessionTitle;
+    return rec;
+  }
+
+  private recordGrant(ctx: ComputerCallContext, rec: SessionRec, app: TargetApp, level: ComputerLevel, by: ComputerGrant['by']): void {
+    const capped = levelAtLeast(MAX_LEVEL, level) ? level : MAX_LEVEL;
+    const g: ComputerGrant = { app: { ...app.ref }, level: capped, by, at: this.now() };
+    rec.grants.set(appKey(app.ref), g);
+    rec.refused = rec.refused.filter((x) => x.app.bundleId !== app.ref.bundleId);
+    const detail = by === 'bypass' ? 'auto-granted (bypass mode)' : by === 'rule' ? "by the user's rule" : by === 'phone' ? 'from the phone' : 'by the user';
+    this.audit(ctx, { tool: 'request_access', app: app.ref, level: capped, outcome: 'granted', detail, ...this.warn(app) });
+    this.emitSession(rec);
+    this.refreshOverlay();
+  }
+
+  private warn(app: TargetApp): { warning?: 'finance' } {
+    return appPolicy(app.ref.bundleId, app.category, new Set()).warning === 'finance' ? { warning: 'finance' } : {};
+  }
+
+  /** A call did something: the action line, the count, and (for looking) the viewing phase and the overlay. */
+  private touched(ctx: ComputerCallContext, rec: SessionRec, tool: ComputerToolName, input: Record<string, unknown>, looking = false): void {
+    rec.action = computerActionLabel(tool, input);
+    rec.actions += 1;
+    rec.usedActions += 1;
+    rec.lastActiveAt = this.now();
+    if (looking && rec.phase === 'idle') {
+      rec.phase = 'viewing';
+      rec.since ??= this.now();
+    }
+    this.armViewIdle(rec);
+    this.emitSession(rec);
+    if (looking) this.refreshOverlay();
+    void ctx;
+  }
+
+  private armViewIdle(rec: SessionRec): void {
+    if (rec.viewTimer) clearTimeout(rec.viewTimer);
+    rec.viewTimer = setTimeout(() => {
+      rec.viewTimer = undefined;
+      if (rec.inflight.size > 0) return this.armViewIdle(rec);
+      if (rec.phase !== 'idle') {
+        this.endUse(rec);
+        this.emitSession(rec);
+        this.refreshOverlay();
+      }
+    }, this.o.viewIdleMs ?? 60_000);
+    rec.viewTimer.unref?.();
+  }
+
+  /** The session stops using the Mac for now (turn end, idle, Stop): back to idle, the activity entry, grants kept. */
+  private endUse(rec: SessionRec): void {
+    if (rec.viewTimer) clearTimeout(rec.viewTimer);
+    rec.viewTimer = undefined;
+    const wasUsing = rec.phase !== 'idle';
+    rec.phase = 'idle';
+    rec.action = undefined;
+    rec.since = undefined;
+    if (wasUsing && rec.usedActions > 0) {
+      const apps = [...rec.used.values()].map((u) => `${u.name} (${u.level})`).join(', ');
+      this.o.activity?.({
+        conversationId: rec.conversationId, accountId: rec.accountId,
+        text: `Claude used your Mac in ${rec.sessionTitle}${apps ? ` · ${apps}` : ''} · ${rec.usedActions} ${rec.usedActions === 1 ? 'action' : 'actions'}`,
+      });
+    }
+    rec.used.clear();
+    rec.usedActions = 0;
+  }
+
+  private revokeAll(rec: SessionRec, why: string): void {
+    if (!rec.grants.size) return;
+    for (const g of rec.grants.values()) {
+      this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, app: g.app, level: g.level, outcome: 'stopped', detail: `access taken back: ${why}` });
+    }
+    rec.grants.clear();
+  }
+
+  private abortCalls(rec: SessionRec, by: StopBy | 'release'): void {
+    if (!rec.inflight.size) return;
+    rec.abortedBy = by;
+    for (const c of rec.inflight) c.abort();
+  }
+
+  private abortedResult(rec: SessionRec): McpToolResult {
+    const by = rec.abortedBy;
+    if (!by || by === 'release') return text(CANCELLED, true);
+    return text(stopped(by.startsWith('phone:') ? 'their phone' : STOP_WORDS[by] ?? 'the Stop button'), true);
+  }
+
+  private lockReleased(conversationId: string): void {
+    const rec = this.sessions.get(conversationId);
+    if (rec) this.emitSession(rec);
+    this.emitState();
+    this.refreshOverlay();
+  }
+
+  /**
+   * Stop (Esc Esc, the Stop bar, the chip, the menu-bar item, Settings, a phone): the helper lets go of everything, the session's calls
+   * answer STOPPED, its turn is interrupted (the queue stays), its grants are taken back (standing rules stay), a waiting card goes,
+   * the lock and the overlay go, and it is audited. Without an id: every session using the computer.
+   */
+  async stop(conversationId: string | undefined, by: StopBy): Promise<void> {
+    const targets = conversationId !== undefined
+      ? [this.sessions.get(conversationId)].filter((r): r is SessionRec => !!r)
+      : [...this.sessions.values()].filter((r) => r.phase !== 'idle' || r.inflight.size > 0 || this.lock.holder()?.conversationId === r.conversationId);
+    if (this.helperReady()) await this.client!.request('stop', {}).catch(() => undefined);
+    for (const rec of targets) {
+      this.abortCalls(rec, by);
+      this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, outcome: 'stopped', detail: `stopped by ${by}` });
+      this.revokeAll(rec, `stopped by ${by}`);
+      this.endUse(rec);
+      this.lock.release(rec.conversationId);
+      this.emitSession(rec);
+      await this.o.interrupt?.(rec.conversationId).catch(() => undefined);
+    }
+    if (conversationId !== undefined && !targets.length) this.lock.release(conversationId);
+    this.refreshOverlay();
+  }
+
+  revokeApp(conversationId: string, bundleId: string): void {
+    const rec = this.sessions.get(conversationId);
+    if (!rec || typeof bundleId !== 'string') return;
+    for (const [key, g] of rec.grants) {
+      if (lower(g.app.bundleId) !== lower(bundleId)) continue;
+      rec.grants.delete(key);
+      this.o.audit?.append({ conversationId, accountId: rec.accountId, app: g.app, level: g.level, outcome: 'stopped', detail: 'access taken back by the user' });
+    }
+    if (!rec.grants.size) {
+      this.lock.release(conversationId);
+      this.endUse(rec);
+    }
+    this.emitSession(rec);
+    this.refreshOverlay();
+  }
+
+  // ============================================================================================ the overlay and the Stop key
+
+  private subject(): SessionRec | undefined {
+    const holder = this.lock.holder()?.conversationId;
+    if (holder && this.sessions.get(holder)) return this.sessions.get(holder);
+    return [...this.sessions.values()].filter((r) => r.phase !== 'idle').sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0];
+  }
+
+  private chips(rec: SessionRec, level: ComputerLevel): OverlayAppChip[] {
+    return [...rec.grants.values()].filter((g) => g.level === level).map((g) => {
+      const icon = this.iconCache.get(lower(g.app.bundleId));
+      if (!icon) void this.icon(g.app.bundleId).then((i) => i && this.refreshOverlay());
+      return { bundleId: g.app.bundleId, name: g.app.name, ...(icon ? { icon } : {}) };
+    });
+  }
+
+  private refreshOverlay(targetDisplayId?: number): void {
+    if (this.disposed) return;
+    const rec = this.subject();
+    if (!rec) {
+      this.overlay?.update(OFF_INPUT);
+      this.setEscArmed(false);
+      this.setWatch(undefined);
+      return;
+    }
+    const levels = new Map([...rec.grants.values()].map((g) => [lower(g.app.bundleId), g]));
+    const input: OverlayInput = {
+      phase: this.clientState && this.clientState.phase === 'starting' ? 'reconnecting' : rec.phase === 'idle' ? 'viewing' : rec.phase,
+      conversationId: rec.conversationId,
+      sessionTitle: rec.sessionTitle,
+      accountAlias: rec.accountAlias,
+      ...(rec.action ? { action: rec.action } : {}),
+      scope: { click: this.chips(rec, 'click'), type: this.chips(rec, 'type'), see: this.chips(rec, 'see') },
+      windows: this.outline.flatMap((w) => {
+        const g = levels.get(lower(w.bundleId));
+        return g ? [{ frame: w.frame, level: g.level, app: g.app.name }] : [];
+      }),
+      esc: this.escAvailable,
+      ...(targetDisplayId ?? rec.lastShot?.displayId ? { targetDisplayId: targetDisplayId ?? rec.lastShot!.displayId } : {}),
+    };
+    this.overlay?.update(input);
+    this.setEscArmed(true);
+    this.setWatch(rec);
+  }
+
+  /** The outlines follow the subject's granted apps' windows (the helper's `windows` events, at most 10 a second, on change only). */
+  private setWatch(rec: SessionRec | undefined): void {
+    if (!this.overlay || !this.helperReady()) return;
+    const ids = rec ? [...rec.grants.values()].map((g) => g.app.bundleId).sort() : [];
+    const key = ids.join('\n');
+    if (key === (this.watching ?? '')) return;
+    this.watching = key || undefined;
+    if (!ids.length) {
+      this.outline = [];
+      void this.client!.request('unwatch', {}).catch(() => undefined);
+      return;
+    }
+    void this.client!.request('watch', { bundleIds: ids, maxHz: 10, owner: false }).catch(() => undefined);
+  }
+
+  /** The helper's Esc watch is on exactly while the overlay shows (owner decision 4: two Esc stop; one Esc still reaches the app). */
+  private setEscArmed(on: boolean): void {
+    if (on === this.escArmed || !this.helperReady()) return;
+    this.escArmed = on;
+    this.esc.reset();
+    void this.client!.request('keyWatch', { escape: on }).then((r) => {
+      const available = on && r.available === true;
+      if (available !== this.escAvailable) {
+        this.escAvailable = available;
+        if (on) this.refreshOverlay();
+      }
+    }, () => {
+      this.escAvailable = false;
+    });
+    if (!on) this.escAvailable = false;
+  }
+
+  /** An overlay page's request (the Stop bar, the pointer), from a webContents index.ts checked is one of ours. */
+  overlayRequest(contentsId: number, req: unknown): void {
+    this.overlay?.request(contentsId, req);
+  }
+
+  /** Whether a webContents is one of the overlay windows. */
+  ownsOverlay(contentsId: number): boolean {
+    return this.overlay?.owns(contentsId) ?? false;
+  }
+
+  /** The tray's "Stop Claude". */
+  stopFromTray(): Promise<void> {
+    return this.stop(undefined, 'tray');
+  }
+
+  // ============================================================================================ IPC: setup, Settings
+
+  async requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState> {
+    if (kind !== 'screenRecording') throw new Error("Accessibility isn't used before click and type.");
+    if (!this.helperReady()) await this.startHelper();
+    if (!this.helperReady()) throw new Error(this.getState().helper.error ?? HELPER_UNAVAILABLE);
+    await this.client!.request('requestPermission', { kind });
+    this.pollTcc();
+    return this.refreshStatus();
+  }
+
+  /** Every second for a while after a permission request: the setup page follows the grant without asking again. */
+  private pollTcc(): void {
+    this.tccPollUntil = this.now() + TCC_POLL_FOR_MS;
+    if (this.tccPoll) return;
+    this.tccPoll = setInterval(() => {
+      if (this.now() > this.tccPollUntil || !this.helperReady()) {
+        clearInterval(this.tccPoll);
+        this.tccPoll = undefined;
+        return;
+      }
+      void this.refreshStatus();
+    }, TCC_POLL_MS);
+    this.tccPoll.unref?.();
+  }
+
+  /** Setup step 3: exactly what Claude would see of one app — a PNG on a clear background, never stored anywhere. */
+  async testCapture(bundleIdArg: string): Promise<ComputerTestCapture> {
+    if (!(await this.ensureHelperForSetup())) throw new Error(this.getState().helper.error ?? HELPER_UNAVAILABLE);
+    if (this.tcc?.screenRecording !== 'granted') await this.refreshStatus();
+    if (this.tcc?.screenRecording !== 'granted') throw new Error(NO_SCREEN_RECORDING);
+    const apps = await this.runningApps();
+    const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
+    const wanted = typeof bundleIdArg === 'string' ? bundleIdArg.trim() : '';
+    const eligible = (a: HelperApp) => !appPolicy(a.bundleId, a.category, ownerNever).never;
+    const app = wanted
+      ? apps.find((a) => lower(a.bundleId) === lower(wanted))
+      : apps.find((a) => a.bundleId === 'com.apple.Notes') ?? apps.find((a) => eligible(a) && !appPolicy(a.bundleId, a.category, ownerNever).ceiling);
+    if (!app) throw new Error(appNotRunning(wanted || 'an app'));
+    const policy = appPolicy(app.bundleId, app.category, ownerNever);
+    if (policy.never) throw new Error(appNever(app.name, policy.never));
+    const windows = (await this.client!.request('windows', { bundleIds: [app.bundleId], titles: false })).filter((w) => w.onScreen);
+    if (!windows.length) throw new Error(noWindow(app.name));
+    const displayId = windows[0]!.displayId;
+    const displays = await this.client!.request('displays', {});
+    const display = displays.find((d) => d.id === displayId);
+    const shot = await this.client!.request('screenshot', {
+      bundleIds: [app.bundleId], displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'png', background: 'clear',
+    });
+    this.o.audit?.append({ app: { bundleId: app.bundleId, teamId: app.teamId, name: app.name }, outcome: 'screenshot', detail: 'setup test screenshot', sha256: shot.sha256 });
+    return {
+      dataUrl: `data:${shot.mediaType};base64,${shot.data}`, width: shot.width, height: shot.height,
+      app: { bundleId: app.bundleId, teamId: app.teamId, name: app.name, platform: app.platform, signed: app.signed },
+      display: { w: display?.frame.w ?? 0, h: display?.frame.h ?? 0 },
+    };
+  }
+
+  private async ensureHelperForSetup(): Promise<boolean> {
+    if (this.helperReady()) return true;
+    if (this.offForThisRun) return false;
+    await this.startHelper();
+    return this.helperReady();
+  }
+
+  /** The running apps (and the apps with a rule), each with its policy and rule. */
+  async apps(): Promise<ComputerApp[]> {
+    const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
+    const rules = this.o.rules?.list() ?? [];
+    const out = new Map<string, ComputerApp>();
+    if (await this.ensureHelperForSetup()) {
+      for (const a of await this.runningApps()) {
+        const ref: AppRef = { bundleId: a.bundleId, teamId: a.teamId, name: a.name, platform: a.platform, signed: a.signed };
+        if (out.has(appKey(ref))) continue;
+        const rule = rules.find((r) => appKey(r.app) === appKey(ref));
+        out.set(appKey(ref), { app: ref, running: true, active: a.active, policy: appPolicy(a.bundleId, a.category, ownerNever), ...(rule ? { rule } : {}) });
+      }
+    }
+    for (const rule of rules) {
+      if (out.has(appKey(rule.app))) continue;
+      out.set(appKey(rule.app), { app: rule.app, running: false, active: false, policy: appPolicy(rule.app.bundleId, null, ownerNever), rule });
+    }
+    return [...out.values()].sort((a, b) => a.app.name.localeCompare(b.app.name));
+  }
+
+  async icons(bundleIds: unknown): Promise<Record<string, string>> {
+    const ids = Array.isArray(bundleIds) ? bundleIds.filter((b): b is string => typeof b === 'string' && /^[A-Za-z0-9.-]{1,255}$/.test(b)).slice(0, 64) : [];
+    const out: Record<string, string> = {};
+    for (const id of ids) {
+      const icon = await this.icon(id);
+      if (icon) out[id] = icon;
+    }
+    return out;
+  }
+
+  private async icon(bundleId: string): Promise<string | undefined> {
+    const cached = this.iconCache.get(lower(bundleId));
+    if (cached) return cached;
+    if (!this.helperReady()) return undefined;
+    for (const px of [ICON_PX, 32]) {
+      try {
+        const r = await this.client!.request('icon', { bundleId, px });
+        const url = `data:image/png;base64,${r.png}`;
+        if (url.length <= ICON_MAX_BYTES * 1.4) {
+          this.iconCache.set(lower(bundleId), url);
+          return url;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  rules(): ComputerRule[] {
+    return this.o.rules?.list() ?? [];
+  }
+
+  /** A standing rule; a new `never` also takes the app back from every session at once. */
+  setRule(app: unknown, rule: unknown): ComputerRule[] {
+    if (!this.o.rules) throw new Error('Computer control rules are not available.');
+    const list = this.o.rules.set(app, rule);
+    const ownerNever = this.o.rules.ownerNever();
+    for (const rec of this.sessions.values()) {
+      let changed = false;
+      for (const [key, g] of rec.grants) {
+        if (!ownerNever.has(g.app.bundleId)) continue;
+        rec.grants.delete(key);
+        changed = true;
+        this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, app: g.app, outcome: 'stopped', detail: 'the user blocked the app' });
+      }
+      if (changed) this.emitSession(rec);
+    }
+    this.refreshOverlay();
+    return list;
+  }
+
+  auditLog(limit?: number): ComputerAuditEntry[] {
+    return this.o.audit?.read(typeof limit === 'number' ? limit : 50) ?? [];
+  }
+
+  revealAuditLog(): void {
+    if (!this.o.audit) return;
+    this.o.audit.append({ outcome: 'done', detail: 'the log was opened in Finder' });
+    this.o.revealPath?.(this.o.audit.file);
+  }
+
   async dispose(): Promise<void> {
+    this.disposed = true;
     this.stopWatch?.();
     this.stopWatch = undefined;
+    if (this.tccPoll) clearInterval(this.tccPoll);
+    this.tccPoll = undefined;
+    for (const rec of this.sessions.values()) {
+      this.abortCalls(rec, 'release');
+      if (rec.viewTimer) clearTimeout(rec.viewTimer);
+    }
+    this.lock.release();
+    this.overlay?.dispose();
+    if (this.helperReady()) await this.client!.request('stop', {}).catch(() => undefined);
     await this.client?.stop();
+  }
+
+  // ============================================================================================ internals
+
+  private audit(ctx: ComputerCallContext, e: Omit<ComputerAuditEntry, 'ts' | 'conversationId' | 'accountId'>): void {
+    this.o.audit?.append({ conversationId: ctx.conversationId, accountId: ctx.accountId, ...e });
+  }
+
+  private helperErrorText(e: unknown): string {
+    if (e instanceof HelperRequestError) {
+      if (e.code === 'restarted') return HELPER_RESTARTED;
+      if (e.code === 'unavailable' || e.code === 'timeout' || e.code === 'stopped') return HELPER_UNAVAILABLE;
+      if (e.code === 'never_app') return HELPER_REFUSED_NEVER;
+      if (e.code === 'no_screen_recording') return NO_SCREEN_RECORDING;
+      return e.message || HELPER_UNAVAILABLE;
+    }
+    return e instanceof Error ? e.message : String(e);
+  }
+
+  private setTcc(next: { screenRecording: TccState; accessibility: TccState }): void {
+    this.tcc = next;
   }
 
   private ensureClient(target: HelperTarget): HelperClient {
@@ -135,23 +1094,52 @@ export class ComputerService extends EventEmitter {
     };
     const client = this.o.client?.(options) ?? new HelperClient(options);
     client.on('state', (s: HelperClientState) => {
+      const was = this.clientState?.phase;
       this.clientState = s;
       if (s.phase !== 'ready') {
         this.status = undefined;
         this.tcc = undefined;
+        this.watching = undefined;
+        this.escArmed = false;
+        this.escAvailable = false;
       }
       this.watchInspectorWhileReady(target, s);
       this.emitState();
+      // The helper came back under a session that was using it: outlines, the overlays' numbers and the Esc watch again.
+      if (s.phase !== was && (s.phase === 'ready' || s.phase === 'starting')) this.refreshOverlay();
     });
-    client.on('event', (e: { ev: string; d: Record<string, unknown> }) => {
-      if (e.ev !== 'tcc') return;
-      const tcc = (v: unknown): TccState => (v === 'granted' || v === 'denied' ? v : 'unknown');
-      this.tcc = { screenRecording: tcc(e.d.screenRecording), accessibility: tcc(e.d.accessibility) };
-      this.emitState();
-    });
+    client.on('event', (e: { ev: string; d: Record<string, unknown> }) => this.helperEvent(e));
     this.client = client;
     this.clientState = client.state();
     return client;
+  }
+
+  private helperEvent(e: { ev: string; d: Record<string, unknown> }): void {
+    switch (e.ev) {
+      case 'tcc': {
+        const tcc = (v: unknown): TccState => (v === 'granted' || v === 'denied' ? v : 'unknown');
+        this.setTcc({ screenRecording: tcc(e.d.screenRecording), accessibility: tcc(e.d.accessibility) });
+        this.emitState();
+        return;
+      }
+      case 'escape':
+        if (this.escArmed) this.esc.press();
+        return;
+      case 'windows': {
+        const list = Array.isArray(e.d.windows) ? (e.d.windows as HelperWindow[]) : [];
+        this.outline = list.filter((w) => w && w.onScreen && w.frame && typeof w.bundleId === 'string')
+          .map((w) => ({ frame: w.frame, bundleId: w.bundleId! }));
+        this.refreshOverlay();
+        return;
+      }
+      case 'overlayCheck':
+        if (e.d.ok === false && !this.overlayWarned) {
+          this.overlayWarned = true;
+          this.o.notice?.("The computer control border isn't hidden from screen recordings on this Mac. It still shows you what Claude is doing.");
+        }
+        return;
+      default:
+    }
   }
 
   /** Release helpers only (inspectorWatch.ts): an inspector opened in this running process turns control off for the run. */
@@ -168,10 +1156,15 @@ export class ComputerService extends EventEmitter {
       onOpened: () => {
         this.offForThisRun = INSPECTOR_OPENED_NOTICE;
         this.o.notice?.(INSPECTOR_OPENED_NOTICE);
+        void this.stop(undefined, 'settings');
         void this.client?.stop();
         this.emitState();
       },
     });
+  }
+
+  private emitSession(rec: SessionRec): void {
+    this.emit('session', { conversationId: rec.conversationId, state: this.sessionState(rec.conversationId) });
   }
 
   private emitState(): void {

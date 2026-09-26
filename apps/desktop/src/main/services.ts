@@ -23,6 +23,13 @@ import { accountFromInitialize, mergeModels, modelsFromInitialize, probeAccount,
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
 import { AttachmentStore } from './files/AttachmentStore';
+import { ComputerAudit } from './computer/audit';
+import { ComputerService } from './computer/ComputerService';
+import { helperChildEnv } from './computer/helperEnv';
+import { NOT_INCLUDED_MESSAGE, type HelperSelection } from './computer/helperPaths';
+import type { HelperTiming } from './computer/HelperClient';
+import type { ComputerUiBindings } from './computer/overlay';
+import { ComputerRules } from './computer/rules';
 import { FileService } from './files/FileService';
 import { resolveGitBinary, type GitBinaryDeps } from './git/gitBinary';
 import { GitService, type GitServiceOptions } from './git/GitService';
@@ -110,6 +117,18 @@ export interface CreateServicesOptions {
   pageCapturer?: PageCapturer;
   /** §5.8f: the E2E override (snapshotTestOverride): loopback pages may be captured too. Never set by a packaged app. */
   snapshotAllowLocal?: boolean;
+  /**
+   * Computer control (§5.21). `selection`: which helper this build uses (index.ts: helperPaths.selectHelper; absent: none — "Computer
+   * control isn't included in this build"). `ui`: the overlay windows and the menu-bar item (electronOverlay.ts; absent headless).
+   * `muxcodeHolds`: MuxCode.app's OWN Screen Recording and Accessibility, read without prompting (both must stay false).
+   */
+  computer?: {
+    selection: () => HelperSelection;
+    ui?: ComputerUiBindings;
+    muxcodeHolds?: () => { screen: boolean; accessibility: boolean };
+    revealPath?: (p: string) => void;
+    timing?: Partial<HelperTiming>;
+  };
   // ---- test seams (never passed by index.ts) ----
   captureShellEnv?: (o: { shell: string; timeoutMs?: number }) => Promise<ShellEnvCaptureResult>;
   gitBinaryDeps?: GitBinaryDeps;
@@ -156,6 +175,8 @@ export interface Services {
   readonly prompts: PromptHistory;
   /** Remote control (docs/REMOTE.md): the LAN listener, the device registry and the live phone sessions. */
   readonly remote: RemoteService;
+  /** Computer control (§5.21): the helper, the guard, rules, the audit log, the overlay. */
+  readonly computer: ComputerService;
   /** Notifications and the dock badge (§5.8b); undefined when no `notificationHost` was given (tests, headless). */
   readonly notifications?: NotificationService;
   readonly electron: ElectronBindings;
@@ -465,6 +486,42 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     pickFiles: (opts) => o.electron.pickFiles(opts),
     deviceScale: () => o.electron.displayScale(),
   });
+  // computer control (§5.21): its rules and audit log live in <userData>; the service is SessionManager's computer host.
+  const computerRules = new ComputerRules({ path: path.join(userData, 'computer-rules.json'), debounceMs: o.storeDebounceMs });
+  await computerRules.load();
+  const computerAudit = new ComputerAudit({
+    dir: path.join(userData, 'computer'),
+    encryptSecret: (plain) => o.electron.encryptSecret(plain),
+    decryptSecret: (cipher) => o.electron.decryptSecret(cipher),
+    log: (line) => console.warn(line),
+  });
+  // Late-bound: the service is constructed before SessionManager (it is SessionManager's host) and Stop interrupts a session's turn.
+  let sessionsRef: SessionManager | undefined;
+  let activityRef: ActivityLog | undefined;
+  const computer = new ComputerService({
+    selection: o.computer?.selection ?? (() => ({ kind: 'missing', reason: NOT_INCLUDED_MESSAGE })),
+    appVersion: o.electron.appVersion,
+    childEnv: () => helperChildEnv(baseEnvFn(), home),
+    enabled: () => settings().computerControl === true,
+    setupDone: () => settings().computerSetupDone === true,
+    ...(o.computer?.muxcodeHolds ? { muxcodeHolds: o.computer.muxcodeHolds } : {}),
+    notice: (text) => notice('warn', text),
+    rules: computerRules,
+    audit: computerAudit,
+    ...(o.computer?.ui ? { ui: o.computer.ui } : {}),
+    interrupt: (conversationId) => sessionsRef?.interrupt(conversationId) ?? Promise.resolve(),
+    activity: (e) => {
+      const conversation = store.getConversation(e.conversationId);
+      activityRef?.add({
+        kind: 'computer_used', text: e.text, conversationId: e.conversationId, accountId: e.accountId,
+        ...(conversation ? { projectId: conversation.projectId } : {}),
+      });
+    },
+    ...(o.computer?.revealPath ? { revealPath: o.computer.revealPath } : { revealPath: (p: string) => o.electron.revealPath(p) }),
+    ...(o.computer?.timing ? { timing: o.computer.timing } : {}),
+    log: (line) => console.warn(line),
+  });
+  activityRef = activity;
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
     toolImages: (image) => toolImages.put(image),
@@ -477,6 +534,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       siteFor: (conversationId, profileId, tool, args) => browserToolSite(tool, args, agentBrowser.session(conversationId, profileId)),
       release: (conversationId) => agentBrowser.releaseConversation(conversationId),
     },
+    computer,
     mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
     projectCommands: (a, cwd) => projectCommands.list(a, cwd),
     // A running session's initialize carries the account's model list: an account active before its first probe gets it too (TF 4.7).
@@ -492,6 +550,11 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     },
   });
   if (notifications) sessions.notifications = notifications;
+  sessionsRef = sessions;
+  computer.on('session', ({ conversationId, state }: { conversationId: string; state: import('@shared/computer').ComputerSessionState }) => {
+    sessions.setComputerState(conversationId, state);
+  });
+  computer.on('state', (state: import('@shared/computer').ComputerState) => send({ type: 'computer.state', state }));
   // §5.8f: pictures of the pages agents fetch, only with a capturer (index.ts), and only while Settings › Show fetched pages is on.
   const pageSnapshots = o.pageCapturer
     ? new PageSnapshots({ capturer: o.pageCapturer, enabled: () => settings().agentPageSnapshots !== false, allowLocal: o.snapshotAllowLocal === true })
@@ -600,7 +663,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const scopes = new Map<string, HandlerScope>();
   const handlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
-    sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, ...(notifications ? { notifications } : {}),
+    sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
   };
   const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
   terminals.on('event', (e: MuxEvent) => {
@@ -651,7 +714,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
     accounts, usage: monitor, store, index, stale, sessions, agentActivity, toolImages, attachments, browserProfiles, agentBrowser, terminals, routines,
-    prompts, remote, ...(notifications ? { notifications } : {}), ...(pageSnapshots ? { pageSnapshots } : {}),
+    prompts, remote, computer, ...(notifications ? { notifications } : {}), ...(pageSnapshots ? { pageSnapshots } : {}),
     electron: o.electron,
     onEvent(cb) {
       const listener = (e: MuxEvent) => {
@@ -684,6 +747,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         // may start from here on (an account refresh finishing, a project's commands).
         const probesStopped = probes.close();
         notifications?.dispose();   // the dock badge does not outlive the app
+        // Computer control before the phones and the sessions (§5.10): the helper lets go of everything, the overlays and the menu-bar
+        // item go, and the socket closes — nothing may keep acting on the Mac while MuxCode quits.
+        await computer.dispose().catch((err: unknown) => console.error('[muxcode] shutting down computer control failed', err));
         // Before the scopes are released: every phone gets `bye{reason:'quit'}` and the socket is unbound, rather than the owner's
         // device watching a connection die without being told why (§9).
         await remote.dispose().catch((err: unknown) => console.error('[muxcode] shutting down remote control failed', err));
@@ -694,7 +760,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
         git.dispose();
-        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush()]);
+        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush(),
+          computerRules.flush()]);
         for (const r of flushed) if (r.status === 'rejected') console.error('[muxcode] saving app data failed', r.reason);
       })();
       return disposing;

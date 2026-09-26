@@ -18,14 +18,26 @@
 //   events [{ev, d}] (sent right after a successful hello)   emitOn {"<method>": [{ev, d}]} (sent after answering that method)
 //   refuse true (close every connection unanswered, as for a peer
 //   that fails the signature check, and count it in peerRefusals)   idleExitMs (30000)
+//   Phase B (view only):
+//   displays [{id, frame, visibleFrame, scale, main}] (one 1512 × 982 display, id 1, scale 2)
+//   apps [{bundleId, name, teamId, pid, category, signed, platform, active, hidden}] (Finder, Preview, Notes)
+//   installed [{bundleId, name, teamId, category, signed, platform}] (apps resolveApp finds that are not running)
+//   windows [{id, bundleId, frame, displayId, title, onScreen, layer}] (one window per running app)
+//   policy {never: {exact, prefix}} (the helper's sealed computer-policy.json; tests write computerPolicyDocument(); a small built-in
+//   list otherwise) — the fake refuses a never-listed app in `screenshot` exactly as the real helper does, so a main-side bug that
+//   forwards one shows up as a helper refusal
+//   keyWatch true | false (default: whether tcc.accessibility is 'granted')   overlaySharing 0 | 1 (0: the overlays are protected)
+//   emitNow [{id, ev, d}] (polled every 100 ms; each id is sent once — escape presses, tcc changes, windows)
 //
 // Like the real helper: one controller (a second connection's first request is answered `busy`, then closed); `hello` first (every
 // other method but `quit` is `bad_request` before it); `responsibleSelf: false` refuses everything but hello and quit; `quit` answers
 // and exits; with no controller for idleExitMs it removes its socket and exits; a frame over 32 MiB or not a JSON object closes the
-// connection. Only the Phase A methods exist: hello, ping, status, quit.
+// connection. Phase A's hello, ping, status and quit, and Phase B's view-only methods (see VIEW_FEATURES in wire.ts).
 
+import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
+import { deflateSync } from 'node:zlib';
 
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const socketPath = process.env.MUXCODE_COMPUTER_SOCKET;
@@ -89,6 +101,95 @@ let refusals = 0;
 let idleTimer = null;
 const calls = new Map();
 
+// ---- Phase B: the world the view-only methods read ------------------------------------------------------------------------------
+const PHASE_A = ['ping', 'quit', 'status'];
+const VIEW = ['displays', 'apps', 'resolveApp', 'icon', 'windows', 'watch', 'unwatch', 'setOverlays', 'screenshot', 'requestPermission', 'keyWatch', 'stop'];
+const DEFAULT_DISPLAYS = [{ id: 1, frame: { x: 0, y: 0, w: 1512, h: 982 }, visibleFrame: { x: 0, y: 33, w: 1512, h: 890 }, scale: 2, main: true }];
+const DEFAULT_APPS = [
+  { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4101, category: null, signed: true, platform: true },
+  { bundleId: 'com.apple.Preview', name: 'Preview', teamId: null, pid: 4102, category: 'public.app-category.productivity', signed: true, platform: true, active: true },
+  { bundleId: 'com.apple.Notes', name: 'Notes', teamId: null, pid: 4103, category: 'public.app-category.productivity', signed: true, platform: true },
+];
+const DEFAULT_WINDOWS = [
+  { id: 201, bundleId: 'com.apple.Preview', frame: { x: 120, y: 90, w: 900, h: 640 }, displayId: 1, title: 'Report.pdf' },
+  { id: 202, bundleId: 'com.apple.Notes', frame: { x: 700, y: 200, w: 600, h: 500 }, displayId: 1, title: 'Groceries' },
+  { id: 203, bundleId: 'com.apple.finder', frame: { x: 40, y: 60, w: 500, h: 400 }, displayId: 1, title: 'Documents' },
+];
+const BUILT_IN_NEVER = { exact: { 'app.muxcode': 'muxcode', 'com.apple.passwords': 'passwords', 'com.apple.systempreferences': 'systemSettings' },
+  prefix: [['app.muxcode.', 'muxcode'], ['com.anthropic.', 'anthropic'], ['com.1password.', 'passwords']] };
+const lower = (x) => String(x ?? '').toLowerCase();
+const view = { overlays: [], stopBar: null, watching: null, watchKey: '', keyWatch: false, sent: new Set() };
+
+const displaysOf = (w) => (Array.isArray(w.displays) && w.displays.length ? w.displays : DEFAULT_DISPLAYS);
+const appsOf = (w) => (Array.isArray(w.apps) ? w.apps : DEFAULT_APPS).map((a) => ({
+  pid: 0, teamId: null, category: null, signed: true, platform: a.teamId == null, active: false, hidden: false,
+  bundlePath: `/Applications/${a.name ?? a.bundleId}.app`, name: a.bundleId, ...a,
+}));
+const windowsOf = (w) => (Array.isArray(w.windows) ? w.windows : DEFAULT_WINDOWS);
+const neverOf = (w, bundleId) => {
+  const policy = w.policy?.never ?? BUILT_IN_NEVER;
+  const id = lower(bundleId);
+  if (policy.exact?.[id]) return policy.exact[id];
+  for (const [prefix, reason] of policy.prefix ?? []) if (id.startsWith(prefix)) return reason;
+  return undefined;
+};
+const helperWindows = (w, bundleIds) => {
+  const wanted = new Set(bundleIds.map(lower));
+  const apps = appsOf(w);
+  return windowsOf(w).filter((x) => wanted.has(lower(x.bundleId)) && !view.overlays.includes(x.id)).map((x) => ({
+    id: x.id, pid: apps.find((a) => lower(a.bundleId) === lower(x.bundleId))?.pid ?? 0, bundleId: x.bundleId, frame: x.frame, layer: x.layer ?? 0,
+    onScreen: x.onScreen !== false, displayId: x.displayId ?? 1, sharing: 1, ...(x.title ? { title: x.title } : {}),
+  }));
+};
+const COLOURS = [[0xd9, 0x77, 0x57], [0x6a, 0x9b, 0xcc], [0x78, 0x8c, 0x5d], [0xbc, 0x8c, 0xff]];
+/** A PNG of w × h pixels: black, with each rect painted in its own flat colour. */
+function png(w, h, rects) {
+  const row = w * 3 + 1;
+  const raw = Buffer.alloc(row * h);
+  rects.forEach((r, i) => {
+    const [cr, cg, cb] = COLOURS[i % COLOURS.length];
+    for (let y = Math.max(0, r.y); y < Math.min(h, r.y + r.h); y++) {
+      for (let x = Math.max(0, r.x); x < Math.min(w, r.x + r.w); x++) {
+        const o = y * row + 1 + x * 3;
+        raw[o] = cr; raw[o + 1] = cg; raw[o + 2] = cb;
+      }
+    }
+  });
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(body), 0);
+    return Buffer.concat([len, body, sum]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+const union = (rects) => {
+  const x = Math.min(...rects.map((r) => r.x));
+  const y = Math.min(...rects.map((r) => r.y));
+  return { x, y, w: Math.max(...rects.map((r) => r.x + r.w)) - x, h: Math.max(...rects.map((r) => r.y + r.h)) - y };
+};
+const clampTo = (r, d) => {
+  const x = Math.max(r.x, d.x);
+  const y = Math.max(r.y, d.y);
+  return { x, y, w: Math.max(0, Math.min(r.x + r.w, d.x + d.w) - x), h: Math.max(0, Math.min(r.y + r.h, d.y + d.h) - y) };
+};
+
 const cleanupAndExit = (code) => {
   try {
     if (lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
@@ -139,7 +240,7 @@ function answer(socket, state, frame) {
     for (const e of Array.isArray(after) ? after : []) socket.write(encode({ ev: e.ev, d: e.d ?? {} }));
   };
   const fail = (code, message) => socket.write(encode({ id, ok: false, e: { code, message } }));
-  const features = Array.isArray(w.features) ? w.features : ['ping', 'quit', 'status'];
+  const features = Array.isArray(w.features) ? w.features : [...PHASE_A, ...VIEW];
   const responsibleSelf = w.responsibleSelf === undefined ? true : w.responsibleSelf;
 
   if (m !== 'hello' && m !== 'quit') {
@@ -184,9 +285,104 @@ function answer(socket, state, frame) {
       ok();
       socket.end(() => cleanupAndExit(0));
       return;
+    case 'displays':
+      return ok(displaysOf(w));
+    case 'apps':
+      return ok(appsOf(w).filter((a) => a.running !== false));
+    case 'resolveApp': {
+      const id = lower(p.bundleId);
+      const running = appsOf(w).filter((a) => lower(a.bundleId) === id && a.running !== false);
+      const installed = (Array.isArray(w.installed) ? w.installed : []).find((a) => lower(a.bundleId) === id);
+      const a = running[0] ?? installed;
+      if (!a) return fail('not_found', `No app ${p.bundleId} is installed.`);
+      return ok({ bundleId: a.bundleId, name: a.name ?? a.bundleId, teamId: a.teamId ?? null, platform: a.platform ?? a.teamId == null,
+        signed: a.signed !== false, category: a.category ?? null, installed: true, running: running.length > 0, pids: running.map((r) => r.pid) });
+    }
+    case 'icon':
+      return ok({ png: png(2, 2, [{ x: 0, y: 0, w: 2, h: 2 }]).toString('base64') });
+    case 'windows': {
+      const ids = Array.isArray(p.bundleIds) ? p.bundleIds : [];
+      const titles = p.titles === true && w.tcc?.screenRecording === 'granted';
+      return ok(helperWindows(w, ids).map((x) => (titles ? x : (({ title: _t, ...rest }) => rest)(x))));
+    }
+    case 'watch':
+      view.watching = Array.isArray(p.bundleIds) ? p.bundleIds : [];
+      view.watchKey = '';
+      ok();
+      sendWatch(socket);
+      return;
+    case 'unwatch':
+      view.watching = null;
+      return ok();
+    case 'setOverlays': {
+      view.overlays = Array.isArray(p.windowIds) ? p.windowIds.filter((n) => typeof n === 'number') : [];
+      view.stopBar = p.stopBar ?? null;
+      ok();
+      const unprotected = w.overlaySharing === 1 ? view.overlays : [];
+      socket.write(encode({ ev: 'overlayCheck', d: { ok: unprotected.length === 0, unprotected } }));
+      return;
+    }
+    case 'keyWatch': {
+      const available = w.keyWatch === undefined ? w.tcc?.accessibility === 'granted' : w.keyWatch === true;
+      view.keyWatch = p.escape === true && available;
+      return ok({ available: p.escape === true && available });
+    }
+    case 'requestPermission':
+      if (p.kind !== 'screenRecording') return fail('bad_request', "This helper doesn't ask for Accessibility yet.");
+      return ok({ opened: true });
+    case 'stop':
+      view.watching = null;
+      return ok();
+    case 'screenshot': {
+      if (w.tcc?.screenRecording !== 'granted') return fail('no_screen_recording', "The helper doesn't have Screen Recording permission.");
+      const ids = Array.isArray(p.bundleIds) ? p.bundleIds : [];
+      if (!ids.length) return fail('bad_request', 'screenshot needs bundleIds.');
+      const never = ids.find((id) => neverOf(w, id));
+      if (never) return fail('never_app', `${never} is never available.`);
+      const display = displaysOf(w).find((d) => d.id === p.displayId);
+      if (!display) return fail('not_found', `No display ${p.displayId}.`);
+      const wins = helperWindows(w, ids).filter((x) => x.onScreen && x.displayId === display.id);
+      if (!wins.length) return fail('no_window', 'None of those apps has a window on that display.');
+      const crop = p.crop === 'display' ? display.frame
+        : clampTo((({ x, y, w: cw, h: ch }) => ({ x: x - 8, y: y - 8, w: cw + 16, h: ch + 16 }))(union(wins.map((x) => x.frame))), display.frame);
+      const maxEdge = Number(p.maxEdge) || 1372;
+      const scale = Math.min(display.scale ?? 1, maxEdge / Math.max(crop.w, crop.h));
+      const width = Math.max(1, Math.round(crop.w * scale));
+      const height = Math.max(1, Math.round(crop.h * scale));
+      const rects = wins.map((x) => ({ x: Math.round((x.frame.x - crop.x) * scale), y: Math.round((x.frame.y - crop.y) * scale), w: Math.round(x.frame.w * scale), h: Math.round(x.frame.h * scale) }));
+      const bytes = png(width, height, rects);
+      return ok({
+        data: bytes.toString('base64'), mediaType: 'image/png', width, height, displayId: display.id, origin: { x: crop.x, y: crop.y }, scale,
+        windows: wins.map((x) => ({ id: x.id, bundleId: x.bundleId, frame: x.frame })), sha256: createHash('sha256').update(bytes).digest('hex'),
+        ...(p.format === 'jpeg' ? { quality: Number(p.quality) || 80 } : {}),
+      });
+    }
     default:
       return fail('unknown_method', `This helper has no method ${m}.`);
   }
+}
+
+/** While watching: a `windows` event now and whenever the world's windows of the watched apps change (polled). */
+function sendWatch(socket) {
+  if (!view.watching) return;
+  const list = helperWindows(world(), view.watching);
+  const key = JSON.stringify(list);
+  if (key === view.watchKey) return;
+  view.watchKey = key;
+  socket.write(encode({ ev: 'windows', d: { windows: list } }));
+}
+
+/** world.emitNow: each {id, ev, d} is sent once (an Esc press, a tcc change), then the watch is checked again. */
+function pollWorld(socket) {
+  const w = world();
+  for (const e of Array.isArray(w.emitNow) ? w.emitNow : []) {
+    if (!e || view.sent.has(e.id)) continue;
+    view.sent.add(e.id);
+    // Like the real helper, an Esc is only ever reported while main has the key watch on (a press before that is simply not seen).
+    if (e.ev === 'escape' && !view.keyWatch) continue;
+    socket.write(encode({ ev: e.ev, d: e.d ?? {} }));
+  }
+  sendWatch(socket);
 }
 
 function busy(socket) {
@@ -218,6 +414,9 @@ const server = net.createServer((socket) => {
   log({ event: 'connect' });
   const state = { helloDone: false };
   const push = decoder();
+  const poll = setInterval(() => {
+    if (state.helloDone && !socket.destroyed) pollWorld(socket);
+  }, 100);
   socket.on('data', (chunk) => {
     const frames = push(chunk);
     if (frames === null) {
@@ -229,8 +428,12 @@ const server = net.createServer((socket) => {
   });
   socket.on('error', () => undefined);
   socket.on('close', () => {
+    clearInterval(poll);
     if (controller !== socket) return;
     controller = null;
+    // The dead-man switch: nothing watched survives the controller.
+    view.watching = null;
+    view.keyWatch = false;
     log({ event: 'disconnect' });
     armIdle();
   });

@@ -1,4 +1,4 @@
-// The six argument guards (docs/REMOTE.md §3.3). Pure argument validation: no clock, no I/O, no services.
+// The eight argument guards (docs/REMOTE.md §3.3). Pure argument validation: no clock, no I/O, no services.
 //
 // A rule keyed only by channel cannot discriminate by argument, and several channels need exactly that: `app:updateSettings` decides
 // which binary runs, and `conversations:respondPermission` is both "leave plan mode" (session-scoped, harmless) and "always allow"
@@ -9,6 +9,7 @@
 // gains nothing by lying here. These guards exist to keep a *capability* decision out of the handler layer, not to replace it.
 
 import type { AppSettings } from '@shared/models';
+import { COMPUTER_GRANT_SUGGESTION } from '@shared/computer';
 import { EXIT_PLAN_MODE_ANSWERS, canonicalJson } from '@shared/permissions';
 import { isDefaultableMode, isPermissionMode } from '@shared/permissionModes';
 import type { PermissionMode } from '@shared/models';
@@ -58,6 +59,9 @@ export const SETTINGS_NEVER = [
   // It decides whether the Mac fetches web pages on its own (ARCHITECTURE §5.8f); a phone never shows the pictures, so it has no
   // reason to switch it.
   'agentPageSnapshots',
+  // Computer control (ARCHITECTURE §5.21) is switched on, set up and widened only at the Mac; a phone turns a SESSION's off with
+  // conversations:setComputer (free) and stops it with computer:stop.
+  'computerControl', 'computerNewSessions', 'computerSetupDone',
 ] as const satisfies readonly (keyof AppSettings)[];
 
 type ClassifiedSetting = (typeof SETTINGS_FREE)[number] | (typeof SETTINGS_NEEDS_RULES)[number] | (typeof SETTINGS_NEVER)[number];
@@ -99,6 +103,8 @@ export function applyGuard(
       return pageLimit(ch, args);
     case 'removeOptions':
       return removeOptions(args);
+    case 'computerSwitch':
+      return computerSwitch(args);
     default: {
       const never: never = guard;
       void never;
@@ -136,6 +142,14 @@ function permissionAnswer(args: readonly unknown[], device: RemoteCapHolder, env
   if (updates === undefined || updates === null) return [...args];     // a plain allow: the card the CLI already asked about
   if (!Array.isArray(updates)) throw new RemoteError('BAD_ARGS', 'updatedPermissions must be a list.');
   if (updates.length === 0) return [...args];
+
+  // MuxCode's computer control card (ARCHITECTURE §5.21) is answered with its own grant, never mixed with a CLI rule. Until the phone's
+  // `computer` capability exists (the plan's Phase E), no phone may grant any level; main refuses a phone above `see` on its own too.
+  const computer = updates.filter((u) => isPlainObject(u) && u.type === COMPUTER_GRANT_SUGGESTION);
+  if (computer.length > 0) {
+    if (computer.length !== updates.length) throw new RemoteError('BAD_ARGS', 'A computer control answer cannot carry other permission changes.');
+    throw new RemoteError('REMOTE_DENIED', COMPUTER_GRANT_AT_MAC_MESSAGE);
+  }
 
   // The two documented ExitPlanMode answers are a session-scoped setMode and never a profile write (shared/permissions.ts), so
   // leaving plan mode from a phone is free. Anything else is the CLI writing a lasting rule into the account's settings: `rules`.
@@ -209,6 +223,22 @@ function removeOptions(args: readonly unknown[]): unknown[] {
     throw new RemoteError('REMOTE_DENIED', 'Deleting a session\'s transcripts or its worktree can only be done on your Mac.');
   }
   return [args[0]];
+}
+
+/** What a phone reads when it tries to let Claude use an app on the Mac (ARCHITECTURE §5.21). */
+export const COMPUTER_GRANT_AT_MAC_MESSAGE = 'Letting Claude use an app on your Mac is only given at your Mac.';
+/** What a phone reads when it tries to turn computer control on for a session. */
+export const COMPUTER_ON_AT_MAC_MESSAGE = 'Turning computer control on is done at your Mac.';
+
+/**
+ * conversations:setComputer. Off is the safe direction and always free (it also revokes the session's grants); on is only ever done at
+ * the Mac, at every capability — the plan's phone capability (Phase E) may relax this later.
+ */
+function computerSwitch(args: readonly unknown[]): unknown[] {
+  if (typeof args[0] !== 'string' || args[0] === '') throw new RemoteError('BAD_ARGS', 'That call needs a session id.');
+  if (args[1] === false) return [args[0], false];
+  if (args[1] === true) throw new RemoteError('REMOTE_DENIED', COMPUTER_ON_AT_MAC_MESSAGE);
+  throw new RemoteError('BAD_ARGS', 'Computer control is either on or off.');
 }
 
 function terminalOwned(args: readonly unknown[], env: GuardEnv): unknown[] {

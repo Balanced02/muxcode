@@ -26,6 +26,10 @@ describe('settings defaults (§5.1c)', () => {
       graphMouseWheel: 'zoom',
       // WebFetch monitors show MuxCode's own picture of the page (ARCHITECTURE §5.8f, DESIGN §6.1).
       agentPageSnapshots: true,
+      // Computer control is off, off for new sessions even once on, and not set up (ARCHITECTURE §5.21).
+      computerControl: false,
+      computerNewSessions: false,
+      computerSetupDone: false,
     });
     expect(d.notifications).toEqual(NOTIFICATION_DEFAULTS);
     expect('defaultAccountId' in d).toBe(false);

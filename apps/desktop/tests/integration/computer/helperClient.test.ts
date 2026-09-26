@@ -13,7 +13,7 @@ import {
 } from '../../../src/main/computer/HelperClient';
 import { HELPER_RESTARTED, HELPER_UNAVAILABLE } from '../../../src/main/computer/messages';
 import { LISTENER_MISMATCH_MESSAGE, NO_TEAM_MESSAGE, OTHER_COPY_MESSAGE, runPeercheck } from '../../../src/main/computer/peercheck';
-import { encodeFrame, FrameDecoder, MAX_FRAME_BYTES } from '../../../src/main/computer/wire';
+import { encodeFrame, FrameDecoder, MAX_FRAME_BYTES, VIEW_FEATURES } from '../../../src/main/computer/wire';
 import { alive, ComputerHarness, FAKE_HELPER, FAST, waitFor } from './harness';
 
 let h: ComputerHarness;
@@ -61,7 +61,9 @@ describe('the handshake', () => {
     const c = h.client();
     const state = await c.start();
     expect(state).toMatchObject({ phase: 'ready', fake: true, failures: 0 });
-    expect(state.hello).toMatchObject({ protocol: 1, helperVersion: '0.1.0', build: 'dev', responsibleSelf: true, features: ['ping', 'quit', 'status'] });
+    expect(state.hello).toMatchObject({ protocol: 1, helperVersion: '0.1.0', build: 'dev', responsibleSelf: true });
+    // Phase A's three and Phase B's view-only methods (wire.ts VIEW_FEATURES).
+    expect(state.hello!.features).toEqual(['ping', 'quit', 'status', ...VIEW_FEATURES]);
     expect(alive(state.pid)).toBe(true);
     expect(await c.request('status', {})).toEqual({ screenRecording: 'denied', accessibility: 'denied', secureInput: false, fuses: 'open', peerRefusals: 0 });
     const requests = h.requests();
@@ -172,7 +174,7 @@ describe('the fake keeps the helper’s rules', () => {
       const r = await raw(h.socketPath);
       r.send({ id: 1, m: 'status' });
       r.send({ id: 2, m: 'hello', p: { protocol: 1, appVersion: '0.1.0' } });
-      r.send({ id: 3, m: 'screenshot', p: {} });
+      r.send({ id: 3, m: 'click', p: {} });
       await waitFor(() => r.frames.length === 3, 'three answers');
       expect(r.frames[0]).toMatchObject({ id: 1, ok: false, e: { code: 'bad_request' } });
       expect(r.frames[1]).toMatchObject({ id: 2, ok: true });

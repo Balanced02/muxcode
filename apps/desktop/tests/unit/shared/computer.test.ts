@@ -2,9 +2,12 @@
 // ceilings, the finance warning, key parsing and the system combos Claude never presses.
 import { describe, expect, it } from 'vitest';
 import {
-  appKey, appPolicy, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerPolicyDocument, isComputerTool, levelAtLeast, neverReason,
-  parseKeys, systemCombo, type KeyCombo, type NeverReason,
+  appKey, appPolicy, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerPolicyDocument, computerTarget, computerToolName,
+  isComputerTool, levelAtLeast, neverReason, parseKeys, systemCombo, type KeyCombo, type NeverReason,
 } from '@shared/computer';
+import type { PermissionRequest } from '@shared/models';
+import { promptKind, requestTarget, requestVerb } from '@shared/permissionRequest';
+import { toolMeta, toolTarget, toolVerb, type ToolItem } from '@shared/transcript/tools';
 
 const none = new Set<string>();
 const combo = (s: string): KeyCombo => {
@@ -57,6 +60,15 @@ describe('the never list (owner decision 2)', () => {
     ['com.apple.ScriptEditor2', 'scripting'],
     ['com.apple.Automator', 'scripting'],
     ['com.latenightsw.ScriptDebugger8', 'scripting'],
+    // System UI (the lead's addition for Phase B): no Dock click launches an app, and no system control is Claude's to use.
+    ['com.apple.dock', 'systemUi'],
+    ['com.apple.controlcenter', 'systemUi'],
+    ['com.apple.notificationcenterui', 'systemUi'],
+    ['com.apple.Spotlight', 'systemUi'],
+    ['com.apple.screencaptureui', 'systemUi'],
+    ['com.apple.screenshot.launcher', 'systemUi'],
+    ['com.apple.systemuiserver', 'systemUi'],
+    ['com.apple.WindowManager', 'systemUi'],
   ];
   it.each(cases)('%s is never available (%s), case-insensitively', (id, reason) => {
     expect(appPolicy(id, null, none)).toEqual({ never: reason });
@@ -148,5 +160,40 @@ describe('the helper’s copy of the policy', () => {
     expect(doc.never.prefix).toContainEqual(['app.muxcode.', 'muxcode']);
     expect(doc.systemCombos).toContainEqual({ mods: ['cmd'], key: 'q', what: 'quit' });
     expect(JSON.stringify(doc)).not.toMatch(/finance|ceiling|browser/i);
+  });
+});
+
+describe('tool rows, the card and the action line (Phase B)', () => {
+  const item = (name: string, input: Record<string, unknown>, text?: string, images = 0): ToolItem => ({
+    kind: 'tool_use', id: 'i1', toolUseId: 't1', name, input, status: 'done', ts: 0, segmentIndex: 0,
+    ...(text !== undefined ? { result: { text, isError: false, ...(images ? { images: Array.from({ length: images }, () => ({ src: 'x', mediaType: 'image/png' })) } : {}) } } : {}),
+  });
+
+  it('names MuxCode\'s computer tools "Computer" and says what each did, never what was typed', () => {
+    expect(computerToolName('mcp__muxcode-computer__screenshot')).toBe('screenshot');
+    expect(computerToolName('mcp__muxcode-computer__format_disk')).toBeUndefined();
+    expect(toolVerb(item('mcp__muxcode-computer__screenshot', {}))).toBe('Computer');
+    expect(toolVerb(item('mcp__muxcode-computer__format_disk', {}))).toBe('muxcode-computer');
+    expect(toolTarget(item('mcp__muxcode-computer__screenshot', { app: 'com.apple.Preview' }))).toBe('Preview · screenshot');
+    expect(toolTarget(item('mcp__muxcode-computer__screenshot', {}, 'Screenshot 2 of Preview, Notes on display 1 · 10 × 10 px.'))).toBe('Preview, Notes · screenshot');
+    expect(toolTarget(item('mcp__muxcode-computer__request_access', { app: 'Figma', level: 'see' }))).toBe('access Figma · see');
+    expect(toolTarget(item('mcp__muxcode-computer__list_apps', {}))).toBe('apps');
+    expect(toolTarget(item('mcp__muxcode-computer__wait', { seconds: 2 }))).toBe('2 s');
+    expect(computerTarget('type_text', { text: 'hunter2hunter2' })).toBe('type 14 characters');
+    expect(toolMeta(item('mcp__muxcode-computer__screenshot', {}, 'Screenshot 1', 1))).toEqual({ text: 'screenshot' });
+    expect(computerActionLabel('screenshot', { app: 'com.apple.Preview' })).toBe('Taking a screenshot of Preview');
+    expect(computerActionLabel('request_access', { app: 'Figma' })).toBe('Asking to use Figma');
+    expect(computerActionLabel('click', {}, 'Continue', 'Figma')).toBe('Clicking “Continue” in Figma');
+  });
+
+  it('a computer card is its own kind of prompt, named by its app and level', () => {
+    const r: PermissionRequest = {
+      requestId: 'computer-1', toolName: 'mcp__muxcode-computer__request_access', toolUseId: 't1', input: {},
+      computer: { app: { bundleId: 'com.apple.Preview', teamId: null, name: 'Preview' }, asked: 'see', options: ['see'], reason: 'r', warnings: [] },
+    };
+    expect(promptKind(r)).toBe('computer');
+    expect(requestVerb(r)).toBe('Computer');
+    expect(requestTarget(r)).toBe('Preview · see');
+    expect(promptKind({ ...r, computer: undefined })).toBe('tool');
   });
 });

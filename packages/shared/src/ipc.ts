@@ -19,6 +19,7 @@ import type {
 import type { AgentActivity } from './transcript/agentActivity';
 import type { AttachmentUpload } from './attachments';
 import type { BackgroundTask } from './transcript/background';
+import type { AppRef, ComputerApp, ComputerAuditEntry, ComputerRule, ComputerRuleInput, ComputerState, ComputerTestCapture } from './computer';
 
 export type { AttachmentUpload } from './attachments';
 
@@ -144,6 +145,7 @@ export interface MuxApi {
     checkChrome(id: string): Promise<ChromeSessionState | undefined>;   // asks the running process which browsers are connected (mcp_call list_connected_browsers); undefined without Chrome
     selectChromeBrowser(id: string, deviceId: string): Promise<ChromeSessionState | undefined>;   // mcp_call select_browser (saved for the account), then checks again
     setBrowserProfile(id: string, profileId: string | null): Promise<void>;   // stores Conversation.browserProfileId (§5.19); connecting or disconnecting restarts a running process once idle
+    setComputer(id: string, on: boolean): Promise<void>;                // stores Conversation.computer (§5.21); a running process restarts with/without muxcode-computer once idle; off also revokes the session's grants
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:   // allow.answers: AskUserQuestion answers keyed by question text (TF 5.5)
       { behavior: 'allow'; updatedPermissions?: unknown[]; answers?: Record<string, string> } | { behavior: 'deny'; message?: string; interrupt?: boolean }): Promise<void>;
@@ -236,6 +238,22 @@ export interface MuxApi {
     remove(reviewed: ReviewedStaleSessions): Promise<RemoveStaleResult>;  // deletes exactly the paths of the scan the owner ticked; refuses the WHOLE call when a row moved since ("This session changed on disk since you reviewed it")
   };
 
+  computer: {                                                          // §5.21: computer control (the helper, the guard, rules, the audit log)
+    getState(): Promise<ComputerState>;
+    startHelper(): Promise<ComputerState>;                              // launch (LaunchServices) + connect + verify both ways
+    restartHelper(): Promise<ComputerState>;                            // quit, then launch again (Screen Recording may need it)
+    requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState>;   // the prompt names the helper and the pane opens; Phase B: Screen Recording only
+    testCapture(bundleId: string): Promise<ComputerTestCapture>;        // setup step 3: exactly what Claude would see of that app; never stored
+    apps(): Promise<ComputerApp[]>;                                     // running apps (and those with a rule), with policy and rule
+    icons(bundleIds: string[]): Promise<Record<string, string>>;        // data:image/png ≤ 16 KB each, cached in main
+    rules(): Promise<ComputerRule[]>;
+    setRule(app: AppRef, rule: ComputerRuleInput): Promise<ComputerRule[]>;   // null: asks each session
+    stop(conversationId?: string): Promise<void>;                       // Stop: the session named, else every session using the computer
+    revokeApp(conversationId: string, bundleId: string): Promise<void>; // the chip popover's ✕
+    auditLog(limit?: number): Promise<ComputerAuditEntry[]>;            // newest first, ≤ 200
+    revealAuditLog(): Promise<void>;
+  };
+
   remote: {                                                            // docs/REMOTE.md: the LAN listener, pairing and paired devices
     // Every channel of this group is `never` in REMOTE_POLICY (REMOTE.md §1.4): a stolen phone must never pair a second device or
     // grant itself a capability, so this group only ever runs for a window on the Mac.
@@ -278,6 +296,7 @@ export type MuxEvent =
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
   | { type: 'remote.state'; state: RemoteState }                        // docs/REMOTE.md: the listener, the pairing window and the paired devices
+  | { type: 'computer.state'; state: ComputerState }                    // §5.21: the helper, permissions, fuses, the lock holder; desktop only (coalesce.ts drops it)
   | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
   | { type: 'routines.open'; routineId?: string }                      // a routine's notification with no session was clicked: show Routines › Runs, that routine's runs (§5.8b)
   | { type: 'menu'; action: MenuAction };                                // native application menu item (src/main/menu.ts)
@@ -420,6 +439,7 @@ export const IPC_CHANNELS = [
   'conversations:checkChrome',
   'conversations:selectChromeBrowser',
   'conversations:setBrowserProfile',
+  'conversations:setComputer',
   'conversations:setPermissionMode',
   'conversations:respondPermission',
   'conversations:previewSwitch',
@@ -495,6 +515,19 @@ export const IPC_CHANNELS = [
   'storage:scan',
   'storage:remove',
 
+  'computer:getState',
+  'computer:startHelper',
+  'computer:restartHelper',
+  'computer:requestPermission',
+  'computer:testCapture',
+  'computer:apps',
+  'computer:icons',
+  'computer:rules',
+  'computer:setRule',
+  'computer:stop',
+  'computer:revokeApp',
+  'computer:auditLog',
+  'computer:revealAuditLog',
   'remote:getState',
   'remote:setEnabled',
   'remote:beginPairing',

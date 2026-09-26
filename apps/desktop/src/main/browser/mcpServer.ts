@@ -1,7 +1,8 @@
 // MuxCode's in-process MCP servers (TF 5.14): Claude Code 2.1.273 sends a server declared in `initialize.sdkMcpServers` its JSON-RPC messages
 // inside `mcp_message` control requests, and the host answers each with `{ mcp_response }`. This is the JSON-RPC side for one process: the
 // handshake (every `initialize` starts over), tools/list and tools/call. A failing tool is an `isError` result the model reads, never a
-// JSON-RPC error.
+// JSON-RPC error. A `notifications/cancelled {requestId}` aborts that call's signal (the CLI sends it on an interrupt or when its own
+// tool timeout runs out): a computer control card waiting for the owner goes away with it (ARCHITECTURE §5.21).
 
 export interface McpTool {
   name: string;
@@ -23,8 +24,11 @@ export interface McpServerOptions {
   call(name: string, args: Record<string, unknown>, meta: McpCallMeta): Promise<McpToolResult>;
 }
 
-/** What a tools/call carries besides its arguments: Claude Code 2.1.273 puts the tool_use id in `_meta["claudecode/toolUseId"]` (TF 5.14). */
-export interface McpCallMeta { toolUseId?: string }
+/**
+ * What a tools/call carries besides its arguments: Claude Code 2.1.273 puts the tool_use id in `_meta["claudecode/toolUseId"]` (TF 5.14);
+ * `signal` aborts when the client cancels the call (`notifications/cancelled`).
+ */
+export interface McpCallMeta { toolUseId?: string; signal: AbortSignal }
 
 /** Protocol versions MuxCode's servers speak; the client's is echoed when known (2.1.273 asks for 2025-11-25). */
 export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
@@ -33,6 +37,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 
 export class McpServerSession {
   private initialized = false;
+  /** In-flight tools/call requests by JSON-RPC id, so a cancellation can reach the one it names. */
+  private readonly inflight = new Map<string | number, AbortController>();
 
   constructor(private readonly o: McpServerOptions) {}
 
@@ -42,6 +48,10 @@ export class McpServerSession {
     const id = message.id;
     if (id === undefined || id === null) {
       if (message.method === 'notifications/initialized') this.initialized = true;
+      if (message.method === 'notifications/cancelled' && isObj(message.params)) {
+        const requestId = message.params.requestId;
+        if (typeof requestId === 'string' || typeof requestId === 'number') this.inflight.get(requestId)?.abort();
+      }
       return {};
     }
     const params = isObj(message.params) ? message.params : {};
@@ -68,11 +78,16 @@ export class McpServerSession {
         if (!this.o.tools().some((t) => t.name === name)) return fail(-32602, `Unknown tool: ${name}`);
         const args = isObj(params.arguments) ? params.arguments : {};
         const toolUseId = isObj(params._meta) ? params._meta['claudecode/toolUseId'] : undefined;
-        const meta: McpCallMeta = typeof toolUseId === 'string' && toolUseId ? { toolUseId } : {};
+        const controller = new AbortController();
+        const key = typeof id === 'string' || typeof id === 'number' ? id : undefined;
+        if (key !== undefined) this.inflight.set(key, controller);
+        const meta: McpCallMeta = typeof toolUseId === 'string' && toolUseId ? { toolUseId, signal: controller.signal } : { signal: controller.signal };
         try {
           return ok({ ...(await this.o.call(name, args, meta)) });
         } catch (e) {
           return ok({ content: [{ type: 'text', text: e instanceof Error ? e.message : String(e) }], isError: true });
+        } finally {
+          if (key !== undefined && this.inflight.get(key) === controller) this.inflight.delete(key);
         }
       }
       default:
@@ -82,5 +97,11 @@ export class McpServerSession {
 
   get isInitialized(): boolean {
     return this.initialized;
+  }
+
+  /** Aborts every call in flight (the process is gone): their results would have nowhere to go. */
+  abortAll(): void {
+    for (const c of this.inflight.values()) c.abort();
+    this.inflight.clear();
   }
 }

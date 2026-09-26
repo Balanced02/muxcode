@@ -31,7 +31,18 @@ export interface FakeWorld {
   crashOn?: string; hang?: string | string[]; oversizeOn?: string; events?: { ev: string; d?: Record<string, unknown> }[];
   emitOn?: Record<string, { ev: string; d?: Record<string, unknown> }[]>;
   refuse?: boolean; idleExitMs?: number;
+  // Phase B (view only)
+  displays?: { id: number; frame: Rect; visibleFrame: Rect; scale: number; main: boolean }[];
+  apps?: { bundleId: string; name: string; teamId: string | null; pid: number; category?: string | null; signed?: boolean; platform?: boolean;
+    active?: boolean; hidden?: boolean; running?: boolean }[];
+  installed?: { bundleId: string; name: string; teamId: string | null; category?: string | null; signed?: boolean; platform?: boolean }[];
+  windows?: { id: number; bundleId: string; frame: Rect; displayId?: number; title?: string; onScreen?: boolean; layer?: number }[];
+  policy?: { never: { exact: Record<string, string>; prefix: [string, string][] } };
+  keyWatch?: boolean; overlaySharing?: 0 | 1;
+  emitNow?: { id: string; ev: string; d?: Record<string, unknown> }[];
+  secureInput?: boolean;
 }
+type Rect = { x: number; y: number; w: number; h: number };
 
 export class ComputerHarness {
   readonly dir = mkdtempSync(path.join(os.tmpdir(), 'mcc-'));

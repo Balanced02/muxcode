@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { canonicalJson } from '@shared/permissions';
 import { isRemoteError } from '@protocol/frames';
 import type { RemoteErrorCode } from '@protocol/frames';
-import { REMOTE_PAGE_LIMIT, SETTINGS_FREE, SETTINGS_NEEDS_RULES, SETTINGS_NEVER, applyGuard } from '@protocol/guards';
+import {
+  COMPUTER_GRANT_AT_MAC_MESSAGE, COMPUTER_ON_AT_MAC_MESSAGE, REMOTE_PAGE_LIMIT, SETTINGS_FREE, SETTINGS_NEEDS_RULES, SETTINGS_NEVER, applyGuard,
+} from '@protocol/guards';
 import type { GuardEnv } from '@protocol/guards';
 import { type RemoteCap, type RemoteCapHolder, noCaps } from '@protocol/policy';
 
@@ -111,6 +113,57 @@ describe('permissionAnswer', () => {
     expect(refusal(() => run(undefined))).toBe('BAD_ARGS');
     expect(refusal(() => run({ behavior: 'maybe' }))).toBe('BAD_ARGS');
     expect(refusal(() => run({ behavior: 'allow', updatedPermissions: 'all' }))).toBe('BAD_ARGS');
+  });
+});
+
+describe('permissionAnswer: computer control (ARCHITECTURE §5.21)', () => {
+  const run = (decision: unknown, d = device()) =>
+    applyGuard('permissionAnswer', 'conversations:respondPermission', ['conv-1', 'computer-1', decision], d, env);
+  const grant = (level: string) => ({ type: 'muxcodeComputerGrant', bundleId: 'com.apple.Preview', teamId: null, level, destination: 'session' });
+  const message = (fn: () => unknown): string => {
+    try {
+      fn();
+      return 'no-throw';
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+
+  it('a phone cannot let Claude use an app on the Mac at any level, at any capability, in Phase B', () => {
+    for (const level of ['see', 'click', 'type']) {
+      expect(refusal(() => run({ behavior: 'allow', updatedPermissions: [grant(level)] }))).toBe('REMOTE_DENIED');
+      expect(refusal(() => run({ behavior: 'allow', updatedPermissions: [grant(level)] }, device('write', 'shell', 'bypass', 'rules')))).toBe('REMOTE_DENIED');
+    }
+    expect(message(() => run({ behavior: 'allow', updatedPermissions: [grant('see')] }))).toBe(COMPUTER_GRANT_AT_MAC_MESSAGE);
+  });
+
+  it('a grant mixed with anything else is malformed; deny stays free', () => {
+    const exitPlanMode = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
+    expect(refusal(() => run({ behavior: 'allow', updatedPermissions: [grant('see'), exitPlanMode] }))).toBe('BAD_ARGS');
+    expect(run({ behavior: 'deny', message: 'Not on my Mac' })).toHaveLength(3);
+  });
+});
+
+describe('computerSwitch (conversations:setComputer)', () => {
+  const run = (args: unknown[], d = device()) => applyGuard('computerSwitch', 'conversations:setComputer', args, d, env);
+
+  it('turning it off is free and carries nothing else; on is only done at the Mac, whatever the phone may do', () => {
+    expect(run(['conv-1', false, { extra: true }])).toEqual(['conv-1', false]);
+    expect(refusal(() => run(['conv-1', true]))).toBe('REMOTE_DENIED');
+    expect(refusal(() => run(['conv-1', true], device('write', 'shell', 'bypass', 'rules')))).toBe('REMOTE_DENIED');
+    try {
+      run(['conv-1', true]);
+    } catch (e) {
+      expect((e as Error).message).toBe(COMPUTER_ON_AT_MAC_MESSAGE);
+    }
+    expect(refusal(() => run(['conv-1', 'yes']))).toBe('BAD_ARGS');
+    expect(refusal(() => run(['', false]))).toBe('BAD_ARGS');
+  });
+
+  it('the three computer settings are never a phone\'s to change', () => {
+    for (const key of ['computerControl', 'computerNewSessions', 'computerSetupDone']) {
+      expect(refusal(() => applyGuard('settingsPatch', 'app:updateSettings', [{ [key]: true }], device('rules'), env))).toBe('REMOTE_DENIED');
+    }
   });
 });
 

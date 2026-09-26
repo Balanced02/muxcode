@@ -12,7 +12,8 @@
 // (tests/fixtures/fake-computer-helper.mjs) carries its own small codec; the integration test runs the real HelperClient against it.
 //
 // Coordinates are CoreGraphics global points (origin at the top-left of the main display). Phase A implements hello, ping, status
-// and quit; the rest of HelperMethods is the contract later phases fill in, and `hello.features` says which ones a helper has.
+// and quit; Phase B (view only) adds VIEW_FEATURES below; the rest of HelperMethods is the contract later phases fill in, and
+// `hello.features` says which ones a helper has.
 
 import type { FuseState, TccState } from '@shared/computer';
 
@@ -73,9 +74,11 @@ export interface HelperMethods {
   unwatch: [Record<string, never>, Record<string, never>];
   activity: [Record<string, never>, { mouseIdleMs: number; keyIdleMs: number; front: { bundleId: string; name: string } | null }];
   setOverlays: [{ windowIds: number[]; stopBar: Rect | null }, Record<string, never>];
+  /** `maxBytes` (Phase B): a JPEG over it is encoded again 10 quality points lower, down to 60 (the CLI's 512 KB image cap, TF 5.14);
+   *  `quality` in the result is the one used. Only the listed apps are in the picture; a never-listed one is `never_app`. */
   screenshot: [{ bundleIds: string[]; displayId: number; crop: 'apps' | 'display'; maxEdge: number; format: 'jpeg' | 'png';
-    quality?: number; background: 'black' | 'clear' }, { data: string; mediaType: string; width: number; height: number;
-    displayId: number; origin: Pt; scale: number; windows: { id: number; bundleId: string; frame: Rect }[]; sha256: string }];
+    quality?: number; maxBytes?: number; background: 'black' | 'clear' }, { data: string; mediaType: string; width: number; height: number;
+    displayId: number; origin: Pt; scale: number; windows: { id: number; bundleId: string; frame: Rect }[]; sha256: string; quality?: number }];
   patch: [{ bundleIds: string[]; at: Pt; size: number }, { sha256: string }];
   hitTest: [Pt, { windowId: number; pid: number; bundleId: string | null; name: string; overlay: boolean; muxcode: boolean; stopBar: boolean }];
   elementAt: [Pt, { role: string; subrole?: string; label?: string } | null];
@@ -87,6 +90,13 @@ export interface HelperMethods {
   keys: [{ combos: { key: string; mods: Mod[] }[]; repeat: number; expect: Expect }, Record<string, never>];
   type: [{ text: string; expect: Expect }, { chars: number }];
   stop: [Record<string, never>, Record<string, never>];
+  /**
+   * Phase B: the Stop key (owner decision 4, a DOUBLE Esc). With `escape: true` the helper watches the keyboard and sends an `escape`
+   * event for every Esc key-down (not auto-repeat, not one it posted itself); main decides what two of them within 400 ms mean. It never
+   * swallows a key. It needs a keyboard event tap, which macOS allows only once the helper holds Accessibility (or Input Monitoring):
+   * without either, `available` is false and nothing is asked for — the owner stops with the Stop bar or the menu-bar item instead.
+   */
+  keyWatch: [{ escape: boolean }, { available: boolean }];
   captureDisplayForTest: [{ displayId: number }, { data: string }];
 }
 export type HelperMethod = keyof HelperMethods;
@@ -94,11 +104,19 @@ export type ParamsOf<M extends HelperMethod> = HelperMethods[M][0];
 export type ResultOf<M extends HelperMethod> = HelperMethods[M][1];
 
 /** Events: windows {windows} · owner {active, mouseIdleMs, keyIdleMs, front} · apps {} · displays {} · tcc {screenRecording,
- *  accessibility} · overlayCheck {ok, unprotected}. */
-export type HelperEventName = 'windows' | 'owner' | 'apps' | 'displays' | 'tcc' | 'overlayCheck';
+ *  accessibility} · overlayCheck {ok, unprotected} · escape {} (Phase B, only while keyWatch is on). */
+export type HelperEventName = 'windows' | 'owner' | 'apps' | 'displays' | 'tcc' | 'overlayCheck' | 'escape';
 
 /** The methods a helper must list in `hello.features` for main to use it at all (Phase A). */
 export const REQUIRED_FEATURES: readonly HelperMethod[] = ['ping', 'status', 'quit'];
+
+/**
+ * The methods view-only computer control uses (Phase B). A helper without all of them still connects (Settings shows it), but no
+ * computer tool runs on it: "The computer helper is older than this MuxCode". A release helper always matches: its version must.
+ */
+export const VIEW_FEATURES: readonly HelperMethod[] = [
+  'displays', 'apps', 'resolveApp', 'icon', 'windows', 'watch', 'unwatch', 'setOverlays', 'screenshot', 'requestPermission', 'keyWatch', 'stop',
+];
 
 /** Main's per-request budgets (§5.21). Two timeouts in a row mark the helper unhealthy, and main restarts it. */
 export const HELPER_TIMEOUTS_MS = {

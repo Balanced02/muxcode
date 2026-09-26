@@ -153,7 +153,41 @@ describe('McpServerSession: requests', () => {
     for (const _meta of [undefined, null, 'toolu_harbor_01', ['toolu_harbor_01'], {}, { toolUseId: 'toolu_harbor_01' }, { 'claudecode/toolUseId': 42 }, { 'claudecode/toolUseId': '' }]) {
       await session.handle(request(4, 'tools/call', { name: 'snapshot', ...(_meta === undefined ? {} : { _meta }) }));
     }
-    expect(metas).toStrictEqual([{ toolUseId: 'toolu_harbor_01' }, {}, {}, {}, {}, {}, {}, {}, {}]);
+    expect(metas.map(({ signal: _signal, ...rest }) => rest)).toStrictEqual([{ toolUseId: 'toolu_harbor_01' }, {}, {}, {}, {}, {}, {}, {}, {}]);
+    expect(metas.every((m) => m.signal instanceof AbortSignal && !m.signal.aborted)).toBe(true);
+  });
+
+  it('notifications/cancelled aborts the call it names and no other (ARCHITECTURE §5.21: a waiting computer card goes away)', async () => {
+    const signals = new Map<string, AbortSignal>();
+    const release = new Map<string, () => void>();
+    const session = new McpServerSession({
+      name: 'muxcode-computer', version: '1', tools: () => [{ name: 'request_access', description: '', inputSchema: {} }],
+      call: (_name, args, meta) => new Promise((resolve) => {
+        const key = String(args.key);
+        signals.set(key, meta.signal);
+        release.set(key, () => resolve({ content: [{ type: 'text', text: key }] }));
+        meta.signal.addEventListener('abort', () => resolve({ content: [{ type: 'text', text: `${key} cancelled` }], isError: true }));
+      }),
+    });
+    const first = session.handle(request(21, 'tools/call', { name: 'request_access', arguments: { key: 'a' } }));
+    const second = session.handle(request(22, 'tools/call', { name: 'request_access', arguments: { key: 'b' } }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(await session.handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 21, reason: 'The user interrupted' } })).toEqual({});
+    expect(signals.get('a')!.aborted).toBe(true);
+    expect(signals.get('b')!.aborted).toBe(false);
+    expect(await first).toMatchObject({ id: 21, result: { isError: true } });
+    // An id nobody is waiting on, or a malformed notification, changes nothing.
+    await session.handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 99 } });
+    await session.handle({ jsonrpc: '2.0', method: 'notifications/cancelled', params: 'nonsense' });
+    expect(signals.get('b')!.aborted).toBe(false);
+    release.get('b')!();
+    expect(await second).toMatchObject({ id: 22, result: { content: [{ type: 'text', text: 'b' }] } });
+    // abortAll (the process exited) aborts whatever is left.
+    const third = session.handle(request(23, 'tools/call', { name: 'request_access', arguments: { key: 'c' } }));
+    await new Promise((r) => setTimeout(r, 0));
+    session.abortAll();
+    expect(signals.get('c')!.aborted).toBe(true);
+    await third;
   });
 
   it('tools/call passes {} when arguments are missing or not an object', async () => {

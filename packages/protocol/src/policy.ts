@@ -28,10 +28,11 @@ export type GuardId =
   | 'accountPatch'       // accounts:update — an alias change rewrites a shell rc file, so it stays local
   | 'terminalOwned'      // terminal:write|resize|close — the id must be in this device's scope
   | 'pageLimit'          // conversations:open|loadEarlier|agentTranscript — clamp the page size for remote callers
-  | 'removeOptions';     // conversations:remove — a phone keeps the record-only removal; deleting transcripts or a worktree is local
+  | 'removeOptions'      // conversations:remove — a phone keeps the record-only removal; deleting transcripts or a worktree is local
+  | 'computerSwitch';    // conversations:setComputer — turning computer control off is free; on is done at the Mac (ARCHITECTURE §5.21)
 
 export const GUARD_IDS = [
-  'settingsPatch', 'permissionAnswer', 'permissionMode', 'accountPatch', 'terminalOwned', 'pageLimit', 'removeOptions',
+  'settingsPatch', 'permissionAnswer', 'permissionMode', 'accountPatch', 'terminalOwned', 'pageLimit', 'removeOptions', 'computerSwitch',
 ] as const satisfies readonly GuardId[];
 
 type MissingGuards = Exclude<GuardId, (typeof GUARD_IDS)[number]>;
@@ -68,6 +69,10 @@ const NEVER = {
   remoteGroup: 'Pairing and device permissions are only ever changed at your Mac.',
   storage: 'Reviewing and deleting the Claude session files on your disk is done at your Mac, where every path can be seen first.',
   attachment: 'Attaching a file writes it onto your Mac, so files are only attached at the Mac.',
+  // Computer control (ARCHITECTURE §5.21). A phone may stop it, take an app back and turn it off for a session; it is set up, widened
+  // and looked at only at the Mac.
+  computerSetup: 'Computer control is set up and changed only at your Mac.',
+  computerPixels: "Pictures of your Mac's screen never go to the phone.",
 } as const;
 
 /**
@@ -156,6 +161,7 @@ export const REMOTE_POLICY = {
   'conversations:checkChrome': { mode: 'allow' },
   'conversations:selectChromeBrowser': { mode: 'allow' },
   'conversations:setBrowserProfile': { mode: 'allow' },
+  'conversations:setComputer': { mode: 'allow', guard: 'computerSwitch' },
   'conversations:setPermissionMode': { mode: 'allow', guard: 'permissionMode' },
   'conversations:respondPermission': { mode: 'allow', guard: 'permissionAnswer' },
   'conversations:previewSwitch': { mode: 'allow' },
@@ -259,6 +265,23 @@ export const REMOTE_POLICY = {
   'storage:scan': { mode: 'never', reason: NEVER.storage },
   'storage:remove': { mode: 'never', reason: NEVER.storage },
 
+  // ---- computer ----------------------------------------------------------------------------------------------------------------
+  // ARCHITECTURE §5.21. Taking access away is always safe, at every capability: Stop and revoking an app (token bucket below). The state
+  // carries no pixels and no app list. Everything that sets it up or widens it, and every picture of the screen, stays at the Mac.
+  'computer:getState': { mode: 'allow' },
+  'computer:stop': { mode: 'allow' },
+  'computer:revokeApp': { mode: 'allow' },
+  'computer:startHelper': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:restartHelper': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:requestPermission': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:apps': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:icons': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:rules': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:setRule': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:auditLog': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:revealAuditLog': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:testCapture': { mode: 'never', reason: NEVER.computerPixels },
+
   // ---- remote ------------------------------------------------------------------------------------------------------------------
   // The whole group, at any capability. A device that could reach any of these could pair a second device or arm its own `shell`
   // bit, which would make every other line of this table decorative (REMOTE.md §1.4).
@@ -281,6 +304,8 @@ export const REMOTE_RATE_LIMITS: Readonly<Partial<Record<IpcChannel, { perSecond
   'conversations:send': { perSecond: 3, burst: 6 },
   'files:search': { perSecond: 5, burst: 10 },
   'git:diff': { perSecond: 10, burst: 20 },
+  'computer:stop': { perSecond: 2, burst: 4 },
+  'computer:revokeApp': { perSecond: 2, burst: 4 },
 };
 
 /** At most this many requests from one device may be in flight. */

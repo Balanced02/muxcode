@@ -19,7 +19,7 @@ export type { ProjectPatch };
 export interface ProjectsFile { version: 1; projects: Project[] }
 export interface ConversationsFile { version: 1; conversations: Conversation[] }
 
-export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId'>>;
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId' | 'computer'>>;
 
 export interface NewConversationInput {
   projectId: string;
@@ -34,6 +34,7 @@ export interface NewConversationInput {
   ultracode?: boolean;               // true: session ultracode (xhigh effort + workflow orchestration); false/undefined: not stored (off)
   chrome?: boolean;                  // true: Claude in Chrome (--chrome on every spawn, TF 5.13); false/undefined: not stored (off)
   browserProfileId?: string;         // the agent browser profile (§5.19); undefined: none
+  computer?: boolean;                // true: computer control for the session (§5.21); false/undefined: not stored (off)
   routineId?: string;                // the routine whose run creates it (§5.17; SessionManager.create's `internal`); stored only when non-empty
 }
 
@@ -122,6 +123,7 @@ function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
   }
   if ('chrome' in src) out.chrome = src.chrome === true ? true : undefined;   // like ultracode: only `true` is stored
   if ('browserProfileId' in src) out.browserProfileId = isProfileId(src.browserProfileId) ? src.browserProfileId : undefined;
+  if ('computer' in src) out.computer = src.computer === true ? true : undefined;   // like chrome: only `true` is stored
   if ('worktree' in src) {
     if (src.worktree == null) out.worktree = undefined;
     else if (isWorktreeInfo(src.worktree)) {
@@ -184,6 +186,7 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
   for (const c of conversations) if ('effort' in c && !isEffortLevel(c.effort)) delete c.effort;   // only a known level is stored
   for (const c of conversations) if ('ultracode' in c && c.ultracode !== true) delete c.ultracode;   // only `true` is stored (off = absent)
   for (const c of conversations) if ('chrome' in c && c.chrome !== true) delete c.chrome;   // likewise for Claude in Chrome
+  for (const c of conversations) if ('computer' in c && c.computer !== true) delete c.computer;   // and for computer control (§5.21)
   // "Not archived" has exactly one shape on disk (the key absent), so a legacy `archived: false` cannot hide a session from every list.
   for (const c of conversations) if ('archived' in c && c.archived !== true) { delete c.archived; delete c.archivedAt; }
   // A record archived before `archivedAt` existed gets its last write as the archive instant: the Archived list needs an order, and
@@ -392,6 +395,7 @@ export class ConversationStore extends EventEmitter {
     if (input.ultracode === true) c.ultracode = true;
     if (input.chrome === true) c.chrome = true;
     if (isProfileId(input.browserProfileId)) c.browserProfileId = input.browserProfileId;
+    if (input.computer === true) c.computer = true;
     if (nonEmptyString(input.routineId)) c.routineId = input.routineId;
     this.conversations.push(c);
     return this.touch(c);

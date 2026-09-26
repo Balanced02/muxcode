@@ -36,6 +36,9 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     agentsView: 'graph',             // the Agents tab opens on the phase graph (DESIGN §6.1 "Agents view styles")
     graphMouseWheel: 'zoom',         // a plain mouse-wheel notch zooms the Agents graph; a trackpad still pans (DESIGN §6.1 Zoom)
     agentPageSnapshots: true,        // WebFetch monitors show MuxCode's own picture of the page (§5.8f, DESIGN §6.1)
+    computerControl: false,          // computer control is off until the owner turns it on in Settings (§5.21)
+    computerNewSessions: false,      // and off per session by default, even then (owner decision 5)
+    computerSetupDone: false,        // the helper, its Screen Recording grant and a test screenshot, done once (§5.21 setup)
   };
 }
 
@@ -104,5 +107,8 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (r.agentsView === 'graph' || r.agentsView === 'office' || r.agentsView === 'list') out.agentsView = r.agentsView;
   if (r.graphMouseWheel === 'zoom' || r.graphMouseWheel === 'scroll') out.graphMouseWheel = r.graphMouseWheel;
   if (bool(r.agentPageSnapshots)) out.agentPageSnapshots = r.agentPageSnapshots;
+  if (bool(r.computerControl)) out.computerControl = r.computerControl;
+  if (bool(r.computerNewSessions)) out.computerNewSessions = r.computerNewSessions;
+  if (bool(r.computerSetupDone)) out.computerSetupDone = r.computerSetupDone;
   return out;
 }

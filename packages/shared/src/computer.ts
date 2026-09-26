@@ -45,10 +45,12 @@ export const appKey = (a: Pick<AppRef, 'bundleId' | 'teamId'>): string => `${a.b
 /**
  * Why an app is never available. The owner's list (2026-09-26): MuxCode itself and its helper, Claude.app (all of Anthropic's apps),
  * password managers and Keychain Access, security / Touch ID / authorisation prompts and the login window, System Settings,
- * installers, script editors, and whatever the owner adds. Typing into password fields, secure input and system key combos are rails
- * on the ACTION, not apps: see `systemCombo` below, and §5.21.
+ * installers, script editors, and whatever the owner adds; and the lead's addition for Phase B, system UI: the Dock (so no Dock click
+ * launches an app), Control Center, Notification Center, Spotlight, the screenshot and screen-recording UI, menu bar extras and Stage
+ * Manager. Typing into password fields, secure input and system key combos are rails on the ACTION, not apps: see `systemCombo` below,
+ * and §5.21.
  */
-export type NeverReason = 'muxcode' | 'anthropic' | 'passwords' | 'security' | 'systemSettings' | 'installer' | 'scripting' | 'owner';
+export type NeverReason = 'muxcode' | 'anthropic' | 'passwords' | 'security' | 'systemSettings' | 'systemUi' | 'installer' | 'scripting' | 'owner';
 
 /** Exact bundle ids (matched case-insensitively). */
 export const NEVER_EXACT: Readonly<Record<string, NeverReason>> = {
@@ -64,6 +66,14 @@ export const NEVER_EXACT: Readonly<Record<string, NeverReason>> = {
   'com.apple.loginwindow': 'security',
   'com.apple.usernotificationcenter': 'security',   // hosts the TCC prompts ("…would like to record this screen")
   'com.apple.systempreferences': 'systemSettings',
+  'com.apple.dock': 'systemUi',                      // a Dock click launches or switches apps
+  'com.apple.controlcenter': 'systemUi',
+  'com.apple.notificationcenterui': 'systemUi',
+  'com.apple.spotlight': 'systemUi',
+  'com.apple.screencaptureui': 'systemUi',           // the screenshot and screen-recording UI (⇧⌘5)
+  'com.apple.screenshot.launcher': 'systemUi',       // Screenshot.app
+  'com.apple.systemuiserver': 'systemUi',            // menu bar extras
+  'com.apple.windowmanager': 'systemUi',             // Stage Manager
   'com.apple.installer': 'installer',
   'com.apple.appstore': 'installer',
   'com.apple.scripteditor2': 'scripting',
@@ -327,4 +337,157 @@ export function computerPolicyDocument(): ComputerPolicyDocument {
     never: { exact: { ...NEVER_EXACT }, prefix: NEVER_PREFIX.map(([p, r]) => [p, r]) },
     systemCombos: SYSTEM_COMBOS.map(([mods, key, what]) => ({ mods: [...mods], key, what })),
   };
+}
+
+// ---------------------------------------------------------------------------------------------- IPC shapes (Phase B)
+
+/** computer.testCapture: "This is exactly what Claude would see" (setup step 3). A PNG data URL that is never stored anywhere. */
+export interface ComputerTestCapture {
+  dataUrl: string; width: number; height: number; app: AppRef;
+  /** The display the picture was taken on, in points. */
+  display: { w: number; h: number };
+}
+
+/** A rule as computer.setRule takes it: allow up to a level without asking, never, or null (asks each session). */
+export type ComputerRuleInput = { mode: 'allow'; level: ComputerLevel } | { mode: 'never' } | null;
+
+// ---------------------------------------------------------------------------------------------- the overlay (Direction B)
+
+/** Global CoreGraphics points (origin at the top-left of the main display), as Electron's `screen` reports them on macOS. */
+export interface ComputerRect { x: number; y: number; w: number; h: number }
+export interface ComputerPoint { x: number; y: number }
+/** An app in the Stop bar's scope column; `icon` is a data:image/png URL when main has one. */
+export interface OverlayAppChip { bundleId: string; name: string; icon?: string }
+
+/**
+ * What every overlay window draws (ARCHITECTURE §5.21 overlay, DESIGN "Computer control"). Main owns it and pushes it on change,
+ * coalesced to at most 20 a second; each display's window gets the same model with its own `OverlayDisplay`.
+ *
+ * `phase` 'off' hides everything. 'viewing' is a session taking screenshots (it holds no lock: several sessions may view at once, and
+ * the overlay shows the one that looked last); 'controlling' and 'paused' are the lock holder (Phase C on); 'reconnecting' is the helper
+ * restarting under a session that was using it.
+ */
+export interface OverlayModel {
+  phase: 'off' | 'viewing' | 'controlling' | 'paused' | 'reconnecting';
+  /** The session the overlay is about, and so what Stop stops. */
+  conversationId?: string;
+  sessionTitle: string; accountAlias: string;
+  /** "Taking a screenshot of Preview", "Clicking “Continue” in Figma". */
+  action?: string;
+  /** Paused: the app the owner is using ("Notes"). */
+  pausedFront?: string;
+  /** Paused with an action waiting: where it will land and what it is ("Held: click “Continue”"). */
+  held?: { at: ComputerPoint; label: string };
+  /** The Stop bar's CLICK / TYPE / VIEW column. */
+  scope: { click: OverlayAppChip[]; type: OverlayAppChip[]; see: OverlayAppChip[] };
+  /** Outlines around the windows Claude may use, in global points (a renderer subtracts its display's origin). */
+  windows: { frame: ComputerRect; level: ComputerLevel; app: string }[];
+  /** Which display carries the Stop bar, and where (global points). Main sends the bar's rect to the helper too. */
+  barDisplayId: number;
+  stopBar: ComputerRect;
+  /**
+   * Whether pressing Esc twice (within 400 ms) stops Claude right now (owner decision 4). It needs the helper's keyboard watch, which
+   * macOS allows only once the helper holds Accessibility; without it the tab says to use the Stop button instead. A single Esc always
+   * reaches the owner's app: MuxCode never swallows it.
+   */
+  esc: boolean;
+}
+
+/** The display one overlay window covers (Electron `screen` display: id, bounds and workArea in global points). */
+export interface OverlayDisplay { id: number; bounds: ComputerRect; workArea: ComputerRect }
+/**
+ * Main → an overlay window, on the `mux:computer-overlay` channel (never a MuxEvent: it never reaches the remote pipeline): the model,
+ * the display this window covers, and the app's theme.
+ */
+export interface OverlayView { model: OverlayModel; display: OverlayDisplay; theme: 'dark' | 'light' }
+/** An overlay window → main, over `ipcRenderer.invoke('mux:overlay', request)`. Main accepts it only from its own overlay windows. */
+export type OverlayRequest = { type: 'stop' } | { type: 'pointer'; overBar: boolean };
+export const OVERLAY_MODEL_CHANNEL = 'mux:computer-overlay';
+export const OVERLAY_REQUEST_CHANNEL = 'mux:overlay';
+/** What the overlay preload exposes as `window.muxOverlay` (and nothing else). */
+export interface MuxOverlayApi {
+  /** The latest message arrives at once if there is one, then every change. Returns the unsubscribe function. */
+  onModel(cb: (view: OverlayView) => void): () => void;
+  stop(): Promise<void>;
+  /** Fire and forget: the pointer entered (true) or left (false) the Stop bar. */
+  pointer(overBar: boolean): void;
+}
+
+// ---------------------------------------------------------------------------------------------- tool rows
+
+const LEVEL_LABEL: Readonly<Record<ComputerLevel, string>> = { see: 'see', click: 'click', type: 'type' };
+
+/** The bare tool name of a computer tool ("screenshot"), or undefined for any other tool. */
+export function computerToolName(name: string): ComputerToolName | undefined {
+  if (!isComputerTool(name)) return undefined;
+  const tool = name.slice(COMPUTER_TOOL_PREFIX.length);
+  return tool in COMPUTER_TOOL_LEVEL ? (tool as ComputerToolName) : undefined;
+}
+
+const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** A bundle id reads as its last part ("com.apple.Preview" → "Preview"); a name stays as it is. */
+function appLabel(app: string): string {
+  if (!app) return '';
+  if (!app.includes('.') || app.includes(' ')) return app;
+  const last = app.split('.').filter(Boolean).pop() ?? app;
+  return last;
+}
+/** The app a result names first: "Allowed: Preview — see…", "Screenshot 3 of Preview, Notes on display 1…". */
+function appFromResult(resultText: string | undefined): string | undefined {
+  if (!resultText) return undefined;
+  const allowed = /^Allowed: (.+?) — /.exec(resultText);
+  if (allowed) return allowed[1];
+  const shot = /^Screenshot \d+ of (.+?) on display /.exec(resultText);
+  if (shot) return shot[1];
+  return undefined;
+}
+
+/** The overlay's and the chip's action line: "Taking a screenshot of Preview", "Asking to use Figma", "Clicking “Continue” in Figma". */
+export function computerActionLabel(tool: ComputerToolName, input: Record<string, unknown>, label?: string, app?: string): string {
+  const where = app ?? appLabel(text(input.app));
+  const quoted = label ? ` “${label}”` : '';
+  switch (tool) {
+    case 'list_apps': return 'Listing apps';
+    case 'list_windows': return where ? `Listing ${where}'s windows` : 'Listing windows';
+    case 'request_access': return where ? `Asking to use ${where}` : 'Asking to use an app';
+    case 'screenshot': return where ? `Taking a screenshot of ${where}` : 'Taking a screenshot';
+    case 'open_app': return where ? `Opening ${where}` : 'Opening an app';
+    case 'wait': return 'Waiting';
+    case 'click': return `Clicking${quoted}${where ? ` in ${where}` : ''}`;
+    case 'double_click': return `Double-clicking${quoted}${where ? ` in ${where}` : ''}`;
+    case 'drag': return `Dragging${where ? ` in ${where}` : ''}`;
+    case 'scroll': return `Scrolling${where ? ` in ${where}` : ''}`;
+    case 'type_text': return `Typing${where ? ` in ${where}` : ''}`;
+    case 'press_keys': return `Pressing ${text(input.keys) || 'keys'}${where ? ` in ${where}` : ''}`;
+  }
+}
+
+/**
+ * A computer tool row's mono target (DESIGN tool rows): "access Preview · see", "Preview · screenshot", "apps", "2 s". The app comes from
+ * the input, else from the result's first line. Never typed text: a type_text row reads "type 24 characters".
+ */
+export function computerTarget(tool: string, input: unknown, resultText?: string): string {
+  const i = isObj(input) ? input : {};
+  const name = computerToolName(tool) ?? (tool in COMPUTER_TOOL_LEVEL ? (tool as ComputerToolName) : undefined);
+  const app = appLabel(text(i.app)) || appFromResult(resultText) || '';
+  switch (name) {
+    case 'list_apps': return 'apps';
+    case 'list_windows': return app ? `${app} · windows` : 'windows';
+    case 'request_access': {
+      const level = text(i.level);
+      return `access ${app || 'an app'}${level in LEVEL_LABEL ? ` · ${level}` : ''}`;
+    }
+    case 'screenshot': return app ? `${app} · screenshot` : 'screenshot';
+    case 'open_app': return app ? `open ${app}` : 'open';
+    case 'wait': return typeof i.seconds === 'number' ? `${i.seconds} s` : 'wait';
+    case 'click':
+    case 'double_click':
+    case 'scroll':
+      return typeof i.x === 'number' && typeof i.y === 'number' ? `${name.replace('_', '-')} (${i.x}, ${i.y})` : name.replace('_', '-');
+    case 'drag': return 'drag';
+    case 'type_text': return `type ${typeof i.text === 'string' ? i.text.length : 0} characters`;
+    case 'press_keys': return text(i.keys) || 'keys';
+    default: return tool;
+  }
 }

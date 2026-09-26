@@ -371,6 +371,8 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
   'conversations:checkChrome': { mode: 'equal', a: () => [f.convId] },
   'conversations:selectChromeBrowser': { mode: 'reach', a: () => [f.convId, 'device-1'] },
   'conversations:setBrowserProfile': { mode: 'equal', a: () => [f.convId, null] },
+  // The computerSwitch guard: off is free (and takes the session's grants back); on is only done at the Mac.
+  'conversations:setComputer': { mode: 'equal', a: () => [f.convId, false] },
   'conversations:setPermissionMode': { mode: 'equal', a: () => [f.convId, 'plan'] },
   'conversations:respondPermission': { mode: 'handler', a: () => [f.convId, 'req-none', { behavior: 'deny' }] },   // a deny is free; no such request
   'conversations:previewSwitch': { mode: 'equal', a: () => [f.convId, f.teamId] },
@@ -447,6 +449,11 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
 
   // A record read: the phone must be able to find a session it archived, or it owns a one-way door (REMOTE.md §3.3).
   'storage:archived': { mode: 'equal' },
+
+  // Computer control (ARCHITECTURE §5.21): taking access away is free at every capability; the state carries no pixels.
+  'computer:getState': { mode: 'equal' },
+  'computer:stop': { mode: 'equal', a: () => [f.convId] },
+  'computer:revokeApp': { mode: 'equal', a: () => [f.convId, 'com.apple.Preview'] },
 };
 
 describe('remote dispatch: every channel', () => {

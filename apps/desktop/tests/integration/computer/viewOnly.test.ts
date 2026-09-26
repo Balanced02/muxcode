@@ -1,0 +1,340 @@
+// ComputerService's view-only phase (ARCHITECTURE §5.21) over the fake helper and a real socket: the guard's answers as the model reads
+// them, the card, rules, bypass, the finance warning, unsigned apps, screenshots (rate, displays, the helper's own never refusal), the
+// overlay and its outlines, the double-Esc Stop, Stop and revoking, the audit and the activity entry, and the Settings/setup calls.
+// Each rule and rail has a case that shows it refusing.
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computerPolicyDocument, type ComputerAccessRequest, type OverlayDisplay, type OverlayView } from '@shared/computer';
+import type { PermissionMode } from '@shared/models';
+import { ComputerAudit } from '../../../src/main/computer/audit';
+import { ComputerService, UNSIGNED_WARNING, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
+import {
+  COMPUTER_OFF, FINANCE_WARNING, NOT_SET_UP, NOTHING_ALLOWED, NO_SCREEN_RECORDING, PLAN_MODE, SCREENSHOT_RATE, appNotRunning, stopped,
+} from '../../../src/main/computer/messages';
+import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
+import { ComputerRules } from '../../../src/main/computer/rules';
+import type { ComputerAccessAnswer, ComputerCallContext } from '../../../src/main/sessions/SessionManager';
+import { ComputerHarness, FAST, waitFor, type FakeWorld } from './harness';
+
+const APPS: NonNullable<FakeWorld['apps']> = [
+  { bundleId: 'com.apple.Preview', name: 'Preview', teamId: null, pid: 4102, category: null, signed: true, platform: true, active: true },
+  { bundleId: 'com.apple.Notes', name: 'Notes', teamId: null, pid: 4103, category: null, signed: true, platform: true },
+  { bundleId: 'com.1password.1password', name: '1Password', teamId: 'ABCDE12345', pid: 4104, category: null, signed: true, platform: false },
+  { bundleId: 'net.metaquotes.wine.MetaTrader5', name: 'MetaTrader 5', teamId: 'ABCDE12346', pid: 4105, category: 'public.app-category.finance', signed: true, platform: false },
+  { bundleId: 'org.example.tool', name: 'Tool', teamId: null, pid: 4106, category: null, signed: false, platform: false },
+];
+const WINDOWS: NonNullable<FakeWorld['windows']> = [
+  { id: 201, bundleId: 'com.apple.Preview', frame: { x: 120, y: 90, w: 900, h: 640 }, displayId: 1, title: 'Report.pdf' },
+  { id: 202, bundleId: 'com.apple.Notes', frame: { x: 700, y: 200, w: 600, h: 500 }, displayId: 1, title: 'Groceries' },
+  { id: 205, bundleId: 'net.metaquotes.wine.MetaTrader5', frame: { x: 10, y: 40, w: 800, h: 600 }, displayId: 1 },
+];
+const WORLD: FakeWorld = { tcc: { screenRecording: 'granted', accessibility: 'denied' }, policy: computerPolicyDocument(), apps: APPS, windows: WINDOWS };
+
+let h: ComputerHarness;
+let dir: string;
+let settings: { computerControl: boolean; computerSetupDone: boolean };
+const services: ComputerService[] = [];
+beforeEach(() => {
+  h = new ComputerHarness(WORLD);
+  dir = mkdtempSync(path.join(os.tmpdir(), 'mcc-view-'));
+  settings = { computerControl: true, computerSetupDone: true };
+});
+afterEach(async () => {
+  for (const s of services.splice(0)) await s.dispose();
+  await h.cleanup();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function fakeUi() {
+  const displays: (OverlayDisplay & { primary: boolean })[] = [
+    { id: 1, bounds: { x: 0, y: 0, w: 1512, h: 982 }, workArea: { x: 0, y: 33, w: 1512, h: 890 }, primary: true },
+  ];
+  const views: OverlayView[] = [];
+  const tray: string[] = [];
+  const ui: ComputerUiBindings = {
+    displays: () => displays,
+    onDisplaysChanged: () => () => undefined,
+    createOverlay: (): OverlayWindowHandle => ({
+      windowNumber: () => 777, send: (v) => void views.push(v), setClickThrough: () => undefined, setBounds: () => undefined,
+      showInactive: () => undefined, hide: () => undefined, destroy: () => undefined, contentsId: () => 9001,
+    }),
+    theme: () => 'light',
+    showTray: (title) => void tray.push(title),
+    hideTray: () => void tray.push('hidden'),
+    showSession: () => undefined,
+  };
+  return { ui, views, tray, last: () => views.at(-1)?.model };
+}
+
+async function make(o: Partial<ComputerServiceOptions> = {}) {
+  const rules = new ComputerRules({ path: path.join(dir, 'computer-rules.json'), debounceMs: 0 });
+  await rules.load();
+  const activity: { conversationId: string; text: string }[] = [];
+  const interrupted: string[] = [];
+  const s = new ComputerService({
+    selection: () => h.target, appVersion: '0.1.0', childEnv: h.childEnv, timing: FAST,
+    enabled: () => settings.computerControl, setupDone: () => settings.computerSetupDone,
+    rules, audit: new ComputerAudit({ dir: path.join(dir, 'computer') }),
+    interrupt: async (id) => void interrupted.push(id), activity: (e) => void activity.push(e), ...o,
+  });
+  services.push(s);
+  return { s, rules, activity, interrupted };
+}
+
+/** A call context; `answer` is what the owner does with a card (default: allow the level Claude asked for). */
+function ctx(o: { id?: string; mode?: PermissionMode; answer?: (req: ComputerAccessRequest) => ComputerAccessAnswer | Promise<ComputerAccessAnswer>; signal?: AbortSignal } = {}) {
+  const cards: ComputerAccessRequest[] = [];
+  const c: ComputerCallContext = {
+    conversationId: o.id ?? 'c1', accountId: 'acc-personal', accountAlias: 'claude', sessionTitle: 'Harbor report', permissionMode: o.mode ?? 'default',
+    toolUseId: 'toolu_1', signal: o.signal ?? new AbortController().signal,
+    ask: async (req) => {
+      cards.push(req);
+      return (o.answer ?? ((r) => ({ granted: r.asked, by: 'owner' as const })))(req);
+    },
+  };
+  return { c, cards };
+}
+const textOf = (r: { content: { type: string; text?: string }[] }) => r.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+
+describe('the guard, as the model reads it', () => {
+  it('off, not set up, no Screen Recording, plan mode', async () => {
+    const { s } = await make();
+    settings.computerControl = false;
+    expect(textOf(await s.call(ctx().c, 'list_apps', {}))).toBe(COMPUTER_OFF);
+    settings.computerControl = true;
+    settings.computerSetupDone = false;
+    expect(textOf(await s.call(ctx().c, 'list_apps', {}))).toBe(NOT_SET_UP);
+    settings.computerSetupDone = true;
+    h.setWorld({ ...WORLD, tcc: { screenRecording: 'denied', accessibility: 'denied' } });
+    expect(textOf(await s.call(ctx().c, 'screenshot', {}))).toBe(NO_SCREEN_RECORDING);
+    expect(h.requests('screenshot')).toEqual([]);
+    expect(textOf(await s.call(ctx({ mode: 'plan' }).c, 'request_access', { app: 'Preview', level: 'click', reason: 'x' }))).toBe(PLAN_MODE);
+    // Tools this version does not offer, and arguments the schema forbids.
+    expect((await s.call(ctx().c, 'click', { x: 1, y: 2 })).isError).toBe(true);
+    expect(textOf(await s.call(ctx().c, 'wait', { seconds: 99 }))).toMatch(/"seconds" is a number/);
+    expect(textOf(await s.call(ctx().c, 'list_apps', { rm: true }))).toBe('list_apps doesn\'t take "rm".');
+  });
+
+  it('list_apps says what each app is: never, allowed, ask; finance and unsigned are named', async () => {
+    const { s } = await make();
+    const t = textOf(await s.call(ctx().c, 'list_apps', {}));
+    expect(t).toContain('Preview (com.apple.Preview) — ask with request_access · frontmost');
+    expect(t).toContain('1Password (com.1password.1password) — never available (password manager or keychain)');
+    expect(t).toContain('MetaTrader 5 (net.metaquotes.wine.MetaTrader5) — ask with request_access · finance/trading app');
+    expect(t).toContain('Tool (org.example.tool) — ask with request_access · unsigned');
+  });
+});
+
+describe('request_access', () => {
+  it('the card offers what the app allows; the finance warning is on the card, in the answer and in the audit (owner decision 2)', async () => {
+    const { s } = await make();
+    const { c, cards } = ctx();
+    const r = await s.call(c, 'request_access', { app: 'MetaTrader 5', level: 'see', reason: 'To read the open positions.' });
+    expect(cards).toEqual([{
+      app: { bundleId: 'net.metaquotes.wine.MetaTrader5', teamId: 'ABCDE12346', name: 'MetaTrader 5', platform: false, signed: true },
+      asked: 'see', options: ['see'], reason: 'To read the open positions.', warnings: [FINANCE_WARNING],
+    }]);
+    expect(textOf(r)).toBe(`Allowed: MetaTrader 5 — see for this session. ${FINANCE_WARNING}`);
+    expect(s.auditLog(5).find((e) => e.outcome === 'granted')).toMatchObject({ warning: 'finance', detail: 'by the user' });
+    expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ level: 'see', by: 'owner' })]);
+  });
+
+  it('already allowed: no second card; denied: the note goes back; an unsigned app is flagged; not running is said so', async () => {
+    const { s } = await make();
+    const first = ctx();
+    await s.call(first.c, 'request_access', { app: 'com.apple.Preview', level: 'see', reason: 'r' });
+    expect(textOf(await s.call(first.c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' }))).toBe('Already allowed: Preview — see for this session.');
+    expect(first.cards).toHaveLength(1);
+    const no = ctx({ answer: () => ({ denied: true, message: 'Use the PDF instead' }) });
+    expect(textOf(await s.call(no.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' }))).toBe('The user denied access to Notes. Their note: Use the PDF instead');
+    const unsigned = ctx({ answer: () => ({ denied: true }) });
+    await s.call(unsigned.c, 'request_access', { app: 'Tool', level: 'see', reason: 'r' });
+    expect(unsigned.cards[0]).toMatchObject({ unsigned: true, warnings: [UNSIGNED_WARNING] });
+    expect(textOf(await s.call(ctx().c, 'request_access', { app: 'Figma', level: 'see', reason: 'r' }))).toBe(appNotRunning('Figma'));
+  });
+
+  it('a standing rule answers without a card; a new never rule takes the app back from every session at once', async () => {
+    const { s } = await make();
+    s.setRule({ bundleId: 'com.apple.Notes', teamId: null, name: 'Notes', signed: true }, { mode: 'allow', level: 'type' });
+    const { c, cards } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' }))).toBe("Allowed: Notes — see for this session, by the user's rule.");
+    expect(cards).toEqual([]);
+    s.setRule({ bundleId: 'com.apple.Notes', teamId: null, name: 'Notes' }, { mode: 'never' });
+    expect(s.sessionState('c1').grants).toEqual([]);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Notes' }))).toBe("Notes is never available to Claude (blocked by the user). Don't try to work around this; ask the user to do this part.");
+  });
+
+  it('a card waiting when the session is stopped answers STOPPED, and the grants go', async () => {
+    const { s } = await make();
+    let release!: () => void;
+    const waiting = new Promise<void>((r) => { release = r; });
+    const { c } = ctx({ answer: async () => { await waiting; return { cancelled: true }; } });
+    await s.call(ctx().c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    const pending = s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await new Promise((r) => setTimeout(r, 50));
+    await s.stop(undefined, 'tray');
+    release();
+    expect(textOf(await pending)).toBe(stopped('the Stop button'));
+    expect(s.sessionState('c1').grants).toEqual([]);
+  });
+});
+
+describe('screenshots', () => {
+  it('only the apps allowed; the helper refuses a never-listed app itself (the second line); two a second', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'screenshot', {}))).toBe(NOTHING_ALLOWED);
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    expect(textOf(await s.call(c, 'screenshot', { display: 9 }))).toMatch(/^There is no display 9\. The displays are 1\./);
+    const shot = await s.call(c, 'screenshot', {});
+    expect(shot.content[1]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+    expect(textOf(shot)).toMatch(/^Screenshot 1 of (Preview, Notes|Notes, Preview) on display 1 · \d+ × \d+ px\./);
+    expect(h.requests('screenshot').at(-1)!.p).toMatchObject({ bundleIds: ['com.apple.Preview', 'com.apple.Notes'], displayId: 1 });
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot 2 of Preview/);
+    expect(textOf(await s.call(c, 'screenshot', {}))).toBe(SCREENSHOT_RATE);
+    // Main never forwards a never-listed app; if it did, the helper refuses it on its own.
+    await expect(s.helper()!.request('screenshot', {
+      bundleIds: ['com.1password.1password'], displayId: 1, crop: 'apps', maxEdge: 1372, format: 'jpeg', background: 'black',
+    })).rejects.toMatchObject({ code: 'never_app' });
+  });
+
+  it('an app with no window on screen says so', async () => {
+    const { s } = await make();
+    h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.bundleId === 'com.apple.Notes' ? { ...w, onScreen: false } : w)) });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Notes' }))).toMatch(/^Notes has no window on screen/);
+  });
+});
+
+describe('the overlay, the Stop key and Stop', () => {
+  it('viewing shows the overlay with outlines from the helper; the turn’s end takes it away and writes the activity entry', async () => {
+    const ui = fakeUi();
+    const { s, activity } = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => ui.last()?.phase === 'viewing', 'the overlay');
+    expect(ui.last()).toMatchObject({
+      phase: 'viewing', conversationId: 'c1', sessionTitle: 'Harbor report', accountAlias: 'claude', action: 'Taking a screenshot of Preview',
+      scope: { see: [expect.objectContaining({ bundleId: 'com.apple.Preview', name: 'Preview' })], click: [], type: [] }, esc: false,
+      windows: [{ frame: { x: 120, y: 90, w: 900, h: 640 }, level: 'see', app: 'Preview' }],
+    });
+    expect(ui.tray).toContain('👁 Claude');
+    await waitFor(() => h.requests('watch').length > 0 && h.requests('setOverlays').length > 0, 'watch and setOverlays');
+    expect(h.requests('watch')[0]!.p).toEqual({ bundleIds: ['com.apple.Preview'], maxHz: 10, owner: false });
+    expect(h.requests('setOverlays').at(-1)!.p).toMatchObject({ windowIds: [777] });
+    // The window moves: the helper's windows event moves the outline.
+    h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.id === 201 ? { ...w, frame: { x: 300, y: 90, w: 900, h: 640 } } : w)) });
+    await waitFor(() => ui.last()?.windows[0]?.frame.x === 300, 'the outline to follow');
+    s.turnEnded('c1');
+    await waitFor(() => ui.last()?.phase === 'off', 'the overlay to go');
+    expect(activity).toEqual([{ conversationId: 'c1', accountId: 'acc-personal', text: 'Claude used your Mac in Harbor report · Preview (see) · 2 actions' }]);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [expect.objectContaining({ level: 'see' })] });
+  });
+
+  it('two Esc within 400 ms stop every session using the Mac (owner decision 4); one Esc does nothing; no key watch → the button', async () => {
+    const ui = fakeUi();
+    h.setWorld({ ...WORLD, keyWatch: true });
+    const { s, interrupted } = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => ui.last()?.esc === true, 'the Esc watch');
+    expect(h.requests('keyWatch')[0]!.p).toEqual({ escape: true });
+    h.setWorld({ ...WORLD, keyWatch: true, emitNow: [{ id: 'e1', ev: 'escape' }] });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(s.sessionState('c1').grants).toHaveLength(1);
+    h.setWorld({ ...WORLD, keyWatch: true, emitNow: [{ id: 'e1', ev: 'escape' }, { id: 'e2', ev: 'escape' }, { id: 'e3', ev: 'escape' }] });
+    await waitFor(() => s.sessionState('c1').grants.length === 0, 'the double Esc to stop it');
+    expect(interrupted).toEqual(['c1']);
+    expect(s.auditLog(20).some((e) => e.outcome === 'stopped' && e.detail === 'stopped by esc')).toBe(true);
+    await waitFor(() => ui.last()?.phase === 'off', 'the overlay to go');
+    expect(h.requests('stop').length).toBeGreaterThanOrEqual(1);
+    await waitFor(() => h.requests('keyWatch').some((l) => l.p?.escape === false), 'the Esc watch off');
+  });
+
+  it('without Accessibility there is no key watch: the overlay says to use the button', async () => {
+    const ui = fakeUi();
+    const { s } = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(c, 'screenshot', {});
+    await waitFor(() => h.requests('keyWatch').length > 0, 'the key watch asked for');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ui.last()?.esc).toBe(false);
+  });
+
+  it('the Stop bar and revoking one app; release on exit keeps grants, off takes them', async () => {
+    const ui = fakeUi();
+    const { s } = await make({ ui: ui.ui });
+    const a = ctx({ id: 'c1' });
+    const b = ctx({ id: 'c2' });
+    await s.call(a.c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(a.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await s.call(b.c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    s.revokeApp('c1', 'com.apple.Notes');
+    expect(s.sessionState('c1').grants.map((g) => g.app.bundleId)).toEqual(['com.apple.Preview']);
+    await s.release('c1', 'exit');
+    expect(s.sessionState('c1').grants).toHaveLength(1);
+    await s.release('c1', 'off');
+    expect(s.sessionState('c1').grants).toEqual([]);
+    // Both sessions look at once (viewing holds no lock); the bar's Stop stops both.
+    await s.call(b.c, 'screenshot', {});
+    await s.call(ctx({ id: 'c1', mode: 'bypassPermissions' }).c, 'screenshot', { app: 'Notes' });
+    expect(s.getState().lock).toBeUndefined();
+    s.overlayRequest(9001, { type: 'stop' });
+    await waitFor(() => s.sessionState('c2').grants.length === 0 && s.sessionState('c1').grants.length === 0, 'both stopped');
+    expect(s.auditLog(40).filter((e) => e.detail === 'stopped by bar')).toHaveLength(2);
+  });
+
+  it('warns once when the helper finds an overlay window that is not hidden from capture', async () => {
+    const ui = fakeUi();
+    const notice = vi.fn();
+    h.setWorld({ ...WORLD, overlaySharing: 1 });
+    const { s } = await make({ ui: ui.ui, notice });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(c, 'screenshot', {});
+    await waitFor(() => notice.mock.calls.length > 0, 'the notice');
+    expect(notice.mock.calls[0]![0]).toMatch(/isn't hidden from screen recordings/);
+  });
+});
+
+describe('Settings and setup', () => {
+  it('testCapture is a PNG data URL of one app, never stored; a never-listed app is refused', async () => {
+    const { s } = await make();
+    await s.startHelper();
+    const shot = await s.testCapture('com.apple.Notes');
+    expect(shot).toMatchObject({ app: { bundleId: 'com.apple.Notes', name: 'Notes' }, display: { w: 1512, h: 982 } });
+    expect(shot.dataUrl).toMatch(/^data:image\/png;base64,iVBORw0KGgo/);
+    expect(h.requests('screenshot').at(-1)!.p).toMatchObject({ format: 'png', background: 'clear', bundleIds: ['com.apple.Notes'] });
+    await expect(s.testCapture('com.1password.1password')).rejects.toThrow(/never available/);
+    expect(s.auditLog(5)[0]).toMatchObject({ outcome: 'screenshot', detail: 'setup test screenshot' });
+  });
+
+  it('apps() carries each app’s policy and rule; icons are data URLs, cached', async () => {
+    const { s } = await make();
+    s.setRule({ bundleId: 'com.apple.Notes', teamId: null, name: 'Notes', signed: true }, { mode: 'allow', level: 'see' });
+    const apps = await s.apps();
+    expect(apps.find((a) => a.app.bundleId === 'com.1password.1password')!.policy).toEqual({ never: 'passwords' });
+    expect(apps.find((a) => a.app.bundleId === 'net.metaquotes.wine.MetaTrader5')!.policy).toEqual({ warning: 'finance' });
+    expect(apps.find((a) => a.app.bundleId === 'com.apple.Notes')!.rule).toMatchObject({ mode: 'allow', level: 'see' });
+    const icons = await s.icons(['com.apple.Notes', '../bad', 42]);
+    expect(Object.keys(icons)).toEqual(['com.apple.Notes']);
+    expect(icons['com.apple.Notes']).toMatch(/^data:image\/png;base64,/);
+    await s.icons(['com.apple.Notes']);
+    expect(h.requests('icon')).toHaveLength(1);
+  });
+
+  it('asks for Screen Recording through the helper; Accessibility is not asked for in view-only', async () => {
+    const { s } = await make();
+    await s.requestPermission('screenRecording');
+    expect(h.requests('requestPermission').map((l) => l.p)).toEqual([{ kind: 'screenRecording' }]);
+    await expect(s.requestPermission('accessibility')).rejects.toThrow("Accessibility isn't used before click and type.");
+    expect(h.requests('requestPermission')).toHaveLength(1);
+  });
+});

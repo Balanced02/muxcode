@@ -1,6 +1,8 @@
 // Domain model (docs/ARCHITECTURE.md §2). Pure TS: no node/electron imports.
 // All timestamps are epoch milliseconds.
 
+import type { ComputerAccessRequest, ComputerSessionState } from './computer';
+
 export type AccountId = string;
 /**
  * Claude Code permission mode for a session (CLI 2.1.273 enum; see docs/technical-findings.md permission-mode facts and
@@ -398,6 +400,7 @@ export interface Conversation {
   ultracode?: boolean;             // requested session ultracode (xhigh effort + workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode)
   chrome?: boolean;                // Claude in Chrome: every spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome
   browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId
+  computer?: boolean;              // computer control for this session (§5.21): the chat's process declares muxcode-computer. Only true is stored; set at creation from settings.computerControl && settings.computerNewSessions
   routineId?: string;              // the routine whose run created it (§5.17); set only in main (RoutineService, and the startup backfill, which gives a gone routine's runs `removed:<name>`). Listed on the Routines page's Runs tab, not in its project's groups
 }
 
@@ -418,6 +421,7 @@ export interface PermissionRequest {
   paths?: string[];                    // files the call names, each shown in full (an agent browser upload, §5.19); blockedPath joins them
   suggestions?: unknown[];
   requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card IS the answer (AskUserQuestion, TF 5.5), never auto-allowed
+  computer?: ComputerAccessRequest;    // MuxCode's own computer control card (§5.21): raised by the muxcode-computer server, never by the CLI; answered with one ComputerGrantSuggestion
   createdAt?: number;                  // epoch ms MuxCode received the can_use_tool request (Mission Control "waiting", oldest first); a re-sent request keeps its first stamp. Optional: older data and phones may lack it
 }
 export interface LiveSessionState {
@@ -446,6 +450,8 @@ export interface LiveSessionState {
   chrome?: ChromeSessionState;
   /** The agent browser for the running process (§5.19): its profile and the sites approved for this session; absent without one. */
   browser?: AgentBrowserSessionState;
+  /** Computer control for this session (§5.21): the grants, what Claude is doing, whether it holds the one-session lock. No pixels. */
+  computer?: ComputerSessionState;
 }
 
 export interface AgentBrowserSessionState {
@@ -558,7 +564,9 @@ export type ActivityKind =
   // Remote control (docs/REMOTE.md §4). These three are the owner's record of what a phone was granted: pairing, arming a
   // capability and revoking all happen at the Mac, but often while the owner is not at it later on, and a toast that has gone is
   // no record at all.
-  | 'device_paired' | 'device_allowed' | 'device_revoked';
+  | 'device_paired' | 'device_allowed' | 'device_revoked'
+  // Computer control (§5.21): one entry each time a session stops using the Mac, naming the apps and how many actions it took.
+  | 'computer_used';
 export interface ActivityEntry {
   id: string; ts: number;
   kind: ActivityKind;
@@ -669,6 +677,9 @@ export interface AppSettings {
   agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
   graphMouseWheel?: GraphMouseWheel;   // default 'zoom' (undefined reads as 'zoom'): what a plain mouse-wheel notch does on the Agents graph (DESIGN §6.1)
   agentPageSnapshots?: boolean;   // default true (undefined reads as true): WebFetch monitors show MuxCode's own snapshot of the page (§5.8f, DESIGN §6.1)
+  computerControl?: boolean;       // default false: Settings › Computer control's master switch "Let Claude use apps on this Mac" (§5.21)
+  computerNewSessions?: boolean;   // default false: new sessions start with computer control on (Conversation.computer)
+  computerSetupDone?: boolean;     // default false: the first-run setup (helper, Screen Recording, a test screenshot) was finished
 }
 
 /** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */

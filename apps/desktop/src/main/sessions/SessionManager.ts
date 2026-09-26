@@ -19,7 +19,11 @@ import type {
   SessionActivity, SessionSummary, SlashCommandInfo, SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
 import type { ChatItem } from '@shared/chat';
-import type { ComputerAccessRequest, ComputerLevel } from '@shared/computer';
+import {
+  COMPUTER_GRANT_SUGGESTION, COMPUTER_MCP_SERVER, COMPUTER_TOOL_PREFIX, isComputerTool,
+  type ComputerAccessRequest, type ComputerGrantSuggestion, type ComputerLevel, type ComputerSessionState,
+} from '@shared/computer';
+import { COMPUTER_DISCONNECTED_MESSAGE, COMPUTER_UNKNOWN_TOOL_MESSAGE } from '../computer/messages';
 import type { EffortLevel } from '@shared/models';
 import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
 import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
@@ -103,6 +107,8 @@ export interface SessionManagerOptions {
   toolImages?: ToolImageSink;
   /** The agent browser (§5.19): services.ts backs it with AgentBrowser + browserTools; without it no session gets browser tools. */
   browser?: SessionBrowserHost;
+  /** Computer control (§5.21): services.ts backs it with ComputerService; without it no session gets computer tools. */
+  computer?: SessionComputerHost;
 }
 
 /** What SessionManager needs of the agent browser (§5.19). */
@@ -120,8 +126,8 @@ export interface SessionBrowserHost {
 }
 
 /**
- * What SessionManager will need of computer control (§5.21). Phase A lands the types only: no session declares `muxcode-computer` yet,
- * and SessionManagerOptions does not carry one until Phase B wires it.
+ * What SessionManager needs of computer control (§5.21): whether a conversation's process declares the in-process `muxcode-computer`
+ * server, its tools, and the guard every call goes through. ComputerService is the one implementation.
  */
 export interface SessionComputerHost {
   /** settings.computerControl && conversation.computer && the helper is included in this build. */
@@ -150,6 +156,21 @@ export interface ComputerCallContext {
 }
 
 export type ComputerAccessAnswer = { granted: ComputerLevel; by: 'owner' | 'phone' } | { denied: true; message?: string } | { cancelled: true };
+
+/** System notes when a session restarts to connect or disconnect computer control (its server is declared at start, like the browser's). */
+export const COMPUTER_ON_NOTE = 'Restarting session to connect computer control';
+export const COMPUTER_OFF_NOTE = 'Restarting session to disconnect computer control';
+export const COMPUTER_PENDING_NOTE = 'Computer control changes when the current task finishes.';
+export { COMPUTER_DISCONNECTED_MESSAGE, COMPUTER_UNKNOWN_TOOL_MESSAGE };
+/** A computer control tool call's limit: request_access may wait for the owner (the card answers NO_ANSWER at 590 s). */
+const COMPUTER_TOOL_TIMEOUT_MS = 600_000;
+/** An allow of a computer control card must pick exactly one of the levels it offered. */
+export const computerPickMessage = (app: string): string => `Pick what Claude may do in ${app}.`;
+/** A phone may only ever allow viewing (§5.21; the protocol guard refuses it first). */
+export const COMPUTER_PHONE_SEE_ONLY_MESSAGE = 'Letting Claude click or type in an app is only given at your Mac.';
+
+/** An IPC caller, for the answers that depend on who gives them (a paired phone is `remote:<deviceId>`). */
+export interface PermissionAnswerOptions { owner?: string }
 
 /** Frames are coalesced into one `session.items` event per ~30 fps while text streams; committed blocks flush at once. */
 export const STREAM_FLUSH_MS = 33;
@@ -322,6 +343,11 @@ interface Live {
   browserCallSites?: Map<string, string | undefined>;
   /** The site of each agent browser card still waiting, by request id (recorded for its call when allowed). */
   browserAsks?: Map<string, string | undefined>;
+  /** Computer control's MCP server for the running process (declared in its initialize), and its cards waiting for the owner. */
+  computerMcp?: McpServerSession;
+  computerAsks?: Map<string, { request: PermissionRequest; resolve: (a: ComputerAccessAnswer) => void }>;
+  /** The latest computer state ComputerService published for the session (no pixels); `connected` is added from computerMcp. */
+  computerState?: ComputerSessionState;
   /** The `--permission-mode` the current process was LAUNCHED with: onInit reconciles only a CLI decline of THIS (not a mode the user
    *  has since queued for the next respawn). */
   launchedPermissionMode?: PermissionMode;
@@ -333,6 +359,13 @@ interface Live {
   queue: QueuedMessage[];
   /** The slash commands of the latest process (initialize.commands, replaced by system/commands_changed); kept after it exits. */
   commands?: SlashCommandInfo[];
+}
+
+/** One in-process MCP server's part of `initialize` (TF 5.14). */
+interface SdkServerInit {
+  sdkMcpServers: string[];
+  sdkMcpServerConfigs: Record<string, unknown>;
+  sdkMcpServerManifests: Record<string, unknown>;
 }
 
 interface SpawnPlan {
@@ -516,6 +549,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       chrome: settings.claudeInChrome === true,   // Claude in Chrome for new sessions (TF 5.13)
       // The default agent browser profile, while it exists (§5.19).
       browserProfileId: settings.defaultBrowserProfileId && this.o.browser?.hasProfile(settings.defaultBrowserProfileId) ? settings.defaultBrowserProfileId : undefined,
+      // Computer control for new sessions only when it is on at all AND the owner chose "Turn on for new sessions" (§5.21); never for a
+      // routine's run, which nobody is watching.
+      computer: !!this.o.computer && settings.computerControl === true && settings.computerNewSessions === true && !internal?.routineId,
       routineId: internal?.routineId,
     });
     if (typeof opts.title === 'string' && opts.title.trim()) conversation = this.o.store.renameConversation(conversation.id, opts.title);
@@ -699,6 +735,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!live || !this.procAlive(live)) return;
     live.turnNotify = false;   // the owner stopped this turn themselves: they do not need telling it stopped
     live.awaitingStart = false;   // whatever the CLI answers an interrupt with ends the turn, even before it said it started
+    this.cancelComputerAsks(live);
     await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS);
     // The CLI withdraws its pending asks (control_cancel_request); drop them here as well.
     if (live.state.pendingPermissions.length) {
@@ -716,8 +753,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // session archived or removed right after `stop` never runs on (or leaks a process for) the target account.
     if (live.switching) live.switchAborted = true;
     live.turnNotify = false;   // as with interrupt: a stop the owner asked for is not news
+    this.cancelComputerAsks(live);
     await this.waitStarting(live);
     await this.stopProcess(live, true, STOP_WAIT_MS);
+    // A Stop takes back the session's computer grants (a respawn, which stops the process too, keeps them: it never comes through here).
+    await this.o.computer?.release(conversationId, 'stop').catch(() => undefined);
   }
 
   async setModel(conversationId: string, model: string): Promise<void> {
@@ -824,11 +864,188 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * The in-process MCP servers for the process about to start, merged into ONE `initialize` params object (§5.8, TF 5.14): the agent
+   * browser's and computer control's `sdkMcpServers`, `sdkMcpServerConfigs` and `sdkMcpServerManifests`. Undefined with neither.
+   */
+  private sdkServersInit(live: Live): Record<string, unknown> | undefined {
+    const parts = [this.browserInit(live), this.computerInit(live)].filter((p): p is SdkServerInit => !!p);
+    if (!parts.length) return undefined;
+    return {
+      sdkMcpServers: parts.flatMap((p) => p.sdkMcpServers),
+      sdkMcpServerConfigs: Object.assign({}, ...parts.map((p) => p.sdkMcpServerConfigs)),
+      sdkMcpServerManifests: Object.assign({}, ...parts.map((p) => p.sdkMcpServerManifests)),
+    };
+  }
+
+  /**
+   * Computer control for the process about to start (§5.21): declared only when Settings › Computer control is on, the conversation has it
+   * on and this build has the helper — never in the Claude TUI terminal or the copied command, like the agent browser. A fresh
+   * McpServerSession answers its `mcp_message` requests; every call goes to the host's guard with a context that can raise MuxCode's own
+   * card. Sets live.computerMcp and live.state.computer.
+   */
+  private computerInit(live: Live): SdkServerInit | undefined {
+    const host = this.o.computer;
+    const conv = this.o.store.getConversation(live.id);
+    live.computerAsks ??= new Map();
+    if (!host || !conv || !host.declared(conv)) {
+      live.computerMcp = undefined;
+      this.syncComputerState(live);
+      return undefined;
+    }
+    live.computerMcp = new McpServerSession({
+      name: COMPUTER_MCP_SERVER, version: host.version, instructions: host.instructions, tools: () => host.tools(),
+      call: (tool, args, meta) => {
+        const current = this.o.store.getConversation(live.id);
+        if (!current?.computer) return Promise.resolve({ content: [{ type: 'text', text: COMPUTER_DISCONNECTED_MESSAGE }], isError: true });
+        const accountId = live.segment?.accountId ?? live.state.accountId;
+        return host.call({
+          conversationId: live.id,
+          accountId,
+          accountAlias: this.o.accounts().find((a) => a.id === accountId)?.alias ?? accountId,
+          sessionTitle: current.title,
+          permissionMode: live.state.permissionMode,
+          ...(meta.toolUseId ? { toolUseId: meta.toolUseId } : {}),
+          signal: meta.signal,
+          ask: (req, signal) => this.askComputer(live, req, meta.toolUseId, signal),
+        }, tool, args);
+      },
+    });
+    this.syncComputerState(live);
+    return {
+      sdkMcpServers: [COMPUTER_MCP_SERVER],
+      sdkMcpServerConfigs: { [COMPUTER_MCP_SERVER]: { timeout: COMPUTER_TOOL_TIMEOUT_MS } },
+      sdkMcpServerManifests: {
+        [COMPUTER_MCP_SERVER]: {
+          initializeResult: {
+            protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: COMPUTER_MCP_SERVER, version: host.version }, instructions: host.instructions,
+          },
+          toolsListResult: { tools: host.tools() },
+        },
+      },
+    };
+  }
+
+  /**
+   * MuxCode's own computer control card (§5.21): a synthetic `pendingPermissions` entry raised from the server's call path, so it works in
+   * every permission mode (the CLI never asks the host in bypass, or when its classifier or a rule allows a call). It never reaches the
+   * CLI: respondPermission recognises it and resolves the waiting call. Interrupt, Stop, exit and the call's own cancellation withdraw it.
+   */
+  private askComputer(live: Live, req: ComputerAccessRequest, toolUseId: string | undefined, signal: AbortSignal): Promise<ComputerAccessAnswer> {
+    if (signal.aborted) return Promise.resolve({ cancelled: true });
+    return new Promise<ComputerAccessAnswer>((resolve) => {
+      const requestId = `computer-${randomUUID()}`;
+      const app = req.app.name;
+      const verb = req.asked === 'see' ? 'see' : req.asked === 'click' ? 'click in' : 'type in';
+      const suggestions: ComputerGrantSuggestion[] = req.options.map((level) => ({
+        type: COMPUTER_GRANT_SUGGESTION, bundleId: req.app.bundleId, teamId: req.app.teamId, level, destination: 'session',
+      }));
+      const request: PermissionRequest = {
+        requestId, toolName: `${COMPUTER_TOOL_PREFIX}request_access`, displayName: 'Computer', toolUseId: toolUseId ?? '',
+        input: { app: req.app.bundleId, level: req.asked, reason: req.reason },
+        title: req.asked === 'see' ? `Let Claude see ${app}?` : `Let Claude control ${app}?`,
+        description: `Allow Claude to ${verb} ${app} for this session?`,
+        computer: req, suggestions, createdAt: this.now(),
+      };
+      const finish = (answer: ComputerAccessAnswer) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!live.computerAsks?.delete(requestId)) return;
+        this.dropPending(live, requestId);
+        resolve(answer);
+      };
+      const onAbort = () => finish({ cancelled: true });
+      signal.addEventListener('abort', onAbort, { once: true });
+      (live.computerAsks ??= new Map()).set(requestId, { request, resolve: finish });
+      const wasWaiting = live.state.pendingPermissions.length > 0;
+      live.state.pendingPermissions = [...live.state.pendingPermissions, request];
+      if (!live.switching && live.state.phase !== 'limited' && live.state.phase !== 'error') live.state.phase = 'requires_action';
+      this.flushItems(live);
+      this.emitState(live);
+      if (!wasWaiting) this.notify('approval', live.id, approvalBody(request));
+    });
+  }
+
+  /** Removes one card from the session's pending list (a computer card answered or withdrawn). */
+  private dropPending(live: Live, requestId: string): void {
+    const before = live.state.pendingPermissions.length;
+    live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== requestId);
+    if (live.state.pendingPermissions.length === before) return;
+    if (live.state.phase === 'requires_action' && live.state.pendingPermissions.length === 0) live.state.phase = 'running';
+    this.emitState(live);
+  }
+
+  /** Every computer card of the session answered as cancelled (interrupt, a turn's end, the process gone). */
+  private cancelComputerAsks(live: Live): void {
+    if (!live.computerAsks?.size) return;
+    for (const { resolve } of [...live.computerAsks.values()]) resolve({ cancelled: true });
+  }
+
+  /** LiveSessionState.computer: what ComputerService published, and whether the running process has the server. Absent when off. */
+  private syncComputerState(live: Live): void {
+    const conv = this.o.store.getConversation(live.id);
+    if (!this.o.computer || !conv?.computer) {
+      live.state.computer = undefined;
+      return;
+    }
+    const base: ComputerSessionState = live.computerState ?? { connected: false, grants: [], phase: 'idle', holdsLock: false, actions: 0 };
+    live.state.computer = { ...base, connected: !!live.computerMcp };
+  }
+
+  /** ComputerService publishes a session's computer state (grants, phase, the action line); it rides on LiveSessionState. */
+  setComputerState(conversationId: string, state: ComputerSessionState | undefined): void {
+    const live = this.lives.get(conversationId);
+    if (!live) return;
+    live.computerState = state;
+    const before = JSON.stringify(live.state.computer);
+    this.syncComputerState(live);
+    if (JSON.stringify(live.state.computer) !== before) this.emitState(live, { summaries: false });
+  }
+
+  /**
+   * conversations.setComputer (§5.21). The choice is stored; turning it off also takes back the session's grants and frees the lock. Its
+   * server is declared at start, so a running process restarts to match — at once when idle, else when the running task finishes.
+   */
+  async setComputer(conversationId: string, on: boolean): Promise<void> {
+    this.conv(conversationId);
+    const next = on === true;
+    this.o.store.updateConversation(conversationId, { computer: next || undefined });
+    if (!next) await this.o.computer?.release(conversationId, 'off').catch(() => undefined);
+    const live = this.lives.get(conversationId);
+    if (!live) return;
+    if (!next) this.cancelComputerAsks(live);
+    await this.waitStarting(live);
+    const host = this.o.computer;
+    const conv = this.o.store.getConversation(conversationId);
+    const want = !!host && !!conv && host.declared(conv);
+    const computerNote = (note: string | undefined) => note === COMPUTER_ON_NOTE || note === COMPUTER_OFF_NOTE;
+    if (!this.procAlive(live) || live.switching) {
+      this.syncComputerState(live);
+      this.emitState(live, { summaries: false });
+      return;
+    }
+    this.syncComputerState(live);
+    if (!!live.computerMcp === want) {
+      if (computerNote(live.pendingRespawn?.note)) this.requeueRespawn(live);
+      this.emitState(live, { summaries: false });
+      return;
+    }
+    const note = want ? COMPUTER_ON_NOTE : COMPUTER_OFF_NOTE;
+    if (this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error') {
+      if (!live.pendingRespawn || computerNote(live.pendingRespawn.note)) live.pendingRespawn = { note };
+      this.emitState(live, { summaries: false });
+      if (this.isTurnActive(live)) this.pushSystemNote(live, 'info', COMPUTER_PENDING_NOTE);
+      return;
+    }
+    this.emitState(live, { summaries: false });
+    await this.runRespawn(live, note);
+  }
+
+  /**
    * The agent browser for the process about to start (§5.19, TF 5.14): with a profile, `initialize` declares the in-process `muxcode-browser`
    * server with its manifest (tools listed up front, so the first turn has them) and a tool timeout, and a fresh McpServerSession answers the
    * CLI's `mcp_message` requests. Undefined params without one. Sets live.browserMcp and live.state.browser.
    */
-  private browserInit(live: Live): Record<string, unknown> | undefined {
+  private browserInit(live: Live): SdkServerInit | undefined {
     const host = this.o.browser;
     const profileId = this.o.store.getConversation(live.id)?.browserProfileId;
     live.browserSites ??= new Set();
@@ -959,6 +1176,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const host = this.o.browser;
     const browser = !!host && !!conv.browserProfileId && host.hasProfile(conv.browserProfileId);
     if (!!live.browserMcp !== browser) return browser ? BROWSER_ON_NOTE : BROWSER_OFF_NOTE;
+    const computer = !!this.o.computer && this.o.computer.declared(conv);
+    if (!!live.computerMcp !== computer) return computer ? COMPUTER_ON_NOTE : COMPUTER_OFF_NOTE;
     // What the process SHOULD have launched with, not the stored choice: with an agent profile the two differ on purpose, and comparing
     // against the stored one would restart a process that is already right, forever.
     const chrome = claudeInChromeFor(conv);
@@ -1276,11 +1495,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * toolUseID}. An AskUserQuestion allow carries the user's answers in updatedInput.answers (keyed by question text; none = "The user did not
    * answer the questions.").
    */
-  async respondPermission(conversationId: string, requestId: string, decision: PermissionDecision): Promise<void> {
+  async respondPermission(conversationId: string, requestId: string, decision: PermissionDecision, opts: PermissionAnswerOptions = {}): Promise<void> {
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
     const request = live?.state.pendingPermissions.find((p) => p.requestId === requestId);
     if (!live || !request) throw new Error(`No pending permission request ${requestId}`);
+    const computerAsk = live.computerAsks?.get(requestId);
+    if (computerAsk) {
+      this.answerComputer(computerAsk, decision, opts);
+      return;
+    }
     if (!this.procAlive(live)) throw new Error('The session is not running');
     let response: Record<string, unknown>;
     let mode: PermissionMode | undefined;
@@ -1343,6 +1567,35 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== requestId);
     if (live.state.phase === 'requires_action') live.state.phase = live.state.pendingPermissions.length ? 'requires_action' : 'running';
     this.emitState(live);
+  }
+
+  /**
+   * An answer to MuxCode's own computer control card (§5.21). Never written to the CLI: it resolves the waiting call. An allow must carry
+   * exactly one of the card's own grant suggestions (the level the owner picked); a `remote:` owner may only allow `see` (the protocol
+   * guard refuses a phone first — this is the second line).
+   */
+  private answerComputer(ask: { request: PermissionRequest; resolve: (a: ComputerAccessAnswer) => void }, decision: PermissionDecision,
+    opts: PermissionAnswerOptions): void {
+    const app = ask.request.computer?.app.name ?? 'the app';
+    if (decision?.behavior === 'deny') {
+      const message = typeof decision.message === 'string' && decision.message.trim() ? decision.message.trim().slice(0, 1_000) : undefined;
+      ask.resolve(message ? { denied: true, message } : { denied: true });
+      return;
+    }
+    if (decision?.behavior !== 'allow') throw new Error('A permission decision needs behavior allow or deny');
+    let picked: ComputerGrantSuggestion[] = [];
+    try {
+      picked = Array.isArray(decision.updatedPermissions)
+        ? matchingPermissionSuggestions(decision.updatedPermissions, ask.request.suggestions)
+          .filter((u): u is ComputerGrantSuggestion => isObject(u) && u.type === COMPUTER_GRANT_SUGGESTION)
+        : [];
+    } catch {
+      picked = [];   // a grant the card did not offer
+    }
+    if (picked.length !== 1 || (decision.updatedPermissions as unknown[]).length !== 1) throw new Error(computerPickMessage(app));
+    const remote = typeof opts.owner === 'string' && opts.owner.startsWith('remote:');
+    if (remote && picked[0]!.level !== 'see') throw new Error(COMPUTER_PHONE_SEE_ONLY_MESSAGE);
+    ask.resolve({ granted: picked[0]!.level, by: remote ? 'phone' : 'owner' });
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -2360,6 +2613,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       denied: new Set(), pendingItems: new Map(), pendingRemoved: new Set(), turnWaiters: [], bg: createBackgroundState(), queue: [],
     };
     this.lives.set(id, live);
+    this.syncComputerState(live);
     return live;
   }
 
@@ -3026,8 +3280,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // Claude in Chrome runs with this process or not at all (a launch flag, TF 5.13); a fresh spawn also satisfies a pending on/off change.
     live.state.chrome = plan.args.includes('--chrome') ? { launched: true } : undefined;
     live.chromeCheckedProc = undefined;
-    // The agent browser rides on this process when the session has a profile (its tools are declared in initialize, TF 5.14).
-    const browserInit = this.browserInit(live);
+    // The agent browser rides on this process when the session has a profile, and computer control when the session has it on (their
+    // tools are declared in initialize, TF 5.14): one params object for both.
+    const serversInit = this.sdkServersInit(live);
     // §B: a fresh background epoch for each process (the CLI resets its background registry on every spawn; research-agents §1.2).
     this.cancel(live.bgTimer);
     live.bgTimer = undefined;
@@ -3049,7 +3304,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       try {
         if (proc.spawnError) throw proc.spawnError;
         // initialize never carries systemPrompt, so Claude Code's default prompt applies (§0 rule 5, TF 5.6).
-        const init = await proc.request<InitializeResponse>('initialize', browserInit, INIT_TIMEOUT_MS);
+        const init = await proc.request<InitializeResponse>('initialize', serversInit, INIT_TIMEOUT_MS);
         const commands = commandsFromList(init?.commands);   // this cwd's list: project commands and skills included (TF 5.6)
         if (commands) live.commands = commands;
         try {
@@ -3429,6 +3684,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.browserCallSites = undefined;
     live.browserAsks = undefined;
     if (live.state.browser) live.state.browser = { ...live.state.browser, connected: false };
+    // And computer control's: its calls end, its cards go, the lock is freed; the grants stay for a restart of the session (§5.21).
+    live.computerMcp?.abortAll();
+    live.computerMcp = undefined;
+    this.cancelComputerAsks(live);
+    void this.o.computer?.release(live.id, 'exit').catch(() => undefined);
+    this.syncComputerState(live);
     // Everything this process wrote is in the items already (live frames): the transcripts as they are now are the loaded history, so an
     // idle session re-reads them only once something else (a Claude terminal, another app) writes the session (checkFresh).
     const conv = this.o.store.getConversation(live.id);
@@ -3562,12 +3823,38 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       );
       return;
     }
+    if (req.subtype === 'mcp_message' && req.server_name === COMPUTER_MCP_SERVER && live.computerMcp && live.proc === proc) {
+      // Computer control's MCP traffic (§5.21), the same way. A tools/call may wait minutes for the owner; the CLI cancels it with
+      // notifications/cancelled, which the session turns into the call's abort signal.
+      const server = live.computerMcp;
+      server.handle(req.message).then(
+        (mcpResponse) => { if (!proc.exited) proc.respond(requestId, { mcp_response: mcpResponse }); },
+        (e) => { if (!proc.exited) proc.respondError(requestId, errorMessage(e)); },
+      );
+      return;
+    }
     if (req.subtype !== 'can_use_tool') {
       proc.respondError(requestId, `MuxCode does not handle ${String(req.subtype)} requests`);
       return;
     }
     const toolName = typeof req.tool_name === 'string' ? req.tool_name : '';
     const toolUseId = typeof req.tool_use_id === 'string' ? req.tool_use_id : '';
+    if (isComputerTool(toolName) && this.o.computer) {
+      // Computer control answers every can_use_tool of its own tools at once (§5.21): the guard lives in the server's call path, which the
+      // CLI reaches in every permission mode, and the CLI's own card would offer "Always allow" for a tool MuxCode must judge per call.
+      // A name under the prefix is not proof of origin (§5.19): only MuxCode's own tools, and only for a process that has the server.
+      const tool = toolName.slice(COMPUTER_TOOL_PREFIX.length);
+      if (!this.o.computer.tools().some((t) => t.name === tool)) {
+        proc.respond(requestId, { behavior: 'deny', message: COMPUTER_UNKNOWN_TOOL_MESSAGE, toolUseID: toolUseId });
+        return;
+      }
+      if (!live.computerMcp || !this.o.store.getConversation(live.id)?.computer) {
+        proc.respond(requestId, { behavior: 'deny', message: COMPUTER_DISCONNECTED_MESSAGE, toolUseID: toolUseId });
+        return;
+      }
+      proc.respond(requestId, { behavior: 'allow', toolUseID: toolUseId, updatedInput: isObject(req.input) ? req.input : {} });
+      return;
+    }
     const browserTool = isAgentBrowserTool(toolName) ? toolName.slice(BROWSER_TOOL_PREFIX.length) : undefined;
     let browserSite: string | undefined;
     if (browserTool !== undefined && this.o.browser) {
@@ -3760,8 +4047,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     } else if (state === 'requires_action') {
       if (!blocked) live.state.phase = 'requires_action';
     } else if (state === 'idle') {
+      this.cancelComputerAsks(live);
       live.state.pendingPermissions = [];
       if (phase === 'running' || phase === 'requires_action' || phase === 'starting') live.state.phase = 'idle';
+      this.o.computer?.turnEnded(live.id);   // the lock goes at the turn's end; the grants stay for the session
     } else {
       return;
     }
@@ -3807,8 +4096,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.turnRunning = false;
     if (live.state.phase === 'running' || live.state.phase === 'requires_action') {
       live.state.phase = 'idle';
+      this.cancelComputerAsks(live);
       live.state.pendingPermissions = [];
     }
+    this.o.computer?.turnEnded(live.id);
     this.resolveWaiters(live);
     this.flushItems(live);
     this.emitState(live);
@@ -3834,6 +4125,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!live.switching) live.state.phase = 'limited';   // continueOn owns the phase (its failure path restores 'limited')
     live.state.limit = block;
     delete live.state.warning;
+    this.cancelComputerAsks(live);
     live.state.pendingPermissions = [];
     if (seg) live.segment = this.o.store.endSegment(live.id, seg.id, endReasonForBlock(block));
     this.o.usage.ingestBlock(block);
@@ -3857,6 +4149,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const alias = this.o.accounts().find((a) => a.id === accountId)?.alias ?? 'This account';
     if (!live.switching) live.state.phase = 'error';
     live.state.lastError = `${alias} needs to sign in again`;
+    this.cancelComputerAsks(live);
     live.state.pendingPermissions = [];
     if (live.segment) live.segment = this.o.store.endSegment(live.id, live.segment.id, 'auth');
     this.notice('warn', `${alias} needs to sign in again. Reconnect it in Accounts, or continue this session with another account.`);

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { IPC_CHANNELS } from '@shared/ipc';
 import type { IpcChannel } from '@shared/ipc';
 import {
-  CAP_TTL_MS, DEFAULT_TIMEOUT_MS, GUARD_IDS, REMOTE_CAPS, REMOTE_POLICY, SLOW_TIMEOUT_MS,
+  CAP_TTL_MS, DEFAULT_TIMEOUT_MS, GUARD_IDS, REMOTE_CAPS, REMOTE_POLICY, REMOTE_RATE_LIMITS, SLOW_TIMEOUT_MS,
   buildPolicyView, capActive, capFor, capMessage, decodePolicyView, denyReason, guardFor, noCaps, normaliseCaps, ruleFor, timeoutFor,
 } from '@protocol/policy';
 
@@ -80,6 +80,10 @@ describe('what a phone may never reach', () => {
       // and its events are dropped in the coalescer too.
       'browser:activities', 'browser:answer', 'browser:clipboard', 'browser:closeTab', 'browser:input', 'browser:navigate', 'browser:openProfile',
       'browser:openTab', 'browser:selectTab', 'browser:setFollow', 'browser:setViewport', 'browser:unwatch', 'browser:watch',
+      // Computer control (ARCHITECTURE §5.21): set up, widened and looked at only at the Mac; a picture of the screen never goes to a
+      // phone. Stop, revoking an app and the state stay reachable.
+      'computer:apps', 'computer:auditLog', 'computer:icons', 'computer:requestPermission', 'computer:restartHelper', 'computer:revealAuditLog',
+      'computer:rules', 'computer:setRule', 'computer:startHelper', 'computer:testCapture',
       // A dropped or pasted file is written onto the Mac's disk (ARCHITECTURE §4 saveAttachment): a phone must not plant files there.
       'conversations:saveAttachment',
       // The whole `remote` group: a stolen phone must never pair a second device or grant itself a capability (§1.4).
@@ -180,5 +184,18 @@ describe('PolicyView', () => {
     });
     expect(decoded).toEqual({ v: 2, never: { 'app:copyText': 'no' }, caps: { 'files:remove': 'write' }, guards: {} });
     expect(decodePolicyView('nonsense', 1)).toEqual({ v: 1, never: {}, caps: {}, guards: {} });
+  });
+});
+
+describe('computer control (ARCHITECTURE §5.21)', () => {
+  it('lets a phone take access away and read the state, at no capability; everything else is the Mac\'s', () => {
+    expect(ruleFor('computer:stop')).toEqual({ mode: 'allow' });
+    expect(ruleFor('computer:revokeApp')).toEqual({ mode: 'allow' });
+    expect(ruleFor('computer:getState')).toEqual({ mode: 'allow' });
+    expect(ruleFor('conversations:setComputer')).toEqual({ mode: 'allow', guard: 'computerSwitch' });
+    expect(denyReason('computer:testCapture')).toBe("Pictures of your Mac's screen never go to the phone.");
+    expect(denyReason('computer:setRule')).toBe('Computer control is set up and changed only at your Mac.');
+    expect(REMOTE_RATE_LIMITS['computer:stop']).toEqual({ perSecond: 2, burst: 4 });
+    expect(REMOTE_RATE_LIMITS['computer:revokeApp']).toEqual({ perSecond: 2, burst: 4 });
   });
 });

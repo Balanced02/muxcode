@@ -18,8 +18,11 @@ import { relativePath, toolTarget, toolVerb, type ToolItem } from './transcript/
 /** ExitPlanMode is answered with a plan CARD (host answers, PERMISSION_SPEC §C), not the generic tool prompt. */
 export const EXIT_PLAN_MODE = 'ExitPlanMode';
 
-/** How a request is answered: a question card (parseable AskUserQuestion), a plan card (ExitPlanMode), or the generic tool card. */
-export type PromptKind = 'question' | 'plan' | 'tool';
+/**
+ * How a request is answered: a question card (parseable AskUserQuestion), a plan card (ExitPlanMode), MuxCode's computer control card
+ * (a request the muxcode-computer server raised itself, ARCHITECTURE §5.21), or the generic tool card.
+ */
+export type PromptKind = 'question' | 'plan' | 'computer' | 'tool';
 
 /** A pending request as a tool item, so the transcript helpers (target, verb, diff hunks) apply to it unchanged. */
 export function asToolItem(r: PermissionRequest): ToolItem {
@@ -31,6 +34,7 @@ export function asToolItem(r: PermissionRequest): ToolItem {
  * question is still a tool call waiting for an answer.
  */
 export function promptKind(r: PermissionRequest): PromptKind {
+  if (r.computer) return 'computer';
   if (r.toolName === EXIT_PLAN_MODE) return 'plan';
   if (r.toolName === ASK_USER_QUESTION && askQuestions(r.input)) return 'question';
   return 'tool';
@@ -46,11 +50,13 @@ export function questionsOf(r: PermissionRequest): AskQuestion[] | undefined {
  * tools (TF 5.14) read "Browser", as their rows do.
  */
 export function requestVerb(r: PermissionRequest): string {
+  if (r.computer) return 'Computer';
   return isChromeTool(r.toolName) ? 'Chrome' : isAgentBrowserTool(r.toolName) ? 'Browser' : (r.displayName ?? toolVerb(asToolItem(r)));
 }
 
 /** The mono target: "2 files" for a call naming files, a blocked path relative to the session, else the tool's target. */
 export function requestTarget(r: PermissionRequest, cwd?: string): string {
+  if (r.computer) return `${r.computer.app.name} · ${r.computer.asked}`;
   if (r.paths?.length) return plural(r.paths.length, 'file');
   if (r.blockedPath) return relativePath(r.blockedPath, cwd);
   return toolTarget(asToolItem(r), cwd);

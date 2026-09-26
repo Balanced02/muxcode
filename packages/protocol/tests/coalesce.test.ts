@@ -30,6 +30,18 @@ describe('filterEvent', () => {
     expect(filterEvent({ type: 'login.changed', attempt: { attemptId: 'a1', configDir: '/Users/alex/.claude-tempo', state: 'awaiting_browser', url: 'https://claude.ai/x' } }, sub)).toBeUndefined();
   });
 
+  it('keeps computer control\'s helper, permissions and lock on the Mac (ARCHITECTURE §5.21)', () => {
+    const e: MuxEvent = {
+      type: 'computer.state',
+      state: {
+        included: true, enabled: true, setupDone: true, helper: { phase: 'ready' }, screenRecording: 'granted', accessibility: 'denied',
+        muxcodeHolds: { screen: false, accessibility: false }, fuses: 'open',
+      },
+    };
+    expect(filterEvent(e, sub)).toBeUndefined();
+    expect(filterEvent(e, { ...sub, lowData: true })).toBeUndefined();
+  });
+
   it('keeps the in-app browser on the Mac: its view, frames, cursor, favicons and activity never reach a device, lowData or not', () => {
     const browserEvents: MuxEvent[] = [
       { type: 'browser.view', view: { conversationId: 'conv-1', chrome: 'running', tabs: [], agentActive: false, follow: true, streaming: false } },

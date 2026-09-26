@@ -63,6 +63,10 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
     // group is `never` in the policy, so a phone can neither read nor change any of it (REMOTE.md §1.4).
     case 'remote.state':
       return undefined;
+    // Computer control's helper, permissions and lock (ARCHITECTURE §5.21): set up and changed only at the Mac. A session's own computer
+    // state travels inside `session.state` (LiveSessionState.computer, no pixels), which is what a phone's Stop needs.
+    case 'computer.state':
+      return undefined;
 
     case 'session.items':
       // Under lowData only the focused conversation streams; the warm "one previous" conversation waits for a re-open.

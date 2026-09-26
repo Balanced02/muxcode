@@ -5,15 +5,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen,
-  session, shell, type IpcMainInvokeEvent, type OpenDialogOptions,
+  app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen,
+  session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type OpenDialogOptions,
 } from 'electron';
+import { OVERLAY_REQUEST_CHANNEL } from '@shared/computer';
 import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel, type MenuAction, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import { DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, nearestZoomStep } from '@shared/zoom';
 import { chromeLikeUserAgent, createOffscreenCapturer } from './agents/offscreenCapturer';
 import { snapshotTestOverride, type PageCapturer } from './agents/PageSnapshots';
 import { snapshotResponse } from './agents/snapshotProtocol';
 import { createJsonFileKeychain } from './claude/keychain';
+import { createElectronOverlay, isOverlayUrl } from './computer/electronOverlay';
+import { selectHelper } from './computer/helperPaths';
 import { armExitWatchdog } from './exitWatchdog';
 import { assertExternalUrl } from './ipc/handlers';
 import { createEventSender, registerIpc } from './ipc/register';
@@ -136,13 +139,18 @@ function isAllowedPermission(permission: string): boolean {
  * enumerates windows — events, UI scale, theme, window state, notification clicks — goes through this.
  */
 function appWindows(): BrowserWindow[] {
-  return BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && !pageCapturer?.owns(w.webContents));
+  return BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && !pageCapturer?.owns(w.webContents) && !isOverlayWindow(w));
+}
+
+/** A computer-control overlay window (§5.21): never an app window — no events, zoom, theme, window state or notification target. */
+function isOverlayWindow(w: BrowserWindow): boolean {
+  return !!services?.computer.ownsOverlay(w.webContents.id);
 }
 
 /** The focused app window (a snapshot window is never focusable, but is never taken for one either). */
 function focusedAppWindow(): BrowserWindow | null {
   const focused = BrowserWindow.getFocusedWindow();
-  return focused && !focused.isDestroyed() && !pageCapturer?.owns(focused.webContents) ? focused : null;
+  return focused && !focused.isDestroyed() && !pageCapturer?.owns(focused.webContents) && !isOverlayWindow(focused) ? focused : null;
 }
 
 /**
@@ -221,6 +229,18 @@ function isTrustedSender(e: IpcMainInvokeEvent): boolean {
   const main = e.sender.mainFrame;
   if (!frame || frame.processId !== main.processId || frame.routingId !== main.routingId) return false;
   return isAppUrl(frame.url);
+}
+
+/**
+ * The overlay's own IPC (§5.21): only from the main frame of one of computer control's overlay windows, showing the overlay page. The
+ * app's windows cannot reach it, and the overlay cannot reach the app's channels (isTrustedSender refuses its URL).
+ */
+function isOverlaySender(e: IpcMainInvokeEvent): boolean {
+  if (!services?.computer.ownsOverlay(e.sender.id)) return false;
+  const frame = e.senderFrame;
+  const main = e.sender.mainFrame;
+  if (!frame || frame.processId !== main.processId || frame.routingId !== main.routingId) return false;
+  return isOverlayUrl(frame.url, { devUrl, rendererDir: path.dirname(rendererIndex) });
 }
 
 /** Handlers for a sender. Until the services exist, calls wait for them (a startup failure rejects with its message). */
@@ -311,6 +331,27 @@ async function startServices(): Promise<Services> {
     ...(keychainFile ? { keychain: createJsonFileKeychain(keychainFile) } : {}),
     notificationHost,
     ...(pageCapturer ? { pageCapturer, snapshotAllowLocal } : {}),
+    // Computer control (§5.21): which helper (a packaged build: the one inside this app, whatever the environment says), the overlay
+    // windows and the menu-bar item, and MuxCode's OWN grants, read without ever prompting — both must stay false.
+    computer: {
+      selection: () => selectHelper({ isPackaged: app.isPackaged, execPath: process.execPath, devRoot: path.resolve(__dirname, '../..'), env: process.env }),
+      ui: createElectronOverlay({
+        electron: { BrowserWindow, Tray, Menu, nativeImage, nativeTheme, screen },
+        preload: path.join(__dirname, '../preload/overlay.js'),
+        ...(devUrl ? { devUrl } : {}),
+        rendererDir: path.dirname(rendererIndex),
+        hidden: DEV && process.env.MUXCODE_COMPUTER_OVERLAY === 'hidden',
+        showSession: (conversationId) => {
+          const win = showMainWindow();
+          if (win) deliver(win, { type: 'session.open', conversationId });
+        },
+        log: (line) => console.warn(line),
+      }),
+      muxcodeHolds: () => ({
+        screen: systemPreferences.getMediaAccessStatus('screen') === 'granted',
+        accessibility: systemPreferences.isTrustedAccessibilityClient(false),
+      }),
+    },
     // Native UI (menus, dialogs, the traffic lights and the window background) follows the app theme setting.
     onSettingsChanged: (settings) => {
       nativeTheme.themeSource = settings.theme;
@@ -543,6 +584,10 @@ if (!app.requestSingleInstanceLock()) {
       servicesReady = startServices();
       servicesReady.catch((err: unknown) => console.error('[muxcode] starting services failed', err));
       registerIpc(ipcMain, resolveHandlers, { isTrustedSender });
+      ipcMain.handle(OVERLAY_REQUEST_CHANNEL, (e, request: unknown) => {
+        if (!isOverlaySender(e)) throw new Error('Refused');
+        services?.computer.overlayRequest(e.sender.id, request);
+      });
     }
 
     mainWindow = createMainWindow();

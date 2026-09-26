@@ -124,7 +124,8 @@ export function classify(summary: SessionSummary, live: LiveSessionState | undef
   if (pending.length > 0) {
     const request = pending[0]!;
     const k = promptKind(request);
-    return { ...base, section: 'needs', kind: k === 'tool' ? 'permission' : k, request, waiting: pending.length };
+    // A computer control card is a permission like any other in the Inbox (ARCHITECTURE §5.21); its own card is picked by the view.
+    return { ...base, section: 'needs', kind: k === 'tool' || k === 'computer' ? 'permission' : k, request, waiting: pending.length };
   }
   if (live?.phase === 'limited' || (summary.status === 'awaiting' && !live)) {
     const account = o.accounts.find((a) => a.id === accountId);
