@@ -7,6 +7,8 @@
 // every decision and action is audited. The helper enforces the never list a second time from its sealed policy (TF 5.17).
 
 import { EventEmitter } from 'node:events';
+import { readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
 import {
   appKey, appPolicy, levelAtLeast,
   type AppPolicy, type AppRef, type ComputerAccessRequest, type ComputerApp, type ComputerAuditEntry, type ComputerGrant, type ComputerLevel,
@@ -155,6 +157,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private tccPoll: NodeJS.Timeout | undefined;
   private tccPollUntil = 0;
   private disposed = false;
+  private bundleBytes: { path: string; bytes: number | undefined } | undefined;
 
   constructor(o: ComputerServiceOptions) {
     super();
@@ -202,6 +205,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         phase,
         ...(client?.hello ? { version: client.hello.helperVersion, build: client.hello.build } : {}),
         ...(selection.kind === 'fake' ? { fake: true } : {}),
+        ...(selection.kind === 'app' && this.helperBytes(selection.appPath) ? { bytes: this.helperBytes(selection.appPath) } : {}),
         ...(error && phase !== 'ready' ? { error } : {}),
         ...(this.status ? { peerRefusals: this.status.peerRefusals } : {}),
       },
@@ -211,6 +215,26 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       fuses: this.status?.fuses ?? 'unknown',
       ...(lock ? { lock } : {}),
     };
+  }
+
+  /** The helper bundle's size on disk (setup's footnote: "<size> MB · Developer ID signed …"), read once from the bundle itself. */
+  private helperBytes(appPath: string): number | undefined {
+    if (this.bundleBytes?.path === appPath) return this.bundleBytes.bytes;
+    let bytes = 0;
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(p);
+        else if (entry.isFile()) bytes += statSync(p).size;
+      }
+    };
+    try {
+      walk(appPath);
+    } catch {
+      bytes = 0;
+    }
+    this.bundleBytes = { path: appPath, bytes: bytes || undefined };
+    return this.bundleBytes.bytes;
   }
 
   /** The session's computer state as LiveSessionState carries it (`connected` is SessionManager's to set). */
@@ -709,7 +733,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   }
 
   /** A call did something: the action line, the count, and (for looking) the viewing phase and the overlay. */
-  private touched(ctx: ComputerCallContext, rec: SessionRec, tool: ComputerToolName, input: Record<string, unknown>, looking = false): void {
+  private touched(_ctx: ComputerCallContext, rec: SessionRec, tool: ComputerToolName, input: Record<string, unknown>, looking = false): void {
     rec.action = computerActionLabel(tool, input);
     rec.actions += 1;
     rec.usedActions += 1;
@@ -721,7 +745,6 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.armViewIdle(rec);
     this.emitSession(rec);
     if (looking) this.refreshOverlay();
-    void ctx;
   }
 
   private armViewIdle(rec: SessionRec): void {

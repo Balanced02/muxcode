@@ -943,7 +943,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const request: PermissionRequest = {
         requestId, toolName: `${COMPUTER_TOOL_PREFIX}request_access`, displayName: 'Computer', toolUseId: toolUseId ?? '',
         input: { app: req.app.bundleId, level: req.asked, reason: req.reason },
-        title: req.asked === 'see' ? `Let Claude see ${app}?` : `Let Claude control ${app}?`,
+        // The card's own words for what Claude asked, so a request to look never reads as "control" (notifications and phones show it).
+        title: req.asked === 'see' ? `Let Claude see ${app}?` : req.asked === 'click' ? `Let Claude click in ${app}?` : `Let Claude control ${app}?`,
         description: `Allow Claude to ${verb} ${app} for this session?`,
         computer: req, suggestions, createdAt: this.now(),
       };

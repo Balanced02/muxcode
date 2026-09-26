@@ -300,7 +300,8 @@ export interface ComputerState {
   included: boolean;
   enabled: boolean;
   setupDone: boolean;
-  helper: { phase: HelperPhase; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number };
+  /** `bytes`: the helper app's size on disk (setup's footnote), read from the bundle; absent for the fake or a build without one. */
+  helper: { phase: HelperPhase; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number; bytes?: number };
   screenRecording: TccState;
   accessibility: TccState;
   /** MuxCode.app's OWN grants, read by main without prompting; both must stay false (the grants belong to the helper only). */

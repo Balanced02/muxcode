@@ -1223,7 +1223,7 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
     expectTypeOf<C['systemCombo']>().toEqualTypeOf<(c: SharedComputer.KeyCombo) => string | undefined>();
     expectTypeOf<SharedComputer.ComputerState>().toEqualTypeOf<{
       included: boolean; enabled: boolean; setupDone: boolean;
-      helper: { phase: 'off' | 'starting' | 'ready' | 'error'; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number };
+      helper: { phase: 'off' | 'starting' | 'ready' | 'error'; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number; bytes?: number };
       screenRecording: 'granted' | 'denied' | 'unknown'; accessibility: 'granted' | 'denied' | 'unknown';
       muxcodeHolds: { screen: boolean; accessibility: boolean }; fuses: 'open' | 'closed' | 'unknown';
       lock?: { conversationId: string; since: number } }>();

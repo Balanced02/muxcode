@@ -2,7 +2,7 @@
 // them, the card, rules, bypass, the finance warning, unsigned apps, screenshots (rate, displays, the helper's own never refusal), the
 // overlay and its outlines, the double-Esc Stop, Stop and revoking, the audit and the activity entry, and the Settings/setup calls.
 // Each rule and rail has a case that shows it refusing.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -328,6 +328,20 @@ describe('Settings and setup', () => {
     expect(icons['com.apple.Notes']).toMatch(/^data:image\/png;base64,/);
     await s.icons(['com.apple.Notes']);
     expect(h.requests('icon')).toHaveLength(1);
+  });
+
+  it('reports the helper bundle\'s size for setup\'s footnote, read from the bundle (never for the fake)', async () => {
+    const bundle = path.join(dir, 'MuxCode Computer Helper.app', 'Contents', 'MacOS');
+    mkdirSync(bundle, { recursive: true });
+    writeFileSync(path.join(bundle, 'MuxCodeComputerHelper'), Buffer.alloc(3_000));
+    writeFileSync(path.join(bundle, '..', 'Info.plist'), Buffer.alloc(500));
+    const { s } = await make({
+      selection: () => ({ kind: 'app', build: 'dev', bundleId: 'app.muxcode.computer.dev', appPath: path.join(dir, 'MuxCode Computer Helper.app'),
+        executablePath: path.join(bundle, 'MuxCodeComputerHelper'), peercheckPath: '/nonexistent', socketPath: h.socketPath }),
+    });
+    expect(s.getState().helper.bytes).toBe(3_500);
+    const { s: fake } = await make();
+    expect(fake.getState().helper.bytes).toBeUndefined();
   });
 
   it('opening Settings before setup starts no helper; switching computer control off stops every session and says so', async () => {
