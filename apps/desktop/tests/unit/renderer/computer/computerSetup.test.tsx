@@ -125,7 +125,12 @@ describe('step 3: the test screenshot', () => {
   it('shows exactly what Claude would see of Notes, scaled, with the three checks', async () => {
     const capture = vi.spyOn(api.computer, 'testCapture');
     await toStep3();
-    const img = await screen.findByTestId('computer-test-capture');
+    const box = screen.getByTestId('computer-test-capture');
+    const img = await waitFor(() => {
+      const found = box.querySelector('img');
+      expect(found).toBeTruthy();
+      return found!;
+    });
     expect(capture).toHaveBeenCalledWith('com.apple.Notes');
     expect(img.getAttribute('alt')).toBe('Test screenshot of Notes, 1372 × 887 pixels');
     expect(img.getAttribute('src')).toMatch(/^data:image\//);
@@ -145,7 +150,7 @@ describe('step 3: the test screenshot', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     });
-    await screen.findByTestId('computer-test-capture');
+    await waitFor(() => expect(screen.getByTestId('computer-test-capture').querySelector('img')).toBeTruthy());
     expect(capture).toHaveBeenCalledTimes(2);
   });
 
@@ -153,7 +158,7 @@ describe('step 3: the test screenshot', () => {
     const update = vi.spyOn(useAppStore.getState(), 'updateSettings').mockResolvedValue({} as never);
     const navigate = vi.spyOn(useUiStore.getState(), 'navigate');
     await toStep3();
-    await screen.findByTestId('computer-test-capture');
+    await waitFor(() => expect(screen.getByTestId('computer-test-capture').querySelector('img')).toBeTruthy());
     await act(async () => {
       fireEvent.click(screen.getByTestId('computer-setup-finish'));
     });

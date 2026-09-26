@@ -432,12 +432,12 @@ function TestStep({ state, onBack }: { state: ComputerState; onBack(): void }) {
         <div
           className="relative h-[330px] overflow-hidden rounded-[12px] border-2 border-primary bg-[repeating-linear-gradient(135deg,#1b1d22_0_9px,#202329_9px_18px)] light:bg-[repeating-linear-gradient(135deg,#e9e9e5_0_9px,#f1f1ee_9px_18px)]"
           aria-busy={!result && !error}
+          data-testid="computer-test-capture"
         >
           {result ? (
             <img
               src={result.dataUrl}
               alt={`Test screenshot of ${result.app.name}, ${result.width} × ${result.height} pixels`}
-              data-testid="computer-test-capture"
               className="absolute inset-0 size-full object-contain p-3"
               draggable={false}
             />
