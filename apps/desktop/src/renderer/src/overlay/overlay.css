@@ -1,0 +1,11 @@
+/* The overlay windows are transparent panels over the owner's whole screen (plan §6.1): nothing of the page may paint a background.
+ * Unlayered, so it beats globals.css's `@layer base` body background. */
+html,
+body,
+#root {
+  background: transparent;
+}
+body {
+  overflow: hidden;
+  cursor: default;
+}
