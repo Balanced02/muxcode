@@ -1,0 +1,178 @@
+// @vitest-environment jsdom
+// Computer control's first-run setup (plan §6.4, Direction B b-setup-1..3): installing the helper (and its errors as sentences), giving
+// Screen Recording to "MuxCode Computer Helper" — never to MuxCode — with Accessibility left for later in this view-only version, the test
+// screenshot and its three checks, and Finish. Placeholder apps only.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ComputerApp, ComputerState } from '@shared/computer';
+import { ComputerSetup, defaultTestApp } from '../../../../src/renderer/src/components/computer/ComputerSetup';
+import { api } from '../../../../src/renderer/src/lib/api';
+import { useAppStore } from '../../../../src/renderer/src/state/appStore';
+import { resetComputerIcons, useComputerStore } from '../../../../src/renderer/src/state/computerStore';
+import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
+import { installDomShims } from '../session/fixtures';
+
+const OFF: ComputerState = {
+  included: true, enabled: false, setupDone: false, helper: { phase: 'off' },
+  screenRecording: 'unknown', accessibility: 'unknown', muxcodeHolds: { screen: false, accessibility: false }, fuses: 'unknown',
+};
+const READY: ComputerState = { ...OFF, helper: { phase: 'ready', version: '0.1.0', build: 'release' }, screenRecording: 'denied', accessibility: 'denied', fuses: 'open' };
+const GRANTED: ComputerState = { ...READY, screenRecording: 'granted' };
+
+beforeAll(installDomShims);
+beforeEach(() => resetComputerIcons());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useUiStore.getState().closeAllOverlays();
+});
+
+function renderAt(state: ComputerState) {
+  useComputerStore.setState({ state, status: 'ready', busy: {} });
+  render(<ComputerSetup />);
+  return () => screen.getByTestId('computer-setup');
+}
+const apply = (state: ComputerState) => act(() => useComputerStore.getState().apply(state));
+
+describe('step 1: install the helper', () => {
+  it('explains that the helper, not MuxCode, holds the permissions, and Install starts it', async () => {
+    const start = vi.spyOn(api.computer, 'startHelper').mockImplementation(async () => {
+      useComputerStore.getState().apply(READY);
+      return READY;
+    });
+    const root = renderAt(OFF);
+    expect(root().getAttribute('data-step')).toBe('1');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('MuxCode holds no screen permissions. A helper does.');
+    expect(root().textContent).toContain('MuxCode Computer Helper — and never to MuxCode');
+    expect(root().textContent).toContain('If MuxCode held them');
+    expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('Developer ID signed · hardened runtime · removed with MuxCode');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-setup-install'));
+    });
+    expect(start).toHaveBeenCalled();
+    expect(root().getAttribute('data-step')).toBe('2');
+  });
+
+  it('a failed start shows main’s sentence and offers to try again', () => {
+    renderAt({ ...OFF, helper: { phase: 'error', error: 'Something other than MuxCode’s helper is listening at its address.' } });
+    expect(screen.getByTestId('computer-setup-error').textContent).toBe('Something other than MuxCode’s helper is listening at its address.');
+    expect(screen.getByTestId('computer-setup-install').textContent).toBe('Try again');
+  });
+
+  it('a running helper opens at step 2, with step 1 marked done', () => {
+    const root = renderAt(READY);
+    expect(root().getAttribute('data-step')).toBe('2');
+    const rail = screen.getByRole('navigation', { name: 'Set up computer control' });
+    expect(within(rail).getByText('Install the helper').textContent).toContain('(done)');
+    expect(within(rail).getByRole('button', { current: 'step' }).textContent).toContain('Allow it in System Settings');
+  });
+});
+
+describe('step 2: Screen Recording for the helper', () => {
+  it('points at MuxCode Computer Helper in System Settings, never at MuxCode', async () => {
+    const ask = vi.spyOn(api.computer, 'requestPermission').mockResolvedValue(READY);
+    renderAt(READY);
+    const screenCard = screen.getByTestId('computer-perm-screen');
+    expect(screenCard.getAttribute('data-state')).toBe('off');
+    expect(screenCard.textContent).toContain('System Settings › Privacy & Security › Screen & System Audio Recording');
+    expect(screenCard.textContent).toContain('MuxCode Computer Helper');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Switch on the helper in System Settings');
+    expect(screen.getByTestId('computer-setup').textContent).toContain('Switch on MuxCode Computer Helper there — not MuxCode.');
+    expect(screen.getByRole('note').textContent).toContain('If a prompt names MuxCode, choose Don’t Allow.');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-open-screen-settings'));
+    });
+    expect(ask).toHaveBeenCalledWith('screenRecording');
+    expect(screen.getByTestId('computer-perm-screen').getAttribute('data-state')).toBe('waiting');
+    expect(screen.getByTestId('computer-setup-reopen')).toBeTruthy();
+  });
+
+  it('Accessibility waits for a version that clicks: drawn, not asked for', () => {
+    const ask = vi.spyOn(api.computer, 'requestPermission');
+    renderAt(READY);
+    const card = screen.getByTestId('computer-perm-accessibility');
+    expect(card.getAttribute('data-state')).toBe('later');
+    expect(card.textContent).toContain('Not needed yet: this version of MuxCode only lets Claude see');
+    expect(within(card).queryByRole('button')).toBeNull();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('Continue with view only waits for Screen Recording, then goes to the test', async () => {
+    const root = renderAt(READY);
+    const next = screen.getByTestId('computer-setup-view-only') as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    expect(screen.queryByTestId('computer-setup-continue')).toBeNull();
+    apply(GRANTED);
+    expect(screen.getByTestId('computer-perm-screen').getAttribute('data-state')).toBe('granted');
+    expect(screen.getByTestId('computer-perm-screen').textContent).toContain('On');
+    expect((screen.getByTestId('computer-setup-view-only') as HTMLButtonElement).disabled).toBe(false);
+    vi.spyOn(api.computer, 'testCapture').mockReturnValue(new Promise(() => {}));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-setup-view-only'));
+    });
+    expect(root().getAttribute('data-step')).toBe('3');
+  });
+});
+
+describe('step 3: the test screenshot', () => {
+  async function toStep3() {
+    renderAt(GRANTED);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-setup-view-only'));
+    });
+  }
+
+  it('shows exactly what Claude would see of Notes, scaled, with the three checks', async () => {
+    const capture = vi.spyOn(api.computer, 'testCapture');
+    await toStep3();
+    const img = await screen.findByTestId('computer-test-capture');
+    expect(capture).toHaveBeenCalledWith('com.apple.Notes');
+    expect(img.getAttribute('alt')).toBe('Test screenshot of Notes, 1372 × 887 pixels');
+    expect(img.getAttribute('src')).toMatch(/^data:image\//);
+    const root = screen.getByTestId('computer-setup');
+    expect(root.textContent).toContain('Only Notes’ window');
+    expect(root.textContent).toContain('Scaled to 1372 × 887');
+    expect(root.textContent).toContain('Real screenshots do leave your Mac');
+    expect(root.textContent).toContain('It stays on this Mac and is gone when you close this page.');
+  });
+
+  it('a capture that fails says why and can be tried again', async () => {
+    const capture = vi.spyOn(api.computer, 'testCapture').mockRejectedValueOnce(new Error('The helper doesn’t have Screen Recording yet.'));
+    await toStep3();
+    const alert = await screen.findByText('The helper doesn’t have Screen Recording yet.');
+    expect(alert).toBeTruthy();
+    expect((screen.getByTestId('computer-setup-finish') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    });
+    await screen.findByTestId('computer-test-capture');
+    expect(capture).toHaveBeenCalledTimes(2);
+  });
+
+  it('Finish stores that setup is done, turns computer control on and opens its Settings', async () => {
+    const update = vi.spyOn(useAppStore.getState(), 'updateSettings').mockResolvedValue({} as never);
+    const navigate = vi.spyOn(useUiStore.getState(), 'navigate');
+    await toStep3();
+    await screen.findByTestId('computer-test-capture');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-setup-finish'));
+    });
+    expect(update).toHaveBeenCalledWith({ computerSetupDone: true, computerControl: true });
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ name: 'settings', section: 'computer-control' }));
+  });
+});
+
+describe('the default test app', () => {
+  const app = (bundleId: string, name: string, over: Partial<ComputerApp> = {}): ComputerApp => ({
+    app: { bundleId, name, teamId: null }, running: true, active: false, policy: {}, ...over,
+  });
+  it('Notes when it runs, else the first running app a card could offer more than a look at', () => {
+    expect(defaultTestApp([app('com.apple.Preview', 'Preview'), app('com.apple.Notes', 'Notes')])?.app.name).toBe('Notes');
+    expect(defaultTestApp([
+      app('com.1password.1password', '1Password', { policy: { never: 'passwords' } }),
+      app('com.apple.Safari', 'Safari', { policy: { ceiling: { level: 'see', category: 'browser' } } }),
+      app('com.apple.Notes', 'Notes', { running: false }),
+      app('com.apple.Preview', 'Preview'),
+    ])?.app.name).toBe('Preview');
+  });
+});

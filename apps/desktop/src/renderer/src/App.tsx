@@ -4,6 +4,7 @@
 import { CircleAlert, Compass, RotateCw } from 'lucide-react';
 import { useEffect, type ReactNode } from 'react';
 import { AccountsView } from './components/accounts/AccountsView';
+import { ComputerSetup } from './components/computer/ComputerSetup';
 import { HandoffView } from './components/handoff/HandoffView';
 import { HomeView } from './components/home/HomeView';
 import { NewSessionPopover } from './components/home/NewSessionPopover';
@@ -140,6 +141,12 @@ function RouteView({ route }: { route: Route }) {
       return (
         <AppShell sidebar={<Sidebar />}>
           <SettingsView />
+        </AppShell>
+      );
+    case 'computerSetup':
+      return (
+        <AppShell sidebar={<Sidebar />} titleCenter={<CenterTitle>Set up computer control</CenterTitle>}>
+          <ComputerSetup />
         </AppShell>
       );
     case 'gallery':
