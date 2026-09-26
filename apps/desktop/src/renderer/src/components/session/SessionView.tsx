@@ -28,6 +28,7 @@ import { Composer } from './Composer';
 import { FilesTab } from './files/FilesTab';
 import { GitTab } from './git/GitTab';
 import { BrowserIndicator } from './BrowserIndicator';
+import { ComputerBanner, ComputerIndicator } from './ComputerIndicator';
 import { McpIndicator } from './McpIndicator';
 import { PermissionPrompt } from './PermissionPrompt';
 import { SessionHeader } from './SessionHeader';
@@ -135,6 +136,13 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           browserState={conversation?.browserProfileId ? (browserPresence.waiting ? 'waiting' : browserPresence.live ? 'live' : undefined) : undefined}
           right={(
             <>
+              <ComputerIndicator
+                conversationId={conversationId}
+                enabled={conversation?.computer === true}
+                computer={live?.computer}
+                pending={pending}
+                running={!!live && live.phase !== 'closed' && live.pid !== undefined}
+              />
               <BrowserIndicator
                 conversationId={conversationId}
                 chromeEnabled={conversation?.chrome === true}
@@ -148,6 +156,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
             </>
           )}
         />
+        <ComputerBanner conversationId={conversationId} computer={live?.computer} />
         {showBanner && (
           <AvailabilityBanner
             ref={bannerRef}
