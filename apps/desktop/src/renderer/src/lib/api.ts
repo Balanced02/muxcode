@@ -4,6 +4,7 @@
 
 import type { MuxApi } from '@shared/ipc';
 import { createMockMux, isMockScenario, type MockScenario } from '../mock/mockMux';
+import { isComputerMockVariant } from '../mock/computerMock';
 import { parseHash, parseQuery } from './router';
 
 function readParam(key: string): string | undefined {
@@ -33,7 +34,9 @@ function createApi(): MuxApi {
   if (!isMock && typeof window !== 'undefined' && window.mux) return window.mux;
   const latency = Number(readParam('latency') ?? 0);
   const agents = readParam('agents') === 'crowd' ? 'crowd' : undefined;   // `?agents=crowd`: the Agents views' 30-agent workflow
-  return createMockMux({ scenario: mockScenario, latencyMs: Number.isFinite(latency) && latency > 0 ? latency : 0, agents });
+  const computerParam = readParam('computer');                             // `?computer=<variant>`: computer control's state (computerMock.ts)
+  const computer = computerParam && isComputerMockVariant(computerParam) ? computerParam : undefined;
+  return createMockMux({ scenario: mockScenario, latencyMs: Number.isFinite(latency) && latency > 0 ? latency : 0, agents, computer });
 }
 
 export const api: MuxApi = createApi();

@@ -34,6 +34,7 @@ export function backLabel(target: Route | undefined, sessionTitle: (conversation
     case 'accounts': return 'Back to Accounts';
     case 'routines': return 'Back to Routines';
     case 'settings': return 'Back to Settings';
+    case 'computerSetup': return 'Back to computer control setup';
     default: return home;
   }
 }

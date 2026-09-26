@@ -36,7 +36,8 @@ function mockContentHash(data: Uint8Array): string {
 }
 
 export interface SessionMock {
-  conversations: Omit<MuxApi['conversations'], HandoffKeys>;
+  /** setComputer is computerMock's (mockMux.ts composes it in). */
+  conversations: Omit<MuxApi['conversations'], HandoffKeys | 'setComputer'>;
   files: MuxApi['files'];
 }
 

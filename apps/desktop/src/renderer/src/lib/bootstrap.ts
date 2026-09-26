@@ -5,6 +5,7 @@ import type { MuxEvent } from '@shared/ipc';
 import { useAccountsStore } from '../state/accountsStore';
 import { useAppStore } from '../state/appStore';
 import { useBrowserStore } from '../state/browserStore';
+import { useComputerStore } from '../state/computerStore';
 import { useProjectsStore } from '../state/projectsStore';
 import { useRemoteStore } from '../state/remoteStore';
 import { useRoutinesStore } from '../state/routinesStore';
@@ -59,6 +60,9 @@ export function applyEventToStores(e: MuxEvent): void {
     case 'remote.state':
       // docs/REMOTE.md §4: the event is Settings › Remote's only source of truth, so an action never writes the state itself.
       return useRemoteStore.getState().apply(e.state);
+    case 'computer.state':
+      // §5.21: the helper, its permissions and the lock holder. Like remote.state, the only source of truth for them.
+      return useComputerStore.getState().apply(e.state);
     case 'conversation.updated':
       return useProjectsStore.getState().applyConversation(e.conversation);
     case 'notice':
@@ -118,6 +122,7 @@ export async function loadInitialData(): Promise<void> {
     useRoutinesStore.getState().load(),
     useBrowserStore.getState().load(),
     useRemoteStore.getState().load(),
+    useComputerStore.getState().load(),
   ]);
   const settings = useAppStore.getState().settings;
   if (settings) useUiStore.setState({ rightPanelOpen: settings.rightPanelOpen });

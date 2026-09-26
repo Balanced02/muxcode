@@ -17,6 +17,7 @@ import type {
 import type { ChatItem } from '@shared/chat';
 import type { MuxEvent } from '@shared/ipc';
 import { MOCK_HOME, createMockData, type MockData, type MockScenario } from './data';
+import type { ComputerMockVariant } from './computerMock';
 import { tasksFromItems } from '@shared/transcript/tasks';
 
 export interface MockMuxOptions {
@@ -29,6 +30,8 @@ export interface MockMuxOptions {
   now?: () => number;
   /** `?agents=crowd`: the main session also runs a 30-agent workflow (the Agents views' stress case, backgroundMock.ts). */
   agents?: 'crowd';
+  /** `?computer=<variant>`: the state computer control opens in (computerMock.ts). Default 'idle'. */
+  computer?: ComputerMockVariant;
 }
 
 export interface MockContext {
@@ -77,7 +80,7 @@ export interface MockContext {
 export function createMockContext(o: MockMuxOptions = {}): MockContext {
   const now = o.now ?? (() => Date.now());
   const t0 = now();
-  const data = createMockData(t0, o.scenario ?? 'default');
+  const data = createMockData(t0, o.scenario ?? 'default', { computer: o.computer });
   const latency = o.latencyMs ?? 0;
   const listeners = new Set<(e: MuxEvent) => void>();
   const clone = <T>(v: T): T => structuredClone(v);

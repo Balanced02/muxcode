@@ -2,7 +2,7 @@
 // "+ Connect another account"; B NR8vN "No additional accounts" when there is only one) and Recent activity (icon, text, time).
 
 import {
-  ArrowLeftRight, CalendarClock, CircleAlert, FileText, FolderPlus, GitCommitHorizontal, Hourglass, MonitorSmartphone, Plus, ShieldCheck, ShieldOff,
+  ArrowLeftRight, CalendarClock, CircleAlert, FileText, FolderPlus, GitCommitHorizontal, Hourglass, Monitor, MonitorSmartphone, Plus, ShieldCheck, ShieldOff,
   SquarePlus, UserCheck, UserMinus, UserPlus, type LucideProps,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
@@ -35,6 +35,8 @@ export const ACTIVITY_ICONS: Readonly<Record<ActivityKind, { icon: ComponentType
   device_paired: { icon: MonitorSmartphone, className: 'text-text-3' },
   device_allowed: { icon: ShieldCheck, className: 'text-warning' },
   device_revoked: { icon: ShieldOff, className: 'text-text-3' },
+  // Computer control (§5.21): "Claude used your Mac in <session> · Figma (click), Preview (see) · 18 actions".
+  computer_used: { icon: Monitor, className: 'text-primary' },
 };
 
 const DOT_TONE = {

@@ -6,6 +6,7 @@
 //   terminalMock.ts terminal.*                                     (renderer-panels)
 //   handoffMock.ts  previewSwitch/handoffPreview/regenerate/continueOn, usage.rankFor (renderer-switching)
 //   remoteMock.ts   remote.*                                       (renderer-settings)
+//   computerMock.ts computer.*, conversations.setComputer, computer card answers (`?computer=<variant>`)
 //   mockMux.ts      app.*, accounts list/update/refresh/forget/default/mcp, usage.getAll/refresh, projects.*, activity.*, events
 // Scenarios (`?mock=` in the URL, see lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running | plan | inbox
 // (Mission Control's inbox story, inboxScenario.ts).
@@ -25,6 +26,7 @@ import { createRoutinesMock } from './routinesMock';
 import { createBrowserMock } from './browserMock';
 import { createRemoteMock } from './remoteMock';
 import { createStorageMock } from './storageMock';
+import { createComputerMock } from './computerMock';
 
 export type { MockMuxOptions } from './context';
 export {
@@ -38,6 +40,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
   const setupMock = createSetupMock(ctx);
   const sessionMock = createSessionMock(ctx);
   const handoffMock = createHandoffMock(ctx, sessionMock.conversations.send);
+  const computerMock = createComputerMock(ctx);
 
   const api: MuxApi = {
     app: {
@@ -170,7 +173,18 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
       summaries: () => ctx.reply(ctx.summaries()),
     },
 
-    conversations: { ...sessionMock.conversations, ...handoffMock.conversations },
+    conversations: {
+      ...sessionMock.conversations,
+      ...handoffMock.conversations,
+      setComputer: computerMock.setComputer,
+      // A computer card is MuxCode's own (plan §5.1): its answer goes to computer control, never to the session's CLI.
+      respondPermission: (id, requestId, decision) => {
+        const request = data.live.get(id)?.pendingPermissions.find((p) => p.requestId === requestId);
+        return request?.computer
+          ? computerMock.respondPermission(id, request, decision)
+          : sessionMock.conversations.respondPermission(id, requestId, decision);
+      },
+    },
     git: createGitMock(ctx),
     files: sessionMock.files,
     activity: {
@@ -182,6 +196,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
     terminal: createTerminalMock(ctx),
     storage: createStorageMock(ctx),
     remote: createRemoteMock(ctx),
+    computer: computerMock.computer,
 
     onEvent: (cb) => ctx.addListener(cb),
     pathForFile: (file) => (file as File & { path?: string }).path ?? '',

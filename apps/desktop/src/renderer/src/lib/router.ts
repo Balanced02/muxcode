@@ -14,7 +14,8 @@ export type Route =
   | { name: 'mission' }
   | { name: 'accounts' }
   | { name: 'routines'; tab?: RoutinesTab }
-  | { name: 'settings' }
+  | { name: 'settings'; section?: SettingsSection }
+  | { name: 'computerSetup' }
   | { name: 'gallery' }
   | { name: 'notFound'; path: string };
 
@@ -22,6 +23,11 @@ export type RouteName = Route['name'];
 
 /** The Routines page's second tab (§6): `#/routines` is the Routines tab, `#/routines/runs` the Runs tab. */
 export type RoutinesTab = 'runs';
+
+/** A Settings section a route scrolls to: `#/settings/computer-control` (plan §6.3; the section's anchor is `settings-<section>`). */
+export const SETTINGS_SECTIONS = ['computer-control'] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+const isSettingsSection = (s: string | undefined): s is SettingsSection => !!s && (SETTINGS_SECTIONS as readonly string[]).includes(s);
 
 /** Query params after '?'. Known keys are typed; anything else is kept as a string. */
 export interface RouteQuery {
@@ -105,9 +111,14 @@ function matchParts(parts: string[], raw: string): Route {
     case 'routines':
       if (parts.length === 1) return { name: 'routines' };
       return parts.length === 2 && a === 'runs' ? { name: 'routines', tab: 'runs' } : notFound(raw);
+    case 'settings':
+      if (parts.length === 1) return { name: 'settings' };
+      return parts.length === 2 && isSettingsSection(a) ? { name: 'settings', section: a } : notFound(raw);
+    case 'computer':
+      // Computer control's first-run setup (plan §6.4).
+      return parts.length === 2 && a === 'setup' ? { name: 'computerSetup' } : notFound(raw);
     case 'mission':
     case 'accounts':
-    case 'settings':
     case 'gallery':
       return parts.length === 1 ? { name: head } : notFound(raw);
     default:
@@ -128,7 +139,9 @@ export function formatRoute(route: Route, query?: RouteQuery): string {
     case 'session': path = route.tab === 'chat' ? `/s/${e(route.conversationId)}` : `/s/${e(route.conversationId)}/${route.tab}`; break;
     case 'handoff': path = `/s/${e(route.conversationId)}/handoff/${e(route.toAccountId)}`; break;
     case 'routines': path = route.tab === 'runs' ? '/routines/runs' : '/routines'; break;
-    case 'mission': case 'accounts': case 'settings': case 'gallery': path = `/${route.name}`; break;
+    case 'settings': path = route.section ? `/settings/${route.section}` : '/settings'; break;
+    case 'computerSetup': path = '/computer/setup'; break;
+    case 'mission': case 'accounts': case 'gallery': path = `/${route.name}`; break;
     case 'notFound': path = route.path.startsWith('/') ? route.path : `/${route.path}`; break;
   }
   return `#${path}${formatQuery(query)}`;

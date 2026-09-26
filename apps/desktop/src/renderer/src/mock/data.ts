@@ -31,6 +31,7 @@ import { EFFORT_LEVELS } from '@shared/effort';
 import { NOTIFICATION_DEFAULTS } from '@shared/notifications';
 import { MOCK_ACCOUNT_IDS, mockCarerHomeItems, mockShortItems } from './mockChat';
 import { applyInboxScenario } from './inboxScenario';
+import { applyComputerVariant, type ComputerMockData, type ComputerMockVariant } from './computerMock';
 
 export { MOCK_ACCOUNT_IDS };
 
@@ -94,6 +95,8 @@ export interface MockData {
   browserStatuses: Map<string, BrowserProfileStatus>;
   /** Remote control as Settings › Remote renders it (remoteMock, docs/REMOTE.md §4): the listener, the attempt and the devices. */
   remote: RemoteState;
+  /** Computer control (computerMock, plan §6): the helper and permissions, the standing rules and the activity log. */
+  computer: ComputerMockData;
 }
 
 export const mcp = (source: McpServerInfo['source'], ...names: string[]): McpServerInfo[] => names.map((name) => ({ name, source }));
@@ -115,7 +118,7 @@ export const withModelWindow = (snapshot: UsageSnapshot, window: UsageSnapshot['
 });
 export const slugOfPath = (path: string) => path.replace(/[^A-Za-z0-9]/g, '-');
 
-export function createMockData(t0: number, scenario: MockScenario = 'default'): MockData {
+export function createMockData(t0: number, scenario: MockScenario = 'default', o: { computer?: ComputerMockVariant } = {}): MockData {
   const HOME = MOCK_HOME;
   const A = MOCK_ACCOUNT_IDS;
   const P = MOCK_PROJECT_IDS;
@@ -520,6 +523,8 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
       phase: 'idle', pid: 48_402, browser: { profileId: MOCK_BROWSER_PROFILE_IDS.harborTools, connected: true, sites: ['calendar.example.com'] },
     }));
   }
+  // Computer control (`?computer=`, computerMock.ts): Settings' half always, the design session's half when it exists.
+  const computer = applyComputerVariant(o.computer ?? 'idle', t0, settings, conversations, live);
 
   // Remote control starts off, because that is how the app ships: the listener is not bound until the owner turns it on
   // (REMOTE.md §4.3). The two devices stay listed either way — they live in the registry, not in the socket.
@@ -542,6 +547,6 @@ export function createMockData(t0: number, scenario: MockScenario = 'default'): 
 
   return {
     scenario, settings, binary, git, models, accounts, machineProfiles, usage, projects, conversations, items, discovered, live,
-    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, browserProfiles, browserStatuses, remote,
+    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, browserProfiles, browserStatuses, remote, computer,
   };
 }

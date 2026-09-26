@@ -1,11 +1,12 @@
 import {
   AppWindowMac, Ban, Bot, Check, ChevronLeft, ChevronRight, CircleX, ClipboardList, FilePen, FilePlus, FileSearch, FolderSearch, Globe, ListChecks,
-  MessageCircleQuestionMark, NotebookPen, Plug, Search, SquareTerminal, Wrench, type LucideIcon,
+  MessageCircleQuestionMark, Monitor, NotebookPen, Plug, Search, SquareTerminal, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { isAgentBrowserTool } from '@shared/browser';
 import type { ChatItem, ToolResultImage } from '@shared/chat';
 import { isChromeTool } from '@shared/chrome';
+import { computerToolName } from '@shared/computer';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { cn } from '../../../lib/cn';
 import { useBackgroundTasks } from '../../../state/backgroundStore';
@@ -35,6 +36,8 @@ const ICONS: Record<string, LucideIcon> = {
 
 export function toolIcon(name: string): LucideIcon {
   if (isChromeTool(name) || isAgentBrowserTool(name)) return AppWindowMac;
+  // MuxCode's computer control (plan §6.2): "Computer · Preview · screenshot" rows and the card's tool line.
+  if (computerToolName(name)) return Monitor;
   return ICONS[name] ?? (parseMcpName(name) ? Plug : Wrench);
 }
 
