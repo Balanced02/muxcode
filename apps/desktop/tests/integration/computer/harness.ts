@@ -28,7 +28,7 @@ export interface LogLine { t: number; pid: number; m?: string; p?: Record<string
 export interface FakeWorld {
   build?: 'dev' | 'release'; helperVersion?: string; protocol?: number; responsibleSelf?: boolean | null; features?: string[];
   tcc?: { screenRecording?: string; accessibility?: string }; fuses?: string; peerRefusals?: number;
-  crashOn?: string; hang?: string | string[]; oversizeOn?: string; events?: { ev: string; d?: Record<string, unknown> }[];
+  crashOn?: string; hang?: string | string[]; delay?: Record<string, number>; oversizeOn?: string; events?: { ev: string; d?: Record<string, unknown> }[];
   emitOn?: Record<string, { ev: string; d?: Record<string, unknown> }[]>;
   refuse?: boolean; idleExitMs?: number;
   // Phase B (view only)

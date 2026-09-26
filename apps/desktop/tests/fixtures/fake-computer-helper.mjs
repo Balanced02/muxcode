@@ -14,6 +14,7 @@
 //   responsibleSelf true | false | null (true)   features (['ping', 'quit', 'status'])
 //   tcc {screenRecording, accessibility} ('denied')   secureInput (false)   fuses ('open')   peerRefusals (0)
 //   crashOn "<method>#<n>" (exit 1 on this process's n-th call of method; "#*" every call)
+//   delay {"<method>": ms} (answer that method ms late; requests after it are answered first, as the real helper's async methods are)
 //   hang "<method>" | ["<method>", …] (never answer)   oversizeOn "<method>" (answer with a frame header over the limit)
 //   events [{ev, d}] (sent right after a successful hello)   emitOn {"<method>": [{ev, d}]} (sent after answering that method)
 //   refuse true (close every connection unanswered, as for a peer
@@ -231,18 +232,25 @@ function answer(socket, state, frame) {
   const m = typeof frame.m === 'string' ? frame.m : '';
   const p = frame.p && typeof frame.p === 'object' ? frame.p : {};
   const w = world();
-  log({ m, p });
+  if (!frame.delayed) log({ m, p });
 
-  const count = (calls.get(m) ?? 0) + 1;
+  const count = frame.delayed ? calls.get(m) ?? 1 : (calls.get(m) ?? 0) + 1;
   calls.set(m, count);
-  if (typeof w.crashOn === 'string') {
+  if (typeof w.crashOn === 'string' && !frame.delayed) {
     const [method, nth] = w.crashOn.split('#');
     if (method === m && (nth === '*' || Number(nth) === count)) {
       log({ event: 'crash', m, count });
       process.exit(1);   // no cleanup: a crash leaves its socket file behind, like the real thing
     }
   }
-  if (listsMethod(w.hang, m)) return;
+  if (listsMethod(w.hang, m) && !frame.delayed) return;
+  // world.delay {"<method>": ms}: answer that method late, as the real helper answers displays, icon and screenshot off its queue — a
+  // later request (a `stop`) is answered first. The world is read again when the answer is made.
+  const delay = Number(w.delay?.[m]);
+  if (delay > 0 && !frame.delayed) {
+    setTimeout(() => answer(socket, state, { ...frame, delayed: true }), delay);
+    return;
+  }
   if (w.oversizeOn === m) {
     const head = Buffer.alloc(4);
     head.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);

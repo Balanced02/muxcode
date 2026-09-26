@@ -461,6 +461,71 @@ describe('the overlay, the Stop key and Stop', () => {
   });
 });
 
+describe('Stop reaches the calls already in flight (security review)', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const requestsInOrder = () => h.log().filter((l) => l.event === undefined && l.m !== undefined).map((l) => l.m!);
+
+  it('a bypass request_access waiting on the helper records no grant after Stop took them back', async () => {
+    const { s } = await make();
+    await s.startHelper();
+    h.setWorld({ ...WORLD, delay: { apps: 300 } });
+    const pending = s.call(ctx({ mode: 'bypassPermissions' }).c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await waitFor(() => h.requests('apps').length > 0, 'the app list asked for');
+    await s.stop('c1', 'chip');
+    expect(textOf(await pending)).toBe(stopped('the Stop button'));
+    await sleep(50);
+    expect(s.sessionState('c1').grants).toEqual([]);
+    expect(s.auditLog(20).some((e) => e.outcome === 'granted')).toBe(false);
+    // And nothing bypass mode could have left behind shows once the session is back in default mode.
+    expect(textOf(await s.call(ctx().c, 'screenshot', {}))).toBe(NOTHING_ALLOWED);
+  });
+
+  it('a screenshot waiting on the helper asks for no picture after the helper was told to stop, and the overlay stays off', async () => {
+    const ui = fakeUi();
+    const { s } = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    h.setWorld({ ...WORLD, delay: { displays: 300 } });
+    const pending = s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('displays').length > 0, 'the displays asked for');
+    await s.stop('c1', 'bar');
+    expect(textOf(await pending)).toBe(stopped('the Stop button'));
+    await sleep(400);
+    const order = requestsInOrder();
+    const stopAt = order.indexOf('stop');
+    expect(stopAt).toBeGreaterThan(-1);
+    expect(order.slice(stopAt).filter((m) => m === 'windows' || m === 'screenshot')).toEqual([]);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [] });
+    expect(s.auditLog(20).some((e) => e.outcome === 'screenshot')).toBe(false);
+    expect(ui.last()?.phase ?? 'off').toBe('off');
+  });
+
+  it('a call waiting on a helper that never answers answers STOPPED at once, not at the request timeout', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    h.setWorld({ ...WORLD, hang: 'displays' });
+    const pending = s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('displays').length > 0, 'the displays asked for');
+    const t0 = Date.now();
+    void s.stop('c1', 'tray');
+    expect(textOf(await pending)).toBe(stopped('the Stop button'));
+    expect(Date.now() - t0).toBeLessThan(1_000);   // the request's own budget is 3 s
+    h.setWorld(WORLD);
+  });
+
+  it('Stop takes the grants back at once, before the helper has answered its own stop', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    h.setWorld({ ...WORLD, delay: { stop: 400 } });
+    const stopping = s.stop('c1', 'chip');
+    expect(s.sessionState('c1').grants).toEqual([]);
+    await stopping;
+    expect(h.requests('stop')).toHaveLength(1);
+  });
+});
+
 describe('Settings and setup', () => {
   it('testCapture is a PNG data URL of one app, never stored; a never-listed app is refused', async () => {
     const { s } = await make();

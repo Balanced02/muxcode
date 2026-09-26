@@ -5206,9 +5206,12 @@ bar's window stops ignoring the mouse. Main sends the helper `setOverlays {windo
 within 400 ms** (owner decision 4; `stopKey.ts`). A single Esc always reaches the owner's app: no global shortcut is registered (it would
 swallow every Esc; the source scan forbids `globalShortcut` in `src/main/computer`). Instead the helper's `keyWatch` reports each owner Esc
 while the overlay shows, which needs Accessibility (or Input Monitoring) — so in view-only it is normally unavailable, `OverlayModel.esc`
-is false and the tab says to use the button. `stop(id?, by)`: the helper's `stop`; every in-flight call of the session answers `STOPPED`;
-its turn is interrupted (the queue stays); its grants go (standing rules stay); a waiting card goes with its call; the lock is released;
-audited `stopped by <by>`. Without an id it stops every session using the computer. `revokeApp(id, bundleId)` takes one app back.
+is false and the tab says to use the button. `stop(id?, by)`, **first and before anything is awaited**: every in-flight call of the
+session is aborted and answers `STOPPED`; its grants go (standing rules stay); a waiting card goes with its call; the lock and the overlay
+go; audited `stopped by <by>`; **then** the helper's `stop` and the turn's interrupt (the queue stays), so a slow or hung helper cannot hold
+a Stop up. A tool call reaches the helper only through `ask`, which sends nothing once the call is aborted and gives up the moment it is
+(the security review: a call waiting on `apps` or `displays` used to record a bypass grant after the Stop took the grants back, or ask
+for a screenshot after the helper's `stop`). Without an id it stops every session using the computer. `revokeApp(id, bundleId)` takes one app back.
 Grants survive a restart of the session's process (like the agent browser's sites), never a Stop, an archive, turning it off or quitting.
 
 **Rules and the audit.** `rules.ts` (`<userData>/computer-rules.json`, `{version: 1, rules}` through a JsonStore): allow up to any level

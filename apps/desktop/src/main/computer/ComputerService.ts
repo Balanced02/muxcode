@@ -35,7 +35,9 @@ import {
 import { OFF_INPUT, OverlayManager, type ComputerUiBindings, type OverlayInput } from './overlay';
 import type { ComputerRules } from './rules';
 import { DoubleEsc } from './stopKey';
-import { VIEW_FEATURES, type HelperAppIdentity, type HelperStatus, type HelperWindow, type Rect } from './wire';
+import {
+  VIEW_FEATURES, type HelperAppIdentity, type HelperMethod, type HelperStatus, type HelperWindow, type ParamsOf, type Rect, type ResultOf,
+} from './wire';
 
 /** How long a card waits for the owner before the tool answers NO_ANSWER (under the CLI's 600 s tool timeout). */
 export const ASK_TIMEOUT_MS = 590_000;
@@ -137,6 +139,18 @@ export function refOf(a: { bundleId: string; teamId: string | null; name: string
 export function identityOf(r: AppRef): HelperAppIdentity {
   const platform = r.teamId === null && r.platform !== false;
   return { bundleId: r.bundleId, teamId: platform ? null : r.teamId, platform, ...(!platform && !r.teamId && r.cdhash ? { cdhash: r.cdhash } : {}) };
+}
+
+/**
+ * Thrown inside a tool call once its signal is aborted (a Stop, a release, the CLI's cancellation): nothing after an await runs on, so
+ * no grant is recorded, no helper request goes out and the overlay is not redrawn after a Stop took everything back (security review).
+ * `call` answers it with STOPPED or CANCELLED.
+ */
+class CallAborted extends Error {
+  constructor() {
+    super('The call was stopped.');
+    this.name = 'CallAborted';
+  }
 }
 
 const text = (t: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
@@ -423,6 +437,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.pruneGrants(rec, ctx.permissionMode);
     // Step 1–3 (guard.ts): the helper is started here on first use, when computer control is on and set up.
     if ((this.o.enabled?.() ?? false) && (this.o.setupDone?.() ?? false)) await this.ensureHelper();
+    if (signal.aborted) throw new CallAborted();
     const facts: FeatureFacts = {
       enabled: this.o.enabled?.() ?? false,
       setupDone: this.o.setupDone?.() ?? false,
@@ -439,16 +454,32 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       return refusal(stop);
     }
     switch (p.tool) {
-      case 'list_apps': return this.listApps(ctx, rec);
-      case 'list_windows': return this.listWindows(ctx, rec, p.app);
+      case 'list_apps': return this.listApps(ctx, rec, signal);
+      case 'list_windows': return this.listWindows(ctx, rec, p.app, signal);
       case 'request_access': return this.requestAccess(ctx, rec, p.app, p.level, p.reason, signal);
-      case 'screenshot': return this.screenshot(ctx, rec, p.app, p.display);
+      case 'screenshot': return this.screenshot(ctx, rec, p.app, p.display, signal);
       case 'wait': return this.wait(p.seconds, signal);
     }
   }
 
-  private async runningApps(): Promise<HelperApp[]> {
-    return (await this.client!.request('apps', {})) as HelperApp[];
+  /**
+   * One helper request of a tool call: never sent once the call was stopped, and given up the moment a Stop comes while it waits (the
+   * call answers STOPPED at once; the helper's late answer, if any, is dropped).
+   */
+  private async ask<M extends HelperMethod>(signal: AbortSignal, method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
+    if (signal.aborted) throw new CallAborted();
+    const result = await new Promise<ResultOf<M>>((resolve, reject) => {
+      const onAbort = () => reject(new CallAborted());
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.client!.request(method, params).then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    });
+    if (signal.aborted) throw new CallAborted();
+    return result;
+  }
+
+  /** The running apps; within a tool call, through `ask` (so a Stop cuts it off). */
+  private async runningApps(signal?: AbortSignal): Promise<HelperApp[]> {
+    return (signal ? await this.ask(signal, 'apps', {}) : await this.client!.request('apps', {})) as HelperApp[];
   }
 
   /**
@@ -456,8 +487,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * When running apps share the bundle id but not the signer (an impostor, or two builds of one app), neither is picked: a name or a
    * bundle id could mean either, and the card would name one app while the owner thinks of the other (security review).
    */
-  private async resolve(arg: string, allowInstalled: boolean): Promise<{ app: TargetApp; running: boolean } | { error: string }> {
-    const apps = await this.runningApps();
+  private async resolve(arg: string, allowInstalled: boolean, signal: AbortSignal): Promise<{ app: TargetApp; running: boolean } | { error: string }> {
+    const apps = await this.runningApps(signal);
     const pick = (a: HelperApp): TargetApp => ({ ref: refOf(a), category: a.category, signed: a.signed });
     const byId = apps.filter((a) => lower(a.bundleId) === lower(arg));
     const named = byId.length ? byId : apps.filter((a) => lower(a.name) === lower(arg));
@@ -471,7 +502,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
     if (allowInstalled && /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(arg)) {
       try {
-        const r = await this.client!.request('resolveApp', { bundleId: arg });
+        const r = await this.ask(signal, 'resolveApp', { bundleId: arg });
         if (r.installed) {
           // Neither Apple's nor a team's: named by the cdhash of the code that runs, which a copy on disk cannot promise.
           if (!r.running && !r.platform && !r.teamId) return { error: unsignedNotRunning(r.name) };
@@ -505,8 +536,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.emitSession(rec);
   }
 
-  private async listApps(ctx: ComputerCallContext, rec: SessionRec): Promise<McpToolResult> {
-    const apps = await this.runningApps();
+  private async listApps(ctx: ComputerCallContext, rec: SessionRec, signal: AbortSignal): Promise<McpToolResult> {
+    const apps = await this.runningApps(signal);
     const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
     const seen = new Set<string>();
     const lines: string[] = [];
@@ -555,11 +586,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return undefined;
   }
 
-  private async listWindows(ctx: ComputerCallContext, rec: SessionRec, appArg: string | undefined): Promise<McpToolResult> {
+  private async listWindows(ctx: ComputerCallContext, rec: SessionRec, appArg: string | undefined, signal: AbortSignal): Promise<McpToolResult> {
     let scope: AppRef[];
     const names = new Map<string, string>();
     if (appArg) {
-      const r = await this.resolve(appArg, false);
+      const r = await this.resolve(appArg, false, signal);
       if ('error' in r) return text(r.error, true);
       const refused = this.useApp(ctx, rec, 'list_windows', r.app);
       if (refused) return refused;
@@ -572,7 +603,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       for (const g of seeable) names.set(lower(g.app.bundleId), g.app.name);
     }
     // The helper lists a window only when its owner's bundle id AND signer are a granted app's (wire.ts HelperAppIdentity).
-    const windows = await this.client!.request('windows', { apps: scope.map(identityOf), titles: this.tcc?.screenRecording === 'granted' });
+    const windows = await this.ask(signal, 'windows', { apps: scope.map(identityOf), titles: this.tcc?.screenRecording === 'granted' });
     const lines = windows.filter((w) => w.onScreen).map((w) => {
       const app = names.get(lower(w.bundleId ?? '')) ?? w.bundleId ?? 'an app';
       const title = w.title ? `“${w.title}”` : 'a window';
@@ -585,7 +616,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   private async requestAccess(ctx: ComputerCallContext, rec: SessionRec, appArg: string, level: ComputerLevel, reason: string,
     signal: AbortSignal): Promise<McpToolResult> {
-    const r = await this.resolve(appArg, true);
+    const r = await this.resolve(appArg, true, signal);
     if ('error' in r) return text(r.error, true);
     const app = r.app;
     const d = decideAccess(level, this.appFacts(ctx, rec, app));
@@ -618,6 +649,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     } finally {
       clearTimeout(timer);
     }
+    // A Stop while the card was up: whatever the card says now, nothing is granted after the grants were taken back.
+    if (signal.aborted) return this.abortedResult(rec);
     if ('granted' in answer) {
       // SessionManager only lets through a level the card offered; checked again here, because a grant is the whole point.
       if (!d.options.includes(answer.granted)) return text(denied(app.ref.name), true);
@@ -637,7 +670,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return text(CANCELLED, true);
   }
 
-  private async screenshot(ctx: ComputerCallContext, rec: SessionRec, appArg: string | undefined, displayArg: number | undefined): Promise<McpToolResult> {
+  private async screenshot(ctx: ComputerCallContext, rec: SessionRec, appArg: string | undefined, displayArg: number | undefined,
+    signal: AbortSignal): Promise<McpToolResult> {
     // At most two pictures a second per session: counted when a picture is asked of the helper, not for a call refused before that.
     const now = this.now();
     rec.shotTimes = rec.shotTimes.filter((t) => now - t < 1_000);
@@ -647,7 +681,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const names = new Map<string, string>();
     let named: TargetApp | undefined;
     if (appArg) {
-      const r = await this.resolve(appArg, false);
+      const r = await this.resolve(appArg, false, signal);
       if ('error' in r) return text(r.error, true);
       const refused = this.useApp(ctx, rec, 'screenshot', r.app);
       if (refused) return refused;
@@ -662,8 +696,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
     const apps = scope.map(identityOf);
     const bundleIds = scope.map((a) => a.bundleId);
-    const displays = await this.client!.request('displays', {});
-    const windows = (await this.client!.request('windows', { apps, titles: false })).filter((w) => w.onScreen);
+    const displays = await this.ask(signal, 'displays', {});
+    const windows = (await this.ask(signal, 'windows', { apps, titles: false })).filter((w) => w.onScreen);
     let displayId: number;
     if (displayArg !== undefined) {
       if (!displays.some((d) => d.id === displayArg)) return text(unknownDisplay(displayArg, displays.map((d) => d.id)), true);
@@ -687,7 +721,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     let shot;
     rec.shotTimes.push(this.now());
     try {
-      shot = await this.client!.request('screenshot', {
+      shot = await this.ask(signal, 'screenshot', {
         apps, displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'jpeg', quality: 80, maxBytes: SHOT_MAX_BYTES, background: 'black',
       });
     } catch (e) {
@@ -870,15 +904,16 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   }
 
   /**
-   * Stop (Esc Esc, the Stop bar, the chip, the menu-bar item, Settings, a phone): the helper lets go of everything, the session's calls
-   * answer STOPPED, its turn is interrupted (the queue stays), its grants are taken back (standing rules stay), a waiting card goes,
-   * the lock and the overlay go, and it is audited. Without an id: every session using the computer.
+   * Stop (Esc Esc, the Stop bar, the chip, the menu-bar item, Settings, a phone): the session's calls answer STOPPED, its grants are
+   * taken back (standing rules stay), a waiting card goes, the lock and the overlay go, and it is audited — all at once, before anything
+   * is awaited; then the helper lets go of everything and the turn is interrupted (the queue stays). A call still waiting on the helper
+   * wakes up aborted (`ask`): it records no grant, asks for no picture and redraws no overlay after this (security review). Without an
+   * id: every session using the computer.
    */
   async stop(conversationId: string | undefined, by: StopBy): Promise<void> {
     const targets = conversationId !== undefined
       ? [this.sessions.get(conversationId)].filter((r): r is SessionRec => !!r)
       : [...this.sessions.values()].filter((r) => r.phase !== 'idle' || r.inflight.size > 0 || this.lock.holder()?.conversationId === r.conversationId);
-    if (this.helperReady()) await this.client!.request('stop', {}).catch(() => undefined);
     for (const rec of targets) {
       this.abortCalls(rec, by);
       this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, outcome: 'stopped', detail: `stopped by ${by}` });
@@ -886,10 +921,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       this.endUse(rec);
       this.lock.release(rec.conversationId);
       this.emitSession(rec);
-      await this.o.interrupt?.(rec.conversationId).catch(() => undefined);
     }
     if (conversationId !== undefined && !targets.length) this.lock.release(conversationId);
     this.refreshOverlay();
+    // A slow or hung helper cannot hold the Stop up: everything above already happened.
+    const helper = this.helperReady() ? this.client!.request('stop', {}).then(() => undefined, () => undefined) : Promise.resolve();
+    await Promise.all([helper, ...targets.map((rec) => this.o.interrupt?.(rec.conversationId)?.catch(() => undefined))]);
   }
 
   revokeApp(conversationId: string, bundleId: string): void {
