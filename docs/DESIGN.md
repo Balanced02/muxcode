@@ -1626,8 +1626,8 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
 - **Where the code departs from the plan (§6):** the card's title follows the asked level (the plan always said "control"); "esc stops" is "esc
   twice stops" / "stop with the button" (owner decision 4) and paused reads "you're using your Mac", not "you're typing"; the banner shows while
   viewing too; Terminal is an information row, "Stops at Click by default", not "Never" (decision 1), and finance apps carry a warning, not a
-  never row (decision 2); the rule chip "Never · added by you" is the rule "Never", listed in the never card; setup's footnote has no helper
-  size, and step 2 offers only Continue with view only; tool rows have no "allowed · click", "(x, y)" or "refused" meta.
+  never row (decision 2); the rule chip "Never · added by you" is the rule "Never", listed in the never card; setup's footnote shows the helper's
+  size only when main reads one from the bundle (`helper.bytes`; never for the test helper), and step 2 offers only Continue with view only; tool rows have no "allowed · click", "(x, y)" or "refused" meta.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
