@@ -39,6 +39,8 @@ export const isComputerMockVariant = (s: string): s is ComputerMockVariant => (C
 export const MOCK_COMPUTER_CONVERSATION_ID = 'conv-calendar-import';
 
 const MIN = 60_000;
+/** The helper bundle's size as main reads it from disk (`helper.bytes`). */
+const MOCK_HELPER_BYTES = 4_213_000;
 const TEAM = 'EXAMPLETM1';
 const app = (bundleId: string, name: string, teamId: string | null = null, extra: Partial<AppRef> = {}): AppRef => ({
   bundleId, name, teamId, platform: teamId === null, signed: true, ...extra,
@@ -129,7 +131,7 @@ export function applyComputerVariant(variant: ComputerMockVariant, t0: number, s
       }
     : {
         included: true, enabled: true, setupDone: true,
-        helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0 },
+        helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES },
         screenRecording: 'granted', accessibility: holding ? 'granted' : 'denied',
         muxcodeHolds: { screen: false, accessibility: false }, fuses: holding ? 'closed' : 'open',
         lock: holding ? { conversationId: MOCK_COMPUTER_CONVERSATION_ID, since: t0 - 4 * MIN } : undefined,
@@ -229,7 +231,7 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
   const startHelper = async () => {
     setState({ helper: { phase: 'starting' } });
     await ctx.sleep(700);
-    setState({ included: true, helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0 }, fuses: 'open', screenRecording: d.state.screenRecording === 'unknown' ? 'denied' : d.state.screenRecording, accessibility: d.state.accessibility === 'unknown' ? 'denied' : d.state.accessibility });
+    setState({ included: true, helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES }, fuses: 'open', screenRecording: d.state.screenRecording === 'unknown' ? 'denied' : d.state.screenRecording, accessibility: d.state.accessibility === 'unknown' ? 'denied' : d.state.accessibility });
     return ctx.reply(d.state);
   };
 

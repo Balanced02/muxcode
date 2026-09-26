@@ -14,7 +14,7 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ComputerApp, ComputerState, ComputerTestCapture } from '@shared/computer';
 import { api, errorMessage } from '../../lib/api';
-import { AVAILABLE_LEVELS } from '../../lib/computer';
+import { AVAILABLE_LEVELS, formatMegabytes } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
 import { useComputerState, useComputerStore } from '../../state/computerStore';
@@ -130,9 +130,11 @@ function InstallStep({ state, onNext }: { state: ComputerState; onNext(): void }
     const ok = await useComputerStore.getState().startHelper();
     if (ok && useComputerStore.getState().state?.helper.phase === 'ready') onNext();
   };
+  // The size is read from the bundle by main (`helper.bytes`), never written here; it is absent for the test helper.
+  const size = state.helper.bytes ? `${formatMegabytes(state.helper.bytes)} · ` : '';
   const footnote = state.helper.fake ? 'Test helper'
-    : state.helper.build === 'dev' ? 'Dev build · its own permissions, separate from the release helper'
-    : 'Developer ID signed · hardened runtime · removed with MuxCode';
+    : state.helper.build === 'dev' ? `${size}Dev build · its own permissions, separate from the release helper`
+    : `${size}Developer ID signed · hardened runtime · removed with MuxCode`;
   return (
     <div>
       <Heading step={1} title="MuxCode holds no screen permissions. A helper does.">

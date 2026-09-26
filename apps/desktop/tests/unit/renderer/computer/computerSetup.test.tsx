@@ -53,6 +53,17 @@ describe('step 1: install the helper', () => {
     expect(root().getAttribute('data-step')).toBe('2');
   });
 
+  it('the footnote gives the helper’s size as main read it from the bundle, and says when it is a dev build', () => {
+    renderAt({ ...OFF, helper: { phase: 'off', build: 'release', bytes: 4_213_000 } });
+    expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('4.2 MB · Developer ID signed · hardened runtime · removed with MuxCode');
+    cleanup();
+    renderAt({ ...OFF, helper: { phase: 'off', build: 'dev', bytes: 5_000_000 } });
+    expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('5.0 MB · Dev build · its own permissions, separate from the release helper');
+    cleanup();
+    renderAt({ ...OFF, helper: { phase: 'off', fake: true } });
+    expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('Test helper');
+  });
+
   it('a failed start shows main’s sentence and offers to try again', () => {
     renderAt({ ...OFF, helper: { phase: 'error', error: 'Something other than MuxCode’s helper is listening at its address.' } });
     expect(screen.getByTestId('computer-setup-error').textContent).toBe('Something other than MuxCode’s helper is listening at its address.');
