@@ -19,6 +19,7 @@ import type {
   SessionActivity, SessionSummary, SlashCommandInfo, SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
 import type { ChatItem } from '@shared/chat';
+import type { ComputerAccessRequest, ComputerLevel } from '@shared/computer';
 import type { EffortLevel } from '@shared/models';
 import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
 import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
@@ -117,6 +118,38 @@ export interface SessionBrowserHost {
   /** Closes the conversation's tabs (a profile change, archive, removal). */
   release(conversationId: string): Promise<void>;
 }
+
+/**
+ * What SessionManager will need of computer control (§5.21). Phase A lands the types only: no session declares `muxcode-computer` yet,
+ * and SessionManagerOptions does not carry one until Phase B wires it.
+ */
+export interface SessionComputerHost {
+  /** settings.computerControl && conversation.computer && the helper is included in this build. */
+  declared(conversation: Conversation): boolean;
+  tools(): McpTool[];
+  instructions: string;
+  version: string;
+  call(ctx: ComputerCallContext, tool: string, args: Record<string, unknown>): Promise<McpToolResult>;
+  release(conversationId: string, why: 'stop' | 'exit' | 'archive' | 'off' | 'turnEnd'): Promise<void>;
+  /** onResult / idle: releases the lock (not the grants). */
+  turnEnded(conversationId: string): void;
+}
+
+/** One computer tool call, as SessionManager hands it to the host: who is asking, in which mode, and how to raise MuxCode's card. */
+export interface ComputerCallContext {
+  conversationId: string;
+  accountId: string;
+  accountAlias: string;
+  sessionTitle: string;
+  /** live.state.permissionMode at call time. */
+  permissionMode: PermissionMode;
+  toolUseId?: string;
+  signal: AbortSignal;
+  /** Raises the synthetic `pendingPermissions` card from the server's call path, so it works in every permission mode. */
+  ask(req: ComputerAccessRequest, signal: AbortSignal): Promise<ComputerAccessAnswer>;
+}
+
+export type ComputerAccessAnswer = { granted: ComputerLevel; by: 'owner' | 'phone' } | { denied: true; message?: string } | { cancelled: true };
 
 /** Frames are coalesced into one `session.items` event per ~30 fps while text streams; committed blocks flush at once. */
 export const STREAM_FLUSH_MS = 33;

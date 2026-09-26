@@ -104,6 +104,8 @@ import type * as Keys from '../../src/main/browser/keys';
 import type * as AgentWatch from '../../src/main/sessions/agentActivity';
 import type * as PageSnaps from '../../src/main/agents/PageSnapshots';
 import type * as ReadWin from '../../src/main/agents/readWindow';
+import type * as SharedComputer from '@shared/computer';
+import type * as HelperWire from '../../src/main/computer/wire';
 
 type Env = Record<string, string | undefined>;
 type ModelEntry = {
@@ -1195,6 +1197,53 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
       annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean } }>();
     expectTypeOf<McpServer.McpToolResult>().toEqualTypeOf<{
       content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean }>();
+  });
+});
+
+describe('ARCHITECTURE §5.21 computer control (Phase A: the contracts)', () => {
+  it('matches', () => {
+    type C = typeof SharedComputer;
+    expectTypeOf<C['COMPUTER_MCP_SERVER']>().toEqualTypeOf<'muxcode-computer'>();
+    expectTypeOf<SharedComputer.ComputerLevel>().toEqualTypeOf<'see' | 'click' | 'type'>();
+    expectTypeOf<SharedComputer.NeverReason>().toEqualTypeOf<
+      'muxcode' | 'anthropic' | 'passwords' | 'security' | 'systemSettings' | 'installer' | 'scripting' | 'owner'>();
+    expectTypeOf<SharedComputer.AppPolicy>().toEqualTypeOf<{ never?: SharedComputer.NeverReason; ceiling?: SharedComputer.AppCeiling;
+      warning?: 'files' | 'shell' | 'finance' }>();
+    expectTypeOf<C['appPolicy']>().toEqualTypeOf<(bundleId: string, category: string | null, ownerNever: ReadonlySet<string>) => SharedComputer.AppPolicy>();
+    expectTypeOf<C['parseKeys']>().toEqualTypeOf<(s: string) => SharedComputer.KeyCombo | { error: string }>();
+    expectTypeOf<C['systemCombo']>().toEqualTypeOf<(c: SharedComputer.KeyCombo) => string | undefined>();
+    expectTypeOf<SharedComputer.ComputerState>().toEqualTypeOf<{
+      included: boolean; enabled: boolean; setupDone: boolean;
+      helper: { phase: 'off' | 'starting' | 'ready' | 'error'; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number };
+      screenRecording: 'granted' | 'denied' | 'unknown'; accessibility: 'granted' | 'denied' | 'unknown';
+      muxcodeHolds: { screen: boolean; accessibility: boolean }; fuses: 'open' | 'closed' | 'unknown';
+      lock?: { conversationId: string; since: number } }>();
+    // The wire (schema v1).
+    expectTypeOf<typeof HelperWire.HELPER_PROTOCOL>().toEqualTypeOf<1>();
+    expectTypeOf<HelperWire.HelloResult>().toEqualTypeOf<{ protocol: number; helperVersion: string; build: 'release' | 'dev'; pid: number;
+      bundlePath: string; responsibleSelf: boolean | null; features: string[] }>();
+    expectTypeOf<HelperWire.HelperStatus>().toEqualTypeOf<{ screenRecording: SharedComputer.TccState; accessibility: SharedComputer.TccState;
+      secureInput: boolean; fuses: SharedComputer.FuseState; peerRefusals: number }>();
+    expectTypeOf<HelperWire.HelperRequest>().toEqualTypeOf<{ id: number; m: string; p?: Record<string, unknown> }>();
+    expectTypeOf<HelperWire.HelperResponse>().toEqualTypeOf<
+      { id: number; ok: true; r?: unknown } | { id: number; ok: false; e: { code: string; message: string } }>();
+    expectTypeOf<HelperWire.HelperEvent>().toEqualTypeOf<{ ev: string; d: Record<string, unknown> }>();
+    // SessionManager's host for Phase B: the types only (SessionManagerOptions does not carry it yet).
+    expectTypeOf<Sessions.SessionComputerHost>().toEqualTypeOf<{
+      declared(conversation: Conversation): boolean;
+      tools(): McpServer.McpTool[];
+      instructions: string;
+      version: string;
+      call(ctx: Sessions.ComputerCallContext, tool: string, args: Record<string, unknown>): Promise<McpServer.McpToolResult>;
+      release(conversationId: string, why: 'stop' | 'exit' | 'archive' | 'off' | 'turnEnd'): Promise<void>;
+      turnEnded(conversationId: string): void }>();
+    expectTypeOf<Sessions.ComputerCallContext>().toEqualTypeOf<{
+      conversationId: string; accountId: string; accountAlias: string; sessionTitle: string; permissionMode: PermissionMode;
+      toolUseId?: string; signal: AbortSignal;
+      ask(req: SharedComputer.ComputerAccessRequest, signal: AbortSignal): Promise<Sessions.ComputerAccessAnswer> }>();
+    expectTypeOf<Sessions.ComputerAccessAnswer>().toEqualTypeOf<
+      { granted: SharedComputer.ComputerLevel; by: 'owner' | 'phone' } | { denied: true; message?: string } | { cancelled: true }>();
+    expectTypeOf<Sessions.SessionManagerOptions>().not.toHaveProperty('computer');
   });
 });
 

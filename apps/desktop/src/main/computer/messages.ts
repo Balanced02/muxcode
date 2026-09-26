@@ -1,0 +1,83 @@
+// What the agent reads when computer control refuses, waits or answers (docs/ARCHITECTURE.md §5.21). Exported so the guard, the
+// tools and their tests share one wording; the tests pin it. Phase A uses only HELPER_UNAVAILABLE and HELPER_RESTARTED (HelperClient);
+// the rest is the contract the guard of Phase B answers with.
+//
+// Errors are `isError: true`, except the "Not done:" family (HELD_CHANGED, STALE_SHOT, COVERED, OVER_STOP_BAR, OWNER_STILL_ACTIVE,
+// NOT_FRONT, FOCUS_OTHER), which are normal results, as with the agent browser.
+//
+// The owner's decisions of 2026-09-26 are in the wording: a ceiling is a default a standing rule or bypass mode lifts, and finance
+// and trading apps are never refused for being finance apps, only warned about.
+
+import type { AppCeiling, ComputerLevel, NeverReason } from '@shared/computer';
+
+export const COMPUTER_OFF = 'Computer control is off in MuxCode. The user can turn it on in Settings › Computer control.';
+export const NOT_SET_UP = "Computer control isn't set up on this Mac yet. Ask the user to set it up in Settings › Computer control.";
+export const COMPUTER_DISCONNECTED_MESSAGE = 'Computer control was switched off for this session.';
+export const COMPUTER_UNKNOWN_TOOL_MESSAGE = "MuxCode doesn't know this computer tool, so it was not run.";
+export const HELPER_UNAVAILABLE = "MuxCode's computer helper isn't running (it may be restarting). Try again in a few seconds; if it keeps failing, tell the user.";
+export const HELPER_RESTARTED = 'Not done: the computer helper restarted. Take a new screenshot before acting again.';
+export const NO_SCREEN_RECORDING = "The helper doesn't have Screen Recording permission, so it can't see apps. Ask the user to allow it in Settings › Computer control.";
+export const NO_ACCESSIBILITY = "The helper doesn't have Accessibility permission, so it can only take screenshots. Ask the user to allow it in Settings › Computer control.";
+export const LOCK_HELD = 'Another MuxCode session is using the computer right now, and only one can at a time. Wait and try later, or carry on without the computer.';
+export const PLAN_MODE = 'The session is in plan mode: screenshots are allowed, computer actions are not.';
+export const NO_SCREENSHOT = 'Take a screenshot first: coordinates are read against your latest screenshot.';
+export const STALE_SHOT = 'Not done: a window in your latest screenshot moved, resized or closed. Take a new screenshot and use its coordinates.';
+export const OVER_STOP_BAR = "Not done: that point is under MuxCode's Stop bar. Scroll or move the window, then take a new screenshot.";
+export const OWNER_STILL_ACTIVE = "Not done: the user has been using the Mac for 30 seconds. Try again later; don't retry in a tight loop.";
+export const PASSWORD_FIELD = 'Not done: the focused field is a password field. Claude never types into password fields; ask the user to enter it.';
+export const TEXT_TOO_LONG = 'type_text takes at most 2 000 characters at a time.';
+export const RATE = 'Slow down: at most 8 actions a second.';
+
+/** The finance and trading warning (owner decision 2): shown on the card, on a rule, and recorded in the audit log. */
+export const FINANCE_WARNING = 'This is a finance/trading app: Claude could place trades or move money.';
+
+export const NEVER_REASON_TEXT: Readonly<Record<NeverReason, string>> = {
+  muxcode: 'MuxCode itself',
+  anthropic: "Anthropic's apps",
+  passwords: 'password manager or keychain',
+  security: 'system security',
+  systemSettings: 'System Settings',
+  installer: 'installer',
+  scripting: 'script editor',
+  owner: 'blocked by the user',
+};
+
+const LEVEL_VERB: Readonly<Record<ComputerLevel, string>> = { see: 'see', click: 'click', type: 'type' };
+const LEVEL_GERUND: Readonly<Record<ComputerLevel, string>> = { see: 'seeing', click: 'clicking', type: 'typing' };
+
+export const appNotRunning = (app: string): string => `No running app matches “${app}”. Call list_apps, or open_app to start it.`;
+export const appAmbiguous = (app: string, matches: { name: string; bundleId: string }[]): string =>
+  `“${app}” matches several apps: ${matches.map((m) => `${m.name} (${m.bundleId})`).join(', ')}. Use the bundle id.`;
+export const appNever = (app: string, reason: NeverReason): string =>
+  `${app} is never available to Claude (${NEVER_REASON_TEXT[reason]}). Don't try to work around this; ask the user to do this part.`;
+export const notAllowed = (app: string): string =>
+  `${app} isn't allowed in this session yet. Call request_access with the app and the level you need (see, click or type).`;
+export const levelTooLow = (app: string, have: ComputerLevel, tool: string, need: ComputerLevel): string =>
+  `${app} is allowed for ${LEVEL_GERUND[have]} in this session; ${tool} needs ${LEVEL_VERB[need]}. Call request_access to ask for more.`;
+/** A default ceiling, when no standing rule or bypass mode lifts it (owner decision 1). */
+export const ceilingReached = (app: string, c: AppCeiling): string =>
+  `${app} is ${c.category === 'browser' ? 'a browser' : 'a terminal or IDE'}, so a request can let Claude at most ${LEVEL_VERB[c.level]} it. ` +
+  'The user can allow more with a rule in Settings › Computer control.' +
+  (c.category === 'browser' ? ' For web pages use the agent browser if this session has one.' : '');
+export const granted = (app: string, level: ComputerLevel, by: 'owner' | 'phone' | 'rule' | 'bypass', finance = false): string =>
+  `Allowed: ${app} — ${LEVEL_VERB[level]} for this session` +
+  (by === 'rule' ? ", by the user's rule" : by === 'bypass' ? ', because the session is in bypass mode'
+    : by === 'phone' ? ", from the user's phone (view only; clicking or typing is only given at their Mac)" : '') +
+  '.' + (finance ? ` ${FINANCE_WARNING}` : '');
+export const denied = (app: string, note?: string): string => `The user denied access to ${app}.${note ? ` Their note: ${note}` : ''}`;
+export const noAnswer = (app: string): string => `The user didn't answer the request for ${app} within 10 minutes.`;
+export const outOfShot = (x: number, y: number, w: number, h: number): string => `(${x}, ${y}) is outside your latest screenshot (${w} × ${h}).`;
+export const covered = (other: string, app: string): string =>
+  `Not done: at that point ${other} is on top. Bring ${app} forward with open_app, or pick a point you can see.`;
+export const noWindow = (app: string): string =>
+  `${app} has no window on screen (minimised, hidden or on another Space). Use open_app to bring it forward.`;
+export const heldChanged = (action: string): string =>
+  `Not done: the user was using the Mac, so the ${action} waited, and the screen changed meanwhile. Here is a new screenshot; call the tool again if the target is still right.`;
+export const notFront = (app: string): string => `Not done: ${app} isn't the frontmost app, so the keys would go elsewhere. Click in ${app} first.`;
+export const focusOther = (other: string, app: string): string => `Not done: the keyboard focus is in ${other}, not ${app}.`;
+export const secureInput = (holder: string): string =>
+  `Not done: macOS secure input is on (${holder} has a password field focused). Ask the user to finish that first.`;
+export const systemComboRefused = (combo: string): string =>
+  `${combo} is a system shortcut (quit, switch app, lock, log out, force quit, screenshot, Spotlight, Mission Control), which Claude never presses.`;
+export const stopped = (by: 'Esc' | 'the Stop button' | 'their phone'): string =>
+  `Stopped: the user stopped computer control (${by}). Don't use the computer again unless they ask.`;
