@@ -65,7 +65,24 @@ enum Apps {
       "installed": installed != nil,
       "running": !running.isEmpty,
       "pids": running.map { Int($0.processIdentifier) },
+      "regular": regular(running: running, bundleURL: url).map { $0 as Any } ?? NSNull(),
     ])
+  }
+
+  /// Whether the app has a Dock presence, the only kind main lets Claude ask for (menu bar extras, agents and the system's prompt hosts
+  /// do not): a running copy answers from its activation policy; otherwise its Info.plist, read only where no folder prompt guards it,
+  /// answers from LSUIElement and LSBackgroundOnly; nil when neither can be read.
+  static func regular(running: [NSRunningApplication], bundleURL: URL) -> Bool? {
+    if !running.isEmpty { return running.contains { $0.activationPolicy == .regular } }
+    guard readable(bundleURL), let info = NSDictionary(contentsOf: bundleURL.appendingPathComponent("Contents/Info.plist")) else { return nil }
+    return !(plistFlag(info["LSUIElement"]) || plistFlag(info["LSBackgroundOnly"]))
+  }
+
+  /// A plist boolean as apps write it: <true/>, 1, or the string "1" / "YES" / "true".
+  private static func plistFlag(_ value: Any?) -> Bool {
+    if let n = value as? NSNumber { return n.boolValue }
+    if let s = value as? String { return ["1", "yes", "true"].contains(s.lowercased()) }
+    return false
   }
 
   /// `icon`: the app's Finder icon drawn at px × px, as PNG. Drawing an NSImage belongs on the main thread.

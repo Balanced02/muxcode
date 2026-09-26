@@ -66,8 +66,10 @@ export interface HelperMethods {
   displays: [Record<string, never>, { id: number; frame: Rect; visibleFrame: Rect; scale: number; main: boolean }[]];
   apps: [Record<string, never>, { pid: number; bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean;
     category: string | null; active: boolean; hidden: boolean; bundlePath: string }[]];
+  /** `regular`: the app has a Dock presence (a running copy's activation policy is regular, else its Info.plist has neither
+   *  LSUIElement nor LSBackgroundOnly); null when neither can be read without a prompt. Main refuses `false` (APP_BACKGROUND). */
   resolveApp: [{ bundleId: string }, { bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean;
-    category: string | null; installed: boolean; running: boolean; pids: number[] }];
+    category: string | null; installed: boolean; running: boolean; pids: number[]; regular: boolean | null }];
   icon: [{ bundleId: string; px: number }, { png: string }];
   windows: [{ bundleIds: string[]; titles: boolean }, HelperWindow[]];
   watch: [{ bundleIds: string[]; maxHz: number; owner: boolean }, Record<string, never>];

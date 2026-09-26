@@ -69,6 +69,21 @@ describe('the never list (owner decision 2)', () => {
     ['com.apple.screenshot.launcher', 'systemUi'],
     ['com.apple.systemuiserver', 'systemUi'],
     ['com.apple.WindowManager', 'systemUi'],
+    // Found by the security review on macOS 27: the TCC prompt service, the agent that draws Gatekeeper's prompts, Passwords' menu
+    // bar extra, iCloud Keychain's approval prompt, the network-password and location prompts, and the other installers. A bypass
+    // session was auto-granted each of them, and the helper's sealed copy let them through too.
+    ['com.apple.tcc.AuthorizationPromptService', 'security'],
+    ['com.apple.coreservices.uiagent', 'security'],
+    ['com.apple.security.Keychain-Circle-Notification', 'security'],
+    ['com.apple.EscrowSecurityAlert', 'security'],
+    ['com.apple.NetAuthAgent', 'security'],
+    ['com.apple.CoreLocationAgent', 'security'],
+    ['com.apple.Passwords.MenuBarExtra', 'passwords'],
+    ['com.apple.IPAInstaller', 'installer'],
+    ['com.apple.Installer-Progress', 'installer'],
+    ['com.apple.PackageUIKit.Install-in-Progress', 'installer'],
+    ['com.apple.dt.CommandLineTools.installondemand', 'installer'],
+    ['com.apple.SoftwareUpdate', 'installer'],
   ];
   it.each(cases)('%s is never available (%s), case-insensitively', (id, reason) => {
     expect(appPolicy(id, null, none)).toEqual({ never: reason });
@@ -78,6 +93,8 @@ describe('the never list (owner decision 2)', () => {
   it('does not match a look-alike prefix', () => {
     expect(neverReason('app.muxcodex.tool')).toBeUndefined();
     expect(neverReason('com.anthropicish.app')).toBeUndefined();
+    expect(neverReason('com.apple.tccx')).toBeUndefined();
+    expect(neverReason('com.apple.passwordsx')).toBeUndefined();
   });
 
   it('lets finance and trading apps through with a warning, never a refusal', () => {

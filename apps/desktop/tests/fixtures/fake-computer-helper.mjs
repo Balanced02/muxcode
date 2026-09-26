@@ -21,7 +21,8 @@
 //   Phase B (view only):
 //   displays [{id, frame, visibleFrame, scale, main}] (one 1512 × 982 display, id 1, scale 2)
 //   apps [{bundleId, name, teamId, pid, category, signed, platform, active, hidden}] (Finder, Preview, Notes)
-//   installed [{bundleId, name, teamId, category, signed, platform}] (apps resolveApp finds that are not running)
+//   installed [{bundleId, name, teamId, category, signed, platform, regular}] (apps resolveApp finds that are not running; `regular`
+//   false for a menu bar or background app, LSUIElement / LSBackgroundOnly — a running app in `apps` is regular unless it says so)
 //   windows [{id, bundleId, frame, displayId, title, onScreen, layer}] (one window per running app)
 //   policy {never: {exact, prefix}} (the helper's sealed computer-policy.json; tests write computerPolicyDocument(); a small built-in
 //   list otherwise) — the fake refuses a never-listed app in `screenshot` exactly as the real helper does, so a main-side bug that
@@ -288,7 +289,7 @@ function answer(socket, state, frame) {
     case 'displays':
       return ok(displaysOf(w));
     case 'apps':
-      return ok(appsOf(w).filter((a) => a.running !== false));
+      return ok(appsOf(w).filter((a) => a.running !== false && a.regular !== false));   // like the real one: Dock apps only
     case 'resolveApp': {
       const id = lower(p.bundleId);
       const running = appsOf(w).filter((a) => lower(a.bundleId) === id && a.running !== false);
@@ -296,7 +297,8 @@ function answer(socket, state, frame) {
       const a = running[0] ?? installed;
       if (!a) return fail('not_found', `No app ${p.bundleId} is installed.`);
       return ok({ bundleId: a.bundleId, name: a.name ?? a.bundleId, teamId: a.teamId ?? null, platform: a.platform ?? a.teamId == null,
-        signed: a.signed !== false, category: a.category ?? null, installed: true, running: running.length > 0, pids: running.map((r) => r.pid) });
+        signed: a.signed !== false, category: a.category ?? null, installed: true, running: running.length > 0, pids: running.map((r) => r.pid),
+        regular: typeof a.regular === 'boolean' ? a.regular : true });
     }
     case 'icon':
       return ok({ png: png(2, 2, [{ x: 0, y: 0, w: 2, h: 2 }]).toString('base64') });

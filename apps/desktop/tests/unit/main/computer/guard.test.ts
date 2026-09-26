@@ -7,8 +7,8 @@ import {
   MAX_LEVEL, checkCall, decideAccess, decideUse, needsLock, offeredLevels, type AppFacts, type FeatureFacts, type TargetApp,
 } from '../../../../src/main/computer/guard';
 import {
-  COMPUTER_OFF, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_SCREEN_RECORDING, NOT_SET_UP, PLAN_MODE, appNever, ceilingReached,
-  levelNotAvailable, levelTooLow, notAllowed,
+  COMPUTER_OFF, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_SCREEN_RECORDING, NOT_SET_UP, PLAN_MODE, appBackground, appNever,
+  ceilingReached, levelNotAvailable, levelTooLow, notAllowed,
 } from '../../../../src/main/computer/messages';
 
 const FEATURES: FeatureFacts = {
@@ -83,6 +83,14 @@ describe('steps 4–6: never, ceiling, grant (a tool using an app)', () => {
     ['never: the screenshot UI', app('com.apple.screencaptureui', 'Screenshot'), 'see', facts(app('com.apple.screencaptureui', 'Screenshot')), appNever('Screenshot', 'systemUi')],
     ['never: the login window', app('com.apple.loginwindow', 'loginwindow'), 'see', facts(app('com.apple.loginwindow', 'loginwindow')), appNever('loginwindow', 'security')],
     ["never: the owner's own entry, even with a rule", FIGMA, 'see', facts(FIGMA, { rule: allow(FIGMA.ref, 'see'), ownerNever: ['com.figma.Desktop'] }), appNever('Figma', 'owner')],
+    ['never: the TCC prompt service (macOS 27), in bypass mode too', app('com.apple.tcc.AuthorizationPromptService', 'Prompts'), 'see',
+      facts(app('com.apple.tcc.AuthorizationPromptService', 'Prompts'), { mode: 'bypassPermissions' }), appNever('Prompts', 'security')],
+    ["never: Passwords' menu bar extra", app('com.apple.Passwords.MenuBarExtra', 'Passwords'), 'see',
+      facts(app('com.apple.Passwords.MenuBarExtra', 'Passwords'), { mode: 'bypassPermissions' }), appNever('Passwords', 'passwords')],
+    ['an app with no Dock presence, even with a rule and in bypass mode', { ...FIGMA, regular: false }, 'see',
+      facts({ ...FIGMA, regular: false }, { mode: 'bypassPermissions', rule: allow(FIGMA.ref, 'see') }), appBackground('Figma')],
+    ['an app whose Dock presence is unknown is not refused for it', { ...PREVIEW, regular: null }, 'see',
+      facts({ ...PREVIEW, regular: null }, { mode: 'bypassPermissions' }), { ok: true, level: 'see', by: 'bypass' }],
     ['clicking is not in this version', PREVIEW, 'click', facts(PREVIEW, { grants: [grant(PREVIEW, 'see')] }), levelNotAvailable('click')],
     ['finance apps are not never-listed (owner decision 2)', TRADER, 'see', facts(TRADER, { grants: [grant(TRADER, 'see')] }), { ok: true, level: 'see', by: 'session' }],
   ];

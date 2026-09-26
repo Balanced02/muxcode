@@ -6,7 +6,8 @@
 //   1. feature   computer control on, set up, the helper ready and new enough, Screen Recording for the screen tools
 //   2. mode      plan mode allows looking only
 //   3. lock      click and type need the one-session lock (viewing never holds it, owner decision 5)
-//   4. never     a never-listed app is refused at every mode, rule and grant, and no card is ever shown for it
+//   4. never     a never-listed app is refused at every mode, rule and grant, and no card is ever shown for it; so is an app with no
+//                Dock presence (a menu bar extra, an agent, a prompt host: LSUIElement, LSBackgroundOnly, running as an accessory)
 //   5. ceiling   the DEFAULT ceiling (browsers see, terminals/IDEs click) caps a card and a session without a rule or bypass mode; a
 //                standing rule or bypass mode lifts it (owner decision 1)
 //   6. grant     the session's grant, else a standing rule, else bypass mode, else NOT_ALLOWED / LEVEL_TOO_LOW (or the card, for
@@ -19,7 +20,7 @@ import {
 } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import {
-  COMPUTER_OFF, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_SCREEN_RECORDING, NOT_SET_UP, PLAN_MODE, appNever, ceilingReached,
+  COMPUTER_OFF, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_SCREEN_RECORDING, NOT_SET_UP, PLAN_MODE, appBackground, appNever, ceilingReached,
   levelNotAvailable, levelTooLow, notAllowed,
 } from './messages';
 
@@ -46,7 +47,7 @@ export const SCREEN_TOOLS: ReadonlySet<ComputerToolName> = new Set(['screenshot'
 
 export type GuardRefusal = { ok: false; code: GuardCode; text: string; isError: boolean; never?: NeverReason };
 export type GuardCode = 'COMPUTER_OFF' | 'NOT_SET_UP' | 'HELPER_UNAVAILABLE' | 'HELPER_TOO_OLD' | 'NO_SCREEN_RECORDING' | 'PLAN_MODE'
-  | 'LOCK_HELD' | 'APP_NEVER' | 'CEILING' | 'LEVEL_NOT_AVAILABLE' | 'NOT_ALLOWED' | 'LEVEL_TOO_LOW';
+  | 'LOCK_HELD' | 'APP_NEVER' | 'APP_BACKGROUND' | 'CEILING' | 'LEVEL_NOT_AVAILABLE' | 'NOT_ALLOWED' | 'LEVEL_TOO_LOW';
 
 const refuse = (code: GuardCode, text: string, extra: Partial<GuardRefusal> = {}): GuardRefusal => ({ ok: false, code, text, isError: true, ...extra });
 
@@ -83,8 +84,11 @@ export function checkCall(tool: ComputerToolName, f: FeatureFacts, asked?: Compu
 
 // ---------------------------------------------------------------------------------------------- 4–6: an app
 
-/** An app as the helper reports it, with what the guard needs to know about it. */
-export interface TargetApp { ref: AppRef; category: string | null; signed: boolean }
+/**
+ * An app as the helper reports it, with what the guard needs to know about it. `regular` is false for an app with no Dock presence
+ * (resolveApp reads it from the running app, else from its Info.plist); undefined or null when unknown (every app `apps` lists is regular).
+ */
+export interface TargetApp { ref: AppRef; category: string | null; signed: boolean; regular?: boolean | null }
 
 export interface AppFacts {
   app: TargetApp;
@@ -105,6 +109,8 @@ export type GrantDecision =
 export function checkApp(app: TargetApp, ownerNever: ReadonlySet<string>): { policy: AppPolicy } | GuardRefusal {
   const policy = appPolicy(app.ref.bundleId, app.category, ownerNever);
   if (policy.never) return refuse('APP_NEVER', appNever(app.ref.name, policy.never), { never: policy.never });
+  // What list_apps shows is what Claude may ask for: the system's prompt hosts and menu bar extras live behind it (security review).
+  if (app.regular === false) return refuse('APP_BACKGROUND', appBackground(app.ref.name));
   return { policy };
 }
 

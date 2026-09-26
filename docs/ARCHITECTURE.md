@@ -5086,7 +5086,7 @@ ignored. `hello {protocol: 1, appVersion}` is always first (anything else but `q
 is `version`: main sends `quit` and launches the helper by path. `features` is the capability list; main requires `ping`, `status`,
 `quit`. `HelperMethods` in `wire.ts` is the whole v1 schema of the plan (§4.3); **Phase A implements `hello`, `ping`, `status`
 (`screenRecording`/`accessibility` from preflight calls only, `secureInput`, `fuses`, `peerRefusals`) and `quit`**. The error codes are
-the plan's `HelperErrorCode`. **Phase B adds `VIEW_FEATURES`**: `displays`, `apps`, `resolveApp`, `icon`, `windows`, `watch`/`unwatch`
+the plan's `HelperErrorCode`. **Phase B adds `VIEW_FEATURES`**: `displays`, `apps`, `resolveApp` (with `regular`, whether the app has a Dock presence), `icon`, `windows`, `watch`/`unwatch`
 (a `windows` event on change, ≤ 10 Hz; `owner` is ignored before Phase C), `setOverlays` (an `overlayCheck` event), `screenshot` (with
 `maxBytes`: JPEG re-encoded 10 points lower down to 60; the result names its `quality`), `requestPermission` (Screen Recording only;
 Accessibility is `bad_request`), `keyWatch {escape}` → `{available}` (an `escape` event per owner Esc key-down, only while on) and `stop`,
@@ -5123,7 +5123,10 @@ page), never at app start.
 MuxCode Computer Helper does, launched through LaunchServices. Settings shows "MuxCode holds neither", red when it does.
 
 **The owner's decisions** (typecheck- and test-pinned): the never list is MuxCode and its helper, Anthropic's apps, password managers and
-Keychain Access, security / authorisation prompts and the login window, System Settings, installers and script editors, **system UI**
+Keychain Access (with Passwords' menu bar extra, the `com.apple.passwords.` family), security / authorisation prompts and the login window
+(on macOS 27 also the privacy prompt service `com.apple.tcc.*`, CoreServicesUIAgent's Gatekeeper prompts, iCloud Keychain's
+`com.apple.security.*` approval, the network-password and location prompts), System Settings, installers (the iOS App Installer, the
+install-progress windows, Software Update) and script editors, **system UI**
 (the lead's Phase B addition, `NeverReason 'systemUi'`: the Dock — so no Dock click launches an app — Control Center, Notification
 Center, Spotlight, the screenshot and screen-recording UI, menu bar extras and Stage Manager), plus the owner's own entries; finance and
 trading apps are **not** on it and carry `warning: 'finance'`; browsers `see` and terminals/IDEs `click` are **default** ceilings (what a
@@ -5140,7 +5143,9 @@ bundle id (any case) or exact name (unique, else `APP_AMBIGUOUS`); `request_acce
 `NOT_SET_UP`, helper not ready → `HELPER_UNAVAILABLE`, helper without VIEW_FEATURES → `HELPER_TOO_OLD`, a screen tool without Screen
 Recording → `NO_SCREEN_RECORDING`; (2) plan mode: looking only (`PLAN_MODE`); (3) the lock: click and type only — **viewing never holds
 it** (owner decision 5), so several sessions may look at once; another holder → `LOCK_HELD`; (4) the never list, at every mode, rule and
-grant (`APP_NEVER`; no card, and the session's `refused` list names it); (5) a level this version cannot act at (`see` is `MAX_LEVEL`
+grant (`APP_NEVER`; no card, and the session's `refused` list names it), and likewise an app with no Dock presence — `resolveApp`'s
+`regular: false`: a running copy that is not `.regular`, else `LSUIElement` / `LSBackgroundOnly` in its Info.plist — so a menu bar extra,
+an agent or a system prompt host is never offered (`APP_BACKGROUND`; what `list_apps` shows is what Claude may ask for); (5) a level this version cannot act at (`see` is `MAX_LEVEL`
 until the fuses close) → "only see" (`levelNotAvailable`); (6) the session's grant, else a standing rule (`allow` ≥ need, signed apps
 only, same bundle id AND team; recorded as a grant `by: 'rule'`), else bypass mode (signed apps; `by: 'bypass'`, audited "auto-granted
 (bypass mode)"), else `NOT_ALLOWED` / `LEVEL_TOO_LOW`. `request_access`: already covered → "Already allowed"; a rule or bypass → granted

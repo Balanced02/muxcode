@@ -34,8 +34,8 @@ export interface FakeWorld {
   // Phase B (view only)
   displays?: { id: number; frame: Rect; visibleFrame: Rect; scale: number; main: boolean }[];
   apps?: { bundleId: string; name: string; teamId: string | null; pid: number; category?: string | null; signed?: boolean; platform?: boolean;
-    active?: boolean; hidden?: boolean; running?: boolean }[];
-  installed?: { bundleId: string; name: string; teamId: string | null; category?: string | null; signed?: boolean; platform?: boolean }[];
+    active?: boolean; hidden?: boolean; running?: boolean; regular?: boolean }[];
+  installed?: { bundleId: string; name: string; teamId: string | null; category?: string | null; signed?: boolean; platform?: boolean; regular?: boolean }[];
   windows?: { id: number; bundleId: string; frame: Rect; displayId?: number; title?: string; onScreen?: boolean; layer?: number }[];
   policy?: { never: { exact: Record<string, string>; prefix: [string, string][] } };
   keyWatch?: boolean; overlaySharing?: 0 | 1;

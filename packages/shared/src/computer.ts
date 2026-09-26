@@ -65,6 +65,10 @@ export const NEVER_EXACT: Readonly<Record<string, NeverReason>> = {
   'com.apple.localauthentication.uiagent': 'security',
   'com.apple.loginwindow': 'security',
   'com.apple.usernotificationcenter': 'security',   // hosts the TCC prompts ("…would like to record this screen")
+  'com.apple.coreservices.uiagent': 'security',     // draws Gatekeeper's prompts ("…downloaded from the Internet. Open?")
+  'com.apple.escrowsecurityalert': 'security',
+  'com.apple.netauthagent': 'security',             // asks for a server's name and password
+  'com.apple.corelocationagent': 'security',        // the Location Services prompt
   'com.apple.systempreferences': 'systemSettings',
   'com.apple.dock': 'systemUi',                      // a Dock click launches or switches apps
   'com.apple.controlcenter': 'systemUi',
@@ -76,15 +80,27 @@ export const NEVER_EXACT: Readonly<Record<string, NeverReason>> = {
   'com.apple.windowmanager': 'systemUi',             // Stage Manager
   'com.apple.installer': 'installer',
   'com.apple.appstore': 'installer',
+  'com.apple.ipainstaller': 'installer',            // iOS App Installer
+  'com.apple.installer-progress': 'installer',
+  'com.apple.packageuikit.install-in-progress': 'installer',
+  'com.apple.dt.commandlinetools.installondemand': 'installer',
+  'com.apple.softwareupdate': 'installer',
   'com.apple.scripteditor2': 'scripting',
   'com.apple.automator': 'scripting',
   'com.apple.shortcuts': 'scripting',
 };
 
-/** Raw prefixes (matched case-insensitively): `app.muxcode.` covers MuxCode's Electron helpers, the computer helper, its dev build and peercheck. */
+/**
+ * Raw prefixes (matched case-insensitively): `app.muxcode.` covers MuxCode's Electron helpers, the computer helper, its dev build and
+ * peercheck. The prompt hosts found on macOS 27 (the security review) are listed by family, so a sibling Apple adds is caught too; main
+ * also refuses any app with no Dock presence (guard.ts), which is where most prompt hosts live.
+ */
 export const NEVER_PREFIX: readonly (readonly [string, NeverReason])[] = [
   ['app.muxcode.', 'muxcode'],
   ['com.anthropic.', 'anthropic'],
+  ['com.apple.passwords.', 'passwords'],            // Passwords' menu bar extra (com.apple.Passwords.MenuBarExtra) and whatever joins it
+  ['com.apple.tcc.', 'security'],                   // macOS 27's AuthorizationPromptService: the privacy (TCC) prompts
+  ['com.apple.security.', 'security'],              // iCloud Keychain's approval prompt (com.apple.security.Keychain-Circle-Notification)
   ['com.1password.', 'passwords'],
   ['com.agilebits.', 'passwords'],
   ['com.lastpass.', 'passwords'],

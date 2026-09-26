@@ -8,7 +8,7 @@
 // Claude only once the helper can watch the keyboard.
 
 import {
-  Ban, Check, CircleAlert, CircleCheck, CircleDashed, Command, FolderOpen, Hash, KeyRound, Lock, Monitor, Package, Plus, ScrollText,
+  Ban, Check, CircleAlert, CircleCheck, CircleDashed, Command, FolderOpen, Hash, KeyRound, Lock, Monitor, Package, PanelTop, Plus, ScrollText,
   Settings as SettingsIcon, ShieldAlert, ShieldCheck, Square, TextCursorInput, TriangleAlert, type LucideIcon,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -557,6 +557,7 @@ function NeverCard({ rules, onRemove }: { rules?: ComputerRule[]; onRemove(app: 
           {(Object.keys(NEVER_ROWS) as Exclude<NeverReason, 'owner'>[]).map((r) => (
             <NeverRow key={r} icon={NEVER_ICONS[r]} label={NEVER_ROWS[r]} />
           ))}
+          <NeverRow icon={PanelTop} label="Menu bar and background apps (no Dock icon)" />
           <NeverRow icon={TextCursorInput} label="Password fields, in any app" />
           <NeverRow icon={Command} label="System shortcuts: ⌘Q ⌘Tab ⌘Space ⌥⌘Esc" />
           {owner.map((r) => (

@@ -72,6 +72,10 @@ export const appAmbiguous = (app: string, matches: { name: string; bundleId: str
   `“${app}” matches several apps: ${matches.map((m) => `${m.name} (${m.bundleId})`).join(', ')}. Use the bundle id.`;
 export const appNever = (app: string, reason: NeverReason): string =>
   `${app} is never available to Claude (${NEVER_REASON_TEXT[reason]}). Don't try to work around this; ask the user to do this part.`;
+/** An app with no Dock presence (LSUIElement, LSBackgroundOnly, or running as an accessory): menu bar extras, agents and the system's
+ *  prompt hosts. Claude uses the apps list_apps shows, never what sits behind them. */
+export const appBackground = (app: string): string =>
+  `${app} runs in the background or in the menu bar (it has no Dock icon), so it isn't available to Claude. Ask the user to do this part.`;
 export const notAllowed = (app: string): string =>
   `${app} isn't allowed in this session yet. Call request_access with the app and the level you need (see, click or type).`;
 export const levelTooLow = (app: string, have: ComputerLevel, tool: string, need: ComputerLevel): string =>

@@ -443,7 +443,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         const r = await this.client!.request('resolveApp', { bundleId: arg });
         if (r.installed) {
           return {
-            app: { ref: { bundleId: r.bundleId, teamId: r.teamId, name: r.name, platform: r.platform, signed: r.signed }, category: r.category, signed: r.signed },
+            app: {
+              ref: { bundleId: r.bundleId, teamId: r.teamId, name: r.name, platform: r.platform, signed: r.signed }, category: r.category, signed: r.signed,
+              regular: typeof r.regular === 'boolean' ? r.regular : null,
+            },
             running: r.running,
           };
         }

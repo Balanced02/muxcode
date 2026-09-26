@@ -11,7 +11,8 @@ import type { PermissionMode } from '@shared/models';
 import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, UNSIGNED_WARNING, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import {
-  COMPUTER_OFF, FINANCE_WARNING, NOT_SET_UP, NOTHING_ALLOWED, NO_SCREEN_RECORDING, PLAN_MODE, SCREENSHOT_RATE, appNotRunning, stopped,
+  COMPUTER_OFF, FINANCE_WARNING, NOT_SET_UP, NOTHING_ALLOWED, NO_SCREEN_RECORDING, PLAN_MODE, SCREENSHOT_RATE, appBackground, appNever,
+  appNotRunning, stopped,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
 import { ComputerRules } from '../../../src/main/computer/rules';
@@ -178,6 +179,53 @@ describe('request_access', () => {
     release();
     expect(textOf(await pending)).toBe(stopped('the Stop button'));
     expect(s.sessionState('c1').grants).toEqual([]);
+  });
+});
+
+describe('the never list reaches the system prompts, and no background app is offered (bypass mode included)', () => {
+  // macOS 27's hosts: the TCC prompt service, Gatekeeper's prompts, Passwords' menu bar extra, the iOS app installer. All of them are
+  // installed and platform-signed, so before the fix bypass mode granted each one with no card, and `screenshot {}` then captured it.
+  const PROMPTS = [
+    { bundleId: 'com.apple.tcc.AuthorizationPromptService', name: 'AuthorizationPromptService', reason: 'security' },
+    { bundleId: 'com.apple.coreservices.uiagent', name: 'CoreServicesUIAgent', reason: 'security' },
+    { bundleId: 'com.apple.Passwords.MenuBarExtra', name: 'PasswordsMenuBarExtra', reason: 'passwords' },
+    { bundleId: 'com.apple.IPAInstaller', name: 'iOS App Installer', reason: 'installer' },
+  ] as const;
+
+  it('bypass mode grants none of them, no card is shown, and a screenshot carries none of them', async () => {
+    // Marked regular on purpose: this case is about the list itself, not the background-app rule below.
+    h.setWorld({
+      ...WORLD,
+      installed: PROMPTS.map((p) => ({ bundleId: p.bundleId, name: p.name, teamId: null, signed: true, platform: true, regular: true })),
+      windows: [...WINDOWS, { id: 301, bundleId: 'com.apple.Passwords.MenuBarExtra', frame: { x: 900, y: 30, w: 336, h: 436 }, displayId: 1, layer: 101 }],
+    });
+    const { s } = await make();
+    const { c, cards } = ctx({ mode: 'bypassPermissions' });
+    for (const p of PROMPTS) {
+      expect(textOf(await s.call(c, 'request_access', { app: p.bundleId, level: 'see', reason: 'r' }))).toBe(appNever(p.name, p.reason));
+    }
+    expect(cards).toEqual([]);
+    expect(s.sessionState('c1').grants).toEqual([]);
+    expect(textOf(await s.call(c, 'screenshot', {}))).toBe(NOTHING_ALLOWED);
+    expect(h.requests('screenshot')).toEqual([]);
+  });
+
+  it('an app with no Dock presence (a menu bar or background app) is refused; an installed Dock app is not', async () => {
+    h.setWorld({
+      ...WORLD,
+      installed: [
+        { bundleId: 'com.example.menubar-helper', name: 'Menu Helper', teamId: 'ABCDE12347', signed: true, platform: false, regular: false },
+        { bundleId: 'com.example.writer', name: 'Writer', teamId: 'ABCDE12347', signed: true, platform: false, regular: true },
+      ],
+    });
+    const { s } = await make();
+    const { c, cards } = ctx({ mode: 'bypassPermissions' });
+    expect(textOf(await s.call(c, 'request_access', { app: 'com.example.menubar-helper', level: 'see', reason: 'r' }))).toBe(appBackground('Menu Helper'));
+    expect(textOf(await s.call(c, 'request_access', { app: 'com.example.writer', level: 'see', reason: 'r' })))
+      .toBe('Allowed: Writer — see for this session, because the session is in bypass mode.');
+    expect(cards).toEqual([]);
+    expect(s.sessionState('c1').grants.map((g) => g.app.bundleId)).toEqual(['com.example.writer']);
+    expect(s.auditLog(5).find((e) => e.app?.bundleId === 'com.example.menubar-helper')).toMatchObject({ outcome: 'refused', detail: 'APP_BACKGROUND' });
   });
 });
 

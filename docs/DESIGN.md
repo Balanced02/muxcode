@@ -1592,8 +1592,9 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   - **Claude can never touch these** (the label `error-text`, a 30 % `error` border on a 5 % wash): "Refused at every setting, by rules and bypass
     mode too, and nothing is asked. 🔒 Built in: these can't be removed." Two columns of locked rows: MuxCode and its helper · Claude and
     Anthropic's other apps · Password managers and Keychain Access · Security, Touch ID and sign-in prompts · System Settings · The Dock, Control
-    Center, Notification Center, Spotlight, the screenshot tools · Installers and the App Store · Script Editor, Automator, Shortcuts · Password
-    fields, in any app · System shortcuts: ⌘Q ⌘Tab ⌘Space ⌥⌘Esc; then the owner's "Notes · added by you" with **Remove**.
+    Center, Notification Center, Spotlight, the screenshot tools · Installers and the App Store · Script Editor, Automator, Shortcuts · Menu bar
+    and background apps (no Dock icon) · Password fields, in any app · System shortcuts: ⌘Q ⌘Tab ⌘Space ⌥⌘Esc; then the owner's "Notes · added
+    by you" with **Remove**.
   - **Activity log** ("On this Mac only · the file is readable by you only"; newest 50): mono time, an outline monogram, the app, the action in
     its tone (**allowed** `success-text`, **denied** / **held** / **stopped** `warning-text`, **refused** `error-text`), the detail — typed text
     as "24 characters", hashes as a mono chip "#3f9a…c21e", a "Finance app" chip; "Typed text and screenshots are logged as a hash, never as

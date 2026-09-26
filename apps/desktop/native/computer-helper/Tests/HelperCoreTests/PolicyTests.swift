@@ -140,6 +140,10 @@ final class PolicyTests: XCTestCase {
       "com.lastpass.LastPass", "com.nordsec.nordpass", "me.proton.pass.electron", "com.latenightsw.ScriptDebugger8",
       "com.apple.finder", "com.apple.Terminal", "com.apple.Safari", "com.google.Chrome", "com.microsoft.VSCode", "com.apple.dt.Xcode",
       "net.metaquotes.wine.MetaTrader5", "com.apple.stocks", "com.apple.calculator", "com.apple.passwordsx", "com.apple.dockx", "",
+      // The prompt hosts the security review found on macOS 27, and look-alikes of their families.
+      "com.apple.tcc.AuthorizationPromptService", "com.apple.coreservices.uiagent", "com.apple.Passwords.MenuBarExtra", "com.apple.IPAInstaller",
+      "com.apple.security.Keychain-Circle-Notification", "com.apple.NetAuthAgent", "com.apple.CoreLocationAgent", "com.apple.SoftwareUpdate",
+      "com.apple.tccx", "com.apple.securityx.tool",
     ]
     ids += p.exact.keys.flatMap { [$0, $0.uppercased(), $0 + "x"] }
     ids += p.prefixes.flatMap { [$0.prefix + "sample", $0.prefix.uppercased() + "Sample", String($0.prefix.dropLast())] }
@@ -158,6 +162,10 @@ final class PolicyTests: XCTestCase {
     }
     // The owner's decisions, on the real list.
     XCTAssertEqual(p.neverReason(bundleId: "com.apple.Spotlight"), "systemUi")
+    XCTAssertEqual(p.neverReason(bundleId: "com.apple.tcc.AuthorizationPromptService"), "security")
+    XCTAssertEqual(p.neverReason(bundleId: "com.apple.coreservices.uiagent"), "security")
+    XCTAssertEqual(p.neverReason(bundleId: "com.apple.Passwords.MenuBarExtra"), "passwords")
+    XCTAssertEqual(p.neverReason(bundleId: "com.apple.IPAInstaller"), "installer")
     XCTAssertNil(p.neverReason(bundleId: "net.metaquotes.wine.MetaTrader5"))
     XCTAssertFalse(p.systemCombos.isEmpty)
   }
