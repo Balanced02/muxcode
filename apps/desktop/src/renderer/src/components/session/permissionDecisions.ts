@@ -5,7 +5,9 @@
 // What a request IS — which card answers it, the tool it names, its target — is `@shared/permissionRequest`, and the latest thing
 // Claude said is `@shared/inbox/digest`: the phone classifies and reads a request with the same functions (docs/REMOTE.md §7).
 
+import type { ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
+import { computerCardModel, grantSuggestionFor } from '../../lib/computer';
 import { suggestionsLabel } from '@shared/permissions';
 import { requestVerb } from '@shared/permissionRequest';
 import type { PermissionDecision } from '../../state/sessionStore';
@@ -34,12 +36,28 @@ export function allowDecision(): PermissionDecision {
 
 /** Allow and send the request's own suggestions back (exactly what the card's second button sends); undefined when it has none. */
 export function alwaysAllowDecision(r: PermissionRequest): PermissionDecision | undefined {
+  // A computer card's suggestions are one grant per level, answered one at a time (computerAllowDecision): never all of them at once.
+  if (r.computer) return undefined;
   return r.suggestions && r.suggestions.length > 0 ? { behavior: 'allow', updatedPermissions: r.suggestions } : undefined;
 }
 
 /** "Always allow", "Allow for this session", "Always allow on example.com" (suggestionsLabel); undefined when there are no suggestions. */
 export function alwaysAllowLabel(r: PermissionRequest): string | undefined {
+  if (r.computer) return undefined;
   return r.suggestions && r.suggestions.length > 0 ? suggestionsLabel(r.suggestions) : undefined;
+}
+
+/**
+ * A computer card's allow (plan §5.1): exactly one of the request's own grant suggestions, for the chosen level. Main rejects a plain
+ * allow ("Pick what Claude may do in <App>"), so a computer request is never answered with allowDecision().
+ */
+export function computerAllowDecision(r: PermissionRequest, level: ComputerLevel): PermissionDecision {
+  return { behavior: 'allow', updatedPermissions: [grantSuggestionFor(r.suggestions, r.computer!, level)] };
+}
+
+/** The level a computer card opens on (what Claude asked for, else the most it can give below it); undefined for other requests. */
+export function computerInitialLevel(r: PermissionRequest | undefined): ComputerLevel | undefined {
+  return r?.computer ? computerCardModel(r.computer).initial : undefined;
 }
 
 /** Deny; a typed note replaces the fixed message so Claude reads what to do instead. */

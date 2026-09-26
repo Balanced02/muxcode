@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import { useSessionStore, type PermissionDecision } from '../../state/sessionStore';
 import { selectAnyOverlayOpen, useUiStore } from '../../state/uiStore';
@@ -6,7 +7,8 @@ import { useSessionChat } from './chat/SessionContext';
 import { PermissionCard } from './PermissionCard';
 import { QuestionCard } from './QuestionCard';
 import {
-  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, answersDecision, denyDecision, keepPlanningDecision, skipQuestionsDecision,
+  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, answersDecision, computerAllowDecision, computerInitialLevel, denyDecision, keepPlanningDecision,
+  skipQuestionsDecision,
 } from './permissionDecisions';
 import { EXIT_PLAN_MODE, questionsOf } from '@shared/permissionRequest';
 import { latestAssistantText } from '@shared/inbox/digest';
@@ -86,6 +88,13 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   const onAnswersChange = useCallback((answers: Record<string, string>) => {
     answersRef.current = answers;
   }, []);
+  // A computer card (plan §6.2): ↵ allows the level the radio shows, so the choice lives here, per request.
+  const [picked, setPicked] = useState<{ requestId: string; level: ComputerLevel }>();
+  const computerLevel = request?.computer
+    ? (picked?.requestId === request.requestId ? picked.level : computerInitialLevel(request))
+    : undefined;
+  const computerLevelRef = useRef(computerLevel);
+  computerLevelRef.current = computerLevel;
 
   const decide = async (decision: PermissionDecision) => {
     if (!request || busyRef.current) return;
@@ -136,6 +145,14 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
         return;
       }
       if ((e.key !== 'Enter' && e.key !== 'Escape') || !promptKeyTarget(e)) return;
+      if (request.computer) {
+        // Never a plain allow: main answers that with "Pick what Claude may do". Nothing to give (no level offered): ↵ does nothing.
+        const level = computerLevelRef.current;
+        if (e.key === 'Enter' && !level) return;
+        e.preventDefault();
+        void decideRef.current(e.key === 'Enter' ? computerAllowDecision(request, level!) : denyDecision());
+        return;
+      }
       e.preventDefault();
       void decideRef.current(e.key === 'Enter' ? allowDecision() : denyDecision());
     };
@@ -168,6 +185,9 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
       planText={planText}
       variant="session"
       keys={SESSION_KEYS}
+      conversationId={conversationId}
+      computerLevel={computerLevel}
+      onComputerLevel={(level) => setPicked({ requestId: request.requestId, level })}
       onDecide={(d) => void decide(d)}
       onKeepPlanning={() => void keepPlanning()}
     />

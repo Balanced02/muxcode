@@ -4,8 +4,10 @@
 // permissionDecisions.ts, so the card is the same card on both surfaces.
 
 import { ClipboardList, ShieldAlert } from 'lucide-react';
-import { useId, useMemo, type ReactNode } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
+import type { ComputerAccessRequest, ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
+import { computerCardModel } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import type { PermissionDecision } from '../../state/sessionStore';
 import { Button, type ButtonProps } from '../ui/Button';
@@ -15,8 +17,9 @@ import { Markdown } from '../ui/Markdown';
 import { TOOL_TARGET_TONE, TOOL_VERB_TONE, toolIcon } from './chat/ToolCard';
 import { EDIT_TOOLS, editHunks, hunksToPatch, inputOf, relativePath, toolTarget } from './chat/toolInfo';
 import {
-  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, denyDecision, requestDetail, requestTitle,
+  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, computerAllowDecision, denyDecision, requestDetail, requestTitle,
 } from './permissionDecisions';
+import { ComputerAccessCard } from './ComputerAccessCard';
 import { EXIT_PLAN_MODE, asToolItem, requestTarget, requestVerb } from '@shared/permissionRequest';
 
 /** A command preview is for reading, not for a heredoc of a whole file. */
@@ -48,10 +51,40 @@ export interface PermissionCardProps {
   /** Right end of the button row (the inbox's "then the next item"). */
   aside?: ReactNode;
   diffMaxHeight?: number;
+  /** The session the request belongs to: the computer card names it and its account. */
+  conversationId?: string;
+  /** A computer card's chosen level (the container's, so its keys allow the same level); the card keeps its own when absent. */
+  computerLevel?: ComputerLevel;
+  onComputerLevel?(level: ComputerLevel): void;
 }
 
 export function PermissionCard(props: PermissionCardProps) {
+  if (props.request.computer) return <ComputerPermissionCard {...props} request={props.request as ComputerRequest} />;
   return props.request.toolName === EXIT_PLAN_MODE ? <PlanCard {...props} /> : <ToolPermissionCard {...props} />;
+}
+
+type ComputerRequest = PermissionRequest & { computer: ComputerAccessRequest };
+
+/** MuxCode's own computer control card (plan §6.2): answered with exactly one of the request's grant suggestions, never a plain allow. */
+function ComputerPermissionCard({ request, computerLevel, onComputerLevel, onDecide, ...props }: PermissionCardProps & { request: ComputerRequest }) {
+  const initial = useMemo(() => computerCardModel(request.computer).initial, [request]);
+  const [own, setOwn] = useState<{ requestId: string; level: ComputerLevel }>();
+  const level = computerLevel ?? (own?.requestId === request.requestId ? own.level : initial);
+  return (
+    <ComputerAccessCard
+      request={request}
+      conversationId={props.conversationId}
+      waiting={props.waiting}
+      busy={props.busy}
+      variant={props.variant}
+      keys={props.keys}
+      level={level}
+      onLevel={(l) => (onComputerLevel ? onComputerLevel(l) : setOwn({ requestId: request.requestId, level: l }))}
+      onAllow={(l) => onDecide(computerAllowDecision(request, l))}
+      onDeny={() => onDecide(denyDecision())}
+      aside={props.aside}
+    />
+  );
 }
 
 /** The session card sits in a centred column above the composer; the inbox card is a block of the detail pane. */

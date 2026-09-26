@@ -4,10 +4,12 @@
 
 import { ArrowDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import type { ComputerLevel } from '@shared/computer';
 import type { PermissionDecision } from '../../../../state/sessionStore';
 import { PermissionCard } from '../../../session/PermissionCard';
 import {
-  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, denyDecision, keepPlanningDecision,
+  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, computerAllowDecision, computerInitialLevel, denyDecision,
+  keepPlanningDecision,
 } from '../../../session/permissionDecisions';
 import type { ClearedVerb } from '@shared/inbox/cleared';
 import { requestRecord } from '../inboxActions';
@@ -50,14 +52,26 @@ export function PermissionAction({ item, planText, note, onNoteUsed, nextTitle }
     if (feedback.trim()) onNoteUsed();
   };
 
-  const latest = useRef({ decide, keepPlanning });
-  latest.current = { decide, keepPlanning };
+  // A computer card (plan §6.2): `a` allows the level its radio shows, never a plain allow.
+  const [picked, setPicked] = useState<{ requestId: string; level: ComputerLevel }>();
+  const computerLevel = request.computer
+    ? (picked?.requestId === request.requestId ? picked.level : computerInitialLevel(request))
+    : undefined;
+
+  const latest = useRef({ decide, keepPlanning, computerLevel });
+  latest.current = { decide, keepPlanning, computerLevel };
   const { registerHandle } = inbox;
   useEffect(() => {
     registerHandle({
       run(action) {
-        const { decide: d, keepPlanning: kp } = latest.current;
+        const { decide: d, keepPlanning: kp, computerLevel: level } = latest.current;
         const label = alwaysAllowLabel(request);
+        if (request.computer) {
+          if (action === 'allow' && level) void d(computerAllowDecision(request, level), 'Allowed');
+          else if (action === 'deny') void d(denyDecision(), 'Denied');
+          else return false;
+          return true;
+        }
         switch (action) {
           case 'allow': void d(allowDecision(), 'Allowed'); return true;
           case 'alwaysAllow': {
@@ -95,8 +109,12 @@ export function PermissionAction({ item, planText, note, onNoteUsed, nextTitle }
       variant="inbox"
       keys={keys}
       diffMaxHeight={360}
+      conversationId={item.summary.conversation.id}
+      computerLevel={computerLevel}
+      onComputerLevel={(level) => setPicked({ requestId: request.requestId, level })}
       onDecide={(d) => {
         const verb: ClearedVerb = d.behavior === 'deny' ? 'Denied' : isPlan ? 'Approved plan'
+          : request.computer ? 'Allowed'
           : 'updatedPermissions' in d && d.updatedPermissions ? alwaysVerb(alwaysAllowLabel(request)) : 'Allowed';
         void decide(d, verb);
       }}
