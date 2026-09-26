@@ -50,15 +50,29 @@ public enum PeerRules {
   /// injection, which works on a binary without the hardened runtime). Refused whatever their value.
   public static let screenedEnvNames: Set<String> = ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS"]
   public static let screenedEnvPrefixes = ["DYLD_"]
-  /// Arguments that open a debugger or run code in MuxCode main.
-  public static let screenedArgs = ["--inspect", "--inspect-brk", "--inspect-port", "--inspect-publish-uid", "--remote-debugging-port",
-                                    "--remote-debugging-pipe", "--js-flags", "-e", "--eval"]
+  /// Argument FAMILIES that open a debugger in MuxCode main, matched by prefix: Node's `--inspect*` (`--inspect-brk-node` breaks before
+  /// MuxCode's own JS runs, and Electron 44 honours it while the NodeCliInspect fuse is open), its older `--debug*` spellings, and
+  /// Chromium's `--remote-debugging-*`. A list of exact names missed `--inspect-brk-node`; a family cannot miss a sibling.
+  public static let screenedArgPrefixes = ["inspect", "debug", "remote-debugging"]
+  /// Arguments that run code or change the JS engine in MuxCode main, matched exactly.
+  public static let screenedArgNames: Set<String> = ["js-flags", "e", "eval"]
+
+  /// A switch's name as the screen compares it: without its value, its leading dashes (Chromium reads `-switch` as `--switch`), its
+  /// case, and with `_` read as `-` (Node accepts `--inspect_brk`). nil for an argument that is not a switch.
+  static func switchName(_ arg: String) -> String? {
+    guard arg.hasPrefix("-") else { return nil }
+    let name = arg.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? arg
+    let bare = name.drop { $0 == "-" }
+    return bare.isEmpty ? nil : bare.lowercased().replacingOccurrences(of: "_", with: "-")
+  }
 
   /// The first argv or env entry that disqualifies a peer, described without its value; nil when it is clean. argv[0] is the path.
   public static func screenExec(argv: [String], env: [String]) -> String? {
     for arg in argv.dropFirst() {
-      let name = arg.split(separator: "=", maxSplits: 1).first.map(String.init) ?? arg
-      if screenedArgs.contains(name) { return "argument \(name)" }
+      guard let name = switchName(arg) else { continue }
+      if screenedArgNames.contains(name) || screenedArgPrefixes.contains(where: { name.hasPrefix($0) }) {
+        return "argument \(arg.split(separator: "=", maxSplits: 1).first.map(String.init) ?? arg)"
+      }
     }
     for entry in env {
       let name = entry.split(separator: "=", maxSplits: 1).first.map(String.init) ?? entry

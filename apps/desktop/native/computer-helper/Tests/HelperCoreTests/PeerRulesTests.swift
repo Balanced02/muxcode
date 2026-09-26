@@ -41,6 +41,30 @@ final class PeerRulesTests: XCTestCase {
     XCTAssertNil(PeerRules.screenExec(argv: ["--inspect"], env: []))
   }
 
+  /// The debugger flags are screened as FAMILIES, not as a list of names: while the NodeCliInspect fuse is open, Electron 44 honours
+  /// `--inspect-brk-node` (it breaks before MuxCode's own JS runs, so the app's single-instance lock never runs and the attacker's code
+  /// connects to the helper as MuxCode main). Every sibling — Node's, Chromium's, written with one dash or with underscores — is refused.
+  func testExecScreenRefusesEveryDebuggerFlagFamily() {
+    let exe = "/Applications/MuxCode.app/Contents/MacOS/MuxCode"
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--inspect-brk-node=127.0.0.1:39411"], env: []), "argument --inspect-brk-node")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--inspect-brk-node"], env: []), "argument --inspect-brk-node")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--inspect-wait=9229"], env: []), "argument --inspect-wait")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--inspect_brk=9229"], env: []), "argument --inspect_brk")   // Node reads _ as -
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--INSPECT=9229"], env: []), "argument --INSPECT")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--inspect-publish-uid=http"], env: []), "argument --inspect-publish-uid")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--debug-port=9229"], env: []), "argument --debug-port")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--debug-brk"], env: []), "argument --debug-brk")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--remote-debugging-address=127.0.0.1"], env: []), "argument --remote-debugging-address")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--remote-debugging-pipe"], env: []), "argument --remote-debugging-pipe")
+    // Chromium reads a switch written with one dash too.
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "-remote-debugging-port=0"], env: []), "argument -remote-debugging-port")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "-inspect-brk-node"], env: []), "argument -inspect-brk-node")
+    XCTAssertEqual(PeerRules.screenExec(argv: [exe, "--eval=require('net')"], env: []), "argument --eval")
+    // What LaunchServices and a plain launch pass stays clean; so does a positional argument that merely reads like a flag.
+    XCTAssertNil(PeerRules.screenExec(argv: [exe, "-psn_0_12345", "--enable-logging", "--no-sandbox-is-not-debugging"], env: []))
+    XCTAssertNil(PeerRules.screenExec(argv: [exe, "inspect", "debug.log", "remote-debugging-notes.txt"], env: []))
+  }
+
   func testParseProcArgs2() throws {
     var bytes: [UInt8] = []
     var argc = Int32(2).littleEndian

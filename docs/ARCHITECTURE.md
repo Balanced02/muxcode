@@ -5059,8 +5059,10 @@ and the socket 0600, replacing a stale socket file. Both sides identify the othe
 - **The helper, on every connection, before it reads a frame** (`Peer.swift`): (1) the peer's audit token must satisfy the requirement
   in the table — MuxCode's Electron helpers (`app.muxcode.helper*`), the CLI, zsh and every Bash command fail it; release only: (2) the
   peer's main executable must be the `MuxCode.app` this helper sits in; (3) the peer's exec-time argv and env (`KERN_PROCARGS2`) must
-  carry none of `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`, `DYLD_*`, `--inspect*`, `--remote-debugging-*`, `--js-flags`, `-e`/`--eval`,
-  so MuxCode's own binary started by a child to pose as MuxCode is refused; then the token must still resolve (the pid was not reused).
+  carry none of `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`, `DYLD_*`, the `--inspect*`, `--debug*` and `--remote-debugging-*` **families**
+  (matched by prefix, with one dash or two, any case, `_` read as `-`: `--inspect-brk-node`, which Electron 44 honours while the fuses
+  are open, is one of them — TF 5.17), `--js-flags`, `-e`/`--eval`, so MuxCode's own binary started by a child to pose as MuxCode is
+  refused; then the token must still resolve (the pid was not reused).
   A failure closes the socket unanswered and counts in `status.peerRefusals`. An ad-hoc helper (no team) refuses everyone.
 - **Main, before it writes a byte** (`peercheck.ts`): it spawns `muxcode-peercheck --expect-identifier <bundle id>` with the connected
   socket as fd 3 (3 s budget, `helperChildEnv` env). The tool reads the *listener's* audit token and requires `anchor apple generic and

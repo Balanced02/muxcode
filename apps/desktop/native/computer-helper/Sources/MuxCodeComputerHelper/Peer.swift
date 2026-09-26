@@ -4,8 +4,9 @@
 // Release: (1) the peer's audit token satisfies `anchor apple generic and identifier "app.muxcode" and certificate leaf[subject.OU]
 // = "<this helper's team>"` — MuxCode's Electron helpers (app.muxcode.helper*), the CLI, zsh and every Bash command fail it; (2) the
 // peer's main executable is the MuxCode.app this helper sits inside; (3) the peer's exec-time argv and env carry none of
-// ELECTRON_RUN_AS_NODE, NODE_OPTIONS, DYLD_*, --inspect*, --remote-debugging-*, --js-flags, -e — so MuxCode's own binary started by
-// a child process to pose as MuxCode is refused too. Dev: the peer is exactly the dev Electron binary (its cdhash, sealed into the
+// ELECTRON_RUN_AS_NODE, NODE_OPTIONS, DYLD_*, the --inspect* / --debug* / --remote-debugging-* families (by prefix, one dash or two,
+// `_` read as `-`: --inspect-brk-node is one of them), --js-flags, -e / --eval — so MuxCode's own binary started by a child process to
+// pose as MuxCode is refused too. Dev: the peer is exactly the dev Electron binary (its cdhash, sealed into the
 // dev helper's Info.plist at build time); the dev build skips (2) and (3).
 
 import Darwin

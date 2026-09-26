@@ -2136,11 +2136,13 @@ rests on these facts. Placeholders: `<TEAMID>` is the signing team; `~` is the o
 | A8 | Real audit tokens in `swift test`, against `/usr/bin/nc` as a child on both ends. | Identifier `com.apple.nc` read on the accepting and the connecting side; a requirement naming another identifier, a made-up team or another cdhash fails; nc's own cdhash passes; after nc exits its token no longer resolves [E]. |
 | A9 | Signing, `npm run dist` with a Developer ID. | `sign.cjs` order: `--deep`, peercheck and helper with `--options runtime`, the app again without `--deep`. Helper `flags=0x10000(runtime)`, identifier `app.muxcode.computer`, DR `identifier "app.muxcode.computer" and anchor apple generic and … certificate leaf[subject.OU] = <TEAMID>`, entitlements an empty `<dict>`; peercheck `flags=0x10000(runtime)`, `app.muxcode.computer.peercheck`; `codesign --verify --deep --strict` valid; the same in the DMG's copy [E]. `spctl -a -vv` rejects the app, the helper and (`-t exec`) peercheck alike: `source=Unnotarized Developer ID`, `origin=Developer ID Application: …` — what a Developer ID build without notarisation gets [E]. |
 | A10 | Lifetime. | `quit` and SIGTERM remove the socket; with no controller the helper exits after 30 s and removes it [E]. |
+| A11 | Electron 44.4.1's Node flags while the NodeCliInspect fuse is open (the stock dev binary, `--user-data-dir` in `/tmp`, loopback only; 2026-09-26, security review). | `--inspect-brk-node=127.0.0.1:<port>` prints "Debugger listening on ws://…" and the **main** process listens; the inspector pauses before any of the app's JS runs, and `Runtime.evaluate` of `net.connect(<unix socket>)` connects **as that main process** [E]. `--inspect-wait=…` opened no listener (Electron's own allowlist drops it) [E]. The exec screen therefore refuses the `--inspect*`, `--debug*` and `--remote-debugging-*` families by prefix (one dash or two, `_` as `-`), not a list of names, which had let `--inspect-brk-node` through [E: PeerRulesTests]. |
 
 **Limits, inferred [I].**
 - `KERN_PROCARGS2` is the process's own memory: code already running inside MuxCode (a native addon, a debugger) could rewrite it. The
   exec-time screen stops the *launch* vectors (RunAsNode, `NODE_OPTIONS`, dyld injection — MuxCode has no hardened runtime, so dyld
-  honours `DYLD_*` —, `--inspect`); the fuse task and the hardened runtime on MuxCode are what close them for good. SIGUSR1 opening the
+  honours `DYLD_*` —, the `--inspect*` / `--debug*` / `--remote-debugging-*` families, A11); the fuse task and the hardened runtime on
+  MuxCode are what close them for good. SIGUSR1 opening the
   inspector in the running main is watched (`inspectorWatch.ts`), after the fact.
 - `responsibleSelf: null` (the private call gone in a future macOS) is reported, not refused.
 - Every copy of the release helper binds the same socket path; a stale copy is stopped by pid once peercheck names it.
