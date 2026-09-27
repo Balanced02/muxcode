@@ -527,12 +527,25 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
   its manifest (every entry under `MuxCode Computer Helper.app/`), `codesign --verify --deep --strict` passes, and the payload unpacks to
   the manifest's cdhash, 0755. `MUXCODE_SKIP_HELPER=1` (or no built helper) packages neither half: a peercheck electron-builder copied is
   removed before anything is sealed.
-- **What `npm run dist` reports** (2026-09-26, Developer ID, no notarisation, with the helper still nested — the payload layout has not
-  been through a Developer ID `dist` yet: the owner's manual checklist starts there): helper and peercheck `flags=0x10000(runtime)`,
-  empty entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a -vv` "rejected,
-  source=Unnotarized Developer ID" for the app, the helper and peercheck — the expected answer for a Developer ID build that is not
-  notarised; a locally built app carries no quarantine, so Gatekeeper does not assess it at launch, and the helper MuxCode unzips into
-  ~/Applications carries none either (`--noqtn`).
+- **What `npm run dist` reports** (2026-09-26, Developer ID, no notarisation, with the helper still nested): helper and peercheck
+  `flags=0x10000(runtime)`, empty entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a
+  -vv` "rejected, source=Unnotarized Developer ID" for the app, the helper and peercheck — the expected answer for a Developer ID build
+  that is not notarised; a locally built app carries no quarantine, so Gatekeeper does not assess it at launch, and the helper MuxCode
+  unzips into ~/Applications carries none either (`--noqtn`).
+- **The payload layout through a Developer ID `dist`** (2026-09-27, final verification; nothing launched, nothing installed in
+  /Applications or ~/Applications): `sign.cjs` ran every step, round trip included; `codesign --verify --deep --strict` valid;
+  `Contents/Helpers` holds only peercheck (`flags=0x10000(runtime)`); the only bundles in MuxCode.app are Electron's four helpers, and
+  no `Info.plist` in it names `app.muxcode.computer`. The payload, unpacked into the per-user temp folder: valid, `Mach-O thin (arm64)`
+  (so the cdhash on disk is the one that runs, TF 5.17 B-e), runtime, DR identifier + `anchor apple generic` + the team's leaf OU, an
+  empty entitlements dict, version = MuxCode's, cdhash = the manifest's, the team = MuxCode's. Main's own `HelperInstaller` over
+  `codesignInstallerDeps`, pointed at a throwaway home in the per-user temp folder: `missing` → install → `current` → `verifyForLaunch`
+  gives the manifest's cdhash, and the unsigned SwiftPM build put at the destination is `foreign` to `check`, `install` and
+  `verifyForLaunch` (Remove, which runs tccutil, was not called). `lsregister -dump`: the payload zip is not registered, and neither is
+  any unpacked temp copy. What IS registered as `app.muxcode.computer`: the unsigned build output
+  `native/computer-helper/dist/MuxCode Computer Helper.app` (registered again at each `build:helper`, presumably by Spotlight indexing
+  the checkout [I]), an installed older MuxCode's nested helper, and a stale record for the nested path of an older `dist` that no
+  longer exists. Main never goes through LaunchServices by id: it launches the installed copy by path, verified right before, and
+  pins the listener to its cdhash.
 - **Phase B (view only) links** ScreenCaptureKit, CoreGraphics, ImageIO, UniformTypeIdentifiers and CryptoKit (Package.swift). Each
   dangerous capability lives in ONE file, and `Tests/HelperCoreTests/SourceRulesTests.swift` fails the build's tests otherwise: capture in
   `Capture.swift`, the keyboard tap in `Keys.swift`, the Screen Recording request and System Settings in `Permissions.swift`; posting
