@@ -5066,7 +5066,7 @@ apps/desktop/build/fuses.cjs                  the Electron fuses: flipped by sig
 apps/desktop/build/helper-dev-keys.cjs         the dev helper's sealed Info.plist keys: its one peer, the capture test's opt-in
 apps/desktop/tools/computer-probe.ts          `npm run helper:probe`: the dev helper end to end, no grant (and `-- --negative`: an untrusted
                           helper refuses every Accessibility method)
-apps/desktop/tests/fixtures/fake-computer-helper.mjs                     the fake helper (every view method, from a world file)
+apps/desktop/tests/fixtures/fake-computer-helper.mjs                     the fake helper (every view and click method, from a world file)
 apps/desktop/tests/fixtures/fake-helper-payload.mjs                      a fake helper payload: a real ditto zip, a test-double signature
 ```
 
@@ -5555,7 +5555,8 @@ stale version replaced; an interrupted install leaving no half app; a stranger d
 verified, or at Remove between the check and the Trash — put back or left, never deleted —; a destination that changes while it is
 read; a group-writable ~/Applications or one on another volume; the tccutil reset (every service, the helper's id) before the Trash;
 and, with the real codesign on ad-hoc copies of /usr/bin/true, the negative paths a real signature can show), `tests/integration/computer/*` (HelperClient and ComputerService
-against the fake over real sockets: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
+against the fake over real sockets — `clickWire.test.ts`: Phase C's wire, the Accessibility refusal first and nothing posted, the exact
+global points the fake logs as posted, each input refusal's code with its `e.data.hit`, `owner` events, the patch's hash —: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
 helper's own never refusal, outlines, Esc Esc, Stop, setup; and the security review's cases: the system prompt hosts and background
 apps, an app inside a password manager's or an owner-blocked app's bundle, an impostor under a shared bundle id, grants outliving bypass
 mode or a rule, Stop racing a call waiting on the helper, a Stop for everyone while one session's interrupt hangs or throws), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
@@ -7404,7 +7405,8 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   are not closed. The owner's mouse comes from a listen-only mouse tap made only with Accessibility; the keyboard from the HID state.
   The wire: `Expect.windows`, `HelperHit`, `HelperOwnerActivity`, `status.postEvents`, `e.data`, five new error codes
   (`stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`), `ACCESSIBILITY_METHODS`; HelperClient keeps `e.data` and a `null`
-  result.
+  result. The fake helper answers all of it from its world (`untrusted`, `covered`, `stale`, `owner`, `ownerButton`, `patchChanges`,
+  `elementLabels`, `focused`) and logs every action it would have posted, with its exact global points.
 - **Changed from the plan, and why:**
   - **The helper refuses Accessibility methods first**, before the flagged-peer check the plan's gate would have run first: the answer
     is about the helper, is the same for every peer, and keeps an unpermitted helper from reading anything of an input request.
@@ -7420,6 +7422,6 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
     (P3b), so an unpermitted helper makes none.
   - `open_app` (`activate`) stays unbuilt: it is main's Phase C work to decide when bringing an app forward is allowed.
 - **Tests:** Swift `ClickMethodsTests` and the extended `SourceRulesTests` (104 tests in all; every new rule was broken on purpose and a
-  test failed), the wire and contract tests;
+  test failed), `tests/integration/computer/clickWire.test.ts` (HelperClient against the fake), the wire and contract tests;
   `npm run helper:probe -- --negative` against the rebuilt dev helper (TF 5.17 C-b). What needs the owner's Accessibility grant to the
   helper is TF 5.17's "to verify live" list.

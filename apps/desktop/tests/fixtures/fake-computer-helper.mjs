@@ -36,11 +36,25 @@
 //   forwards one shows up as a helper refusal
 //   keyWatch true | false (default: whether tcc.accessibility is 'granted')   overlaySharing 0 | 1 (0: the overlays are protected)
 //   emitNow [{id, ev, d}] (polled every 100 ms; each id is sent once — escape presses, tcc changes, windows)
+//   Phase C (click; the real helper's decisions are HelperCore Targeting.swift, mirrored here in order):
+//   untrusted true (the helper lacks Accessibility, whatever tcc says; default: tcc.accessibility isn't 'granted') — elementAt,
+//   focused, click, drag and scroll then answer `no_accessibility` before anything else, and nothing is posted
+//   `windows` is front to back: the first on-screen window containing a point (overlays main named skipped) takes a click
+//   covered true | {bundleId, name?, pid?} (another app's window is on top at every point: `covered`, and e.data.hit names it)
+//   stale true (the window at every point moved 10 pt since the shot: `stale` when main sent expect.windows)
+//   owner {active, mouseIdleMs?, keyIdleMs?, front?} (activity, and `owner` events while `watch {owner: true}` runs: the first reading
+//   and each change of active, polled every 100 ms)   ownerButton true (the owner holds a mouse button: input is `owner_active`)
+//   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)
+//   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
+//   focused {pid, bundleId, role, subrole, secure}   postEvents 'granted' | 'denied' (status)
+//   FAKE_HELPER_LOG gets one {event: 'posted', m, …} line per input action that went through, with its exact global points
+//   (at, or from/to), button, count, mods, dx/dy and expect — what the real helper would have posted; a refused action gets none.
 //
 // Like the real helper: one controller (a second connection's first request is answered `busy`, then closed); `hello` first (every
 // other method but `quit` is `bad_request` before it); `responsibleSelf: false` refuses everything but hello and quit; `quit` answers
 // and exits; with no controller for idleExitMs it removes its socket and exits; a frame over 32 MiB or not a JSON object closes the
-// connection. Phase A's hello, ping, status and quit, and Phase B's view-only methods (see VIEW_FEATURES in wire.ts).
+// connection. Phase A's hello, ping, status and quit, Phase B's view-only methods (see VIEW_FEATURES in wire.ts) and Phase C's click
+// methods (CLICK_FEATURES).
 
 import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
@@ -112,6 +126,9 @@ const calls = new Map();
 // ---- Phase B: the world the view-only methods read ------------------------------------------------------------------------------
 const PHASE_A = ['ping', 'quit', 'status'];
 const VIEW = ['displays', 'apps', 'resolveApp', 'icon', 'windows', 'watch', 'unwatch', 'setOverlays', 'screenshot', 'requestPermission', 'keyWatch', 'stop'];
+const CLICK = ['hitTest', 'elementAt', 'focused', 'patch', 'activity', 'click', 'drag', 'scroll'];
+const ACCESSIBILITY = new Set(['elementAt', 'focused', 'click', 'drag', 'scroll']);
+const INPUT = new Set(['click', 'drag', 'scroll']);
 const DEFAULT_DISPLAYS = [{ id: 1, frame: { x: 0, y: 0, w: 1512, h: 982 }, visibleFrame: { x: 0, y: 33, w: 1512, h: 890 }, scale: 2, main: true }];
 const DEFAULT_APPS = [
   { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4101, category: null, signed: true, platform: true },
@@ -126,7 +143,7 @@ const DEFAULT_WINDOWS = [
 const BUILT_IN_NEVER = { exact: { 'app.muxcode': 'muxcode', 'com.apple.passwords': 'passwords', 'com.apple.systempreferences': 'systemSettings' },
   prefix: [['app.muxcode.', 'muxcode'], ['com.anthropic.', 'anthropic'], ['com.1password.', 'passwords']] };
 const lower = (x) => String(x ?? '').toLowerCase();
-const view = { overlays: [], stopBar: null, watching: null, watchKey: '', keyWatch: false, sent: new Set() };
+const view = { overlays: [], stopBar: null, watching: null, watchKey: '', keyWatch: false, sent: new Set(), owner: false, ownerLast: undefined, patches: 0 };
 
 const displaysOf = (w) => (Array.isArray(w.displays) && w.displays.length ? w.displays : DEFAULT_DISPLAYS);
 const appsOf = (w) => (Array.isArray(w.apps) ? w.apps : DEFAULT_APPS).map((a) => ({
@@ -214,6 +231,78 @@ const clampTo = (r, d) => {
   return { x, y, w: Math.max(0, Math.min(r.x + r.w, d.x + d.w) - x), h: Math.max(0, Math.min(r.y + r.h, d.y + d.h) - y) };
 };
 
+// ---- Phase C: what is at a point, and whether the helper would act there (Targeting.swift, in its order) ---------------------------
+const inRect = (p, r) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
+const isPoint = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
+const untrustedIn = (w) => w.untrusted === true || w.tcc?.accessibility !== 'granted';
+/** wire.ts HelperHit for a point. */
+function hitAt(w, pt) {
+  const display = displaysOf(w).find((d) => inRect(pt, d.frame));
+  const none = { window: null, muxcode: false, never: null };
+  if (!display) return { kind: 'offDisplay', displayId: null, ...none };
+  const bar = view.stopBar;
+  if (bar && inRect(pt, { x: bar.x - 4, y: bar.y - 4, w: bar.w + 8, h: bar.h + 8 })) return { kind: 'stopBar', displayId: display.id, ...none };
+  const apps = appsOf(w);
+  let win = windowsOf(w).find((x) => x.onScreen !== false && !view.overlays.includes(x.id) && inRect(pt, x.frame));
+  if (w.covered) {
+    const c = typeof w.covered === 'object' ? w.covered : { bundleId: 'com.apple.Notes', name: 'Notes', pid: 4999 };
+    win = { id: 9999, bundleId: c.bundleId, pid: c.pid ?? 4999, name: c.name, frame: { x: pt.x - 50, y: pt.y - 50, w: 100, h: 100 } };
+  }
+  if (!win) return { kind: 'none', displayId: display.id, ...none };
+  const owner = (win.pid ? apps.find((a) => a.pid === win.pid) : undefined) ?? apps.find((a) => lower(a.bundleId) === lower(win.bundleId));
+  const bundleId = owner?.bundleId ?? win.bundleId ?? null;
+  const never = (bundleId && neverOf(w, bundleId)) || (owner && nestedInNever(w, owner) ? 'inside a never-listed app' : null) || null;
+  const frame = w.stale ? { ...win.frame, x: win.frame.x + 10 } : win.frame;
+  return {
+    kind: 'window', displayId: display.id,
+    window: { id: win.id, pid: owner?.pid ?? win.pid ?? 0, bundleId, name: owner?.name ?? win.name ?? null, frame, layer: win.layer ?? 0 },
+    muxcode: never === 'muxcode', never,
+  };
+}
+const sameFrame = (a, b) => ['x', 'y', 'w', 'h'].every((k) => Math.abs(a[k] - b[k]) <= 0.5);
+/** Why the helper wouldn't act at these points for `expect`: [code, message, data?], or null. */
+function inputRefusal(w, points, expect) {
+  if (!expect || !Number.isInteger(expect.pid) || expect.pid < 1 || typeof expect.bundleId !== 'string' || !expect.bundleId) {
+    return ['bad_request', 'The input methods need expect: {pid, bundleId, windows?}.'];
+  }
+  const expectNever = neverOf(w, expect.bundleId);
+  if (expectNever === 'muxcode') return ['muxcode', 'The helper never acts on MuxCode or on itself.'];
+  if (expectNever) return ['never_app', `${expect.bundleId} is on MuxCode's never list (${expectNever}), so the helper won't act in it.`];
+  for (const pt of points) {
+    const hit = hitAt(w, pt);
+    const at = `(${pt.x}, ${pt.y})`;
+    const refuse = (code, message) => [code, message, { hit }];
+    if (hit.kind === 'offDisplay') return refuse('off_display', `${at} is on no display.`);
+    if (hit.kind === 'stopBar') return refuse('stop_bar', `${at} is on MuxCode's Stop button.`);
+    if (hit.kind === 'none') return refuse('no_window', `Nothing but the desktop is at ${at}.`);
+    if (hit.muxcode) return refuse('muxcode', `MuxCode's own window is at ${at}.`);
+    if (hit.window.pid !== expect.pid || lower(hit.window.bundleId) !== lower(expect.bundleId)) {
+      return refuse('covered', `${hit.window.bundleId ?? 'another process'} is on top at ${at}, not ${expect.bundleId}.`);
+    }
+    if (hit.never) return refuse('never_app', `${hit.window.bundleId} is on MuxCode's never list (${hit.never}), so the helper won't act in it.`);
+    if (Array.isArray(expect.windows)) {
+      const seen = expect.windows.find((x) => x.id === hit.window.id);
+      if (!seen) return refuse('stale', `A window Claude's screenshot didn't show is at ${at}.`);
+      if (!sameFrame(seen.frame, hit.window.frame)) return refuse('stale', `The window at ${at} moved or changed size since the screenshot.`);
+    }
+  }
+  if (w.ownerButton === true) return ['owner_active', 'The user is holding a mouse button down.'];
+  return null;
+}
+/** wire.ts HelperOwnerActivity, from world.owner. */
+function activityOf(w) {
+  const active = w.owner?.active === true;
+  const frontApp = appsOf(w).find((a) => a.active && a.running !== false);
+  return {
+    mouseIdleMs: Number(w.owner?.mouseIdleMs ?? (active ? 120 : 60_000)),
+    keyIdleMs: Number(w.owner?.keyIdleMs ?? 60_000),
+    active,
+    front: w.owner?.front ?? (frontApp ? { bundleId: frontApp.bundleId, name: frontApp.name } : null),
+    source: !untrustedIn(w) && view.owner ? 'tap' : 'hid',
+  };
+}
+const labelAt = (w, pt) => (w.elementLabels && typeof w.elementLabels === 'object' ? w.elementLabels[`${pt.x},${pt.y}`] : undefined);
+
 const cleanupAndExit = (code) => {
   try {
     if (lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
@@ -271,7 +360,7 @@ function answer(socket, state, frame) {
     for (const e of Array.isArray(after) ? after : []) socket.write(encode({ ev: e.ev, d: e.d ?? {} }));
   };
   const fail = (code, message) => socket.write(encode({ id, ok: false, e: { code, message } }));
-  const features = Array.isArray(w.features) ? w.features : [...PHASE_A, ...VIEW];
+  const features = Array.isArray(w.features) ? w.features : [...PHASE_A, ...VIEW, ...CLICK];
   const responsibleSelf = w.responsibleSelf === undefined ? true : w.responsibleSelf;
   const standalone = w.standalone !== false;
 
@@ -285,6 +374,13 @@ function answer(socket, state, frame) {
       return fail('not_authorized', 'The helper was started the wrong way, so macOS would charge its permissions to another app. MuxCode restarts it.');
     }
     if (!features.includes(m)) return fail('unknown_method', `This helper has no method ${m}.`);
+    // Phase C, as the real gate: without Accessibility first, then (release) a MuxCode whose fuses aren't closed gets no input.
+    if (ACCESSIBILITY.has(m) && untrustedIn(w)) {
+      return fail('no_accessibility', "The helper doesn't have Accessibility permission, so it can't click, drag, scroll or read what is under the pointer.");
+    }
+    if (INPUT.has(m) && w.build === 'release' && (w.fuses ?? 'open') !== 'closed') {
+      return fail('not_authorized', "MuxCode's Electron fuses aren't closed, so another program could pose as MuxCode: the helper won't click or type for it.");
+    }
   }
 
   switch (m) {
@@ -313,6 +409,7 @@ function answer(socket, state, frame) {
       return ok({
         screenRecording: w.tcc?.screenRecording ?? 'denied',
         accessibility: w.tcc?.accessibility ?? 'denied',
+        postEvents: w.postEvents ?? (w.tcc?.accessibility === 'granted' ? 'granted' : 'denied'),
         secureInput: w.secureInput === true,
         fuses: w.fuses ?? 'open',
         peerRefusals: (Number(w.peerRefusals) || 0) + refusals,
@@ -346,11 +443,15 @@ function answer(socket, state, frame) {
     case 'watch':
       view.watching = scopeOf(p);
       view.watchKey = '';
+      view.owner = p.owner === true;
+      view.ownerLast = undefined;
       ok();
       sendWatch(socket);
+      sendOwner(socket, w);
       return;
     case 'unwatch':
       view.watching = null;
+      view.owner = false;
       return ok();
     case 'setOverlays': {
       view.overlays = Array.isArray(p.windowIds) ? p.windowIds.filter((n) => typeof n === 'number') : [];
@@ -366,11 +467,57 @@ function answer(socket, state, frame) {
       return ok({ available: p.escape === true && available });
     }
     case 'requestPermission':
-      if (p.kind !== 'screenRecording') return fail('bad_request', "This helper doesn't ask for Accessibility yet.");
+      if (p.kind !== 'screenRecording' && p.kind !== 'accessibility') return fail('bad_request', "requestPermission's kind is screenRecording or accessibility.");
       return ok({ opened: true });
     case 'stop':
       view.watching = null;
+      view.owner = false;
       return ok();
+    case 'hitTest':
+      if (!isPoint(p)) return fail('bad_request', 'hitTest needs x and y, numbers in global points.');
+      return ok(hitAt(w, p));
+    case 'activity':
+      return ok(activityOf(w));
+    case 'elementAt': {
+      if (!isPoint(p)) return fail('bad_request', 'elementAt needs x and y, numbers in global points.');
+      const hit = hitAt(w, p);
+      const label = labelAt(w, p);
+      if (hit.kind !== 'window' || hit.muxcode || hit.never || (p.expect && p.expect.pid !== hit.window.pid)) return ok(null);
+      return ok({ pid: hit.window.pid, role: 'AXButton', ...(label ? { label } : {}) });
+    }
+    case 'focused':
+      return ok({ pid: null, bundleId: null, secure: false, ...(w.focused ?? {}), secureInput: w.secureInput === true });
+    case 'patch': {
+      if (w.tcc?.screenRecording !== 'granted') return fail('no_screen_recording', "The helper doesn't have Screen Recording permission.");
+      const scope = scopeOf(p);
+      if (!scope.ids.length) return fail('bad_request', 'patch needs at least one app.');
+      const never = scope.ids.find((id) => neverOf(w, id));
+      if (never) return fail('never_app', `${never} is never available.`);
+      if (!isPoint(p.at)) return fail('bad_request', 'patch needs at, {x, y} in global points.');
+      const size = Math.min(Math.max(Number(p.size) || 96, 16), 256);
+      view.patches += 1;
+      const basis = JSON.stringify({ windows: helperWindows(w, scope), at: p.at, size, n: w.patchChanges === true ? view.patches : 0 });
+      const rect = { x: Math.round(p.at.x - size / 2), y: Math.round(p.at.y - size / 2), w: size, h: size };
+      return ok({ sha256: createHash('sha256').update(basis).digest('hex'), width: size * 2, height: size * 2, rect });
+    }
+    case 'click':
+    case 'drag':
+    case 'scroll': {
+      const points = m === 'drag' ? [p.from, p.to] : [p];
+      if (!points.every(isPoint)) return fail('bad_request', `${m} needs its points, {x, y} in global points.`);
+      if (m === 'scroll' && !(Number(p.dx) || Number(p.dy))) return fail('bad_request', 'scroll needs dx or dy.');
+      const refusal = inputRefusal(w, points, p.expect);
+      if (refusal) {
+        const [code, message, data] = refusal;
+        return socket.write(encode({ id, ok: false, e: { code, message, ...(data ? { data } : {}) } }));
+      }
+      const posted = m === 'drag' ? { from: p.from, to: p.to }
+        : m === 'scroll' ? { at: { x: p.x, y: p.y }, dx: Number(p.dx) || 0, dy: Number(p.dy) || 0 }
+          : { at: { x: p.x, y: p.y }, button: p.button ?? 'left', count: p.count ?? 1, mods: p.mods ?? [] };
+      log({ event: 'posted', m, ...posted, expect: p.expect });
+      const label = m === 'click' ? labelAt(w, p) : undefined;
+      return ok(label ? { label } : {});
+    }
     case 'screenshot': {
       if (w.tcc?.screenRecording !== 'granted') return fail('no_screen_recording', "The helper doesn't have Screen Recording permission.");
       const scope = scopeOf(p);
@@ -411,9 +558,19 @@ function sendWatch(socket) {
   socket.write(encode({ ev: 'windows', d: { windows: list } }));
 }
 
+/** Phase C: while `watch {owner: true}` runs, an `owner` event with its first reading and whenever world.owner.active changes. */
+function sendOwner(socket, w) {
+  if (!view.owner) return;
+  const now = activityOf(w);
+  if (view.ownerLast === now.active) return;
+  view.ownerLast = now.active;
+  socket.write(encode({ ev: 'owner', d: now }));
+}
+
 /** world.emitNow: each {id, ev, d} is sent once (an Esc press, a tcc change), then the watch is checked again. */
 function pollWorld(socket) {
   const w = world();
+  sendOwner(socket, w);
   for (const e of Array.isArray(w.emitNow) ? w.emitNow : []) {
     if (!e || view.sent.has(e.id)) continue;
     view.sent.add(e.id);
@@ -473,6 +630,7 @@ const server = net.createServer((socket) => {
     // The dead-man switch: nothing watched survives the controller.
     view.watching = null;
     view.keyWatch = false;
+    view.owner = false;
     log({ event: 'disconnect' });
     armIdle();
   });

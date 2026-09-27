@@ -23,7 +23,12 @@ export const FAST: Partial<HelperTiming> = {
   quitWaitMs: 1_000,
 };
 
-export interface LogLine { t: number; pid: number; m?: string; p?: Record<string, unknown>; event?: string; leakedKeys?: string[]; code?: number }
+export interface LogLine {
+  t: number; pid: number; m?: string; p?: Record<string, unknown>; event?: string; leakedKeys?: string[]; code?: number;
+  // Phase C: an input action the fake would have posted ({event: 'posted'})
+  at?: { x: number; y: number }; from?: { x: number; y: number }; to?: { x: number; y: number }; button?: string; count?: number;
+  mods?: string[]; dx?: number; dy?: number; expect?: Record<string, unknown>;
+}
 
 export interface FakeWorld {
   build?: 'dev' | 'release'; helperVersion?: string; protocol?: number; responsibleSelf?: boolean | null; standalone?: boolean; features?: string[];
@@ -42,6 +47,11 @@ export interface FakeWorld {
   keyWatch?: boolean; overlaySharing?: 0 | 1;
   emitNow?: { id: string; ev: string; d?: Record<string, unknown> }[];
   secureInput?: boolean;
+  // Phase C (click)
+  untrusted?: boolean; covered?: true | { bundleId: string; name?: string; pid?: number }; stale?: boolean;
+  owner?: { active: boolean; mouseIdleMs?: number; keyIdleMs?: number; front?: { bundleId: string; name: string } | null };
+  ownerButton?: boolean; patchChanges?: boolean; elementLabels?: Record<string, string>;
+  focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
 }
 type Rect = { x: number; y: number; w: number; h: number };
 
