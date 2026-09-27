@@ -27,7 +27,7 @@ export interface ComputerStoreState {
   startHelper(): Promise<boolean>;
   /** Setup step 1: install the helper in ~/Applications (main verifies it), then start it. */
   installHelper(): Promise<boolean>;
-  /** Settings: quit the helper, move it to the Trash, clear its Screen Recording entry; computer control goes off and not set up. */
+  /** Settings: quit the helper, clear the permissions macOS gave it, move it to the Trash; computer control goes off and not set up. */
   removeHelper(): Promise<boolean>;
   restartHelper(): Promise<boolean>;
   requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<boolean>;

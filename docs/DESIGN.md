@@ -1589,11 +1589,12 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     Trash yourself."; the dev helper "The dev helper runs where `npm run helper:dev` built it: its own permissions, separate from the
     release helper." Right: a small `danger` **Remove the helper…** (installed or stale only). It asks first (a 480 centred dialog,
     "Remove MuxCode Computer Helper?" / "Computer control stays off until you set it up again.", four bullets — stops any session using
-    your Mac; quits the helper and moves it to the Trash; clears its Screen Recording permission, the helper's only, MuxCode's own entry
-    never touched; turns computer control off, setup installs it again — Cancel · `danger` **Remove the helper**). After: an `inset` note
-    "The helper is in the Trash, and its Screen Recording permission was cleared. If System Settings still lists it: Privacy & Security ›
-    Screen & System Audio Recording, select **MuxCode Computer Helper**, then click −. (If you gave it Accessibility, remove it under
-    Accessibility the same way.)", and the master switch is off with **Set up…**.
+    your Mac; quits the helper and moves it to the Trash; "Clears the permissions you gave it — Screen Recording, and Accessibility or
+    Input Monitoring if you gave them. The helper's only; MuxCode's own are never touched."; turns computer control off, setup installs
+    it again — Cancel · `danger` **Remove the helper**). After: an `inset` note "The helper is in the Trash, and MuxCode asked macOS to
+    forget the permissions it had. If System Settings still lists it under Privacy & Security › Screen & System Audio Recording,
+    Accessibility or Input Monitoring: select **MuxCode Computer Helper**, then click −." (it never claims they are gone: when tccutil
+    fails, main's warning notice says so), and the master switch is off with **Set up…**.
   - **Stop note**: "Stop Claude any time with the Stop bar on your screen, the ✱ Claude item in the menu bar, or the session's chip. Pressing
     Esc twice to stop needs Accessibility, which the helper doesn't have yet." With it: "Pressing Esc twice anywhere stops it too; a single Esc
     still reaches your app."

@@ -8,18 +8,21 @@
 // build/sign.cjs after it signed the helper and sealed by MuxCode's own signature), and this module installs it to
 // ~/Applications/MuxCode Computer Helper.app:
 //
-//   1. ~/Applications is created when missing; it must be a real folder (never a symbolic link), owned by this user and not writable
-//      by everyone. The destination is never followed either: a symbolic link there is refused, and so is anything that is not a
-//      valid signature of `app.muxcode.computer` by MuxCode's own team — MuxCode never replaces, opens or trashes what it cannot prove is
-//      its own helper.
+//   1. ~/Applications is created when missing; it must be a real folder (never a symbolic link), owned by this user, writable by no
+//      one else (not by its group either: every local user is in `staff`), and on the same volume as the home folder (a disk mounted
+//      there can be changed away from this Mac, and one mounted ignoring ownership reports every file as this user's). The destination
+//      is never followed either: a symbolic link there is refused, and so is anything that is not a valid signature of
+//      `app.muxcode.computer` by MuxCode's own team — MuxCode never replaces, opens or trashes what it cannot prove is its own helper.
 //   2. The payload is extracted into a temporary folder INSIDE ~/Applications (same volume, so the move below is one rename(2)),
 //      `.MuxCode Computer Helper.installing-XXXXXX`, 0700.
 //   3. The extracted copy is verified: exactly one bundle, a real folder; `codesign --verify --strict` against `anchor apple generic and
 //      identifier "app.muxcode.computer" and certificate leaf[subject.OU] = "<MuxCode's team>"`; the identifier, the hardened runtime,
 //      the version (MuxCode's own) and the cdhash (the manifest's).
 //   4. Only then is it renamed into place: a stale copy of ours is first renamed aside into the temporary folder, and put back if the
-//      second rename fails. The destination therefore holds the old helper, nothing, or the whole new one — never half an app. The
-//      temporary folder is removed on every path; one left by a crash is removed by the next install.
+//      second rename fails. The destination therefore holds the old helper, nothing, or the whole new one — never half an app. What is
+//      moved aside must be the very folder the check proved ours (its device and inode, before and after the move): anything that took
+//      its place while the payload was being verified is put back untouched and refused, never deleted. The temporary folder is
+//      removed on every path; one left by a crash is removed by the next install.
 //
 // The designated requirement stays identifier + team (a Developer ID's DR), so a Screen Recording grant survives every update.
 // Main re-verifies the installed copy before every launch (verifyForLaunch) and pins the listener to its cdhash (peercheck.ts).
@@ -27,7 +30,7 @@
 // No electron import; the signature reads, the extraction, the Trash and tccutil are InstallerDeps (installerDeps.ts), so tests run
 // the real logic against a test double of codesign and never touch a real ~/Applications.
 
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, type Stats } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from 'node:fs';
 import path from 'node:path';
 
 /** Where a packaged MuxCode keeps the payload: Contents/Resources/<PAYLOAD_DIR>/{PAYLOAD_ZIP, PAYLOAD_MANIFEST}. */
@@ -71,8 +74,12 @@ export interface InstallerDeps {
   extract(zip: string, into: string): Promise<void>;
   /** Moves a path to the Trash (Electron's shell.trashItem). */
   trash(target: string): Promise<void>;
-  /** `tccutil reset ScreenCapture <bundleId>`: only ever called with the helper's own id, and only from Remove. */
-  resetScreenRecording(bundleId: string): Promise<void>;
+  /**
+   * `tccutil reset All <bundleId>`: every permission macOS gave that id (Screen Recording, and Accessibility or Input Monitoring if the
+   * owner gave them), and nothing of any other app's. Only ever called with the helper's own id, and only from Remove, BEFORE the
+   * helper is moved to the Trash: tccutil resolves the id through LaunchServices and refuses one no registered app carries (TF 5.17 N5).
+   */
+  resetPermissions(bundleId: string): Promise<void>;
 }
 
 export interface HelperInstallPlan {
@@ -113,6 +120,8 @@ export interface HelperInstallerOptions {
   home: string;
   /** process.getuid(); injectable for tests. */
   uid?: number;
+  /** The device a path is on (statSync, links followed): ~/Applications must be on its home's. Injectable for tests. */
+  deviceOf?: (p: string) => number;
   log?: (line: string) => void;
 }
 
@@ -128,7 +137,9 @@ export const installMessages = {
     `${dir} is a symbolic link. MuxCode installs the helper only into a real folder: replace the link with a folder, then try again.`,
   applicationsNotFolder: (dir: string) => `${dir} isn't a folder, so MuxCode can't install the helper there.`,
   applicationsNotYours: (dir: string) =>
-    `${dir} belongs to another user or anyone can change it, so MuxCode won't install the helper there.`,
+    `${dir} belongs to another user or other users can change it, so MuxCode won't install the helper there.`,
+  applicationsOtherVolume: (dir: string) =>
+    `${dir} is on a different disk from your home folder, so MuxCode won't install the helper there: make it an ordinary folder in your home, then try again.`,
   destinationLink: (where: string) =>
     `${where} is a symbolic link. MuxCode won't install through it or open it: remove the link, then try again.`,
   foreign: (where: string) =>
@@ -146,6 +157,11 @@ export function tildePath(p: string, home: string): string {
   if (h && (p === h || p.startsWith(`${h}/`))) return `~${p.slice(h.length)}`;
   return p;
 }
+
+/** A folder's identity (device and inode): what the install's swap and Remove hold the destination to. */
+interface FileId { dev: number; ino: number }
+const idOf = (st: Stats): FileId => ({ dev: st.dev, ino: st.ino });
+const sameFile = (st: Stats | undefined, id: FileId | undefined): boolean => !!st && !!id && st.dev === id.dev && st.ino === id.ino;
 
 function lstatOrUndefined(p: string): Stats | undefined {
   try {
@@ -213,24 +229,45 @@ export class HelperInstaller {
 
   /** What is at the destination now, against this MuxCode's payload. Never changes anything. */
   async check(): Promise<InstallCheck> {
+    return (await this.inspect()).check;
+  }
+
+  /**
+   * check(), and for a copy of ours (current or stale) the identity of the folder it verified. A destination that changed while its
+   * signature was being read (an install of this MuxCode swapping it, say) is looked at again; one that keeps changing is not proven ours.
+   */
+  private async inspect(): Promise<{ check: InstallCheck; id?: FileId }> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const found = await this.inspectOnce();
+      if (found) return found;
+    }
+    return { check: { state: 'foreign', message: installMessages.foreign(this.where) } };
+  }
+
+  /** One look at the destination; undefined when it changed under the look. */
+  private async inspectOnce(): Promise<{ check: InstallCheck; id?: FileId } | undefined> {
     const dir = lstatOrUndefined(this.o.plan.installDir);
-    if (!dir) return { state: 'missing' };
+    if (!dir) return { check: { state: 'missing' } };
     const dirProblem = this.dirProblem(dir);
-    if (dirProblem) return { state: 'blocked', message: dirProblem };
+    if (dirProblem) return { check: { state: 'blocked', message: dirProblem } };
     const dest = lstatOrUndefined(this.path);
-    if (!dest) return { state: 'missing' };
-    if (dest.isSymbolicLink()) return { state: 'blocked', message: installMessages.destinationLink(this.where) };
-    if (!dest.isDirectory()) return { state: 'foreign', message: installMessages.foreign(this.where) };
+    if (!dest) return { check: { state: 'missing' } };
+    if (dest.isSymbolicLink()) return { check: { state: 'blocked', message: installMessages.destinationLink(this.where) } };
+    if (!dest.isDirectory()) return { check: { state: 'foreign', message: installMessages.foreign(this.where) } };
     const team = await this.o.deps.ownTeam();
-    if (!team || !TEAM.test(team)) return { state: 'blocked', message: NO_TEAM_INSTALL_MESSAGE };
-    if (!(await this.o.deps.signedBy(this.path, this.o.bundleId, team))) return { state: 'foreign', message: installMessages.foreign(this.where) };
+    if (!team || !TEAM.test(team)) return { check: { state: 'blocked', message: NO_TEAM_INSTALL_MESSAGE } };
+    if (!(await this.o.deps.signedBy(this.path, this.o.bundleId, team))) {
+      return { check: { state: 'foreign', message: installMessages.foreign(this.where) } };
+    }
     const facts = await this.o.deps.describe(this.path);
+    // The folder the signature was read from must still be the one looked at first: one swapped in meanwhile is not proven ours.
+    if (!sameFile(lstatOrUndefined(this.path), idOf(dest))) return undefined;
     const manifest = this.manifestOrUndefined();
     const cdhash = facts?.cdhash?.toLowerCase();
     if (manifest && facts && cdhash === manifest.cdhash && facts.runtime && facts.identifier === this.o.bundleId && facts.version === this.o.appVersion) {
-      return { state: 'current', cdhash, version: facts.version };
+      return { check: { state: 'current', cdhash, version: facts.version }, id: idOf(dest) };
     }
-    return { state: 'stale', ...(facts?.version ? { version: facts.version } : {}) };
+    return { check: { state: 'stale', ...(facts?.version ? { version: facts.version } : {}) }, id: idOf(dest) };
   }
 
   /**
@@ -247,12 +284,15 @@ export class HelperInstaller {
     if (!team || !TEAM.test(team)) throw new InstallError(NO_TEAM_INSTALL_MESSAGE);
 
     this.prepareInstallDir();
-    const before = await this.check();
+    const inspected = await this.inspect();
+    const before = inspected.check;
     if (before.state === 'current') return before;
     if (before.state === 'foreign' || before.state === 'blocked') throw new InstallError(before.message);
     this.removeLeftovers();
 
     const temp = mkdtempSync(path.join(this.o.plan.installDir, INSTALL_TEMP_PREFIX));
+    /** Set when something not proven ours sits in the temporary folder and could not be put back: that folder is then kept. */
+    let keepTemp = false;
     try {
       await this.o.deps.extract(path.join(this.o.plan.payloadDir, PAYLOAD_ZIP), temp);
       const entries = readdirSync(temp);
@@ -264,14 +304,25 @@ export class HelperInstaller {
       const why = await this.problemWith(extracted, team, manifest);
       if (why) throw new InstallError(installMessages.payload(why));
 
-      // The swap. The destination is looked at again right before it: never a link, and still what the check above found.
+      // The swap. The destination is looked at again right before it: never a link, and still the very folder the check above proved
+      // ours (a stale copy) — verifying the payload takes seconds, and whatever another process put there meanwhile is not ours.
       const dest = lstatOrUndefined(this.path);
       let aside: string | undefined;
       if (dest) {
         if (dest.isSymbolicLink()) throw new InstallError(installMessages.destinationLink(this.where));
-        if (before.state !== 'stale' || !dest.isDirectory()) throw new InstallError(installMessages.foreign(this.where));
+        if (before.state !== 'stale' || !dest.isDirectory() || !sameFile(dest, inspected.id)) throw new InstallError(installMessages.foreign(this.where));
         aside = path.join(temp, `replaced-${this.o.appName}`);
         renameSync(this.path, aside);
+        // rename(2) moves whatever is at the path at that instant: what moved must still be that folder. If not, it goes back untouched.
+        if (!sameFile(lstatOrUndefined(aside), inspected.id)) {
+          try {
+            renameSync(aside, this.path);
+          } catch {
+            keepTemp = true;
+            this.o.log?.(`[computer helper] something replaced ${this.where} during the install and could not be put back`);
+          }
+          throw new InstallError(installMessages.foreign(this.where));
+        }
       }
       try {
         renameSync(extracted, this.path);
@@ -280,17 +331,21 @@ export class HelperInstaller {
           try {
             renameSync(aside, this.path);
           } catch {
-            // the old copy stays in the temporary folder; the next install removes it
+            // The old copy (ours: same folder as checked) goes with the temporary folder; the destination is empty, and setup installs
+            // the helper again.
           }
         }
         throw e;
       }
+      // Only what is still provably ours is deleted with the temporary folder: a copy that no longer verifies is kept for the owner.
+      if (aside && !(await this.o.deps.signedBy(aside, this.o.bundleId, team))) keepTemp = true;
       this.o.log?.(`[computer helper] installed ${manifest.version} at ${this.where}${aside ? ' (replaced an older copy)' : ''}`);
     } catch (e) {
       if (e instanceof InstallError) throw e;
       throw new InstallError(`MuxCode couldn't install the helper at ${this.where}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
-      this.removeQuietly(temp);
+      if (keepTemp) this.keepAside(temp);
+      else this.removeQuietly(temp);
     }
     const after = await this.check();
     if (after.state !== 'current') throw new InstallError(installMessages.changed(this.where, 'it changed while it was installed'));
@@ -320,38 +375,54 @@ export class HelperInstaller {
   }
 
   /**
-   * Remove the helper (Settings): moves our own helper to the Trash, then clears its Screen Recording entry (`tccutil reset
-   * ScreenCapture app.muxcode.computer`: the helper's own id, never MuxCode's). Refuses — touching nothing — when what is there is
-   * not provably ours. 'missing': nothing was there to move (the entry is still cleared).
+   * Remove the helper (Settings): clears every permission macOS gave the helper (`tccutil reset All app.muxcode.computer`: the helper's
+   * own id, never MuxCode's), then moves our own helper to the Trash. Refuses — touching nothing — when what is there is not provably
+   * ours. 'missing': nothing was there to move (the permissions are still cleared). `tccReset` false: tccutil failed, and the owner
+   * has to take the helper off System Settings' lists by hand.
    */
   async remove(): Promise<{ removed: boolean; tccReset: boolean }> {
-    const found = await this.check();
+    const { check: found, id } = await this.inspect();
     if (found.state === 'foreign' || found.state === 'blocked') throw new InstallError(found.message);
+    // The permissions first, while the helper is still where LaunchServices registered it: tccutil resolves the id through
+    // LaunchServices and refuses one no registered app carries (TF 5.17 N5), which a helper already in the Trash may no longer be.
+    let tccReset = false;
+    try {
+      await this.o.deps.resetPermissions(this.o.bundleId);
+      tccReset = true;
+    } catch (e) {
+      this.o.log?.(`[computer helper] tccutil reset failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
     let removed = false;
     if (found.state === 'current' || found.state === 'stale') {
+      // Still the very folder the check proved ours: one swapped in since is not ours to trash.
+      if (!sameFile(lstatOrUndefined(this.path), id)) throw new InstallError(installMessages.foreign(this.where));
       await this.o.deps.trash(this.path);
       if (lstatOrUndefined(this.path)) throw new InstallError(`MuxCode couldn't move ${this.where} to the Trash.`);
       removed = true;
       this.o.log?.(`[computer helper] moved ${this.where} to the Trash`);
-    }
-    let tccReset = false;
-    try {
-      await this.o.deps.resetScreenRecording(this.o.bundleId);
-      tccReset = true;
-    } catch (e) {
-      this.o.log?.(`[computer helper] tccutil reset failed: ${e instanceof Error ? e.message : String(e)}`);
     }
     return { removed, tccReset };
   }
 
   // ------------------------------------------------------------------------------------------ internals
 
-  /** Why ~/Applications can't be used, or undefined. Never follows a link. */
+  /**
+   * Why ~/Applications can't be used, or undefined. Never follows a link. Writable by its group counts as writable by others: every
+   * local user of a Mac is in `staff`. Another volume than the home folder's is refused too: such a disk can be changed away from this
+   * Mac, and one mounted ignoring ownership reports every file as this user's, which would void the owner check.
+   */
   private dirProblem(st: Stats): string | undefined {
     if (st.isSymbolicLink()) return installMessages.applicationsLink(this.dirShown);
     if (!st.isDirectory()) return installMessages.applicationsNotFolder(this.dirShown);
     const uid = this.o.uid ?? process.getuid?.();
-    if ((uid !== undefined && st.uid !== uid) || (st.mode & 0o002) !== 0) return installMessages.applicationsNotYours(this.dirShown);
+    if ((uid !== undefined && st.uid !== uid) || (st.mode & 0o022) !== 0) return installMessages.applicationsNotYours(this.dirShown);
+    let homeDev: number | undefined;
+    try {
+      homeDev = (this.o.deviceOf ?? ((p: string) => statSync(p).dev))(path.dirname(this.o.plan.installDir));
+    } catch {
+      homeDev = undefined;
+    }
+    if (homeDev === undefined || homeDev !== st.dev) return installMessages.applicationsOtherVolume(this.dirShown);
     return undefined;
   }
 
@@ -394,6 +465,20 @@ export class HelperInstaller {
     }
     for (const name of names) {
       if (name.startsWith(INSTALL_TEMP_PREFIX)) this.removeQuietly(path.join(this.o.plan.installDir, name));
+    }
+  }
+
+  /**
+   * The temporary folder holds something that is not ours and could not be put back (a race with another process): it is renamed out of
+   * the leftovers' name, so no later install removes it, and left for the owner.
+   */
+  private keepAside(temp: string): void {
+    const kept = path.join(this.o.plan.installDir, `MuxCode Computer Helper (kept ${path.basename(temp).slice(INSTALL_TEMP_PREFIX.length)})`);
+    try {
+      renameSync(temp, kept);
+      this.o.log?.(`[computer helper] what replaced ${this.where} during the install is kept in ${tildePath(kept, this.o.home)}`);
+    } catch (e) {
+      this.o.log?.(`[computer helper] couldn't keep ${tildePath(temp, this.o.home)} aside: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

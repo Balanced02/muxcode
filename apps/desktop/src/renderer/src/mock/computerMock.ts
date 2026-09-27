@@ -261,7 +261,7 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
     removeHelper: () => {
       for (const [id] of ctx.data.live) stopOne(id, 'Settings');
       ctx.data.settings = { ...ctx.data.settings, computerControl: false, computerSetupDone: false };
-      d.audit.unshift({ ts: ctx.now(), outcome: 'done', detail: 'the helper was moved to the Trash; its Screen Recording entry was cleared' });
+      d.audit.unshift({ ts: ctx.now(), outcome: 'done', detail: 'the helper was moved to the Trash; its permissions were cleared' });
       setState({ enabled: false, setupDone: false, helper: { phase: 'off', ...place, install: 'missing' }, screenRecording: 'unknown', accessibility: 'unknown', fuses: 'unknown', lock: undefined });
       return ctx.reply(d.state);
     },

@@ -97,7 +97,7 @@ describe('reading a real signature', () => {
 
   it('never runs tccutil for anything but the helper’s own id', async () => {
     for (const id of ['app.muxcode', 'app.muxcode.computer.dev', 'com.example.app']) {
-      await expect(deps().resetScreenRecording(id)).rejects.toThrow(/only ever run for the computer helper/);
+      await expect(deps().resetPermissions(id)).rejects.toThrow(/only ever run for the computer helper/);
     }
   });
 });

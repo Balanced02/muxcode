@@ -108,7 +108,7 @@ describe('Settings › Computer control', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.textContent).toContain('Remove MuxCode Computer Helper?');
     expect(dialog.textContent).toContain('Quits the helper and moves ~/Applications/MuxCode Computer Helper.app to the Trash.');
-    expect(dialog.textContent).toContain('Clears its Screen Recording permission — the helper’s only; MuxCode’s own entry is never touched.');
+    expect(dialog.textContent).toContain('Clears the permissions you gave it — Screen Recording, and Accessibility or Input Monitoring if you gave them. The helper’s only; MuxCode’s own are never touched.');
     expect(remove).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.click(screen.getByTestId('computer-remove-helper-confirm'));
@@ -116,7 +116,9 @@ describe('Settings › Computer control', () => {
     expect(remove).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenCalledWith({ computerControl: false, computerSetupDone: false });
     await waitFor(() => expect(screen.getByTestId('computer-helper-removed').textContent)
-      .toContain('Privacy & Security › Screen & System Audio Recording, select MuxCode Computer Helper, then click −'));
+      .toContain('Privacy & Security › Screen & System Audio Recording, Accessibility or Input Monitoring: select MuxCode Computer Helper, then click −'));
+    // It never claims the permissions are gone: when tccutil fails, main's notice says so.
+    expect(screen.getByTestId('computer-helper-removed').textContent).not.toMatch(/was cleared/);
     expect(screen.getByTestId('computer-helper-location').getAttribute('data-install')).toBe('missing');
     expect(screen.queryByTestId('computer-remove-helper')).toBeNull();
   });

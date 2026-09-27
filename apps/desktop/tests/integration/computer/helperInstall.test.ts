@@ -2,14 +2,14 @@
 // MuxCode.app, because macOS names the OUTER app in a nested app's prompts (measured 2026-09-27). HelperInstaller over a temp home — never
 // the real ~/Applications — with the real ditto extracting a real zip, and the test double of codesign (installerDeps.ts
 // fakeInstallerDeps: a bundle's "signature" is its Contents/fake-code.json). Every refusal is checked for what it leaves behind.
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HelperInstaller, INSTALL_TEMP_PREFIX, InstallError, installMessages, NO_TEAM_INSTALL_MESSAGE, readManifest, tildePath, type InstallerDeps,
 } from '../../../src/main/computer/helperInstall';
-import { fakeInstallerDeps, TCC_RESETTABLE } from '../../../src/main/computer/installerDeps';
+import { fakeInstallerDeps, TCC_RESETTABLE, tccResetArgs } from '../../../src/main/computer/installerDeps';
 import { cdhashOf, FAKE_TEAM, HELPER_APP, makeFakePayload, writeFakeBundle } from '../../fixtures/fake-helper-payload.mjs';
 
 let root: string;
@@ -33,17 +33,18 @@ function deps(over: Partial<InstallerDeps> = {}): InstallerDeps {
   });
   return {
     ...base,
-    resetScreenRecording: async (id) => {
+    resetPermissions: async (id) => {
       if (!TCC_RESETTABLE.has(id)) throw new Error(`not for ${id}`);
-      tcc.push(['reset', 'ScreenCapture', id]);   // recorded, never run: a test must not touch the Mac's privacy database
+      tcc.push(tccResetArgs(id));   // recorded, never run: a test must not touch the Mac's privacy database
     },
     ...over,
   };
 }
 
-function installer(over: Partial<InstallerDeps> = {}, appVersion = '0.1.0'): HelperInstaller {
+function installer(over: Partial<InstallerDeps> = {}, appVersion = '0.1.0', deviceOf?: (p: string) => number): HelperInstaller {
   return new HelperInstaller({
     plan: { payloadDir, installDir, signing: 'fake' }, bundleId: 'app.muxcode.computer', appName: HELPER_APP, appVersion, deps: deps(over), home,
+    ...(deviceOf ? { deviceOf } : {}),
   });
 }
 
@@ -236,6 +237,29 @@ describe('install', () => {
     expect(existsSync(dest)).toBe(false);
   });
 
+  it('refuses a ~/Applications its group can change: every local user of a Mac is in staff', async () => {
+    makeFakePayload(payloadDir);
+    mkdirSync(installDir);
+    chmodSync(installDir, 0o775);
+    expect(await installer().check()).toEqual({ state: 'blocked', message: installMessages.applicationsNotYours('~/Applications') });
+    expect(await refusal(installer().install())).toBe(installMessages.applicationsNotYours('~/Applications'));
+    expect(existsSync(dest)).toBe(false);
+    expect(leftovers()).toEqual([]);
+  });
+
+  it('refuses a ~/Applications on another disk than the home folder, and writes nothing there', async () => {
+    makeFakePayload(payloadDir);
+    mkdirSync(installDir);
+    const real = lstatSync(installDir).dev;
+    const elsewhere = (p: string) => (p === home ? real + 1 : real);   // the home is on one volume, ~/Applications on another
+    expect(await installer({}, '0.1.0', elsewhere).check()).toEqual({ state: 'blocked', message: installMessages.applicationsOtherVolume('~/Applications') });
+    expect(await refusal(installer({}, '0.1.0', elsewhere).install())).toBe(installMessages.applicationsOtherVolume('~/Applications'));
+    expect(await refusal(installer({}, '0.1.0', elsewhere).verifyForLaunch())).toBe(installMessages.applicationsOtherVolume('~/Applications'));
+    expect(readdirSync(installDir)).toEqual([]);
+    // The same volume as the home folder is fine.
+    expect((await installer({}, '0.1.0', () => real).install()).state).toBe('current');
+  });
+
   it('refuses a ~/Applications that belongs to someone else', async () => {
     makeFakePayload(payloadDir);
     mkdirSync(installDir);
@@ -310,6 +334,43 @@ describe('install', () => {
       expect(fakeCodeAt(dest)).toMatchObject({ version: '0.0.9' });
     });
 
+    it('a different app dropped at the destination while the payload was being verified is put back untouched, never deleted', async () => {
+      makeFakePayload(payloadDir);
+      mkdirSync(installDir);
+      writeFakeBundle(dest, { version: '0.0.9', cdhash: cdhashOf('helper 0.0.9') });   // a stale copy of ours: the check says 'stale'
+      const real = deps();
+      const extract = async (zip: string, into: string) => {
+        await real.extract(zip, into);
+        // Meanwhile another process moves our stale copy away and puts its own app at the same path.
+        renameSync(dest, path.join(root, 'moved-away.app'));
+        writeFakeBundle(dest, { identifier: 'com.example.other', team: 'ZZZZZ99999' });
+        writeFileSync(path.join(dest, 'Contents', 'their-data'), 'not ours');
+      };
+      expect(await refusal(installer({ extract }).install())).toBe(installMessages.foreign(WHERE));
+      expect(fakeCodeAt(dest)).toMatchObject({ identifier: 'com.example.other' });
+      expect(readFileSync(path.join(dest, 'Contents', 'their-data'), 'utf8')).toBe('not ours');
+      expect(leftovers()).toEqual([]);
+    });
+
+    it('a replaced copy that no longer proves ours is kept aside for the owner, never deleted', async () => {
+      makeFakePayload(payloadDir);
+      mkdirSync(installDir);
+      writeFakeBundle(dest, { version: '0.0.9', cdhash: cdhashOf('helper 0.0.9') });
+      writeFileSync(path.join(dest, 'Contents', 'old-marker'), 'from 0.0.9');
+      const real = deps();
+      // The old copy verifies as ours when it is checked, and not once it has been moved aside (it changed in between).
+      const signedBy: InstallerDeps['signedBy'] = async (bundle, id, team) => !bundle.includes('replaced-') && real.signedBy(bundle, id, team);
+      expect((await installer({ signedBy }).install()).state).toBe('current');
+      const kept = leftovers();
+      expect(kept).toHaveLength(1);
+      expect(kept[0]).toMatch(/^MuxCode Computer Helper \(kept .+\)$/);
+      expect(readFileSync(path.join(installDir, kept[0], `replaced-${HELPER_APP}`, 'Contents', 'old-marker'), 'utf8')).toBe('from 0.0.9');
+      // A later install does not take it for its own leftovers.
+      writeFakeBundle(dest, { version: '0.0.8', cdhash: cdhashOf('helper 0.0.8') });
+      expect((await installer().install()).state).toBe('current');
+      expect(leftovers()).toEqual(kept);
+    });
+
     it('what a crash left behind (a temporary folder with half an app) is removed by the next install', async () => {
       makeFakePayload(payloadDir);
       mkdirSync(installDir);
@@ -325,6 +386,41 @@ describe('install', () => {
       expect(leftovers()).toEqual([]);
       expect(readFileSync(path.join(outside, 'keep'), 'utf8')).toBe('mine');   // the link was removed, never followed
     });
+  });
+});
+
+describe('check: a destination that changes while it is read', () => {
+  it('is looked at again: this MuxCode’s own swap in between is not taken for a stranger', async () => {
+    makeFakePayload(payloadDir);
+    mkdirSync(installDir);
+    writeFakeBundle(dest, { version: '0.0.9', cdhash: cdhashOf('helper 0.0.9') });
+    const real = deps();
+    let swapped = false;
+    const signedBy: InstallerDeps['signedBy'] = async (bundle, id, team) => {
+      const ok = await real.signedBy(bundle, id, team);
+      if (!swapped) {
+        swapped = true;   // the copy is replaced by a whole new folder right after its signature was read
+        renameSync(dest, path.join(root, 'old.app'));
+        writeFakeBundle(dest);
+      }
+      return ok;
+    };
+    expect((await installer({ signedBy }).check()).state).toBe('current');
+  });
+
+  it('one that keeps changing is not proven ours', async () => {
+    makeFakePayload(payloadDir);
+    mkdirSync(installDir);
+    writeFakeBundle(dest);
+    const real = deps();
+    let n = 0;
+    const signedBy: InstallerDeps['signedBy'] = async (bundle, id, team) => {
+      const ok = await real.signedBy(bundle, id, team);
+      renameSync(dest, path.join(root, `gone-${n++}.app`));
+      writeFakeBundle(dest);
+      return ok;
+    };
+    expect(await installer({ signedBy }).check()).toEqual({ state: 'foreign', message: installMessages.foreign(WHERE) });
   });
 });
 
@@ -360,14 +456,49 @@ describe('verifyForLaunch: before every launch', () => {
 });
 
 describe('remove', () => {
-  it('moves our helper to the Trash and clears the helper’s own Screen Recording entry — never MuxCode’s', async () => {
+  it('clears every permission the helper was given — its own id, never MuxCode’s — then moves it to the Trash', async () => {
     makeFakePayload(payloadDir);
     await installer().install();
     expect(await installer().remove()).toEqual({ removed: true, tccReset: true });
     expect(trashed).toEqual([dest]);
     expect(existsSync(dest)).toBe(false);
-    expect(tcc).toEqual([['reset', 'ScreenCapture', 'app.muxcode.computer']]);
+    // All services (Screen Recording, and Accessibility / Input Monitoring if the owner gave them): each is held against the helper's
+    // identifier + team, so one left behind would come back with the next install.
+    expect(tcc).toEqual([['reset', 'All', 'app.muxcode.computer']]);
     expect((await installer().check()).state).toBe('missing');
+  });
+
+  it('clears the permissions BEFORE the Trash: tccutil resolves the id through LaunchServices, which a trashed helper may no longer be', async () => {
+    makeFakePayload(payloadDir);
+    await installer().install();
+    const order: string[] = [];
+    const r = await installer({
+      resetPermissions: async (id) => {
+        order.push(existsSync(dest) ? 'tccutil (installed)' : 'tccutil (already gone)');
+        tcc.push(tccResetArgs(id));
+      },
+      trash: async (p) => {
+        order.push('trash');
+        rmSync(p, { recursive: true, force: true });
+      },
+    }).remove();
+    expect(r).toEqual({ removed: true, tccReset: true });
+    expect(order).toEqual(['tccutil (installed)', 'trash']);
+  });
+
+  it('never trashes an app that took the helper’s place after it was checked', async () => {
+    makeFakePayload(payloadDir);
+    await installer().install();
+    const r = installer({
+      resetPermissions: async () => {
+        // Between the check and the Trash, another process swaps in an app of its own.
+        renameSync(dest, path.join(root, 'ours-moved.app'));
+        writeFakeBundle(dest, { identifier: 'com.example.other', team: 'ZZZZZ99999' });
+      },
+    }).remove();
+    expect(await refusal(r)).toBe(installMessages.foreign(WHERE));
+    expect(trashed).toEqual([]);
+    expect(fakeCodeAt(dest)).toMatchObject({ identifier: 'com.example.other' });
   });
 
   it('removes a stale copy of ours too', async () => {
@@ -387,15 +518,17 @@ describe('remove', () => {
   it('the tccutil step refuses every id but the helper’s', async () => {
     const real = fakeInstallerDeps({ team: FAKE_TEAM, env: () => ({}), trash: async () => undefined });
     for (const id of ['app.muxcode', 'app.muxcode.computer.dev', 'com.apple.Terminal', 'app.muxcode.computer ']) {
-      await expect(real.resetScreenRecording(id)).rejects.toThrow(/only ever run for the computer helper/);
+      await expect(real.resetPermissions(id)).rejects.toThrow(/only ever run for the computer helper/);
     }
     expect([...TCC_RESETTABLE]).toEqual(['app.muxcode.computer']);
+    expect(tccResetArgs('app.muxcode.computer')).toEqual(['reset', 'All', 'app.muxcode.computer']);
   });
 
-  it('a failed tccutil still removes the helper, and says the entry was not cleared', async () => {
+  it('a failed tccutil still removes the helper, and says the permissions were not cleared', async () => {
     makeFakePayload(payloadDir);
     await installer().install();
-    const r = await installer({ resetScreenRecording: async () => { throw new Error('tccd said no'); } }).remove();
+    const r = await installer({ resetPermissions: async () => { throw new Error('No such bundle identifier (-10814)'); } }).remove();
     expect(r).toEqual({ removed: true, tccReset: false });
+    expect(existsSync(dest)).toBe(false);
   });
 });

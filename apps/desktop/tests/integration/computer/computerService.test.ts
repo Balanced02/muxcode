@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ComputerService, NOTHING_TO_REMOVE_MESSAGE, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
+import { ComputerService, NOTHING_TO_REMOVE_MESSAGE, PERMISSIONS_NOT_CLEARED_MESSAGE, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { HelperClient } from '../../../src/main/computer/HelperClient';
 import { DEV_HELPER_MISSING_MESSAGE, type HelperSelection } from '../../../src/main/computer/helperPaths';
 import { INSPECTOR_OPENED_NOTICE } from '../../../src/main/computer/inspectorWatch';
@@ -164,7 +164,7 @@ describe('where the helper runs: installed in ~/Applications, never inside MuxCo
         rmSync(p, { recursive: true, force: true });
       },
     }),
-    resetScreenRecording: async (id) => {
+    resetPermissions: async (id) => {
       tcc.push(id);
     },
   });
@@ -245,6 +245,49 @@ describe('where the helper runs: installed in ~/Applications, never inside MuxCo
     // Removed means removed: nothing installs it again but setup.
     expect((await s.startHelper()).helper).toMatchObject({ phase: 'error', error: installMessages.notInstalled(WHERE) });
     expect(existsSync(dest)).toBe(false);
+  });
+
+  it('Remove with a tccutil that fails: the helper still goes, and a notice says how to take its permissions off by hand', async () => {
+    makeFakePayload(payloadDir);
+    const notice = vi.fn();
+    const audit: { detail?: string }[] = [];
+    const failing = (): InstallerDeps => ({ ...installDeps(), resetPermissions: async () => { throw new Error('No such bundle identifier (-10814)'); } });
+    const s = svc({ installDeps: failing, notice, audit: { append: (e: { detail?: string }) => void audit.push(e) } as unknown as ComputerServiceOptions['audit'] });
+    await s.installHelper();
+    const state = await s.removeHelper();
+    expect(state.helper.install).toBe('missing');
+    expect(existsSync(dest)).toBe(false);
+    expect(notice).toHaveBeenCalledWith(PERMISSIONS_NOT_CLEARED_MESSAGE);
+    expect(audit.at(-1)?.detail).toBe('the helper was moved to the Trash; its permissions could not be cleared');
+    // With a tccutil that works, no notice.
+    const quiet = vi.fn();
+    const s2 = svc({ notice: quiet });
+    await s2.installHelper();
+    await s2.removeHelper();
+    expect(existsSync(dest)).toBe(false);
+    expect(tcc).toEqual(['app.muxcode.computer']);
+    expect(quiet).not.toHaveBeenCalled();
+  });
+
+  it('Remove during an install waits for it, so the install cannot put the helper back afterwards', async () => {
+    makeFakePayload(payloadDir);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let extracting = false;
+    const slow = (): InstallerDeps => {
+      const d = installDeps();
+      return { ...d, extract: async (zip, into) => { extracting = true; await gate; await d.extract(zip, into); } };
+    };
+    const s = svc({ installDeps: slow });
+    const installing = s.installHelper();
+    await waitFor(() => extracting, 'the install to be extracting');
+    const removing = s.removeHelper();
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    await removing;
+    await installing;
+    expect(existsSync(dest)).toBe(false);
+    expect((await s.stateNow()).helper.install).toBe('missing');
   });
 
   it('a helper that runs in place (dev, the plain test helper) has nothing to remove', async () => {

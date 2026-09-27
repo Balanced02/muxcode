@@ -361,7 +361,8 @@ export type HelperPhase = 'off' | 'starting' | 'ready' | 'error';
 /**
  * The installed release helper against this MuxCode's payload (ARCHITECTURE §5.21): `missing`; `current`; `stale` (another version:
  * main replaces it when it next starts the helper); `foreign` (something not signed by MuxCode's developer is at its path: main never
- * replaces, opens or removes it); `blocked` (a symbolic link at its path or ~/Applications, or a build that can't verify signatures).
+ * replaces, opens or removes it); `blocked` (a symbolic link at its path or ~/Applications, a ~/Applications other users can change or
+ * on another volume than the home folder, or a build that can't verify signatures).
  */
 export type HelperInstallState = 'missing' | 'current' | 'stale' | 'foreign' | 'blocked';
 export interface ComputerState {

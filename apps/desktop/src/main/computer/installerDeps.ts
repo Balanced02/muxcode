@@ -10,6 +10,12 @@
 // with MUXCODE_HOME set: helperPaths.ts). A bundle's "signature" is its Contents/fake-code.json ({identifier, team, runtime, cdhash,
 // valid, version}); extraction is the real ditto; tccutil is RECORDED in FAKE_HELPER_LOG, never run — a test must never change the
 // Mac's privacy database.
+//
+// tccutil: `tccutil reset All <the helper's id>` — every service (Screen Recording, and Accessibility or Input Monitoring if the owner
+// gave the helper those), for that one id. A grant is held against the helper's designated requirement (identifier + team), so one
+// Remove left behind would silently come back with the next install — or with any copy of the helper this team ever signed. tccutil
+// resolves the id through LaunchServices and exits 64 (OSStatus -10814) for an id no registered app carries (TF 5.17 N5), so Remove
+// runs it while the helper is still installed.
 
 import { execFile } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -21,6 +27,9 @@ const IDENTIFIER = /^[A-Za-z0-9.-]{1,255}$/;
 
 /** The only bundle ids tccutil is ever run for: the release helper's (never MuxCode's). */
 export const TCC_RESETTABLE: ReadonlySet<string> = new Set(['app.muxcode.computer']);
+
+/** tccutil's arguments for Remove: every service, for the one id (TCC_RESETTABLE). */
+export const tccResetArgs = (bundleId: string): string[] => ['reset', 'All', bundleId];
 
 function run(file: string, args: string[], env: Record<string, string>, timeout = 30_000): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
@@ -88,9 +97,9 @@ export function codesignInstallerDeps(o: CodesignDepsOptions): InstallerDeps {
       if (r.code !== 0) throw new Error(`ditto could not unpack the helper (${r.stderr.trim() || r.code})`);
     },
     trash: (p) => o.trash(p),
-    async resetScreenRecording(bundleId) {
+    async resetPermissions(bundleId) {
       if (!TCC_RESETTABLE.has(bundleId)) throw new Error(`tccutil is only ever run for the computer helper, not ${bundleId}`);
-      const r = await run('/usr/bin/tccutil', ['reset', 'ScreenCapture', bundleId], o.env());
+      const r = await run('/usr/bin/tccutil', tccResetArgs(bundleId), o.env());
       if (r.code !== 0) throw new Error(`tccutil reset failed (${r.stderr.trim() || r.code})`);
     },
   };
@@ -138,9 +147,9 @@ export function fakeInstallerDeps(o: FakeDepsOptions): InstallerDeps {
     ownTeam: async () => o.team,
     extract: (zip, into) => real.extract(zip, into),
     trash: (p) => o.trash(p),
-    async resetScreenRecording(bundleId) {
+    async resetPermissions(bundleId) {
       if (!TCC_RESETTABLE.has(bundleId)) throw new Error(`tccutil is only ever run for the computer helper, not ${bundleId}`);
-      if (o.logFile) appendFileSync(o.logFile, `${JSON.stringify({ t: Date.now(), pid: process.pid, event: 'tccutil', args: ['reset', 'ScreenCapture', bundleId] })}\n`);
+      if (o.logFile) appendFileSync(o.logFile, `${JSON.stringify({ t: Date.now(), pid: process.pid, event: 'tccutil', args: tccResetArgs(bundleId) })}\n`);
     },
   };
 }

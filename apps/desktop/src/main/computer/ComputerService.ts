@@ -63,6 +63,9 @@ export const TCC_POLL_FOR_MS = 120_000;
 /** getState over IPC re-reads the install at most this often (a codesign check; the Settings page asks on every event). */
 export const INSTALL_CHECK_EVERY_MS = 2_000;
 export const NOTHING_TO_REMOVE_MESSAGE = 'This MuxCode runs its computer helper in place (a dev or test build), so there is nothing to remove.';
+/** Remove's notice when tccutil failed: the helper's permissions are still in System Settings, and only the owner can take them off. */
+export const PERMISSIONS_NOT_CLEARED_MESSAGE =
+  "MuxCode couldn't clear the permissions macOS gave MuxCode Computer Helper. In System Settings › Privacy & Security, select it under Screen & System Audio Recording (and under Accessibility or Input Monitoring, if you gave it those), then click −.";
 
 export type StopBy = 'esc' | 'bar' | 'chip' | 'tray' | 'settings' | `phone:${string}`;
 
@@ -370,14 +373,17 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   }
 
   /**
-   * Settings › Remove the helper: stops every session using the Mac, quits the helper, moves our own helper to the Trash and clears its
-   * Screen Recording entry (`tccutil reset ScreenCapture app.muxcode.computer`: the helper's own id, never MuxCode's, and only here);
-   * then computer control is off and not set up. Refuses — touching nothing — when what is at its path is not provably ours.
+   * Settings › Remove the helper: stops every session using the Mac, quits the helper, clears every permission macOS gave it
+   * (`tccutil reset All app.muxcode.computer`: the helper's own id, never MuxCode's, and only here) and moves our own helper to the
+   * Trash; then computer control is off and not set up. Refuses — touching nothing — when what is at its path is not provably ours.
+   * When tccutil fails, a notice says how to take the helper off System Settings' lists by hand.
    */
   async removeHelper(): Promise<ComputerState> {
     const selection = this.o.selection();
     const installer = selection.kind === 'missing' ? undefined : this.installerFor(selection);
     if (!installer) throw new Error(NOTHING_TO_REMOVE_MESSAGE);
+    // An install in flight (an update on start, setup) finishes first, so it cannot put the helper back after it was removed.
+    if (this.installing) await this.installing.catch(() => undefined);
     // Refused before anything is stopped: what is there is not provably ours (remove() checks again right before the Trash).
     const found = await this.refreshInstall(true);
     if (found?.state === 'foreign' || found?.state === 'blocked') throw new InstallError(found.message);
@@ -392,8 +398,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
     this.o.audit?.append({
       outcome: 'done',
-      detail: `${result.removed ? 'the helper was moved to the Trash' : 'the helper was not installed'}${result.tccReset ? '; its Screen Recording entry was cleared' : ''}`,
+      detail: `${result.removed ? 'the helper was moved to the Trash' : 'the helper was not installed'}; ${result.tccReset ? 'its permissions were cleared' : "its permissions could not be cleared"}`,
     });
+    if (!result.tccReset) this.o.notice?.(PERMISSIONS_NOT_CLEARED_MESSAGE);
     this.installFailure = undefined;
     await this.o.setSetup?.({ computerControl: false, computerSetupDone: false });
     await this.refreshInstall(true);

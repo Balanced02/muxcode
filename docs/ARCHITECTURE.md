@@ -1185,7 +1185,7 @@ export interface MuxApi {
     getState(): Promise<ComputerState>;                                 // re-reads the helper's install first (at most every 2 s)
     startHelper(): Promise<ComputerState>;                              // launch the INSTALLED helper (LaunchServices) + connect + verify both ways; a stale copy (another version) is replaced first; a missing one is not installed here
     installHelper(): Promise<ComputerState>;                            // setup step 1: install the helper in ~/Applications from MuxCode's payload (verified, atomic; a current copy is kept), then start it
-    removeHelper(): Promise<ComputerState>;                             // Settings: stop every session using the Mac, quit the helper, move it to the Trash, `tccutil reset ScreenCapture app.muxcode.computer` (its own id only); computer control off and not set up
+    removeHelper(): Promise<ComputerState>;                             // Settings: stop every session using the Mac, quit the helper, `tccutil reset All app.muxcode.computer` (its own id only, before the Trash), move it to the Trash; computer control off and not set up
     restartHelper(): Promise<ComputerState>;                            // quit, then launch again (Screen Recording may need it)
     requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState>;   // the prompt names the helper; the pane opens. Phase B: Screen Recording only
     testCapture(bundleId: string): Promise<ComputerTestCapture>;        // { dataUrl, width, height, app, display: {w, h} }: exactly what Claude would see of one app; never stored
@@ -5067,9 +5067,11 @@ helper will enforce it a second time from Phase B.
 **Installing it** (`helperInstall.ts` `HelperInstaller`, over `installerDeps.ts`; `computer.installHelper` from setup's step 1). The
 designated requirement is identifier + team (a Developer ID's), so a Screen Recording grant survives every reinstall and update.
 1. `~/Applications` (`paths.homeDir()`'s, so MUXCODE_HOME's in tests) is created 0755 when missing. It must be a real folder — a symbolic
-   link is refused, never followed — owned by this user and not writable by everyone.
+   link is refused, never followed — owned by this user, writable by no one else (group-writable counts: every local user of a Mac is
+   in `staff`), and on the same volume as the home folder (a disk mounted there can be changed away from this Mac, and one mounted
+   ignoring ownership reports every file as this user's, which would void the owner check). ACLs are not read.
 2. The destination `~/Applications/MuxCode Computer Helper.app` is classified (`check()`): `missing`; `blocked` (a symbolic link — never
-   followed —, or a MuxCode with no team: an ad-hoc build can tell no helper from another); `foreign` (anything that is not a valid
+   followed —, a ~/Applications step 1 refuses, or a MuxCode with no team: an ad-hoc build can tell no helper from another); `foreign` (anything that is not a valid
    `codesign --verify --strict` signature satisfying `anchor apple generic and identifier "app.muxcode.computer" and certificate
    leaf[subject.OU] = "<MuxCode's own team>"`, a plain file included) — **MuxCode never replaces, opens or trashes it**, and says so:
    "Something that isn't MuxCode's helper is at ~/Applications/MuxCode Computer Helper.app: it isn't signed by MuxCode's developer…";
@@ -5081,7 +5083,12 @@ designated requirement is identifier + team (a Developer ID's), so a Screen Reco
    failure a sentence ("The helper inside this MuxCode didn't pass its checks (it has no hardened runtime), so it wasn't installed.").
 4. Then one `rename(2)` puts it in place; a stale copy of ours is first renamed aside into the temporary folder and put back if the move
    fails. The destination holds the old helper, nothing, or the whole new one — never half an app; the temporary folder goes on every
-   path, and one a crash left is removed by the next install (a link there is unlinked, never followed).
+   path, and one a crash left is removed by the next install (a link there is unlinked, never followed). **Only the folder the check
+   proved ours is ever moved aside**: `check()` binds its verdict to the destination's device + inode (read before and after the
+   signature, looked at again up to three times when it changed meanwhile — an install of this MuxCode swapping it, say), the swap
+   compares that identity before and after the rename and puts back, untouched, anything that took its place while the payload was
+   being verified (refused as `foreign`), and the replaced copy is verified again before it is deleted: one that no longer proves ours
+   is kept, renamed out of the leftovers' name (`MuxCode Computer Helper (kept …)` in ~/Applications), never deleted.
 The service (`ComputerService`): `installHelper()` installs when missing or stale (a current copy is kept) and then starts it;
 `startHelper()` — every other start, sessions included — replaces a **stale** copy by itself (MuxCode was updated: the version or cdhash
 no longer match) but never installs a **missing** one ("MuxCode Computer Helper isn't installed at ~/Applications/…. Run setup again to
@@ -5089,11 +5096,18 @@ install it."), and `foreign`/`blocked` are the helper's error. A running helper 
 removal is written to the audit log. `ComputerState.helper.location` is where it runs (`~/Applications/MuxCode Computer Helper.app`; the
 dev helper's own path) and `helper.install` the state above.
 
-**Removing it** (`computer.removeHelper`, Settings' "Remove the helper…", confirmed first): every session using the Mac is stopped, the
-helper quit, our own helper moved to the Trash (a `foreign`/`blocked` one is refused, untouched), then `tccutil reset ScreenCapture
-app.muxcode.computer` — **only ever the helper's own id** (`TCC_RESETTABLE`; never MuxCode's, never the dev helper's), only here, and in
-a test only recorded, never run — and computer control is switched off and marked not set up. Settings then says how to take the entry
-off System Settings' list (Privacy & Security › Screen & System Audio Recording, select it, −).
+**Removing it** (`computer.removeHelper`, Settings' "Remove the helper…", confirmed first): an install in flight finishes first (so it
+cannot put the helper back), every session using the Mac is stopped, the helper quit, then `tccutil reset All app.muxcode.computer` —
+**only ever the helper's own id** (`TCC_RESETTABLE`, `tccResetArgs`; never MuxCode's, never the dev helper's), only here, and in a test
+only recorded, never run — and then our own helper is moved to the Trash (a `foreign`/`blocked` one is refused, untouched; the folder
+must still be the one the check proved ours), and computer control is switched off and marked not set up. **All** services, because
+every grant (Screen Recording, and Accessibility or Input Monitoring if the owner gave them) is held against the helper's identifier +
+team: one left behind would come back silently with the next install, or with any copy of the helper this team ever signed. **Before**
+the Trash, because tccutil resolves the id through LaunchServices and exits 64 (`-10814`) for an id no registered app carries (TF 5.17
+N5); the installed copy is registered (main launched it from there). When tccutil fails anyway, the helper is still removed, the audit
+says so, and a notice (`PERMISSIONS_NOT_CLEARED_MESSAGE`) tells the owner to take it off System Settings' lists by hand. Settings' note
+after a Remove never claims the permissions are gone: it says MuxCode asked macOS to forget them, and how to remove the entry (Privacy &
+Security › Screen & System Audio Recording, Accessibility or Input Monitoring, select it, −).
 
 **Launch and lifetime.**
 - Main runs `/usr/bin/open -g -j -a <helper path>` — for the release helper the installed copy only, **verified again right before
@@ -5365,8 +5379,10 @@ no-focus-theft scan), `tests/unit/scripts/computerHelperBuild.test.ts` (sign.cjs
 identifier + team, no helper app in `extraFiles`), `tests/integration/computer/helperInstall*.test.ts` (the installer over a temp home:
 extraction; every verification failure — another team, another identifier, no hardened runtime, a broken signature, another version,
 not the manifest's build —; a symbolic link at the destination or at ~/Applications; a different app already there, never touched; a
-stale version replaced; an interrupted install leaving no half app; and, with the real codesign on ad-hoc copies of /usr/bin/true, the
-negative paths a real signature can show), `tests/integration/computer/*` (HelperClient and ComputerService
+stale version replaced; an interrupted install leaving no half app; a stranger dropped at the destination while the payload was being
+verified, or at Remove between the check and the Trash — put back or left, never deleted —; a destination that changes while it is
+read; a group-writable ~/Applications or one on another volume; the tccutil reset (every service, the helper's id) before the Trash;
+and, with the real codesign on ad-hoc copies of /usr/bin/true, the negative paths a real signature can show), `tests/integration/computer/*` (HelperClient and ComputerService
 against the fake over real sockets: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
 helper's own never refusal, outlines, Esc Esc, Stop, setup; and the security review's cases: the system prompt hosts and background
 apps, an app inside a password manager's or an owner-blocked app's bundle, an impostor under a shared bundle id, grants outliving bypass
@@ -5374,7 +5390,7 @@ mode or a rule, Stop racing a call waiting on the helper, a Stop for everyone wh
 host and end to end with the fake CLI's `computer` scenario), `tests/integration/remote/computer.test.ts` (a paired probe: no picture, no
 blob ref, what a phone may and may not do), and the protocol's policy/guard/projection tests. E2E (fake helper, hidden overlays):
 journeys 25 (setup, with the install step into the world's own ~/Applications: something squatting the path refused and left alone, the
-install, the helper's refusal, then Remove — the stubbed Trash, tccutil recorded for the helper's id) and 26 (looking, the card, the
+install, the helper's refusal, then Remove — tccutil recorded for the helper's id, every service, then the stubbed Trash) and 26 (looking, the card, the
 overlay's DOM and window options, the never list, bypass, two accounts at once, Stop),
 and journey 22's second case, which shows the overlays for real (`MUXCODE_COMPUTER_OVERLAY=show`) and checks `lsappinfo front` never
 names MuxCode through viewing and a Stop bar click. `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev Electron against the real dev helper,
@@ -7152,7 +7168,7 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   setup, and replaces a stale copy by itself after an update; main launches only that copy, verified again before every launch, and
   pins the listener to its cdhash; the helper refuses all work when it finds itself inside another app's bundle (`Placement.swift`,
   `hello.standalone`); the helper's old peer rule "the MuxCode.app it sits inside" is gone (why: §5.21); Settings shows where the helper
-  lives and removes it (Trash, and `tccutil reset ScreenCapture app.muxcode.computer` — the helper's own id only); the IPC group gains
+  lives and removes it (`tccutil reset All app.muxcode.computer` — the helper's own id only, before the Trash — then the Trash); the IPC group gains
   `installHelper` and `removeHelper` (15 channels), `ComputerState.helper` gains `location` and `install`. The dev helper was never
   nested (`dist/dev`) and still runs in place.
 - **Tests:** the installer over temp homes with the test double and with real ad-hoc signatures (every refusal and what it leaves

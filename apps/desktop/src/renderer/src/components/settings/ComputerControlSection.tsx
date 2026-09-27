@@ -290,7 +290,7 @@ const INSTALL_TEXT: Readonly<Record<HelperInstallState, string>> = {
   stale: 'An older version. MuxCode replaces it the next time it starts the helper; the permission you gave it stays.',
   missing: 'Not installed. Setup installs it here.',
   foreign: 'Something that isn’t MuxCode’s helper is here. MuxCode won’t replace, open or remove it: check where it came from, and move it to the Trash yourself.',
-  blocked: 'MuxCode can’t use this: it is a symbolic link, or this build can’t check signatures.',
+  blocked: 'MuxCode can’t use this: it or ~/Applications is a symbolic link, other users can change ~/Applications or it is on another disk, or this build can’t check signatures.',
 };
 
 function HelperLocation({ state }: { state: ComputerState }) {
@@ -328,9 +328,9 @@ function HelperLocation({ state }: { state: ComputerState }) {
       </div>
       {removed && install !== 'current' && install !== 'stale' && (
         <p role="status" className="mt-2.5 rounded-[9px] border border-border bg-inset px-3 py-2 text-[11.5px] leading-normal text-text-2" data-testid="computer-helper-removed">
-          The helper is in the Trash, and its Screen Recording permission was cleared. If System Settings still lists it: Privacy &amp;
-          Security › Screen &amp; System Audio Recording, select <b className="font-semibold text-text">MuxCode Computer Helper</b>, then
-          click −. (If you gave it Accessibility, remove it under Accessibility the same way.)
+          The helper is in the Trash, and MuxCode asked macOS to forget the permissions it had. If System Settings still lists it under
+          Privacy &amp; Security › Screen &amp; System Audio Recording, Accessibility or Input Monitoring: select{' '}
+          <b className="font-semibold text-text">MuxCode Computer Helper</b>, then click −.
         </p>
       )}
       <Dialog
@@ -351,7 +351,7 @@ function HelperLocation({ state }: { state: ComputerState }) {
         <ul className="flex list-disc flex-col gap-1.5 px-6 pt-1 pb-2 pl-10 text-[12.5px] leading-normal text-text-2">
           <li>Stops any session using your Mac.</li>
           <li>Quits the helper and moves <code className="font-mono text-[11.5px] text-text">{location}</code> to the Trash.</li>
-          <li>Clears its Screen Recording permission — the helper’s only; MuxCode’s own entry is never touched.</li>
+          <li>Clears the permissions you gave it — Screen Recording, and Accessibility or Input Monitoring if you gave them. The helper’s only; MuxCode’s own are never touched.</li>
           <li>Turns computer control off. Setup installs the helper again.</li>
         </ul>
       </Dialog>

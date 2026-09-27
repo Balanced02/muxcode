@@ -6,8 +6,8 @@
 // (first with something else squatting its path, which is refused and left alone; then with a helper that turns MuxCode away, so the
 // sentence main sends is shown; then the real install and start), Screen Recording given to the HELPER (the fake's world flips it, and
 // both the card and Settings follow without asking again), "Continue with view only", and a test screenshot of exactly one app; Finish
-// turns computer control on. Last, Settings' Remove the helper: it goes to the (stubbed) Trash, its Screen Recording entry is cleared
-// (tccutil RECORDED by main for the helper's own id, never run), and computer control is off and not set up. Every step is shot in dark
+// turns computer control on. Last, Settings' Remove the helper: its permissions are cleared (tccutil RECORDED by main — every service,
+// for the helper's own id — never run), it goes to the (stubbed) Trash, and computer control is off and not set up. Every step is shot in dark
 // and light. Nothing here can show a system prompt: the fake is a node script, and main never asks for Accessibility in this version.
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -153,7 +153,7 @@ test('step 3: a test screenshot of exactly one app, then Finish turns computer c
   await shoot(page, w, '08-settings-on');
 });
 
-test('Settings › Remove the helper: quit, to the Trash, its own Screen Recording entry cleared, and computer control off', async () => {
+test('Settings › Remove the helper: quit, its own permissions cleared, to the Trash, and computer control off', async () => {
   const { page, app } = s;
   await page.getByTestId('computer-remove-helper').click();
   const dialog = page.getByRole('dialog');
@@ -168,9 +168,9 @@ test('Settings › Remove the helper: quit, to the Trash, its own Screen Recordi
   // The Trash (stubbed: it deletes inside the world) got exactly the helper.
   const trashed = await app.evaluate(() => (globalThis as unknown as { __e2e: { trashed: string[] } }).__e2e.trashed);
   expect(trashed).toEqual([w.computer.installed]);
-  // The helper was told to quit, and tccutil was asked — recorded, never run — for the helper's own id only.
+  // The helper was told to quit, and tccutil was asked — recorded, never run — for the helper's own id only, every service.
   expect(computerRequests(w, 'quit').length).toBeGreaterThanOrEqual(1);
-  expect(computerEvents(w, 'tccutil').map((e) => e.args)).toEqual([['reset', 'ScreenCapture', 'app.muxcode.computer']]);
+  expect(computerEvents(w, 'tccutil').map((e) => e.args)).toEqual([['reset', 'All', 'app.muxcode.computer']]);
   // Computer control is off and not set up, in main and on screen.
   await expect.poll(async () => {
     const settings = (await mux<{ settings: { computerControl?: boolean; computerSetupDone?: boolean } }>(page, 'app.getInfo')).settings;
