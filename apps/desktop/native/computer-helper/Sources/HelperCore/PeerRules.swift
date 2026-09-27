@@ -1,10 +1,11 @@
 // Who may talk to whom (docs/ARCHITECTURE.md §5.21, TF 5.17).
 //
 // The helper accepts one peer: MuxCode main. Release: the code requirement `anchor apple generic and identifier "app.muxcode" and
-// certificate leaf[subject.OU] = "<the helper's own team>"`, evaluated on the peer's AUDIT TOKEN (not its pid), plus the peer's main
-// executable being the MuxCode.app that contains this helper, plus an exec-time screen of the peer's argv and env. Dev: the cdhash of
-// the dev Electron binary, written into the dev helper's sealed Info.plist at build time. MuxCode main checks the helper the same way
-// through muxcode-peercheck: identifier "app.muxcode.computer[.dev]" and the same team.
+// certificate leaf[subject.OU] = "<the helper's own team>"`, evaluated on the peer's AUDIT TOKEN (not its pid), plus an exec-time
+// screen of the peer's argv and env, plus (at hello) MuxCode's version being the helper's own. No path rule: the helper lives in
+// ~/Applications, not inside MuxCode.app (Placement.swift, Peer.swift say why). Dev: the cdhash of the dev Electron binary, written into
+// the dev helper's sealed Info.plist at build time. MuxCode main checks the helper the same way through muxcode-peercheck: identifier
+// "app.muxcode.computer[.dev]" and the same team — and, for the installed helper, the path and cdhash it verified.
 //
 // The team is never written anywhere: both sides read their own at runtime and compare.
 

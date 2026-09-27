@@ -7,8 +7,8 @@
 // another listener), the helper binds it again. On a controller's disconnect it releases whatever it holds — the dead-man switch:
 // in Phase B the window watch, the Esc watch, the tcc poll and the overlay list (there is no input to let go of yet).
 //
-// Every method passes the gate first (Handshake.swift: hello first; a helper that is not its own responsible process refuses all but
-// hello and quit). The work of each lives in its own file: Displays, Apps, Windows, Capture (the only capture code), Keys (the only
+// Every method passes the gate first (Handshake.swift: hello first; a helper that is not its own responsible process, or that sits
+// inside another app's bundle, refuses all but hello and quit). The work of each lives in its own file: Displays, Apps, Windows, Capture (the only capture code), Keys (the only
 // event tap), Permissions (the only permission request).
 
 import CoreGraphics
@@ -23,6 +23,8 @@ struct HelperIdentity: Sendable {
   let bundleId: String
   let bundlePath: String
   let responsibleSelf: Bool?
+  /// false when this bundle sits inside another app's bundle (Placement.swift): every method but hello and quit is refused.
+  let standalone: Bool
   let features: [String]
 }
 
@@ -184,7 +186,8 @@ final class Server: @unchecked Sendable {
     queue.async {
       guard self.controller === connection else { return }
       if let (code, message) = gate(method: request.method, helloDone: connection.helloDone,
-                                    responsibleSelf: self.identity.responsibleSelf, features: self.identity.features) {
+                                    responsibleSelf: self.identity.responsibleSelf, standalone: self.identity.standalone,
+                                    features: self.identity.features) {
         connection.send(errorResponse(id: request.id, code: code, message: message))
         return
       }
@@ -196,7 +199,7 @@ final class Server: @unchecked Sendable {
         }
         connection.helloDone = true
         // The tcc poll runs for a controller that said hello, on a helper allowed to work at all.
-        if self.identity.responsibleSelf != false { self.startTccWatch(for: connection) }
+        if self.identity.responsibleSelf != false && self.identity.standalone { self.startTccWatch(for: connection) }
         connection.send(okResponse(id: request.id, result: [
           "protocol": Wire.protocolVersion,
           "helperVersion": self.identity.version,
@@ -204,6 +207,7 @@ final class Server: @unchecked Sendable {
           "pid": Int(getpid()),
           "bundlePath": self.identity.bundlePath,
           "responsibleSelf": self.identity.responsibleSelf.map { $0 as Any } ?? NSNull(),
+          "standalone": self.identity.standalone,
           "features": self.identity.features,
         ]))
       case "ping":

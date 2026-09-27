@@ -1,9 +1,11 @@
 // The handshake and the method gate (docs/ARCHITECTURE.md §5.21, TF 5.17): which request the helper answers, and when.
 //
 // `hello` comes first on every connection. A different protocol, or (release) a MuxCode of another version, is a `version` error:
-// main answers it by quitting this helper and launching the one inside its own bundle. Until hello succeeds everything but quit is
-// `bad_request`. And a helper that is not its own responsible process — started directly by another process instead of through
-// LaunchServices, so macOS would charge its permissions to that process — refuses every method but hello and quit.
+// main answers it by quitting this helper and installing its own (a MuxCode of another version never drives this one). Until hello
+// succeeds everything but quit is `bad_request`. A helper that is not its own responsible process — started directly by another
+// process instead of through LaunchServices, so macOS would charge its permissions to that process — refuses every method but hello
+// and quit; so does a helper inside another app's bundle, whose prompts macOS would show in that app's name (Placement.swift).
+// hello reports both (`responsibleSelf`, `standalone`) so main can say why.
 
 import Foundation
 
@@ -53,10 +55,12 @@ public func checkHello(_ params: [String: Any], helperVersion: String, build: Bu
 
 /// nil when `method` may run now; else the error to answer it with. `hello` and `quit` always pass: a verified MuxCode whose hello
 /// was refused (another version) must still be able to tell this helper to go, so the right one can start.
-public func gate(method: String, helloDone: Bool, responsibleSelf: Bool?, features: [String]) -> (HelperErrorCode, String)? {
+public func gate(method: String, helloDone: Bool, responsibleSelf: Bool?, standalone: Bool = true, features: [String]) -> (HelperErrorCode, String)? {
   if method == "hello" || method == "quit" { return nil }
   if method.isEmpty { return (.badRequest, "A request needs a method.") }
   if !helloDone { return (.badRequest, "Send hello first.") }
+  // Inside another app's bundle, macOS would name that app in this helper's prompts (TF 5.17, 2026-09-27): no work at all.
+  if !standalone { return (.notAuthorized, nestedMessage) }
   // null means the private call is gone on this macOS: reported in hello, not refused (TF 5.17).
   if responsibleSelf == false { return (.notAuthorized, wrongLaunchMessage) }
   if !features.contains(method) { return (.unknownMethod, "This helper has no method \(method).") }

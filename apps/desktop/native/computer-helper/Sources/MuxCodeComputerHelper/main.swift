@@ -1,7 +1,9 @@
 // MuxCode Computer Helper (docs/ARCHITECTURE.md §5.21, TF 5.17). An LSUIElement app with the `.accessory` activation policy and no
-// windows, ever. MuxCode main launches it with `/usr/bin/open -g -j -a <path>`, so LaunchServices starts it and it is its own
-// responsible process: the macOS grants of later phases (Screen Recording, Accessibility) belong to it, never to MuxCode.app and never
-// to the shells and commands MuxCode's sessions run. It trusts one peer, MuxCode main (Peer.swift), over one socket (Server.swift).
+// windows, ever. It runs from ~/Applications, an app of its own — never from inside MuxCode.app, because TCC names the OUTER app in
+// the prompts of an app nested in another's bundle (measured 2026-09-27; Placement.swift, which makes a nested copy refuse all work).
+// MuxCode main launches it with `/usr/bin/open -g -j -a <path>`, so LaunchServices starts it and it is its own responsible process:
+// the macOS grants (Screen Recording, Accessibility) belong to it, never to MuxCode.app and never to the shells and commands MuxCode's
+// sessions run. It trusts one peer, MuxCode main (Peer.swift), over one socket (Server.swift).
 //
 // Phase A: hello, ping, status (permission state read with preflight calls only: nothing here can raise a prompt) and quit.
 // Phase B, view only: displays, apps, windows and their watch, the overlay self-check, screenshots of the apps main names, the Esc
@@ -29,10 +31,14 @@ let identity = HelperIdentity(
   bundleId: bundleId,
   bundlePath: bundle.bundleURL.path,
   responsibleSelf: isResponsibleForSelf(),
+  standalone: Placement.isStandalone(bundlePath: bundle.bundleURL.path),
   features: helperFeatures(build: build)
 )
 if identity.responsibleSelf == false {
   log.notice("not its own responsible process (started directly, not through LaunchServices): refusing all work")
+}
+if !identity.standalone {
+  log.error("inside another app's bundle, so macOS would name that app in the prompts: refusing all work")
 }
 let policy: Policy?
 switch Policy.load(url: bundle.url(forResource: Policy.fileName, withExtension: "json")) {

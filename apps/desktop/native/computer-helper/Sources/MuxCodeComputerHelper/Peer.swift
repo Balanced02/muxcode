@@ -3,11 +3,19 @@
 //
 // Release: (1) the peer's audit token satisfies `anchor apple generic and identifier "app.muxcode" and certificate leaf[subject.OU]
 // = "<this helper's team>"` — MuxCode's Electron helpers (app.muxcode.helper*), the CLI, zsh and every Bash command fail it; (2) the
-// peer's main executable is the MuxCode.app this helper sits inside; (3) the peer's exec-time argv and env carry none of
-// ELECTRON_RUN_AS_NODE, NODE_OPTIONS, DYLD_*, the --inspect* / --debug* / --remote-debugging-* families (by prefix, one dash or two,
-// `_` read as `-`: --inspect-brk-node is one of them), --js-flags, -e / --eval — so MuxCode's own binary started by a child process to
-// pose as MuxCode is refused too. Dev: the peer is exactly the dev Electron binary (its cdhash, sealed into the
-// dev helper's Info.plist at build time); the dev build skips (2) and (3).
+// peer's exec-time argv and env carry none of ELECTRON_RUN_AS_NODE, NODE_OPTIONS, DYLD_*, the --inspect* / --debug* /
+// --remote-debugging-* families (by prefix, one dash or two, `_` read as `-`: --inspect-brk-node is one of them), --js-flags, -e /
+// --eval — so MuxCode's own binary started by a child process to pose as MuxCode is refused too; (3) the token still names the process
+// whose arguments were read. Then hello requires MuxCode's version to be this helper's own (Handshake.swift).
+//
+// There is no path rule. While the helper lived inside MuxCode.app it also required the peer to be the MuxCode.app around it; installed
+// in ~/Applications (TCC names the outer app of a nested helper, TF 5.17) it has no MuxCode around it, and a path pin would add nothing a
+// same-user program could not forge: a path main "registered" would sit in a file any same-user program can rewrite, and every copy of
+// MuxCode.app signed by this team is the same code. What proves the peer is its code identity (1), how it was launched (2) and which
+// version it is (hello) — an older MuxCode never drives a newer helper. Main pins the other direction: it launches, and accepts as the
+// listener, only the copy it installed and verified, by path and cdhash (helperInstall.ts, peercheck.ts).
+// Dev: the peer is exactly the dev Electron binary (its cdhash, sealed into the dev helper's Info.plist at build time); the dev build
+// skips (2) and (3).
 
 import Darwin
 import Foundation
@@ -16,7 +24,7 @@ import CodeIdentity
 import os
 
 enum PeerPolicy {
-  case release(team: String, mainExecutable: String)
+  case release(team: String)
   case dev(cdhash: String)
   case refuseAll(reason: String)
 }
@@ -48,15 +56,7 @@ final class PeerVerifier: Sendable {
     guard let team = CodeIdentity.selfInfo()?.teamID, PeerRules.isTeamID(team) else {
       return .refuseAll(reason: "this helper is not signed with a team (an ad-hoc build cannot verify MuxCode)")
     }
-    // …/MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app
-    let helpers = bundle.bundleURL.deletingLastPathComponent()
-    let contents = helpers.deletingLastPathComponent()
-    let app = contents.deletingLastPathComponent()
-    guard helpers.lastPathComponent == "Helpers", contents.lastPathComponent == "Contents", app.pathExtension == "app",
-          let executable = Bundle(url: app)?.executableURL else {
-      return .refuseAll(reason: "this helper is not inside MuxCode.app/Contents/Helpers")
-    }
-    return .release(team: team, mainExecutable: executable.resolvingSymlinksInPath().path)
+    return .release(team: team)
   }
 
   func verify(fd: Int32) -> PeerVerdict {
@@ -71,7 +71,7 @@ final class PeerVerifier: Sendable {
     case .dev(let cdhash):
       guard let text = PeerRules.devPeerRequirement(cdhash: cdhash) else { return refuse("bad dev hash", pid: pid) }
       requirement = text
-    case .release(let team, _):
+    case .release(let team):
       guard let text = PeerRules.releasePeerRequirement(team: team) else { return refuse("bad team", pid: pid) }
       requirement = text
     }
@@ -85,11 +85,7 @@ final class PeerVerifier: Sendable {
     guard status == errSecSuccess else {
       return refuse("requirement not met (\(status)) by \(info?.identifier ?? "unsigned code")", pid: pid, identifier: info?.identifier)
     }
-    if case .release(_, let expected) = policy {
-      let actual = info?.mainExecutable.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
-      guard actual == expected else {
-        return refuse("peer is not the MuxCode.app this helper is inside", pid: pid, identifier: info?.identifier)
-      }
+    if case .release = policy {
       guard let args = CodeIdentity.procArgs(pid: pid) else {
         return refuse("peer's launch arguments are unreadable", pid: pid, identifier: info?.identifier)
       }
