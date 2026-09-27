@@ -1,4 +1,5 @@
-// Computer control's service in main (docs/ARCHITECTURE.md §5.21): the ONLY policy engine. It owns the helper (HelperClient), the
+// Computer control's service in main (docs/ARCHITECTURE.md §5.21): the ONLY policy engine. It owns the helper (HelperClient) and its
+// installation in ~/Applications (helperInstall.ts: setup installs it, an update replaces a stale copy, Settings removes it), the
 // per-session grants, the standing rules, the audit log, the one-session lock, the Stop key and the overlay, and it is the
 // `SessionComputerHost` SessionManager declares the in-process `muxcode-computer` MCP server with. No electron import: the Electron
 // pieces (systemPreferences, the overlay windows, the tray) come in as functions and bindings.
@@ -24,7 +25,8 @@ import {
   MAX_LEVEL, checkCall, decideAccess, decideUse, grantStands, type FeatureFacts, type GuardRefusal, type TargetApp,
 } from './guard';
 import { HelperClient, HelperRequestError, type HelperClientOptions, type HelperClientState, type HelperTarget, type HelperTiming } from './HelperClient';
-import type { HelperSelection } from './helperPaths';
+import { HelperInstaller, InstallError, installMessages, tildePath, type HelperInstallPlan, type InstallCheck, type InstallerDeps } from './helperInstall';
+import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helperPaths';
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
@@ -53,6 +55,9 @@ export const ICON_MAX_BYTES = 16 * 1024;
 /** After a permission request, main re-reads the helper's status every second for this long (the setup page follows it). */
 export const TCC_POLL_MS = 1_000;
 export const TCC_POLL_FOR_MS = 120_000;
+/** getState over IPC re-reads the install at most this often (a codesign check; the Settings page asks on every event). */
+export const INSTALL_CHECK_EVERY_MS = 2_000;
+export const NOTHING_TO_REMOVE_MESSAGE = 'This MuxCode runs its computer helper in place (a dev or test build), so there is nothing to remove.';
 
 export type StopBy = 'esc' | 'bar' | 'chip' | 'tray' | 'settings' | `phone:${string}`;
 
@@ -66,6 +71,12 @@ export const UNSIGNED_WARNING = "This app isn't signed by a developer: MuxCode c
 export interface ComputerServiceOptions {
   selection: () => HelperSelection;
   appVersion: string;
+  /**
+   * The version MuxCode's helper is built with: MuxCode's package.json version (build-computer-helper.mjs writes it into the helper's
+   * Info.plist, sign.cjs into the payload's manifest). The installer holds the payload and the installed copy to it. In a packaged build
+   * it equals appVersion; unpackaged, Electron reports its own version as the app's. Default: appVersion.
+   */
+  helperVersion?: string;
   /** helperEnv.ts helperChildEnv(baseEnv, home): `open` hands it to the helper itself. */
   childEnv: () => Record<string, string>;
   /** settings.computerControl and settings.computerSetupDone. */
@@ -76,6 +87,12 @@ export interface ComputerServiceOptions {
   /** node:inspector url(), for the release-only inspector watch. */
   inspectorUrl?: () => string | undefined;
   notice?: (text: string) => void;
+  /** paths.homeDir(): the helper's location is shown relative to it (`~/Applications/…`). */
+  home?: string;
+  /** The installer's system calls for a selection's install plan (installerDeps.ts); tests inject the double. */
+  installDeps?: (plan: HelperInstallPlan) => InstallerDeps;
+  /** Remove the helper switches computer control off and marks it not set up (services: updateSettings). */
+  setSetup?: (patch: { computerControl?: boolean; computerSetupDone?: boolean }) => void | Promise<unknown>;
   // ---- Phase B
   rules?: ComputerRules;
   audit?: ComputerAudit;
@@ -186,6 +203,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private tccPollUntil = 0;
   private disposed = false;
   private bundleBytes: { path: string; bytes: number | undefined } | undefined;
+  /** The installer for the selection's install plan (release, or the E2E fake with a payload), keyed by that plan. */
+  private installerRec: { key: string; installer: HelperInstaller } | undefined;
+  private installCheck: InstallCheck | undefined;
+  private installCheckedAt = 0;
+  /** Why the helper can't be launched from where it should be installed; shown as the helper's error until a start succeeds. */
+  private installFailure: string | undefined;
+  private installing: Promise<InstallCheck> | undefined;
 
   constructor(o: ComputerServiceOptions) {
     super();
@@ -219,10 +243,20 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     } else if (selection.kind === 'missing') {
       phase = 'off';
       error = selection.reason;
+    } else if (this.installFailure && client?.phase !== 'ready' && client?.phase !== 'starting') {
+      phase = 'error';
+      error = this.installFailure;
     } else {
       phase = client?.phase ?? 'off';
       error = client?.error;
     }
+    const installer = selection.kind === 'missing' ? undefined : this.installerFor(selection);
+    const location = installer ? installer.where
+      : selection.kind === 'app' ? tildePath(selection.appPath, this.o.home ?? '') : undefined;
+    // The build is the helper's own word once it said hello, else what main selected (setup's footnote needs it before the launch).
+    const build = client?.hello?.build ?? (selection.kind === 'app' ? selection.build : undefined);
+    const bytes = installer ? installer.manifestOrUndefined()?.bytes
+      : selection.kind === 'app' ? this.helperBytes(selection.appPath) : undefined;
     const unknown: TccState = 'unknown';
     const lock = this.lock.holder();
     return {
@@ -231,11 +265,14 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       setupDone: this.o.setupDone?.() ?? false,
       helper: {
         phase,
-        ...(client?.hello ? { version: client.hello.helperVersion, build: client.hello.build } : {}),
+        ...(client?.hello ? { version: client.hello.helperVersion } : {}),
+        ...(build ? { build } : {}),
         ...(selection.kind === 'fake' ? { fake: true } : {}),
-        ...(selection.kind === 'app' && this.helperBytes(selection.appPath) ? { bytes: this.helperBytes(selection.appPath) } : {}),
+        ...(bytes ? { bytes } : {}),
         ...(error && phase !== 'ready' ? { error } : {}),
         ...(this.status ? { peerRefusals: this.status.peerRefusals } : {}),
+        ...(location ? { location } : {}),
+        ...(installer && this.installCheck ? { install: this.installCheck.state } : {}),
       },
       screenRecording: this.tcc?.screenRecording ?? unknown,
       accessibility: this.tcc?.accessibility ?? unknown,
@@ -245,7 +282,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     };
   }
 
-  /** The helper bundle's size on disk (setup's footnote: "<size> MB · Developer ID signed …"), read once from the bundle itself. */
+  /** getState with the install re-read first (at most every INSTALL_CHECK_EVERY_MS): what the IPC answers. */
+  async stateNow(): Promise<ComputerState> {
+    await this.refreshInstall(false);
+    return this.getState();
+  }
+
+  /** The dev helper bundle's size on disk (setup's footnote: "<size> MB · Dev build …"), read once from the bundle itself. */
   private helperBytes(appPath: string): number | undefined {
     if (this.bundleBytes?.path === appPath) return this.bundleBytes.bytes;
     let bytes = 0;
@@ -282,18 +325,143 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     };
   }
 
-  /** Launches the helper (LaunchServices), connects, verifies both ways and says hello; then reads its status. */
+  /**
+   * Launches the helper (LaunchServices), connects, verifies both ways and says hello; then reads its status. The release helper runs
+   * only from its installed copy in ~/Applications: a stale copy (another version: MuxCode was updated) is replaced first, from this
+   * MuxCode's payload; a missing one is not installed here (that is setup's `installHelper`, the owner's choice), and anything that is
+   * not provably ours is never touched — each is the helper's error, in a sentence.
+   */
   async startHelper(): Promise<ComputerState> {
+    return this.startFrom(false);
+  }
+
+  /** Setup step 1: install the helper in ~/Applications (verified, atomic; a current copy is kept), then start it. */
+  async installHelper(): Promise<ComputerState> {
+    return this.startFrom(true);
+  }
+
+  private async startFrom(install: boolean): Promise<ComputerState> {
     if (this.offForThisRun) return this.getState();
     const selection = this.o.selection();
     if (selection.kind === 'missing') {
       this.emitState();
       return this.getState();
     }
+    const installer = this.installerFor(selection);
+    if (installer && !(await this.readyToLaunch(installer, install))) return this.getState();
     const client = this.ensureClient(selection);
     await client.start();
     if (client.state().phase === 'ready') await this.refreshStatus();
     return this.getState();
+  }
+
+  /**
+   * Settings › Remove the helper: stops every session using the Mac, quits the helper, moves our own helper to the Trash and clears its
+   * Screen Recording entry (`tccutil reset ScreenCapture app.muxcode.computer`: the helper's own id, never MuxCode's, and only here);
+   * then computer control is off and not set up. Refuses — touching nothing — when what is at its path is not provably ours.
+   */
+  async removeHelper(): Promise<ComputerState> {
+    const selection = this.o.selection();
+    const installer = selection.kind === 'missing' ? undefined : this.installerFor(selection);
+    if (!installer) throw new Error(NOTHING_TO_REMOVE_MESSAGE);
+    // Refused before anything is stopped: what is there is not provably ours (remove() checks again right before the Trash).
+    const found = await this.refreshInstall(true);
+    if (found?.state === 'foreign' || found?.state === 'blocked') throw new InstallError(found.message);
+    await this.stop(undefined, 'settings');
+    await this.client?.stop();
+    let result: { removed: boolean; tccReset: boolean };
+    try {
+      result = await installer.remove();
+    } catch (e) {
+      await this.refreshInstall(true);
+      throw e;
+    }
+    this.o.audit?.append({
+      outcome: 'done',
+      detail: `${result.removed ? 'the helper was moved to the Trash' : 'the helper was not installed'}${result.tccReset ? '; its Screen Recording entry was cleared' : ''}`,
+    });
+    this.installFailure = undefined;
+    await this.o.setSetup?.({ computerControl: false, computerSetupDone: false });
+    await this.refreshInstall(true);
+    this.emitState();
+    return this.getState();
+  }
+
+  /** The installer for a selection with an install plan; undefined when the helper runs in place (dev, the plain fake). */
+  private installerFor(selection: Exclude<HelperSelection, { kind: 'missing' }>): HelperInstaller | undefined {
+    const plan = selection.install;
+    if (!plan || !this.o.installDeps) return undefined;
+    const key = `${plan.signing}|${plan.payloadDir}|${plan.installDir}`;
+    if (this.installerRec?.key !== key) {
+      this.installerRec = {
+        key,
+        installer: new HelperInstaller({
+          plan, bundleId: HELPER_BUNDLE_ID, appName: HELPER_APP_NAME, appVersion: this.o.helperVersion ?? this.o.appVersion, deps: this.o.installDeps(plan),
+          home: this.o.home ?? '', ...(this.o.log ? { log: this.o.log } : {}),
+        }),
+      };
+      this.installCheck = undefined;
+      this.installCheckedAt = 0;
+    }
+    return this.installerRec.installer;
+  }
+
+  /** Re-reads what is installed (throttled unless forced); emits the state when it changed. */
+  private async refreshInstall(force: boolean): Promise<InstallCheck | undefined> {
+    const selection = this.o.selection();
+    const installer = selection.kind === 'missing' ? undefined : this.installerFor(selection);
+    if (!installer) return undefined;
+    if (!force && this.installCheck && this.now() - this.installCheckedAt < INSTALL_CHECK_EVERY_MS) return this.installCheck;
+    let found: InstallCheck;
+    try {
+      found = await installer.check();
+    } catch (e) {
+      found = { state: 'blocked', message: e instanceof Error ? e.message : String(e) };
+    }
+    const changed = found.state !== this.installCheck?.state;
+    this.installCheck = found;
+    this.installCheckedAt = this.now();
+    if (changed) this.emitState();
+    return found;
+  }
+
+  /** Whether the installed helper may be launched now; replaces a stale copy (and, when `install`, installs a missing one). */
+  private async readyToLaunch(installer: HelperInstaller, install: boolean): Promise<boolean> {
+    const found = (await this.refreshInstall(true))!;
+    if (found.state === 'current') {
+      this.installFailure = undefined;
+      return true;
+    }
+    if (found.state === 'foreign' || found.state === 'blocked') return this.failInstall(found.message);
+    if (found.state === 'missing' && !install) return this.failInstall(installMessages.notInstalled(installer.where));
+    // Missing (setup) or stale (MuxCode was updated): install from this MuxCode's payload. A helper still running is quit first — it may
+    // be the old one — and it is launched again below.
+    if (this.client && this.client.state().phase !== 'off') await this.client.stop();
+    try {
+      this.installing ??= installer.install().finally(() => {
+        this.installing = undefined;
+      });
+      this.installCheck = await this.installing;
+      this.installCheckedAt = this.now();
+      this.installFailure = undefined;
+      this.o.audit?.append({
+        outcome: 'done',
+        detail: found.state === 'stale'
+          ? `the helper was updated to ${this.o.helperVersion ?? this.o.appVersion}${found.version ? ` (it was ${found.version})` : ''}`
+          : `the helper was installed at ${installer.where}`,
+      });
+      this.emitState();
+      return true;
+    } catch (e) {
+      await this.refreshInstall(true);
+      return this.failInstall(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  private failInstall(message: string): false {
+    this.installFailure = message;
+    this.emitState();
+    return false;
   }
 
   async restartHelper(): Promise<ComputerState> {
@@ -1231,10 +1399,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   private ensureClient(target: HelperTarget): HelperClient {
     if (this.client) return this.client;
+    const installer = this.installerFor(target);
     const options: HelperClientOptions = {
       target,
       appVersion: this.o.appVersion,
       childEnv: this.o.childEnv,
+      // The installed copy is verified again right before every launch, and the listener pinned to its cdhash (helperInstall.ts).
+      ...(installer ? { prepareLaunch: () => (this.installerFor(target) ?? installer).verifyForLaunch() } : {}),
       ...(this.o.timing ? { timing: this.o.timing } : {}),
       ...(this.o.log ? { log: this.o.log } : {}),
     };

@@ -272,6 +272,8 @@ export const REMOTE_POLICY = {
   'computer:stop': { mode: 'allow' },
   'computer:revokeApp': { mode: 'allow' },
   'computer:startHelper': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:installHelper': { mode: 'never', reason: NEVER.computerSetup },
+  'computer:removeHelper': { mode: 'never', reason: NEVER.computerSetup },
   'computer:restartHelper': { mode: 'never', reason: NEVER.computerSetup },
   'computer:requestPermission': { mode: 'never', reason: NEVER.computerSetup },
   'computer:apps': { mode: 'never', reason: NEVER.computerSetup },

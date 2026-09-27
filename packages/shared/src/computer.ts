@@ -330,13 +330,27 @@ export type ComputerRule = { app: AppRef; mode: 'allow'; level: ComputerLevel } 
 export type TccState = 'granted' | 'denied' | 'unknown';
 export type FuseState = 'open' | 'closed' | 'unknown';
 export type HelperPhase = 'off' | 'starting' | 'ready' | 'error';
+/**
+ * The installed release helper against this MuxCode's payload (ARCHITECTURE §5.21): `missing`; `current`; `stale` (another version:
+ * main replaces it when it next starts the helper); `foreign` (something not signed by MuxCode's developer is at its path: main never
+ * replaces, opens or removes it); `blocked` (a symbolic link at its path or ~/Applications, or a build that can't verify signatures).
+ */
+export type HelperInstallState = 'missing' | 'current' | 'stale' | 'foreign' | 'blocked';
 export interface ComputerState {
   /** Whether this build carries the helper (a `MUXCODE_SKIP_HELPER` build, or a dev checkout without `npm run helper:dev`, does not). */
   included: boolean;
   enabled: boolean;
   setupDone: boolean;
-  /** `bytes`: the helper app's size on disk (setup's footnote), read from the bundle; absent for the fake or a build without one. */
-  helper: { phase: HelperPhase; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number; bytes?: number };
+  /**
+   * `bytes`: the helper app's size on disk (setup's footnote), from the payload's manifest or the dev bundle; absent for the fake.
+   * `location`: where the helper runs from, as the owner reads it — `~/Applications/MuxCode Computer Helper.app` for the release helper
+   * (installed there by setup, never run from inside MuxCode.app), the dev helper's own path; absent for the plain test helper.
+   * `install`: the release helper's install state (absent when the helper runs in place: dev, the plain test helper).
+   */
+  helper: {
+    phase: HelperPhase; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number; bytes?: number;
+    location?: string; install?: HelperInstallState;
+  };
   screenRecording: TccState;
   accessibility: TccState;
   /** MuxCode.app's OWN grants, read by main without prompting; both must stay false (the grants belong to the helper only). */

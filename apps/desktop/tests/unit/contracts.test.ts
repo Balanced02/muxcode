@@ -110,6 +110,7 @@ import type * as HelperPaths from '../../src/main/computer/helperPaths';
 import type * as HelperClientMod from '../../src/main/computer/HelperClient';
 import type * as ComputerSvc from '../../src/main/computer/ComputerService';
 import type * as Peercheck from '../../src/main/computer/peercheck';
+import type * as HelperInstall from '../../src/main/computer/helperInstall';
 
 type Env = Record<string, string | undefined>;
 type ModelEntry = {
@@ -262,7 +263,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 40, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 4, storage: 3, remote: 7, computer: 13 });
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 40, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 4, storage: 3, remote: 7, computer: 15 });
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -1223,14 +1224,15 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
     expectTypeOf<C['systemCombo']>().toEqualTypeOf<(c: SharedComputer.KeyCombo) => string | undefined>();
     expectTypeOf<SharedComputer.ComputerState>().toEqualTypeOf<{
       included: boolean; enabled: boolean; setupDone: boolean;
-      helper: { phase: 'off' | 'starting' | 'ready' | 'error'; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number; bytes?: number };
+      helper: { phase: 'off' | 'starting' | 'ready' | 'error'; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number; bytes?: number;
+        location?: string; install?: 'missing' | 'current' | 'stale' | 'foreign' | 'blocked' };
       screenRecording: 'granted' | 'denied' | 'unknown'; accessibility: 'granted' | 'denied' | 'unknown';
       muxcodeHolds: { screen: boolean; accessibility: boolean }; fuses: 'open' | 'closed' | 'unknown';
       lock?: { conversationId: string; since: number } }>();
     // The wire (schema v1).
     expectTypeOf<typeof HelperWire.HELPER_PROTOCOL>().toEqualTypeOf<1>();
     expectTypeOf<HelperWire.HelloResult>().toEqualTypeOf<{ protocol: number; helperVersion: string; build: 'release' | 'dev'; pid: number;
-      bundlePath: string; responsibleSelf: boolean | null; features: string[] }>();
+      bundlePath: string; responsibleSelf: boolean | null; features: string[]; standalone?: boolean }>();
     expectTypeOf<HelperWire.HelperStatus>().toEqualTypeOf<{ screenRecording: SharedComputer.TccState; accessibility: SharedComputer.TccState;
       secureInput: boolean; fuses: SharedComputer.FuseState; peerRefusals: number }>();
     expectTypeOf<HelperWire.HelperRequest>().toEqualTypeOf<{ id: number; m: string; p?: Record<string, unknown> }>();
@@ -1239,9 +1241,21 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
     expectTypeOf<HelperWire.HelperEvent>().toEqualTypeOf<{ ev: string; d: Record<string, unknown> }>();
     // Main's side.
     expectTypeOf<HelperPaths.HelperSelection>().toEqualTypeOf<
-      | { kind: 'app'; build: 'release' | 'dev'; bundleId: string; appPath: string; executablePath: string; peercheckPath: string; socketPath: string }
-      | { kind: 'fake'; script: string; socketPath: string; fakeEnv: Record<string, string> }
+      | { kind: 'app'; build: 'release' | 'dev'; bundleId: string; appPath: string; executablePath: string; peercheckPath: string; socketPath: string;
+          install?: HelperInstall.HelperInstallPlan }
+      | { kind: 'fake'; script: string; socketPath: string; fakeEnv: Record<string, string>; install?: HelperInstall.HelperInstallPlan }
       | { kind: 'missing'; reason: string }>();
+    // The release helper is installed in ~/Applications from MuxCode's payload, never run inside MuxCode.app (TF 5.17).
+    expectTypeOf<HelperInstall.HelperInstallPlan>().toEqualTypeOf<{ payloadDir: string; installDir: string; signing: 'codesign' | 'fake' }>();
+    expectTypeOf<HelperInstall.HelperManifest>().toEqualTypeOf<{ identifier: string; version: string; cdhash: string; bytes?: number }>();
+    expectTypeOf<HelperInstall.InstallCheck>().toEqualTypeOf<
+      | { state: 'missing' } | { state: 'current'; cdhash: string; version?: string } | { state: 'stale'; version?: string }
+      | { state: 'foreign'; message: string } | { state: 'blocked'; message: string }>();
+    type HI = HelperInstall.HelperInstaller;
+    expectTypeOf<HI['check']>().toEqualTypeOf<() => Promise<HelperInstall.InstallCheck>>();
+    expectTypeOf<HI['install']>().toEqualTypeOf<() => Promise<HelperInstall.InstallCheck>>();
+    expectTypeOf<HI['verifyForLaunch']>().toEqualTypeOf<() => Promise<{ cdhash: string }>>();
+    expectTypeOf<HI['remove']>().toEqualTypeOf<() => Promise<{ removed: boolean; tccReset: boolean }>>();
     expectTypeOf<Peercheck.PeerVerdict>().toEqualTypeOf<{ ok: true; pid: number } | { ok: false; message: string; fatal: boolean; otherCopy?: number }>();
     type HC = HelperClientMod.HelperClient;
     expectTypeOf<HC['start']>().toEqualTypeOf<() => Promise<HelperClientMod.HelperClientState>>();
@@ -1251,6 +1265,9 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
     type CS = ComputerSvc.ComputerService;
     expectTypeOf<CS['getState']>().toEqualTypeOf<() => SharedComputer.ComputerState>();
     expectTypeOf<CS['startHelper']>().toEqualTypeOf<() => Promise<SharedComputer.ComputerState>>();
+    expectTypeOf<CS['installHelper']>().toEqualTypeOf<() => Promise<SharedComputer.ComputerState>>();
+    expectTypeOf<CS['removeHelper']>().toEqualTypeOf<() => Promise<SharedComputer.ComputerState>>();
+    expectTypeOf<CS['stateNow']>().toEqualTypeOf<() => Promise<SharedComputer.ComputerState>>();
     // SessionManager's host (Phase B): ComputerService implements it.
     expectTypeOf<CS>().toExtend<Sessions.SessionComputerHost>();
     expectTypeOf<Sessions.SessionComputerHost>().toEqualTypeOf<{
@@ -1272,6 +1289,8 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
     expectTypeOf<MuxApi['computer']>().toEqualTypeOf<{
       getState(): Promise<SharedComputer.ComputerState>;
       startHelper(): Promise<SharedComputer.ComputerState>;
+      installHelper(): Promise<SharedComputer.ComputerState>;
+      removeHelper(): Promise<SharedComputer.ComputerState>;
       restartHelper(): Promise<SharedComputer.ComputerState>;
       requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<SharedComputer.ComputerState>;
       testCapture(bundleId: string): Promise<SharedComputer.ComputerTestCapture>;

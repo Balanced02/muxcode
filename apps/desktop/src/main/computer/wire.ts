@@ -47,6 +47,9 @@ export interface HelloResult {
   responsibleSelf: boolean | null;
   /** The methods this helper answers besides hello, e.g. ['ping', 'quit', 'status'] in Phase A. */
   features: string[];
+  /** false when the helper's bundle sits inside another app's bundle: macOS attributes such an app's permission prompts to the outer
+   *  app (TF 5.17, 2026-09-27), so the helper refuses everything but hello and quit, and main stops. Absent from an older helper. */
+  standalone?: boolean;
 }
 
 export interface HelperStatus {

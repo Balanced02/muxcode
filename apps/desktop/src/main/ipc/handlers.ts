@@ -637,8 +637,10 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     // §5.21. The guard, the rules and the audit live in ComputerService; these only check their arguments. A paired phone reaches
     // getState, stop and revokeApp only (REMOTE_POLICY), and its Stop is audited as the phone's.
     computer: {
-      getState: async () => d.computer.getState(),
+      getState: () => d.computer.stateNow(),
       startHelper: () => d.computer.startHelper(),
+      installHelper: () => d.computer.installHelper(),
+      removeHelper: () => d.computer.removeHelper(),
       restartHelper: () => d.computer.restartHelper(),
       requestPermission: (kind) => {
         if (kind !== 'screenRecording' && kind !== 'accessibility') throw new Error('Unknown permission');

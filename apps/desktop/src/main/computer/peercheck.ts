@@ -31,8 +31,9 @@ export const PEERCHECK_FAILED_MESSAGE = "MuxCode couldn't check the computer hel
 
 export const OTHER_COPY_MESSAGE = 'Another copy of the computer helper (from another MuxCode build) is holding its address.';
 
-/** `otherCopy`: the listener IS a MuxCode computer helper of this team, but not the one inside this app (a stale build, another copy of
- *  MuxCode.app); it would refuse this MuxCode, so main stops it by that pid and launches its own. */
+/** `otherCopy`: the listener IS a MuxCode computer helper of this team, but not the copy main launched — another path (a stale dev
+ *  build, a copy elsewhere) or, for the installed release helper, other code than the cdhash main verified (an older helper still
+ *  running from before an update); main stops it by that pid and launches its own. */
 export type PeerVerdict = { ok: true; pid: number } | { ok: false; message: string; fatal: boolean; otherCopy?: number };
 
 /** Runs peercheck with `socket` as fd 3. Resolves with its report; never rejects (a failure to run is a report with ok: false). */
@@ -88,8 +89,11 @@ const real = (p: string): string => {
   }
 };
 
-/** Main's decision on a peercheck report: the listener must be the helper main launched, at the path main launched it from. */
-export function judgePeer(id: PeerIdentity, expected: { identifier: string; executablePath: string }): PeerVerdict {
+/**
+ * Main's decision on a peercheck report: the listener must be the helper main launched, at the path main launched it from — and, for
+ * the installed release helper, running exactly the code main verified before launching it (`cdhash`, helperInstall.ts).
+ */
+export function judgePeer(id: PeerIdentity, expected: { identifier: string; executablePath: string; cdhash?: string }): PeerVerdict {
   if (!id.ok) {
     if (id.error === 'no_team') return { ok: false, message: NO_TEAM_MESSAGE, fatal: true };
     if (id.error === 'requirement' || id.error === 'no_code') return { ok: false, message: LISTENER_MISMATCH_MESSAGE, fatal: false };
@@ -100,6 +104,9 @@ export function judgePeer(id: PeerIdentity, expected: { identifier: string; exec
   }
   if (!id.mainExecutable) return { ok: false, message: LISTENER_MISMATCH_MESSAGE, fatal: false };
   if (real(id.mainExecutable) !== real(expected.executablePath)) {
+    return { ok: false, message: OTHER_COPY_MESSAGE, fatal: false, otherCopy: id.pid };
+  }
+  if (expected.cdhash && id.cdhash?.toLowerCase() !== expected.cdhash.toLowerCase()) {
     return { ok: false, message: OTHER_COPY_MESSAGE, fatal: false, otherCopy: id.pid };
   }
   return { ok: true, pid: id.pid };

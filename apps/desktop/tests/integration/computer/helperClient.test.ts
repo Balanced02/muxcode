@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  HelperRequestError, MISSING_FEATURES_MESSAGE, PROTOCOL_MESSAGE, REFUSED_BY_HELPER_MESSAGE, WRONG_LAUNCH_MESSAGE, type HelperClientState,
+  HelperRequestError, MISSING_FEATURES_MESSAGE, NESTED_HELPER_MESSAGE, PROTOCOL_MESSAGE, REFUSED_BY_HELPER_MESSAGE, WRONG_LAUNCH_MESSAGE, type HelperClientState,
   type HelperTarget,
 } from '../../../src/main/computer/HelperClient';
 import { HELPER_RESTARTED, HELPER_UNAVAILABLE } from '../../../src/main/computer/messages';
@@ -276,8 +276,8 @@ describe('who is listening (the launch and verify seams of a real helper)', () =
   });
 
   const appTarget = (): Extract<HelperTarget, { kind: 'app' }> => ({
-    kind: 'app', build: 'release', bundleId: 'app.muxcode.computer', appPath: '/Applications/MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app',
-    executablePath: '/Applications/MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app/Contents/MacOS/MuxCodeComputerHelper',
+    kind: 'app', build: 'release', bundleId: 'app.muxcode.computer', appPath: '/Users/alex/Applications/MuxCode Computer Helper.app',
+    executablePath: '/Users/alex/Applications/MuxCode Computer Helper.app/Contents/MacOS/MuxCodeComputerHelper',
     peercheckPath: '/nonexistent/muxcode-peercheck', socketPath: h.socketPath,
   });
   const squat = async () => {
@@ -332,6 +332,63 @@ describe('who is listening (the launch and verify seams of a real helper)', () =
     expect(state.pid).toBe(launched!.pid);
     await waitFor(() => other.exitCode !== null || other.signalCode !== null, 'the other copy to be stopped');
     expect(other.signalCode).toBe('SIGTERM');
+  });
+
+  it('verifies the installed copy before every launch; a failed check launches nothing and is final', async () => {
+    let launched = 0;
+    let prepared = 0;
+    const c = h.client({
+      target: appTarget(),
+      prepareLaunch: async () => {
+        prepared += 1;
+        throw new Error('The helper at ~/Applications/MuxCode Computer Helper.app isn’t the one this MuxCode installed (it has no hardened runtime), so MuxCode won’t open it. Run setup again to reinstall it.');
+      },
+      launch: async () => {
+        launched += 1;
+        return {};
+      },
+    });
+    const state = await c.start();
+    expect(state).toMatchObject({ phase: 'error', failures: 1 });
+    expect(state.error).toMatch(/isn’t the one this MuxCode installed/);
+    expect([prepared, launched]).toEqual([1, 0]);
+  });
+
+  it('hands peercheck the cdhash the pre-launch check verified, on every launch', async () => {
+    const seen: (string | undefined)[] = [];
+    let n = 0;
+    const c = h.client({
+      target: appTarget(),
+      prepareLaunch: async () => ({ cdhash: `${++n}`.repeat(40).slice(0, 40) }),
+      launch: async (_t, env) => {
+        others.push(spawn(FAKE_HELPER, [], { env: { ...env, ...h.target.fakeEnv, MUXCODE_COMPUTER_SOCKET: h.socketPath }, stdio: 'ignore' }));
+        return {};
+      },
+      verify: async (_s, _t, _e, expectCdhash) => {
+        seen.push(expectCdhash);
+        return { ok: false, message: LISTENER_MISMATCH_MESSAGE, fatal: seen.length >= 2 };
+      },
+    });
+    await c.start();
+    expect(seen).toEqual(['1'.repeat(40), '2'.repeat(40)]);
+  });
+
+  it('refuses a helper that says it sits inside another app’s bundle, and stops for good', async () => {
+    h.setWorld({ standalone: false });
+    let launches = 0;
+    const c = h.client({
+      target: appTarget(),
+      launch: async (_t, env) => {
+        launches += 1;
+        others.push(spawn(FAKE_HELPER, [], { env: { ...env, ...h.target.fakeEnv, MUXCODE_COMPUTER_SOCKET: h.socketPath }, stdio: 'ignore' }));
+        return {};
+      },
+      verify: async () => ({ ok: true, pid: others.at(-1)!.pid! }),
+    });
+    const state = await c.start();
+    expect(state).toMatchObject({ phase: 'error', error: NESTED_HELPER_MESSAGE });
+    expect(launches).toBe(1);
+    expect(h.requests().map((r) => r.m)).toEqual(['hello', 'quit']);
   });
 
   it('refuses a helper whose hello names another pid than the listener peercheck saw', async () => {

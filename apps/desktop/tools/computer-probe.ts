@@ -28,6 +28,7 @@ import type { HelperEvent } from '../src/main/computer/wire';
 import { selectHelper } from '../src/main/computer/helperPaths';
 import { runPeercheck } from '../src/main/computer/peercheck';
 import net from 'node:net';
+import os from 'node:os';
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const negative = process.argv.includes('--negative');
@@ -36,7 +37,7 @@ const base = { ...process.env };
 delete base.ELECTRON_RUN_AS_NODE;   // ours, to run as node: `open` would hand it to the helper (TF 5.17)
 const childEnv = () => helperChildEnv(base);
 
-const selection = selectHelper({ isPackaged: false, execPath: process.execPath, devRoot: desktop, env: {} });
+const selection = selectHelper({ isPackaged: false, execPath: process.execPath, devRoot: desktop, home: os.homedir(), env: {} });
 if (selection.kind !== 'app') {
   console.error(selection.kind === 'missing' ? selection.reason : 'not the dev helper');
   process.exit(2);

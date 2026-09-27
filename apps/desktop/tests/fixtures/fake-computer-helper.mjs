@@ -11,7 +11,8 @@
 //
 // World (every key optional)
 //   build 'dev' | 'release' (dev)       helperVersion (default: the appVersion hello sends)   protocol (1)
-//   responsibleSelf true | false | null (true)   features (['ping', 'quit', 'status'])
+//   responsibleSelf true | false | null (true)   standalone true | false (true: false is a helper inside another app's bundle, which
+//   refuses all but hello and quit, as the real one does — TF 5.17)   features (['ping', 'quit', 'status'])
 //   tcc {screenRecording, accessibility} ('denied')   secureInput (false)   fuses ('open')   peerRefusals (0)
 //   crashOn "<method>#<n>" (exit 1 on this process's n-th call of method; "#*" every call)
 //   delay {"<method>": ms} (answer that method ms late; requests after it are answered first, as the real helper's async methods are)
@@ -266,10 +267,14 @@ function answer(socket, state, frame) {
   const fail = (code, message) => socket.write(encode({ id, ok: false, e: { code, message } }));
   const features = Array.isArray(w.features) ? w.features : [...PHASE_A, ...VIEW];
   const responsibleSelf = w.responsibleSelf === undefined ? true : w.responsibleSelf;
+  const standalone = w.standalone !== false;
 
   if (m !== 'hello' && m !== 'quit') {
     if (!m) return fail('bad_request', 'A request needs a method.');
     if (!state.helloDone) return fail('bad_request', 'Send hello first.');
+    if (!standalone) {
+      return fail('not_authorized', "The helper is inside another app's bundle, so macOS would name that app in its permission prompts. MuxCode installs it in ~/Applications: set up computer control again.");
+    }
     if (responsibleSelf === false) {
       return fail('not_authorized', 'The helper was started the wrong way, so macOS would charge its permissions to another app. MuxCode restarts it.');
     }
@@ -289,8 +294,9 @@ function answer(socket, state, frame) {
       state.helloDone = true;
       ok({
         protocol: typeof w.protocol === 'number' ? w.protocol : 1,
-        helperVersion, build, pid: process.pid, bundlePath: '/Applications/MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app',
-        responsibleSelf, features,
+        helperVersion, build, pid: process.pid, bundlePath: standalone ? '/Users/alex/Applications/MuxCode Computer Helper.app'
+          : '/Applications/MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app',
+        responsibleSelf, standalone, features,
       });
       for (const e of Array.isArray(w.events) ? w.events : []) socket.write(encode({ ev: e.ev, d: e.d ?? {} }));
       return;

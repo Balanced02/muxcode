@@ -26,7 +26,10 @@ import { AttachmentStore } from './files/AttachmentStore';
 import { ComputerAudit } from './computer/audit';
 import { ComputerService } from './computer/ComputerService';
 import { helperChildEnv } from './computer/helperEnv';
+import type { HelperInstallPlan, InstallerDeps } from './computer/helperInstall';
 import { NOT_INCLUDED_MESSAGE, type HelperSelection } from './computer/helperPaths';
+import { defaultInstallDeps } from './computer/installerDeps';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import type { HelperTiming } from './computer/HelperClient';
 import type { ComputerUiBindings } from './computer/overlay';
 import { ComputerRules } from './computer/rules';
@@ -121,9 +124,12 @@ export interface CreateServicesOptions {
    * Computer control (§5.21). `selection`: which helper this build uses (index.ts: helperPaths.selectHelper; absent: none — "Computer
    * control isn't included in this build"). `ui`: the overlay windows and the menu-bar item (electronOverlay.ts; absent headless).
    * `muxcodeHolds`: MuxCode.app's OWN Screen Recording and Accessibility, read without prompting (both must stay false).
+   * `installDeps`: what installs the helper in ~/Applications (default: installerDeps.ts defaultInstallDeps — codesign for a packaged
+   * app, the test double for the E2E fake's payload).
    */
   computer?: {
     selection: () => HelperSelection;
+    installDeps?: (plan: HelperInstallPlan) => InstallerDeps;
     ui?: ComputerUiBindings;
     muxcodeHolds?: () => { screen: boolean; accessibility: boolean };
     revealPath?: (p: string) => void;
@@ -500,10 +506,20 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // Late-bound: the service is constructed before SessionManager (it is SessionManager's host) and Stop interrupts a session's turn.
   let sessionsRef: SessionManager | undefined;
   let activityRef: ActivityLog | undefined;
+  const helperEnv = () => helperChildEnv(baseEnvFn(), home);
   const computer = new ComputerService({
     selection: o.computer?.selection ?? (() => ({ kind: 'missing', reason: NOT_INCLUDED_MESSAGE })),
     appVersion: o.electron.appVersion,
-    childEnv: () => helperChildEnv(baseEnvFn(), home),
+    helperVersion: PACKAGE_VERSION,   // what the helper and its payload carry (package.json); = appVersion once packaged
+    childEnv: helperEnv,
+    home,
+    // The helper is installed in <home>/Applications (§5.21): codesign for a packaged MuxCode (this app's own bundle names the team),
+    // the test double for the E2E fake's payload. Remove the helper turns computer control off and un-does setup.
+    installDeps: o.computer?.installDeps ?? ((plan) => defaultInstallDeps(plan, {
+      env: helperEnv, trash: (p) => o.electron.trashItem(p), appBundle: path.resolve(process.execPath, '..', '..', '..'),
+      ...(process.env.FAKE_HELPER_LOG ? { fakeLog: process.env.FAKE_HELPER_LOG } : {}), log: (line) => console.warn(line),
+    })),
+    setSetup: (patch) => updateSettings(patch),
     enabled: () => settings().computerControl === true,
     setupDone: () => settings().computerSetupDone === true,
     ...(o.computer?.muxcodeHolds ? { muxcodeHolds: o.computer.muxcodeHolds } : {}),

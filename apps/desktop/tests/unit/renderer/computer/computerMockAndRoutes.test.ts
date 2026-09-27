@@ -79,7 +79,17 @@ describe('the mock computer group', () => {
 
   it('this version asks for Screen Recording only', async () => {
     const mux = createMockMux({ computer: 'setup' });
-    await mux.computer.startHelper();
+    await mux.computer.installHelper();
     await expect(mux.computer.requestPermission('accessibility')).rejects.toThrow('Accessibility isn’t used before click and type.');
+  });
+
+  it('the helper runs only once setup installed it in ~/Applications, and Remove un-does setup', async () => {
+    const mux = createMockMux({ computer: 'setup' });
+    expect((await mux.computer.getState()).helper).toMatchObject({ location: '~/Applications/MuxCode Computer Helper.app', install: 'missing' });
+    expect((await mux.computer.startHelper()).helper).toMatchObject({ phase: 'error', install: 'missing' });
+    expect((await mux.computer.installHelper()).helper).toMatchObject({ phase: 'ready', install: 'current' });
+    const removed = await mux.computer.removeHelper();
+    expect(removed).toMatchObject({ enabled: false, setupDone: false, helper: { phase: 'off', install: 'missing' } });
+    expect((await mux.app.getInfo()).settings).toMatchObject({ computerControl: false, computerSetupDone: false });
   });
 });

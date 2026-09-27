@@ -40,7 +40,10 @@ conversation hits a usage limit, the user picks another account and the conversa
    At runtime the app shows the user's own data (their accounts, git name) and never sends it anywhere.
 10. **MuxCode.app itself never holds Screen Recording or Accessibility; only MuxCode Computer Helper does, launched through
    LaunchServices** (§5.21, TF 5.17). MuxCode is the responsible process of every CLI, shell and Bash command its sessions start, so a grant
-   on it would be a grant to all of them. Main reads its own two grants without ever prompting and shows them in Settings.
+   on it would be a grant to all of them. Main reads its own two grants without ever prompting and shows them in Settings. The helper runs
+   **from its own place, `~/Applications/MuxCode Computer Helper.app`, never from inside MuxCode.app**: macOS names the OUTER app in the
+   prompts of an app nested in another's bundle (measured 2026-09-27, TF 5.17), so MuxCode.app carries the helper only as a zip payload
+   that setup installs.
 
 ---
 
@@ -174,7 +177,9 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     browser/mcpServer.ts      McpServerSession: the JSON-RPC side of an in-process (sdk) MCP server (§5.19 · TF 5.14)
     browser/browserTools.ts   the muxcode-browser tools and the site each call acts on (§5.19)
     computer/wire.ts          the computer helper wire: schema v1, the frame codec, per-method timeouts (§5.21 · TF 5.17)
-    computer/helperPaths.ts   which helper, peercheck and socket: packaged / fake / dev / missing (§5.21)
+    computer/helperPaths.ts   which helper, peercheck and socket: packaged (installed in ~/Applications) / fake / dev / missing (§5.21)
+    computer/helperInstall.ts installs the helper from MuxCode's payload into ~/Applications: verified, atomic, no symlink followed (§5.21)
+    computer/installerDeps.ts the installer's codesign / ditto / tccutil / Trash calls, and their test double (§5.21)
     computer/helperEnv.ts     helperChildEnv(): the env for `open` (which hands it to the helper), peercheck and the fake (§5.21)
     computer/peercheck.ts     muxcode-peercheck on fd 3 and main's verdict on the listener (§5.21 · TF 5.17)
     computer/HelperClient.ts  launch (open -g -j), connect, verify, hello, requests, events, ping, timeouts, crash recovery (§5.21)
@@ -209,6 +214,7 @@ tests/                        (apps/desktop/tests)
   fixtures/fake-claude.mjs    protocol-speaking fake CLI (§7)
   fixtures/fake-claude.smoke.mjs  plain-node self-test of the fake: `node tests/fixtures/fake-claude.smoke.mjs [filter]`
   fixtures/fake-computer-helper.mjs  the computer helper's wire with no Swift, no signature and no TCC (§5.21)
+  fixtures/fake-helper-payload.mjs   a fake helper payload (a real ditto zip; a test-double signature) for the install step (§5.21)
   fixtures/home.mjs (+ .d.mts) helpers to build temp HOME trees, profiles, transcripts, BROWSER capture, invocation log
   setup/scrubEnv.ts           vitest setupFile: deletes inherited CLAUDE*/ANTHROPIC_* env vars
   unit/contracts.test.ts      type-level transcription of §2–§5 signatures; update it with any contract change
@@ -1175,9 +1181,11 @@ export interface MuxApi {
     remove(reviewed: ReviewedStaleSessions): Promise<RemoveStaleResult>;  // deletes ONLY the paths of that scan the owner ticked (the fresh footprint intersected with them). Refuses the WHOLE call when a row gained a path, became claimed, or is now live. `never` remotely
   };
 
-  computer: {                                                          // §5.21 (computer 13): computer control. Remotely only getState, stop and revokeApp are reachable
-    getState(): Promise<ComputerState>;
-    startHelper(): Promise<ComputerState>;                              // launch (LaunchServices) + connect + verify both ways
+  computer: {                                                          // §5.21 (computer 15): computer control. Remotely only getState, stop and revokeApp are reachable
+    getState(): Promise<ComputerState>;                                 // re-reads the helper's install first (at most every 2 s)
+    startHelper(): Promise<ComputerState>;                              // launch the INSTALLED helper (LaunchServices) + connect + verify both ways; a stale copy (another version) is replaced first; a missing one is not installed here
+    installHelper(): Promise<ComputerState>;                            // setup step 1: install the helper in ~/Applications from MuxCode's payload (verified, atomic; a current copy is kept), then start it
+    removeHelper(): Promise<ComputerState>;                             // Settings: stop every session using the Mac, quit the helper, move it to the Trash, `tccutil reset ScreenCapture app.muxcode.computer` (its own id only); computer control off and not set up
     restartHelper(): Promise<ComputerState>;                            // quit, then launch again (Screen Recording may need it)
     requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState>;   // the prompt names the helper; the pane opens. Phase B: Screen Recording only
     testCapture(bundleId: string): Promise<ComputerTestCapture>;        // { dataUrl, width, height, app, display: {w, h} }: exactly what Claude would see of one app; never stored
@@ -1264,7 +1272,8 @@ The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a met
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
 (`MuxLocalKey`) needs preload code. Channel counts, pinned by `tests/unit/contracts.test.ts` (which fails before this line can drift again):
 app 7, setup 3, accounts 14, usage 3, projects 8, conversations 40, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
-terminal 4, storage 3, remote 7, computer 13. (`conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21. `conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`,
+terminal 4, storage 3, remote 7, computer 15. (`conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21, which then
+gained `installHelper`/`removeHelper` when the helper moved out of MuxCode.app into ~/Applications. `conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`,
 §5.8, `listModels`, §5.5/§5.8, `watchAgents`/`unwatchAgents`, §5.8e, and `saveAttachment`, §5.12b. `browser` gained `watch`/`unwatch`
 and then the in-app browser's `setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`
 and `activities`, §5.19a.) The agents' monitor enrichments (§5.8f) added no channel and no event type: `session.agentActivity` and
@@ -4983,13 +4992,19 @@ it); the contract changes Phase B made to it are in `designs/exports/computer-co
 responsible process of every CLI, shell and Bash command its sessions start, so a grant on MuxCode.app would be a grant to all of them
 (TF 5.17). The grants therefore go to **MuxCode Computer Helper**, launched through LaunchServices so that it is responsible for itself,
 and MuxCode.app never holds them. The helper trusts exactly one peer, MuxCode main, and main trusts exactly one listener, the helper.
+**And it is an app of its own, in `~/Applications`, never inside MuxCode.app.** Measured on 2026-09-27 (TF 5.17): the helper at
+`MuxCode.app/Contents/Helpers/`, launched with `open -g -j` (parent launchd, its own responsible process), raised the Screen Recording
+prompt as **"MuxCode"** — TCC attributes an app nested in another app's bundle to the outer app — while a standalone signed app in
+`~/Applications`, launched the same way, was attributed to itself. So MuxCode.app ships the signed helper as a payload that nothing runs
+in place, setup installs it, and main launches only the installed copy (below).
 
 ```text
 apps/desktop/native/computer-helper/          SwiftPM package (swift-tools 6.0, macOS 15, Swift 6 language mode); dist/ and .build/ are gitignored
   Sources/HelperCore/     pure, unit-tested: Wire.swift (frame codec, request/response), Handshake.swift (hello, the method gate, the
                           features), PeerRules.swift (requirement strings, the exec-time argv/env screen, KERN_PROCARGS2 parsing),
                           Fuses.swift, Policy.swift (the sealed computer-policy.json: never list, fails closed), Geometry.swift (crop,
-                          fit, which display), Params.swift (every method's parameters, read strictly), KeyRules.swift (an owner's Esc)
+                          fit, which display), Params.swift (every method's parameters, read strictly), KeyRules.swift (an owner's Esc),
+                          Placement.swift (is this bundle inside another app's? then it refuses all work, TF 5.17)
   Sources/CodeIdentity/   audit token of a socket peer (LOCAL_PEERTOKEN) -> SecCode -> requirement check / signing info; this process's own
   Sources/MuxCodeComputerHelper/   the app: main.swift, Server.swift (socket, one controller, idle exit, rebind, the method switch),
                           Peer.swift (who may connect), Permissions.swift (preflight; the ONLY Screen Recording request),
@@ -5001,7 +5016,12 @@ apps/desktop/native/computer-helper/          SwiftPM package (swift-tools 6.0, 
   Resources/Info.plist.template
 apps/desktop/src/main/computer/
   wire.ts                 schema v1 (below), the frame codec, per-method timeouts, REQUIRED_FEATURES, VIEW_FEATURES
-  helperPaths.ts          selectHelper(): which helper, peercheck and socket (packaged / fake / dev / missing)
+  helperPaths.ts          selectHelper(): which helper, peercheck and socket (packaged: the copy installed in ~/Applications / fake / dev /
+                          missing), and the install plan (the payload, ~/Applications)
+  helperInstall.ts        HelperInstaller: check / install / verifyForLaunch / remove of ~/Applications/MuxCode Computer Helper.app from
+                          MuxCode's payload (verified, atomic, no symbolic link followed, never touching what isn't provably ours)
+  installerDeps.ts        the installer's system calls: codesign, plutil, ditto, tccutil (the helper's own id only), the Trash; and
+                          their test double (a bundle's Contents/fake-code.json), for the E2E fake's payload
   peercheck.ts            runPeercheck() (the socket as the tool's fd 3) and judgePeer() (main's verdict)
   helperEnv.ts            helperChildEnv(): the env for `open` (and so for the helper), peercheck and the fake
   HelperClient.ts         launch (open -g -j), connect, verify, hello, requests, events, ping, timeouts, crash recovery, fake spawn
@@ -5024,6 +5044,7 @@ apps/desktop/scripts/build-computer-helper.mjs, gen-computer-policy.ts   the bui
 apps/desktop/build/identity.cjs, sign.cjs, computer-helper.entitlements  identity choice and signing (below)
 apps/desktop/tools/computer-probe.ts          `npm run helper:probe`: the dev helper end to end, no grant
 apps/desktop/tests/fixtures/fake-computer-helper.mjs                     the fake helper (every view method, from a world file)
+apps/desktop/tests/fixtures/fake-helper-payload.mjs                      a fake helper payload: a real ditto zip, a test-double signature
 ```
 
 **Identity and layout.**
@@ -5031,9 +5052,10 @@ apps/desktop/tests/fixtures/fake-computer-helper.mjs                     the fak
 | | Release | Dev |
 |---|---|---|
 | Bundle id / name | `app.muxcode.computer`, MuxCode Computer Helper | `app.muxcode.computer.dev`, MuxCode Computer Helper (Dev) — its own TCC identity |
-| Where | `MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app` (`extraFiles`, not in app.asar) | `native/computer-helper/dist/dev/` |
-| Peer check tool | `Contents/Helpers/muxcode-peercheck` (`app.muxcode.computer.peercheck`) | `dist/dev/muxcode-peercheck` |
-| Peer it accepts | `anchor apple generic and identifier "app.muxcode" and certificate leaf[subject.OU] = "<its own team>"`, the team read at runtime from its own signature (none is written anywhere) | `cdhash H"<the dev Electron's cdhash>"`, sealed into its Info.plist as `MuxDevPeerCDHash` by the dev build (`#if MUX_DEV`) |
+| Where it runs | `~/Applications/MuxCode Computer Helper.app`, installed by setup from MuxCode's payload (below) — never inside MuxCode.app | `native/computer-helper/dist/dev/`, where it is built (a plain folder, inside no app bundle) |
+| How MuxCode carries it | `MuxCode.app/Contents/Resources/computer-helper/MuxCode Computer Helper.app.zip` + `manifest.json` (`{identifier, version, cdhash, bytes}`), written by `build/sign.cjs` and sealed by MuxCode's signature; not in app.asar | — |
+| Peer check tool | `MuxCode.app/Contents/Helpers/muxcode-peercheck` (`app.muxcode.computer.peercheck`; a plain tool main runs, it holds no permission) | `dist/dev/muxcode-peercheck` |
+| Peer it accepts | `anchor apple generic and identifier "app.muxcode" and certificate leaf[subject.OU] = "<its own team>"`, the team read at runtime from its own signature (none is written anywhere), the exec screen, and (hello) MuxCode's version = its own; no path rule | `cdhash H"<the dev Electron's cdhash>"`, sealed into its Info.plist as `MuxDevPeerCDHash` by the dev build (`#if MUX_DEV`) |
 | Socket | `$(getconf DARWIN_USER_TEMP_DIR)app.muxcode.computer/ctl.sock` | `…/app.muxcode.computer.dev/ctl.sock` |
 
 `Info.plist`: `LSUIElement`, `LSMinimumSystemVersion 15.0`, `CFBundleShortVersionString` = MuxCode's `package.json` version (the release
@@ -5041,17 +5063,53 @@ handshake requires an exact match), MuxCode's icon, no usage-description keys. `
 from `@shared/computer` (`computerPolicyDocument()`: the never list and the system combos, no ceilings) and sealed by the signature; the
 helper will enforce it a second time from Phase B.
 
+**Installing it** (`helperInstall.ts` `HelperInstaller`, over `installerDeps.ts`; `computer.installHelper` from setup's step 1). The
+designated requirement is identifier + team (a Developer ID's), so a Screen Recording grant survives every reinstall and update.
+1. `~/Applications` (`paths.homeDir()`'s, so MUXCODE_HOME's in tests) is created 0755 when missing. It must be a real folder — a symbolic
+   link is refused, never followed — owned by this user and not writable by everyone.
+2. The destination `~/Applications/MuxCode Computer Helper.app` is classified (`check()`): `missing`; `blocked` (a symbolic link — never
+   followed —, or a MuxCode with no team: an ad-hoc build can tell no helper from another); `foreign` (anything that is not a valid
+   `codesign --verify --strict` signature satisfying `anchor apple generic and identifier "app.muxcode.computer" and certificate
+   leaf[subject.OU] = "<MuxCode's own team>"`, a plain file included) — **MuxCode never replaces, opens or trashes it**, and says so:
+   "Something that isn't MuxCode's helper is at ~/Applications/MuxCode Computer Helper.app: it isn't signed by MuxCode's developer…";
+   `current` (ours, with the hardened runtime, this MuxCode's version and the payload's cdhash); `stale` (ours, anything else — an older
+   version, or a newer one: this MuxCode puts its own build back).
+3. The zip is extracted (`ditto -x -k --noqtn`) into a temporary folder INSIDE `~/Applications` (`.MuxCode Computer
+   Helper.installing-XXXXXX`, 0700: same volume), which must then hold exactly the one bundle, a real folder. It is verified: its
+   identifier, the team requirement above, the hardened runtime, the version (MuxCode's own) and the cdhash (the manifest's) — each
+   failure a sentence ("The helper inside this MuxCode didn't pass its checks (it has no hardened runtime), so it wasn't installed.").
+4. Then one `rename(2)` puts it in place; a stale copy of ours is first renamed aside into the temporary folder and put back if the move
+   fails. The destination holds the old helper, nothing, or the whole new one — never half an app; the temporary folder goes on every
+   path, and one a crash left is removed by the next install (a link there is unlinked, never followed).
+The service (`ComputerService`): `installHelper()` installs when missing or stale (a current copy is kept) and then starts it;
+`startHelper()` — every other start, sessions included — replaces a **stale** copy by itself (MuxCode was updated: the version or cdhash
+no longer match) but never installs a **missing** one ("MuxCode Computer Helper isn't installed at ~/Applications/…. Run setup again to
+install it."), and `foreign`/`blocked` are the helper's error. A running helper is quit before a replace. Each install, update and
+removal is written to the audit log. `ComputerState.helper.location` is where it runs (`~/Applications/MuxCode Computer Helper.app`; the
+dev helper's own path) and `helper.install` the state above.
+
+**Removing it** (`computer.removeHelper`, Settings' "Remove the helper…", confirmed first): every session using the Mac is stopped, the
+helper quit, our own helper moved to the Trash (a `foreign`/`blocked` one is refused, untouched), then `tccutil reset ScreenCapture
+app.muxcode.computer` — **only ever the helper's own id** (`TCC_RESETTABLE`; never MuxCode's, never the dev helper's), only here, and in
+a test only recorded, never run — and computer control is switched off and marked not set up. Settings then says how to take the entry
+off System Settings' list (Privacy & Security › Screen & System Audio Recording, select it, −).
+
 **Launch and lifetime.**
-- Main runs `/usr/bin/open -g -j -a <helper path>`: never `-n`, never `-b`, never a direct spawn. LaunchServices starts it and it is its
-  own responsible process (TF 5.17). **`open` hands the app its own environment** (not launchd's; TF 5.17), so the env main gives
+- Main runs `/usr/bin/open -g -j -a <helper path>` — for the release helper the installed copy only, **verified again right before
+  every launch and relaunch** (`HelperClientOptions.prepareLaunch` → `verifyForLaunch`: a real folder, the team requirement, the
+  runtime, the version and the payload's cdhash; a failure is final and launches nothing): never `-n`, never `-b`, never a direct
+  spawn. LaunchServices starts it and it is its own responsible process (TF 5.17). **`open` hands the app its own environment** (not launchd's; TF 5.17), so the env main gives
   `open` is the helper's: `helperEnv.ts` `helperChildEnv()` — `buildChildEnv(…, { configDir: null })` without the CLI's
   `CLAUDE_CODE_ENTRYPOINT` / `CLAUDE_AGENT_SDK_CLIENT_APP` — so no `CLAUDE*`, `ANTHROPIC_*`, `NODE_OPTIONS`, `AI_AGENT` or `DEBUG` reaches
   it (the probe checks its `ps eww`). No secret may ever be passed to the helper in env or argv (any same-user process can read them,
   TF 5.17). Then main connects, retrying every 150 ms for 5 s.
-- **The self-check.** `hello` answers `responsibleSelf` from the private `responsibility_get_pid_responsible_for_pid` (dlsym; `null`
+- **The self-checks.** `hello` answers `responsibleSelf` from the private `responsibility_get_pid_responsible_for_pid` (dlsym; `null`
   when the call is gone, reported and not refused). When it is `false` the helper refuses every method but `hello` and `quit`
   (`not_authorized`), and main quits it and launches it again; after five failures in 60 s it gives up with "The helper was started the
-  wrong way…".
+  wrong way…". `hello` also answers **`standalone`** (`Placement.swift`): `false` when its bundle sits inside another app's bundle
+  (any ancestor folder ending in `.app`, symbolic links resolved) — then too it refuses every method but `hello` and `quit`, whatever
+  its build, and main quits it and stops for good ("The helper is inside another app's bundle, so macOS would name that app in its
+  permission prompts…").
 - `.accessory` activation policy, no windows. One controller: a second verified connection's first request is answered `busy`, then
   closed. Thirty seconds with no controller and the helper removes its socket and exits. Every 2 s it checks that its socket path is
   still its own socket and binds it again if not (a removed file, a squatter). On a controller's disconnect it releases what it holds —
@@ -5060,8 +5118,13 @@ helper will enforce it a second time from Phase B.
 **The channel and mutual authentication.** The per-user temp dir is the user's own and 0700; the helper makes its subdirectory 0700
 and the socket 0600, replacing a stale socket file. Both sides identify the other by **audit token, not pid**.
 - **The helper, on every connection, before it reads a frame** (`Peer.swift`): (1) the peer's audit token must satisfy the requirement
-  in the table — MuxCode's Electron helpers (`app.muxcode.helper*`), the CLI, zsh and every Bash command fail it; release only: (2) the
-  peer's main executable must be the `MuxCode.app` this helper sits in; (3) the peer's exec-time argv and env (`KERN_PROCARGS2`) must
+  in the table — MuxCode's Electron helpers (`app.muxcode.helper*`), the CLI, zsh and every Bash command fail it; release only: (2)
+  **no path rule any more** — while it lived in MuxCode.app it required the peer to be the MuxCode.app around it; installed in
+  `~/Applications` there is none, and a path pin would add nothing a same-user program could not forge (a path main "registered" would
+  sit in a file any same-user program can rewrite, and every copy of MuxCode.app this team signed is the same code): what proves the peer
+  is its code identity (1), how it was launched (3) and, at hello, its version (release: exactly the helper's own, so an older MuxCode
+  never drives a newer helper); main pins the other direction, to the installed copy's path and cdhash; (3) the peer's exec-time argv
+  and env (`KERN_PROCARGS2`) must
   carry none of `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`, `DYLD_*`, the `--inspect*`, `--debug*` and `--remote-debugging-*` **families**
   (matched by prefix, with one dash or two, any case, `_` read as `-`: `--inspect-brk-node`, which Electron 44 honours while the fuses
   are open, is one of them — TF 5.17), `--js-flags`, `-e`/`--eval`, so MuxCode's own binary started by a child to pose as MuxCode is
@@ -5070,10 +5133,11 @@ and the socket 0600, replacing a stale socket file. Both sides identify the othe
 - **Main, before it writes a byte** (`peercheck.ts`): it spawns `muxcode-peercheck --expect-identifier <bundle id>` with the connected
   socket as fd 3 (3 s budget, `helperChildEnv` env). The tool reads the *listener's* audit token and requires `anchor apple generic and
   identifier "<id>" and certificate leaf[subject.OU] = "<its own team>"`, printing `{ok, pid, identifier, cdhash, mainExecutable,
-  sameTeam, runtime}` (never the team). `judgePeer` also requires the identifier, `sameTeam`, a real pid, and `mainExecutable` equal to
-  the helper main launched. Otherwise: "Something other than MuxCode's helper is listening at its address." (retried, then `error`);
-  `no_team` is fatal ("…this build is ad-hoc signed…"); our own helper at another path (a stale build) is stopped by pid and ours
-  launched. Node stops reading a socket lent to a child as stdio; HelperClient resumes it.
+  sameTeam, runtime}` (never the team). `judgePeer` also requires the identifier, `sameTeam`, a real pid, `mainExecutable` equal to
+  the helper main launched and, for the installed release helper, the **cdhash** `verifyForLaunch` just verified. Otherwise: "Something
+  other than MuxCode's helper is listening at its address." (retried, then `error`); `no_team` is fatal ("…this build is ad-hoc
+  signed…"); our own helper at another path, or running other code (an older helper still up after an update), is stopped by pid and
+  ours launched. Node stops reading a socket lent to a child as stdio; HelperClient resumes it.
 - **Fake mode** skips peercheck (`ComputerState.helper.fake = true`).
 - **The one path the checks cannot see while the Electron fuses are open**: a same-user program sending SIGUSR1 to the *running* main
   opens its inspector. `inspectorWatch.ts` polls `inspector.url()` once a second while a **release** helper is connected; if a debugger
@@ -5085,7 +5149,8 @@ and the socket 0600, replacing a stale socket file. Both sides identify the othe
 at most 32 MiB; a longer length (refused from the header alone), bad JSON or a non-object closes the connection. Requests
 `{id, m, p?}`, responses `{id, ok: true, r?} | {id, ok: false, e: {code, message}}`, events `{ev, d}`; unknown fields and events are
 ignored. `hello {protocol: 1, appVersion}` is always first (anything else but `quit` is `bad_request` before it) and returns
-`{protocol, helperVersion, build, pid, bundlePath, responsibleSelf, features}`. A different protocol, or in release another version,
+`{protocol, helperVersion, build, pid, bundlePath, responsibleSelf, features, standalone?}` (`standalone` since the move to
+~/Applications; an older helper omits it). A different protocol, or in release another version,
 is `version`: main sends `quit` and launches the helper by path. `features` is the capability list; main requires `ping`, `status`,
 `quit`. `HelperMethods` in `wire.ts` is the whole v1 schema of the plan (§4.3); **Phase A implements `hello`, `ping`, `status`
 (`screenRecording`/`accessibility` from preflight calls only, `secureInput`, `fuses`, `peerRefusals`) and `quit`**. The error codes are
@@ -5123,7 +5188,8 @@ screenshot 10 s, input 5 s, `requestPermission` 60 s, the rest 3 s; two in a row
 frame from the helper that breaks the framing is treated as a crash. `hello.pid` must be the pid peercheck saw.
 
 **ComputerService** (`services.computer`; SessionManager's `SessionComputerHost`, §5.8): `getState(): ComputerState` (with `lock` while
-a click/type session holds it), `startHelper()`, `restartHelper()`, `refreshStatus()`, `helper()`, `sessionState(id)`,
+a click/type session holds it; `stateNow()` re-reads the install first, for the IPC), `startHelper()`, `installHelper()`,
+`removeHelper()`, `restartHelper()`, `refreshStatus()`, `helper()`, `sessionState(id)`,
 `declared/tools/instructions/version/call/release/turnEnded/permissionModeChanged`, `stop(id?, by)`, `revokeApp`, `requestPermission`, `testCapture`, `apps`,
 `icons`, `rules`, `setRule`, `auditLog`, `revealAuditLog`, `overlayRequest`, `ownsOverlay`, `dispose()`; events `state` (→ the
 `computer.state` MuxEvent) and `session` (→ `sessions.setComputerState`). `included` is false when the build has no helper;
@@ -5221,13 +5287,15 @@ dir 0700, file 0600, rotated at 10 MB into `audit.1.jsonl`, one kept): `{ts, con
 sha256?, textHmac?, length?, warning?}`; pictures as sha256; typed text (Phase D) only ever as HMAC-SHA256 under 32 random bytes kept in
 `computer/audit.key` through `encryptSecret`, plus its length. `computer:auditLog` reads the newest (≤ 200).
 
-**Setup and Settings** (the renderer's `ComputerControlSection` and setup flow): `startHelper` (launch, verify both ways),
+**Setup and Settings** (the renderer's `ComputerControlSection` and setup flow): `installHelper` (install in ~/Applications, then launch
+and verify both ways), `removeHelper` (Settings' "Where the helper lives" row), `startHelper` (launch the installed copy),
 `requestPermission('screenRecording')` (the helper raises the prompt, which names the helper, and opens the pane; main re-reads the status
 every second for two minutes, and follows the helper's `tcc` events), `restartHelper` (macOS may need the helper reopened after the grant),
 `testCapture(bundleId)` (a clear-background PNG data URL of one app, the same including filter; never stored; audited as "setup test
 screenshot"), `apps()` (running apps and apps with a rule, each with its policy and rule; before setup it launches nothing and lists
 the rules only), `icons()` (≤ 16 KB PNG data URLs, cached). `ComputerState.helper.bytes` is the helper bundle's size on disk (setup's
-footnote). A settings change re-sends `computer.state`, and switching computer control off stops every session using the Mac.
+footnote: the payload manifest's `bytes`, or the dev bundle's), `helper.location` and `helper.install` where it runs and its install
+state; `helper.build` is the selection's until the helper's hello says it. A settings change re-sends `computer.state`, and switching computer control off stops every session using the Mac.
 
 **The phone** (REMOTE.md): `computer:getState`, `computer:stop`, `computer:revokeApp` are `allow` at no capability (2/s buckets);
 `conversations:setComputer` is `allow` with the `computerSwitch` guard (off free, on refused: "Turning computer control on is done at your
@@ -5237,32 +5305,47 @@ holds a `remote:` owner to `see` on its own. `computer.state` is dropped by the 
 `muxcode-computer` tool result before any blob ref is made, and `conversations:agentTranscript` replies are projected too.
 
 **Build and signing** (BUILD-NOTES §12). `npm run build:helper` (in `predist`) builds the release helper unsigned into
-`native/computer-helper/dist/`; electron-builder copies it into `Contents/Helpers` (`extraFiles`); `build/sign.cjs` signs inside-out:
-`--deep` over the app first (Electron's own helpers), then peercheck and the helper with `--options runtime` and no entitlements, then
-the app again **without** `--deep`, then `codesign --verify --deep --strict` and an assertion of the helper's and peercheck's runtime
-flag, identifiers, team and empty entitlements — a later `--deep` pass strips the helper's runtime and verify does not notice (TF 5.17).
+`native/computer-helper/dist/`; electron-builder copies only **peercheck** into `Contents/Helpers` (`extraFiles`); `build/sign.cjs`:
+`--deep` over the app first (Electron's own helpers), then peercheck with `--options runtime`; then the helper **in a staging copy,
+before it is packaged**: `--options runtime`, no entitlements, and asserted there — identifier, runtime, the app's team, empty
+entitlements, a designated requirement naming the identifier and the team, its version = MuxCode's; then zipped (`ditto -c -k
+--keepParent`) into `Contents/Resources/computer-helper/` with `manifest.json`; then the app again **without** `--deep` (which seals the
+payload), `codesign --verify --deep --strict`, peercheck's runtime asserted (a `--deep` pass strips it and verify does not notice, TF
+5.17 P7; the helper, a zip, is out of `--deep`'s reach), no app in `Contents/Helpers`, and the payload unpacked again and checked against
+its manifest.
 `npm run helper:dev` builds and signs the dev helper itself. `MUXCODE_SKIP_HELPER=1` builds none ("Computer control isn't included in
 this build."). The identity is `build/identity.cjs`'s (Developer ID first); with an ad-hoc identity the build warns, and at runtime
 neither side can verify the other.
 
-**Which helper main uses** (`selectHelper`): packaged — the one inside this app, whatever the environment says; unpackaged —
-`MUXCODE_COMPUTER_HELPER=fake:<path>` (the fake, spawned on `MUXCODE_COMPUTER_SOCKET` with `FAKE_HELPER_WORLD` and `FAKE_HELPER_LOG`
-passed through), else the dev helper if built, else "Build the dev helper: `npm run helper:dev`".
+**Which helper main uses** (`selectHelper`): packaged — the copy installed in `<home>/Applications` from this app's own payload (and
+this app's peercheck), whatever the environment says; without the payload or peercheck, none (a helper app an older build left nested
+in `Contents/Helpers` is never a fallback); unpackaged — `MUXCODE_COMPUTER_HELPER=fake:<path>` (the fake, spawned on
+`MUXCODE_COMPUTER_SOCKET` with `FAKE_HELPER_WORLD` and `FAKE_HELPER_LOG` passed through; with `MUXCODE_COMPUTER_PAYLOAD=<dir>` AND
+`MUXCODE_HOME` it gets the release install step, into `<MUXCODE_HOME>/Applications` with the test double of codesign — never the owner's
+own ~/Applications), else the dev helper if built (run in place from `dist/dev`), else "Build the dev helper: `npm run helper:dev`".
 
 **How it is tested.** Nothing in any test can raise a permission prompt: the real Screen Recording grant is the owner's manual step
-(`designs/exports/computer-control-manual-checklist.md`, the plan's §8.4 B). `npm run test:helper` (Swift, 61 tests: real audit tokens
+(`designs/exports/computer-control-manual-checklist.md`, the plan's §8.4 B), and no test runs tccutil or writes a real ~/Applications.
+`npm run test:helper` (Swift, 66 tests: `Placement` — a nested bundle refuses all work, a link cannot hide it —; real audit tokens
 both ways against `/usr/bin/nc`, a stale token, the requirement strings and their injection, the exec screen (the debugger flag
 families), fuses, the policy (parity with `gen-computer-policy.ts`, look-alikes, fail closed), geometry, every view method's parameters,
 app identities and `AppScope` (bundle id AND signer), an ad-hoc copy of `/usr/bin/nc` read as not Apple's on disk and running, VIEW_FEATURES
 and the error codes against `wire.ts`, and the source-rule scan). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
 `tests/unit/main/computer/*` (the guard's decision table, audit/rules/lock/double Esc, the overlay manager and window options, the
-no-focus-theft scan), `tests/unit/scripts/computerHelperBuild.test.ts`, `tests/integration/computer/*` (HelperClient and ComputerService
+no-focus-theft scan), `tests/unit/scripts/computerHelperBuild.test.ts` (sign.cjs: the payload, its manifest and round trip, a DR of
+identifier + team, no helper app in `extraFiles`), `tests/integration/computer/helperInstall*.test.ts` (the installer over a temp home:
+extraction; every verification failure — another team, another identifier, no hardened runtime, a broken signature, another version,
+not the manifest's build —; a symbolic link at the destination or at ~/Applications; a different app already there, never touched; a
+stale version replaced; an interrupted install leaving no half app; and, with the real codesign on ad-hoc copies of /usr/bin/true, the
+negative paths a real signature can show), `tests/integration/computer/*` (HelperClient and ComputerService
 against the fake over real sockets: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
 helper's own never refusal, outlines, Esc Esc, Stop, setup; and the security review's cases: the system prompt hosts and background
 apps, an impostor under a shared bundle id, grants outliving bypass mode or a rule, Stop racing a call waiting on the helper), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
 host and end to end with the fake CLI's `computer` scenario), `tests/integration/remote/computer.test.ts` (a paired probe: no picture, no
 blob ref, what a phone may and may not do), and the protocol's policy/guard/projection tests. E2E (fake helper, hidden overlays):
-journeys 25 (setup) and 26 (looking, the card, the overlay's DOM and window options, the never list, bypass, two accounts at once, Stop),
+journeys 25 (setup, with the install step into the world's own ~/Applications: something squatting the path refused and left alone, the
+install, the helper's refusal, then Remove — the stubbed Trash, tccutil recorded for the helper's id) and 26 (looking, the card, the
+overlay's DOM and window options, the never list, bypass, two accounts at once, Stop),
 and journey 22's second case, which shows the overlays for real (`MUXCODE_COMPUTER_OVERLAY=show`) and checks `lsappinfo front` never
 names MuxCode through viewing and a Stop bar click. `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev Electron against the real dev helper,
 including the no-grant view methods (the owner's A1).
@@ -6186,7 +6269,7 @@ npm run typecheck    tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tscon
 npm test             vitest run (unit + integration with fake CLI)
 npm run test:e2e     playwright test (Electron, fake HOME + fake CLI + fake computer helper)
 npm run test:live    MUXCODE_LIVE=1 vitest run tests/live   (real accounts; haiku; scratch cwd)
-npm run dist         electron-builder --mac dmg --arm64   (predist builds the computer helper; sign.cjs signs it inside-out, §5.21)
+npm run dist         electron-builder --mac dmg --arm64   (predist builds the computer helper; sign.cjs signs it, then packages it as a payload, §5.21)
 npm run build:helper node scripts/build-computer-helper.mjs   (the release helper, unsigned; MUXCODE_SKIP_HELPER=1 skips it)
 npm run helper:dev   node scripts/build-computer-helper.mjs --dev   (the dev helper, pinned to this checkout's Electron, signed)
 npm run test:helper  xcrun swift test --package-path native/computer-helper   (Swift; not part of npm test)
@@ -7023,3 +7106,25 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
     computer screenshot is removed too.
   - `requestPermission('accessibility')` is refused in this phase; the rule for an unsigned app also covers bypass mode (it is asked every
     session, even in bypass).
+
+### 9.26 Computer control: the helper runs from ~/Applications, never from inside MuxCode.app
+
+- **Why:** measured with the owner on 2026-09-27 (TF 5.17 N1–N3): the release helper at `MuxCode.app/Contents/Helpers/`, launched with
+  `open -g -j` and its own responsible process, raised the Screen Recording prompt as **"MuxCode"** — TCC attributes an app nested in
+  another app's bundle to the outer app — while a standalone signed app in `~/Applications`, launched the same way, was attributed to
+  itself. The owner denied the prompt and turned MuxCode's switch off; nothing was granted to MuxCode. `responsibleSelf` had not caught
+  it: the nested helper IS its own responsible process.
+- **Built (§5.21, §0 rule 10, §4):** MuxCode.app carries the signed helper only as a payload,
+  `Contents/Resources/computer-helper/MuxCode Computer Helper.app.zip` + `manifest.json` (`build/sign.cjs` signs it in a staging copy
+  and asserts it before zipping it; peercheck stays in `Contents/Helpers`); `helperInstall.ts` installs it at
+  `~/Applications/MuxCode Computer Helper.app` (verified, atomic, no symbolic link followed, never touching what isn't provably ours) at
+  setup, and replaces a stale copy by itself after an update; main launches only that copy, verified again before every launch, and
+  pins the listener to its cdhash; the helper refuses all work when it finds itself inside another app's bundle (`Placement.swift`,
+  `hello.standalone`); the helper's old peer rule "the MuxCode.app it sits inside" is gone (why: §5.21); Settings shows where the helper
+  lives and removes it (Trash, and `tccutil reset ScreenCapture app.muxcode.computer` — the helper's own id only); the IPC group gains
+  `installHelper` and `removeHelper` (15 channels), `ComputerState.helper` gains `location` and `install`. The dev helper was never
+  nested (`dist/dev`) and still runs in place.
+- **Tests:** the installer over temp homes with the test double and with real ad-hoc signatures (every refusal and what it leaves
+  behind); the pre-launch check, the cdhash pin and the nested refusal in HelperClient; ComputerService's install, update, refusal and
+  removal over the fake helper; sign.cjs's new assertions; Swift `PlacementTests`; journey 25 with the install step (into the world's own
+  ~/Applications) and Remove. The owner's live re-check is `designs/exports/computer-control-manual-checklist.md` B0, B1 and B8.

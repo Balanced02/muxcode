@@ -334,7 +334,7 @@ async function startServices(): Promise<Services> {
     // Computer control (§5.21): which helper (a packaged build: the one inside this app, whatever the environment says), the overlay
     // windows and the menu-bar item, and MuxCode's OWN grants, read without ever prompting — both must stay false.
     computer: {
-      selection: () => selectHelper({ isPackaged: app.isPackaged, execPath: process.execPath, devRoot: path.resolve(__dirname, '../..'), env: process.env }),
+      selection: () => selectHelper({ isPackaged: app.isPackaged, execPath: process.execPath, devRoot: path.resolve(__dirname, '../..'), home, env: process.env }),
       ui: createElectronOverlay({
         electron: { BrowserWindow, Tray, Menu, nativeImage, nativeTheme, screen },
         preload: path.join(__dirname, '../preload/overlay.js'),

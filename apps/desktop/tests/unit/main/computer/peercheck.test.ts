@@ -5,7 +5,8 @@ import {
   judgePeer, LISTENER_MISMATCH_MESSAGE, NO_TEAM_MESSAGE, OTHER_COPY_MESSAGE, PEERCHECK_FAILED_MESSAGE, type PeerIdentity,
 } from '../../../../src/main/computer/peercheck';
 
-const EXE = '/Applications/MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app/Contents/MacOS/MuxCodeComputerHelper';
+// The installed release helper: an app of its own in ~/Applications, never inside MuxCode.app (TF 5.17).
+const EXE = '/Users/alex/Applications/MuxCode Computer Helper.app/Contents/MacOS/MuxCodeComputerHelper';
 const expected = { identifier: 'app.muxcode.computer', executablePath: EXE };
 const good: PeerIdentity = { ok: true, pid: 4242, identifier: 'app.muxcode.computer', cdhash: 'ab'.repeat(20), mainExecutable: EXE, sameTeam: true, runtime: true };
 
@@ -31,6 +32,16 @@ describe('judgePeer', () => {
   it('names another copy of our own helper, by pid, so main can stop it and launch its own', () => {
     const elsewhere = '/Users/alex/Downloads/MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app/Contents/MacOS/MuxCodeComputerHelper';
     expect(judgePeer({ ...good, mainExecutable: elsewhere }, expected)).toEqual({ ok: false, message: OTHER_COPY_MESSAGE, fatal: false, otherCopy: 4242 });
+  });
+
+  it('pins the installed helper to the cdhash main verified before launching it: an older helper still running is another copy', () => {
+    const pinned = { ...expected, cdhash: 'ab'.repeat(20) };
+    expect(judgePeer(good, pinned)).toEqual({ ok: true, pid: 4242 });
+    expect(judgePeer({ ...good, cdhash: 'AB'.repeat(20) }, pinned)).toEqual({ ok: true, pid: 4242 });   // case does not matter
+    expect(judgePeer({ ...good, cdhash: 'cd'.repeat(20) }, pinned)).toEqual({ ok: false, message: OTHER_COPY_MESSAGE, fatal: false, otherCopy: 4242 });
+    expect(judgePeer({ ...good, cdhash: null }, pinned)).toEqual({ ok: false, message: OTHER_COPY_MESSAGE, fatal: false, otherCopy: 4242 });
+    // Without a pin (the dev helper), the path is the rule.
+    expect(judgePeer({ ...good, cdhash: 'cd'.repeat(20) }, expected)).toEqual({ ok: true, pid: 4242 });
   });
 
   it('stops for good on an ad-hoc build: nothing can be verified without a team', () => {

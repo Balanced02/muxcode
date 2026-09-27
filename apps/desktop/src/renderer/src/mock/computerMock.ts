@@ -39,8 +39,10 @@ export const isComputerMockVariant = (s: string): s is ComputerMockVariant => (C
 export const MOCK_COMPUTER_CONVERSATION_ID = 'conv-calendar-import';
 
 const MIN = 60_000;
-/** The helper bundle's size as main reads it from disk (`helper.bytes`). */
+/** The helper bundle's size as main reads it from the payload's manifest (`helper.bytes`). */
 const MOCK_HELPER_BYTES = 4_213_000;
+/** Where main installs the release helper: an app of its own, never inside MuxCode.app (TF 5.17). */
+export const MOCK_HELPER_LOCATION = '~/Applications/MuxCode Computer Helper.app';
 const TEAM = 'EXAMPLETM1';
 const app = (bundleId: string, name: string, teamId: string | null = null, extra: Partial<AppRef> = {}): AppRef => ({
   bundleId, name, teamId, platform: teamId === null, signed: true, ...extra,
@@ -127,12 +129,13 @@ export function applyComputerVariant(variant: ComputerMockVariant, t0: number, s
     ? {
         included: variant !== 'missing', enabled: false, setupDone: false,
         // Main reads the bundle's size whether or not the helper runs; a build without one has none.
-        helper: variant === 'missing' ? { phase: 'off', error: 'Build the dev helper: `npm run helper:dev`' } : { phase: 'off', build: 'release', bytes: MOCK_HELPER_BYTES },
+        helper: variant === 'missing' ? { phase: 'off', error: 'Build the dev helper: `npm run helper:dev`' }
+          : { phase: 'off', build: 'release', bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION, install: 'missing' },
         screenRecording: 'unknown', accessibility: 'unknown', muxcodeHolds: { screen: false, accessibility: false }, fuses: 'unknown',
       }
     : {
         included: true, enabled: true, setupDone: true,
-        helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES },
+        helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION, install: 'current' },
         screenRecording: 'granted', accessibility: holding ? 'granted' : 'denied',
         muxcodeHolds: { screen: false, accessibility: false }, fuses: holding ? 'closed' : 'open',
         lock: holding ? { conversationId: MOCK_COMPUTER_CONVERSATION_ID, since: t0 - 4 * MIN } : undefined,
@@ -229,12 +232,19 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
   };
   const idleOf = (s: ComputerSessionState): ComputerSessionState => ({ ...s, phase: 'idle', holdsLock: false, action: undefined });
 
-  const startHelper = async () => {
-    setState({ helper: { phase: 'starting' } });
+  const place = { build: 'release' as const, bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION };
+  // Like main: the helper runs only from its installed copy; setup's installHelper installs it first.
+  const launch = async (install: boolean) => {
+    if (d.state.helper.install === 'missing' && !install) {
+      setState({ helper: { phase: 'error', ...place, install: 'missing', error: `MuxCode Computer Helper isn't installed at ${MOCK_HELPER_LOCATION}. Run setup again to install it.` } });
+      return ctx.reply(d.state);
+    }
+    setState({ helper: { phase: 'starting', ...place, install: 'current' } });
     await ctx.sleep(700);
-    setState({ included: true, helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES }, fuses: 'open', screenRecording: d.state.screenRecording === 'unknown' ? 'denied' : d.state.screenRecording, accessibility: d.state.accessibility === 'unknown' ? 'denied' : d.state.accessibility });
+    setState({ included: true, helper: { phase: 'ready', version: '0.1.0', peerRefusals: 0, ...place, install: 'current' }, fuses: 'open', screenRecording: d.state.screenRecording === 'unknown' ? 'denied' : d.state.screenRecording, accessibility: d.state.accessibility === 'unknown' ? 'denied' : d.state.accessibility });
     return ctx.reply(d.state);
   };
+  const startHelper = () => launch(false);
 
   const stopOne = (conversationId: string, by: string) => {
     const s = liveComputer(conversationId);
@@ -247,6 +257,14 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
   const computer: MuxApi['computer'] = {
     getState: () => ctx.reply(d.state),
     startHelper,
+    installHelper: () => launch(true),
+    removeHelper: () => {
+      for (const [id] of ctx.data.live) stopOne(id, 'Settings');
+      ctx.data.settings = { ...ctx.data.settings, computerControl: false, computerSetupDone: false };
+      d.audit.unshift({ ts: ctx.now(), outcome: 'done', detail: 'the helper was moved to the Trash; its Screen Recording entry was cleared' });
+      setState({ enabled: false, setupDone: false, helper: { phase: 'off', ...place, install: 'missing' }, screenRecording: 'unknown', accessibility: 'unknown', fuses: 'unknown', lock: undefined });
+      return ctx.reply(d.state);
+    },
     restartHelper: startHelper,
     requestPermission: (kind) => {
       if (d.state.helper.phase !== 'ready') return ctx.fail('Install the helper first.');

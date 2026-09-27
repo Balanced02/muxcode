@@ -26,7 +26,7 @@ export const FAST: Partial<HelperTiming> = {
 export interface LogLine { t: number; pid: number; m?: string; p?: Record<string, unknown>; event?: string; leakedKeys?: string[]; code?: number }
 
 export interface FakeWorld {
-  build?: 'dev' | 'release'; helperVersion?: string; protocol?: number; responsibleSelf?: boolean | null; features?: string[];
+  build?: 'dev' | 'release'; helperVersion?: string; protocol?: number; responsibleSelf?: boolean | null; standalone?: boolean; features?: string[];
   tcc?: { screenRecording?: string; accessibility?: string }; fuses?: string; peerRefusals?: number;
   crashOn?: string; hang?: string | string[]; delay?: Record<string, number>; oversizeOn?: string; events?: { ev: string; d?: Record<string, unknown> }[];
   emitOn?: Record<string, { ev: string; d?: Record<string, unknown> }[]>;

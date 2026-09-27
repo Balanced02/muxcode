@@ -1,12 +1,17 @@
 // MuxCode main's end of the computer helper channel (docs/ARCHITECTURE.md §5.21, TF 5.17): launch, connect, verify, handshake,
 // requests with timeouts, events, a ping, and recovery when the helper dies or stops answering. No electron import.
 //
+//   prepare  release: the installed copy in ~/Applications is verified again right before EVERY launch (helperInstall.ts
+//            verifyForLaunch: a real folder, signed by MuxCode's team as app.muxcode.computer, the hardened runtime, this version and
+//            the payload's cdhash); a failure is final (no retry), and nothing is launched.
 //   launch   the real helper: `/usr/bin/open -g -j -a <path>` (never -n, never -b, never a direct spawn: LaunchServices is what makes
 //            the helper its own responsible process). The fake (tests): spawned as a child, on its own socket.
 //   connect  retry every 150 ms for up to 5 s.
-//   verify   muxcode-peercheck with the socket as fd 3, BEFORE a byte is written (peercheck.ts); skipped for the fake.
+//   verify   muxcode-peercheck with the socket as fd 3, BEFORE a byte is written (peercheck.ts): the listener must be the copy main
+//            launched, by path and (release) by the cdhash `prepare` verified; skipped for the fake.
 //   hello    protocol 1 and MuxCode's version. A `version` answer, a wrong protocol, missing features, or `responsibleSelf: false`
-//            (the helper was started the wrong way) → quit that helper and launch again.
+//            (the helper was started the wrong way) → quit that helper and launch again. `standalone: false` (the helper sits inside
+//            another app's bundle, so macOS would name that app in its prompts, TF 5.17) → quit it, and stop: that is final.
 //   run      per-method timeouts (wire.ts); two timeouts in a row → the helper is unhealthy → kill it and relaunch. A ping every 2 s;
 //            three missed → SIGTERM, SIGKILL 2 s later, relaunch.
 //   crash    in-flight requests reject with HELPER_RESTARTED (a held action is never replayed); relaunch after 0.5, 1, 2, 4 s; five
@@ -74,6 +79,8 @@ export const PROTOCOL_MESSAGE = 'The computer helper speaks another version of t
 export const MISSING_FEATURES_MESSAGE = "The computer helper doesn't offer what this MuxCode needs.";
 /** The helper closed the connection instead of answering hello: it did not accept this MuxCode as its peer (TF 5.17). */
 export const REFUSED_BY_HELPER_MESSAGE = "The computer helper didn't accept this MuxCode.";
+export const NESTED_HELPER_MESSAGE =
+  "The helper is inside another app's bundle, so macOS would name that app in its permission prompts. It has to run from its own place: set up computer control again to install it in ~/Applications.";
 export const REFUSED_BY_DEV_HELPER_MESSAGE = "The dev computer helper didn't accept this MuxCode: rebuild it with `npm run helper:dev` (it is pinned to this checkout's Electron).";
 export const versionMessage = (helper: string, app: string): string => `The computer helper is version ${helper} and MuxCode is ${app}.`;
 
@@ -94,9 +101,14 @@ export interface HelperClientOptions {
   appVersion: string;
   /** helperEnv.ts helperChildEnv(baseEnv, home): the env for `open` — which hands it to the helper (TF 5.17) — peercheck and the fake. */
   childEnv: () => Record<string, string>;
+  /**
+   * Run before every launch (release: helperInstall.ts verifyForLaunch). Resolves with the cdhash the listener must have (peercheck
+   * pins it), or rejects with the sentence to show — which is final: nothing is launched, and the start loop stops.
+   */
+  prepareLaunch?: (target: HelperTarget) => Promise<{ cdhash?: string }>;
   /** Test seams. */
   launch?: (target: HelperTarget, env: Record<string, string>, running: ChildProcess | undefined) => Promise<LaunchedHelper>;
-  verify?: (socket: net.Socket, target: HelperTarget, env: Record<string, string>) => Promise<PeerVerdict>;
+  verify?: (socket: net.Socket, target: HelperTarget, env: Record<string, string>, expectCdhash?: string) => Promise<PeerVerdict>;
   timing?: Partial<HelperTiming>;
   log?: (line: string) => void;
 }
@@ -130,10 +142,10 @@ async function defaultLaunch(target: HelperTarget, env: Record<string, string>, 
   return { child };
 }
 
-async function defaultVerify(socket: net.Socket, target: HelperTarget, env: Record<string, string>): Promise<PeerVerdict> {
+async function defaultVerify(socket: net.Socket, target: HelperTarget, env: Record<string, string>, expectCdhash?: string): Promise<PeerVerdict> {
   if (target.kind !== 'app') return { ok: true, pid: 0 };
   const report = await runPeercheck({ peercheckPath: target.peercheckPath, socket, expectIdentifier: target.bundleId, env });
-  return judgePeer(report, { identifier: target.bundleId, executablePath: target.executablePath });
+  return judgePeer(report, { identifier: target.bundleId, executablePath: target.executablePath, ...(expectCdhash ? { cdhash: expectCdhash } : {}) });
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -269,6 +281,15 @@ export class HelperClient extends EventEmitter {
   private async attempt(generation: number): Promise<Attempt> {
     const env = this.o.childEnv();
     const target = this.o.target;
+    let expectCdhash: string | undefined;
+    if (this.o.prepareLaunch) {
+      try {
+        expectCdhash = (await this.o.prepareLaunch(target)).cdhash;
+      } catch (e) {
+        return { ok: false, message: e instanceof Error ? e.message : String(e), fatal: true };
+      }
+      if (generation !== this.generation) return { ok: false, message: HELPER_UNAVAILABLE, fatal: false };
+    }
     try {
       const launched = await (this.o.launch ?? defaultLaunch)(target, env, this.child);
       if (generation !== this.generation) {
@@ -285,7 +306,7 @@ export class HelperClient extends EventEmitter {
     const socket = await this.connect(target.socketPath, generation);
     if (!socket) return { ok: false, message: HELPER_DID_NOT_START_MESSAGE, fatal: false };
 
-    const verdict = await (this.o.verify ?? defaultVerify)(socket, target, env);
+    const verdict = await (this.o.verify ?? defaultVerify)(socket, target, env, expectCdhash);
     if (!verdict.ok) {
       socket.destroy();
       if (verdict.otherCopy) await this.kill(verdict.otherCopy);
@@ -312,6 +333,10 @@ export class HelperClient extends EventEmitter {
       return { ok: false, message: e instanceof Error ? e.message : String(e), fatal: false };
     }
     const release = target.kind === 'app' && target.build === 'release';
+    if (hello.standalone === false) {
+      await this.quitAndDrop();
+      return { ok: false, message: NESTED_HELPER_MESSAGE, fatal: true };
+    }
     let refusal: string | undefined;
     if (hello.protocol !== HELPER_PROTOCOL) refusal = PROTOCOL_MESSAGE;
     else if (release && hello.helperVersion !== this.o.appVersion) refusal = versionMessage(hello.helperVersion, this.o.appVersion);

@@ -80,10 +80,11 @@ describe('what a phone may never reach', () => {
       // and its events are dropped in the coalescer too.
       'browser:activities', 'browser:answer', 'browser:clipboard', 'browser:closeTab', 'browser:input', 'browser:navigate', 'browser:openProfile',
       'browser:openTab', 'browser:selectTab', 'browser:setFollow', 'browser:setViewport', 'browser:unwatch', 'browser:watch',
-      // Computer control (ARCHITECTURE §5.21): set up, widened and looked at only at the Mac; a picture of the screen never goes to a
-      // phone. Stop, revoking an app and the state stay reachable.
-      'computer:apps', 'computer:auditLog', 'computer:icons', 'computer:requestPermission', 'computer:restartHelper', 'computer:revealAuditLog',
-      'computer:rules', 'computer:setRule', 'computer:startHelper', 'computer:testCapture',
+      // Computer control (ARCHITECTURE §5.21): set up, widened and looked at only at the Mac — installing the helper in ~/Applications and
+      // removing it (which clears its Screen Recording entry) included; a picture of the screen never goes to a phone. Stop, revoking an
+      // app and the state stay reachable.
+      'computer:apps', 'computer:auditLog', 'computer:icons', 'computer:installHelper', 'computer:removeHelper', 'computer:requestPermission',
+      'computer:restartHelper', 'computer:revealAuditLog', 'computer:rules', 'computer:setRule', 'computer:startHelper', 'computer:testCapture',
       // A dropped or pasted file is written onto the Mac's disk (ARCHITECTURE §4 saveAttachment): a phone must not plant files there.
       'conversations:saveAttachment',
       // The whole `remote` group: a stolen phone must never pair a second device or grant itself a capability (§1.4).
