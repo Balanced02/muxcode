@@ -514,6 +514,60 @@ describe('Stop reaches the calls already in flight (security review)', () => {
     h.setWorld(WORLD);
   });
 
+  // F2: a Stop with no id used to take each session back in turn and await its interrupt before the next, so one session whose CLI was
+  // slow to answer (up to the 10 s control timeout) left every later one looking — and a session that had been allowed an app but had
+  // not looked yet was not stopped at all.
+  it('a Stop for everyone takes every session back at once, whatever one session\'s interrupt does, and settles within its bound', async () => {
+    const ui = fakeUi();
+    const interrupted: string[] = [];
+    const { s } = await make({
+      ui: ui.ui, stopSettleMs: 150,
+      interrupt: (id) => {
+        interrupted.push(id);
+        return id === 'c1' ? new Promise<void>(() => undefined) : Promise.resolve();   // c1's CLI never answers
+      },
+    });
+    const a = ctx({ id: 'c1' }).c;
+    const b = ctx({ id: 'c2' }).c;
+    const c = ctx({ id: 'c3' }).c;
+    await s.call(a, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(b, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });   // allowed, not looked yet
+    await s.call(a, 'screenshot', { app: 'Preview' });
+    await s.call(b, 'screenshot', { app: 'Notes' });
+    expect(s.sessionState('c2').phase).toBe('viewing');
+    expect(s.sessionState('c3')).toMatchObject({ phase: 'idle', grants: [expect.objectContaining({ level: 'see' })] });
+    const t0 = Date.now();
+    const stopping = s.stop(undefined, 'bar');
+    // Before anything is awaited: no session keeps anything.
+    for (const id of ['c1', 'c2', 'c3']) expect(s.sessionState(id)).toMatchObject({ phase: 'idle', grants: [] });
+    expect(textOf(await s.call(b, 'screenshot', {}))).toBe(NOTHING_ALLOWED);
+    expect(textOf(await s.call(c, 'screenshot', {}))).toBe(NOTHING_ALLOWED);
+    await waitFor(() => (ui.last()?.phase ?? 'off') === 'off', 'the overlay to go');
+    await stopping;
+    expect(Date.now() - t0).toBeLessThan(1_000);   // c1's interrupt never settles
+    expect([...interrupted].sort()).toEqual(['c1', 'c2', 'c3']);
+    expect(s.auditLog(40).filter((e) => e.detail === 'stopped by bar')).toHaveLength(3);
+  });
+
+  it('an interrupt that throws at once keeps neither the other sessions\' interrupts nor the Stop from finishing', async () => {
+    const interrupted: string[] = [];
+    const { s } = await make({
+      interrupt: (id) => {
+        if (id === 'c1') throw new Error('that session is gone');
+        interrupted.push(id);
+        return Promise.resolve();
+      },
+    });
+    for (const [id, app] of [['c1', 'Preview'], ['c2', 'Notes']] as const) {
+      await s.call(ctx({ id }).c, 'request_access', { app, level: 'see', reason: 'r' });
+      await s.call(ctx({ id }).c, 'screenshot', { app });
+    }
+    await expect(s.stop(undefined, 'tray')).resolves.toBeUndefined();
+    expect(interrupted).toEqual(['c2']);
+    expect(s.sessionState('c2').grants).toEqual([]);
+  });
+
   it('Stop takes the grants back at once, before the helper has answered its own stop', async () => {
     const { s } = await make();
     const { c } = ctx();

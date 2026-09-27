@@ -47,6 +47,11 @@ export const ASK_TIMEOUT_MS = 590_000;
 export const VIEW_IDLE_MS = 60_000;
 /** At most this many screenshots per session per second. */
 export const SCREENSHOTS_PER_SECOND = 2;
+/**
+ * The longest `stop()` waits for the helper's `stop` and the sessions' interrupts once it has taken everything back (a hung CLI answers
+ * an interrupt only at SessionManager's 10 s control timeout). They go on in the background; whoever awaited the Stop is answered.
+ */
+export const STOP_SETTLE_MS = 2_000;
 /** The model's pictures: fit this box, JPEG, stepping quality down while over the byte cap (the CLI's image cap is 512 KB, TF 5.14). */
 export const SHOT_MAX_EDGE = 1372;
 export const SHOT_MAX_BYTES = 400_000;
@@ -106,6 +111,8 @@ export interface ComputerServiceOptions {
   now?: () => number;
   askTimeoutMs?: number;
   viewIdleMs?: number;
+  /** STOP_SETTLE_MS; tests shorten it. */
+  stopSettleMs?: number;
   /** Test seams. */
   client?: (o: HelperClientOptions) => HelperClient;
   timing?: Partial<HelperTiming>;
@@ -1077,12 +1084,16 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * taken back (standing rules stay), a waiting card goes, the lock and the overlay go, and it is audited — all at once, before anything
    * is awaited; then the helper lets go of everything and the turn is interrupted (the queue stays). A call still waiting on the helper
    * wakes up aborted (`ask`): it records no grant, asks for no picture and redraws no overlay after this (security review). Without an
-   * id: every session using the computer.
+   * id: every session using the computer or holding any of it — viewing, a call in flight, the lock, or a grant (a session that was
+   * allowed an app and has not looked yet is about to) — and all of them are taken back in that first pass, before any one of them is
+   * interrupted, so one hung CLI cannot leave another session looking after a Stop (security review F2). The helper's `stop` and the
+   * interrupts then go out together and are waited for at most STOP_SETTLE_MS: none of them holds up another, or the caller.
    */
   async stop(conversationId: string | undefined, by: StopBy): Promise<void> {
     const targets = conversationId !== undefined
       ? [this.sessions.get(conversationId)].filter((r): r is SessionRec => !!r)
-      : [...this.sessions.values()].filter((r) => r.phase !== 'idle' || r.inflight.size > 0 || this.lock.holder()?.conversationId === r.conversationId);
+      : [...this.sessions.values()].filter((r) => r.phase !== 'idle' || r.inflight.size > 0 || r.grants.size > 0
+        || this.lock.holder()?.conversationId === r.conversationId);
     for (const rec of targets) {
       this.abortCalls(rec, by);
       this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, outcome: 'stopped', detail: `stopped by ${by}` });
@@ -1093,9 +1104,15 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
     if (conversationId !== undefined && !targets.length) this.lock.release(conversationId);
     this.refreshOverlay();
-    // A slow or hung helper cannot hold the Stop up: everything above already happened.
-    const helper = this.helperReady() ? this.client!.request('stop', {}).then(() => undefined, () => undefined) : Promise.resolve();
-    await Promise.all([helper, ...targets.map((rec) => this.o.interrupt?.(rec.conversationId)?.catch(() => undefined))]);
+    // Everything above already happened. A slow, hung or throwing helper or CLI holds up neither the others nor the Stop's caller.
+    const settle = (work: () => Promise<unknown> | undefined): Promise<unknown> => Promise.resolve().then(work);
+    const pending = Promise.allSettled([
+      settle(() => (this.helperReady() ? this.client!.request('stop', {}) : undefined)),
+      ...targets.map((rec) => settle(() => this.o.interrupt?.(rec.conversationId))),
+    ]);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([pending, new Promise<void>((resolve) => { timer = setTimeout(resolve, this.o.stopSettleMs ?? STOP_SETTLE_MS); })]);
+    clearTimeout(timer);
   }
 
   revokeApp(conversationId: string, bundleId: string): void {

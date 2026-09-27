@@ -5274,10 +5274,15 @@ swallow every Esc; the source scan forbids `globalShortcut` in `src/main/compute
 while the overlay shows, which needs Accessibility (or Input Monitoring) — so in view-only it is normally unavailable, `OverlayModel.esc`
 is false and the tab says to use the button. `stop(id?, by)`, **first and before anything is awaited**: every in-flight call of the
 session is aborted and answers `STOPPED`; its grants go (standing rules stay); a waiting card goes with its call; the lock and the overlay
-go; audited `stopped by <by>`; **then** the helper's `stop` and the turn's interrupt (the queue stays), so a slow or hung helper cannot hold
-a Stop up. A tool call reaches the helper only through `ask`, which sends nothing once the call is aborted and gives up the moment it is
-(the security review: a call waiting on `apps` or `displays` used to record a bypass grant after the Stop took the grants back, or ask
-for a screenshot after the helper's `stop`). Without an id it stops every session using the computer. `revokeApp(id, bundleId)` takes one app back.
+go; audited `stopped by <by>`; **then** the helper's `stop` and the turns' interrupts (the queue stays) go out together
+(`Promise.allSettled`) and are waited for at most `STOP_SETTLE_MS` (2 s), so a slow, hung or throwing helper or CLI holds up neither
+another session nor the Stop's caller. A tool call reaches the helper only through `ask`, which sends nothing once the call is aborted and
+gives up the moment it is (the security review: a call waiting on `apps` or `displays` used to record a bypass grant after the Stop took
+the grants back, or ask for a screenshot after the helper's `stop`). Without an id it stops every session using the computer **or holding
+any of it** — viewing, a call in flight, the lock, or a grant (a session allowed an app that has not looked yet is about to) — all of
+them taken back in that first pass before any one is interrupted (security review F2: they were taken back one by one, each after the
+previous session's interrupt had answered, so one CLI slow to answer left every later session looking, and a session with a grant that
+had not looked yet was not stopped at all). `revokeApp(id, bundleId)` takes one app back.
 Grants survive a restart of the session's process (like the agent browser's sites), never a Stop, an archive, turning it off or quitting.
 
 **Rules and the audit.** `rules.ts` (`<userData>/computer-rules.json`, `{version: 1, rules}` through a JsonStore): allow up to any level
@@ -5340,7 +5345,8 @@ stale version replaced; an interrupted install leaving no half app; and, with th
 negative paths a real signature can show), `tests/integration/computer/*` (HelperClient and ComputerService
 against the fake over real sockets: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
 helper's own never refusal, outlines, Esc Esc, Stop, setup; and the security review's cases: the system prompt hosts and background
-apps, an impostor under a shared bundle id, grants outliving bypass mode or a rule, Stop racing a call waiting on the helper), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
+apps, an impostor under a shared bundle id, grants outliving bypass mode or a rule, Stop racing a call waiting on the helper, a
+Stop for everyone while one session's interrupt hangs or throws), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
 host and end to end with the fake CLI's `computer` scenario), `tests/integration/remote/computer.test.ts` (a paired probe: no picture, no
 blob ref, what a phone may and may not do), and the protocol's policy/guard/projection tests. E2E (fake helper, hidden overlays):
 journeys 25 (setup, with the install step into the world's own ~/Applications: something squatting the path refused and left alone, the
