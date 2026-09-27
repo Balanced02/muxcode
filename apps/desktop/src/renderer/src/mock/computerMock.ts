@@ -30,7 +30,8 @@ import { mockAppIcon } from './computerIcons';
 import type { MockContext } from './context';
 
 export const COMPUTER_MOCK_VARIANTS = [
-  'off', 'setup', 'idle', 'card', 'card-click', 'card-browser', 'card-terminal', 'card-finance', 'viewing', 'controlling', 'paused', 'missing',
+  'off', 'setup', 'halfway', 'idle', 'card', 'card-click', 'card-browser', 'card-terminal', 'card-finance', 'viewing', 'controlling', 'paused',
+  'missing',
 ] as const;
 export type ComputerMockVariant = (typeof COMPUTER_MOCK_VARIANTS)[number];
 export const isComputerMockVariant = (s: string): s is ComputerMockVariant => (COMPUTER_MOCK_VARIANTS as readonly string[]).includes(s);
@@ -119,7 +120,8 @@ const grant = (a: AppRef, level: ComputerLevel, at: number, by: ComputerGrant['b
  */
 export function applyComputerVariant(variant: ComputerMockVariant, t0: number, settings: AppSettings, conversations: Conversation[], live: Map<string, LiveSessionState>): ComputerMockData {
   const A = MOCK_APPS;
-  const notSetUp = variant === 'off' || variant === 'setup' || variant === 'missing';
+  // halfway: the helper is installed and running, and Screen Recording is the one step left (the chip and Settings say so).
+  const notSetUp = variant === 'off' || variant === 'setup' || variant === 'halfway' || variant === 'missing';
   settings.computerControl = !notSetUp;
   settings.computerNewSessions = false;
   settings.computerSetupDone = !notSetUp;
@@ -130,8 +132,10 @@ export function applyComputerVariant(variant: ComputerMockVariant, t0: number, s
         included: variant !== 'missing', enabled: false, setupDone: false,
         // Main reads the bundle's size whether or not the helper runs; a build without one has none.
         helper: variant === 'missing' ? { phase: 'off', error: 'Build the dev helper: `npm run helper:dev`' }
+          : variant === 'halfway' ? { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION, install: 'current' }
           : { phase: 'off', build: 'release', bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION, install: 'missing' },
-        screenRecording: 'unknown', accessibility: 'unknown', muxcodeHolds: { screen: false, accessibility: false }, fuses: 'unknown',
+        screenRecording: variant === 'halfway' ? 'denied' : 'unknown', accessibility: variant === 'halfway' ? 'denied' : 'unknown',
+        muxcodeHolds: { screen: false, accessibility: false }, fuses: variant === 'halfway' ? 'open' : 'unknown',
       }
     : {
         included: true, enabled: true, setupDone: true,
@@ -269,8 +273,12 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
     requestPermission: (kind) => {
       if (d.state.helper.phase !== 'ready') return ctx.fail('Install the helper first.');
       if (kind === 'accessibility') return ctx.fail('Accessibility isn’t used before click and type.');
-      // The owner "switches the helper on" in System Settings a moment later.
-      setTimeout(() => setState({ screenRecording: 'granted' }), 1500);
+      // The owner "switches the helper on" in System Settings a moment later; like main, that is setup done (the test is optional).
+      setTimeout(() => {
+        ctx.data.settings = { ...ctx.data.settings, computerSetupDone: true };
+        d.audit.unshift({ ts: ctx.now(), outcome: 'done', detail: 'set up: the helper holds Screen Recording' });
+        setState({ screenRecording: 'granted', setupDone: true });
+      }, 1500);
       return ctx.reply(d.state);
     },
     testCapture: (bundleId) => {

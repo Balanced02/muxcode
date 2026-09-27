@@ -1,23 +1,28 @@
 // The overlay a display shows while Claude has the Mac (plan §6.1, Direction B "Unmistakable", samples b-hud*): a border around the whole
-// screen, a tab under the menu bar, an outline and a tag on every window Claude may see or use, the held target while it waits for the
-// owner, and on one display the Stop bar. Everything is click-through except the bar (main toggles `setIgnoreMouseEvents` from
-// `pointer`), and the windows never take focus, so the bar's button is for the pointer; the keyboard's stop is Esc twice.
+// screen, a small tab under the menu bar, a light outline and tag on every window Claude may see or use, the held target while it waits
+// for the owner, and on one display the Stop pill. Everything is click-through except the pill (main toggles `setIgnoreMouseEvents` from
+// `pointer`), and the windows never take focus, so the pill is for the pointer; the keyboard's stop is Esc twice.
+//
+// The owner, after seeing it live (2026-09-27): "so much smaller … the border around already gives me a notice". So the border stays
+// the signal, and the rest is quiet: the pill is ✱ and Stop in the corner of the work area (it grows to the left on hover to say what
+// Claude is doing, its bottom-right corner fixed), and the tab is one small line.
 //
 // Four looks: controlling (clay, solid), paused (amber), viewing (a dashed clay border and a neutral tab: Claude can only see, so nothing
 // says "controlling"), and reconnecting (amber, while main restarts the helper).
 
 import { Asterisk, Clock, Eye, Keyboard, MousePointerClick, Pause, RotateCw, Square } from 'lucide-react';
-import type { CSSProperties, ReactNode } from 'react';
-import type { ComputerLevel } from '@shared/computer';
-import { appList } from '../lib/computer';
+import { useState, type CSSProperties } from 'react';
+import { STOP_PILL, type ComputerLevel } from '@shared/computer';
+import { STOP_KEYS, appList } from '../lib/computer';
 import { cn } from '../lib/cn';
-import { AppTile } from '../components/computer/AppTile';
-import { localRect, onDisplay, type AppChip, type OverlayView } from './overlayModel';
+import { localRect, onDisplay, type OverlayView } from './overlayModel';
 
 export interface OverlayPageProps {
   view: OverlayView;
   onStop(): void;
   onPointer(overBar: boolean): void;
+  /** dev:web only (`?hover=1`): draw the pill as it is with the pointer on it. */
+  hover?: boolean;
 }
 
 /** The border and tab colour. */
@@ -25,7 +30,12 @@ function frameColor(phase: OverlayView['model']['phase']): string {
   return phase === 'paused' || phase === 'reconnecting' ? 'var(--mux-warning)' : 'var(--mux-primary)';
 }
 
-export function OverlayPage({ view, onStop, onPointer }: OverlayPageProps) {
+/** The same colour as text or an icon on `elevated` (the -text tokens keep their contrast in light). */
+function frameText(phase: OverlayView['model']['phase']): string {
+  return phase === 'paused' || phase === 'reconnecting' ? 'var(--mux-warning-text)' : 'var(--mux-primary-text)';
+}
+
+export function OverlayPage({ view, onStop, onPointer, hover }: OverlayPageProps) {
   const { model, display } = view;
   if (model.phase === 'off') return <div data-testid="overlay-root" data-phase="off" />;
   const viewing = model.phase === 'viewing';
@@ -40,13 +50,14 @@ export function OverlayPage({ view, onStop, onPointer }: OverlayPageProps) {
       data-testid="overlay-root"
       data-phase={model.phase}
       className="pointer-events-none fixed inset-0 overflow-hidden font-sans select-none"
-      style={{ '--bfc': fc } as CSSProperties}
+      style={{ '--bfc': fc, '--bft': frameText(model.phase) } as CSSProperties}
     >
       {windows.map((w, i) => (
         <WindowOutline key={`${w.app}-${i}`} frame={localRect(w.frame, display)} level={w.level} app={w.app} viewing={viewing} color={fc} />
       ))}
       {held && <HeldRing at={{ x: held.at.x - display.bounds.x, y: held.at.y - display.bounds.y }} label={held.label} />}
 
+      {/* The border is the signal (the owner: it "already gives me a notice"): unchanged by the compact overlay. */}
       <div
         data-testid="overlay-border"
         aria-hidden
@@ -56,52 +67,45 @@ export function OverlayPage({ view, onStop, onPointer }: OverlayPageProps) {
           : { border: '6px solid var(--bfc)', boxShadow: 'inset 0 0 0 1px rgb(0 0 0 / 0.25), inset 0 0 38px color-mix(in srgb, var(--bfc) 45%, transparent)' }}
       />
       <Tab top={tabTop} view={view} />
-      {bar && <StopBar rect={bar} view={view} onStop={onStop} onPointer={onPointer} />}
+      {bar && <StopPill rect={bar} view={view} onStop={onStop} onPointer={onPointer} hover={hover} />}
     </div>
   );
 }
 
+/**
+ * The tab under the menu bar: one small line, quiet — the border already says it. Viewing names what Claude can see (the app list
+ * truncates, "screenshots only" never does); the other phases say what is happening in their own words. How to stop is the pill's job.
+ */
 function Tab({ top, view }: { top: number; view: OverlayView }) {
   const { model } = view;
-  const seeNames = model.scope.see.map((a) => a.name);
-  const stopHint = model.esc ? 'esc twice stops' : 'stop with the button';
-  if (model.phase === 'viewing') {
-    return (
-      <div
-        data-testid="overlay-tab"
-        className="absolute left-1/2 flex h-[30px] -translate-x-1/2 items-center gap-[9px] rounded-b-[12px] bg-elevated pr-3.5 pl-3 text-[11.5px] font-bold tracking-[0.08em] whitespace-nowrap text-text uppercase shadow-[inset_0_0_0_1.5px_var(--mux-primary)]"
-        style={{ top }}
-      >
-        <Eye size={14} strokeWidth={2.4} aria-hidden className="text-primary light:text-primary-text" />
-        Claude can see {appList(seeNames)} — screenshots only
-        <TabKey className="bg-surface-3 text-text-2">{stopHint}</TabKey>
-      </div>
-    );
-  }
-  const icon = model.phase === 'paused' ? <Pause size={13} strokeWidth={2.6} aria-hidden />
-    : model.phase === 'reconnecting' ? <RotateCw size={13} strokeWidth={2.6} aria-hidden />
-    : <Asterisk size={14} strokeWidth={2.6} aria-hidden />;
-  const text = model.phase === 'paused' ? 'Paused — you’re using your Mac'
-    : model.phase === 'reconnecting' ? 'Reconnecting to the helper…'
-    : 'Claude is controlling your Mac';
+  const viewing = model.phase === 'viewing';
+  const Icon = viewing ? Eye : model.phase === 'paused' ? Pause : model.phase === 'reconnecting' ? RotateCw : Asterisk;
   return (
     <div
       data-testid="overlay-tab"
-      className="absolute left-1/2 flex h-[30px] -translate-x-1/2 items-center gap-[9px] rounded-b-[12px] pr-3.5 pl-3 text-[11.5px] font-bold tracking-[0.08em] whitespace-nowrap text-on-primary uppercase"
-      style={{ top, background: 'var(--bfc)' }}
+      className={cn(
+        'absolute left-1/2 flex h-[22px] max-w-[min(520px,calc(100vw-48px))] -translate-x-1/2 items-center gap-1.5 rounded-b-[8px] px-2.5 text-[11px] font-semibold whitespace-nowrap',
+        viewing ? 'text-text-2' : 'text-text',
+      )}
+      style={{
+        top,
+        background: viewing ? 'color-mix(in srgb, var(--mux-elevated) 92%, transparent)' : 'color-mix(in srgb, var(--bfc) 14%, var(--mux-elevated))',
+        boxShadow: `inset 0 0 0 1px color-mix(in srgb, var(--bfc) ${viewing ? 45 : 70}%, transparent)`,
+      }}
     >
-      {icon}
-      {text}
-      <TabKey className="bg-[rgb(0_0_0/0.14)]">{stopHint}</TabKey>
+      <Icon size={12} strokeWidth={2.4} aria-hidden className="shrink-0" style={{ color: 'var(--bft)' }} />
+      {viewing ? (
+        <span className="flex min-w-0">
+          <span className="shrink-0">Claude can see&nbsp;</span>
+          <span className="min-w-0 truncate" data-testid="overlay-tab-apps">{appList(model.scope.see.map((a) => a.name))}</span>
+          <span className="shrink-0">&nbsp;— screenshots only</span>
+        </span>
+      ) : (
+        <span className="truncate">
+          {model.phase === 'paused' ? 'Paused — you’re using your Mac' : model.phase === 'reconnecting' ? 'Reconnecting to the helper…' : 'Claude is controlling your Mac'}
+        </span>
+      )}
     </div>
-  );
-}
-
-function TabKey({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <span className={cn('inline-flex h-[18px] items-center rounded-[5px] px-1.5 text-[10px] font-semibold tracking-normal normal-case', className)}>
-      {children}
-    </span>
   );
 }
 
@@ -111,13 +115,14 @@ const TAG: Record<ComputerLevel, { text: string; icon: typeof Eye }> = {
   type: { text: 'Claude can type here', icon: Keyboard },
 };
 
+/** A light outline 3 px outside each window Claude may use, and a small tag above its top-left corner. */
 function WindowOutline({ frame, level, app, viewing, color }: {
   frame: { x: number; y: number; w: number; h: number }; level: ComputerLevel; app: string; viewing: boolean; color: string;
 }) {
   const see = level === 'see';
   const { text, icon: Icon } = TAG[level];
   // The tag sits above the window's top-left corner, or just inside it when the window touches the top of the display.
-  const tagTop = frame.y - 32 >= 0 ? frame.y - 32 : frame.y + 6;
+  const tagTop = frame.y - 26 >= 0 ? frame.y - 26 : frame.y + 6;
   return (
     <>
       <div
@@ -128,22 +133,28 @@ function WindowOutline({ frame, level, app, viewing, color }: {
         className="absolute rounded-[12px]"
         style={{
           left: frame.x - 3, top: frame.y - 3, width: frame.w + 6, height: frame.h + 6,
-          border: see ? `2px dashed color-mix(in srgb, ${color} ${viewing ? 100 : 70}%, transparent)` : `2.5px solid ${color}`,
+          border: see
+            ? `1.5px dashed color-mix(in srgb, ${color} ${viewing ? 80 : 55}%, transparent)`
+            : `2px solid color-mix(in srgb, ${color} 85%, transparent)`,
         }}
       />
       <span
+        data-testid="overlay-outline-tag"
         className={cn(
-          'absolute inline-flex h-6 items-center gap-1.5 rounded-[7px] px-[9px] text-[11.5px] font-[650] whitespace-nowrap',
-          see ? 'bg-elevated text-text' : 'text-on-primary',
+          'absolute inline-flex h-5 items-center gap-1 rounded-[6px] px-1.5 text-[10.5px] font-semibold whitespace-nowrap',
+          see ? 'text-text-2' : 'text-on-primary',
         )}
         style={{
           left: frame.x, top: tagTop,
           ...(see
-            ? { boxShadow: `inset 0 0 0 1px ${viewing ? 'color-mix(in srgb, var(--mux-primary) 55%, transparent)' : 'var(--mux-border-strong)'}` }
-            : { background: color }),
+            ? {
+                background: 'color-mix(in srgb, var(--mux-elevated) 90%, transparent)',
+                boxShadow: `inset 0 0 0 1px ${viewing ? 'color-mix(in srgb, var(--mux-primary) 45%, transparent)' : 'var(--mux-border)'}`,
+              }
+            : { background: `color-mix(in srgb, ${color} 88%, transparent)` }),
         }}
       >
-        <Icon size={13} strokeWidth={2.2} aria-hidden />
+        <Icon size={11} strokeWidth={2.2} aria-hidden />
         {see && viewing ? `${text} · screenshots only` : text}
       </span>
     </>
@@ -165,108 +176,84 @@ function HeldRing({ at, label }: { at: { x: number; y: number }; label: string }
   );
 }
 
-function StopBar({ rect, view, onStop, onPointer }: {
-  rect: { x: number; y: number; w: number; h: number }; view: OverlayView; onStop(): void; onPointer(overBar: boolean): void;
+/** What the pill says with the pointer on it: what Claude is doing now, in words that never overstate a look. */
+export function pillWhat(model: OverlayView['model']): string {
+  switch (model.phase) {
+    case 'viewing': {
+      const see = model.scope.see.map((a) => a.name);
+      return see.length ? `Viewing ${appList(see)}` : 'Taking screenshots';
+    }
+    case 'paused': return `Paused: you’re using ${model.pausedFront ?? 'your Mac'}`;
+    case 'reconnecting': return 'Reconnecting to the helper…';
+    default: return model.action ?? 'Claude is controlling your Mac';
+  }
+}
+
+/**
+ * The Stop pill: the one thing on the overlay that takes a click, and all of it is Stop. `rect` (main's, `stopPillRect`) bounds the
+ * collapsed pill — ✱ and the red Stop, no wider than its content — which sits in the rect's bottom-right corner. With the pointer on it,
+ * it opens up and to the LEFT only into a small card (at most STOP_PILL.maxW × STOP_PILL.maxH): what Claude is doing now over the
+ * session's title, the Stop exactly where it was. Its bottom-right corner never moves, so it is still under the pointer. The page reports
+ * the pointer entering and leaving it, and main makes only this window take clicks while it is over it — the rest of every display
+ * passes clicks through.
+ */
+function StopPill({ rect, view, onStop, onPointer, hover }: {
+  rect: { x: number; y: number; w: number; h: number }; view: OverlayView; onStop(): void; onPointer(overBar: boolean): void; hover?: boolean;
 }) {
   const { model } = view;
-  const see = model.scope.see.map((a) => a.name);
-  let tile: ReactNode;
-  let big: string;
-  let sub: string;
-  switch (model.phase) {
-    case 'viewing':
-      tile = (
-        <span className="inline-flex size-[46px] shrink-0 items-center justify-center rounded-[13px] bg-surface-3 text-text shadow-[inset_0_0_0_1px_var(--mux-border-strong)]">
-          <Eye size={22} strokeWidth={2} aria-hidden />
-        </span>
-      );
-      big = `Claude can see ${appList(see)}`;
-      sub = `Taking screenshots · it can’t click or type · ${model.sessionTitle}`;
-      break;
-    case 'paused':
-    case 'reconnecting':
-      tile = (
-        <span className="inline-flex size-[46px] shrink-0 items-center justify-center rounded-[13px] bg-warning-soft text-warning shadow-[inset_0_0_0_1px_var(--mux-warning-border)]">
-          {model.phase === 'paused' ? <Pause size={22} strokeWidth={2.4} aria-hidden /> : <RotateCw size={22} strokeWidth={2.4} aria-hidden />}
-        </span>
-      );
-      big = model.phase === 'paused' ? `Paused: you’re using ${model.pausedFront ?? 'your Mac'}` : 'Reconnecting to the helper…';
-      sub = model.phase === 'paused'
-        ? 'Claude waits until you’ve stopped for 2 seconds, then carries on.'
-        : `Nothing Claude asked for runs until it’s back · ${model.sessionTitle}`;
-      break;
-    default:
-      tile = (
-        <span className="inline-flex size-[46px] shrink-0 items-center justify-center rounded-[13px] bg-primary-soft text-primary shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--mux-primary)_45%,transparent),0_0_0_4px_color-mix(in_srgb,var(--mux-primary)_18%,transparent)] light:text-primary-text">
-          <Asterisk size={26} strokeWidth={2.4} aria-hidden />
-        </span>
-      );
-      big = 'Claude is controlling your Mac';
-      sub = [model.action, model.sessionTitle].filter(Boolean).join(' · ');
-  }
-  const rows: { label: string; apps: AppChip[] }[] = [
-    ...(model.scope.type.length ? [{ label: 'TYPE', apps: model.scope.type }] : []),
-    { label: 'CLICK', apps: model.scope.click },
-    { label: 'VIEW', apps: model.scope.see },
-  ];
+  const [pointerOn, setPointerOn] = useState(false);
+  const open = pointerOn || hover === true;
+  const mark = <Asterisk size={15} strokeWidth={2.6} aria-hidden className="shrink-0" style={{ color: 'var(--bft)' }} />;
   return (
-    <div
-      data-testid="overlay-stop-bar"
-      className="pointer-events-auto absolute flex items-center gap-4 rounded-[18px] pr-3.5 pl-[18px] shadow-modal"
-      style={{
-        left: rect.x, top: rect.y, width: rect.w, height: rect.h,
-        background: 'color-mix(in srgb, var(--mux-elevated) 95%, transparent)',
-        backdropFilter: 'blur(26px) saturate(1.4)',
-        border: '1px solid color-mix(in srgb, var(--bfc) 60%, var(--mux-border-strong))',
-      }}
-      onMouseEnter={() => onPointer(true)}
-      onMouseLeave={() => onPointer(false)}
-    >
-      {tile}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="truncate text-[15.5px] font-[650] tracking-[-0.005em] text-text">{big}</div>
-        <div className="mt-[3px] line-clamp-2 text-[12.5px] leading-[1.35] text-text-2">{sub}</div>
-      </div>
-      <div className="flex h-[52px] shrink-0 flex-col justify-center gap-[5px] border-x border-border px-4">
-        {rows.map((r) => (
-          <span key={r.label} className="grid grid-cols-[44px_auto] items-center gap-2 text-[12px] whitespace-nowrap text-text">
-            <b className="text-[9.5px] font-bold tracking-[0.07em] text-text-3">{r.label}</b>
-            <ScopeApps apps={r.apps} />
-          </span>
-        ))}
-      </div>
+    <div data-testid="overlay-stop-bar" className="absolute" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
       <button
         type="button"
         data-testid="overlay-stop"
+        data-open={open ? 'true' : 'false'}
         aria-label={model.esc ? 'Stop Claude (Esc twice)' : 'Stop Claude'}
         onClick={onStop}
-        className="inline-flex h-14 min-w-[150px] shrink-0 items-center justify-center gap-2.5 rounded-[13px] bg-error px-[18px] text-[17px] font-bold text-on-primary light:text-white"
-      >
-        <Square size={12} fill="currentColor" strokeWidth={0} aria-hidden />
-        Stop
-        {model.esc && (
-          <span aria-hidden className="inline-flex h-5 items-center rounded-[6px] bg-[rgb(0_0_0/0.16)] px-1.5 text-[11px] font-semibold light:bg-[rgb(255_255_255/0.22)]">
-            esc esc
-          </span>
+        onMouseEnter={() => {
+          setPointerOn(true);
+          onPointer(true);
+        }}
+        onMouseLeave={() => {
+          setPointerOn(false);
+          onPointer(false);
+        }}
+        className={cn(
+          'group pointer-events-auto absolute right-0 bottom-0 w-max cursor-pointer p-[3px] text-left shadow-popover',
+          open ? 'grid grid-cols-[minmax(0,1fr)_auto] items-end gap-x-3 rounded-[16px]' : 'flex items-center gap-2 rounded-full pl-2.5',
         )}
+        style={{
+          ...(open ? {} : { height: rect.h }),
+          maxWidth: open ? STOP_PILL.maxW : rect.w,
+          maxHeight: STOP_PILL.maxH,
+          background: 'color-mix(in srgb, var(--mux-elevated) 94%, transparent)',
+          backdropFilter: 'blur(20px) saturate(1.4)',
+          border: '1px solid color-mix(in srgb, var(--bfc) 55%, var(--mux-border-strong))',
+        }}
+      >
+        {open ? (
+          <>
+            <span data-testid="overlay-stop-what" className="col-span-2 flex min-w-0 items-center gap-2 pt-[5px] pr-1.5 pb-0.5 pl-[7px]">
+              {mark}
+              <span className="min-w-0 truncate text-[12px] leading-4 font-semibold text-text">{pillWhat(model)}</span>
+            </span>
+            <span data-testid="overlay-stop-session" className="min-w-0 truncate pb-[5px] pl-[30px] text-[11px] leading-4 text-text-3">
+              {model.sessionTitle}
+            </span>
+          </>
+        ) : mark}
+        <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-error px-2.5 text-[12px] font-bold text-on-primary transition-[filter] duration-150 group-hover:brightness-110 light:text-white">
+          <Square size={7} fill="currentColor" strokeWidth={0} aria-hidden />
+          Stop
+          {model.esc && (
+            <span aria-hidden className="-mr-1 inline-flex h-4 items-center rounded-full bg-[rgb(0_0_0/0.16)] px-1.5 text-[10px] font-semibold light:bg-[rgb(255_255_255/0.22)]">
+              {STOP_KEYS}
+            </span>
+          )}
+        </span>
       </button>
     </div>
-  );
-}
-
-function ScopeApps({ apps }: { apps: AppChip[] }) {
-  if (apps.length === 0) return <span className="text-text-3">nothing</span>;
-  const shown = apps.slice(0, 3);
-  return (
-    <span className="flex items-center gap-1.5">
-      {shown.map((a, i) => (
-        <span key={a.bundleId} className="inline-flex items-center gap-1.5">
-          {i > 0 && <span aria-hidden className="text-text-4">·</span>}
-          <AppTile name={a.name} icon={a.icon} size={16} />
-          {a.name}
-        </span>
-      ))}
-      {apps.length > shown.length && <span className="text-text-3">+{apps.length - shown.length}</span>}
-    </span>
   );
 }

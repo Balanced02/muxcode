@@ -5,8 +5,9 @@
 // Settings › Computer control starts off, saying where the helper will live; "Set up…" opens the three steps: installing the helper
 // (first with something else squatting its path, which is refused and left alone; then with a helper that turns MuxCode away, so the
 // sentence main sends is shown; then the real install and start), Screen Recording given to the HELPER (the fake's world flips it, and
-// both the card and Settings follow without asking again), "Continue with view only", and a test screenshot of exactly one app; Finish
-// turns computer control on. Last, Settings' Remove the helper: its permissions are cleared (tccutil RECORDED by main — every service,
+// both the card and Settings follow without asking again) — which is setup done: main records it at once, with computer control still
+// off (the owner, 2026-09-27: the test screenshot is optional) — then the optional test screenshot of exactly one app; Finish turns
+// computer control on. Last, Settings' Remove the helper: its permissions are cleared (tccutil RECORDED by main — every service,
 // for the helper's own id — never run), it goes to the (stubbed) Trash, and computer control is off and not set up. Every step is shot in dark
 // and light. Nothing here can show a system prompt: the fake is a node script, and main never asks for Accessibility in this version.
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -108,7 +109,10 @@ test('step 2: Screen Recording is asked for the helper; the card follows the gra
   });
   const screen = page.getByTestId('computer-perm-screen');
   await expect(screen).not.toHaveAttribute('data-state', 'granted');
-  await expect(page.getByTestId('computer-setup-view-only')).toBeDisabled();
+  await expect(page.getByTestId('computer-setup-test')).toBeDisabled();
+  await expect(page.getByTestId('computer-setup-finish')).toBeDisabled();
+  // Not set up yet: the helper runs, but it doesn't hold Screen Recording.
+  expect((await mux<{ settings: { computerSetupDone?: boolean } }>(page, 'app.getInfo')).settings.computerSetupDone).not.toBe(true);
   await shoot(page, w, '05-permissions-waiting');
 
   await page.getByTestId('computer-open-screen-settings').click();
@@ -120,12 +124,23 @@ test('step 2: Screen Recording is asked for the helper; the card follows the gra
   await expect(page.getByTestId('computer-perm-accessibility')).not.toHaveAttribute('data-state', 'granted');
   // Only Screen Recording was ever asked for, and only once.
   expect(computerRequests(w, 'requestPermission')).toHaveLength(1);
+  // That is setup done: main recorded it the moment it read the grant — computer control itself stays off until Finish — and audited it.
+  await expect.poll(async () => {
+    const settings = (await mux<{ settings: { computerControl?: boolean; computerSetupDone?: boolean } }>(page, 'app.getInfo')).settings;
+    return [settings.computerSetupDone, settings.computerControl === true];
+  }, { timeout: 10_000 }).toEqual([true, false]);
+  expect((await mux<{ setupDone: boolean }>(page, 'computer.getState')).setupDone).toBe(true);
+  const log = await mux<{ outcome: string; detail: string }[]>(page, 'computer.auditLog', 20);
+  expect(log.some((e) => e.outcome === 'done' && e.detail === 'set up: the helper holds Screen Recording')).toBe(true);
+  await expect(page.getByTestId('computer-setup-done-note')).toContainText('a test screenshot is optional');
+  await expect(page.getByTestId('computer-setup-finish')).toBeEnabled();
   await shoot(page, w, '06-permissions-granted');
-  await page.getByTestId('computer-setup-view-only').click();
+  // The test screenshot is optional, still offered.
+  await page.getByTestId('computer-setup-test').click();
   await expect(setup).toHaveAttribute('data-step', '3');
 });
 
-test('step 3: a test screenshot of exactly one app, then Finish turns computer control on', async () => {
+test('step 3 (optional): a test screenshot of exactly one app, then Finish turns computer control on', async () => {
   const { page } = s;
   const shot = page.getByRole('img', { name: /^Test screenshot of .+, \d+ × \d+ pixels$/ });
   await expect(shot).toHaveAttribute('src', /^data:image\/png;base64,/, { timeout: 15_000 });

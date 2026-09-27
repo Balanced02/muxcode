@@ -13,7 +13,8 @@ import type { ComputerGrant, ComputerSessionState } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import { api, errorMessage } from '../../lib/api';
 import {
-  CHIP_LABEL, NEVER_LABEL, STOP_KEYS, activeHeadline, bannerHeadline, chipAriaLabel, chipPhase, isActivePhase, sortedGrants, type ChipPhase,
+  CHIP_LABEL, NEVER_LABEL, SETUP_LEFT_TEXT, STOP_KEYS, activeHeadline, bannerHeadline, chipAriaLabel, chipPhase, isActivePhase, setupButtonLabel,
+  setupLeft, sortedGrants, type ChipPhase,
 } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
@@ -161,6 +162,8 @@ function PopoverBodyFor({ conversationId, phase, shown, computer, running, grant
   const stopping = useComputerStore((s) => !!s.busy.stop);
   const navigate = useUiStore((s) => s.navigate);
   const setupDone = !!state?.setupDone;
+  // Exactly what is left of setup, never "Set up … first" to someone who is nearly done (lib/computer.ts setupLeft).
+  const left = setupLeft(state);
   const masterOn = settings?.computerControl === true;
   const active = isActivePhase(phase);
   const refused = computer?.refused ?? [];
@@ -283,7 +286,7 @@ function PopoverBodyFor({ conversationId, phase, shown, computer, running, grant
         <div data-testid="computer-session-switch">
           <Switch
             label="Let Claude use apps on this Mac in this session"
-            description={!setupDone ? 'Set up computer control first.' : !masterOn ? 'Computer control is off in Settings.' : undefined}
+            description={!setupDone ? SETUP_LEFT_TEXT[left === 'none' ? 'install' : left] : !masterOn ? 'Computer control is off in Settings.' : undefined}
             checked={shown && setupDone && masterOn}
             disabled={!setupDone || !masterOn}
             onCheckedChange={onToggle}
@@ -293,7 +296,7 @@ function PopoverBodyFor({ conversationId, phase, shown, computer, running, grant
           <div className="mt-2.5 flex gap-2">
             {!setupDone ? (
               <Button size="sm" variant="secondary" icon={Monitor} data-testid="computer-open-setup" onClick={() => navigate({ name: 'computerSetup' })}>
-                Set up computer control…
+                {setupButtonLabel(left, true)}
               </Button>
             ) : (
               <Button size="sm" variant="secondary" icon={SettingsIcon} onClick={() => navigate({ name: 'settings', section: 'computer-control' })}>

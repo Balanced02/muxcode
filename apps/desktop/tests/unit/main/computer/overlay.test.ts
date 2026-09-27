@@ -1,14 +1,15 @@
 // The overlay (ARCHITECTURE §5.21, plan §6.1): one window per display, created with the options that keep it transparent, click-through,
 // content-protected, on every Space and never focused; the model pushed to each with its own display; click-through except over the Stop
-// bar; rebuilt when displays change; the bar 30 pt above the work area's bottom; the menu-bar item while it shows. And the source scan
-// that keeps every focus-taking call out of src/main/computer (noFocusTheft, like the agent browser's).
+// pill; rebuilt when displays change; the pill small, in the bottom-right corner of the target display's WORK AREA (16 pt in: never over
+// the Dock or the menu bar), narrower without double Esc; the menu-bar item while it shows. And the source scan that keeps every
+// focus-taking call out of src/main/computer (noFocusTheft, like the agent browser's).
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { ComputerRect, OverlayDisplay, OverlayView } from '@shared/computer';
+import { stopPillRect, type ComputerRect, type OverlayDisplay, type OverlayView } from '@shared/computer';
 import { isOverlayUrl, overlayUrl, overlayWindowOptions, windowNumberOf } from '../../../../src/main/computer/electronOverlay';
 import {
-  OFF_INPUT, OverlayManager, STOP_BAR_H, TRAY_TITLE, stopBarRect, type ComputerUiBindings, type OverlayInput, type OverlayWindowHandle,
+  OFF_INPUT, OverlayManager, STOP_PILL, TRAY_TITLE, stopBarRect, type ComputerUiBindings, type OverlayInput, type OverlayWindowHandle,
 } from '../../../../src/main/computer/overlay';
 
 const MAIN: OverlayDisplay & { primary: boolean } = { id: 1, bounds: { x: 0, y: 0, w: 1512, h: 982 }, workArea: { x: 0, y: 33, w: 1512, h: 890 }, primary: true };
@@ -65,26 +66,68 @@ describe('OverlayManager', () => {
     const [first, second] = b.windows.map((w) => w.views.at(-1)!);
     expect(first!.display.id).toBe(1);
     expect(second!.display.id).toBe(2);
-    expect(first!.model).toMatchObject({ phase: 'viewing', barDisplayId: 1, stopBar: stopBarRect(MAIN), esc: false, conversationId: 'c1' });
+    expect(first!.model).toMatchObject({ phase: 'viewing', barDisplayId: 1, stopBar: stopBarRect(MAIN, false), esc: false, conversationId: 'c1' });
     expect(first!.theme).toBe('dark');
     expect(b.tray.title).toBe(TRAY_TITLE.viewing);
-    expect(layouts.at(-1)).toEqual({ windowIds: [100, 101], stopBar: stopBarRect(MAIN) });
+    expect(layouts.at(-1)).toEqual({ windowIds: [100, 101], stopBar: stopBarRect(MAIN, false) });
     m.update(OFF_INPUT);
     expect(b.windows.every((w) => w.hidden === 1)).toBe(true);
     expect(b.tray.hidden).toBe(1);
     expect(layouts.at(-1)).toEqual({ windowIds: [100, 101], stopBar: null });
   });
 
-  it('the Stop bar sits on the target display, centred, 30 pt above the work area, clear of the Dock', () => {
-    const bar = stopBarRect(SIDE);
-    expect(bar).toEqual({ x: 1512 + (1920 - 820) / 2, y: 25 + 1055 - 30 - STOP_BAR_H, w: 820, h: STOP_BAR_H });
+  it('the Stop pill is small and sits in the bottom-right corner of the target display’s work area, 16 pt in, clear of the Dock', () => {
+    const bar = stopBarRect(SIDE, false);
+    // The work area's right edge is 1512 + 1920, its bottom 25 + 1055: the pill's right and bottom edges are 16 pt inside them.
+    expect(bar).toEqual({ x: 1512 + 1920 - 16 - STOP_PILL.w, y: 25 + 1055 - 16 - 32, w: STOP_PILL.w, h: 32 });
+    expect(bar.w).toBeLessThanOrEqual(180);
+    // Not the old bar: nowhere near 820 wide, and not centred.
+    expect(bar.w).toBeLessThan(820 / 4);
+    expect(bar.x + bar.w / 2).toBeGreaterThan(SIDE.workArea.x + SIDE.workArea.w * 0.75);
     const b = bindings([MAIN, SIDE]);
     const m = new OverlayManager({ ui: b.ui, onStop: vi.fn() });
     m.update({ ...VIEWING, targetDisplayId: 2 });
     expect(b.windows[0]!.views.at(-1)!.model).toMatchObject({ barDisplayId: 2, stopBar: bar });
   });
 
-  it('click-through everywhere but the bar: only the bar display’s window takes clicks, only while the pointer is over it', () => {
+  it('the pill keeps to the work area, never the Dock or the menu bar: a Dock on the right or the left moves it, the display’s bounds don’t', () => {
+    // The Dock on the right: the work area is 70 pt narrower than the display.
+    const dockRight: OverlayDisplay = { id: 3, bounds: { x: 0, y: 0, w: 1512, h: 982 }, workArea: { x: 0, y: 33, w: 1442, h: 949 } };
+    const r = stopBarRect(dockRight, false);
+    expect(r.x + r.w).toBe(1442 - 16);
+    expect(r.x + r.w).toBeLessThan(dockRight.bounds.w - 70);   // not placed by the display's bounds (it would sit on the Dock)
+    expect(r.y + r.h).toBe(33 + 949 - 16);
+    // The Dock on the left: the work area starts 70 pt in; the pill is still at its right edge.
+    const dockLeft: OverlayDisplay = { id: 4, bounds: { x: 0, y: 0, w: 1512, h: 982 }, workArea: { x: 70, y: 33, w: 1442, h: 949 } };
+    expect(stopBarRect(dockLeft, false).x + STOP_PILL.w).toBe(70 + 1442 - 16);
+    // A display left of the main one (negative x) and above it (negative y): the same corner of its own work area.
+    const left: OverlayDisplay = { id: 5, bounds: { x: -1920, y: -200, w: 1920, h: 1080 }, workArea: { x: -1920, y: -175, w: 1920, h: 1000 } };
+    expect(stopBarRect(left, true)).toEqual({ x: -16 - STOP_PILL.wEsc, y: -175 + 1000 - 16 - 32, w: STOP_PILL.wEsc, h: 32 });
+    // Never wider than the work area allows.
+    expect(stopPillRect({ x: 0, y: 0, w: 100, h: 60 }, true)).toEqual({ x: 16, y: 16, w: 68, h: 28 });
+  });
+
+  it('the pill is only as wide as it needs: wider with the esc esc caps (double Esc works), narrower without', () => {
+    expect(stopBarRect(MAIN, true).w).toBe(STOP_PILL.wEsc);
+    expect(stopBarRect(MAIN, false).w).toBe(STOP_PILL.w);
+    expect(STOP_PILL.w).toBeLessThan(STOP_PILL.wEsc);
+    expect(STOP_PILL.wEsc).toBeLessThanOrEqual(180);
+    // Either way the right edge stays put: the pill grows to the left.
+    expect(stopBarRect(MAIN, true).x + STOP_PILL.wEsc).toBe(stopBarRect(MAIN, false).x + STOP_PILL.w);
+    // The hover card's limits (the page's): small too.
+    expect(STOP_PILL.maxW).toBeLessThanOrEqual(360);
+    expect(STOP_PILL.maxH).toBeLessThanOrEqual(64);
+    // The model follows the input's esc.
+    const b = bindings([MAIN]);
+    const layouts: { stopBar: ComputerRect | null }[] = [];
+    const m = new OverlayManager({ ui: b.ui, onStop: vi.fn(), onLayout: (l) => layouts.push(l) });
+    m.update({ ...VIEWING, esc: true });
+    expect(b.windows[0]!.views.at(-1)!.model.stopBar).toEqual(stopBarRect(MAIN, true));
+    // …and the helper is told the pill's rect, the one Claude must never click.
+    expect(layouts.at(-1)!.stopBar).toEqual(stopBarRect(MAIN, true));
+  });
+
+  it('click-through everywhere but the pill: only the pill display’s window takes clicks, only while the pointer is over it', () => {
     const b = bindings([MAIN, SIDE]);
     const m = new OverlayManager({ ui: b.ui, onStop: vi.fn() });
     m.update(VIEWING);
@@ -101,7 +144,7 @@ describe('OverlayManager', () => {
     expect(m.owns(4242)).toBe(false);
   });
 
-  it('Stop from the bar and from the tray; "Show session…" names the session', () => {
+  it('Stop from the pill and from the tray; "Show session…" names the session', () => {
     const b = bindings([MAIN]);
     const stop = vi.fn();
     const m = new OverlayManager({ ui: b.ui, onStop: stop });
@@ -115,7 +158,7 @@ describe('OverlayManager', () => {
     expect(stop).toHaveBeenCalledTimes(2);
   });
 
-  it('rebuilds on a display change: a window for the new display, the gone one destroyed, the bar re-placed', () => {
+  it('rebuilds on a display change: a window for the new display, the gone one destroyed, the pill re-placed', () => {
     const displays = [MAIN, SIDE];
     const b = bindings(displays);
     const m = new OverlayManager({ ui: b.ui, onStop: vi.fn() });
@@ -123,7 +166,7 @@ describe('OverlayManager', () => {
     displays.splice(1, 1);
     b.fire();
     expect(b.windows[1]!.destroyed).toBe(true);
-    expect(b.windows[0]!.views.at(-1)!.model).toMatchObject({ barDisplayId: 1, stopBar: stopBarRect(MAIN) });
+    expect(b.windows[0]!.views.at(-1)!.model).toMatchObject({ barDisplayId: 1, stopBar: stopBarRect(MAIN, false) });
     m.dispose();
     expect(b.windows[0]!.destroyed).toBe(true);
   });

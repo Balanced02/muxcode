@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // Computer control's first-run setup (plan §6.4, Direction B b-setup-1..3): installing the helper in ~/Applications — an app of its own,
 // never inside MuxCode, because macOS names the outer app of a nested one (TF 5.17) — and its errors as sentences, giving
-// Screen Recording to "MuxCode Computer Helper" — never to MuxCode — with Accessibility left for later in this view-only version, the test
-// screenshot and its three checks, and Finish. Placeholder apps only.
+// Screen Recording to "MuxCode Computer Helper" — never to MuxCode — with Accessibility left for later in this view-only version, and
+// Finish as soon as the helper holds it (the owner, 2026-09-27: setup is done then); the test screenshot and its three checks are optional,
+// still offered. Placeholder apps only.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComputerApp, ComputerState } from '@shared/computer';
@@ -132,20 +133,46 @@ describe('step 2: Screen Recording for the helper', () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
-  it('Continue with view only waits for Screen Recording, then goes to the test', async () => {
+  it('Finish and Test a screenshot both wait for Screen Recording; then setup is done and the test is optional', async () => {
     const root = renderAt(READY);
-    const next = screen.getByTestId('computer-setup-view-only') as HTMLButtonElement;
-    expect(next.disabled).toBe(true);
+    const finish = () => screen.getByTestId('computer-setup-finish') as HTMLButtonElement;
+    const test = () => screen.getByTestId('computer-setup-test') as HTMLButtonElement;
+    expect(finish().disabled).toBe(true);
+    expect(test().disabled).toBe(true);
+    expect(screen.queryByTestId('computer-setup-done-note')).toBeNull();
     expect(screen.queryByTestId('computer-setup-continue')).toBeNull();
     apply(GRANTED);
     expect(screen.getByTestId('computer-perm-screen').getAttribute('data-state')).toBe('granted');
     expect(screen.getByTestId('computer-perm-screen').textContent).toContain('On');
-    expect((screen.getByTestId('computer-setup-view-only') as HTMLButtonElement).disabled).toBe(false);
+    expect(finish().disabled).toBe(false);
+    expect(finish().textContent).toBe('Finish set-up');
+    expect(test().disabled).toBe(false);
+    expect(screen.getByTestId('computer-setup-done-note').textContent).toContain('a test screenshot is optional');
     vi.spyOn(api.computer, 'testCapture').mockReturnValue(new Promise(() => {}));
     await act(async () => {
-      fireEvent.click(screen.getByTestId('computer-setup-view-only'));
+      fireEvent.click(test());
     });
     expect(root().getAttribute('data-step')).toBe('3');
+    expect(screen.getByText('Step 3 of 3 · optional')).toBeTruthy();
+  });
+
+  it('Finish from step 2: setup done and computer control on, with no test screenshot taken', async () => {
+    const update = vi.spyOn(useAppStore.getState(), 'updateSettings').mockResolvedValue({} as never);
+    const navigate = vi.spyOn(useUiStore.getState(), 'navigate');
+    const capture = vi.spyOn(api.computer, 'testCapture');
+    renderAt(GRANTED);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-setup-finish'));
+    });
+    expect(update).toHaveBeenCalledWith({ computerSetupDone: true, computerControl: true });
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ name: 'settings', section: 'computer-control' }));
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('the rail marks the test screenshot as optional', () => {
+    renderAt(READY);
+    const rail = screen.getByRole('navigation', { name: 'Set up computer control' });
+    expect(rail.textContent).toContain('Test a screenshotOptional: see exactly what Claude would see');
   });
 });
 
@@ -153,7 +180,7 @@ describe('step 3: the test screenshot', () => {
   async function toStep3() {
     renderAt(GRANTED);
     await act(async () => {
-      fireEvent.click(screen.getByTestId('computer-setup-view-only'));
+      fireEvent.click(screen.getByTestId('computer-setup-test'));
     });
   }
 
@@ -176,17 +203,25 @@ describe('step 3: the test screenshot', () => {
     expect(root.textContent).toContain('It stays on this Mac and is gone when you close this page.');
   });
 
-  it('a capture that fails says why and can be tried again', async () => {
-    const capture = vi.spyOn(api.computer, 'testCapture').mockRejectedValueOnce(new Error('The helper doesn’t have Screen Recording yet.'));
+  it('a capture that fails says why and can be tried again; Finish doesn’t wait for it (the test is optional)', async () => {
+    const capture = vi.spyOn(api.computer, 'testCapture').mockRejectedValueOnce(new Error('No window of Notes is on screen.'));
     await toStep3();
-    const alert = await screen.findByText('The helper doesn’t have Screen Recording yet.');
+    const alert = await screen.findByText('No window of Notes is on screen.');
     expect(alert).toBeTruthy();
-    expect((screen.getByTestId('computer-setup-finish') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('computer-setup-finish') as HTMLButtonElement).disabled).toBe(false);
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     });
     await waitFor(() => expect(screen.getByTestId('computer-test-capture').querySelector('img')).toBeTruthy());
     expect(capture).toHaveBeenCalledTimes(2);
+  });
+
+  it('Finish still needs Screen Recording: taken away while on the test step, Finish is off again', async () => {
+    vi.spyOn(api.computer, 'testCapture').mockReturnValue(new Promise(() => {}));
+    await toStep3();
+    expect((screen.getByTestId('computer-setup-finish') as HTMLButtonElement).disabled).toBe(false);
+    apply({ ...GRANTED, screenRecording: 'denied' });
+    expect((screen.getByTestId('computer-setup-finish') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('Finish stores that setup is done, turns computer control on and opens its Settings', async () => {

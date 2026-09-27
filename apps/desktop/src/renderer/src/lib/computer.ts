@@ -8,7 +8,8 @@
 import {
   COMPUTER_GRANT_SUGGESTION, COMPUTER_LEVELS, appKey, levelAtLeast,
   type AppCeiling, type AppRef, type AppWarning, type ComputerAccessRequest, type ComputerAuditEntry, type ComputerGrant,
-  type ComputerGrantSuggestion, type ComputerLevel, type ComputerRule, type ComputerRuleInput, type ComputerSessionState, type NeverReason,
+  type ComputerGrantSuggestion, type ComputerLevel, type ComputerRule, type ComputerRuleInput, type ComputerSessionState, type ComputerState,
+  type NeverReason,
 } from '@shared/computer';
 
 /**
@@ -213,6 +214,37 @@ export function bannerHeadline(phase: 'viewing' | 'controlling' | 'paused', gran
   if (phase === 'paused') return 'This session is paused while you use your Mac';
   return `Claude can see ${appList(sortedGrants(grants).map((g) => g.app.name))} in this session`;
 }
+
+// ---------------------------------------------------------------------------------------------------------------- setup
+
+/**
+ * What is left of setup (ARCHITECTURE §5.21 "Setup and Settings"), so the chip and Settings say exactly that — never "Set up computer
+ * control first" to someone who is nearly done. Setup is done once the helper holds Screen Recording: main records it the moment it
+ * reads the grant, and the test screenshot is optional (still offered). `none`: done. `install`: nothing yet (or something that isn't
+ * MuxCode's helper is where it goes). `screenRecording`: the helper is installed or running, and Screen Recording isn't known to be on.
+ * `finish`: Screen Recording is on and main hasn't recorded it yet (it does so at once; this is the moment in between).
+ */
+export type SetupLeft = 'none' | 'install' | 'screenRecording' | 'finish';
+
+export function setupLeft(state: Pick<ComputerState, 'setupDone' | 'helper' | 'screenRecording'> | undefined): SetupLeft {
+  if (!state) return 'install';
+  if (state.setupDone) return 'none';
+  if (state.screenRecording === 'granted') return 'finish';
+  const h = state.helper;
+  const there = h.install === 'current' || h.install === 'stale' || h.phase === 'ready' || h.phase === 'starting';
+  return there ? 'screenRecording' : 'install';
+}
+
+/** The chip's and Settings' sentence for what is left (undefined when setup is done). */
+export const SETUP_LEFT_TEXT: Readonly<Record<Exclude<SetupLeft, 'none'>, string>> = {
+  install: 'Set up computer control first.',
+  screenRecording: 'Finish setup: one step left — Screen Recording for the helper.',
+  finish: 'Finish setup: Screen Recording is on — one click left.',
+};
+
+/** The button that opens setup, by what is left: "Set up…" from nothing, "Finish setup…" once the helper is there. */
+export const setupButtonLabel = (left: SetupLeft, long: boolean): string =>
+  left === 'install' || left === 'none' ? (long ? 'Set up computer control…' : 'Set up…') : 'Finish setup…';
 
 // ---------------------------------------------------------------------------------------------------------------- misc
 

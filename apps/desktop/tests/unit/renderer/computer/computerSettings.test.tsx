@@ -145,12 +145,41 @@ describe('Settings › Computer control', () => {
   });
 
   it('before setup: the switches are off and disabled, and Set up… leads the way', async () => {
-    useComputerStore.setState({ state: { ...base, setupDone: false } });
+    useComputerStore.setState({ state: { ...base, setupDone: false, helper: { phase: 'off', build: 'release', install: 'missing' }, screenRecording: 'unknown' } });
     await renderSection({ ...SETTINGS, computerSetupDone: false, computerControl: false });
     const master = within(screen.getByTestId('computer-master-switch')).getByRole('switch');
     expect(master.getAttribute('data-disabled')).toBe('');
-    expect(screen.getByTestId('computer-master-switch').textContent).toContain('Set it up first');
+    expect(screen.getByTestId('computer-master-switch').textContent).toContain(
+      'Set it up first: install the helper and give it Screen Recording. A test screenshot is optional.',
+    );
     expect(screen.getByTestId('computer-setup-button').textContent).toBe('Set up…');
+  });
+
+  it('halfway through setup: exactly what is left, and Finish setup… — never "Set it up first"', async () => {
+    useComputerStore.setState({ state: { ...base, setupDone: false, helper: { ...base.helper, phase: 'ready', install: 'current' }, screenRecording: 'denied' } });
+    await renderSection({ ...SETTINGS, computerSetupDone: false, computerControl: false });
+    const master = screen.getByTestId('computer-master-switch');
+    expect(master.textContent).toContain('Finish setup: one step left — Screen Recording for the helper.');
+    expect(master.textContent).not.toContain('Set it up first');
+    expect(within(master).getByRole('switch').getAttribute('data-disabled')).toBe('');
+    expect(screen.getByTestId('computer-setup-button').textContent).toBe('Finish setup…');
+  });
+
+  it('set up once the helper holds Screen Recording — main’s word, even while this window’s copy of the settings still says no', async () => {
+    // Main recorded computerSetupDone itself (it doesn't push settings to the renderer), so the renderer's copy can lag behind.
+    useComputerStore.setState({ state: { ...base, setupDone: true, screenRecording: 'granted' } });
+    await renderSection({ ...SETTINGS, computerSetupDone: false, computerControl: false });
+    const master = screen.getByTestId('computer-master-switch');
+    expect(within(master).getByRole('switch').hasAttribute('data-disabled')).toBe(false);
+    expect(master.textContent).toContain('Sessions with computer control on can ask to see an app.');
+    expect(master.textContent).not.toMatch(/Set it up first|Finish setup/);
+    expect(screen.getByTestId('computer-setup-button').textContent).toBe('Run setup again');
+    // And the other way round: main says not set up, so the switch is off whatever the renderer's copy says.
+    cleanup();
+    useComputerStore.setState({ state: { ...base, setupDone: false, helper: { phase: 'off', build: 'release', install: 'missing' }, screenRecording: 'unknown' } });
+    await renderSection(SETTINGS);
+    expect(within(screen.getByTestId('computer-master-switch')).getByRole('switch').getAttribute('data-disabled')).toBe('');
+    expect(within(screen.getByTestId('computer-master-switch')).getByRole('switch').getAttribute('aria-checked')).toBe('false');
   });
 
   it('a build without the helper says so, and nothing else', () => {

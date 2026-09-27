@@ -191,7 +191,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     computer/audit.ts         the local audit log (computer/audit.jsonl; hashes, never pictures or typed text) (§5.21)
     computer/lock.ts          the one-session lock (click and type only) (§5.21)
     computer/stopKey.ts       the double Esc (owner decision 4) (§5.21)
-    computer/overlay.ts       the overlay's windows, Stop bar and menu-bar item behind ComputerUiBindings (§5.21)
+    computer/overlay.ts       the overlay's windows, Stop pill and menu-bar item behind ComputerUiBindings (§5.21)
     computer/electronOverlay.ts the Electron side of the overlay: non-activating panels per display, the Tray (§5.21)
     computer/messages.ts      what the agent reads when computer control refuses or answers (§5.21)
   preload/index.ts            contextBridge: window.mux = MuxApi
@@ -5034,10 +5034,11 @@ apps/desktop/src/main/computer/
   audit.ts                the local audit log (computer/audit.jsonl; pictures as sha256, typed text as an HMAC)
   lock.ts                 the one-session lock (click and type only)
   stopKey.ts              the double Esc
-  overlay.ts              the overlay's windows, Stop bar and menu-bar item behind ComputerUiBindings (no electron import)
+  overlay.ts              the overlay's windows, Stop pill and menu-bar item behind ComputerUiBindings (no electron import)
   electronOverlay.ts      the Electron side: the panel windows, displays, theme, Tray
 packages/shared/src/computer.ts   levels, tools, AppRef/appKey, the never list, default ceilings, warnings, parseKeys/systemCombo,
-                          ComputerState and the grant/request types, computerPolicyDocument(), the overlay's model and channels,
+                          ComputerState and the grant/request types, computerPolicyDocument(), the overlay's model and channels
+                          and the Stop pill's geometry (STOP_PILL, stopPillRect),
                           the IPC shapes (ComputerTestCapture, ComputerRuleInput), the tool rows (computerTarget, computerActionLabel)
 apps/desktop/src/preload/overlay.ts           window.muxOverlay for the overlay windows (and nothing else)
 apps/desktop/scripts/build-computer-helper.mjs, gen-computer-policy.ts   the build (below)
@@ -5297,14 +5298,20 @@ skipTransformProcessType: true})`, `setHiddenInMissionControl(true)`, `setConten
 true})`, and only ever `showInactive()`), rebuilt on display changes, hidden (not destroyed) when Claude stops, each sent
 `OverlayView {model, display, theme}` on `mux:computer-overlay` at most 20 a second. The model (`OverlayModel`, `@shared/computer`) carries
 the phase, session, account, action, the scope chips (with icons), outlines from the helper's `watch` of the subject's granted apps,
-`barDisplayId`/`stopBar` (820 × 84, centred, 30 pt above the work area's bottom, on the last target's display) and `esc` (whether the
-double Esc works right now). Only the bar takes clicks: the page reports the pointer over it (`mux:overlay {type: 'pointer'}`) and only the
-bar's window stops ignoring the mouse. Main sends the helper `setOverlays {windowIds, stopBar}` (window numbers from
+`barDisplayId`/`stopBar` and `esc` (whether the double Esc works right now). **The Stop pill** (the owner asked, after seeing the first
+version's 820 × 84 bar live on 2026-09-27, for "so much smaller": the border is the signal): `stopBar` = `@shared/computer`
+`stopPillRect(workArea, esc)` on the last target's display (else the main display) — the bottom-right corner of that display's **work
+area**, `STOP_PILL.inset` (16 pt) in from its right and bottom edges, so never over the Dock or the menu bar; 32 tall, 112 wide without
+the esc esc cap, 176 with it (the page draws the pill no wider than its content, right-aligned in the rect). With the pointer on it the
+page opens it up and to the left only (≤ `STOP_PILL.maxW` × `maxH`, 360 × 64) to say what Claude is doing; its bottom-right corner never
+moves, so it stays under the pointer. Only the pill takes clicks: the page reports the pointer entering and leaving it (`mux:overlay
+{type: 'pointer'}`) and only the pill's window stops ignoring the mouse, so the click-taking region is the pill's own box and the rest of
+every display passes clicks through. Main sends the helper `setOverlays {windowIds, stopBar}` (window numbers from
 `getMediaSourceId()`); the helper's `overlayCheck` warns once if an overlay is not hidden from capture. The "👁 Claude" menu-bar item
 (`Tray` with a title; "Stop Claude", "Show session…" — the one explicit way computer control brings MuxCode forward) shows with it.
 `MUXCODE_COMPUTER_OVERLAY=hidden` (unpackaged only; E2E) keeps the windows off screen with their pages painting.
 
-**Stop.** The chip, the Stop bar, the menu-bar item, Settings, a phone (`computer.stop`, audited as `phone:<deviceId>`) and **Esc twice
+**Stop.** The chip, the Stop pill, the menu-bar item, Settings, a phone (`computer.stop`, audited as `phone:<deviceId>`) and **Esc twice
 within 400 ms** (owner decision 4; `stopKey.ts`). A single Esc always reaches the owner's app: no global shortcut is registered (it would
 swallow every Esc; the source scan forbids `globalShortcut` in `src/main/computer`). Instead the helper's `keyWatch` reports each owner Esc
 while the overlay shows, which needs Accessibility (or Input Monitoring) — so in view-only it is normally unavailable, `OverlayModel.esc`
@@ -5328,7 +5335,14 @@ dir 0700, file 0600, rotated at 10 MB into `audit.1.jsonl`, one kept): `{ts, con
 sha256?, textHmac?, length?, warning?}`; pictures as sha256; typed text (Phase D) only ever as HMAC-SHA256 under 32 random bytes kept in
 `computer/audit.key` through `encryptSecret`, plus its length. `computer:auditLog` reads the newest (≤ 200).
 
-**Setup and Settings** (the renderer's `ComputerControlSection` and setup flow): `installHelper` (install in ~/Applications, then launch
+**Setup and Settings** (the renderer's `ComputerControlSection` and setup flow). **Setup is done once the helper holds Screen Recording**
+(the owner, 2026-09-27; the test screenshot is optional, still offered): ComputerService records `computerSetupDone` itself
+(`setUpOnceGranted`, through `setSetup`) the moment a running, verified helper's status or `tcc` event reads the grant — once, audited
+"set up: the helper holds Screen Recording", whether or not the setup page is still open — and never turns the master switch on (setup's
+Finish, from step 2 or the optional step 3, or Settings does). Every guard stays: NOT_SET_UP before it, COMPUTER_OFF, NO_SCREEN_RECORDING
+on every screen tool; Remove the helper un-does it. Main does not push settings to the renderer, so the chip and Settings read
+`ComputerState.setupDone` (main's word), and say exactly what is left (`lib/computer.ts` `setupLeft`: "Set up computer control first." /
+"Finish setup: one step left — Screen Recording for the helper."). The methods: `installHelper` (install in ~/Applications, then launch
 and verify both ways), `removeHelper` (Settings' "Where the helper lives" row), `startHelper` (launch the installed copy),
 `requestPermission('screenRecording')` (the helper raises the prompt, which names the helper, and opens the pane; main re-reads the status
 every second for two minutes, and follows the helper's `tcc` events), `restartHelper` (macOS may need the helper reopened after the grant),
@@ -5390,10 +5404,12 @@ mode or a rule, Stop racing a call waiting on the helper, a Stop for everyone wh
 host and end to end with the fake CLI's `computer` scenario), `tests/integration/remote/computer.test.ts` (a paired probe: no picture, no
 blob ref, what a phone may and may not do), and the protocol's policy/guard/projection tests. E2E (fake helper, hidden overlays):
 journeys 25 (setup, with the install step into the world's own ~/Applications: something squatting the path refused and left alone, the
-install, the helper's refusal, then Remove — tccutil recorded for the helper's id, every service, then the stubbed Trash) and 26 (looking, the card, the
+install, the helper's refusal, Screen Recording recorded by main as setup done with computer control still off, the optional test
+screenshot, then Remove — tccutil recorded for the helper's id, every service, then the stubbed Trash) and 26 (looking, the card, the
 overlay's DOM and window options, the never list, bypass, two accounts at once, Stop),
 and journey 22's second case, which shows the overlays for real (`MUXCODE_COMPUTER_OVERLAY=show`) and checks `lsappinfo front` never
-names MuxCode through viewing and a Stop bar click. `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev Electron against the real dev helper,
+names MuxCode through viewing and a click on the Stop pill — and that the pill really sits in the bottom-right corner of its display's
+work area, 16 pt in, 32 tall, inside the rect main sent the helper (`setOverlays`). `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev Electron against the real dev helper,
 including the no-grant view methods (the owner's A1); it runs as node, so the dev helper reports `peerScreen` for it and lends it none
 of its grants.
 

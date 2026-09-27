@@ -71,6 +71,51 @@ describe('ComputerService', () => {
     expect(s.getState().accessibility).toBe('unknown');
   });
 
+  it('setup is done the moment the helper holds Screen Recording: recorded once, audited, and nothing switched on', async () => {
+    let done = false;
+    const setSetup = vi.fn((p: { computerSetupDone?: boolean; computerControl?: boolean }) => {
+      if (p.computerSetupDone !== undefined) done = p.computerSetupDone;
+    });
+    const append = vi.fn();
+    const s = service({ setupDone: () => done, setSetup, audit: { append } as never });
+    // Not granted: nothing is recorded (the test screenshot was never what made setup done, and neither is a helper that merely runs).
+    expect((await s.startHelper()).screenRecording).toBe('denied');
+    expect(setSetup).not.toHaveBeenCalled();
+    expect(s.getState().setupDone).toBe(false);
+    // The owner switches the helper on in System Settings: its tcc event says so.
+    h.setWorld({ emitOn: { ping: [{ ev: 'tcc', d: { screenRecording: 'granted', accessibility: 'denied' } }] } });
+    await s.helper()!.request('ping', {});
+    await waitFor(() => s.getState().screenRecording === 'granted', 'the tcc event');
+    expect(setSetup.mock.calls).toEqual([[{ computerSetupDone: true }]]);   // setup only: the master switch stays the owner's
+    expect(s.getState()).toMatchObject({ setupDone: true, enabled: false });
+    expect(append).toHaveBeenCalledWith({ outcome: 'done', detail: 'set up: the helper holds Screen Recording' });
+    // Read again (a status poll, another event): recorded once.
+    await s.refreshStatus();
+    await s.helper()!.request('ping', {});
+    expect(setSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it('a status that already reads Screen Recording (a helper granted before) records setup at the first start; a denied one never does', async () => {
+    h.setWorld({ tcc: { screenRecording: 'granted', accessibility: 'denied' } });
+    let done = false;
+    const setSetup = vi.fn((p: { computerSetupDone?: boolean }) => { done = p.computerSetupDone ?? done; });
+    const s = service({ setupDone: () => done, setSetup });
+    expect(await s.startHelper()).toMatchObject({ setupDone: true, screenRecording: 'granted' });
+    expect(setSetup.mock.calls).toEqual([[{ computerSetupDone: true }]]);
+    await s.dispose();
+
+    // Already set up: nothing to record.
+    const again = vi.fn();
+    await service({ setupDone: () => true, setSetup: again }).startHelper();
+    expect(again).not.toHaveBeenCalled();
+    // Denied: nothing either.
+    h.setWorld({ tcc: { screenRecording: 'denied', accessibility: 'denied' } });
+    const denied = vi.fn();
+    const d = service({ setupDone: () => false, setSetup: denied });
+    expect((await d.startHelper()).screenRecording).toBe('denied');
+    expect(denied).not.toHaveBeenCalled();
+  });
+
   it('reports the sentence when the helper cannot be used', async () => {
     h.setWorld({ responsibleSelf: false });
     const state = await service().startHelper();

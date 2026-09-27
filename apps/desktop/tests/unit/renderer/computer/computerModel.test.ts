@@ -2,11 +2,11 @@
 // what the card offers and preselects in this view-only version, how an unoffered level explains itself, the chip's phases, and the
 // honesty rule — a session that can only see never reads as "controlling". Placeholder apps only.
 import { describe, expect, it } from 'vitest';
-import type { AppRef, ComputerAccessRequest, ComputerGrant, NeverReason } from '@shared/computer';
+import type { AppRef, ComputerAccessRequest, ComputerGrant, ComputerState, NeverReason } from '@shared/computer';
 import {
-  ALLOW_LABEL, AVAILABLE_LEVELS, NEVER_LABEL, NEVER_ROWS, NOT_YET_NOTE, RULE_LABEL, WARNING_TEXT, activeHeadline, appList, bannerHeadline,
-  cardFootnote, cardTitle, ceilingRowNote, chipAriaLabel, chipPhase, clockTime, computerCardModel, grantSuggestionFor, ruleChoice, ruleInput,
-  shortHash,
+  ALLOW_LABEL, AVAILABLE_LEVELS, NEVER_LABEL, NEVER_ROWS, NOT_YET_NOTE, RULE_LABEL, SETUP_LEFT_TEXT, WARNING_TEXT, activeHeadline, appList,
+  bannerHeadline, cardFootnote, cardTitle, ceilingRowNote, chipAriaLabel, chipPhase, clockTime, computerCardModel, grantSuggestionFor, ruleChoice,
+  ruleInput, setupButtonLabel, setupLeft, shortHash,
 } from '../../../../src/renderer/src/lib/computer';
 
 const preview: AppRef = { bundleId: 'com.apple.Preview', teamId: null, name: 'Preview' };
@@ -142,5 +142,45 @@ describe('Settings words', () => {
   it('hashes and times read the way the activity log shows them', () => {
     expect(shortHash('3f9a0000000000000000c21e')).toBe('3f9a…c21e');
     expect(clockTime(new Date(2026, 8, 26, 9, 5, 7).getTime())).toBe('09:05:07');
+  });
+});
+
+describe('what is left of setup (the chip and Settings say exactly that)', () => {
+  type S = Pick<ComputerState, 'setupDone' | 'helper' | 'screenRecording'>;
+  const st = (over: Partial<S> & { helper?: S['helper'] }): S => ({ setupDone: false, helper: { phase: 'off' }, screenRecording: 'unknown', ...over });
+
+  it('done is main’s word, and nothing is left then — whatever else the state says', () => {
+    expect(setupLeft(st({ setupDone: true }))).toBe('none');
+    expect(setupLeft(st({ setupDone: true, screenRecording: 'denied', helper: { phase: 'error' } }))).toBe('none');
+  });
+
+  it('nothing installed (or something that isn’t ours where it goes): set up from the start', () => {
+    expect(setupLeft(undefined)).toBe('install');
+    expect(setupLeft(st({ helper: { phase: 'off', install: 'missing' } }))).toBe('install');
+    expect(setupLeft(st({ helper: { phase: 'error', install: 'foreign' } }))).toBe('install');
+    expect(setupLeft(st({ helper: { phase: 'off', install: 'blocked' } }))).toBe('install');
+    expect(SETUP_LEFT_TEXT.install).toBe('Set up computer control first.');
+  });
+
+  it('the helper installed or running, Screen Recording not on: one step left, said so — never "Set up … first"', () => {
+    for (const helper of [{ phase: 'ready' as const, install: 'current' as const }, { phase: 'off' as const, install: 'current' as const },
+      { phase: 'off' as const, install: 'stale' as const }, { phase: 'ready' as const }, { phase: 'starting' as const }]) {
+      for (const screenRecording of ['denied', 'unknown'] as const) expect(setupLeft(st({ helper, screenRecording }))).toBe('screenRecording');
+    }
+    expect(SETUP_LEFT_TEXT.screenRecording).toBe('Finish setup: one step left — Screen Recording for the helper.');
+    expect(SETUP_LEFT_TEXT.screenRecording).not.toMatch(/first/);
+  });
+
+  it('Screen Recording on but not yet recorded: no step is left (the test screenshot is optional), one click', () => {
+    expect(setupLeft(st({ helper: { phase: 'ready', install: 'current' }, screenRecording: 'granted' }))).toBe('finish');
+    expect(SETUP_LEFT_TEXT.finish).toBe('Finish setup: Screen Recording is on — one click left.');
+    expect(Object.values(SETUP_LEFT_TEXT).join(' ')).not.toMatch(/test a screenshot/i);
+  });
+
+  it('the button: Set up… from nothing, Finish setup… once the helper is there', () => {
+    expect(setupButtonLabel('install', true)).toBe('Set up computer control…');
+    expect(setupButtonLabel('install', false)).toBe('Set up…');
+    expect(setupButtonLabel('screenRecording', true)).toBe('Finish setup…');
+    expect(setupButtonLabel('finish', false)).toBe('Finish setup…');
   });
 });

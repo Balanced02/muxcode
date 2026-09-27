@@ -435,7 +435,7 @@ export type ComputerRuleInput = { mode: 'allow'; level: ComputerLevel } | { mode
 /** Global CoreGraphics points (origin at the top-left of the main display), as Electron's `screen` reports them on macOS. */
 export interface ComputerRect { x: number; y: number; w: number; h: number }
 export interface ComputerPoint { x: number; y: number }
-/** An app in the Stop bar's scope column; `icon` is a data:image/png URL when main has one. */
+/** An app Claude may use, as the overlay names it (the tab's list); `icon` is a data:image/png URL when main has one. */
 export interface OverlayAppChip { bundleId: string; name: string; icon?: string }
 
 /**
@@ -457,11 +457,14 @@ export interface OverlayModel {
   pausedFront?: string;
   /** Paused with an action waiting: where it will land and what it is ("Held: click “Continue”"). */
   held?: { at: ComputerPoint; label: string };
-  /** The Stop bar's CLICK / TYPE / VIEW column. */
+  /** What the session may use, by level (the tab names what Claude can see). */
   scope: { click: OverlayAppChip[]; type: OverlayAppChip[]; see: OverlayAppChip[] };
   /** Outlines around the windows Claude may use, in global points (a renderer subtracts its display's origin). */
   windows: { frame: ComputerRect; level: ComputerLevel; app: string }[];
-  /** Which display carries the Stop bar, and where (global points). Main sends the bar's rect to the helper too. */
+  /**
+   * Which display carries the Stop pill, and the most room the collapsed pill takes there (global points; `stopPillRect`). Main sends
+   * this rect to the helper too (its hit test: Claude never clicks where the pill is).
+   */
   barDisplayId: number;
   stopBar: ComputerRect;
   /**
@@ -479,6 +482,22 @@ export interface OverlayDisplay { id: number; bounds: ComputerRect; workArea: Co
  * the display this window covers, and the app's theme.
  */
 export interface OverlayView { model: OverlayModel; display: OverlayDisplay; theme: 'dark' | 'light' }
+/**
+ * The Stop pill (DESIGN §6.19; ARCHITECTURE §5.21). The owner, after seeing the 820 × 84 Stop bar live (2026-09-27): "so much smaller
+ * … the border around already gives me a notice". So: ✱ and Stop (+ the esc esc caps only when double Esc works), 32 tall, in the
+ * bottom-right corner of the target display's WORK AREA — `inset` in from its right and bottom edges, so it never covers the Dock or
+ * the menu bar. `w` / `wEsc` bound the collapsed pill (the page draws it no wider than its content, right-aligned in the rect); on hover
+ * it grows to the left only, to at most `maxW` × `maxH`, its bottom-right corner fixed, so nothing moves out from under the pointer.
+ */
+export const STOP_PILL = { h: 32, w: 112, wEsc: 176, inset: 16, maxW: 360, maxH: 64 } as const;
+
+/** Where the collapsed Stop pill goes on a display: the bottom-right corner of its work area, STOP_PILL.inset in from both edges. */
+export function stopPillRect(workArea: ComputerRect, esc: boolean): ComputerRect {
+  const w = Math.min(esc ? STOP_PILL.wEsc : STOP_PILL.w, Math.max(0, workArea.w - 2 * STOP_PILL.inset));
+  const h = Math.min(STOP_PILL.h, Math.max(0, workArea.h - 2 * STOP_PILL.inset));
+  return { x: Math.round(workArea.x + workArea.w - STOP_PILL.inset - w), y: Math.round(workArea.y + workArea.h - STOP_PILL.inset - h), w, h };
+}
+
 /** An overlay window → main, over `ipcRenderer.invoke('mux:overlay', request)`. Main accepts it only from its own overlay windows. */
 export type OverlayRequest = { type: 'stop' } | { type: 'pointer'; overBar: boolean };
 export const OVERLAY_MODEL_CHANNEL = 'mux:computer-overlay';
@@ -488,7 +507,7 @@ export interface MuxOverlayApi {
   /** The latest message arrives at once if there is one, then every change. Returns the unsubscribe function. */
   onModel(cb: (view: OverlayView) => void): () => void;
   stop(): Promise<void>;
-  /** Fire and forget: the pointer entered (true) or left (false) the Stop bar. */
+  /** Fire and forget: the pointer entered (true) or left (false) the Stop pill. */
   pointer(overBar: boolean): void;
 }
 

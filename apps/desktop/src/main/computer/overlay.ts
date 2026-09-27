@@ -1,29 +1,29 @@
 // The overlay's state in main (docs/ARCHITECTURE.md §5.21, plan §6.1, Direction B "Unmistakable"): one window per display while Claude
-// uses the Mac, the Stop bar on one of them, and the menu-bar item. No electron import: the windows, the displays and the tray come in
+// uses the Mac, the Stop pill on one of them, and the menu-bar item. No electron import: the windows, the displays and the tray come in
 // through ComputerUiBindings (electronOverlay.ts in the app, a recorder in tests), so every rule below is unit-tested.
 //
 // Rules:
 //   - a model is pushed to every window on change, at most 20 a second, each with its own display;
 //   - the windows are created on first use, rebuilt when displays change, shown without ever taking focus (the binding uses
 //     showInactive on a non-activating panel) and hidden, not destroyed, when Claude stops;
-//   - they are click-through except over the Stop bar: the page reports the pointer entering and leaving the bar, and only the bar's
+//   - they are click-through except over the Stop pill: the page reports the pointer entering and leaving the pill, and only the pill's
 //     window stops ignoring the mouse while it is over it;
-//   - the Stop bar (820 × 84) sits centred on the display of the latest target, else the main display, 30 pt above the bottom of the
-//     work area so it never covers the Dock; main tells the helper its rect and the overlays' window numbers (they are excluded from hit
-//     tests, and the helper checks they are hidden from screen capture).
+//   - the Stop pill (the owner asked for "so much smaller", 2026-09-27: the border is the signal) is small — ✱ and Stop, 32 tall, the
+//     esc esc caps only when double Esc works — in the bottom-right corner of the WORK AREA of the latest target's display, else the main
+//     display's, 16 pt in from its right and bottom edges, so it never covers the Dock or the menu bar (`stopPillRect`, @shared/computer);
+//     main tells the helper its rect and the overlays' window numbers (they are excluded from hit tests, and the helper checks they are
+//     hidden from screen capture).
 
-import type { ComputerRect, OverlayDisplay, OverlayModel, OverlayView } from '@shared/computer';
+import { stopPillRect, type ComputerRect, type OverlayDisplay, type OverlayModel, type OverlayView } from '@shared/computer';
 
-export const STOP_BAR_W = 820;
-export const STOP_BAR_H = 84;
-export const STOP_BAR_GAP = 30;
+export { STOP_PILL } from '@shared/computer';
 export const OVERLAY_PUSH_MS = 50;
 
 export interface OverlayWindowHandle {
   /** The CoreGraphics window number (Electron's getMediaSourceId "window:<n>:0"); undefined until the window exists natively. */
   windowNumber(): number | undefined;
   send(view: OverlayView): void;
-  /** true: clicks go through to the app below (the default); false: the window takes them (the pointer is over the Stop bar). */
+  /** true: clicks go through to the app below (the default); false: the window takes them (the pointer is over the Stop pill). */
   setClickThrough(through: boolean): void;
   setBounds(r: ComputerRect): void;
   /** On screen without activating MuxCode or taking focus (a hidden E2E run keeps it off screen). */
@@ -47,17 +47,16 @@ export interface ComputerUiBindings {
   showSession(conversationId: string): void;
 }
 
-/** What ComputerService decides; the manager places the Stop bar. */
+/** What ComputerService decides; the manager places the Stop pill. */
 export type OverlayInput = Omit<OverlayModel, 'barDisplayId' | 'stopBar'> & { targetDisplayId?: number };
 
 export const OFF_INPUT: OverlayInput = {
   phase: 'off', sessionTitle: '', accountAlias: '', scope: { click: [], type: [], see: [] }, windows: [], esc: false,
 };
 
-export function stopBarRect(display: OverlayDisplay): ComputerRect {
-  const wa = display.workArea;
-  const w = Math.min(STOP_BAR_W, Math.max(200, wa.w - 40));
-  return { x: Math.round(wa.x + (wa.w - w) / 2), y: Math.round(wa.y + wa.h - STOP_BAR_GAP - STOP_BAR_H), w, h: STOP_BAR_H };
+/** The Stop pill's rect on a display: its work area's bottom-right corner (never the Dock or the menu bar), narrower without Esc. */
+export function stopBarRect(display: OverlayDisplay, esc: boolean): ComputerRect {
+  return stopPillRect(display.workArea, esc);
 }
 
 export const TRAY_TITLE: Readonly<Record<Exclude<OverlayModel['phase'], 'off'>, string>> = {
@@ -67,7 +66,7 @@ export const TRAY_TITLE: Readonly<Record<Exclude<OverlayModel['phase'], 'off'>, 
 export interface OverlayManagerOptions {
   ui: ComputerUiBindings;
   onStop: () => void;
-  /** The windows' numbers and the bar's rect changed: main passes them to the helper (setOverlays). */
+  /** The windows' numbers and the pill's rect changed: main passes them to the helper (setOverlays). */
   onLayout?: (layout: { windowIds: number[]; stopBar: ComputerRect | null }) => void;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (t: unknown) => void;
@@ -89,12 +88,12 @@ export class OverlayManager {
     this.o = o;
   }
 
-  /** The model as the windows get it (the latest input with the Stop bar placed). */
+  /** The model as the windows get it (the latest input with the Stop pill placed). */
   model(): OverlayModel {
     const displays = this.o.ui.displays();
     const target = displays.find((d) => d.id === this.input.targetDisplayId) ?? displays.find((d) => d.primary) ?? displays[0];
     const { targetDisplayId: _t, ...rest } = this.input;
-    return { ...rest, barDisplayId: target?.id ?? 0, stopBar: target ? stopBarRect(target) : { x: 0, y: 0, w: 0, h: 0 } };
+    return { ...rest, barDisplayId: target?.id ?? 0, stopBar: target ? stopBarRect(target, this.input.esc) : { x: 0, y: 0, w: 0, h: 0 } };
   }
 
   update(input: OverlayInput): void {
@@ -115,7 +114,7 @@ export class OverlayManager {
       const bar = this.model().barDisplayId;
       for (const [id, w] of this.windows) {
         if (w.handle.contentsId() !== contentsId) continue;
-        // Only the bar's window ever takes clicks, and only while the pointer is over the bar.
+        // Only the pill's window ever takes clicks, and only while the pointer is over the pill.
         const over = r.overBar && id === bar && this.input.phase !== 'off';
         this.overBar = over;
         w.handle.setClickThrough(!over);
@@ -145,7 +144,7 @@ export class OverlayManager {
     if (this.pushTimer !== undefined) return;
     const now = Date.now();
     const wait = Math.max(0, OVERLAY_PUSH_MS - (now - this.lastPush));
-    // Turning off is never delayed: the border and the bar go the moment Claude stops.
+    // Turning off is never delayed: the border and the pill go the moment Claude stops.
     if (wait === 0 || this.input.phase === 'off') {
       this.push();
       return;
@@ -230,7 +229,7 @@ export class OverlayManager {
     }
   }
 
-  /** Displays were added, removed or changed: one window per display again, and the bar re-placed. */
+  /** Displays were added, removed or changed: one window per display again, and the pill re-placed. */
   private rebuild(): void {
     if (this.disposed || this.windows.size === 0) return;
     this.ensureWindows();

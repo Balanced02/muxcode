@@ -21,8 +21,8 @@ import {
 import type { AppSettings } from '@shared/models';
 import { api, errorMessage } from '../../lib/api';
 import {
-  AVAILABLE_LEVELS, NEVER_LABEL, NEVER_ROWS, OUTCOME_WORD, RULE_LABEL, WARNING_TEXT, ceilingRowNote, clockTime, ruleChoice,
-  ruleInput, shortHash, type RuleChoice,
+  AVAILABLE_LEVELS, NEVER_LABEL, NEVER_ROWS, OUTCOME_WORD, RULE_LABEL, SETUP_LEFT_TEXT, WARNING_TEXT, ceilingRowNote, clockTime, ruleChoice,
+  ruleInput, setupButtonLabel, setupLeft, shortHash, type RuleChoice,
 } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import { plural } from '../../lib/format';
@@ -85,7 +85,11 @@ export function ComputerControlSection({ settings }: { settings: AppSettings }) 
     }
   };
 
-  const setupDone = settings.computerSetupDone === true && !!state?.setupDone;
+  // Main's word, as the chip reads it: main records setup as done itself the moment the helper holds Screen Recording, and it doesn't
+  // push settings to the renderer, so the renderer's copy of computerSetupDone can lag.
+  const setupDone = !!state?.setupDone;
+  // Exactly what is left of setup (lib/computer.ts setupLeft).
+  const left = setupLeft(state);
 
   return (
     <section aria-labelledby={COMPUTER_SECTION_ID} className="flex scroll-mt-6 flex-col gap-2" id={`${COMPUTER_SECTION_ID}-section`} data-testid="computer-settings">
@@ -114,9 +118,11 @@ export function ComputerControlSection({ settings }: { settings: AppSettings }) 
                 <div className="min-w-[240px] flex-1" data-testid="computer-master-switch">
                   <Switch
                     label="Let Claude use apps on this Mac"
-                    description={setupDone
+                    description={left === 'none'
                       ? 'Sessions with computer control on can ask to see an app. Claude asks every time, unless a rule below says otherwise.'
-                      : 'Set it up first: install the helper, give it Screen Recording, and try a test screenshot.'}
+                      : left === 'install'
+                        ? 'Set it up first: install the helper and give it Screen Recording. A test screenshot is optional.'
+                        : SETUP_LEFT_TEXT[left]}
                     checked={settings.computerControl === true && setupDone}
                     disabled={!setupDone}
                     onCheckedChange={(v) => void updateSettings({ computerControl: v })}
@@ -129,7 +135,7 @@ export function ComputerControlSection({ settings }: { settings: AppSettings }) 
                   data-testid="computer-setup-button"
                   onClick={() => navigate({ name: 'computerSetup' })}
                 >
-                  {setupDone ? 'Run setup again' : 'Set up…'}
+                  {setupDone ? 'Run setup again' : setupButtonLabel(left, false)}
                 </Button>
               </div>
               <div className="px-4 py-3.5" data-testid="computer-new-sessions-switch">
@@ -362,7 +368,7 @@ function HelperLocation({ state }: { state: ComputerState }) {
 function StopNote({ state }: { state: ComputerState }) {
   return (
     <p className="px-4 py-3 text-[11.5px] leading-relaxed text-text-3" data-testid="computer-stop-note">
-      Stop Claude any time with the Stop bar on your screen, the ✱ Claude item in the menu bar, or the session’s chip.{' '}
+      Stop Claude any time with the Stop button in the corner of your screen, the ✱ Claude item in the menu bar, or the session’s chip.{' '}
       {state.accessibility === 'granted'
         ? 'Pressing Esc twice anywhere stops it too; a single Esc still reaches your app.'
         : 'Pressing Esc twice to stop needs Accessibility, which the helper doesn’t have yet.'}
@@ -418,7 +424,7 @@ function AppsTable({ rules, apps, onRule, onAdd }: {
         <div className="flex flex-wrap items-center gap-2 border-t border-border-soft px-4 py-3">
           <Button size="sm" variant="secondary" icon={Plus} data-testid="computer-add-app" onClick={() => setAdding(true)} disabled={!apps}>Add an app…</Button>
           <span className="flex-1" />
-          <span className="text-[11.5px] text-text-3">“Without asking” still shows the border and the Stop bar while Claude acts.</span>
+          <span className="text-[11.5px] text-text-3">“Without asking” still shows the border and the Stop button while Claude acts.</span>
         </div>
       </div>
       {apps && (

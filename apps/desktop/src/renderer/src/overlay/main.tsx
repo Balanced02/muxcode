@@ -39,11 +39,13 @@ function MockOverlay() {
   // stop: `?esc=1` / `?esc=0` override either way.
   const esc = params.has('esc') ? params.get('esc') !== '0' : state !== 'viewing';
   const { view, windows } = mockOverlay(state, size.w, size.h, theme, esc);
+  // `?hover=1`: the pill as it is with the pointer on it (what Claude is doing now).
+  const hover = params.get('hover') === '1';
   const front = state === 'paused' ? 'Notes' : state === 'viewing' ? 'Preview' : 'Figma';
   return (
     <>
       <MockDesktop windows={windows} front={front} />
-      <OverlayPage view={view} onStop={() => console.info('[overlay mock] stop')} onPointer={() => {}} />
+      <OverlayPage view={view} onStop={() => console.info('[overlay mock] stop')} onPointer={() => {}} hover={hover} />
     </>
   );
 }

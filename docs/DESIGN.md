@@ -1540,12 +1540,15 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   "bypass mode" / "from your phone", `success-soft` check circles (Type's `warning`) or `text-4` minuses, and ✕ ("Take back Preview"); an app
   refused this turn is dimmed, with an `error-soft` chip "Never: password managers" / "Not offered: default limit". Active: a full-width 44-tall
   `error` **Stop Claude** and "Ends this turn and takes back every app above." (+ " One session controls your Mac at a time, across all your
-  accounts." unless viewing, which holds no lock). Footer: the switch "Let Claude use apps on this Mac in this session", disabled with "Set up
-  computer control first." + **Set up computer control…** or "Computer control is off in Settings." + **Open Settings**.
+  accounts." unless viewing, which holds no lock). Footer: the switch "Let Claude use apps on this Mac in this session", disabled with
+  exactly what is left of setup (`lib/computer.ts` `setupLeft`, never "… first" to someone nearly done): nothing installed — "Set up computer
+  control first." + **Set up computer control…**; the helper installed or running but Screen Recording not on — "Finish setup: one step
+  left — Screen Recording for the helper." + **Finish setup…**; Screen Recording on and main not yet recording it (a moment) — "Finish
+  setup: Screen Recording is on — one click left."; set up, master off — "Computer control is off in Settings." + **Open Settings**.
 - **Banner** (`computer-banner`, `role="status"`, under the toolbar while viewing, controlling or paused): 40 tall, a 12 % `primary` wash over `bg`
   and a 30 % `primary` line (paused `warning-soft` / `warning-border`), the dot, 12.5/600 "Claude can see Preview in this session" / "This session
   is controlling your Mac" / "This session is paused while you use your Mac", the action in `text-2` ("· taking a screenshot of Preview") and
-  **Stop** (26 tall, `rounded-control`, `error`). The labelled Stops (popover, banner, bar) add an `esc esc` cap **only when Esc twice can stop**
+  **Stop** (26 tall, `rounded-control`, `error`). The labelled Stops (popover, banner, the overlay's pill) add an `esc esc` cap **only when Esc twice can stop**
   (the helper holds Accessibility; never in Phase B).
 - **The card** (`computer-card`; `PermissionCard` picks it for `request.computer`, above the composer and in Mission Control): radius 12,
   `border-strong`, `tool-card` (light `surface`). **Head** on `warning-soft` over a `warning-border` line: a 34 px tile, the 14.5/600 title **by the
@@ -1574,7 +1577,10 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   - **Lock row**, only while a click/type session holds the lock (never in Phase B): a 7 % `primary` wash, "Harbor report is controlling your
     Mac", the account, "since 10:42", "12 actions", "the only session that can, across all 3 accounts", and an `error` **Stop**.
   - **Let Claude use apps on this Mac** ("Sessions with computer control on can ask to see an app. Claude asks every time, unless a rule below
-    says otherwise."; before setup, disabled) with **Set up…** / **Run setup again**, and **Turn on for new sessions**.
+    says otherwise."; before setup, disabled, saying what is left — "Set it up first: install the helper and give it Screen Recording. A
+    test screenshot is optional." with **Set up…**, or the popover's "Finish setup: one step left — Screen Recording for the helper." with
+    **Finish setup…**) with **Run setup again** once set up, and **Turn on for new sessions**. Set up is main's word (`state.setupDone`):
+    main records it itself, and the window's copy of the settings can lag.
   - **Five status cells** (12.5/600 over 11 `text-3`, a `success` / `warning` / `error` / dashed `text-3` icon): **Helper running** ("MuxCode
     Computer Helper 1.0, signed", "Test helper"); **Screen Recording** "Granted to the helper"; **Accessibility** "Not needed yet: only clicking
     and typing use it"; **MuxCode holds neither** "So no command Claude runs inherits them" — `error` "MuxCode holds Screen Recording" if it
@@ -1595,7 +1601,7 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     forget the permissions it had. If System Settings still lists it under Privacy & Security › Screen & System Audio Recording,
     Accessibility or Input Monitoring: select **MuxCode Computer Helper**, then click −." (it never claims they are gone: when tccutil
     fails, main's warning notice says so), and the master switch is off with **Set up…**.
-  - **Stop note**: "Stop Claude any time with the Stop bar on your screen, the ✱ Claude item in the menu bar, or the session's chip. Pressing
+  - **Stop note**: "Stop Claude any time with the Stop button in the corner of your screen, the ✱ Claude item in the menu bar, or the session's chip. Pressing
     Esc twice to stop needs Accessibility, which the helper doesn't have yet." With it: "Pressing Esc twice anywhere stops it too; a single Esc
     still reaches your app."
   - **App by app** ("An app not listed asks each session"): **App · See · Click · Type & keys · Rule**, 46-tall rows with a note ("Stops at Click
@@ -1604,7 +1610,7 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     asking · Click · without asking · Full · without asking · Never** (Click and Full: "Takes effect when this version can click and type"; an
     unsigned app may only ask or be never). Rows are the allow rules plus information rows for the apps a card treats differently (a browser,
     a terminal or IDE, Finder, a finance app). **Add an app…** (never-listed apps disabled, "Never: <reason>"); "“Without asking” still shows
-    the border and the Stop bar while Claude acts."
+    the border and the Stop button while Claude acts."
   - **Claude can never touch these** (the label `error-text`, a 30 % `error` border on a 5 % wash): "Refused at every setting, by rules and bypass
     mode too, and nothing is asked. 🔒 Built in: these can't be removed." Two columns of locked rows: MuxCode and its helper · Claude and
     Anthropic's other apps · Password managers and Keychain Access · Security, Touch ID and sign-in prompts · System Settings · The Dock, Control
@@ -1616,7 +1622,7 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     as "24 characters", hashes as a mono chip "#3f9a…c21e", a "Finance app" chip; "Typed text and screenshots are logged as a hash, never as
     the text or the picture." + **Reveal log**.
 - **Setup** (`computer-setup`, `#/computer/setup`): a 300 rail on `chrome` (Back; "Install the helper" "A small signed app of its own" ·
-  "Allow it in System Settings" · "Test a screenshot" as 24 px circles, `success` + check when done, a `primary` ring when current; a step
+  "Allow it in System Settings" · "Test a screenshot" ("Optional: see exactly what Claude would see") as 24 px circles, `success` + check when done, a `primary` ring when current; a step
   opens once the one before holds; "Nothing is granted to MuxCode itself.") beside the step ("Step 1 of 3", a 26/600 title).
   1. **"MuxCode holds no screen permissions. A helper does."** MuxCode → Computer Helper → Apps you allow; `error-soft` "If MuxCode held them"
      beside `success-soft` "With the helper"; then **where it goes** (`computer-setup-location`, a folder icon in a `surface` box, 12.5
@@ -1631,26 +1637,41 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
      "MuxCode Computer Helper" and its switch). Screen Recording: **Open Screen Recording settings ↗**, then **Reopen the helper**.
      Accessibility: **Later**, dimmed, "Not needed yet…". A `warning-soft` note: "**If a prompt names MuxCode, choose Don't Allow.** These
      permissions belong to the helper only. MuxCode will never ask for them: a prompt that names MuxCode means something is wrong, and
-     allowing it would pass the permission to every command Claude runs." **Back** / primary **Continue with view only**.
-  3. **"This is exactly what Claude would see"**: the capture in a 2 px `primary` box on diagonal stripes, tagged "Captured: Notes" and
+     allowing it would pass the permission to every command Claude runs." **Setup is done once the helper holds Screen Recording** (the
+     owner, 2026-09-27; main records it the moment it reads the grant): a `success` check and "**Set up.** The helper holds Screen
+     Recording, so computer control is ready. Finish turns it on; a test screenshot is optional." **Back** / ghost **Test a screenshot** /
+     primary **Finish set-up** (turns the master switch on, opens Settings), both waiting for Screen Recording.
+  3. **"This is exactly what Claude would see"** ("Step 3 of 3 · optional"): the capture in a 2 px `primary` box on diagonal stripes, tagged "Captured: Notes" and
      "Everything striped was left out"; three checks — "Only Notes' window", "Scaled to 1232 × 1032", ⓘ "Real screenshots do leave your Mac";
-     "Test with: Notes"; **Finish set-up** turns the master switch on and opens Settings. The picture is never stored.
+     "Test with: Notes"; **Finish set-up** turns the master switch on and opens Settings — it waits for Screen Recording, not for the
+     picture (a failed test still says why and offers Try again). The picture is never stored.
 - **The overlay** (`overlay.html`, a transparent window per display, about one session): `primary`, or `warning` paused or reconnecting. It
-  never takes focus, and **everything is click-through except the Stop bar**. **Border:** viewing a 3 px **dashed** line; else 6 px solid with an
-  inset glow. **Tab** under the menu bar (30 tall, 11.5/700 uppercase): viewing is **neutral** — `elevated`, a `primary` ring, an eye, "Claude can
-  see Preview — screenshots only"; else filled, `on-primary`: "Claude is controlling your Mac" / "Paused — you're using your Mac" /
-  "Reconnecting to the helper…"; it ends in a key chip from the model's `esc`: "esc twice stops", or "stop with the button" (Phase B).
-  **Outlines** 3 px outside each window Claude may use: See a 2 px dashed line and an `elevated` tag "Claude can see this" ("… · screenshots
-  only" while viewing); Click / Type 2.5 px solid, "Claude can click here" / "Claude can type here"; a held target a 44 px dashed `warning` ring.
-  **Stop bar** (one display; 820 × 84, centred 30 above the work area's bottom): radius 18, `elevated` with a backdrop blur, the modal shadow; a
-  46 px tile, 15.5/650 over 12.5 `text-2` — "Claude can see Preview and Calendar" / "Taking screenshots · it can't click or type · Harbor report";
-  "Paused: you're using Notes" / "Claude waits until you've stopped for 2 seconds, then carries on."; "Claude is controlling your Mac" / action ·
-  session — the scope column TYPE (when any) · CLICK · VIEW, and **Stop**, 56 tall, `error`, 17/700.
+  never takes focus, and **everything is click-through except the Stop pill**. The owner, after seeing the first version live (2026-09-27):
+  "so much smaller … the border around already gives me a notice" — so **the border is the signal** and the rest is small and quiet.
+  **Border** (unchanged): viewing a 3 px **dashed** line; else 6 px solid with an inset glow. **Tab** under the menu bar: one line, 22 tall,
+  11/600 sentence case, radius 8 at the bottom, `elevated` with a 1 px ring of the frame colour (45 % viewing, 70 % otherwise; acting on a
+  14 % frame-colour tint), its icon in `primary-text` / `warning-text`: viewing is **neutral**, an eye and "Claude can see Preview and
+  Calendar — screenshots only" (the app list truncates, "screenshots only" never does); else "Claude is controlling your Mac" / "Paused —
+  you're using your Mac" / "Reconnecting to the helper…". No key chip: how to stop is the pill's. **Outlines** 3 px outside each window
+  Claude may use, lighter: See a 1.5 px dashed line (80 % viewing, 55 % otherwise) and a 20-tall 10.5/600 `elevated` tag "Claude can see
+  this" ("… · screenshots only" while viewing); Click / Type 2 px solid at 85 %, "Claude can click here" / "Claude can type here"; a held
+  target a 44 px dashed `warning` ring. **Stop pill** (one display; `stopPillRect`): in the **bottom-right corner of the work area**, 16
+  in from its right and bottom edges — never over the Dock or the menu bar — 32 tall, radius full, `elevated` 94 % with a backdrop blur,
+  the popover shadow, a 1 px border of 55 % frame colour: a 15 px ✱ in the frame's text colour, then a 24-tall `error` segment "■ Stop"
+  12/700 (`on-primary`, light white) and the `esc esc` cap **only when double Esc works**. About 100 × 32 without the cap, 150 with it (main's
+  rect bounds it: 112 / 176). All of it is one button, "Stop Claude" / "Stop Claude (Esc twice)", with the pointer cursor. **On hover** it
+  opens up and to the left only into a small card (≤ 360 × 64, radius 16): the ✱ and what Claude is doing now 12/600 ("Clicking
+  “Continue” in Figma" / "Viewing Preview and Calendar" / "Paused: you're using Notes" / "Reconnecting to the helper…"; never
+  "controlling" for a look) over the session's title 11 `text-3`, the Stop segment exactly where it was — its bottom-right corner never
+  moves, so it stays under the pointer; it closes when the pointer leaves. (`dev:web`: `overlay.html?state=…&theme=light&esc=0&hover=1`.)
 - **Where the code departs from the plan (§6):** the card's title follows the asked level (the plan always said "control"); "esc stops" is "esc
   twice stops" / "stop with the button" (owner decision 4) and paused reads "you're using your Mac", not "you're typing"; the banner shows while
   viewing too; Terminal is an information row, "Stops at Click by default", not "Never" (decision 1), and finance apps carry a warning, not a
   never row (decision 2); the rule chip "Never · added by you" is the rule "Never", listed in the never card; setup's footnote shows the helper's
-  size only when main reads one (`helper.bytes`; never for the test helper), and step 2 offers only Continue with view only; tool rows have no "allowed · click", "(x, y)" or "refused" meta.
+  size only when main reads one (`helper.bytes`; never for the test helper), and setup is done at step 2, once the helper holds Screen
+  Recording (the owner, 2026-09-27: the test screenshot is optional, still offered); tool rows have no "allowed · click", "(x, y)" or "refused" meta.
+  The plan's 820 × 84 Stop bar (a tile, headline, scope column and a 56-tall Stop) and its 30-tall uppercase tab with a key chip became the
+  corner pill and the one-line tab above, at the owner's request after seeing it live (2026-09-27).
   The plan put the helper inside MuxCode ("removed with MuxCode"); a nested helper's prompt named MuxCode (TF 5.17, 2026-09-27), so it
   lives in ~/Applications: setup says where, its footnote ends "an app of its own", and Settings has "Where the helper lives" with
   Remove the helper.

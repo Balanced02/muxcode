@@ -204,6 +204,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private status: HelperStatus | undefined;
   /** The permission state: from `status`, then from each `tcc` event; the latest reading wins. */
   private tcc: { screenRecording: TccState; accessibility: TccState } | undefined;
+  /** setUpOnceGranted is recording `computerSetupDone` (so a burst of status readings records it once). */
+  private recordingSetup = false;
   private offForThisRun: string | undefined;
   private stopWatch: (() => void) | undefined;
   private readonly sessions = new Map<string, SessionRec>();
@@ -1429,6 +1431,25 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   private setTcc(next: { screenRecording: TccState; accessibility: TccState }): void {
     this.tcc = next;
+    this.setUpOnceGranted();
+  }
+
+  /**
+   * Setup is done the moment the helper holds Screen Recording (the owner, 2026-09-27; the test screenshot is optional, still offered):
+   * recorded as `computerSetupDone` from the running, verified helper's own reading — whether or not the setup page is still open — and
+   * audited. It turns nothing on: the master switch is still the owner's (setup's Finish, or Settings), and every guard still applies
+   * (NOT_SET_UP before this, COMPUTER_OFF, NO_SCREEN_RECORDING on every screen tool). Remove the helper un-does it.
+   */
+  private setUpOnceGranted(): void {
+    if (this.tcc?.screenRecording !== 'granted' || !this.helperReady() || !this.o.setSetup || this.recordingSetup) return;
+    if (this.o.setupDone?.() ?? false) return;
+    this.recordingSetup = true;
+    this.o.audit?.append({ outcome: 'done', detail: 'set up: the helper holds Screen Recording' });
+    void Promise.resolve(this.o.setSetup({ computerSetupDone: true }))
+      .catch((e: unknown) => this.o.log?.(`[computer] could not record that setup is done: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => {
+        this.recordingSetup = false;
+      });
   }
 
   private ensureClient(target: HelperTarget): HelperClient {

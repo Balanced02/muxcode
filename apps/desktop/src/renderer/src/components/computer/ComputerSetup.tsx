@@ -6,9 +6,12 @@
 //      LaunchServices, and runs the mutual signature and responsibility checks). Errors are shown as the sentences main sends.
 //   2. Allow it in System Settings — Screen Recording for the HELPER ("MuxCode Computer Helper"), never MuxCode; the card shows the exact
 //      row to switch on. Accessibility is drawn but not asked for until this version can click (Phase B is view only).
-//   3. Test a screenshot — exactly what Claude would see of one app, kept in this page's memory only and dropped when it closes.
+//   3. Test a screenshot (optional) — exactly what Claude would see of one app, kept in this page's memory only and dropped when it
+//      closes.
 //
-// Finish stores computerSetupDone and turns the master switch on.
+// Setup is done once the helper holds Screen Recording (the owner, 2026-09-27): main records `computerSetupDone` the moment it reads the
+// grant, so step 2 can already finish and the test screenshot is offered, not required. Finish (step 2's or step 3's) stores
+// computerSetupDone, turns the master switch on and opens Settings.
 
 import {
   ArrowLeft, ArrowRight, Check, CircleCheck, Download, ExternalLink, Eye, FolderOpen, Info, MousePointerClick, RotateCw, ScanEye, TriangleAlert, X,
@@ -34,7 +37,7 @@ type Step = 1 | 2 | 3;
 const STEPS: { title: string; detail: string }[] = [
   { title: 'Install the helper', detail: 'A small signed app of its own' },
   { title: 'Allow it in System Settings', detail: 'Screen Recording for the helper' },
-  { title: 'Test a screenshot', detail: 'See exactly what Claude would see' },
+  { title: 'Test a screenshot', detail: 'Optional: see exactly what Claude would see' },
 ];
 
 const HELPER_NAME = 'MuxCode Computer Helper';
@@ -112,14 +115,28 @@ export function ComputerSetup() {
   );
 }
 
-function Heading({ step, title, children }: { step: Step; title: string; children: ReactNode }) {
+function Heading({ step, title, optional, children }: { step: Step; title: string; optional?: boolean; children: ReactNode }) {
   return (
     <>
-      <div className="type-section">Step {step} of 3</div>
+      <div className="type-section">Step {step} of 3{optional ? ' · optional' : ''}</div>
       <h1 className="mt-1.5 text-[26px] leading-tight font-semibold tracking-[-0.01em] text-text">{title}</h1>
       <p className="mt-2 max-w-[720px] text-[14px] leading-[1.6] text-text-2">{children}</p>
     </>
   );
+}
+
+/** Finish: setup is done, computer control on, and Settings opens. The same from step 2 (the test is optional) and from step 3. */
+function useFinish(): { finishing: boolean; finish(): Promise<void> } {
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const navigate = useUiStore((s) => s.navigate);
+  const [finishing, setFinishing] = useState(false);
+  const finish = async () => {
+    setFinishing(true);
+    const saved = await updateSettings({ computerSetupDone: true, computerControl: true });
+    setFinishing(false);
+    if (saved) navigate({ name: 'settings', section: 'computer-control' });
+  };
+  return { finishing, finish };
 }
 
 // ---------------------------------------------------------------------------------------------------------------- step 1
@@ -236,6 +253,7 @@ const Arrow = () => (
 
 function PermissionsStep({ state, onBack, onNext }: { state: ComputerState; onBack(): void; onNext(): void }) {
   const busy = useComputerStore((s) => s.busy);
+  const { finishing, finish } = useFinish();
   const [asked, setAsked] = useState(false);
   const clicksBuilt = AVAILABLE_LEVELS.includes('click');
   const screen = state.screenRecording === 'granted';
@@ -302,17 +320,22 @@ function PermissionsStep({ state, onBack, onNext }: { state: ComputerState; onBa
           every command Claude runs.
         </p>
       </div>
+      {screen && (
+        <p className="mt-4 flex items-start gap-2 text-[12.5px] leading-normal text-text-2" data-testid="computer-setup-done-note" role="status">
+          <CircleCheck size={15} aria-hidden className="mt-px shrink-0 text-success" />
+          <span>
+            <b className="font-semibold text-text">Set up.</b> The helper holds Screen Recording, so computer control is ready. Finish turns it
+            on; a test screenshot is optional.
+          </span>
+        </p>
+      )}
       <div className="mt-6 flex flex-wrap items-center gap-2.5">
         <Button size="lg" variant="secondary" icon={ArrowLeft} onClick={onBack}>Back</Button>
         <span className="flex-1" />
-        {clicksBuilt ? (
-          <>
-            <Button size="lg" variant="ghost" disabled={!screen} onClick={onNext} data-testid="computer-setup-view-only">Continue with view only</Button>
-            <Button size="lg" variant="primary" disabled={!screen || !access} onClick={onNext} data-testid="computer-setup-continue">Continue</Button>
-          </>
-        ) : (
-          <Button size="lg" variant="primary" disabled={!screen} onClick={onNext} data-testid="computer-setup-view-only">Continue with view only</Button>
-        )}
+        <Button size="lg" variant="ghost" disabled={!screen} onClick={onNext} data-testid="computer-setup-test">Test a screenshot</Button>
+        <Button size="lg" variant="primary" disabled={!screen} loading={finishing} onClick={() => void finish()} data-testid="computer-setup-finish">
+          {clicksBuilt && !access ? 'Finish with view only' : 'Finish set-up'}
+        </Button>
       </div>
     </div>
   );
@@ -397,13 +420,11 @@ export function defaultTestApp(apps: readonly ComputerApp[]): ComputerApp | unde
 }
 
 function TestStep({ state, onBack }: { state: ComputerState; onBack(): void }) {
-  const updateSettings = useAppStore((s) => s.updateSettings);
-  const navigate = useUiStore((s) => s.navigate);
+  const { finishing, finish } = useFinish();
   const [apps, setApps] = useState<ComputerApp[]>();
   const [bundleId, setBundleId] = useState<string>();
   // The picture lives in this component's state only: never stored, gone when the page closes (plan §6.4).
   const [capture, setCapture] = useState<{ bundleId: string; result?: ComputerTestCapture; error?: string }>();
-  const [finishing, setFinishing] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -436,16 +457,9 @@ function TestStep({ state, onBack }: { state: ComputerState; onBack(): void }) {
   const result = capture && capture.bundleId === bundleId ? capture.result : undefined;
   const error = capture?.bundleId === bundleId || capture?.bundleId === '' ? capture?.error : undefined;
 
-  const finish = async () => {
-    setFinishing(true);
-    const saved = await updateSettings({ computerSetupDone: true, computerControl: true });
-    setFinishing(false);
-    if (saved) navigate({ name: 'settings', section: 'computer-control' });
-  };
-
   return (
     <div>
-      <Heading step={3} title="This is exactly what Claude would see">
+      <Heading step={3} optional title="This is exactly what Claude would see">
         A test capture of <b className="font-semibold text-text">{app?.name ?? 'an app'}</b>. It stays on this Mac and is gone when you close this page.
       </Heading>
       <div className="mt-5 grid grid-cols-[1.5fr_1fr] gap-4.5">
@@ -507,7 +521,10 @@ function TestStep({ state, onBack }: { state: ComputerState; onBack(): void }) {
         <Button size="lg" variant="secondary" icon={ArrowLeft} onClick={onBack}>Back</Button>
         <span className="flex-1" />
         {state.setupDone && <span className="text-[12px] text-text-3">Set up already · this checks it again</span>}
-        <Button size="lg" variant="primary" loading={finishing} disabled={!result} onClick={() => void finish()} data-testid="computer-setup-finish">Finish set-up</Button>
+        {/* The picture is optional: Finish waits for Screen Recording (as step 2's does), not for the test. */}
+        <Button size="lg" variant="primary" loading={finishing} disabled={state.screenRecording !== 'granted'} onClick={() => void finish()} data-testid="computer-setup-finish">
+          Finish set-up
+        </Button>
       </div>
     </div>
   );

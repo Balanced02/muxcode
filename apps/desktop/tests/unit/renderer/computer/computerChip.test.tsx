@@ -70,7 +70,7 @@ async function open(): Promise<HTMLElement> {
 
 describe('the Computer chip', () => {
   it('off: a muted chip; the popover explains the view-only feature and offers setup when it isn’t set up', async () => {
-    useComputerStore.setState({ state: { ...READY, setupDone: false, helper: { phase: 'off' } } });
+    useComputerStore.setState({ state: { ...READY, setupDone: false, helper: { phase: 'off', install: 'missing' }, screenRecording: 'unknown' } });
     const navigate = vi.spyOn(useUiStore.getState(), 'navigate');
     chip({ enabled: false, computer: undefined });
     expect(trigger().getAttribute('data-phase')).toBe('off');
@@ -80,8 +80,47 @@ describe('the Computer chip', () => {
     expect(pop.textContent).toContain('This version of MuxCode only lets it look: it can’t click or type.');
     expect(within(pop).getByRole('switch').getAttribute('data-disabled')).toBe('');
     expect(pop.textContent).toContain('Set up computer control first.');
+    expect(within(pop).getByTestId('computer-open-setup').textContent).toBe('Set up computer control…');
     fireEvent.click(within(pop).getByTestId('computer-open-setup'));
     expect(navigate).toHaveBeenCalledWith({ name: 'computerSetup' });
+  });
+
+  it('halfway through setup, the popover says exactly what is left — never "Set up computer control first"', async () => {
+    const navigate = vi.spyOn(useUiStore.getState(), 'navigate');
+    // The helper is installed and running; Screen Recording is the one step left.
+    useComputerStore.setState({ state: { ...READY, setupDone: false, helper: { phase: 'ready', install: 'current' }, screenRecording: 'denied' } });
+    chip({ enabled: false, computer: undefined });
+    let pop = await open();
+    expect(pop.textContent).toContain('Finish setup: one step left — Screen Recording for the helper.');
+    expect(pop.textContent).not.toContain('Set up computer control first');
+    expect(within(pop).getByRole('switch').getAttribute('data-disabled')).toBe('');
+    expect(within(pop).getByTestId('computer-open-setup').textContent).toBe('Finish setup…');
+    fireEvent.click(within(pop).getByTestId('computer-open-setup'));
+    expect(navigate).toHaveBeenCalledWith({ name: 'computerSetup' });
+    cleanup();
+
+    // Installed but not running (Screen Recording unknown): the same one step.
+    useComputerStore.setState({ state: { ...READY, setupDone: false, helper: { phase: 'off', install: 'current' }, screenRecording: 'unknown' } });
+    chip({ enabled: false, computer: undefined });
+    pop = await open();
+    expect(pop.textContent).toContain('Finish setup: one step left — Screen Recording for the helper.');
+    cleanup();
+
+    // Screen Recording is on and main is recording setup as done (the moment in between): no step, one click.
+    useComputerStore.setState({ state: { ...READY, setupDone: false, helper: { phase: 'ready', install: 'current' }, screenRecording: 'granted' } });
+    chip({ enabled: false, computer: undefined });
+    pop = await open();
+    expect(pop.textContent).toContain('Finish setup: Screen Recording is on — one click left.');
+    expect(pop.textContent).not.toContain('Set up computer control first');
+  });
+
+  it('set up as soon as the helper holds Screen Recording (no test screenshot): the session switch is live, nothing about setup', async () => {
+    useComputerStore.setState({ state: { ...READY, setupDone: true, screenRecording: 'granted' } });
+    chip({ enabled: false, computer: undefined });
+    const pop = await open();
+    expect(within(pop).getByRole('switch').hasAttribute('data-disabled')).toBe(false);
+    expect(pop.textContent).not.toMatch(/Set up computer control|Finish setup/);
+    expect(within(pop).queryByTestId('computer-open-setup')).toBeNull();
   });
 
   it('off after setup: the switch turns it on for this session', async () => {

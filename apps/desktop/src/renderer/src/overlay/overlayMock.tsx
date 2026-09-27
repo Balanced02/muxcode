@@ -1,14 +1,18 @@
-// The overlay page in a plain browser (dev:web): `overlay.html?state=controlling|paused|viewing|reconnecting|off&theme=light&esc=0`
-// draws the model main would send for one 1440 × 900-ish display, over a stand-in desktop (a wallpaper, a menu bar and placeholder
-// windows at the model's frames) so the outlines have something to sit on. Placeholder apps and titles only.
+// The overlay page in a plain browser (dev:web): `overlay.html?state=controlling|paused|viewing|reconnecting|off&theme=light&esc=0&hover=1`
+// draws the model main would send for one 1440 × 900-ish display, over a stand-in desktop (a wallpaper, a menu bar, a Dock and placeholder
+// windows at the model's frames) so the outlines have something to sit on, and the pill is seen clear of the Dock. `hover=1` draws the
+// pill as it is with the pointer on it. Placeholder apps and titles only.
 
 import type { ReactNode } from 'react';
+import { stopPillRect } from '@shared/computer';
 import { mockAppIcon } from '../mock/computerIcons';
 import type { AppChip, OverlayModel, OverlayPhase, OverlayRect, OverlayView } from './overlayModel';
 
 export const MOCK_OVERLAY_STATES: readonly OverlayPhase[] = ['controlling', 'paused', 'viewing', 'reconnecting', 'off'];
 
 const MENU_BAR = 25;
+/** The stand-in Dock's height: the work area ends above it, as macOS reports it. */
+const DOCK = 70;
 
 const chip = (bundleId: string, name: string): AppChip => ({ bundleId, name, icon: mockAppIcon(bundleId, name) });
 const FIGMA = chip('com.figma.desktop', 'Figma');
@@ -20,9 +24,8 @@ export interface MockWindow { app: string; title: string; frame: OverlayRect; ti
 /** The model and the stand-in windows for one state, sized to the page. */
 export function mockOverlay(state: OverlayPhase, width: number, height: number, theme: 'dark' | 'light', esc = true): { view: OverlayView; windows: MockWindow[] } {
   const bounds = { x: 0, y: 0, w: width, h: height };
-  const workArea = { x: 0, y: MENU_BAR, w: width, h: height - MENU_BAR };
-  const barW = Math.min(820, width - 40);
-  const stopBar = { x: Math.round((width - barW) / 2), y: workArea.y + workArea.h - 30 - 84, w: barW, h: 84 };
+  const workArea = { x: 0, y: MENU_BAR, w: width, h: height - MENU_BAR - DOCK };
+  const stopBar = stopPillRect(workArea, esc);
   const scale = Math.min(1, width / 1440);
   const r = (x: number, y: number, w: number, h: number): OverlayRect => ({ x: Math.round(x * scale), y, w: Math.round(w * scale), h });
 
@@ -64,6 +67,11 @@ export function MockDesktop({ windows, front, children }: { windows: MockWindow[
         {['File', 'Edit', 'View', 'Window', 'Help'].map((m) => <span key={m}>{m}</span>)}
         <span className="flex-1" />
         <span>Fri 26 Sep 10:42</span>
+      </div>
+      <div className="absolute bottom-1.5 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-[18px] bg-[rgb(40_42_48/0.6)] px-2.5 backdrop-blur" style={{ height: DOCK - 12 }}>
+        {['#3b82f6', '#8c7ae6', '#e0b030', '#28c840', '#e5534b', '#8a8f98'].map((c) => (
+          <span key={c} className="size-11 rounded-[11px]" style={{ background: c, opacity: 0.85 }} />
+        ))}
       </div>
       {windows.map((w) => (
         <div

@@ -28,7 +28,7 @@ describe('the mock computer group', () => {
       const state = await mux.computer.getState();
       expect(state.included).toBe(computer !== 'missing');
       const settings = (await mux.app.getInfo()).settings;
-      expect(settings.computerSetupDone).toBe(!['off', 'setup', 'missing'].includes(computer));
+      expect(settings.computerSetupDone).toBe(!['off', 'setup', 'halfway', 'missing'].includes(computer));
     }
     const summaries = await createMockMux({ computer: 'viewing' }).projects.summaries();
     const s = summaries.find((x) => x.conversation.id === MOCK_COMPUTER_CONVERSATION_ID)!;
