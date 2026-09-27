@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Settings › Computer control (plan §6.3, Direction B b-settings) against the mock backend's default computer state (computerMock
-// 'idle': set up, Screen Recording granted to the helper, the fuses still open, a few standing rules): the master switches and setup,
+// 'idle': a packaged build, set up, Screen Recording granted to the helper, its fuses closed, a few standing rules): the master switches and setup,
 // the five status cells, where the helper lives (~/Applications, never inside MuxCode — TF 5.17) with Remove the helper, the lock
 // holder with Stop, app by app with the owner's decisions (defaults a rule lifts, finance warned not blocked), the never list (system UI
 // in, finance out) with the owner's own entries, and the activity log that shows hashes, never text.
@@ -43,7 +43,7 @@ async function renderSection(settings: AppSettings = SETTINGS) {
 const cell = (id: string) => screen.getByTestId(`computer-status-${id}`);
 
 describe('Settings › Computer control', () => {
-  it('the five cells: the helper, both permissions (granted to the helper), MuxCode holding neither, and the open fuses', async () => {
+  it('the five cells: the helper, both permissions (granted to the helper), MuxCode holding neither, and the closed fuses', async () => {
     await renderSection();
     expect(cell('helper').textContent).toBe('Helper runningMuxCode Computer Helper 0.1.0, signed');
     expect(cell('screen').textContent).toBe('Screen RecordingGranted to the helper');
@@ -51,8 +51,20 @@ describe('Settings › Computer control', () => {
     expect(cell('accessibility').getAttribute('data-tone')).toBe('neutral');
     expect(cell('holds').textContent).toBe('MuxCode holds neitherSo no command Claude runs inherits them');
     expect(cell('holds').getAttribute('data-tone')).toBe('ok');
+    expect(cell('fuses').getAttribute('data-tone')).toBe('ok');
+    expect(cell('fuses').textContent).toBe('Electron fuses closedAnother program can’t start MuxCode as Node or open its debugger to pose as it.');
+  });
+
+  it('the fuses cell as a dev build shows it (open), and when MuxCode could not read them', async () => {
+    useComputerStore.setState({ state: { ...base, fuses: 'open' } });
+    const view = await renderSection();
     expect(cell('fuses').getAttribute('data-tone')).toBe('warn');
-    expect(cell('fuses').textContent).toContain('MuxCode’s fuses are open: another program could pose as MuxCode. A build step closes them.');
+    expect(cell('fuses').textContent).toBe('Electron fuses openMuxCode’s fuses are open: another program could pose as MuxCode. A packaged build closes them.');
+    view.unmount();
+    useComputerStore.setState({ state: { ...base, fuses: 'unknown' } });
+    await renderSection();
+    expect(cell('fuses').getAttribute('data-tone')).toBe('neutral');
+    expect(cell('fuses').textContent).toBe('Electron fusesMuxCode couldn’t read them from its own app.');
   });
 
   it('MuxCode holding a permission itself is an error, and refused connections are counted', async () => {

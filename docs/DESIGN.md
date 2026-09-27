@@ -1584,8 +1584,11 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   - **Five status cells** (12.5/600 over 11 `text-3`, a `success` / `warning` / `error` / dashed `text-3` icon): **Helper running** ("MuxCode
     Computer Helper 1.0, signed", "Test helper"); **Screen Recording** "Granted to the helper"; **Accessibility** "Not needed yet: only clicking
     and typing use it"; **MuxCode holds neither** "So no command Claude runs inherits them" — `error` "MuxCode holds Screen Recording" if it
-    does; and, two wide, **Electron fuses closed** / `warning` **Electron fuses open** "MuxCode's fuses are open: another program could pose as
-    MuxCode. A build step closes them.", with "The helper turned away 2 connections from something other than MuxCode." when any.
+    does; and, two wide, the fuses of the MuxCode that is running (main reads them itself, so the cell is right before the helper
+    runs): **Electron fuses closed** "Another program can't start MuxCode as Node or open its debugger to pose as it." — what every
+    packaged build shows —, `warning` **Electron fuses open** "MuxCode's fuses are open: another program could pose as MuxCode. A
+    packaged build closes them." (the dev and E2E Electron), or a neutral **Electron fuses** "MuxCode couldn't read them from its own
+    app."; with "The helper turned away 2 connections from something other than MuxCode." when any.
   - **Where the helper lives** (`computer-helper-location`, `data-install`; absent for the test helper): a folder icon (`error` when
     something else is there), 12.5/600 "Where the helper lives", the mono path `~/Applications/MuxCode Computer Helper.app` (selectable),
     and 11 `text-3` by install state — installed "Installed. An app of its own, outside MuxCode, so macOS names it — not MuxCode — in its

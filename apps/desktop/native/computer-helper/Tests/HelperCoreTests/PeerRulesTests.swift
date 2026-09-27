@@ -129,6 +129,7 @@ final class PeerRulesTests: XCTestCase {
     XCTAssertEqual(summary(wire("00")), .unknown)          // too short to hold fuse 3
     XCTAssertEqual(summary([UInt8](repeating: 1, count: 64)), .unknown)
     XCTAssertEqual(summary(Array(wire("0000").dropLast(4))), .unknown)   // cut off
+    XCTAssertEqual(summary(wire("010011011")), .closed)    // MuxCode as packaged (build/fuses.cjs; main's fuses.test.ts agrees)
   }
 
   func testTheDevElectronFusesAreOpen() throws {

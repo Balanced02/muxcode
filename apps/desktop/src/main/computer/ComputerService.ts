@@ -14,13 +14,14 @@ import {
   appKey, appPolicy, appSignerLabel, levelAtLeast,
   type AppPolicy, type AppRef, type ComputerAccessRequest, type ComputerApp, type ComputerAuditEntry, type ComputerGrant, type ComputerLevel,
   type ComputerPhase, type ComputerRule, type ComputerSessionState, type ComputerState, type ComputerTestCapture, type ComputerToolName,
-  type HelperPhase, type NeverReason, type OverlayAppChip, type TccState, computerActionLabel,
+  type FuseState, type HelperPhase, type NeverReason, type OverlayAppChip, type TccState, computerActionLabel,
 } from '@shared/computer';
 import type { Conversation, PermissionMode } from '@shared/models';
 import type { McpContent, McpTool, McpToolResult } from '../browser/mcpServer';
 import type { ComputerAccessAnswer, ComputerCallContext, SessionComputerHost } from '../sessions/SessionManager';
 import type { ComputerAudit } from './audit';
 import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type ParsedArgs } from './computerTools';
+import { combineFuses } from './fuses';
 import {
   MAX_LEVEL, checkCall, decideAccess, decideUse, grantStands, type FeatureFacts, type GuardRefusal, type TargetApp,
 } from './guard';
@@ -94,6 +95,11 @@ export interface ComputerServiceOptions {
   muxcodeHolds?: () => { screen: boolean; accessibility: boolean };
   /** node:inspector url(), for the release-only inspector watch. */
   inspectorUrl?: () => string | undefined;
+  /**
+   * MuxCode's own Electron fuses, read from the binary it runs (fuses.ts readOwnFuses(process.execPath)): once, on the first
+   * `stateNow()`. Absent: only the helper's reading of its peer counts (tests).
+   */
+  ownFuses?: () => Promise<FuseState>;
   notice?: (text: string) => void;
   /** paths.homeDir(): the helper's location is shown relative to it (`~/Applications/…`). */
   home?: string;
@@ -221,6 +227,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private tccPoll: NodeJS.Timeout | undefined;
   private tccPollUntil = 0;
   private disposed = false;
+  /** ownFuses' answer, once read; `ownFusesRead` is that one read. */
+  private fuses: FuseState | undefined;
+  private ownFusesRead: Promise<void> | undefined;
   private bundleBytes: { path: string; bytes: number | undefined } | undefined;
   /** The installer for the selection's install plan (release, or the E2E fake with a payload), keyed by that plan. */
   private installerRec: { key: string; installer: HelperInstaller } | undefined;
@@ -296,15 +305,27 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       screenRecording: this.tcc?.screenRecording ?? unknown,
       accessibility: this.tcc?.accessibility ?? unknown,
       muxcodeHolds: this.o.muxcodeHolds?.() ?? { screen: false, accessibility: false },
-      fuses: this.status?.fuses ?? 'unknown',
+      // Main's own reading of the binary it runs, and the helper's of its peer's: open if either says so.
+      fuses: combineFuses(this.fuses, this.status?.fuses),
       ...(lock ? { lock } : {}),
     };
   }
 
-  /** getState with the install re-read first (at most every INSTALL_CHECK_EVERY_MS): what the IPC answers. */
+  /** getState with the install re-read first (at most every INSTALL_CHECK_EVERY_MS) and the fuses read once: what the IPC answers. */
   async stateNow(): Promise<ComputerState> {
-    await this.refreshInstall(false);
+    await Promise.all([this.refreshInstall(false), this.readOwnFuses()]);
     return this.getState();
+  }
+
+  /** MuxCode's own fuses, read once a run (a chunked scan of the framework, fuses.ts); a state event follows the answer. */
+  private readOwnFuses(): Promise<void> {
+    const read = this.o.ownFuses;
+    if (!read) return Promise.resolve();
+    this.ownFusesRead ??= read().catch((): FuseState => 'unknown').then((fuses) => {
+      this.fuses = fuses;
+      if (!this.disposed) this.emitState();
+    });
+    return this.ownFusesRead;
   }
 
   /** The dev helper bundle's size on disk (setup's footnote: "<size> MB · Dev build …"), read once from the bundle itself. */

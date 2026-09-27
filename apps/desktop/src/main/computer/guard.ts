@@ -26,7 +26,10 @@ import {
   levelNotAvailable, levelTooLow, notAllowed,
 } from './messages';
 
-/** The most any grant reaches in this version: view only until the Electron fuses close (owner decision 3), then click, then type. */
+/**
+ * The most any grant reaches in this version: view only. Click (Phase C) and type (Phase D) come next, and never while
+ * `ComputerState.fuses` is open (owner decision 3; a packaged build closes them, build/fuses.cjs).
+ */
 export const MAX_LEVEL: ComputerLevel = 'see';
 
 export const minLevel = (a: ComputerLevel, b: ComputerLevel): ComputerLevel =>

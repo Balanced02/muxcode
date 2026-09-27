@@ -2141,9 +2141,10 @@ rests on these facts. Placeholders: `<TEAMID>` is the signing team; `~` is the o
 **Limits, inferred [I].**
 - `KERN_PROCARGS2` is the process's own memory: code already running inside MuxCode (a native addon, a debugger) could rewrite it. The
   exec-time screen stops the *launch* vectors (RunAsNode, `NODE_OPTIONS`, dyld injection — MuxCode has no hardened runtime, so dyld
-  honours `DYLD_*` —, the `--inspect*` / `--debug*` / `--remote-debugging-*` families, A11); the fuse task and the hardened runtime on
-  MuxCode are what close them for good. SIGUSR1 opening the
-  inspector in the running main is watched (`inspectorWatch.ts`), after the fact.
+  honours `DYLD_*` —, the `--inspect*` / `--debug*` / `--remote-debugging-*` families, A11). A packaged MuxCode's fuses now close
+  RunAsNode, `NODE_OPTIONS` and the `--inspect` family for good, SIGUSR1 included (F1–F5 below); `DYLD_*` waits for the hardened
+  runtime on MuxCode, and `--remote-debugging-*` / `--js-flags` for a refusal in MuxCode itself (F7). SIGUSR1 opening the inspector in
+  a running main whose fuses are open is watched (`inspectorWatch.ts`), after the fact.
 - `responsibleSelf: null` (the private call gone in a future macOS) is reported, not refused.
 - Every copy of the release helper binds the same socket path; a stale copy is stopped by pid once peercheck names it.
 
@@ -2177,6 +2178,22 @@ launches only that copy, verified before every launch. The dev helper was never 
 folder) [E: path]. The designated requirement stays identifier + team, so TCC should keep a grant across reinstalls and updates [I: to
 confirm live, B8 in the checklist].
 
+**MuxCode's Electron fuses, closed at package time (2026-09-27, Electron 44.4.1, electron-builder 26.15.3, @electron/fuses 1.8.0).**
+No MuxCode was launched and nothing was installed: the packaged build went into a temp folder, and the behaviour rows ran on a throwaway
+copy of the dev Electron (`LSUIElement`, ad hoc, a temp `--user-data-dir`, no window, cookie encryption left off so that no keychain
+item was made; unregistered from LaunchServices and deleted afterwards), with the stock copy as the control. ARCHITECTURE §5.21 "The
+Electron fuses", BUILD-NOTES §12.
+
+| # | Check | Result |
+|---|---|---|
+| F1 | The stock wire, `@electron/fuses read` on `node_modules/electron/dist/Electron.app`. | **9 fuses**: RunAsNode **on**, EnableCookieEncryption off, EnableNodeOptionsEnvironmentVariable **on**, EnableNodeCliInspectArguments **on**, EnableEmbeddedAsarIntegrityValidation off, OnlyLoadAppFromAsar off, LoadBrowserProcessSpecificV8Snapshot off, GrantFileProtocolExtraPrivileges on, and a 9th, on, that @electron/fuses 1.8 has no name for (WasmTrapHandlers in Electron's docs [I]) [E]. |
+| F2 | Where electron-builder flips fuses (`app-builder-lib/out/platformPackager.js` `doPack`). | The `afterPack` hook (sign.cjs, which signs), then `framework.afterPack`, the sanity check, **then** `doAddElectronFuses`, then its own signing (skipped: `identity: null`) [S]. Its `electronFuses` option would flip a framework sign.cjs had already signed, so sign.cjs flips them itself, first [E: sign.cjs step 0]. |
+| F3 | `MUXCODE_SIGN_IDENTITY=- electron-builder --mac dir --arm64` into a temp folder. | Read back after the flip and after the last signature: `010011011` (+ the 9th on); `codesign --verify --deep --strict` valid; Info.plist's `ElectronAsarIntegrity["Resources/app.asar"]` = SHA-256 of the archive's header; 583 packed and 24 unpacked entries all carry integrity, and every unpacked file (node-pty, the CLI binary) still hashes to it after signing — codesign seals them as resources and rewrites none [E]. Main's `readOwnFuses` on the packaged binary: `closed` [E]. The dev Electron: unchanged [E]. |
+| F4 | Behaviour, stock copy → closed copy (RunAsNode, NodeOptions, NodeCliInspect off; asar integrity and app.asar only on). | `ELECTRON_RUN_AS_NODE=1`: stock runs the script as **Node** (`process.type` undefined) → closed runs the **app** from app.asar, also with `-e '<code>'`, which never runs. `NODE_OPTIONS=--require=<file>`: stock loads it → closed does not. `--inspect=127.0.0.1:0`: stock "Debugger listening", `inspector.url()` set → closed: none. `--inspect-brk-node=127.0.0.1:0` (A11): closed runs straight through, no inspector. **SIGUSR1**: stock opens the inspector on 127.0.0.1:9229 → closed opens none and the **process ends**, exit 158 = 128 + SIGUSR1: nothing handles the signal any more, so its default action applies. An app folder on the command line: closed still runs app.asar [E]. |
+| F5 | The closed copy with Info.plist's integrity hash changed by one digit (re-signed: `codesign --verify` valid). | `FATAL:electron/shell/common/asar/asar_util.cc:187] Integrity check failed for asar archive entry '<header>'`, exit 133, before any app code ran [E]. So a build whose Info.plist and app.asar disagree never starts — what `assertAsarIntegrity` fails the build for. The unpacked file read from it (`app.asar.unpacked`) loaded normally in F4 [E]. |
+| F6 | EnableCookieEncryption. | Not probed: it would have made a keychain item. From Electron's documentation (https://www.electronjs.org/docs/latest/tutorial/fuses) [D] and Chromium's cookie store [I]: cookies are encrypted on write and a cookie stored before in plain text is still read (the transition is one-way: turning the fuse off again would lose them); the key is the one safeStorage uses, the "MuxCode Safe Storage" item. MuxCode's default session holds no cookie it reads back (the renderer is `file://`, `net.fetch` only of `file://`, the snapshot partition in memory, the agent browser Chrome's own profile) [S: MuxCode's source]. |
+| F7 | What no fuse covers. | Chromium's `--remote-debugging-port` / `--remote-debugging-pipe` (DevTools for the renderers, and so `window.mux`), `--js-flags`, and `DYLD_*` (MuxCode has no hardened runtime) [I]. The helper's exec screen still refuses a peer launched with any of them [E: PeerRulesTests]; closing them in MuxCode itself (a packaged-only refusal of the switches, the hardened runtime) is open. |
+
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
 the Screen Recording prompt names the helper and only the helper is listed (B1 — **failed on 2026-09-27 with the nested helper, N1; to run
@@ -2186,7 +2203,9 @@ often 27 re-prompts (B6); the overlay over full-screen Spaces, Mission Control a
 double Esc once the helper holds Accessibility (B5); a `request_access` held for minutes under the CLI's 600 s tool timeout, and an
 interrupt's `notifications/cancelled` withdrawing the card (B7); whether `CGEventPostToPid` keys reach Cocoa apps and leave
 `.hidSystemState` idle alone; whether `eventSourceUserData` reaches our mouse tap; the packaged app's own main as the accepted peer;
-whether reading a running app's signature in ~/Downloads is prompt-free under the release helper.
+whether reading a running app's signature in ~/Downloads is prompt-free under the release helper; the packaged app with its fuses
+closed — it starts, Settings reads "Electron fuses closed", the helper accepts it, and a remote-control pairing still reads its keys
+from safeStorage (B9).
 
 ---
 

@@ -57,6 +57,30 @@ describe('ComputerService', () => {
     expect(h.requests().map((l) => l.m)).toEqual(['hello', 'status']);
   });
 
+  it('reports MuxCode’s own fuses from the binary it runs: read once, before the helper runs, and open when either reading says so', async () => {
+    let reads = 0;
+    const events: string[] = [];
+    const s = service({ ownFuses: async () => { reads += 1; return 'closed'; } });
+    s.on('state', (st: { fuses: string }) => events.push(st.fuses));
+    expect(s.getState().fuses).toBe('unknown');           // nothing read until the state is asked for over IPC
+    expect((await s.stateNow()).fuses).toBe('closed');     // no helper yet: main's own reading of its framework
+    expect(events).toEqual(['closed']);
+    h.setWorld({ fuses: 'closed' });
+    expect((await s.startHelper()).fuses).toBe('closed');
+    await s.helper()!.stop();
+    h.setWorld({ fuses: 'open' });
+    expect((await s.startHelper()).fuses).toBe('open');    // the helper read its peer's wire open: the cell says open
+    await s.stateNow();
+    expect(reads).toBe(1);
+  });
+
+  it('a read of its own fuses that fails is unknown, and the helper’s reading still counts', async () => {
+    const s = service({ ownFuses: () => Promise.reject(new Error('no framework')) });
+    expect((await s.stateNow()).fuses).toBe('unknown');
+    h.setWorld({ fuses: 'closed' });
+    expect((await s.startHelper()).fuses).toBe('closed');
+  });
+
   it('shows it when MuxCode itself holds a grant (it must not)', async () => {
     const s = service({ muxcodeHolds: () => ({ screen: true, accessibility: false }) });
     expect((await s.startHelper()).muxcodeHolds).toEqual({ screen: true, accessibility: false });

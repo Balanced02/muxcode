@@ -11,6 +11,7 @@ import type { MuxEvent, MuxHandlers } from '@shared/ipc';
 import type { ActivityEntry, AppSettings, BinaryInfo } from '@shared/models';
 import type { Routine } from '@shared/routines';
 import type { BrowserActivity, BrowserCursor } from '@shared/browser';
+import type { FuseState } from '@shared/computer';
 import { AccountService, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
@@ -124,6 +125,7 @@ export interface CreateServicesOptions {
    * Computer control (§5.21). `selection`: which helper this build uses (index.ts: helperPaths.selectHelper; absent: none — "Computer
    * control isn't included in this build"). `ui`: the overlay windows and the menu-bar item (electronOverlay.ts; absent headless).
    * `muxcodeHolds`: MuxCode.app's OWN Screen Recording and Accessibility, read without prompting (both must stay false).
+   * `ownFuses`: MuxCode's own Electron fuses, read from the binary it runs (index.ts: fuses.ts readOwnFuses(process.execPath)).
    * `installDeps`: what installs the helper in ~/Applications (default: installerDeps.ts defaultInstallDeps — codesign for a packaged
    * app, the test double for the E2E fake's payload).
    */
@@ -132,6 +134,7 @@ export interface CreateServicesOptions {
     installDeps?: (plan: HelperInstallPlan) => InstallerDeps;
     ui?: ComputerUiBindings;
     muxcodeHolds?: () => { screen: boolean; accessibility: boolean };
+    ownFuses?: () => Promise<FuseState>;
     revealPath?: (p: string) => void;
     timing?: Partial<HelperTiming>;
   };
@@ -523,6 +526,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     enabled: () => settings().computerControl === true,
     setupDone: () => settings().computerSetupDone === true,
     ...(o.computer?.muxcodeHolds ? { muxcodeHolds: o.computer.muxcodeHolds } : {}),
+    ...(o.computer?.ownFuses ? { ownFuses: o.computer.ownFuses } : {}),
     notice: (text) => notice('warn', text),
     rules: computerRules,
     audit: computerAudit,

@@ -13,8 +13,8 @@ import {
 } from '@shared/computer';
 
 /**
- * The levels this version of MuxCode can act at. Phase B is view only: clicking needs the Electron fuses closed first (owner decision
- * 3), and typing comes after clicking. The card still draws all three rows, and Settings still explains all three columns; what is not
+ * The levels this version of MuxCode can act at. Phase B is view only: clicking is Phase C, which never runs while the Electron fuses
+ * are open (owner decision 3; a packaged build closes them), and typing comes after clicking. The card still draws all three rows, and Settings still explains all three columns; what is not
  * built yet is disabled and says so.
  */
 export const AVAILABLE_LEVELS: readonly ComputerLevel[] = ['see'];

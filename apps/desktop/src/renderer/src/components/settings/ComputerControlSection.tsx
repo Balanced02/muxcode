@@ -275,9 +275,9 @@ function StatusGrid({ state }: { state: ComputerState }) {
         title={state.fuses === 'closed' ? 'Electron fuses closed' : state.fuses === 'open' ? 'Electron fuses open' : 'Electron fuses'}
         detail={(
           <>
-            {state.fuses === 'closed' ? 'No other program can pose as MuxCode to the helper.'
-              : state.fuses === 'open' ? 'MuxCode’s fuses are open: another program could pose as MuxCode. A build step closes them.'
-              : 'Read by the helper once it runs.'}
+            {state.fuses === 'closed' ? 'Another program can’t start MuxCode as Node or open its debugger to pose as it.'
+              : state.fuses === 'open' ? 'MuxCode’s fuses are open: another program could pose as MuxCode. A packaged build closes them.'
+              : 'MuxCode couldn’t read them from its own app.'}
             {refusals > 0 && <span className="mt-1 block text-warning-text" data-testid="computer-peer-refusals">The helper turned away {plural(refusals, 'connection')} from something other than MuxCode.</span>}
           </>
         )}

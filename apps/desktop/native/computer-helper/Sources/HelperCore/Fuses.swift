@@ -3,7 +3,9 @@
 // Electron keeps its fuse wire right after a sentinel in `Electron Framework`: one version byte (1), one length byte, then one byte
 // per fuse: '0' disabled, '1' enabled, 'r' removed. Fuse 0 is RunAsNode, 2 EnableNodeOptionsEnvironmentVariable, 3
 // EnableNodeCliInspectArguments (@electron/fuses FuseV1Options). While any of the three is enabled, another program can run its own
-// code as "MuxCode", so the helper reports `open` and Settings says so.
+// code as "MuxCode", so the helper reports `open` and Settings says so. A packaged MuxCode ships with all three off (build/fuses.cjs,
+// flipped before it is signed); main reads its own framework the same way (src/main/computer/fuses.ts), and the stock dev Electron is
+// open.
 
 import Foundation
 

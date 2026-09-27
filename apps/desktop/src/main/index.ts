@@ -16,6 +16,7 @@ import { snapshotTestOverride, type PageCapturer } from './agents/PageSnapshots'
 import { snapshotResponse } from './agents/snapshotProtocol';
 import { createJsonFileKeychain } from './claude/keychain';
 import { createElectronOverlay, isOverlayUrl } from './computer/electronOverlay';
+import { readOwnFuses } from './computer/fuses';
 import { selectHelper } from './computer/helperPaths';
 import { armExitWatchdog } from './exitWatchdog';
 import { assertExternalUrl } from './ipc/handlers';
@@ -351,6 +352,8 @@ async function startServices(): Promise<Services> {
         screen: systemPreferences.getMediaAccessStatus('screen') === 'granted',
         accessibility: systemPreferences.isTrustedAccessibilityClient(false),
       }),
+      // The fuses of the binary this is: closed in a packaged build (build/fuses.cjs), open in the stock dev and E2E Electron.
+      ownFuses: () => readOwnFuses(process.execPath),
     },
     // Native UI (menus, dialogs, the traffic lights and the window background) follows the app theme setting.
     onSettingsChanged: (settings) => {

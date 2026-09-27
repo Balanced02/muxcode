@@ -58,7 +58,7 @@ const LEVEL_VERB: Readonly<Record<ComputerLevel, string>> = { see: 'see', click:
 const LEVEL_GERUND: Readonly<Record<ComputerLevel, string>> = { see: 'seeing', click: 'clicking', type: 'typing' };
 
 export const appNotRunning = (app: string): string => `No running app matches “${app}”. Call list_apps to see what is running, or ask the user to open it.`;
-/** Levels this version cannot act at yet (view only until the Electron fuses close, owner decision 3). */
+/** Levels this version cannot act at yet (Phase B is view only; click and type are Phases C and D, owner decision 3). */
 export const levelNotAvailable = (level: ComputerLevel): string =>
   `This version of MuxCode lets Claude only see apps (screenshots); ${level === 'type' ? 'typing' : 'clicking'} isn't available yet. Ask for 'see', or ask the user to do this part.`;
 export const alreadyAllowed = (app: string, level: ComputerLevel): string => `Already allowed: ${app} — ${LEVEL_VERB[level]} for this session.`;

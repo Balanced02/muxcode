@@ -135,13 +135,14 @@ export function applyComputerVariant(variant: ComputerMockVariant, t0: number, s
           : variant === 'halfway' ? { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION, install: 'current' }
           : { phase: 'off', build: 'release', bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION, install: 'missing' },
         screenRecording: variant === 'halfway' ? 'denied' : 'unknown', accessibility: variant === 'halfway' ? 'denied' : 'unknown',
-        muxcodeHolds: { screen: false, accessibility: false }, fuses: variant === 'halfway' ? 'open' : 'unknown',
+        // Main reads its own fuses whether or not the helper runs: closed in a packaged build, open in a dev one (the 'missing' variant).
+        muxcodeHolds: { screen: false, accessibility: false }, fuses: variant === 'missing' ? 'open' : 'closed',
       }
     : {
         included: true, enabled: true, setupDone: true,
         helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION, install: 'current' },
         screenRecording: 'granted', accessibility: holding ? 'granted' : 'denied',
-        muxcodeHolds: { screen: false, accessibility: false }, fuses: holding ? 'closed' : 'open',
+        muxcodeHolds: { screen: false, accessibility: false }, fuses: 'closed',
         lock: holding ? { conversationId: MOCK_COMPUTER_CONVERSATION_ID, since: t0 - 4 * MIN } : undefined,
       };
 
@@ -245,7 +246,7 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
     }
     setState({ helper: { phase: 'starting', ...place, install: 'current' } });
     await ctx.sleep(700);
-    setState({ included: true, helper: { phase: 'ready', version: '0.1.0', peerRefusals: 0, ...place, install: 'current' }, fuses: 'open', screenRecording: d.state.screenRecording === 'unknown' ? 'denied' : d.state.screenRecording, accessibility: d.state.accessibility === 'unknown' ? 'denied' : d.state.accessibility });
+    setState({ included: true, helper: { phase: 'ready', version: '0.1.0', peerRefusals: 0, ...place, install: 'current' }, screenRecording: d.state.screenRecording === 'unknown' ? 'denied' : d.state.screenRecording, accessibility: d.state.accessibility === 'unknown' ? 'denied' : d.state.accessibility });
     return ctx.reply(d.state);
   };
   const startHelper = () => launch(false);
@@ -266,7 +267,7 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
       for (const [id] of ctx.data.live) stopOne(id, 'Settings');
       ctx.data.settings = { ...ctx.data.settings, computerControl: false, computerSetupDone: false };
       d.audit.unshift({ ts: ctx.now(), outcome: 'done', detail: 'the helper was moved to the Trash; its permissions were cleared' });
-      setState({ enabled: false, setupDone: false, helper: { phase: 'off', ...place, install: 'missing' }, screenRecording: 'unknown', accessibility: 'unknown', fuses: 'unknown', lock: undefined });
+      setState({ enabled: false, setupDone: false, helper: { phase: 'off', ...place, install: 'missing' }, screenRecording: 'unknown', accessibility: 'unknown', lock: undefined });
       return ctx.reply(d.state);
     },
     restartHelper: startHelper,

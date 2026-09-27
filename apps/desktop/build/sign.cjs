@@ -29,6 +29,11 @@
 // seal covers the zip and the manifest like any resource.
 //
 // The order (TF 5.17):
+//   0. The Electron fuses (build/fuses.cjs): flipped in this packed copy of Electron BEFORE anything is signed, so every signature below
+//      covers the flipped framework — RunAsNode, NODE_OPTIONS and --inspect off; asar integrity, app.asar only and cookie encryption on —
+//      and read back with @electron/fuses; app.asar's header checked against Info.plist's ElectronAsarIntegrity (with the integrity fuse
+//      on, a mismatch stops MuxCode at launch). electron-builder's own `electronFuses` option is NOT used: 26.x flips them after this
+//      hook has signed the app, which would break the signature.
 //   1. `--deep` over the whole app, because the Electron helpers inside Frameworks/ each carry their own signature and must be
 //      re-signed with the outer one. It is deprecated for distribution signing and correct here: MuxCode has no entitlements file and
 //      no provisioning profile to preserve. It MUST stay first: a `--deep` pass re-signs Contents/Helpers and strips peercheck's
@@ -42,9 +47,9 @@
 //   4. It is zipped (`ditto -c -k --keepParent`) into Contents/Resources/computer-helper/, and manifest.json written beside it.
 //   5. The app again, WITHOUT --deep, to seal the payload. (When MuxCode itself gains the hardened runtime or entitlements, they go on
 //      this line only.)
-//   6. `codesign --verify --deep --strict`, the peercheck assertions (verify alone passes a nested tool re-signed WITHOUT the runtime,
-//      P7), NO app left in Contents/Helpers, and the payload unpacked again into a temp folder and verified: signature valid, cdhash =
-//      the manifest's, runtime, identifier.
+//   6. `codesign --verify --deep --strict`, the fuses read back again from the signed app, the peercheck assertions (verify alone passes
+//      a nested tool re-signed WITHOUT the runtime, P7), NO app left in Contents/Helpers, and the payload unpacked again into a temp
+//      folder and verified: signature valid, cdhash = the manifest's, runtime, identifier.
 // A build with MUXCODE_SKIP_HELPER=1 (or without a built helper) has neither the payload nor peercheck, and the log says so.
 
 const { execFileSync, spawnSync } = require('node:child_process');
@@ -52,6 +57,7 @@ const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 const os = require('node:os');
 const path = require('node:path');
 const { pickIdentity, describeCode, CS_RUNTIME } = require('./identity.cjs');
+const { assertAsarIntegrity, checkFuses, closeFuses, describeFuses } = require('./fuses.cjs');
 
 const HELPER_APP = 'MuxCode Computer Helper.app';
 const HELPER_ID = 'app.muxcode.computer';
@@ -172,6 +178,11 @@ exports.default = async function sign(context) {
   // An older layout must never ship: a helper app nested in MuxCode is shown to macOS as MuxCode (TF 5.17).
   if (existsSync(path.join(helpers, HELPER_APP))) rmSync(path.join(helpers, HELPER_APP), { recursive: true, force: true });
 
+  // 0. The fuses, before the first signature (fuses.cjs), and the archive the integrity fuse checks at every launch.
+  const wire = await closeFuses(app);
+  assertAsarIntegrity(app);
+  console.log(`  • electron fuses    ${describeFuses(wire)}`);
+
   // 1. `--timestamp=none`: a secure timestamp is for notarized distribution and needs the network; this build never leaves the Mac.
   codesign('--force', '--deep', '--timestamp=none', '--sign', identity.sign, app);
 
@@ -220,6 +231,8 @@ exports.default = async function sign(context) {
     // 6. Verified rather than assumed: a signature that does not verify is exactly the state this hook exists to prevent, and it fails
     // silently at runtime — the app launches, and only notifications are missing.
     codesign('--verify', '--deep', '--strict', app);
+    // The signed framework still carries the flipped wire (signing rewrites only the signature, and nothing may flip it after).
+    await checkFuses(app);
     const described = describeCode(app);
     if (described.identifier !== context.packager.appInfo.id) {
       throw new Error(`Signing left the identifier as "${described.identifier}", expected "${context.packager.appInfo.id}"`);

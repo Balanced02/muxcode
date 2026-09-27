@@ -55,7 +55,7 @@ conversation hits a usage limit, the user picks another account and the conversa
 - CLI: `@anthropic-ai/claude-agent-sdk@0.3.280` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.280) and the types.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
-- Packaging: electron-builder, mac arm64 dmg, signed ad hoc or with a local identity after packing (`apps/desktop/build/sign.cjs`) and not notarized (personal use). `node-pty` and the claude binary are `asarUnpack`ed.
+- Packaging: electron-builder, mac arm64 dmg, signed ad hoc or with a local identity after packing (`apps/desktop/build/sign.cjs`) and not notarized (personal use). `node-pty` and the claude binary are `asarUnpack`ed. The packed Electron's fuses are flipped before the first signature (`build/fuses.cjs`: RunAsNode, NODE_OPTIONS and `--inspect` off; asar integrity, app.asar only and cookie encryption on; §5.21) and read back; the dev and E2E Electron is stock.
 
 ```text
 apps/desktop/                 the Electron app (this document); `npm run dev` from the root delegates here
@@ -210,6 +210,7 @@ tools/computer-probe.ts       the dev computer helper end to end with main's Hel
 native/computer-helper/       MuxCode Computer Helper and muxcode-peercheck: a SwiftPM package (§5.21, BUILD-NOTES §12)
 scripts/build-computer-helper.mjs, scripts/gen-computer-policy.ts   build the helper (release unsigned / dev signed) and its policy
 build/identity.cjs, build/sign.cjs, build/computer-helper.entitlements   the signing identity, the inside-out signing order
+build/fuses.cjs               the Electron fuses MuxCode ships with, flipped by sign.cjs before it signs, read back, and app.asar's integrity
 tests/                        (apps/desktop/tests)
   fixtures/fake-claude.mjs    protocol-speaking fake CLI (§7)
   fixtures/fake-claude.smoke.mjs  plain-node self-test of the fake: `node tests/fixtures/fake-claude.smoke.mjs [filter]`
@@ -3001,9 +3002,10 @@ not to `CFBundleIdentifier`, and it will not register an app whose signature doe
 `Identifier=Electron`, `Info.plist=not bound`, `Sealed Resources=none`, and `codesign --verify` fails outright. Such a build launches
 and runs normally and **cannot deliver a single notification** — `Notification.isSupported()` still answers true, `note.show()` still
 returns, and nothing appears. The Settings sound preview dies with it, because a notification's sound is played by the notification, so
-a suppressed banner is a silent one. `afterPack: build/sign.cjs` signs the packed bundle with `codesign --force --deep
---timestamp=none --sign <identity>` and then *verifies* it and checks the identifier came out as `appId`, because the failure mode this
-prevents is silent at runtime. Any valid signature satisfies the notification daemon, ad-hoc included — no Apple Developer account and no
+a suppressed banner is a silent one. `afterPack: build/sign.cjs` first flips the packed Electron's fuses (§5.21), then signs the
+packed bundle with `codesign --force --deep --timestamp=none --sign <identity>` and then *verifies* it and checks the identifier came out
+as `appId`, because the failure mode this prevents is silent at runtime. Any valid signature satisfies the notification daemon, ad-hoc
+included — no Apple Developer account and no
 notarization are needed. But **which** identity decides how often macOS asks: privacy grants (TCC: Documents, Desktop, Downloads) and
 keychain item ACLs (safeStorage's "MuxCode Safe Storage", §4c) are keyed to the code's designated requirement, and an ad-hoc signature's
 requirement is its `cdhash`, which changes with every build — so every rebuild is a new app to macOS and asks for every folder again. A
@@ -4984,7 +4986,8 @@ headless phone the owner can run — as the device, on an injectable clock where
 **Phase A is the foundation** (the separate signed helper app that holds the macOS grants, the channel to it with mutual code-signature
 checks, the contracts, the build and signing, a fake helper). **Phase B is view only**: a session with computer control on may ask to
 *see* an app and take screenshots of the apps it was allowed, through the in-process `muxcode-computer` MCP server, MuxCode's own card,
-the guard, the overlay and Settings; nothing clicks or types (that waits for the Electron fuses, owner decision 3, then Phases C and D).
+the guard, the overlay and Settings; nothing clicks or types (Phases C and D; owner decision 3 put the Electron fuses first, and a
+packaged build now closes them: "The Electron fuses", below).
 The plan is `designs/exports/computer-control-plan.md` (Direction B, with the owner's decisions of 2026-09-26 at its end, which override
 it); the contract changes Phase B made to it are in `designs/exports/computer-control-contract-changes.md`. The verified facts are TF 5.17.
 
@@ -5026,6 +5029,7 @@ apps/desktop/src/main/computer/
   helperEnv.ts            helperChildEnv(): the env for `open` (and so for the helper), peercheck and the fake
   HelperClient.ts         launch (open -g -j), connect, verify, hello, requests, events, ping, timeouts, crash recovery, fake spawn
   inspectorWatch.ts       release only: a debugger opened in the running main switches computer control off for the run
+  fuses.ts                MuxCode's own Electron fuses, read from the framework it runs (Settings' "Electron fuses" cell)
   ComputerService.ts      the policy engine: the SessionComputerHost, the tools, grants, Stop, the overlay's model, the IPC methods
   guard.ts                pure: the per-call decision (feature, mode, lock, never, ceiling, grant); a decision table in its test
   computerTools.ts        the MCP tools (schemas, the instructions) and their argument parsing
@@ -5043,6 +5047,7 @@ packages/shared/src/computer.ts   levels, tools, AppRef/appKey, the never list, 
 apps/desktop/src/preload/overlay.ts           window.muxOverlay for the overlay windows (and nothing else)
 apps/desktop/scripts/build-computer-helper.mjs, gen-computer-policy.ts   the build (below)
 apps/desktop/build/identity.cjs, sign.cjs, computer-helper.entitlements  identity choice and signing (below)
+apps/desktop/build/fuses.cjs                  the Electron fuses: flipped by sign.cjs before any signature, read back, app.asar's integrity
 apps/desktop/build/helper-dev-keys.cjs         the dev helper's sealed Info.plist keys: its one peer, the capture test's opt-in
 apps/desktop/tools/computer-probe.ts          `npm run helper:probe`: the dev helper end to end, no grant
 apps/desktop/tests/fixtures/fake-computer-helper.mjs                     the fake helper (every view method, from a world file)
@@ -5167,8 +5172,41 @@ and the socket 0600, replacing a stale socket file. Both sides identify the othe
 - **The one path the checks cannot see while the Electron fuses are open**: a same-user program sending SIGUSR1 to the *running* main
   opens its inspector. `inspectorWatch.ts` polls `inspector.url()` once a second while a **release** helper is connected; if a debugger
   is open, main quits the helper and computer control is off until MuxCode restarts (`INSPECTOR_OPENED_NOTICE`). Not for the fake or the
-  dev helper: Playwright's `_electron` drives E2E through that very inspector. The fuse task (owner decision 3: before Click and Type)
-  closes the path for good.
+  dev helper: Playwright's `_electron` drives E2E through that very inspector. A packaged MuxCode closes the path (below): SIGUSR1 then
+  opens no inspector and ends the process instead (the signal's default action, TF 5.17 F4), so the watch never fires there and stays
+  as defence in depth, for a build whose fuses were left open.
+
+**The Electron fuses** (owner decision 3; `build/fuses.cjs`, TF 5.17 F1–F7, BUILD-NOTES §12). Stock Electron ships with RunAsNode,
+`NODE_OPTIONS` and the `--inspect` flags on: any program on the Mac could start MuxCode's binary as Node, preload code into it or open
+a debugger in it, and run its own code *as* MuxCode — its folder access, its keychain items, its standing with the helper. A packaged
+MuxCode ships with:
+
+| Fuse (`FuseV1Options`) | Packaged | Why |
+|---|---|---|
+| `RunAsNode` | off | `ELECTRON_RUN_AS_NODE=1 MuxCode -e …` runs MuxCode, not Node (F4) |
+| `EnableCookieEncryption` | on | the cookie store is encrypted with the key safeStorage already keeps for the remote-control keys ("MuxCode Safe Storage", §4c); MuxCode keeps no cookie it reads back — the renderer is `file://`, the snapshot partition is in memory, the agent browser is Chrome's own profile — and a cookie written before in plain text is still read (F6) |
+| `EnableNodeOptionsEnvironmentVariable` | off | `NODE_OPTIONS=--require …` is ignored (F4) |
+| `EnableNodeCliInspectArguments` | off | `--inspect*`, `--inspect-brk-node` ignored; SIGUSR1 opens no inspector (F4) |
+| `EnableEmbeddedAsarIntegrityValidation` | on | app.asar's header must hash to Info.plist's `ElectronAsarIntegrity` (electron-builder writes it), else MuxCode stops at launch (F5) |
+| `OnlyLoadAppFromAsar` | on | the app is loaded from app.asar only |
+| `LoadBrowserProcessSpecificV8Snapshot` | off (as shipped) | checked, not flipped |
+| `GrantFileProtocolExtraPrivileges` | on (as shipped) | the renderer is `loadFile`'d from `file://` and fetches its own assets there; checked, not flipped |
+
+Fuses newer than `@electron/fuses` 1.8 knows are left alone (Electron 44's 9th, WasmTrapHandlers [I], stays on). `build/sign.cjs` flips
+them in the **packed** copy of Electron as its step 0, **before the first `codesign`**, so every signature covers the flipped framework,
+reads them back with `@electron/fuses` (`closeFuses`), checks app.asar's header against Info.plist (`assertAsarIntegrity`), and reads
+them back again after `codesign --verify` (`checkFuses`); a fuse in the wrong state fails the build. electron-builder's own
+`electronFuses` option is not used: 26.x runs it after the `afterPack` hook, i.e. after sign.cjs signed (F2). The dev and E2E Electron
+(`node_modules/electron`) is never flipped: E2E drives it through its inspector, and `helper:probe`, `check:native` and
+`check:terminal` run it as Node. Nothing in the packaged app runs itself as Node (the CLI, node-pty's spawn-helper, peercheck and the
+helper are native; no production path sets `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` or `--inspect`). The exec screen and `inspectorWatch`
+stay: the screen still refuses `DYLD_*`, `--remote-debugging-*` and `--js-flags`, which no fuse covers (F7), and a dev peer.
+
+**What Settings shows.** `ComputerState.fuses` is main's own reading of the framework it runs (`fuses.ts` `readOwnFuses(process.execPath)`:
+the wire found by a chunked scan — ~150 MB into a ~200 MB file, ~30 ms —, once a run, on the first `stateNow()`), combined with the
+helper's reading of its peer (`status.fuses`, `Fuses.swift`): `open` if either says so, else `closed` if either does. Both call the wire
+open when RunAsNode, NODE_OPTIONS or NodeCliInspect is enabled, closed when all three are off or removed. A packaged build reads
+**closed**; the dev and E2E Electron **open**.
 
 **Framing, schema v1 and versioning** (`wire.ts`, `Wire.swift`, the fake's own codec). A frame is `[u32 BE length][UTF-8 JSON object]`,
 at most 32 MiB; a longer length (refused from the header alone), bad JSON or a non-object closes the connection. Requests
@@ -5227,7 +5265,8 @@ a click/type session holds it; `stateNow()` re-reads the install first, for the 
 `icons`, `rules`, `setRule`, `auditLog`, `revealAuditLog`, `overlayRequest`, `ownsOverlay`, `dispose()`; events `state` (→ the
 `computer.state` MuxEvent) and `session` (→ `sessions.setComputerState`). `included` is false when the build has no helper;
 `muxcodeHolds` is main's own non-prompting reading (`systemPreferences.getMediaAccessStatus('screen')`,
-`isTrustedAccessibilityClient(false)`). The helper is started on first use when computer control is on and set up (and by the setup
+`isTrustedAccessibilityClient(false)`); `fuses` is main's own reading of its framework (`ownFuses`, once, on the first `stateNow()`)
+combined with the helper's (above). The helper is started on first use when computer control is on and set up (and by the setup
 page), never at app start.
 
 **The rule behind all of it** (§0-level, CLAUDE.md's hard rules): MuxCode.app itself never holds Screen Recording or Accessibility; only
@@ -5361,13 +5400,14 @@ holds a `remote:` owner to `see` on its own. `computer.state` is dropped by the 
 
 **Build and signing** (BUILD-NOTES §12). `npm run build:helper` (in `predist`) builds the release helper unsigned into
 `native/computer-helper/dist/`; electron-builder copies only **peercheck** into `Contents/Helpers` (`extraFiles`); `build/sign.cjs`:
-`--deep` over the app first (Electron's own helpers), then peercheck with `--options runtime`; then the helper **in a staging copy,
+the Electron fuses first, before any signature, read back, and app.asar's integrity checked (above); then `--deep` over the app
+(Electron's own helpers), then peercheck with `--options runtime`; then the helper **in a staging copy,
 before it is packaged**: `--options runtime`, no entitlements, and asserted there — identifier, runtime, the app's team, empty
 entitlements, a designated requirement naming the identifier and the team, its version = MuxCode's; then zipped (`ditto -c -k
 --keepParent`) into `Contents/Resources/computer-helper/` with `manifest.json`; then the app again **without** `--deep` (which seals the
 payload), `codesign --verify --deep --strict`, peercheck's runtime asserted (a `--deep` pass strips it and verify does not notice, TF
-5.17 P7; the helper, a zip, is out of `--deep`'s reach), no app in `Contents/Helpers`, and the payload unpacked again and checked against
-its manifest.
+5.17 P7; the helper, a zip, is out of `--deep`'s reach), the fuses read back again, no app in `Contents/Helpers`, and the payload unpacked
+again and checked against its manifest.
 `npm run helper:dev` builds and signs the dev helper itself (`-- --capture-test` adds the one-shot capture test above).
 `MUXCODE_SKIP_HELPER=1` builds none ("Computer control isn't included in
 this build."). The identity is `build/identity.cjs`'s (Developer ID first); with an ad-hoc identity the build warns, and at runtime
@@ -5389,8 +5429,11 @@ families; release refuses, dev withholds every grant method and window titles), 
 app identities and `AppScope` (bundle id AND signer), an ad-hoc copy of `/usr/bin/nc` read as not Apple's on disk and running, VIEW_FEATURES
 and the error codes against `wire.ts`, and the source-rule scan). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
 `tests/unit/main/computer/*` (the guard's decision table, audit/rules/lock/double Esc, the overlay manager and window options, the
-no-focus-theft scan), `tests/unit/scripts/computerHelperBuild.test.ts` (sign.cjs: the payload, its manifest and round trip, a DR of
-identifier + team, no helper app in `extraFiles`), `tests/integration/computer/helperInstall*.test.ts` (the installer over a temp home:
+no-focus-theft scan, main's own fuse reading: the chunked scan, Fuses.swift's cases, the dev Electron read as `@electron/fuses` reads
+it), `tests/unit/scripts/computerHelperBuild.test.ts` (sign.cjs: the payload, its manifest and round trip, a DR of
+identifier + team, no helper app in `extraFiles`), `tests/unit/scripts/electronFuses.test.ts` (fuses.cjs: the flip and the check that
+fails the build, sign.cjs's order, no `electronFuses` in electron-builder.yml, app.asar's integrity as electron-builder writes it),
+`tests/integration/computer/helperInstall*.test.ts` (the installer over a temp home:
 extraction; every verification failure — another team, another identifier, no hardened runtime, a broken signature, another version,
 not the manifest's build —; a symbolic link at the destination or at ~/Applications; a different app already there, never touched; a
 stale version replaced; an interrupted install leaving no half app; a stranger dropped at the destination while the payload was being
@@ -5413,9 +5456,10 @@ work area, 16 pt in, 32 tall, inside the rect main sent the helper (`setOverlays
 including the no-grant view methods (the owner's A1); it runs as node, so the dev helper reports `peerScreen` for it and lends it none
 of its grants.
 
-**Deferred to later phases** (plan §9, owner decision 3): the Electron-fuse hardening; then click (hit tests, input, the owner-activity
-pause and the held-action re-check, `open_app`), then type and keys (the keyboard rails, the audit HMAC in use), then the phone's `computer`
-capability ("Allow view only" from a phone).
+**Deferred to later phases** (plan §9, owner decision 3): click (hit tests, input, the owner-activity pause and the held-action re-check,
+`open_app`), then type and keys (the keyboard rails, the audit HMAC in use), then the phone's `computer` capability ("Allow view only"
+from a phone). The Electron-fuse hardening that had to come first is done (above, §9.27); click and type never run while
+`ComputerState.fuses` is `open`.
 
 ---
 
@@ -7191,3 +7235,24 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   behind); the pre-launch check, the cdhash pin and the nested refusal in HelperClient; ComputerService's install, update, refusal and
   removal over the fake helper; sign.cjs's new assertions; Swift `PlacementTests`; journey 25 with the install step (into the world's own
   ~/Applications) and Remove. The owner's live re-check is `designs/exports/computer-control-manual-checklist.md` B0, B1 and B8.
+
+### 9.27 Computer control: MuxCode ships with its Electron fuses closed
+
+- **Why:** owner decision 3 (fuses before click and type). A stock Electron's RunAsNode, `NODE_OPTIONS` and `--inspect` fuses let any
+  program on the Mac run its own code as MuxCode, with MuxCode's folder access and keychain items and its standing with the computer
+  helper (`designs/exports/research-2026-09-26/computer.md` §2.4); the helper's exec screen and `inspectorWatch` only caught it after
+  the fact.
+- **Built (§5.21 "The Electron fuses", TF 5.17 F1–F7, BUILD-NOTES §12):** `build/fuses.cjs`, run by `build/sign.cjs` as step 0 before
+  the first signature: RunAsNode, NODE_OPTIONS and NodeCliInspect off, asar integrity, app.asar only and cookie encryption on, the
+  other two checked as shipped; read back with `@electron/fuses` (now a devDependency) after the flip and after the last signature, and
+  app.asar's header checked against Info.plist's `ElectronAsarIntegrity`; a fuse in the wrong state fails the build. Main reads its own
+  fuses from the framework it runs (`computer/fuses.ts`), so Settings' "Electron fuses" cell is right before the helper runs:
+  **closed** in a packaged build, open in dev and E2E. The exec screen and `inspectorWatch` stay as defence in depth.
+- **Unchanged:** the dev and E2E Electron (stock), `helper:probe` / `check:native` / `check:terminal` (Electron as Node), every
+  contract type (`ComputerState.fuses` keeps its shape; its source is now main's reading combined with the helper's).
+- **Tests:** `tests/unit/scripts/electronFuses.test.ts` (what is flipped and what only checked; the check on stock, shipped, removed,
+  drifted and short wires; the flip on a stand-in framework touching no other byte; sign.cjs's order; no `electronFuses` in
+  electron-builder.yml; app.asar hashed exactly as electron-builder does, a changed archive refused),
+  `tests/unit/main/computer/fuses.test.ts` (the chunked scan across boundaries, Fuses.swift's cases verbatim, the dev Electron read
+  as `@electron/fuses` reads it), ComputerService (read once, combined with the helper's), the Settings cell's three states, and one
+  more Swift case (the packaged wire is closed). The owner's live check is the manual checklist's B9.

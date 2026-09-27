@@ -384,7 +384,10 @@ export interface ComputerState {
   accessibility: TccState;
   /** MuxCode.app's OWN grants, read by main without prompting; both must stay false (the grants belong to the helper only). */
   muxcodeHolds: { screen: boolean; accessibility: boolean };
-  /** MuxCode's Electron fuses as the helper reads them from MuxCode's framework: open means another program could pose as MuxCode. */
+  /**
+   * MuxCode's Electron fuses (RunAsNode, NODE_OPTIONS, --inspect): main's own reading of the framework it runs, and the helper's of its
+   * peer's; `open` if either says so. Open means another program could run its own code as MuxCode. A packaged build closes them.
+   */
   fuses: FuseState;
   lock?: { conversationId: string; since: number };
 }

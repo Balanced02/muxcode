@@ -5,8 +5,11 @@
 //
 // Release helpers only. The dev helper accepts any process running the stock dev Electron binary (the exec screen only withholds its
 // grant methods from one launched as node, with -e or a debugger flag: CC-SEC-2), and the E2E harness drives the app through that very
-// inspector (Playwright's _electron), so watching there would only switch the fake off. Once the fuse task closes NodeCliInspect (and
-// the SIGUSR1 path with it), this watch never fires and stays harmless.
+// inspector (Playwright's _electron), so watching there would only switch the fake off.
+//
+// A packaged MuxCode ships with NodeCliInspect off (build/fuses.cjs, run by build/sign.cjs): SIGUSR1 opens no inspector there — it ends
+// the process, the signal's default action (TF 5.17 F4) — so this watch never fires in a packaged build. It stays, as defence in depth,
+// for a build whose fuses were left open (Settings then says "Electron fuses open").
 
 import inspector from 'node:inspector';
 

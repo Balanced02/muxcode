@@ -35,6 +35,7 @@ Machine: Apple M4 Max, macOS 27, Node 26.5.0, npm 11.17.0, Xcode 27 beta CLT, Py
 | @testing-library/react / @testing-library/dom | 16.3.3 / 10.4.2 | | `dom` added explicitly (required peer) |
 | @playwright/test / playwright | 1.63.0 | ^1.63.0 | |
 | electron-builder | 26.15.3 | ^26.15.3 | |
+| @electron/fuses | 1.8.0 | ^1.8.0 | `build/fuses.cjs` flips and reads back the packaged Electron's fuses (§12); the same copy electron-builder depends on. Knows 8 of Electron 44's 9 fuses |
 | @electron/rebuild | 4.2.0 | ^4.2.0 | electron-builder also bundles it and prints a "consider removing" note; kept because it was asked for |
 | @types/node | 24.13.5 | ^24.13.5 | matches Electron 44's Node 24 (`electron` itself depends on `@types/node ^24.9`) |
 | @types/react / @types/react-dom | 19.3.0 | ^19.3.0 | |
@@ -265,7 +266,9 @@ They resolve to real types in both tsconfig projects: `skipLibCheck` is on, and 
 - `electron-builder.yml`: appId `app.muxcode`, mac arm64 dmg, `identity: null`, `notarize: false`, `hardenedRuntime: false`, `asarUnpack`
   for node-pty and the CLI binary package. It excludes `out/renderer-web`, source maps, the SDK's JS and `.d.ts` bundles, and node-pty sources and tests.
   `extraFiles` copies `muxcode-peercheck` into `Contents/Helpers`; the computer helper APP is not copied by electron-builder: `sign.cjs`
-  signs it and packages it as a payload in `Contents/Resources/computer-helper/`, which setup installs in `~/Applications` (§12).
+  signs it and packages it as a payload in `Contents/Resources/computer-helper/`, which setup installs in `~/Applications` (§12). No
+  `electronFuses` key: `sign.cjs` flips the fuses itself, before it signs (electron-builder 26 would flip them after the `afterPack`
+  hook, over a signed app; §12).
 
 ## 8. How to run
 
@@ -503,6 +506,8 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
   it"), and main launches only that copy, verified again before every launch. The dev helper was never nested: it runs from
   `dist/dev`.
 - **The signing order and why** (`build/sign.cjs`, TF 5.17 P7):
+  0. The **Electron fuses** (`build/fuses.cjs`, next bullet), in the packed copy of Electron, **before the first signature**, read back;
+     and app.asar's header checked against Info.plist's `ElectronAsarIntegrity`.
   1. `codesign --force --deep` over MuxCode.app — **first, and the only `--deep`**: it re-signs everything nested, and a `--deep` pass
      after step 2 would strip peercheck's hardened runtime again. (It cannot reach the helper at all any more: the helper is a zip.)
   2. `Contents/Helpers/muxcode-peercheck`: `--options runtime --identifier app.muxcode.computer.peercheck`.
@@ -515,9 +520,10 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
      beside it (`payloadManifest`: the cdhash `codesign -dvvv` reports, the unpacked size).
   5. MuxCode.app again **without** `--deep`, to seal the payload. When MuxCode itself gains the hardened runtime or entitlements, they go
      on this line only.
-  6. `codesign --verify --deep --strict`; peercheck's identifier and runtime asserted (verify alone passes a nested tool re-signed
-     without the runtime); **no app in `Contents/Helpers`** (an older layout is removed before step 1); and the payload unpacked again into
-     a temp folder, verified, and checked against its manifest (`assertPayloadRoundTrip`). The temp folders go.
+  6. `codesign --verify --deep --strict`; the fuses read back again from the signed app; peercheck's identifier and runtime asserted
+     (verify alone passes a nested tool re-signed without the runtime); **no app in `Contents/Helpers`** (an older layout is removed
+     before step 1); and the payload unpacked again into a temp folder, verified, and checked against its manifest
+     (`assertPayloadRoundTrip`). The temp folders go.
   With an ad-hoc identity steps 2–5 still run and the build warns: without a team neither side can verify the other, and main can tell no
   helper from another, so computer control cannot work in such a build. An ad-hoc designated requirement is the cdhash alone
   (`designated => cdhash H"…"`, one per architecture), which `assertStableRequirement` accepts for an ad-hoc build only — until the
@@ -527,6 +533,28 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
   its manifest (every entry under `MuxCode Computer Helper.app/`), `codesign --verify --deep --strict` passes, and the payload unpacks to
   the manifest's cdhash, 0755. `MUXCODE_SKIP_HELPER=1` (or no built helper) packages neither half: a peercheck electron-builder copied is
   removed before anything is sealed.
+- **The Electron fuses (2026-09-27; ARCHITECTURE §5.21 "The Electron fuses", TF 5.17 F1–F7).** Stock Electron 44.4.1 ships
+  `101100011` — RunAsNode, NODE_OPTIONS and `--inspect` on — so any program could run its own code as MuxCode. `build/fuses.cjs`
+  (`closeFuses`, called by `sign.cjs` as step 0) sets RunAsNode, EnableNodeOptionsEnvironmentVariable and
+  EnableNodeCliInspectArguments **off** and EnableEmbeddedAsarIntegrityValidation, OnlyLoadAppFromAsar and EnableCookieEncryption **on**,
+  leaves LoadBrowserProcessSpecificV8Snapshot (off) and GrantFileProtocolExtraPrivileges (on: the renderer is `file://`) as shipped but
+  checks them, and does not touch the 9th fuse @electron/fuses 1.8 does not know. It reads the wire back with `getCurrentFuseWire` and
+  throws on any fuse not as shipped (`fuseProblems`, every wrong fuse by name), and does so again after `codesign --verify`
+  (`checkFuses`). `assertAsarIntegrity` hashes each `Resources/*.asar` header (SHA-256 of the pickled JSON, exactly as electron-builder's
+  `computeData`) against Info.plist: with the integrity fuse on, a mismatch or a missing entry stops MuxCode at launch, so it fails the
+  build instead. **Why not electron-builder's `electronFuses`:** in 26.15.3 `pack()` runs the `afterPack` hook (sign.cjs, which signs),
+  then `framework.afterPack`, the sanity check, and only then `doAddElectronFuses` ("the fuses MUST be flipped right before signing" —
+  its own signing, which `identity: null` skips): the flip would land on a signed framework and break the signature. The dev and E2E
+  Electron (`node_modules/electron`) is never flipped. Checked on 2026-09-27: `MUXCODE_SIGN_IDENTITY=- electron-builder --mac dir
+  --arm64 --publish never` into a temp folder (nothing launched, nothing registered with LaunchServices) logged `electron fuses
+  RunAsNode disabled, EnableCookieEncryption enabled, …, fuse 8 enabled`; `npx @electron/fuses read` on the result: `010011011`;
+  `codesign --verify --deep --strict` valid; Info.plist's `ElectronAsarIntegrity` = the header's SHA-256; all 583 packed and 24
+  unpacked entries in app.asar's header carry integrity, and the unpacked files (node-pty, the CLI binary) still hash to it after
+  signing (codesign seals them as resources and rewrites none); main's `readOwnFuses` on the packaged binary: `closed` (two scans in
+  62 ms); the dev Electron still `101100011`. What the closed fuses do, and a changed archive refused at launch, were measured on a
+  throwaway copy of the dev Electron (TF 5.17 F4, F5), never on MuxCode. `EnableCookieEncryption` shares safeStorage's keychain item
+  ("MuxCode Safe Storage"): a certificate build is asked nothing new; an ad-hoc build, already asked again for every folder and that
+  item after each rebuild, may now be asked for it at launch rather than only when remote control reads its keys [I].
 - **What `npm run dist` reports** (2026-09-26, Developer ID, no notarisation, with the helper still nested): helper and peercheck
   `flags=0x10000(runtime)`, empty entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a
   -vv` "rejected, source=Unnotarized Developer ID" for the app, the helper and peercheck — the expected answer for a Developer ID build
