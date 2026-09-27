@@ -264,7 +264,8 @@ They resolve to real types in both tsconfig projects: `skipLibCheck` is on, and 
   screenshots such as `test-results/smoke.png` sit beside it.
 - `electron-builder.yml`: appId `app.muxcode`, mac arm64 dmg, `identity: null`, `notarize: false`, `hardenedRuntime: false`, `asarUnpack`
   for node-pty and the CLI binary package. It excludes `out/renderer-web`, source maps, the SDK's JS and `.d.ts` bundles, and node-pty sources and tests.
-  `extraFiles` copies the computer helper and `muxcode-peercheck` into `Contents/Helpers` (§12).
+  `extraFiles` copies `muxcode-peercheck` into `Contents/Helpers`; the computer helper APP is not copied by electron-builder: `sign.cjs`
+  signs it and packages it as a payload in `Contents/Resources/computer-helper/`, which setup installs in `~/Applications` (§12).
 
 ## 8. How to run
 
@@ -468,14 +469,15 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
   - `npm run build:helper`: the release helper into `native/computer-helper/dist/` — `MuxCode Computer Helper.app` (Info.plist from
     `Resources/Info.plist.template` with MuxCode's `package.json` version, MuxCode's `build/icon.icns`, and
     `Resources/computer-policy.json` from `scripts/gen-computer-policy.ts`) and `muxcode-peercheck`. **Unsigned**: `predist` runs it
-    after `electron-vite build`, electron-builder copies both into `MuxCode.app/Contents/Helpers` (`extraFiles`), and `build/sign.cjs`
-    signs them there.
+    after `electron-vite build`; electron-builder copies peercheck into `MuxCode.app/Contents/Helpers` (`extraFiles`), and
+    `build/sign.cjs` signs peercheck there and the helper app in a staging copy, then packages the helper as the payload below.
   - `npm run helper:dev`: the dev helper into `dist/dev/` — `app.muxcode.computer.dev`, "MuxCode Computer Helper (Dev)", built with
     `-DMUX_DEV`, pinned to this checkout's dev Electron by cdhash (`MuxDevPeerCDHash` in its sealed Info.plist), and signed by the
     script itself, inside-out, with the identity `build/identity.cjs` picks. **Rebuild it after every Electron update** (the cdhash
     changes; the helper then refuses the new binary and main says so). It is a separate TCC identity: its grants never touch the
     release helper's.
-  - `npm run test:helper`: `swift test` (56 tests since Phase B). Not part of `npm test`: CI stays Node-only and never needs Swift or TCC.
+  - `npm run test:helper`: `swift test` (66 tests since the helper moved to ~/Applications). Not part of `npm test`: CI stays Node-only and
+    never needs Swift or TCC.
     The policy test runs `node --import ./tools/ts-aliases.mjs scripts/gen-computer-policy.ts` to compare the Swift reading of the
     sealed never list with the TypeScript one (skipped when `node` is not on PATH); another reads `src/main/computer/wire.ts` to keep
     VIEW_FEATURES and the error codes identical on both sides.
@@ -485,23 +487,39 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
     import without `with { type: 'json' }`, the way Vite does, so the probe can use main's `buildChildEnv`).
 - **`MUXCODE_SKIP_HELPER=1`** makes `build:helper` a no-op; electron-builder then warns that the `extraFiles` sources do not exist, and
   `sign.cjs` logs that the build has no computer control. `apps/desktop/scripts/` and `tools/` are ESM (`package.json` `type: module`).
+- **Where the helper goes, and why (2026-09-27).** Not in `Contents/Helpers`: a helper app nested in MuxCode.app raised its Screen
+  Recording prompt as "MuxCode" (TF 5.17 N1) — TCC names the outer app of a nested one — while a standalone app in `~/Applications` was
+  named after itself (N2). So the packaged app carries the signed helper as a **payload**,
+  `Contents/Resources/computer-helper/MuxCode Computer Helper.app.zip` plus `manifest.json` (`{identifier, version, cdhash, bytes}`):
+  LaunchServices never registers a zip and nothing runs it in place; the zip keeps the helper's own signature byte for byte (TF 5.17 N4);
+  MuxCode's seal covers both files. Setup installs it at `~/Applications/MuxCode Computer Helper.app` (ARCHITECTURE §5.21, "Installing
+  it"), and main launches only that copy, verified again before every launch. The dev helper was never nested: it runs from
+  `dist/dev`.
 - **The signing order and why** (`build/sign.cjs`, TF 5.17 P7):
   1. `codesign --force --deep` over MuxCode.app — **first, and the only `--deep`**: it re-signs everything nested, and a `--deep` pass
-     after step 3 would strip the helper's hardened runtime again.
+     after step 2 would strip peercheck's hardened runtime again. (It cannot reach the helper at all any more: the helper is a zip.)
   2. `Contents/Helpers/muxcode-peercheck`: `--options runtime --identifier app.muxcode.computer.peercheck`.
-  3. `Contents/Helpers/MuxCode Computer Helper.app`: `--options runtime --entitlements build/computer-helper.entitlements` (an empty
-     dict: no get-task-allow, no library-validation or dyld exceptions, no JIT, no Apple Events, no sandbox).
-  4. MuxCode.app again **without** `--deep`, to re-seal it over the helper's new cdhash. When MuxCode itself gains the hardened runtime
-     or entitlements, they go on this line only.
-  5. `codesign --verify --deep --strict`, then **assert** the helper's and peercheck's runtime flag, identifiers, the app's team (compared
-     in memory, never printed) and empty entitlements (`assertHelperSignature`, unit-tested): verify alone passes a helper re-signed
-     without the runtime, because its designated requirement is still met.
-  With an ad-hoc identity steps 2–4 still run and the build warns: without a team neither side can verify the other, so computer control
-  cannot work in such a build.
-- **What `npm run dist` reports** (2026-09-26, Developer ID, no notarisation): helper and peercheck `flags=0x10000(runtime)`, empty
-  entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a -vv` "rejected, source=Unnotarized
-  Developer ID" for the app, the helper and peercheck — the expected answer for a Developer ID build that is not notarised; a locally
-  built app carries no quarantine, so Gatekeeper does not assess it at launch.
+  3. The helper, **signed before it is packaged**: a staging copy (`ditto`) of `dist/MuxCode Computer Helper.app` in a temp folder,
+     `--options runtime --entitlements build/computer-helper.entitlements` (an empty dict: no get-task-allow, no library-validation or
+     dyld exceptions, no JIT, no Apple Events, no sandbox), then **asserted** there: identifier, runtime flag, the app's team (compared in
+     memory, never printed), empty entitlements (`assertHelperSignature`), a designated requirement naming the identifier and the team's
+     leaf OU (`assertStableRequirement`: what keeps a Screen Recording grant across rebuilds and updates), and its version = MuxCode's.
+  4. Packaged: `ditto -c -k --norsrc --noextattr --noqtn --keepParent` into `Contents/Resources/computer-helper/`, and `manifest.json`
+     beside it (`payloadManifest`: the cdhash `codesign -dvvv` reports, the unpacked size).
+  5. MuxCode.app again **without** `--deep`, to seal the payload. When MuxCode itself gains the hardened runtime or entitlements, they go
+     on this line only.
+  6. `codesign --verify --deep --strict`; peercheck's identifier and runtime asserted (verify alone passes a nested tool re-signed
+     without the runtime); **no app in `Contents/Helpers`** (an older layout is removed before step 1); and the payload unpacked again into
+     a temp folder, verified, and checked against its manifest (`assertPayloadRoundTrip`). The temp folders go.
+  With an ad-hoc identity steps 2–5 still run and the build warns: without a team neither side can verify the other, and main can tell no
+  helper from another, so computer control cannot work in such a build. `MUXCODE_SKIP_HELPER=1` (or no built helper) packages neither
+  half: a peercheck electron-builder copied is removed before anything is sealed.
+- **What `npm run dist` reports** (2026-09-26, Developer ID, no notarisation, with the helper still nested — the payload layout has not
+  been through a Developer ID `dist` yet: the owner's manual checklist starts there): helper and peercheck `flags=0x10000(runtime)`,
+  empty entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a -vv` "rejected,
+  source=Unnotarized Developer ID" for the app, the helper and peercheck — the expected answer for a Developer ID build that is not
+  notarised; a locally built app carries no quarantine, so Gatekeeper does not assess it at launch, and the helper MuxCode unzips into
+  ~/Applications carries none either (`--noqtn`).
 - **Phase B (view only) links** ScreenCaptureKit, CoreGraphics, ImageIO, UniformTypeIdentifiers and CryptoKit (Package.swift). Each
   dangerous capability lives in ONE file, and `Tests/HelperCoreTests/SourceRulesTests.swift` fails the build's tests otherwise: capture in
   `Capture.swift`, the keyboard tap in `Keys.swift`, the Screen Recording request and System Settings in `Permissions.swift`; posting
@@ -515,4 +533,7 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
   `FAKE_HELPER_WORLD`, `FAKE_HELPER_LOG` and `MUXCODE_COMPUTER_OVERLAY=hidden` (the overlay windows paint but never cover the screen);
   `scrubbedEnv()` strips `FAKE_HELPER_*`. A packaged build ignores all of them.
 - **A dev MuxCode and a packaged MuxCode** each drive their own helper (different bundle ids and sockets). Two copies of the packaged app
-  share one socket path: the one main launched wins, and main stops the other by pid when peercheck names it.
+  share the one installed helper and its socket path. Two different VERSIONS take turns: each replaces the installed helper with its own
+  build when it next starts it (the helper serves only a MuxCode of its own version; main stops a listener running other code by pid) —
+  run one version with computer control at a time. Replacing and trashing the helper stays within one team, which macOS's App
+  Management protection allows without a prompt [I].

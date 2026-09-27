@@ -1,5 +1,6 @@
 // electron-builder `afterPack`: give the packed .app a valid signature, from a stable identity when this Mac has one (ARCHITECTURE §5.8b),
-// and sign the computer helper inside it with the hardened runtime (§5.21).
+// and sign the computer helper with the hardened runtime, then package it INSIDE MuxCode.app as a payload that is never run in place
+// (§5.21).
 //
 // This is not cosmetic, and it is not about Gatekeeper. `mac.identity: null` tells electron-builder to skip signing entirely, which
 // leaves the bundle carrying the stock Electron binary's own linker signature. That signature says three wrong things:
@@ -20,22 +21,35 @@
 // The identity is picked by build/identity.cjs (shared with the dev computer helper's build). No notarization, and no hardened
 // runtime on MuxCode itself — this is a build for the Mac it was built on.
 //
-// The order, inside-out (TF 5.17):
+// WHERE the helper goes (TF 5.17, measured 2026-09-27): a helper app at MuxCode.app/Contents/Helpers, launched through LaunchServices
+// and its own responsible process, still raised the Screen Recording prompt as "MuxCode" — TCC attributes an app nested in another
+// app's bundle to the outer app. So the signed helper is shipped as a ZIP in Contents/Resources/computer-helper/ (LaunchServices never
+// registers it, nothing runs it there), with manifest.json {identifier, version, cdhash, bytes} beside it, and MuxCode installs it into
+// ~/Applications at setup (src/main/computer/helperInstall.ts). The zip keeps the helper's own signature byte for byte, and MuxCode's
+// seal covers the zip and the manifest like any resource.
+//
+// The order (TF 5.17):
 //   1. `--deep` over the whole app, because the Electron helpers inside Frameworks/ each carry their own signature and must be
 //      re-signed with the outer one. It is deprecated for distribution signing and correct here: MuxCode has no entitlements file and
-//      no provisioning profile to preserve. It MUST stay first: a `--deep` pass re-signs Contents/Helpers too and strips the computer
-//      helper's hardened runtime (P7).
-//   2. Contents/Helpers/muxcode-peercheck: `--options runtime`, identifier app.muxcode.computer.peercheck.
-//   3. Contents/Helpers/MuxCode Computer Helper.app: `--options runtime` and build/computer-helper.entitlements (none).
-//   4. The app again, WITHOUT --deep, to re-seal it over the helper's new cdhash. (When MuxCode itself gains the hardened runtime or
-//      entitlements, they go on this line only.)
-//   5. `codesign --verify --deep --strict`, then ASSERT the helper and peercheck still carry the runtime flag, their identifiers, the
-//      app's team, and no entitlements: the outer seal records the nested cdhash, but verify still passes after the helper is re-signed
-//      WITHOUT the runtime, because its designated requirement is still met (P7). Nothing but this check would notice.
-// A build with MUXCODE_SKIP_HELPER=1 has no helper: steps 2–5's helper checks are skipped and the log says so.
+//      no provisioning profile to preserve. It MUST stay first: a `--deep` pass re-signs Contents/Helpers and strips peercheck's
+//      hardened runtime (P7). (It can no longer reach the computer helper at all: that is a zip.)
+//   2. Contents/Helpers/muxcode-peercheck: `--options runtime`, identifier app.muxcode.computer.peercheck (it stays in the app: a plain
+//      tool main runs, needing no permission).
+//   3. The computer helper, BEFORE it is packaged: a staging copy of native/computer-helper/dist/MuxCode Computer Helper.app is signed
+//      `--options runtime` with build/computer-helper.entitlements (none), then ASSERTED: identifier, hardened runtime, the app's team,
+//      no entitlements, a designated requirement of identifier + team (what keeps a Screen Recording grant across updates), and its
+//      version equal to MuxCode's.
+//   4. It is zipped (`ditto -c -k --keepParent`) into Contents/Resources/computer-helper/, and manifest.json written beside it.
+//   5. The app again, WITHOUT --deep, to seal the payload. (When MuxCode itself gains the hardened runtime or entitlements, they go on
+//      this line only.)
+//   6. `codesign --verify --deep --strict`, the peercheck assertions (verify alone passes a nested tool re-signed WITHOUT the runtime,
+//      P7), NO app left in Contents/Helpers, and the payload unpacked again into a temp folder and verified: signature valid, cdhash =
+//      the manifest's, runtime, identifier.
+// A build with MUXCODE_SKIP_HELPER=1 (or without a built helper) has neither the payload nor peercheck, and the log says so.
 
 const { execFileSync, spawnSync } = require('node:child_process');
-const { existsSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { pickIdentity, describeCode, CS_RUNTIME } = require('./identity.cjs');
 
@@ -43,6 +57,12 @@ const HELPER_APP = 'MuxCode Computer Helper.app';
 const HELPER_ID = 'app.muxcode.computer';
 const PEERCHECK = 'muxcode-peercheck';
 const PEERCHECK_ID = 'app.muxcode.computer.peercheck';
+// src/main/computer/helperInstall.ts reads these (PAYLOAD_DIR, PAYLOAD_ZIP, PAYLOAD_MANIFEST).
+const PAYLOAD_DIR = 'computer-helper';
+const PAYLOAD_ZIP = `${HELPER_APP}.zip`;
+const PAYLOAD_MANIFEST = 'manifest.json';
+/** The unsigned release helper `npm run build:helper` (predist) leaves here. */
+const BUILT_HELPER = path.join(__dirname, '..', 'native', 'computer-helper', 'dist', HELPER_APP);
 
 /** The entitlements a signature carries, as `codesign -d --entitlements - --xml` prints them; '' when there are none. */
 function entitlementsXml(target) {
@@ -76,49 +96,141 @@ function assertHelperSignature({ app, helper, peercheck, helperEntitlements, adH
   if (problems.length) throw new Error(`Computer helper signature: ${problems.join('; ')}`);
 }
 
+/**
+ * The helper's designated requirement must name its identifier and (for a certificate identity) the team's leaf OU: that is what TCC
+ * holds a grant against, so a grant survives every rebuild and update. Pure; `dr` is `codesign -d -r-`'s output. Never prints the team.
+ */
+function assertStableRequirement(dr, adHoc) {
+  const line = /designated => (.*)/.exec(dr)?.[1] ?? '';
+  if (!line.includes(`identifier "${HELPER_ID}"`)) throw new Error("Computer helper signature: its designated requirement doesn't name its identifier");
+  if (!adHoc && !/certificate leaf\[subject\.OU\]\s*=/.test(line)) {
+    throw new Error("Computer helper signature: its designated requirement doesn't name the team, so a Screen Recording grant would not survive an update");
+  }
+}
+
+/** What main must find beside the payload (helperInstall.ts readManifest). Pure. */
+function payloadManifest({ described, version, bytes }) {
+  if (!described.cdhash || !/^[0-9a-f]{40}$/i.test(described.cdhash)) throw new Error('Computer helper payload: no cdhash to record');
+  return { identifier: described.identifier, version, cdhash: described.cdhash.toLowerCase(), bytes };
+}
+
+/** The payload unpacked again must be exactly what the manifest says. Pure; throws with the first problem. */
+function assertPayloadRoundTrip({ manifest, unpacked, verified }) {
+  const problems = [];
+  if (!verified) problems.push("the unpacked helper's signature does not verify");
+  if (unpacked.identifier !== HELPER_ID) problems.push(`the unpacked helper is signed as "${unpacked.identifier}"`);
+  if (!((unpacked.flags ?? 0) & CS_RUNTIME)) problems.push('the unpacked helper has no hardened runtime');
+  if ((unpacked.cdhash ?? '').toLowerCase() !== manifest.cdhash) problems.push("the unpacked helper is not the manifest's build");
+  if (problems.length) throw new Error(`Computer helper payload: ${problems.join('; ')}`);
+}
+
+/** Bytes on disk of a folder, files only (setup's footnote shows it before the helper is installed). */
+function folderBytes(dir) {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) total += folderBytes(p);
+    else if (entry.isFile()) total += statSync(p).size;
+  }
+  return total;
+}
+
 exports.assertHelperSignature = assertHelperSignature;
 exports.grantsNothing = grantsNothing;
+exports.assertStableRequirement = assertStableRequirement;
+exports.payloadManifest = payloadManifest;
+exports.assertPayloadRoundTrip = assertPayloadRoundTrip;
+exports.PAYLOAD = { dir: PAYLOAD_DIR, zip: PAYLOAD_ZIP, manifest: PAYLOAD_MANIFEST };
 
 exports.default = async function sign(context) {
   if (context.electronPlatformName !== 'darwin') return;
   const app = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   const identity = pickIdentity();
   const codesign = (...args) => execFileSync('codesign', args, { stdio: 'inherit' });
+  const version = context.packager.appInfo.version;
+
+  const helpers = path.join(app, 'Contents', 'Helpers');
+  const peercheck = path.join(helpers, PEERCHECK);
+  const payloadDir = path.join(app, 'Contents', 'Resources', PAYLOAD_DIR);
+  const withHelper = process.env.MUXCODE_SKIP_HELPER !== '1' && existsSync(BUILT_HELPER) && existsSync(peercheck);
+  if (!withHelper) {
+    // Neither half without the other: a stale peercheck copied by extraFiles goes before anything is sealed.
+    rmSync(peercheck, { force: true });
+    if (existsSync(helpers) && readdirSync(helpers).length === 0) rmSync(helpers, { recursive: true, force: true });
+    console.log("  • computer helper   not in this build (MUXCODE_SKIP_HELPER, or no `npm run build:helper`): Computer control isn't included in this build.");
+  }
+  // An older layout must never ship: a helper app nested in MuxCode is shown to macOS as MuxCode (TF 5.17).
+  if (existsSync(path.join(helpers, HELPER_APP))) rmSync(path.join(helpers, HELPER_APP), { recursive: true, force: true });
 
   // 1. `--timestamp=none`: a secure timestamp is for notarized distribution and needs the network; this build never leaves the Mac.
   codesign('--force', '--deep', '--timestamp=none', '--sign', identity.sign, app);
 
-  const helpers = path.join(app, 'Contents', 'Helpers');
-  const helperApp = path.join(helpers, HELPER_APP);
-  const peercheck = path.join(helpers, PEERCHECK);
-  const withHelper = existsSync(helperApp) && existsSync(peercheck);
-  if (withHelper) {
-    if (identity.adHoc) {
-      console.log("  • WARNING           Computer control needs a Developer ID or Apple Development identity: the helper can't verify MuxCode without a team.");
+  const temps = [];
+  try {
+    if (withHelper) {
+      if (identity.adHoc) {
+        console.log("  • WARNING           Computer control needs a Developer ID or Apple Development identity: the helper can't verify MuxCode without a team.");
+      }
+      // 2. peercheck, inside the app.
+      codesign('--force', '--timestamp=none', '--options', 'runtime', '--identifier', PEERCHECK_ID, '--sign', identity.sign, peercheck);
+
+      // 3. The helper, signed in a staging copy BEFORE it is packaged, and asserted there.
+      const stage = mkdtempSync(path.join(os.tmpdir(), 'muxcode-helper-sign-'));
+      temps.push(stage);
+      const staged = path.join(stage, HELPER_APP);
+      execFileSync('ditto', [BUILT_HELPER, staged], { stdio: 'inherit' });
+      codesign('--force', '--timestamp=none', '--options', 'runtime', '--entitlements', path.join(__dirname, 'computer-helper.entitlements'),
+        '--sign', identity.sign, staged);
+      codesign('--verify', '--strict', staged);
+      const described = describeCode(staged);
+      assertHelperSignature({
+        app: describeCode(app), helper: described, peercheck: describeCode(peercheck),
+        helperEntitlements: entitlementsXml(staged), adHoc: identity.adHoc,
+      });
+      const dr = spawnSync('codesign', ['-d', '-r-', staged], { encoding: 'utf8' });
+      assertStableRequirement(`${dr.stdout ?? ''}${dr.stderr ?? ''}`, identity.adHoc);
+      const plistVersion = execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(staged, 'Contents', 'Info.plist')],
+        { encoding: 'utf8' }).trim();
+      if (plistVersion !== version) throw new Error(`Computer helper payload: the helper is version ${plistVersion}, MuxCode is ${version} (rebuild it)`);
+
+      // 4. Packaged: a zip (never run in place, never registered by LaunchServices) and its manifest.
+      mkdirSync(payloadDir, { recursive: true });
+      const zip = path.join(payloadDir, PAYLOAD_ZIP);
+      rmSync(zip, { force: true });
+      execFileSync('ditto', ['-c', '-k', '--norsrc', '--noextattr', '--noqtn', '--keepParent', staged, zip], { stdio: 'inherit' });
+      const manifest = payloadManifest({ described, version, bytes: folderBytes(staged) });
+      writeFileSync(path.join(payloadDir, PAYLOAD_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
+
+      // 5. The app again, without --deep: it seals the payload.
+      codesign('--force', '--timestamp=none', '--sign', identity.sign, app);
+    } else {
+      rmSync(payloadDir, { recursive: true, force: true });
     }
-    // 2–4: inside-out.
-    codesign('--force', '--timestamp=none', '--options', 'runtime', '--identifier', PEERCHECK_ID, '--sign', identity.sign, peercheck);
-    codesign('--force', '--timestamp=none', '--options', 'runtime', '--entitlements', path.join(__dirname, 'computer-helper.entitlements'),
-      '--sign', identity.sign, helperApp);
-    codesign('--force', '--timestamp=none', '--sign', identity.sign, app);
-  } else {
-    console.log("  • computer helper   not in this build (MUXCODE_SKIP_HELPER): Computer control isn't included in this build.");
-  }
 
-  // 5. Verified rather than assumed: a signature that does not verify is exactly the state this hook exists to prevent, and it fails
-  // silently at runtime — the app launches, and only notifications are missing.
-  codesign('--verify', '--deep', '--strict', app);
-
-  const described = describeCode(app);
-  if (described.identifier !== context.packager.appInfo.id) {
-    throw new Error(`Signing left the identifier as "${described.identifier}", expected "${context.packager.appInfo.id}"`);
+    // 6. Verified rather than assumed: a signature that does not verify is exactly the state this hook exists to prevent, and it fails
+    // silently at runtime — the app launches, and only notifications are missing.
+    codesign('--verify', '--deep', '--strict', app);
+    const described = describeCode(app);
+    if (described.identifier !== context.packager.appInfo.id) {
+      throw new Error(`Signing left the identifier as "${described.identifier}", expected "${context.packager.appInfo.id}"`);
+    }
+    if (existsSync(path.join(helpers, HELPER_APP))) throw new Error('A computer helper app is nested in MuxCode.app: macOS would show its prompts as MuxCode');
+    if (withHelper) {
+      const pc = describeCode(peercheck);
+      if (pc.identifier !== PEERCHECK_ID) throw new Error(`Computer helper signature: peercheck is signed as "${pc.identifier}"`);
+      if (!((pc.flags ?? 0) & CS_RUNTIME)) throw new Error('Computer helper signature: peercheck lost the hardened runtime');
+      // The payload, unpacked again, is exactly the manifest's signed helper.
+      const check = mkdtempSync(path.join(os.tmpdir(), 'muxcode-helper-payload-'));
+      temps.push(check);
+      execFileSync('ditto', ['-x', '-k', '--norsrc', '--noextattr', '--noqtn', path.join(payloadDir, PAYLOAD_ZIP), check], { stdio: 'inherit' });
+      const unpacked = path.join(check, HELPER_APP);
+      const verified = spawnSync('codesign', ['--verify', '--strict', unpacked]).status === 0;
+      const manifest = JSON.parse(readFileSync(path.join(payloadDir, PAYLOAD_MANIFEST), 'utf8'));
+      assertPayloadRoundTrip({ manifest, unpacked: describeCode(unpacked), verified });
+      console.log(`  • computer helper   signed (hardened runtime, same team as the app, no entitlements) and packaged: Resources/${PAYLOAD_DIR}/${PAYLOAD_ZIP} ${manifest.version} ${manifest.cdhash.slice(0, 8)}…; setup installs it in ~/Applications`);
+    }
+    console.log(`  • signed            identifier=${described.identifier} identity=${identity.kind}`);
+  } finally {
+    for (const t of temps) rmSync(t, { recursive: true, force: true });
   }
-  if (withHelper) {
-    assertHelperSignature({
-      app: described, helper: describeCode(helperApp), peercheck: describeCode(peercheck),
-      helperEntitlements: entitlementsXml(helperApp), adHoc: identity.adHoc,
-    });
-    console.log('  • computer helper   signed inside-out: hardened runtime on the helper and peercheck, same team as the app, no entitlements');
-  }
-  console.log(`  • signed            identifier=${described.identifier} identity=${identity.kind}`);
 };

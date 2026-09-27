@@ -1,17 +1,25 @@
 // The computer helper's build and signing checks (docs/ARCHITECTURE.md §5.21, BUILD-NOTES §12). The real signing runs in
-// `npm run dist`; here, the assertions sign.cjs makes after it (the hardened runtime a later --deep pass would strip without failing
-// verification, TF 5.17), the policy the build seals into the helper, and the MUXCODE_SKIP_HELPER switch.
+// `npm run dist`; here, the assertions sign.cjs makes (the hardened runtime a --deep pass would strip without failing verification,
+// TF 5.17; a designated requirement that keeps a grant across updates; the payload's manifest and its round trip), that the helper app
+// is packaged as a payload and never copied into Contents/Helpers (TCC names the outer app of a nested one, TF 5.17), the policy the
+// build seals into the helper, and the MUXCODE_SKIP_HELPER switch.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { computerPolicyDocument } from '@shared/computer';
+import { PAYLOAD_DIR, PAYLOAD_MANIFEST, PAYLOAD_ZIP } from '../../../src/main/computer/helperInstall';
 
 const require = createRequire(import.meta.url);
 const desktop = path.resolve(__dirname, '../../..');
 const sign = require(path.join(desktop, 'build/sign.cjs')) as {
   assertHelperSignature: (o: Record<string, unknown>) => void;
   grantsNothing: (xml: string) => boolean;
+  assertStableRequirement: (dr: string, adHoc: boolean) => void;
+  payloadManifest: (o: { described: Record<string, unknown>; version: string; bytes: number }) => Record<string, unknown>;
+  assertPayloadRoundTrip: (o: { manifest: Record<string, unknown>; unpacked: Record<string, unknown>; verified: boolean }) => void;
+  PAYLOAD: { dir: string; zip: string; manifest: string };
 };
 
 const TEAM = 'ABCDE12345';
@@ -65,6 +73,53 @@ describe('sign.cjs: the checks after signing', () => {
     expect(sign.grantsNothing(debuggable)).toBe(false);
     expect(() => sign.assertHelperSignature({ ...signed, helperEntitlements: debuggable })).toThrow(/carries entitlements/);
     expect(sign.grantsNothing('<plist version="1.0">\n<dict/>\n</plist>')).toBe(true);
+  });
+});
+
+describe('sign.cjs: the helper is a payload, never an app nested in MuxCode', () => {
+  it('writes the payload where main reads it', () => {
+    expect(sign.PAYLOAD).toEqual({ dir: PAYLOAD_DIR, zip: PAYLOAD_ZIP, manifest: PAYLOAD_MANIFEST });
+    expect(sign.PAYLOAD.zip.endsWith('.app')).toBe(false);   // LaunchServices never registers a zip as an app
+  });
+
+  it('electron-builder copies only peercheck into Contents/Helpers: the helper app is packaged by sign.cjs', () => {
+    const yml = readFileSync(path.join(desktop, 'electron-builder.yml'), 'utf8');
+    const extraFiles = /^extraFiles:\n((?:[ ]{2}.*\n)+)/m.exec(yml)?.[1] ?? '';
+    expect(extraFiles).toContain('muxcode-peercheck');
+    expect(extraFiles).not.toMatch(/Computer Helper\.app/);
+  });
+
+  it('a designated requirement of identifier + team, so a Screen Recording grant survives every update', () => {
+    const developerId = 'designated => identifier "app.muxcode.computer" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = ABCDE12345';
+    expect(() => sign.assertStableRequirement(developerId, false)).not.toThrow();
+    expect(() => sign.assertStableRequirement('designated => cdhash H"0123456789abcdef0123456789abcdef01234567"', false)).toThrow(/doesn't name its identifier/);
+    expect(() => sign.assertStableRequirement('designated => identifier "app.muxcode.computer" and anchor apple generic', false)).toThrow(/doesn't name the team/);
+    let message = '';
+    try {
+      sign.assertStableRequirement('designated => identifier "app.muxcode.computer.other" and certificate leaf[subject.OU] = ABCDE12345', false);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).not.toContain('ABCDE12345');
+    // Ad hoc: no team to name (the build warns, and computer control can't work in such a build).
+    expect(() => sign.assertStableRequirement('designated => identifier "app.muxcode.computer" and cdhash H"00"', true)).not.toThrow();
+  });
+
+  it('the manifest records the signed build: identifier, version, cdhash and size', () => {
+    const cdhash = 'AB'.repeat(20);
+    expect(sign.payloadManifest({ described: { identifier: 'app.muxcode.computer', cdhash }, version: '0.1.0', bytes: 4_213_000 }))
+      .toEqual({ identifier: 'app.muxcode.computer', version: '0.1.0', cdhash: cdhash.toLowerCase(), bytes: 4_213_000 });
+    expect(() => sign.payloadManifest({ described: { identifier: 'app.muxcode.computer' }, version: '0.1.0', bytes: 1 })).toThrow(/no cdhash/);
+  });
+
+  it('the payload unpacked again must be exactly the manifest’s signed helper', () => {
+    const manifest = { identifier: 'app.muxcode.computer', version: '0.1.0', cdhash: 'ab'.repeat(20) };
+    const unpacked = { identifier: 'app.muxcode.computer', flags: RUNTIME, cdhash: 'ab'.repeat(20) };
+    expect(() => sign.assertPayloadRoundTrip({ manifest, unpacked, verified: true })).not.toThrow();
+    expect(() => sign.assertPayloadRoundTrip({ manifest, unpacked, verified: false })).toThrow(/does not verify/);
+    expect(() => sign.assertPayloadRoundTrip({ manifest, unpacked: { ...unpacked, flags: 0 }, verified: true })).toThrow(/no hardened runtime/);
+    expect(() => sign.assertPayloadRoundTrip({ manifest, unpacked: { ...unpacked, cdhash: 'cd'.repeat(20) }, verified: true })).toThrow(/not the manifest's build/);
+    expect(() => sign.assertPayloadRoundTrip({ manifest, unpacked: { ...unpacked, identifier: 'x' }, verified: true })).toThrow(/signed as "x"/);
   });
 });
 

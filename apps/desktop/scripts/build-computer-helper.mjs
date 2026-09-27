@@ -1,11 +1,15 @@
 // Builds MuxCode Computer Helper and muxcode-peercheck from native/computer-helper (docs/ARCHITECTURE.md §5.21, BUILD-NOTES §12).
 //
 //   npm run build:helper   (predist)  native/computer-helper/dist/MuxCode Computer Helper.app + dist/muxcode-peercheck, NOT signed
-//                                     here: electron-builder copies them into MuxCode.app/Contents/Helpers (extraFiles) and
-//                                     build/sign.cjs signs them there, inside-out, with the hardened runtime.
+//                                     here. electron-builder copies peercheck into MuxCode.app/Contents/Helpers (extraFiles);
+//                                     build/sign.cjs signs it there, signs the helper app in a staging copy (hardened runtime), and
+//                                     packages it as Contents/Resources/computer-helper/<name>.app.zip + manifest.json — a payload
+//                                     setup installs in ~/Applications, never an app nested in MuxCode (TF 5.17).
 //   npm run helper:dev                native/computer-helper/dist/dev/MuxCode Computer Helper (Dev).app + dist/dev/muxcode-peercheck:
 //                                     bundle id app.muxcode.computer.dev (its own TCC identity), pinned to this checkout's dev Electron
-//                                     by cdhash (Info.plist MuxDevPeerCDHash, sealed), and signed here, inside-out.
+//                                     by cdhash (Info.plist MuxDevPeerCDHash, sealed), and signed here, inside-out. It runs where it
+//                                     is built: dist/dev is a plain folder, not inside any app bundle, so macOS names it in its own
+//                                     prompts.
 //   MUXCODE_SKIP_HELPER=1             builds nothing; the app then says "Computer control isn't included in this build."
 //
 // Swift comes from `xcrun`, so whichever Xcode `xcode-select` points at builds it (Xcode 27 beta on the machine this was written on).
@@ -83,7 +87,7 @@ const policy = execFileSync(process.execPath, ['--import', './tools/ts-aliases.m
 JSON.parse(policy);
 writeFileSync(path.join(app, 'Contents', 'Resources', 'computer-policy.json'), policy);
 
-// 5. Signing. Release: nothing here, sign.cjs does it inside MuxCode.app. Dev: inside-out, the tool and then the bundle, each with the
+// 5. Signing. Release: nothing here, sign.cjs signs and packages it. Dev: inside-out, the tool and then the bundle, each with the
 //    hardened runtime and no entitlements, then verified — and the runtime flag asserted, because a later --deep pass would strip it
 //    without failing verification (TF 5.17).
 if (dev) {
@@ -103,7 +107,7 @@ if (dev) {
   }
   log(`signed (dev)       identity=${identity.kind}, hardened runtime on the helper and peercheck`);
 } else {
-  log('built (release), unsigned: build/sign.cjs signs it inside MuxCode.app');
+  log('built (release), unsigned: build/sign.cjs signs it and packages it as MuxCode.app\'s payload');
 }
 log(`${path.relative(desktop, app)} ${version}`);
 if (!existsSync(peercheck)) throw new Error('muxcode-peercheck is missing');
