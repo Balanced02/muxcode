@@ -25,6 +25,9 @@ signal(SIGPIPE, SIG_IGN)
 let log = Logger(subsystem: "app.muxcode.computer", category: "main")
 let bundle = Bundle.main
 let bundleId = bundle.bundleIdentifier ?? "app.muxcode.computer"
+// A dev helper built with --capture-test carries a sealed deadline for its one full-display capture (CaptureTestOptIn).
+let captureTestDeadline = CaptureTestOptIn.deadline(infoValue: bundle.object(forInfoDictionaryKey: CaptureTestOptIn.infoKey), build: build)
+let captureTest = captureTestDeadline.map { Date().timeIntervalSince1970 * 1000 < $0 } ?? false
 let identity = HelperIdentity(
   build: build,
   version: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0",
@@ -32,7 +35,8 @@ let identity = HelperIdentity(
   bundlePath: bundle.bundleURL.path,
   responsibleSelf: isResponsibleForSelf(),
   standalone: Placement.isStandalone(bundlePath: bundle.bundleURL.path),
-  features: helperFeatures(build: build)
+  features: helperFeatures(build: build, captureTest: captureTest),
+  captureTestDeadline: captureTestDeadline
 )
 if identity.responsibleSelf == false {
   log.notice("not its own responsible process (started directly, not through LaunchServices): refusing all work")

@@ -5042,6 +5042,7 @@ packages/shared/src/computer.ts   levels, tools, AppRef/appKey, the never list, 
 apps/desktop/src/preload/overlay.ts           window.muxOverlay for the overlay windows (and nothing else)
 apps/desktop/scripts/build-computer-helper.mjs, gen-computer-policy.ts   the build (below)
 apps/desktop/build/identity.cjs, sign.cjs, computer-helper.entitlements  identity choice and signing (below)
+apps/desktop/build/helper-dev-keys.cjs         the dev helper's sealed Info.plist keys: its one peer, the capture test's opt-in
 apps/desktop/tools/computer-probe.ts          `npm run helper:probe`: the dev helper end to end, no grant
 apps/desktop/tests/fixtures/fake-computer-helper.mjs                     the fake helper (every view method, from a world file)
 apps/desktop/tests/fixtures/fake-helper-payload.mjs                      a fake helper payload: a real ditto zip, a test-double signature
@@ -5055,7 +5056,7 @@ apps/desktop/tests/fixtures/fake-helper-payload.mjs                      a fake 
 | Where it runs | `~/Applications/MuxCode Computer Helper.app`, installed by setup from MuxCode's payload (below) — never inside MuxCode.app | `native/computer-helper/dist/dev/`, where it is built (a plain folder, inside no app bundle) |
 | How MuxCode carries it | `MuxCode.app/Contents/Resources/computer-helper/MuxCode Computer Helper.app.zip` + `manifest.json` (`{identifier, version, cdhash, bytes}`), written by `build/sign.cjs` and sealed by MuxCode's signature; not in app.asar | — |
 | Peer check tool | `MuxCode.app/Contents/Helpers/muxcode-peercheck` (`app.muxcode.computer.peercheck`; a plain tool main runs, it holds no permission) | `dist/dev/muxcode-peercheck` |
-| Peer it accepts | `anchor apple generic and identifier "app.muxcode" and certificate leaf[subject.OU] = "<its own team>"`, the team read at runtime from its own signature (none is written anywhere), the exec screen, and (hello) MuxCode's version = its own; no path rule | `cdhash H"<the dev Electron's cdhash>"`, sealed into its Info.plist as `MuxDevPeerCDHash` by the dev build (`#if MUX_DEV`) |
+| Peer it accepts | `anchor apple generic and identifier "app.muxcode" and certificate leaf[subject.OU] = "<its own team>"`, the team read at runtime from its own signature (none is written anywhere), the exec screen, and (hello) MuxCode's version = its own; no path rule | `cdhash H"<the dev Electron's cdhash>"`, sealed into its Info.plist as `MuxDevPeerCDHash` by the dev build (`#if MUX_DEV`), and the same exec screen: a peer that fails it is kept but gets no method that uses or asks for a grant, and no window titles (below) |
 | Socket | `$(getconf DARWIN_USER_TEMP_DIR)app.muxcode.computer/ctl.sock` | `…/app.muxcode.computer.dev/ctl.sock` |
 
 `Info.plist`: `LSUIElement`, `LSMinimumSystemVersion 15.0`, `CFBundleShortVersionString` = MuxCode's `package.json` version (the release
@@ -5118,7 +5119,8 @@ off System Settings' list (Privacy & Security › Screen & System Audio Recordin
 **The channel and mutual authentication.** The per-user temp dir is the user's own and 0700; the helper makes its subdirectory 0700
 and the socket 0600, replacing a stale socket file. Both sides identify the other by **audit token, not pid**.
 - **The helper, on every connection, before it reads a frame** (`Peer.swift`): (1) the peer's audit token must satisfy the requirement
-  in the table — MuxCode's Electron helpers (`app.muxcode.helper*`), the CLI, zsh and every Bash command fail it; release only: (2)
+  in the table — in release, MuxCode's Electron helpers (`app.muxcode.helper*`), the CLI, zsh and every Bash command fail it (in dev
+  the requirement is only the stock dev Electron's cdhash, which any Bash command can run: see the dev rule below); release only: (2)
   **no path rule any more** — while it lived in MuxCode.app it required the peer to be the MuxCode.app around it; installed in
   `~/Applications` there is none, and a path pin would add nothing a same-user program could not forge (a path main "registered" would
   sit in a file any same-user program can rewrite, and every copy of MuxCode.app this team signed is the same code): what proves the peer
@@ -5130,6 +5132,14 @@ and the socket 0600, replacing a stale socket file. Both sides identify the othe
   are open, is one of them — TF 5.17), `--js-flags`, `-e`/`--eval`, so MuxCode's own binary started by a child to pose as MuxCode is
   refused; then the token must still resolve (the pid was not reused).
   A failure closes the socket unanswered and counts in `status.peerRefusals`. An ad-hoc helper (no team) refuses everyone.
+  **The dev helper runs (3) too** (security review CC-SEC-2: it used to lend its Screen Recording grant to anything running the dev
+  Electron, `ELECTRON_RUN_AS_NODE=1 … -e` included, a full-display capture among it): a dev peer whose launch fails the screen (or whose
+  arguments cannot be read) is **kept, without its grants** (`PeerRules.execScreenOutcome`) — the gate answers it `not_authorized` for
+  every `grantMethods` method (`screenshot`, `requestPermission`, `keyWatch`, `captureDisplayForTest`), `windows` without titles, and
+  hello names the finding (`peerScreen`, which HelperClient logs) — so `npm run helper:probe`, itself `ELECTRON_RUN_AS_NODE=1 electron`,
+  still reaches every method that needs no grant. What no screen can see in dev: the stock Electron runs whatever app folder it is given,
+  and this checkout's build output is the same user's to rewrite, so a dev helper holding Screen Recording lends it to this checkout's
+  code; the owner's checklist takes that grant away when the manual checks are done.
 - **Main, before it writes a byte** (`peercheck.ts`): it spawns `muxcode-peercheck --expect-identifier <bundle id>` with the connected
   socket as fd 3 (3 s budget, `helperChildEnv` env). The tool reads the *listener's* audit token and requires `anchor apple generic and
   identifier "<id>" and certificate leaf[subject.OU] = "<its own team>"`, printing `{ok, pid, identifier, cdhash, mainExecutable,
@@ -5160,7 +5170,10 @@ and `screenshot` name their apps by bundle id AND signer, below), `setOverlays` 
 `maxBytes`: JPEG re-encoded 10 points lower down to 60; the result names its `quality`), `requestPermission` (Screen Recording only;
 Accessibility is `bad_request`), `keyWatch {escape}` → `{available}` (an `escape` event per owner Esc key-down, only while on) and `stop`,
 plus `tcc` events whenever a preflight changes. A helper without every VIEW_FEATURE still connects, but no tool runs on it
-(`HELPER_TOO_OLD`); dev builds add `captureDisplayForTest`.
+(`HELPER_TOO_OLD`). `captureDisplayForTest` (a PNG of the whole display that leaves nothing out, for the owner's content-protection
+check) exists only in a dev helper built with `npm run helper:dev -- --capture-test`, which seals `MuxCaptureTestUntil` (epoch ms, an
+hour after the build) into its Info.plist (`build/helper-dev-keys.cjs`): it answers ONE capture per launch, before that deadline, to a peer
+the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper and every release helper call it unknown.
 
 **The helper's second line (Phase B).** Every capture passes one door that checks the Screen Recording **preflight** first: without the
 grant the answer is `no_screen_recording` and ScreenCaptureKit is never touched (it could raise the prompt itself). A request naming a
@@ -5327,7 +5340,8 @@ entitlements, a designated requirement naming the identifier and the team, its v
 payload), `codesign --verify --deep --strict`, peercheck's runtime asserted (a `--deep` pass strips it and verify does not notice, TF
 5.17 P7; the helper, a zip, is out of `--deep`'s reach), no app in `Contents/Helpers`, and the payload unpacked again and checked against
 its manifest.
-`npm run helper:dev` builds and signs the dev helper itself. `MUXCODE_SKIP_HELPER=1` builds none ("Computer control isn't included in
+`npm run helper:dev` builds and signs the dev helper itself (`-- --capture-test` adds the one-shot capture test above).
+`MUXCODE_SKIP_HELPER=1` builds none ("Computer control isn't included in
 this build."). The identity is `build/identity.cjs`'s (Developer ID first); with an ad-hoc identity the build warns, and at runtime
 neither side can verify the other.
 
@@ -5340,10 +5354,10 @@ own ~/Applications), else the dev helper if built (run in place from `dist/dev`)
 
 **How it is tested.** Nothing in any test can raise a permission prompt: the real Screen Recording grant is the owner's manual step
 (`designs/exports/computer-control-manual-checklist.md`, the plan's §8.4 B), and no test runs tccutil or writes a real ~/Applications.
-`npm run test:helper` (Swift, 69 tests: `Placement` — a nested bundle refuses all work, a link cannot hide it, every app around a bundle
+`npm run test:helper` (Swift, 73 tests: `Placement` — a nested bundle refuses all work, a link cannot hide it, every app around a bundle
 outermost first —; the apps around a process in the policy and in every listing and capture; real audit tokens
 both ways against `/usr/bin/nc`, a stale token, the requirement strings and their injection, the exec screen (the debugger flag
-families), fuses, the policy (parity with `gen-computer-policy.ts`, look-alikes, fail closed), geometry, every view method's parameters,
+families; release refuses, dev withholds every grant method and window titles), the capture test's one-shot opt-in, fuses, the policy (parity with `gen-computer-policy.ts`, look-alikes, fail closed), geometry, every view method's parameters,
 app identities and `AppScope` (bundle id AND signer), an ad-hoc copy of `/usr/bin/nc` read as not Apple's on disk and running, VIEW_FEATURES
 and the error codes against `wire.ts`, and the source-rule scan). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
 `tests/unit/main/computer/*` (the guard's decision table, audit/rules/lock/double Esc, the overlay manager and window options, the
@@ -5364,7 +5378,8 @@ install, the helper's refusal, then Remove — the stubbed Trash, tccutil record
 overlay's DOM and window options, the never list, bypass, two accounts at once, Stop),
 and journey 22's second case, which shows the overlays for real (`MUXCODE_COMPUTER_OVERLAY=show`) and checks `lsappinfo front` never
 names MuxCode through viewing and a Stop bar click. `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev Electron against the real dev helper,
-including the no-grant view methods (the owner's A1).
+including the no-grant view methods (the owner's A1); it runs as node, so the dev helper reports `peerScreen` for it and lends it none
+of its grants.
 
 **Deferred to later phases** (plan §9, owner decision 3): the Electron-fuse hardening; then click (hit tests, input, the owner-activity
 pause and the held-action re-check, `open_app`), then type and keys (the keyboard rails, the audit HMAC in use), then the phone's `computer`

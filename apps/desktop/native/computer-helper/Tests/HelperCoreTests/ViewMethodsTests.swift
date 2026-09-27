@@ -22,13 +22,16 @@ final class ViewMethodsTests: XCTestCase {
     XCTAssertEqual(phaseBFeatures, ["ping", "quit", "status", "displays", "apps", "resolveApp", "icon", "windows", "watch", "unwatch",
                                     "setOverlays", "screenshot", "requestPermission", "keyWatch", "stop"])
     XCTAssertEqual(helperFeatures(build: .release), phaseBFeatures)
-    XCTAssertEqual(helperFeatures(build: .dev), phaseBFeatures + ["captureDisplayForTest"])
+    // The full-display capture only in a dev helper built for the check (security review CC-SEC-2), never in a release one.
+    XCTAssertEqual(helperFeatures(build: .dev), phaseBFeatures)
+    XCTAssertEqual(helperFeatures(build: .dev, captureTest: true), phaseBFeatures + ["captureDisplayForTest"])
+    XCTAssertEqual(helperFeatures(build: .release, captureTest: true), phaseBFeatures)
     for required in try quoted(after: "export const REQUIRED_FEATURES: readonly HelperMethod[] = [", until: "];") {
       XCTAssertTrue(phaseBFeatures.contains(required), required)
     }
     // Every advertised method is one wire.ts's HelperMethods declares.
     let text = try String(contentsOf: wireTs, encoding: .utf8)
-    for method in helperFeatures(build: .dev) {
+    for method in helperFeatures(build: .dev, captureTest: true) {
       XCTAssertTrue(text.contains("  \(method): ["), "HelperMethods has no \(method)")
     }
   }
@@ -46,8 +49,51 @@ final class ViewMethodsTests: XCTestCase {
       XCTAssertEqual(gate(method: method, helloDone: true, responsibleSelf: false, features: release)?.0, .notAuthorized, method)
     }
     XCTAssertEqual(gate(method: "captureDisplayForTest", helloDone: true, responsibleSelf: true, features: release)?.0, .unknownMethod)
-    XCTAssertNil(gate(method: "captureDisplayForTest", helloDone: true, responsibleSelf: true, features: helperFeatures(build: .dev)))
+    XCTAssertEqual(gate(method: "captureDisplayForTest", helloDone: true, responsibleSelf: true, features: helperFeatures(build: .dev))?.0,
+                   .unknownMethod)
+    XCTAssertNil(gate(method: "captureDisplayForTest", helloDone: true, responsibleSelf: true,
+                      features: helperFeatures(build: .dev, captureTest: true)))
     XCTAssertEqual(gate(method: "click", helloDone: true, responsibleSelf: true, features: release)?.0, .unknownMethod)
+  }
+
+  /// Security review CC-SEC-2: the dev helper accepts any process running the dev Electron (its cdhash), `ELECTRON_RUN_AS_NODE=1 … -e`
+  /// included, so a same-user program could borrow its Screen Recording grant. Such a peer — the exec screen flagged its launch — now gets
+  /// every method that needs no grant (helper:probe is one) and none that uses or asks for one, and `windows` without titles.
+  func testAPeerTheExecScreenFlaggedGetsNoGrantMethod() {
+    let features = helperFeatures(build: .dev, captureTest: true)
+    let flagged = "environment ELECTRON_RUN_AS_NODE"
+    XCTAssertEqual(grantMethods, ["screenshot", "requestPermission", "keyWatch", "captureDisplayForTest"])
+    for method in grantMethods {
+      let refusal = gate(method: method, helloDone: true, responsibleSelf: true, execScreen: flagged, features: features)
+      XCTAssertEqual(refusal?.0, .notAuthorized, method)
+      XCTAssertEqual(refusal?.1, screenedPeerMessage(flagged), method)
+      XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, execScreen: nil, features: features), method)
+    }
+    for method in features where !grantMethods.contains(method) {
+      XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, execScreen: flagged, features: features), method)
+    }
+    XCTAssertNil(gate(method: "hello", helloDone: false, responsibleSelf: true, execScreen: flagged, features: features))
+    XCTAssertTrue(screenedPeerMessage(flagged).contains(flagged))
+    XCTAssertTrue(windowTitlesAllowed(asked: true, execScreen: nil))
+    XCTAssertFalse(windowTitlesAllowed(asked: true, execScreen: flagged))
+    XCTAssertFalse(windowTitlesAllowed(asked: false, execScreen: nil))
+  }
+
+  /// The full-display capture is opted into when the dev helper is built (a sealed deadline an hour out), once per launch, and never in
+  /// a release build whatever its Info.plist says.
+  func testTheCaptureTestIsAnExplicitOneShotOptIn() {
+    let now = 1_790_000_000_000.0
+    XCTAssertEqual(CaptureTestOptIn.deadline(infoValue: NSNumber(value: now + 60_000), build: .dev), now + 60_000)
+    XCTAssertNil(CaptureTestOptIn.deadline(infoValue: NSNumber(value: now + 60_000), build: .release))
+    XCTAssertNil(CaptureTestOptIn.deadline(infoValue: nil, build: .dev))
+    XCTAssertNil(CaptureTestOptIn.deadline(infoValue: "\(now + 60_000)", build: .dev))
+    XCTAssertNil(CaptureTestOptIn.deadline(infoValue: NSNumber(value: true), build: .dev))
+    XCTAssertNil(CaptureTestOptIn.deadline(infoValue: NSNumber(value: -1), build: .dev))
+    XCTAssertNil(CaptureTestOptIn.refusal(deadline: now + 60_000, nowMs: now, used: false))
+    XCTAssertNotNil(CaptureTestOptIn.refusal(deadline: now + 60_000, nowMs: now, used: true))          // one per launch
+    XCTAssertNotNil(CaptureTestOptIn.refusal(deadline: now + 60_000, nowMs: now + 60_000, used: false)) // expired
+    XCTAssertNotNil(CaptureTestOptIn.refusal(deadline: nil, nowMs: now, used: false))                  // not built for it
+    XCTAssertEqual(CaptureTestOptIn.windowMs, 3_600_000)
   }
 
   // MARK: parameters

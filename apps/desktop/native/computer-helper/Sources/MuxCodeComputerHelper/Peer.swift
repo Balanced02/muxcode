@@ -14,8 +14,13 @@
 // MuxCode.app signed by this team is the same code. What proves the peer is its code identity (1), how it was launched (2) and which
 // version it is (hello) — an older MuxCode never drives a newer helper. Main pins the other direction: it launches, and accepts as the
 // listener, only the copy it installed and verified, by path and cdhash (helperInstall.ts, peercheck.ts).
-// Dev: the peer is exactly the dev Electron binary (its cdhash, sealed into the dev helper's Info.plist at build time); the dev build
-// skips (2) and (3).
+// Dev: the peer is exactly the dev Electron binary (its cdhash, sealed into the dev helper's Info.plist at build time), and (2) and (3)
+// run too — but a dev peer that fails (2) is accepted WITHOUT the methods that use or ask for a grant and without window titles
+// (PeerRules.execScreenOutcome, Handshake.swift grantMethods; security review CC-SEC-2): the stock dev Electron is a binary any same-user
+// process can run, `ELECTRON_RUN_AS_NODE=1 … -e` included, and `npm run helper:probe` is exactly such a peer (it needs no grant). What
+// the screen cannot see in dev: the stock Electron runs whatever app folder it is given, and this checkout's build output is the same
+// user's to rewrite — so a dev helper holding Screen Recording lends it to this checkout's code; the manual checklist takes that grant
+// away when the checks are done.
 
 import Darwin
 import Foundation
@@ -35,6 +40,8 @@ struct PeerVerdict {
   let pid: pid_t
   let identifier: String?
   let mainExecutable: String?
+  /// What the exec screen found in an accepted dev peer's launch (nil: clean). Such a peer gets no grant method (Handshake.swift gate).
+  var execScreen: String? = nil
 }
 
 final class PeerVerifier: Sendable {
@@ -85,21 +92,39 @@ final class PeerVerifier: Sendable {
     guard status == errSecSuccess else {
       return refuse("requirement not met (\(status)) by \(info?.identifier ?? "unsigned code")", pid: pid, identifier: info?.identifier)
     }
-    if case .release = policy {
-      guard let args = CodeIdentity.procArgs(pid: pid) else {
-        return refuse("peer's launch arguments are unreadable", pid: pid, identifier: info?.identifier)
-      }
-      if let hit = PeerRules.screenExec(argv: args.argv, env: args.env) {
-        return refuse("peer was launched with \(hit)", pid: pid, identifier: info?.identifier)
-      }
-      // The arguments were read by pid: make sure that pid is still the process the token names (a token outlived by its process no
-      // longer resolves), so a reused pid cannot lend its clean arguments.
-      if case .failure = CodeIdentity.guest(of: token) {
-        return refuse("peer exited during the check", pid: pid, identifier: info?.identifier)
-      }
+    // The exec screen, in both builds: release refuses a hit, dev accepts it without the grant methods.
+    let finding: String?
+    if let args = CodeIdentity.procArgs(pid: pid) {
+      finding = PeerRules.screenExec(argv: args.argv, env: args.env)
+    } else {
+      finding = PeerRules.unreadableArguments
     }
-    log.info("accepted peer pid \(pid, privacy: .public) \(info?.identifier ?? "-", privacy: .public)")
-    return PeerVerdict(ok: true, reason: "ok", pid: pid, identifier: info?.identifier, mainExecutable: info?.mainExecutable)
+    var execScreen: String?
+    switch PeerRules.execScreenOutcome(build: build, finding: finding) {
+    case .refuse(let hit):
+      return refuse("peer was launched with \(hit)", pid: pid, identifier: info?.identifier)
+    case .withoutGrants(let hit):
+      execScreen = hit
+    case .clean:
+      execScreen = nil
+    }
+    // The arguments were read by pid: make sure that pid is still the process the token names (a token outlived by its process no
+    // longer resolves), so a reused pid cannot lend its clean arguments.
+    if case .failure = CodeIdentity.guest(of: token) {
+      return refuse("peer exited during the check", pid: pid, identifier: info?.identifier)
+    }
+    if let execScreen {
+      log.notice("accepted dev peer pid \(pid, privacy: .public) WITHOUT grant methods: launched with \(execScreen, privacy: .public)")
+    } else {
+      log.info("accepted peer pid \(pid, privacy: .public) \(info?.identifier ?? "-", privacy: .public)")
+    }
+    return PeerVerdict(ok: true, reason: "ok", pid: pid, identifier: info?.identifier, mainExecutable: info?.mainExecutable, execScreen: execScreen)
+  }
+
+  /// Which build's rule the exec screen follows.
+  private var build: Build {
+    if case .dev = policy { return .dev }
+    return .release
   }
 
   private func refuse(_ reason: String, pid: pid_t, identifier: String? = nil) -> PeerVerdict {

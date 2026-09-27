@@ -48,6 +48,22 @@ final class PeerRulesTests: XCTestCase {
     XCTAssertNil(PeerRules.screenExec(argv: ["--inspect"], env: []))
   }
 
+  /// The exec screen runs in both builds (security review CC-SEC-2): release refuses the peer, dev keeps it without the grant methods
+  /// (so `npm run helper:probe`, itself ELECTRON_RUN_AS_NODE, still reaches the methods that need no grant).
+  func testTheExecScreenRefusesInReleaseAndWithholdsGrantsInDev() {
+    XCTAssertEqual(PeerRules.execScreenOutcome(build: .release, finding: nil), .clean)
+    XCTAssertEqual(PeerRules.execScreenOutcome(build: .dev, finding: nil), .clean)
+    XCTAssertEqual(PeerRules.execScreenOutcome(build: .release, finding: "environment ELECTRON_RUN_AS_NODE"), .refuse("environment ELECTRON_RUN_AS_NODE"))
+    XCTAssertEqual(PeerRules.execScreenOutcome(build: .dev, finding: "argument -e"), .withoutGrants("argument -e"))
+    XCTAssertEqual(PeerRules.execScreenOutcome(build: .dev, finding: PeerRules.unreadableArguments), .withoutGrants(PeerRules.unreadableArguments))
+    // What the probe and the review's reproduction launch as: the dev Electron run as node.
+    let electron = "/Users/alex/muxcode/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+    let probe = PeerRules.screenExec(argv: [electron, "--import", "./tools/ts-aliases.mjs", "tools/computer-probe.ts"], env: ["ELECTRON_RUN_AS_NODE=1"])
+    XCTAssertEqual(probe, "environment ELECTRON_RUN_AS_NODE")
+    XCTAssertEqual(PeerRules.screenExec(argv: [electron, "-e", "require('net')"], env: []), "argument -e")
+    XCTAssertNil(PeerRules.screenExec(argv: [electron, "."], env: ["ELECTRON_RENDERER_URL=http://localhost:5173"]))   // `npm run dev`
+  }
+
   /// The debugger flags are screened as FAMILIES, not as a list of names: while the NodeCliInspect fuse is open, Electron 44 honours
   /// `--inspect-brk-node` (it breaks before MuxCode's own JS runs, so the app's single-instance lock never runs and the attacker's code
   /// connects to the helper as MuxCode main). Every sibling — Node's, Chromium's, written with one dash or with underscores — is refused.

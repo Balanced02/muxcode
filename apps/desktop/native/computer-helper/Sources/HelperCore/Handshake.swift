@@ -5,7 +5,8 @@
 // succeeds everything but quit is `bad_request`. A helper that is not its own responsible process — started directly by another
 // process instead of through LaunchServices, so macOS would charge its permissions to that process — refuses every method but hello
 // and quit; so does a helper inside another app's bundle, whose prompts macOS would show in that app's name (Placement.swift).
-// hello reports both (`responsibleSelf`, `standalone`) so main can say why.
+// hello reports both (`responsibleSelf`, `standalone`) so main can say why. A peer the exec screen flagged (only a dev helper accepts one,
+// PeerRules.execScreenOutcome) gets no method that uses or asks for a grant (`grantMethods`); hello reports that too (`peerScreen`).
 
 import Foundation
 
@@ -26,10 +27,50 @@ public let viewFeatures = [
 /// What a Phase B helper answers besides hello.
 public let phaseBFeatures = phaseAFeatures + viewFeatures
 
-/// hello.features for this build. The dev helper also has captureDisplayForTest, the owner's manual check of whether a capture shows
-/// MuxCode's content-protected overlays (TF 5.17, still open); a release helper never answers it, so the gate calls it unknown.
-public func helperFeatures(build: Build) -> [String] {
-  build == .dev ? phaseBFeatures + ["captureDisplayForTest"] : phaseBFeatures
+/// hello.features for this build. Only a dev helper built for the owner's content-protection check (`npm run helper:dev --
+/// --capture-test`, and only until the deadline sealed into it: CaptureTestOptIn) also has captureDisplayForTest — a capture of the
+/// whole display that leaves nothing out, TF 5.17's open question; the everyday dev helper and every release helper do not, so the gate
+/// calls it unknown (security review CC-SEC-2).
+public func helperFeatures(build: Build, captureTest: Bool = false) -> [String] {
+  build == .dev && captureTest ? phaseBFeatures + ["captureDisplayForTest"] : phaseBFeatures
+}
+
+/// The methods that use one of the helper's grants, or ask for one: a picture (Screen Recording), the Esc watch (Accessibility or Input
+/// Monitoring), the permission request itself (it raises the prompt), and the dev-only full-display capture. A peer the exec screen
+/// flagged (only a dev helper accepts one: PeerRules.execScreenOutcome) gets none of them, and `windows` answers it without titles.
+public let grantMethods: Set<String> = ["screenshot", "requestPermission", "keyWatch", "captureDisplayForTest"]
+
+public func screenedPeerMessage(_ finding: String) -> String {
+  "This connection was started with \(finding), so the helper lends it none of its permissions. Start MuxCode without it."
+}
+
+/// Whether `windows` may carry titles for this peer (Screen Recording and the policy are checked besides).
+public func windowTitlesAllowed(asked: Bool, execScreen: String?) -> Bool {
+  asked && execScreen == nil
+}
+
+/// captureDisplayForTest's opt-in (security review CC-SEC-2). The dev helper would otherwise lend any process running the dev Electron a
+/// picture of the whole screen once the owner granted it Screen Recording for the manual checks. So the method exists only in a dev
+/// helper built with `--capture-test`, which seals `MuxCaptureTestUntil` (epoch ms, an hour after the build) into its Info.plist; it
+/// answers ONE capture per launch, before that deadline, to a peer the exec screen passed. Anyone who can rebuild the dev helper can opt
+/// in again, which is why the checklist also takes the dev helper's grant away after the checks.
+public enum CaptureTestOptIn {
+  public static let infoKey = "MuxCaptureTestUntil"
+  public static let windowMs: Double = 3_600_000
+
+  /// The sealed deadline of a dev helper built for the check; nil for any other build, or a value that is not a positive number.
+  public static func deadline(infoValue: Any?, build: Build) -> Double? {
+    guard build == .dev, let n = infoValue as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue > 0 else { return nil }
+    return n.doubleValue
+  }
+
+  /// nil when the one capture may run now; else why not.
+  public static func refusal(deadline: Double?, nowMs: Double, used: Bool) -> String? {
+    guard let deadline else { return "This helper wasn't built for the capture test (npm run helper:dev -- --capture-test)." }
+    if nowMs >= deadline { return "This helper's capture test has expired; build it again for the check (npm run helper:dev -- --capture-test)." }
+    if used { return "This helper already took its one test capture; quit it to take another." }
+    return nil
+  }
 }
 
 public let wrongLaunchMessage =
@@ -54,8 +95,10 @@ public func checkHello(_ params: [String: Any], helperVersion: String, build: Bu
 }
 
 /// nil when `method` may run now; else the error to answer it with. `hello` and `quit` always pass: a verified MuxCode whose hello
-/// was refused (another version) must still be able to tell this helper to go, so the right one can start.
-public func gate(method: String, helloDone: Bool, responsibleSelf: Bool?, standalone: Bool = true, features: [String]) -> (HelperErrorCode, String)? {
+/// was refused (another version) must still be able to tell this helper to go, so the right one can start. `execScreen` is what the
+/// exec screen found in this peer's launch (a dev helper accepts such a peer): no grant method for it.
+public func gate(method: String, helloDone: Bool, responsibleSelf: Bool?, standalone: Bool = true, execScreen: String? = nil,
+                 features: [String]) -> (HelperErrorCode, String)? {
   if method == "hello" || method == "quit" { return nil }
   if method.isEmpty { return (.badRequest, "A request needs a method.") }
   if !helloDone { return (.badRequest, "Send hello first.") }
@@ -64,5 +107,6 @@ public func gate(method: String, helloDone: Bool, responsibleSelf: Bool?, standa
   // null means the private call is gone on this macOS: reported in hello, not refused (TF 5.17).
   if responsibleSelf == false { return (.notAuthorized, wrongLaunchMessage) }
   if !features.contains(method) { return (.unknownMethod, "This helper has no method \(method).") }
+  if let finding = execScreen, grantMethods.contains(method) { return (.notAuthorized, screenedPeerMessage(finding)) }
   return nil
 }

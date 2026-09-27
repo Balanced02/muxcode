@@ -102,6 +102,24 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertEqual(apps.components(separatedBy: "guard let enclosing = identified(").count - 1, 2, "both leave out an unidentified one")
   }
 
+  /// Security review CC-SEC-2: the dev helper screens its peer's launch too, the gate hears what the screen found, titles follow it,
+  /// hello reports it, and the full-display capture checks its one-shot opt-in before it captures.
+  func testTheExecScreenReachesTheGateInBothBuilds() throws {
+    let all = try sources()
+    func file(_ name: String) throws -> String { code(try XCTUnwrap(all.first { $0.path == "MuxCodeComputerHelper/\(name)" }).text) }
+    let peer = try file("Peer.swift")
+    XCTAssertFalse(peer.contains("if case .release = policy {"), "the exec screen must not be release-only")
+    XCTAssertTrue(peer.contains("switch PeerRules.execScreenOutcome(build: build, finding: finding) {"))
+    let server = try file("Server.swift")
+    XCTAssertTrue(server.contains("execScreen: connection.peer.execScreen, features: self.identity.features)"))
+    XCTAssertTrue(server.contains("let titles = windowTitlesAllowed(asked: w.titles, execScreen: connection.peer.execScreen)"))
+    XCTAssertTrue(server.contains("\"peerScreen\": connection.peer.execScreen"))
+    let optIn = try XCTUnwrap(server.range(of: "if let why = CaptureTestOptIn.refusal("))
+    let capture = try XCTUnwrap(server.range(of: "Capture.displayForTest("))
+    XCTAssertLessThan(optIn.lowerBound, capture.lowerBound)
+    XCTAssertTrue(try file("main.swift").contains("features: helperFeatures(build: build, captureTest: captureTest),"))
+  }
+
   func testAccessibilityIsNeverAskedFor() throws {
     let text = code(try XCTUnwrap(try sources().first { $0.path == "MuxCodeComputerHelper/Server.swift" }).text)
     XCTAssertTrue(text.contains("case .success(let permission) where permission.kind == .accessibility:"))

@@ -8,7 +8,8 @@
 // in Phase B the window watch, the Esc watch, the tcc poll and the overlay list (there is no input to let go of yet).
 //
 // Every method passes the gate first (Handshake.swift: hello first; a helper that is not its own responsible process, or that sits
-// inside another app's bundle, refuses all but hello and quit). The work of each lives in its own file: Displays, Apps, Windows, Capture (the only capture code), Keys (the only
+// inside another app's bundle, refuses all but hello and quit; a dev peer whose launch the exec screen flagged gets no grant method and
+// no window titles). The work of each lives in its own file: Displays, Apps, Windows, Capture (the only capture code), Keys (the only
 // event tap), Permissions (the only permission request).
 
 import CoreGraphics
@@ -26,6 +27,8 @@ struct HelperIdentity: Sendable {
   /// false when this bundle sits inside another app's bundle (Placement.swift): every method but hello and quit is refused.
   let standalone: Bool
   let features: [String]
+  /// A dev helper built with --capture-test: when its one captureDisplayForTest expires (epoch ms); nil otherwise (CaptureTestOptIn).
+  let captureTestDeadline: Double?
 }
 
 final class Server: @unchecked Sendable {
@@ -56,6 +59,8 @@ final class Server: @unchecked Sendable {
   private let windowWatch = WindowWatch()
   private let tccWatch = TccWatch()
   private let escapeWatch = EscapeWatch()
+  /// captureDisplayForTest answers once per launch (CaptureTestOptIn).
+  private var captureTestUsed = false
 
   init(identity: HelperIdentity, directory: String, verifier: PeerVerifier, policy: Policy?) {
     self.identity = identity
@@ -187,7 +192,7 @@ final class Server: @unchecked Sendable {
       guard self.controller === connection else { return }
       if let (code, message) = gate(method: request.method, helloDone: connection.helloDone,
                                     responsibleSelf: self.identity.responsibleSelf, standalone: self.identity.standalone,
-                                    features: self.identity.features) {
+                                    execScreen: connection.peer.execScreen, features: self.identity.features) {
         connection.send(errorResponse(id: request.id, code: code, message: message))
         return
       }
@@ -209,6 +214,8 @@ final class Server: @unchecked Sendable {
           "responsibleSelf": self.identity.responsibleSelf.map { $0 as Any } ?? NSNull(),
           "standalone": self.identity.standalone,
           "features": self.identity.features,
+          // What the exec screen found in this peer's launch (a dev helper accepts such a peer without its grant methods); null: clean.
+          "peerScreen": connection.peer.execScreen.map { $0 as Any } ?? NSNull(),
         ]))
       case "ping":
         connection.send(okResponse(id: request.id))
@@ -257,12 +264,14 @@ final class Server: @unchecked Sendable {
       case .failure(let failure):
         connection.send(errorResponse(id: id, failure: failure))
       case .success(let w):
-        // Titles are what Screen Recording guards; without the sealed policy the helper cannot tell whose titles it may show.
-        if w.titles && policy == nil {
+        // Titles are what Screen Recording guards: never for a peer the exec screen flagged (a dev peer), and without the sealed policy
+        // the helper cannot tell whose titles it may show.
+        let titles = windowTitlesAllowed(asked: w.titles, execScreen: connection.peer.execScreen)
+        if titles && policy == nil {
           connection.send(errorResponse(id: id, code: .internalError, message: Policy.missingMessage))
           return
         }
-        let scope = windowScope(w.scope, titles: w.titles && Preflight.screenRecordingGranted(), connection: connection)
+        let scope = windowScope(w.scope, titles: titles && Preflight.screenRecordingGranted(), connection: connection)
         connection.send(okResponse(id: id, list: Windows.list(scope)))
       }
     case "watch":
@@ -341,10 +350,18 @@ final class Server: @unchecked Sendable {
       }
     #if MUX_DEV
     case "captureDisplayForTest":
+      // The gate let it through only for a helper built with --capture-test and a peer the exec screen passed; one per launch, and
+      // only before the deadline sealed into the build (CaptureTestOptIn).
       guard let displayId = jsonUInt32(p["displayId"]) else {
         connection.send(errorResponse(id: id, code: .badRequest, message: "captureDisplayForTest needs a displayId."))
         return
       }
+      if let why = CaptureTestOptIn.refusal(deadline: identity.captureTestDeadline, nowMs: Date().timeIntervalSince1970 * 1000,
+                                           used: captureTestUsed) {
+        connection.send(errorResponse(id: id, code: .notAuthorized, message: why))
+        return
+      }
+      captureTestUsed = true
       Capture.displayForTest(displayId: displayId) { result in connection.send(Self.response(id, result)) }
     #endif
     default:

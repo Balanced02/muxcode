@@ -475,8 +475,15 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
     `-DMUX_DEV`, pinned to this checkout's dev Electron by cdhash (`MuxDevPeerCDHash` in its sealed Info.plist), and signed by the
     script itself, inside-out, with the identity `build/identity.cjs` picks. **Rebuild it after every Electron update** (the cdhash
     changes; the helper then refuses the new binary and main says so). It is a separate TCC identity: its grants never touch the
-    release helper's.
-  - `npm run test:helper`: `swift test` (69 tests since the never list reached the apps inside never-listed apps). Not part of `npm test`: CI stays Node-only and
+    release helper's. It screens its peer's launch like the release helper, but keeps a peer that fails the screen without its grant
+    methods (`screenshot`, `requestPermission`, `keyWatch`) and window titles, so `helper:probe` (run as node) still works (CC-SEC-2).
+    Signed with a Developer ID, its designated requirement is identifier + team, so a Screen Recording grant it gets survives every
+    rebuild: **take it away when the manual checks are done** (the checklist's last step).
+  - `npm run helper:dev -- --capture-test`: the same, plus `captureDisplayForTest` for the checklist's B3.3 — one full-display capture
+    per launch, for an hour after the build (`MuxCaptureTestUntil`, sealed by `build/helper-dev-keys.cjs`). Build it again without the
+    flag when the check is done. The root script passes arguments through (`npm run helper:dev -w apps/desktop --`); `--capture-test`
+    without `--dev` is refused before anything is built.
+  - `npm run test:helper`: `swift test` (73 tests since the dev helper screened its peers too). Not part of `npm test`: CI stays Node-only and
     never needs Swift or TCC.
     The policy test runs `node --import ./tools/ts-aliases.mjs scripts/gen-computer-policy.ts` to compare the Swift reading of the
     sealed never list with the TypeScript one (skipped when `node` is not on PATH); another reads `src/main/computer/wire.ts` to keep

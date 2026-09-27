@@ -50,6 +50,10 @@ export interface HelloResult {
   /** false when the helper's bundle sits inside another app's bundle: macOS attributes such an app's permission prompts to the outer
    *  app (TF 5.17, 2026-09-27), so the helper refuses everything but hello and quit, and main stops. Absent from an older helper. */
   standalone?: boolean;
+  /** What the helper's exec screen found in this connection's launch (e.g. "environment ELECTRON_RUN_AS_NODE"), null when clean. Only
+   *  a dev helper accepts such a peer, and answers it no method that uses or asks for a grant (`screenshot`, `requestPermission`,
+   *  `keyWatch`, `captureDisplayForTest`: `not_authorized`) and `windows` without titles (CC-SEC-2). Absent from an older helper. */
+  peerScreen?: string | null;
 }
 
 export interface HelperStatus {
@@ -115,6 +119,7 @@ export interface HelperMethods {
    * without either, `available` is false and nothing is asked for — the owner stops with the Stop bar or the menu-bar item instead.
    */
   keyWatch: [{ escape: boolean }, { available: boolean }];
+  /** Dev helpers built with `--capture-test` only: one full-display PNG per launch, within an hour of the build (CC-SEC-2). */
   captureDisplayForTest: [{ displayId: number }, { data: string }];
 }
 export type HelperMethod = keyof HelperMethods;

@@ -16,7 +16,7 @@
 // titles asked for without the grant), setOverlays and its overlayCheck event, watch/unwatch and its windows event, stop — and prints
 // counts and shapes only: no app name, bundle id, window title or path, so the output is safe to paste into a public issue. It NEVER
 // calls screenshot, requestPermission or keyWatch: those are the owner's steps at the Mac (plan §8.4), and the last two could raise
-// a macOS prompt.
+// a macOS prompt. (Run as node, it could not have them anyway: the dev helper's exec screen withholds every grant method from it.)
 
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
@@ -54,7 +54,10 @@ if (state.phase !== 'ready' || !state.hello) {
   process.exit(1);
 }
 const hello = state.hello;
-report.hello = { build: hello.build, helperVersion: hello.helperVersion, responsibleSelf: hello.responsibleSelf, features: hello.features };
+// peerScreen: the probe runs as node (ELECTRON_RUN_AS_NODE), so the dev helper names that and lends it none of its permissions — no
+// screenshot, requestPermission, keyWatch or window titles for this peer, whatever the dev helper holds (CC-SEC-2).
+report.hello = { build: hello.build, helperVersion: hello.helperVersion, responsibleSelf: hello.responsibleSelf, features: hello.features,
+  peerScreen: hello.peerScreen ?? null };
 report.parentPid = Number(execFileSync('/bin/ps', ['-o', 'ppid=', '-p', String(hello.pid)], { encoding: 'utf8' }).trim());
 // `open` hands the helper its own env (TF 5.17): names only, of anything the §0 rule 3 recipe drops, that reached the helper.
 const helperEnv = execFileSync('/bin/ps', ['eww', '-o', 'command=', '-p', String(hello.pid)], { encoding: 'utf8' });

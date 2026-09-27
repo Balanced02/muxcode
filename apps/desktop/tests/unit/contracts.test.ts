@@ -1235,7 +1235,7 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
     // The wire (schema v1).
     expectTypeOf<typeof HelperWire.HELPER_PROTOCOL>().toEqualTypeOf<1>();
     expectTypeOf<HelperWire.HelloResult>().toEqualTypeOf<{ protocol: number; helperVersion: string; build: 'release' | 'dev'; pid: number;
-      bundlePath: string; responsibleSelf: boolean | null; features: string[]; standalone?: boolean }>();
+      bundlePath: string; responsibleSelf: boolean | null; features: string[]; standalone?: boolean; peerScreen?: string | null }>();
     expectTypeOf<HelperWire.HelperStatus>().toEqualTypeOf<{ screenRecording: SharedComputer.TccState; accessibility: SharedComputer.TccState;
       secureInput: boolean; fuses: SharedComputer.FuseState; peerRefusals: number }>();
     expectTypeOf<HelperWire.HelperRequest>().toEqualTypeOf<{ id: number; m: string; p?: Record<string, unknown> }>();

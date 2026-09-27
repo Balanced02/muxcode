@@ -4,7 +4,8 @@
 // certificate leaf[subject.OU] = "<the helper's own team>"`, evaluated on the peer's AUDIT TOKEN (not its pid), plus an exec-time
 // screen of the peer's argv and env, plus (at hello) MuxCode's version being the helper's own. No path rule: the helper lives in
 // ~/Applications, not inside MuxCode.app (Placement.swift, Peer.swift say why). Dev: the cdhash of the dev Electron binary, written into
-// the dev helper's sealed Info.plist at build time. MuxCode main checks the helper the same way through muxcode-peercheck: identifier
+// the dev helper's sealed Info.plist at build time; the same exec screen runs, and a dev peer that fails it gets no method that uses
+// or asks for a grant (execScreenOutcome). MuxCode main checks the helper the same way through muxcode-peercheck: identifier
 // "app.muxcode.computer[.dev]" and the same team — and, for the installed helper, the path and cdhash it verified.
 //
 // The team is never written anywhere: both sides read their own at runtime and compare.
@@ -77,6 +78,25 @@ public enum PeerRules {
     let name = arg.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? arg
     let bare = name.drop { $0 == "-" }
     return bare.isEmpty ? nil : bare.lowercased().replacingOccurrences(of: "_", with: "-")
+  }
+
+  /// What the exec screen found when a peer's arguments could not be read at all: treated like a hit.
+  public static let unreadableArguments = "unreadable launch arguments"
+
+  /// What the exec screen's finding (screenExec, or unreadableArguments) does to a peer that met the code requirement. Release: refused
+  /// outright — MuxCode's own signed binary run as a puppet. Dev: accepted WITHOUT the grant methods (grantMethods, Handshake.swift), and
+  /// with no window titles (security review CC-SEC-2): the dev requirement is only the cdhash of the stock dev Electron, which any
+  /// same-user process can run, and `npm run helper:probe` itself is `ELECTRON_RUN_AS_NODE=1 electron …`, so the dev helper still
+  /// answers such a peer the methods that need no grant, and nothing that uses or asks for one.
+  public enum ExecScreenOutcome: Equatable, Sendable {
+    case clean
+    case refuse(String)
+    case withoutGrants(String)
+  }
+
+  public static func execScreenOutcome(build: Build, finding: String?) -> ExecScreenOutcome {
+    guard let finding else { return .clean }
+    return build == .release ? .refuse(finding) : .withoutGrants(finding)
   }
 
   /// The first argv or env entry that disqualifies a peer, described without its value; nil when it is clean. argv[0] is the path.

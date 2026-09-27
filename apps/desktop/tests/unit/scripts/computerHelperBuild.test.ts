@@ -2,7 +2,8 @@
 // `npm run dist`; here, the assertions sign.cjs makes (the hardened runtime a --deep pass would strip without failing verification,
 // TF 5.17; a designated requirement that keeps a grant across updates; the payload's manifest and its round trip), that the helper app
 // is packaged as a payload and never copied into Contents/Helpers (TCC names the outer app of a nested one, TF 5.17), the policy the
-// build seals into the helper, and the MUXCODE_SKIP_HELPER switch.
+// build seals into the helper, the dev helper's extra keys (its one peer, and the capture test's opt-in), and the MUXCODE_SKIP_HELPER
+// switch.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -127,6 +128,42 @@ describe('the policy sealed into the helper', () => {
   it('is exactly @shared/computer’s never list and combos', () => {
     const out = execFileSync(process.execPath, ['--import', './tools/ts-aliases.mjs', 'scripts/gen-computer-policy.ts'], { cwd: desktop, encoding: 'utf8' });
     expect(JSON.parse(out)).toEqual(computerPolicyDocument());
+  });
+});
+
+const devKeys = require(path.join(desktop, 'build/helper-dev-keys.cjs')) as {
+  CAPTURE_TEST_WINDOW_MS: number;
+  devPlistKeys: (o: { cdhash: string; captureTest: boolean; now: number }) => string;
+  helperBuildArgs: (argv: string[]) => { dev: boolean; captureTest: boolean } | { error: string };
+};
+
+describe('the dev helper’s sealed keys: its one peer, and the capture test only when asked for (security review CC-SEC-2)', () => {
+  const cdhash = 'ab'.repeat(20);
+  const now = 1_790_000_000_000;
+
+  it('the everyday dev helper carries no capture test: captureDisplayForTest does not exist in it', () => {
+    const keys = devKeys.devPlistKeys({ cdhash, captureTest: false, now });
+    expect(keys).toBe(`  <key>MuxDevPeerCDHash</key><string>${cdhash}</string>\n`);
+    expect(keys).not.toContain('MuxCaptureTestUntil');
+    expect(devKeys.helperBuildArgs(['--dev'])).toEqual({ dev: true, captureTest: false });
+  });
+
+  it('--capture-test seals a deadline an hour out, as an integer the helper reads as a number', () => {
+    expect(devKeys.CAPTURE_TEST_WINDOW_MS).toBe(3_600_000);
+    const keys = devKeys.devPlistKeys({ cdhash, captureTest: true, now });
+    expect(keys).toContain(`<key>MuxCaptureTestUntil</key><integer>${now + 3_600_000}</integer>`);
+    expect(devKeys.helperBuildArgs(['--dev', '--capture-test'])).toEqual({ dev: true, captureTest: true });
+    expect(() => devKeys.devPlistKeys({ cdhash: 'nope', captureTest: false, now })).toThrow(/not a cdhash/);
+  });
+
+  it('--capture-test without --dev is refused before anything is built (a release helper never has the method)', () => {
+    expect(devKeys.helperBuildArgs(['--capture-test'])).toMatchObject({ error: expect.stringMatching(/dev helper only/) });
+    const r = spawnSync(process.execPath, ['scripts/build-computer-helper.mjs', '--capture-test'], {
+      cwd: desktop, encoding: 'utf8', env: { ...process.env, MUXCODE_SKIP_HELPER: '1' },   // refused before the skip is even read
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/--capture-test is for the dev helper only/);
+    expect(r.stdout).not.toMatch(/Compiling|Building/);
   });
 });
 

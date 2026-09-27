@@ -3,9 +3,10 @@
 // it could drive the helper as MuxCode itself. So while a release helper is connected, main looks at `inspector.url()` once a second;
 // if a debugger has been opened, main drops the helper, turns computer control off until MuxCode restarts, and says why.
 //
-// Release helpers only. The dev helper already accepts anything running the dev Electron binary, and the E2E harness drives the app
-// through that very inspector (Playwright's _electron), so watching there would only switch the fake off. Once the fuse task closes
-// NodeCliInspect (and the SIGUSR1 path with it), this watch never fires and stays harmless.
+// Release helpers only. The dev helper accepts any process running the stock dev Electron binary (the exec screen only withholds its
+// grant methods from one launched as node, with -e or a debugger flag: CC-SEC-2), and the E2E harness drives the app through that very
+// inspector (Playwright's _electron), so watching there would only switch the fake off. Once the fuse task closes NodeCliInspect (and
+// the SIGUSR1 path with it), this watch never fires and stays harmless.
 
 import inspector from 'node:inspector';
 

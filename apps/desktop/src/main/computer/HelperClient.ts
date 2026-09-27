@@ -352,6 +352,10 @@ export class HelperClient extends EventEmitter {
       return { ok: false, message: HELPER_DID_NOT_START_MESSAGE, fatal: false };
     }
     this.hello = hello;
+    // Only a dev helper accepts a peer whose launch its exec screen flagged, and then lends it none of its permissions (CC-SEC-2).
+    if (typeof hello.peerScreen === 'string') {
+      this.log(`this MuxCode was started with ${hello.peerScreen}, so the helper lends it none of its permissions`);
+    }
     return { ok: true };
   }
 
