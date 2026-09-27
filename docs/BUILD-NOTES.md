@@ -476,7 +476,7 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
     script itself, inside-out, with the identity `build/identity.cjs` picks. **Rebuild it after every Electron update** (the cdhash
     changes; the helper then refuses the new binary and main says so). It is a separate TCC identity: its grants never touch the
     release helper's.
-  - `npm run test:helper`: `swift test` (66 tests since the helper moved to ~/Applications). Not part of `npm test`: CI stays Node-only and
+  - `npm run test:helper`: `swift test` (69 tests since the never list reached the apps inside never-listed apps). Not part of `npm test`: CI stays Node-only and
     never needs Swift or TCC.
     The policy test runs `node --import ./tools/ts-aliases.mjs scripts/gen-computer-policy.ts` to compare the Swift reading of the
     sealed never list with the TypeScript one (skipped when `node` is not on PATH); another reads `src/main/computer/wire.ts` to keep

@@ -10,6 +10,12 @@
 // the helper reads another app's bundle itself (its Info.plist, its signature on disk, its icon file) only when it is installed in
 // a standard place; elsewhere it answers from LaunchServices and the running process alone (no category, the generic icon). A
 // running app's signature comes from its running code, the path the peer check has always used (TF 5.17).
+//
+// Every app is reported with `enclosing`: the bundle ids of the app bundles around it, outermost first (an app inside a never-listed
+// app's bundle is never-listed too: Passwords' menu bar extra, a password manager's login items; security review CC-SEC-1). An app
+// around it is identified from the running apps, else from its Info.plist where that is read without a prompt; a nested app whose
+// surrounding app cannot be identified is left out of `apps`, `resolveApp` answers `not_found` for it, and Windows and Capture never
+// list or draw it (fail closed).
 
 import AppKit
 import CodeIdentity
@@ -23,6 +29,8 @@ enum Apps {
   static func list() -> [[String: Any]] {
     NSWorkspace.shared.runningApplications.compactMap { app -> [String: Any]? in
       guard app.activationPolicy == .regular, let bundleId = app.bundleIdentifier, !app.isTerminated else { return nil }
+      // Inside an app the helper cannot identify (or with no bundle to place): not offered.
+      guard let enclosing = identified(app.bundleURL.map(enclosing(bundleURL:)) ?? [nil]) else { return nil }
       let signature = CodeIdentity.guest(pid: app.processIdentifier).map(CodeIdentity.signature(of:)) ?? .unsigned
       return [
         "pid": Int(app.processIdentifier),
@@ -36,6 +44,7 @@ enum Apps {
         "active": app.isActive,
         "hidden": app.isHidden,
         "bundlePath": app.bundleURL?.path ?? "",
+        "enclosing": enclosing,
       ]
     }
   }
@@ -47,6 +56,11 @@ enum Apps {
     let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)
     guard let url = installed ?? running.first?.bundleURL else {
       return .failure(HelperFailure(.notFound, "No app with bundle id \(bundleId) is installed or running."))
+    }
+    // The apps around the copy whose identity is reported (the running one when there is one), and every other running copy's.
+    let around = ([running.first?.bundleURL ?? url] + running.dropFirst().compactMap(\.bundleURL)).flatMap(enclosing(bundleURL:))
+    guard let enclosing = identified(around) else {
+      return .failure(HelperFailure(.notFound, "\(bundleId) sits inside an app the helper can't identify."))
     }
     let bundle = readable(url) ? Bundle(url: url) : nil
     let signature: AppSignature
@@ -69,7 +83,40 @@ enum Apps {
       "running": !running.isEmpty,
       "pids": running.map { Int($0.processIdentifier) },
       "regular": regular(running: running, bundleURL: url).map { $0 as Any } ?? NSNull(),
+      "enclosing": enclosing,
     ])
+  }
+
+  /// The bundle ids of the app bundles around the bundle at `bundleURL`, outermost first ([] for an app of its own); nil for one the
+  /// helper could not identify. Links are resolved only where resolving reads nothing a folder prompt guards.
+  static func enclosing(bundleURL: URL) -> [String?] {
+    let path = readable(bundleURL) ? bundleURL.resolvingSymlinksInPath().path : bundleURL.standardizedFileURL.path
+    return Placement.enclosingAppPaths(inPath: path).map(bundleId(ofAppAt:))
+  }
+
+  /// `enclosing(bundleURL:)` of a running process; `[nil]` when it has no bundle to place (it cannot be told apart, so it is refused).
+  static func enclosing(pid: pid_t) -> [String?] {
+    guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return [nil] }
+    return enclosing(bundleURL: url)
+  }
+
+  /// The ids when every one is known; nil when any app around is unidentified.
+  static func identified(_ ids: [String?]) -> [String]? {
+    ids.contains { $0 == nil } ? nil : ids.compactMap { $0 }
+  }
+
+  /// The bundle id of the app bundle at `path`: from a running copy of it (LaunchServices; nothing is read), else from its Info.plist
+  /// where that is read without a prompt; nil otherwise.
+  static func bundleId(ofAppAt path: String) -> String? {
+    let target = URL(fileURLWithPath: path).standardizedFileURL.path
+    if let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleURL?.standardizedFileURL.path == target }),
+       let id = app.bundleIdentifier, !id.isEmpty {
+      return id
+    }
+    let url = URL(fileURLWithPath: target)
+    guard readable(url), let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+          let id = info["CFBundleIdentifier"] as? String, !id.isEmpty else { return nil }
+    return id
   }
 
   /// Whether the app has a Dock presence, the only kind main lets Claude ask for (menu bar extras, agents and the system's prompt hosts

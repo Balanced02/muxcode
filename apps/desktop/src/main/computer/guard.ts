@@ -6,8 +6,9 @@
 //   1. feature   computer control on, set up, the helper ready and new enough, Screen Recording for the screen tools
 //   2. mode      plan mode allows looking only
 //   3. lock      click and type need the one-session lock (viewing never holds it, owner decision 5)
-//   4. never     a never-listed app is refused at every mode, rule and grant, and no card is ever shown for it; so is an app with no
-//                Dock presence (a menu bar extra, an agent, a prompt host: LSUIElement, LSBackgroundOnly, running as an accessory)
+//   4. never     a never-listed app — or one inside a never-listed app's bundle — is refused at every mode, rule and grant, and no
+//                card is ever shown for it; so is an app with no Dock presence (a menu bar extra, an agent, a prompt host:
+//                LSUIElement, LSBackgroundOnly, running as an accessory)
 //   5. ceiling   the DEFAULT ceiling (browsers see, terminals/IDEs click) caps a card and a session without a rule or bypass mode; a
 //                standing rule or bypass mode lifts it (owner decision 1)
 //   6. grant     the session's grant, else a standing rule, else bypass mode, else NOT_ALLOWED / LEVEL_TOO_LOW (or the card, for
@@ -88,8 +89,9 @@ export function checkCall(tool: ComputerToolName, f: FeatureFacts, asked?: Compu
 /**
  * An app as the helper reports it, with what the guard needs to know about it. `regular` is false for an app with no Dock presence
  * (resolveApp reads it from the running app, else from its Info.plist); undefined or null when unknown (every app `apps` lists is regular).
+ * `enclosing`: the bundle ids of the apps its bundle sits inside, outermost first — an app inside a never-listed one is never-listed.
  */
-export interface TargetApp { ref: AppRef; category: string | null; signed: boolean; regular?: boolean | null }
+export interface TargetApp { ref: AppRef; category: string | null; signed: boolean; regular?: boolean | null; enclosing?: readonly string[] }
 
 export interface AppFacts {
   app: TargetApp;
@@ -108,7 +110,8 @@ export type GrantDecision =
 
 /** Steps 4 and 5 for any use of an app: never, then (for a level a card would have to offer) the default ceiling. */
 export function checkApp(app: TargetApp, ownerNever: ReadonlySet<string>): { policy: AppPolicy } | GuardRefusal {
-  const policy = appPolicy(app.ref.bundleId, app.category, ownerNever);
+  // An app inside a never-listed app's bundle (a password manager's menu bar extra or login item) is never-listed with it (CC-SEC-1).
+  const policy = appPolicy(app.ref.bundleId, app.category, ownerNever, app.enclosing);
   if (policy.never) return refuse('APP_NEVER', appNever(app.ref.name, policy.never), { never: policy.never });
   // What list_apps shows is what Claude may ask for: the system's prompt hosts and menu bar extras live behind it (security review).
   if (app.regular === false) return refuse('APP_BACKGROUND', appBackground(app.ref.name));

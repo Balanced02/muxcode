@@ -229,6 +229,54 @@ describe('the never list reaches the system prompts, and no background app is of
   });
 });
 
+describe('an app inside a never-listed app\'s bundle is never-listed too (security review CC-SEC-1)', () => {
+  // A password manager ships helpers under bundle ids of their own: an autofill app or a menu bar extra in its Contents/Library/LoginItems.
+  // Before the fix only the helper's own bundle id was checked, so bypass mode granted it with no card and a screenshot could carry it.
+  const QUICKFILL = { bundleId: 'com.example.quickfill', name: 'QuickFill', teamId: 'ABCDE12399', signed: true, platform: false, regular: true,
+    enclosing: ['com.bitwarden.desktop'] };
+  const VAULT_MINI = { bundleId: 'org.example.vaultmini', name: 'Vault Mini', teamId: 'ABCDE12398', pid: 4200, signed: true, platform: false,
+    enclosing: ['org.example.vault'] };
+  const VAULT_WINDOW = { id: 310, bundleId: 'org.example.vaultmini', frame: { x: 900, y: 40, w: 360, h: 480 }, displayId: 1, title: 'Saved logins' };
+
+  it('bypass mode grants no app inside a password manager, shows no card, and list_apps says it is never available', async () => {
+    h.setWorld({ ...WORLD, installed: [QUICKFILL], apps: [...APPS, { ...QUICKFILL, pid: 4201 }] });
+    const { s } = await make();
+    const { c, cards } = ctx({ mode: 'bypassPermissions' });
+    expect(textOf(await s.call(c, 'request_access', { app: 'com.example.quickfill', level: 'see', reason: 'r' }))).toBe(appNever('QuickFill', 'passwords'));
+    expect(textOf(await s.call(c, 'screenshot', { app: 'QuickFill' }))).toBe(appNever('QuickFill', 'passwords'));
+    expect(cards).toEqual([]);
+    expect(s.sessionState('c1').grants).toEqual([]);
+    expect(h.requests('screenshot')).toEqual([]);
+    expect(textOf(await s.call(c, 'list_apps', {}))).toContain('QuickFill (com.example.quickfill) — never available (password manager or keychain)');
+    expect(s.auditLog(10).find((e) => e.app?.bundleId === 'com.example.quickfill')).toMatchObject({ outcome: 'refused', detail: 'APP_NEVER' });
+  });
+
+  it('a never entry the owner adds for an app takes back a grant for an app inside it, and nothing inside it is offered again', async () => {
+    h.setWorld({ ...WORLD, apps: [...APPS, VAULT_MINI], windows: [...WINDOWS, VAULT_WINDOW] });
+    const { s } = await make();
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Vault Mini', level: 'see', reason: 'r' }))).toBe('Allowed: Vault Mini — see for this session.');
+    expect(textOf(await s.call(c, 'screenshot', {}))).toMatch(/^Screenshot 1 of Vault Mini/);
+    s.setRule({ bundleId: 'org.example.vault', teamId: 'ABCDE12398', name: 'Vault', signed: true, platform: false }, { mode: 'never' });
+    expect(s.sessionState('c1').grants).toEqual([]);
+    expect(textOf(await s.call(c, 'screenshot', {}))).toBe(NOTHING_ALLOWED);
+    expect(textOf(await s.call(ctx({ mode: 'bypassPermissions' }).c, 'request_access', { app: 'Vault Mini', level: 'see', reason: 'r' })))
+      .toBe(appNever('Vault Mini', 'owner'));
+    expect(h.requests('screenshot')).toHaveLength(1);
+  });
+
+  it('an app inside an app the helper could not identify is not offered at all', async () => {
+    h.setWorld({ ...WORLD, apps: [...APPS, { ...VAULT_MINI, enclosing: [null] }], installed: [{ ...QUICKFILL, enclosing: [null] }] });
+    const { s } = await make();
+    const { c, cards } = ctx({ mode: 'bypassPermissions' });
+    expect(textOf(await s.call(c, 'list_apps', {}))).not.toContain('Vault Mini');
+    expect(textOf(await s.call(c, 'request_access', { app: 'Vault Mini', level: 'see', reason: 'r' }))).toBe(appNotRunning('Vault Mini'));
+    expect(textOf(await s.call(c, 'request_access', { app: 'com.example.quickfill', level: 'see', reason: 'r' }))).toBe(appNotRunning('com.example.quickfill'));
+    expect(cards).toEqual([]);
+    expect(s.sessionState('c1').grants).toEqual([]);
+  });
+});
+
 describe('an app is its bundle id AND its signer, all the way to the helper (security review)', () => {
   // Claude copies an app, sets its bundle id to Messages', renames it "Build Preview", re-signs it and opens it; the owner allows
   // "Build Preview". Before the fix the grant sent the helper only the bundle id, so the real Messages' windows were listed and captured.

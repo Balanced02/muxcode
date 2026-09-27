@@ -90,6 +90,18 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(text.contains("eventsOfInterest: CGEventMask(1) << CGEventMask(CGEventType.keyDown.rawValue)"))
   }
 
+  /// Every listing and every capture leaves out a process inside a never-listed app's bundle (security review CC-SEC-1), and `apps`
+  /// and `resolveApp` name the apps around each app for main.
+  func testListingsAndCapturesLeaveOutAppsInsideNeverListedApps() throws {
+    let all = try sources()
+    func file(_ name: String) throws -> String { code(try XCTUnwrap(all.first { $0.path == "MuxCodeComputerHelper/\(name)" }).text) }
+    XCTAssertTrue(try file("Capture.swift").contains("&& policy.enclosingReason(Apps.enclosing(pid: app.processID)) == nil"))
+    XCTAssertTrue(try file("Windows.swift").contains("scope.policy?.enclosingReason(Apps.enclosing(pid: pid)) != nil"))
+    let apps = try file("Apps.swift")
+    XCTAssertEqual(apps.components(separatedBy: "\"enclosing\": enclosing,").count - 1, 2, "apps and resolveApp both report enclosing")
+    XCTAssertEqual(apps.components(separatedBy: "guard let enclosing = identified(").count - 1, 2, "both leave out an unidentified one")
+  }
+
   func testAccessibilityIsNeverAskedFor() throws {
     let text = code(try XCTUnwrap(try sources().first { $0.path == "MuxCodeComputerHelper/Server.swift" }).text)
     XCTAssertTrue(text.contains("case .success(let permission) where permission.kind == .accessibility:"))

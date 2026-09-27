@@ -22,6 +22,18 @@ final class PlacementTests: XCTestCase {
     XCTAssertEqual(Placement.enclosingApp(ofBundleAt: "/Volumes/X/Outer.APP/Contents/Inner.app/Contents/Helpers/H.app"), "/Volumes/X/Outer.APP")
   }
 
+  /// Other apps' bundles too (security review CC-SEC-1): every app around a bundle, outermost first, from the path alone — so an app
+  /// inside a never-listed app's bundle can be never-listed with it.
+  func testEveryAppAroundABundleOutermostFirst() {
+    XCTAssertEqual(Placement.enclosingAppPaths(inPath: "/System/Applications/Passwords.app/Contents/Library/LoginItems/PasswordsMenuBarExtra.app"),
+                   ["/System/Applications/Passwords.app"])
+    XCTAssertEqual(Placement.enclosingAppPaths(inPath: "/Volumes/X/Outer.APP/Contents/Inner.app/Contents/Helpers/H.app"),
+                   ["/Volumes/X/Outer.APP", "/Volumes/X/Outer.APP/Contents/Inner.app"])
+    XCTAssertEqual(Placement.enclosingAppPaths(inPath: "/Applications/Preview.app"), [])
+    XCTAssertEqual(Placement.enclosingAppPaths(inPath: "/Users/alex/.app/H.app"), [])
+    XCTAssertEqual(Placement.enclosingAppPaths(inPath: "/Applications/A.app/Contents/../Contents/Helpers/B.app"), ["/Applications/A.app"])
+  }
+
   func testAFolderNamedLikeAnAppSuffixAloneIsNotAnApp() {
     XCTAssertTrue(Placement.isStandalone(bundlePath: "/Users/alex/.app/H.app"))
     XCTAssertTrue(Placement.isStandalone(bundlePath: "/Users/alex/myapp/H.app"))

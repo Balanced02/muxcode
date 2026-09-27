@@ -61,6 +61,19 @@ final class PolicyTests: XCTestCase {
     XCTAssertEqual(hit.reason, "systemUi")
   }
 
+  /// An app inside a never-listed app's bundle is never-listed with it, and one inside an app the helper could not identify is refused
+  /// (security review CC-SEC-1: Passwords' menu bar extra, com.apple.Passwords.MenuBarExtra, lives inside Passwords.app).
+  func testAnAppInsideANeverListedAppIsNeverListed() throws {
+    let p = try policy(fixture)
+    XCTAssertEqual(p.enclosingReason(["com.apple.Passwords"]), "passwords")
+    XCTAssertEqual(p.enclosingReason(["com.example.outer", "com.1password.1password"]), "passwords")
+    XCTAssertEqual(p.enclosingReason(["app.muxcode"]), "muxcode")
+    XCTAssertEqual(p.enclosingReason([nil]), Policy.unidentifiedEnclosing)
+    XCTAssertEqual(p.enclosingReason(["com.apple.dt.Xcode", nil]), Policy.unidentifiedEnclosing)
+    XCTAssertNil(p.enclosingReason([]))
+    XCTAssertNil(p.enclosingReason(["com.apple.dt.Xcode"]))   // Instruments inside Xcode is Instruments
+  }
+
   func testCapitalsInTheDocumentStillMatch() throws {
     let p = try policy(fixture.replacingOccurrences(of: "com.apple.dock", with: "com.apple.Dock")
       .replacingOccurrences(of: "\"com.anthropic.\"", with: "\"com.Anthropic.\""))

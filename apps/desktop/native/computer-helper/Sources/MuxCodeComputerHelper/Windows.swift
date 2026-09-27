@@ -3,9 +3,9 @@
 // the grant is there and the helper's policy loaded.
 //
 // Never in the list, whatever main asks for: MuxCode's own windows (the peer's pid, and the overlay windows main last named with
-// setOverlays), the helper's own (it has none), any app the sealed policy never-lists, and any process whose signer is not the one main
-// named for its bundle id (an impostor using a granted app's bundle id, or the real app behind a grant for an impostor). Claude cannot be
-// told about what it may not see.
+// setOverlays), the helper's own (it has none), any app the sealed policy never-lists or whose bundle sits inside a never-listed (or an
+// unidentified) app's bundle, and any process whose signer is not the one main named for its bundle id (an impostor using a granted
+// app's bundle id, or the real app behind a grant for an impostor). Claude cannot be told about what it may not see.
 
 import AppKit
 import CodeIdentity
@@ -35,6 +35,7 @@ enum Windows {
     let me = getpid()
     var owners: [pid_t: String] = [:]
     var admitted: [pid_t: Bool] = [:]   // per listing only: a pid is never trusted across calls
+    var inside: [pid_t: Bool] = [:]     // per listing: sits inside a never-listed (or unidentified) app
     var out: [[String: Any]] = []
     for info in infos {
       guard let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
@@ -52,6 +53,10 @@ enum Windows {
       }
       guard !bundleId.isEmpty, scope.apps.names(bundleId: bundleId) else { continue }
       if scope.policy?.neverReason(bundleId: bundleId) != nil { continue }
+      // Nor a process inside a never-listed app's bundle (or one the helper cannot identify): Passwords' menu bar extra, say.
+      let nested = inside[pid] ?? (scope.policy?.enclosingReason(Apps.enclosing(pid: pid)) != nil)
+      inside[pid] = nested
+      if nested { continue }
       // The bundle id is the app's own claim; its signer is what the helper reads from its code.
       let ok = admitted[pid] ?? scope.apps.admits(bundleId: bundleId, signer: CodeIdentity.signer(pid: pid))
       admitted[pid] = ok

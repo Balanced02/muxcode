@@ -14,16 +14,24 @@ public enum Placement {
   /// bundle is not inside another app. The bundle's own folder is not counted. Symbolic links are resolved first, so a link cannot make
   /// a nested helper look standalone.
   public static func enclosingApp(ofBundleAt bundlePath: String) -> String? {
-    let resolved = URL(fileURLWithPath: bundlePath).resolvingSymlinksInPath().standardizedFileURL
-    var components = resolved.pathComponents
-    guard components.count > 1 else { return nil }
+    enclosingAppPaths(inPath: URL(fileURLWithPath: bundlePath).resolvingSymlinksInPath().path).first
+  }
+
+  /// Every app bundle that contains the bundle at `bundlePath`, outermost first — `/A.app/Contents/Library/LoginItems/B.app` gives
+  /// `["/A.app"]` — from the path alone: nothing is read, no link resolved (the caller resolves links where reading cannot raise a
+  /// folder prompt). The bundle's own folder is not counted. Other apps' bundles use it: an app inside a never-listed app's bundle is
+  /// never-listed too (Policy.enclosingReason; security review CC-SEC-1).
+  public static func enclosingAppPaths(inPath bundlePath: String) -> [String] {
+    var components = URL(fileURLWithPath: bundlePath).standardizedFileURL.pathComponents
+    guard components.count > 1 else { return [] }
     components.removeLast()   // the bundle itself
     var path = ""
+    var found: [String] = []
     for component in components {
       path = path.isEmpty ? component : (path as NSString).appendingPathComponent(component)
-      if component.lowercased().hasSuffix(".app") && component.count > 4 { return path }
+      if component.lowercased().hasSuffix(".app") && component.count > 4 { found.append(path) }
     }
-    return nil
+    return found
   }
 
   /// true when the helper may work from here: it is not inside another app's bundle.

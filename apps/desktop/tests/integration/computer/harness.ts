@@ -34,9 +34,9 @@ export interface FakeWorld {
   // Phase B (view only)
   displays?: { id: number; frame: Rect; visibleFrame: Rect; scale: number; main: boolean }[];
   apps?: { bundleId: string; name: string; teamId: string | null; pid: number; category?: string | null; signed?: boolean; platform?: boolean;
-    cdhash?: string; active?: boolean; hidden?: boolean; running?: boolean; regular?: boolean }[];
+    cdhash?: string; active?: boolean; hidden?: boolean; running?: boolean; regular?: boolean; enclosing?: (string | null)[] }[];
   installed?: { bundleId: string; name: string; teamId: string | null; category?: string | null; signed?: boolean; platform?: boolean;
-    cdhash?: string; regular?: boolean }[];
+    cdhash?: string; regular?: boolean; enclosing?: (string | null)[] }[];
   windows?: { id: number; bundleId: string; pid?: number; frame: Rect; displayId?: number; title?: string; onScreen?: boolean; layer?: number }[];
   policy?: { never: { exact: Record<string, string>; prefix: [string, string][] } };
   keyWatch?: boolean; overlaySharing?: 0 | 1;

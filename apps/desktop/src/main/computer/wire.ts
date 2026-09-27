@@ -74,13 +74,17 @@ export interface HelperMethods {
   requestPermission: [{ kind: 'screenRecording' | 'accessibility' }, { opened: boolean }];
   displays: [Record<string, never>, { id: number; frame: Rect; visibleFrame: Rect; scale: number; main: boolean }[]];
   /** `teamId` only when the helper verified it (an Apple-issued certificate for that team, or a Mac App Store signature); `signed` is
-   *  platform or such a team; `cdhash` is the running code's. */
+   *  platform or such a team; `cdhash` is the running code's. `enclosing`: the bundle ids of the apps its bundle sits inside, outermost
+   *  first ([] for an app of its own); an app inside a never-listed one is never-listed too (@shared/computer enclosingNeverReason), and
+   *  the helper leaves out a nested app whose surrounding app it cannot identify. An older helper omits it. */
   apps: [Record<string, never>, { pid: number; bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean;
-    cdhash: string | null; category: string | null; active: boolean; hidden: boolean; bundlePath: string }[]];
+    cdhash: string | null; category: string | null; active: boolean; hidden: boolean; bundlePath: string; enclosing?: string[] }[]];
   /** `regular`: the app has a Dock presence (a running copy's activation policy is regular, else its Info.plist has neither
-   *  LSUIElement nor LSBackgroundOnly); null when neither can be read without a prompt. Main refuses `false` (APP_BACKGROUND). */
+   *  LSUIElement nor LSBackgroundOnly); null when neither can be read without a prompt. Main refuses `false` (APP_BACKGROUND).
+   *  `enclosing` as for `apps` (a nested app whose surrounding app the helper cannot identify is `not_found`). */
   resolveApp: [{ bundleId: string }, { bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean;
-    cdhash: string | null; category: string | null; installed: boolean; running: boolean; pids: number[]; regular: boolean | null }];
+    cdhash: string | null; category: string | null; installed: boolean; running: boolean; pids: number[]; regular: boolean | null;
+    enclosing?: string[] }];
   icon: [{ bundleId: string; px: number }, { png: string }];
   windows: [{ apps: HelperAppIdentity[]; titles: boolean }, HelperWindow[]];
   watch: [{ apps: HelperAppIdentity[]; maxHz: number; owner: boolean }, Record<string, never>];

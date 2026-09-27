@@ -5155,7 +5155,7 @@ is `version`: main sends `quit` and launches the helper by path. `features` is t
 `quit`. `HelperMethods` in `wire.ts` is the whole v1 schema of the plan (§4.3); **Phase A implements `hello`, `ping`, `status`
 (`screenRecording`/`accessibility` from preflight calls only, `secureInput`, `fuses`, `peerRefusals`) and `quit`**. The error codes are
 the plan's `HelperErrorCode`. **Phase B adds `VIEW_FEATURES`**: `displays`, `apps`, `resolveApp` (with `regular`, whether the app has a
-Dock presence), `icon`, `windows`, `watch`/`unwatch` (a `windows` event on change, ≤ 10 Hz; `owner` is ignored before Phase C; these two
+Dock presence; both with `enclosing`, the bundle ids of the app bundles around the app, outermost first), `icon`, `windows`, `watch`/`unwatch` (a `windows` event on change, ≤ 10 Hz; `owner` is ignored before Phase C; these two
 and `screenshot` name their apps by bundle id AND signer, below), `setOverlays` (an `overlayCheck` event), `screenshot` (with
 `maxBytes`: JPEG re-encoded 10 points lower down to 60; the result names its `quality`), `requestPermission` (Screen Recording only;
 Accessibility is `bad_request`), `keyWatch {escape}` → `{available}` (an `escape` event per owner Esc key-down, only while on) and `stop`,
@@ -5173,7 +5173,12 @@ own code (`CodeIdentity.signer(pid:)`, at the moment of listing or capturing) is
 under `anchor apple generic and (certificate leaf[subject.OU] = "<team>" or certificate leaf[field.1.2.840.113635.100.6.1.9] exists)`
 (`PeerRules.appTeamRequirement`: an Apple-issued certificate for that team, or a Mac App Store signature); else neither, named by its
 cdhash. So a grant for a copy of Messages renamed "Build Preview" never shows the real Messages, and a grant for Messages never shows the
-copy; an unreadable process is in no scope. `apps` and `resolveApp` report the same verified `teamId`, `signed` (platform or a verified
+copy; an unreadable process is in no scope. **An app inside a never-listed app's bundle is never-listed too** (security review CC-SEC-1:
+Passwords' menu bar extra, `com.apple.Passwords.MenuBarExtra`, lives in `Passwords.app/Contents/Library/LoginItems`, and a password
+manager's helpers need not share its prefix): `Placement.enclosingAppPaths` finds every `.app` folder around a bundle from its path, each
+is identified from the running apps or, where that reads nothing a folder prompt guards, its Info.plist (`Apps.enclosing`), and
+`Policy.enclosingReason` refuses the process when any of them is never-listed — in every `windows`/`watch` listing and every capture — or
+unidentified (fail closed; such an app is also left out of `apps`, and `resolveApp` answers `not_found`). `apps` and `resolveApp` report the same verified `teamId`, `signed` (platform or a verified
 team: a self-signed or ad-hoc app is not) and the `cdhash`. Window titles are read only with Screen Recording and never for a never-listed app; the overlays main names
 and MuxCode's own windows are never listed. App bundles are read only under /Applications, /System, /Library and ~/Applications, so
 asking about an app in Documents or Downloads cannot raise a folder prompt. The keyboard tap for the Stop key is created only when
@@ -5201,7 +5206,9 @@ page), never at app start.
 MuxCode Computer Helper does, launched through LaunchServices. Settings shows "MuxCode holds neither", red when it does.
 
 **The owner's decisions** (typecheck- and test-pinned): the never list is MuxCode and its helper, Anthropic's apps, password managers and
-Keychain Access (with Passwords' menu bar extra, the `com.apple.passwords.` family), security / authorisation prompts and the login window
+Keychain Access (with Passwords' menu bar extra, the `com.apple.passwords.` and `com.apple.keychainaccess.` families; 1Password,
+Bitwarden, Dashlane, LastPass, NordPass, Proton Pass, KeePassXC, Enpass, Keeper, Strongbox, MacPass, RoboForm, Secrets and KeePassium by
+family; and every app inside one of these apps' bundles, above), security / authorisation prompts and the login window
 (on macOS 27 also the privacy prompt service `com.apple.tcc.*`, CoreServicesUIAgent's Gatekeeper prompts, iCloud Keychain's
 `com.apple.security.*` approval, the network-password and location prompts), System Settings, installers (the iOS App Installer, the
 install-progress windows, Software Update) and script editors, **system UI**
@@ -5226,7 +5233,9 @@ phase.
 `NOT_SET_UP`, helper not ready → `HELPER_UNAVAILABLE`, helper without VIEW_FEATURES → `HELPER_TOO_OLD`, a screen tool without Screen
 Recording → `NO_SCREEN_RECORDING`; (2) plan mode: looking only (`PLAN_MODE`); (3) the lock: click and type only — **viewing never holds
 it** (owner decision 5), so several sessions may look at once; another holder → `LOCK_HELD`; (4) the never list, at every mode, rule and
-grant (`APP_NEVER`; no card, and the session's `refused` list names it), and likewise an app with no Dock presence — `resolveApp`'s
+grant (`APP_NEVER`; no card, and the session's `refused` list names it) — and so is an app whose bundle sits inside a never-listed app's,
+with that app's reason, the owner's own entries included (`@shared/computer` `enclosingNeverReason` over the helper's `enclosing`; a
+grant keeps its app's `enclosing`, so a never entry the owner adds for the outer app takes it back) —, and likewise an app with no Dock presence — `resolveApp`'s
 `regular: false`: a running copy that is not `.regular`, else `LSUIElement` / `LSBackgroundOnly` in its Info.plist — so a menu bar extra,
 an agent or a system prompt host is never offered (`APP_BACKGROUND`; what `list_apps` shows is what Claude may ask for); (5) a level this version cannot act at (`see` is `MAX_LEVEL`
 until the fuses close) → "only see" (`levelNotAvailable`); (6) the session's grant, else a standing rule (`allow` ≥ need, signed apps
@@ -5331,7 +5340,8 @@ own ~/Applications), else the dev helper if built (run in place from `dist/dev`)
 
 **How it is tested.** Nothing in any test can raise a permission prompt: the real Screen Recording grant is the owner's manual step
 (`designs/exports/computer-control-manual-checklist.md`, the plan's §8.4 B), and no test runs tccutil or writes a real ~/Applications.
-`npm run test:helper` (Swift, 66 tests: `Placement` — a nested bundle refuses all work, a link cannot hide it —; real audit tokens
+`npm run test:helper` (Swift, 69 tests: `Placement` — a nested bundle refuses all work, a link cannot hide it, every app around a bundle
+outermost first —; the apps around a process in the policy and in every listing and capture; real audit tokens
 both ways against `/usr/bin/nc`, a stale token, the requirement strings and their injection, the exec screen (the debugger flag
 families), fuses, the policy (parity with `gen-computer-policy.ts`, look-alikes, fail closed), geometry, every view method's parameters,
 app identities and `AppScope` (bundle id AND signer), an ad-hoc copy of `/usr/bin/nc` read as not Apple's on disk and running, VIEW_FEATURES
@@ -5345,8 +5355,8 @@ stale version replaced; an interrupted install leaving no half app; and, with th
 negative paths a real signature can show), `tests/integration/computer/*` (HelperClient and ComputerService
 against the fake over real sockets: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
 helper's own never refusal, outlines, Esc Esc, Stop, setup; and the security review's cases: the system prompt hosts and background
-apps, an impostor under a shared bundle id, grants outliving bypass mode or a rule, Stop racing a call waiting on the helper, a
-Stop for everyone while one session's interrupt hangs or throws), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
+apps, an app inside a password manager's or an owner-blocked app's bundle, an impostor under a shared bundle id, grants outliving bypass
+mode or a rule, Stop racing a call waiting on the helper, a Stop for everyone while one session's interrupt hangs or throws), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
 host and end to end with the fake CLI's `computer` scenario), `tests/integration/remote/computer.test.ts` (a paired probe: no picture, no
 blob ref, what a phone may and may not do), and the protocol's policy/guard/projection tests. E2E (fake helper, hidden overlays):
 journeys 25 (setup, with the install step into the world's own ~/Applications: something squatting the path refused and left alone, the

@@ -4,7 +4,8 @@
 //
 // A picture holds only the apps main named — bundle id AND signer, the signer read from each process's own code — and never:
 //   - MuxCode (the connected peer's pid is left out, whatever main asks — so Claude can't even see its own permission cards);
-//   - an app the sealed policy never-lists (a request naming one is refused outright, `never_app`, and the filter drops it anyway);
+//   - an app the sealed policy never-lists (a request naming one is refused outright, `never_app`, and the filter drops it anyway), or
+//     one whose bundle sits inside a never-listed app's bundle, or inside an app the helper cannot identify (Apps.enclosing);
 //   - anything else on the screen: the filter INCLUDES apps rather than excluding some, so every other window, the desktop, the Dock
 //     and the menu bar are simply not drawn (the background is black, or clear for the setup test).
 // Whether ScreenCaptureKit also honours content protection on macOS 27 is still open (TF 5.17, P10); nothing here depends on it.
@@ -64,6 +65,7 @@ enum Capture {
     let apps = content.applications.filter { app in
       p.scope.names(bundleId: app.bundleIdentifier) && app.processID != peerPid && app.processID != me
         && policy.neverReason(bundleId: app.bundleIdentifier) == nil
+        && policy.enclosingReason(Apps.enclosing(pid: app.processID)) == nil   // nor anything inside a never-listed app's bundle
         && p.scope.admits(bundleId: app.bundleIdentifier, signer: CodeIdentity.signer(pid: app.processID))
     }
     let pids = Set(apps.map(\.processID))

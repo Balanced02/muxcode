@@ -22,10 +22,12 @@
 //   that fails the signature check, and count it in peerRefusals)   idleExitMs (30000)
 //   Phase B (view only):
 //   displays [{id, frame, visibleFrame, scale, main}] (one 1512 × 982 display, id 1, scale 2)
-//   apps [{bundleId, name, teamId, pid, category, signed, platform, cdhash, active, hidden}] (Finder, Preview, Notes); `cdhash` names an
-//   app that is neither Apple's nor a team's, as the real helper reports it
-//   installed [{bundleId, name, teamId, category, signed, platform, regular}] (apps resolveApp finds that are not running; `regular`
-//   false for a menu bar or background app, LSUIElement / LSBackgroundOnly — a running app in `apps` is regular unless it says so)
+//   apps [{bundleId, name, teamId, pid, category, signed, platform, cdhash, active, hidden, enclosing}] (Finder, Preview, Notes); `cdhash`
+//   names an app that is neither Apple's nor a team's, as the real helper reports it; `enclosing` the bundle ids of the apps its bundle
+//   sits inside, outermost first ([]) — like the real helper, `windows`, `watch` and `screenshot` leave out a process inside a
+//   never-listed app, and a `null` entry (an app around it the helper could not identify) hides the app from `apps` and `resolveApp`
+//   installed [{bundleId, name, teamId, category, signed, platform, regular, enclosing}] (apps resolveApp finds that are not running;
+//   `regular` false for a menu bar or background app, LSUIElement / LSBackgroundOnly — a running app in `apps` is regular unless it says so)
 //   windows [{id, bundleId, pid, frame, displayId, title, onScreen, layer}] (one window per running app; `pid` names the owner when
 //   two apps share a bundle id, else it is the first app with that id). `windows`, `watch` and `screenshot` take `apps`
 //   [{bundleId, teamId, platform, cdhash?}] and count a window only when its owner's bundle id AND signer match one of them
@@ -129,8 +131,12 @@ const view = { overlays: [], stopBar: null, watching: null, watchKey: '', keyWat
 const displaysOf = (w) => (Array.isArray(w.displays) && w.displays.length ? w.displays : DEFAULT_DISPLAYS);
 const appsOf = (w) => (Array.isArray(w.apps) ? w.apps : DEFAULT_APPS).map((a) => ({
   pid: 0, teamId: null, category: null, signed: true, platform: a.teamId == null && a.signed !== false, cdhash: null, active: false, hidden: false,
-  bundlePath: `/Applications/${a.name ?? a.bundleId}.app`, name: a.bundleId, ...a,
+  bundlePath: `/Applications/${a.name ?? a.bundleId}.app`, name: a.bundleId, enclosing: [], ...a,
 }));
+/** Whether an app sits inside an app the helper could not identify (a null in `enclosing`): the real helper leaves it out. */
+const hiddenNested = (a) => Array.isArray(a.enclosing) && a.enclosing.some((id) => typeof id !== 'string');
+/** Whether an app sits inside a never-listed app's bundle (or one the helper could not identify): never listed or captured. */
+const nestedInNever = (w, a) => Array.isArray(a.enclosing) && a.enclosing.some((id) => typeof id !== 'string' || neverOf(w, id));
 const windowsOf = (w) => (Array.isArray(w.windows) ? w.windows : DEFAULT_WINDOWS);
 const neverOf = (w, bundleId) => {
   const policy = w.policy?.never ?? BUILT_IN_NEVER;
@@ -152,7 +158,7 @@ const helperWindows = (w, scope) => {
   const apps = appsOf(w);
   return windowsOf(w).flatMap((x) => {
     const owner = (x.pid ? apps.find((a) => a.pid === x.pid) : undefined) ?? apps.find((a) => lower(a.bundleId) === lower(x.bundleId));
-    if (!owner || !scope.admits(owner) || view.overlays.includes(x.id)) return [];
+    if (!owner || !scope.admits(owner) || view.overlays.includes(x.id) || nestedInNever(w, owner)) return [];
     return [{
       id: x.id, pid: owner.pid ?? 0, bundleId: x.bundleId, frame: x.frame, layer: x.layer ?? 0,
       onScreen: x.onScreen !== false, displayId: x.displayId ?? 1, sharing: 1, ...(x.title ? { title: x.title } : {}),
@@ -318,17 +324,18 @@ function answer(socket, state, frame) {
     case 'displays':
       return ok(displaysOf(w));
     case 'apps':
-      return ok(appsOf(w).filter((a) => a.running !== false && a.regular !== false));   // like the real one: Dock apps only
+      return ok(appsOf(w).filter((a) => a.running !== false && a.regular !== false && !hiddenNested(a)));   // like the real one: Dock apps only
     case 'resolveApp': {
       const id = lower(p.bundleId);
       const running = appsOf(w).filter((a) => lower(a.bundleId) === id && a.running !== false);
       const installed = (Array.isArray(w.installed) ? w.installed : []).find((a) => lower(a.bundleId) === id);
       const a = running[0] ?? installed;
       if (!a) return fail('not_found', `No app ${p.bundleId} is installed.`);
+      if (hiddenNested(a)) return fail('not_found', `${p.bundleId} sits inside an app the helper can't identify.`);
       return ok({ bundleId: a.bundleId, name: a.name ?? a.bundleId, teamId: a.teamId ?? null, platform: a.platform ?? a.teamId == null,
         signed: a.signed !== false, cdhash: a.cdhash ?? null, category: a.category ?? null, installed: true, running: running.length > 0,
         pids: running.map((r) => r.pid),
-        regular: typeof a.regular === 'boolean' ? a.regular : true });
+        regular: typeof a.regular === 'boolean' ? a.regular : true, enclosing: Array.isArray(a.enclosing) ? a.enclosing : [] });
     }
     case 'icon':
       return ok({ png: png(2, 2, [{ x: 0, y: 0, w: 2, h: 2 }]).toString('base64') });

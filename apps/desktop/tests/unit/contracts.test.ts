@@ -1219,7 +1219,10 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
       'muxcode' | 'anthropic' | 'passwords' | 'security' | 'systemSettings' | 'systemUi' | 'installer' | 'scripting' | 'owner'>();
     expectTypeOf<SharedComputer.AppPolicy>().toEqualTypeOf<{ never?: SharedComputer.NeverReason; ceiling?: SharedComputer.AppCeiling;
       warning?: 'files' | 'shell' | 'finance' }>();
-    expectTypeOf<C['appPolicy']>().toEqualTypeOf<(bundleId: string, category: string | null, ownerNever: ReadonlySet<string>) => SharedComputer.AppPolicy>();
+    expectTypeOf<C['appPolicy']>().toEqualTypeOf<(bundleId: string, category: string | null, ownerNever: ReadonlySet<string>,
+      enclosing?: readonly string[]) => SharedComputer.AppPolicy>();
+    expectTypeOf<C['enclosingNeverReason']>().toEqualTypeOf<(enclosing: readonly string[] | undefined, ownerNever?: ReadonlySet<string>)
+      => SharedComputer.NeverReason | undefined>();
     expectTypeOf<C['parseKeys']>().toEqualTypeOf<(s: string) => SharedComputer.KeyCombo | { error: string }>();
     expectTypeOf<C['systemCombo']>().toEqualTypeOf<(c: SharedComputer.KeyCombo) => string | undefined>();
     expectTypeOf<SharedComputer.ComputerState>().toEqualTypeOf<{

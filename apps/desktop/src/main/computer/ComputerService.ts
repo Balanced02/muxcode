@@ -145,11 +145,18 @@ interface SessionRec {
   viewTimer?: NodeJS.Timeout;
   /** What this span of use touched, for the activity entry when it ends. */
   used: Map<string, { name: string; level: ComputerLevel }>;
+  /** The apps each granted app sits inside (by appKey), so a never entry the owner adds for the outer app takes the grant back. */
+  enclosing: Map<string, string[]>;
   usedActions: number;
 }
 
 type HelperApp = { pid: number; bundleId: string; name: string; teamId: string | null; platform: boolean; signed: boolean; cdhash?: string | null;
-  category: string | null; active: boolean; hidden: boolean; bundlePath: string };
+  category: string | null; active: boolean; hidden: boolean; bundlePath: string; enclosing?: string[] };
+
+/** The apps a helper app's bundle sits inside (wire.ts `enclosing`), bundle ids only; [] when the helper said nothing. */
+export function enclosingOf(a: { enclosing?: unknown }): string[] {
+  return Array.isArray(a.enclosing) ? a.enclosing.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+}
 
 /** An AppRef from what the helper reports. The cdhash is kept only for an app that is neither Apple's nor a team's: it is its name. */
 export function refOf(a: { bundleId: string; teamId: string | null; name: string; platform: boolean; signed: boolean; cdhash?: string | null }): AppRef {
@@ -664,7 +671,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    */
   private async resolve(arg: string, allowInstalled: boolean, signal: AbortSignal): Promise<{ app: TargetApp; running: boolean } | { error: string }> {
     const apps = await this.runningApps(signal);
-    const pick = (a: HelperApp): TargetApp => ({ ref: refOf(a), category: a.category, signed: a.signed });
+    const pick = (a: HelperApp): TargetApp => ({ ref: refOf(a), category: a.category, signed: a.signed, enclosing: enclosingOf(a) });
     const byId = apps.filter((a) => lower(a.bundleId) === lower(arg));
     const named = byId.length ? byId : apps.filter((a) => lower(a.name) === lower(arg));
     const ids = [...new Map(named.map((a) => [lower(a.bundleId), a])).values()];
@@ -682,7 +689,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
           // Neither Apple's nor a team's: named by the cdhash of the code that runs, which a copy on disk cannot promise.
           if (!r.running && !r.platform && !r.teamId) return { error: unsignedNotRunning(r.name) };
           return {
-            app: { ref: refOf(r), category: r.category, signed: r.signed, regular: typeof r.regular === 'boolean' ? r.regular : null },
+            app: { ref: refOf(r), category: r.category, signed: r.signed, regular: typeof r.regular === 'boolean' ? r.regular : null, enclosing: enclosingOf(r) },
             running: r.running,
           };
         }
@@ -722,7 +729,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       const ref = refOf(a);
       if (seen.has(appKey(ref))) continue;
       seen.add(appKey(ref));
-      const policy = appPolicy(a.bundleId, a.category, ownerNever);
+      const policy = appPolicy(a.bundleId, a.category, ownerNever, enclosingOf(a));
       const grant = rec.grants.get(appKey(ref));
       const rule = this.o.rules?.get(ref);
       let status: string;
@@ -746,7 +753,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   /** The apps this session may see, as bundle ids (a grant, or a rule/bypass recorded as one). */
   private seeable(rec: SessionRec): ComputerGrant[] {
     const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
-    return [...rec.grants.values()].filter((g) => levelAtLeast(g.level, 'see') && !appPolicy(g.app.bundleId, null, ownerNever).never);
+    return [...rec.grants.values()].filter((g) => levelAtLeast(g.level, 'see')
+      && !appPolicy(g.app.bundleId, null, ownerNever, rec.enclosing.get(appKey(g.app))).never);
   }
 
   /** Runs the use check for a named app; records a rule's or bypass mode's grant. */
@@ -958,7 +966,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       rec = {
         conversationId: ctx.conversationId, accountId: ctx.accountId, accountAlias: ctx.accountAlias, sessionTitle: ctx.sessionTitle,
         grants: new Map(), phase: 'idle', actions: 0, refused: [], inflight: new Set(), shots: 0, shotTimes: [], lastActiveAt: this.now(),
-        used: new Map(), usedActions: 0,
+        used: new Map(), usedActions: 0, enclosing: new Map(),
       };
       this.sessions.set(ctx.conversationId, rec);
     }
@@ -972,6 +980,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const capped = levelAtLeast(MAX_LEVEL, level) ? level : MAX_LEVEL;
     const g: ComputerGrant = { app: { ...app.ref }, level: capped, by, at: this.now() };
     rec.grants.set(appKey(app.ref), g);
+    rec.enclosing.set(appKey(app.ref), [...(app.enclosing ?? [])]);
     rec.refused = rec.refused.filter((x) => x.app.bundleId !== app.ref.bundleId);
     const detail = by === 'bypass' ? 'auto-granted (bypass mode)' : by === 'rule' ? "by the user's rule" : by === 'phone' ? 'from the phone' : 'by the user';
     this.audit(ctx, { tool: 'request_access', app: app.ref, level: capped, outcome: 'granted', detail, ...this.warn(app) });
@@ -1257,12 +1266,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const apps = await this.runningApps();
     const ownerNever = this.o.rules?.ownerNever() ?? new Set<string>();
     const wanted = typeof bundleIdArg === 'string' ? bundleIdArg.trim() : '';
-    const eligible = (a: HelperApp) => !appPolicy(a.bundleId, a.category, ownerNever).never;
+    const policyOf = (a: HelperApp) => appPolicy(a.bundleId, a.category, ownerNever, enclosingOf(a));
     const app = wanted
       ? apps.find((a) => lower(a.bundleId) === lower(wanted))
-      : apps.find((a) => a.bundleId === 'com.apple.Notes') ?? apps.find((a) => eligible(a) && !appPolicy(a.bundleId, a.category, ownerNever).ceiling);
+      : apps.find((a) => a.bundleId === 'com.apple.Notes') ?? apps.find((a) => !policyOf(a).never && !policyOf(a).ceiling);
     if (!app) throw new Error(appNotRunning(wanted || 'an app'));
-    const policy = appPolicy(app.bundleId, app.category, ownerNever);
+    const policy = policyOf(app);
     if (policy.never) throw new Error(appNever(app.name, policy.never));
     const ref = refOf(app);
     const scope = [identityOf(ref)];
@@ -1301,7 +1310,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         const ref = refOf(a);
         if (out.has(appKey(ref))) continue;
         const rule = rules.find((r) => appKey(r.app) === appKey(ref));
-        out.set(appKey(ref), { app: ref, running: true, active: a.active, policy: appPolicy(a.bundleId, a.category, ownerNever), ...(rule ? { rule } : {}) });
+        out.set(appKey(ref), { app: ref, running: true, active: a.active, policy: appPolicy(a.bundleId, a.category, ownerNever, enclosingOf(a)), ...(rule ? { rule } : {}) });
       }
     }
     for (const rule of rules) {
@@ -1356,7 +1365,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       this.pruneGrants(rec, undefined);
       let changed = false;
       for (const [key, g] of rec.grants) {
-        if (!ownerNever.has(g.app.bundleId)) continue;
+        // The app itself, or an app its bundle sits inside (a never entry for a password manager covers its menu bar extra).
+        if (!appPolicy(g.app.bundleId, null, ownerNever, rec.enclosing.get(key)).never) continue;
         rec.grants.delete(key);
         changed = true;
         this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, app: g.app, outcome: 'stopped', detail: 'the user blocked the app' });

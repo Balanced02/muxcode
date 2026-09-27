@@ -66,8 +66,8 @@ export function appSignerLabel(a: Pick<AppRef, 'teamId' | 'platform'>): string {
  * password managers and Keychain Access, security / Touch ID / authorisation prompts and the login window, System Settings,
  * installers, script editors, and whatever the owner adds; and the lead's addition for Phase B, system UI: the Dock (so no Dock click
  * launches an app), Control Center, Notification Center, Spotlight, the screenshot and screen-recording UI, menu bar extras and Stage
- * Manager. Typing into password fields, secure input and system key combos are rails on the ACTION, not apps: see `systemCombo` below,
- * and §5.21.
+ * Manager. An app inside one of these apps' bundles carries its reason (`enclosingNeverReason`). Typing into password fields, secure
+ * input and system key combos are rails on the ACTION, not apps: see `systemCombo` below, and §5.21.
  */
 export type NeverReason = 'muxcode' | 'anthropic' | 'passwords' | 'security' | 'systemSettings' | 'systemUi' | 'installer' | 'scripting' | 'owner';
 
@@ -120,12 +120,22 @@ export const NEVER_PREFIX: readonly (readonly [string, NeverReason])[] = [
   ['com.apple.passwords.', 'passwords'],            // Passwords' menu bar extra (com.apple.Passwords.MenuBarExtra) and whatever joins it
   ['com.apple.tcc.', 'security'],                   // macOS 27's AuthorizationPromptService: the privacy (TCC) prompts
   ['com.apple.security.', 'security'],              // iCloud Keychain's approval prompt (com.apple.security.Keychain-Circle-Notification)
+  ['com.apple.keychainaccess.', 'passwords'],       // whatever joins Keychain Access
   ['com.1password.', 'passwords'],
   ['com.agilebits.', 'passwords'],
   ['com.lastpass.', 'passwords'],
   ['com.dashlane.', 'passwords'],
   ['com.nordsec.nordpass', 'passwords'],
   ['me.proton.pass', 'passwords'],
+  ['com.bitwarden.', 'passwords'],                  // the desktop app and its Safari extension
+  ['org.keepassxc.', 'passwords'],
+  ['in.sinew.enpass', 'passwords'],                 // Enpass, direct and App Store builds
+  ['com.keepersecurity.', 'passwords'],             // Keeper
+  ['com.markmcguill.strongbox', 'passwords'],       // Strongbox
+  ['com.hicknhacksoftware.macpass', 'passwords'],   // MacPass
+  ['com.siber.roboform', 'passwords'],              // RoboForm
+  ['com.outercorner.secrets', 'passwords'],         // Secrets
+  ['com.keepassium.', 'passwords'],                 // KeePassium
   ['com.latenightsw.scriptdebugger', 'scripting'],
 ];
 
@@ -177,9 +187,27 @@ export function neverReason(bundleId: string, ownerNever: ReadonlySet<string> = 
   return undefined;
 }
 
-/** What MuxCode allows for an app: never, a default ceiling, a warning, or nothing (full control can be asked for). */
-export function appPolicy(bundleId: string, category: string | null, ownerNever: ReadonlySet<string>): AppPolicy {
-  const never = neverReason(bundleId, ownerNever);
+/**
+ * The apps an app's bundle sits inside, outermost first, by bundle id as the helper read them (`apps`, `resolveApp` `enclosing`): empty
+ * for an app of its own. An app INSIDE a never-listed app's bundle — a login item, a menu bar extra, a helper in `Contents/Library/…`
+ * or `Contents/Helpers` — is never-listed with that app's reason, whatever its own bundle id says: Passwords' menu bar extra, a password
+ * manager's autofill helper, an app the owner blocked (security review CC-SEC-1). The helper leaves out a nested app whose surrounding
+ * app it cannot identify, so every entry is a bundle id; it applies the same rule to every process it lists or captures.
+ */
+export function enclosingNeverReason(enclosing: readonly string[] | undefined, ownerNever: ReadonlySet<string> = new Set()): NeverReason | undefined {
+  for (const id of enclosing ?? []) {
+    const reason = neverReason(id, ownerNever);
+    if (reason) return reason;
+  }
+  return undefined;
+}
+
+/**
+ * What MuxCode allows for an app: never, a default ceiling, a warning, or nothing (full control can be asked for). `enclosing` is the
+ * apps its bundle sits inside (enclosingNeverReason): an app inside a never-listed one is never-listed too.
+ */
+export function appPolicy(bundleId: string, category: string | null, ownerNever: ReadonlySet<string>, enclosing?: readonly string[]): AppPolicy {
+  const never = neverReason(bundleId, ownerNever) ?? enclosingNeverReason(enclosing, ownerNever);
   if (never) return { never };
   const id = lower(bundleId);
   const policy: AppPolicy = {};

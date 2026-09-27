@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appKey, appPolicy, appSignerLabel, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerPolicyDocument, computerTarget, computerToolName,
-  isComputerTool, levelAtLeast, neverReason, parseKeys, systemCombo, type KeyCombo, type NeverReason,
+  enclosingNeverReason, isComputerTool, levelAtLeast, neverReason, parseKeys, systemCombo, type KeyCombo, type NeverReason,
 } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import { promptKind, requestTarget, requestVerb } from '@shared/permissionRequest';
@@ -95,6 +95,17 @@ describe('the never list (owner decision 2)', () => {
     ['com.apple.PackageUIKit.Install-in-Progress', 'installer'],
     ['com.apple.dt.CommandLineTools.installondemand', 'installer'],
     ['com.apple.SoftwareUpdate', 'installer'],
+    // The major password managers the first list missed (security review CC-SEC-1), by family.
+    ['com.keepersecurity.passwordmanager', 'passwords'],
+    ['com.markmcguill.strongbox.mac', 'passwords'],
+    ['com.hicknhacksoftware.MacPass', 'passwords'],
+    ['com.siber.RoboForm', 'passwords'],
+    ['com.outercorner.Secrets', 'passwords'],
+    ['com.keepassium.ios', 'passwords'],
+    ['com.bitwarden.desktop.safari', 'passwords'],
+    ['org.keepassxc.keepassxc-proxy', 'passwords'],
+    ['in.sinew.Enpass-Desktop.App', 'passwords'],
+    ['com.apple.keychainaccess.helper', 'passwords'],
   ];
   it.each(cases)('%s is never available (%s), case-insensitively', (id, reason) => {
     expect(appPolicy(id, null, none)).toEqual({ never: reason });
@@ -118,6 +129,19 @@ describe('the never list (owner decision 2)', () => {
     expect(appPolicy('com.example.bank', null, new Set(['com.example.bank']))).toEqual({ never: 'owner' });
     // A built-in reason is named rather than "owner" when both apply.
     expect(appPolicy('com.apple.Passwords', null, new Set(['com.apple.passwords']))).toEqual({ never: 'passwords' });
+  });
+
+  it('never-lists an app inside a never-listed app\'s bundle with that app\'s reason, the owner\'s entries included (CC-SEC-1)', () => {
+    // Passwords' menu bar extra lives in Passwords.app/Contents/Library/LoginItems; a password manager's helper need not share its prefix.
+    expect(appPolicy('com.example.quickfill', null, none, ['com.apple.Passwords'])).toEqual({ never: 'passwords' });
+    expect(appPolicy('com.example.quickfill', null, none, ['com.example.outer', 'com.1password.1password'])).toEqual({ never: 'passwords' });
+    expect(appPolicy('org.example.vaultmini', null, new Set(['org.example.vault']), ['org.example.vault'])).toEqual({ never: 'owner' });
+    expect(enclosingNeverReason(['ORG.EXAMPLE.VAULT'], new Set(['org.example.vault']))).toBe('owner');
+    // Inside an ordinary app (Instruments in Xcode, a helper in Chrome), nothing changes; nor for an app of its own.
+    expect(appPolicy('com.apple.dt.Instruments', null, none, ['com.apple.dt.Xcode'])).toEqual({});
+    expect(appPolicy('com.example.quickfill', null, none, [])).toEqual({});
+    expect(appPolicy('com.example.quickfill', null, none)).toEqual({});
+    expect(enclosingNeverReason(undefined)).toBeUndefined();
   });
 
   it('leaves an ordinary app alone', () => {

@@ -90,10 +90,15 @@ report.apps = {
   platform: apps.filter((a) => a.platform).length,
   platformWithTeam: apps.filter((a) => a.platform && a.teamId !== null).length,   // 0: Apple's own apps carry no team
   active: apps.filter((a) => a.active).length,
+  nested: apps.filter((a) => (a.enclosing ?? []).length > 0).length,   // Dock apps inside another app's bundle
 };
 const finder = await client.request('resolveApp', { bundleId: 'com.apple.finder' });
 report.resolveFinder = { platform: finder.platform, signed: finder.signed, teamId: finder.teamId, installed: finder.installed, running: finder.running, pids: finder.pids.length };
 report.resolveMissing = await client.request('resolveApp', { bundleId: 'com.example.not-installed' }).then(() => 'answered', errorCode);
+// An app inside another app's bundle comes with the apps around it (security review CC-SEC-1): Passwords' menu bar extra lives inside
+// Passwords.app, so main never-lists it with Passwords. Counts and a yes/no only.
+report.resolveNested = await client.request('resolveApp', { bundleId: 'com.apple.Passwords.MenuBarExtra' })
+  .then((r) => ({ enclosing: r.enclosing?.length ?? null, insidePasswords: r.enclosing?.[0]?.toLowerCase() === 'com.apple.passwords' }), errorCode);
 report.icon = pngSize((await client.request('icon', { bundleId: 'com.apple.finder', px: 64 })).png);
 // The frontmost app's windows; Finder's when no app is in front (a locked or idle Mac).
 const front = apps.find((a) => a.active);

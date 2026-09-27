@@ -6,7 +6,8 @@
 //   {version: 1, never: {exact: {id: reason}, prefix: [[prefix, reason]]}, systemCombos: [{mods, key, what}]}
 //
 // The rule is @shared/computer's neverReason() without the owner's own entries (main applies those): the id lowercased, an exact match
-// first, then the prefixes in order. A prefix is raw: `app.muxcode.` catches app.muxcode.computer and not app.muxcodex.tool. Keys and
+// first, then the prefixes in order; and an app inside a never-listed app's bundle is never-listed too (enclosingReason, as
+// @shared/computer's enclosingNeverReason). A prefix is raw: `app.muxcode.` catches app.muxcode.computer and not app.muxcodex.tool. Keys and
 // prefixes are lowercased on load, so an entry written with capitals still matches the way the TypeScript comment promises.
 //
 // No policy (missing, unreadable, garbled, or one that does not even name MuxCode) means FAIL CLOSED: the helper refuses every capture
@@ -94,6 +95,20 @@ public struct Policy: Sendable {
     for entry in prefixes where id.hasPrefix(entry.prefix) { return entry.reason }
     return nil
   }
+
+  /// Why an app is never available because of the apps its bundle sits inside (outermost first, as Apps.enclosing reads them): the
+  /// reason of the first never-listed one — Passwords' menu bar extra lives in Passwords.app, a password manager's autofill helper in its
+  /// LoginItems, whatever their own bundle ids — or `unidentifiedEnclosing` for one the helper could not identify (nil: neither running
+  /// nor installed where it reads without a prompt), failing closed. nil when the app sits in no app, or only in ordinary ones.
+  public func enclosingReason(_ enclosing: [String?]) -> String? {
+    for id in enclosing {
+      guard let id else { return Self.unidentifiedEnclosing }
+      if let reason = neverReason(bundleId: id) { return reason }
+    }
+    return nil
+  }
+
+  public static let unidentifiedEnclosing = "inside an app the helper can't identify"
 
   /// The first never-listed id of a request, in the request's order.
   public func firstNeverListed(_ bundleIds: [String]) -> (bundleId: String, reason: String)? {
