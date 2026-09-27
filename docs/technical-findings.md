@@ -2158,9 +2158,27 @@ helper:dev`, `npm run helper:probe [-- --negative]`, the Node suites against the
 | B-d | Reading another app's bundle (`Info.plist` category, icon, a static signature). | Limited to /Applications, /System, /Library and ~/Applications, because an app kept in Desktop, Documents, Downloads or iCloud could raise the "access files in…" prompt for the helper [I]; running apps' signatures come from their running code (the Phase A path) [E]. |
 | B-e | Who signed an app (security review, 2026-09-27; `codesign` read-only and an ad-hoc copy in `/tmp`, no prompt). | `anchor apple generic and (certificate leaf[subject.OU] = "<team>" or certificate leaf[field.1.2.840.113635.100.6.1.9] exists)` holds for a Developer ID app with its own team and for Mac App Store apps (third-party and Apple's own, whose leaf is Apple's "Apple Mac OS Application Signing" — the leaf-OU clause alone fails them), and fails with another team [E]; so a code directory's team counts only under it, and a self-signed or ad-hoc app is "not signed" whatever team it writes. An ad-hoc copy of `/usr/bin/nc` reads `.unsigned(cdhash)` on disk and running, never Apple's [E: LivePeerTests]. macOS 27's `nc` is `x86_64 arm64e arm64e.x1`: the running copy's cdhash is the x1 slice's, a static read's is plain arm64e's — **a binary's cdhash on disk need not be the one that runs** [E], so an unsigned app is granted only while it runs. |
 
+**A nested helper is attributed to the app around it (2026-09-27, macOS 27.0, measured with the owner at the Mac)**. This is the design
+failure that moved the helper out of MuxCode.app (ARCHITECTURE §5.21, "Installing it"):
+
+| # | Check | Result |
+|---|---|---|
+| N1 | The packaged release helper at `/Applications/MuxCode.app/Contents/Helpers/MuxCode Computer Helper.app`, launched by main with `open -g -j` (its parent launchd, `hello.responsibleSelf: true`), asking for Screen Recording (`CGRequestScreenCaptureAccess`, setup step 2). | **macOS showed the prompt as "MuxCode"**, not as the helper [E]. TCC attributes an app nested inside another app's bundle to the OUTER app — whatever its own bundle id, signature and responsible process. The owner chose Don't Allow and switched MuxCode's Screen Recording entry off (so the list now carries an entry for MuxCode, off). |
+| N2 | A throwaway standalone app, "MuxCode Probe" (`app.muxcode.probe`, `LSUIElement`, Developer ID + hardened runtime), in `~/Applications`, launched the same way (`open -g -j`). | Attributed to **itself** [E]. |
+| N3 | What P1 and A1 could not show. | Both launched helpers that were NOT nested (a throwaway in a temp folder; the dev helper in `dist/dev`), and `responsibleSelf` is true for the nested one too (N1) [E]: the responsible-process check does not detect nesting. The helper now checks its own placement (`Placement.swift`, `hello.standalone`) and refuses all work when any folder above its bundle is an `.app` [E: PlacementTests]. |
+| N4 | The payload: an ad-hoc-signed bundle zipped with `ditto -c -k --norsrc --noextattr --noqtn --keepParent` and unzipped with `ditto -x -k`. | `codesign --verify --strict` passes and the cdhash is unchanged [E: /tmp probe, helperInstallCodesign.test.ts]; `codesign -v --test-requirement '=<text>'` takes requirement text after `=` as a separate argument (`-R='=…'` is a syntax error), exit 3 when unsatisfied [E]. |
+
+So: MuxCode.app carries the signed helper only as `Contents/Resources/computer-helper/MuxCode Computer Helper.app.zip` + `manifest.json`
+(LaunchServices never registers a zip; nothing runs it there), setup installs it at `~/Applications/MuxCode Computer Helper.app`, and main
+launches only that copy, verified before every launch. The dev helper was never nested (`native/computer-helper/dist/dev`, a plain
+folder) [E: path]. The designated requirement stays identifier + team, so TCC should keep a grant across reinstalls and updates [I: to
+confirm live, B8 in the checklist].
+
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
-the Screen Recording prompt names the helper and only the helper is listed (B1); whether the grant needs the helper relaunched (B2); how
+the Screen Recording prompt names the helper and only the helper is listed (B1 — **failed on 2026-09-27 with the nested helper, N1; to run
+again with the helper installed in ~/Applications**); whether a reinstall or an update keeps the grant (B8); whether the grant needs the
+helper relaunched (B2); how
 often 27 re-prompts (B6); the overlay over full-screen Spaces, Mission Control and several displays, and the front app unchanged (B4); the
 double Esc once the helper holds Accessibility (B5); a `request_access` held for minutes under the CLI's 600 s tool timeout, and an
 interrupt's `notifications/cancelled` withdrawing the card (B7); whether `CGEventPostToPid` keys reach Cocoa apps and leave
