@@ -91,7 +91,9 @@ and electron-builder packages. Everything else, including renderer libraries (bu
 - **Packaged check.** `electron-builder --mac dir --arm64` was run once to validate `electron-builder.yml`, and the output was then deleted. The same script, run with the
   packaged Electron (`ELECTRON_RUN_AS_NODE=1 MuxCode.app/Contents/MacOS/MuxCode`) against
   `Resources/app.asar/node_modules/node-pty`, loads `pty.node` and `spawn-helper` from `app.asar.unpacked` and prints `OK`.
-  node-pty rewrites `app.asar` to `app.asar.unpacked` for the helper path itself.
+  node-pty rewrites `app.asar` to `app.asar.unpacked` for the helper path itself. That check cannot be repeated on a build from
+  2026-09-27 on: its RunAsNode fuse is off, and its launch guard refuses `ELECTRON_RUN_AS_NODE` (exit 64, §12). Check a packaged
+  terminal by opening a terminal tab in the packaged app instead; `check:native` keeps covering the ABI on the dev Electron.
 - electron-vite leaves node-pty external: it is in `dependencies` and also listed in `build.externalizeDeps.include`. Import it lazily in
   `TerminalManager`, so unit tests that never open a terminal never load the native addon.
 
@@ -555,6 +557,25 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
   throwaway copy of the dev Electron (TF 5.17 F4, F5), never on MuxCode. `EnableCookieEncryption` shares safeStorage's keychain item
   ("MuxCode Safe Storage"): a certificate build is asked nothing new; an ad-hoc build, already asked again for every folder and that
   item after each rebuild, may now be asked for it at launch rather than only when remote control reads its keys [I].
+- **What no fuse covers, and SIGUSR1 (review, 2026-09-27; ARCHITECTURE §5.21 "What no fuse covers: the launch guard", TF 5.17
+  F7–F10).** A packaged main refuses to start when launched with `--remote-debugging-*`, `--js-flags`, `--renderer-cmd-prefix`,
+  `--utility-cmd-prefix`, `--gpu-launcher`, `--browser-subprocess-path`, any `--inspect*` / `--debug*`, `-e` / `--eval`, or with
+  `DYLD_*`, `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS` in its environment: one line on stderr (`MuxCode won't start: it was launched with
+  …`), exit **64**, before any window or service (`src/main/launchGuard.ts`, run by `launchGate.ts`, which must stay `index.ts`'s first
+  import; `app.exit`, because `app.quit()` before `ready` lets Chromium start the DevTools server anyway, F8). A Finder or Dock launch
+  carries none of them (launchd's environment here has none of the variables). From a shell: `open -a MuxCode` hands MuxCode `open`'s
+  own environment (TF 5.17 A3), so an exported `ELECTRON_RUN_AS_NODE` ends it silently (a LaunchServices launch's stderr goes nowhere)
+  — run `/Applications/MuxCode.app/Contents/MacOS/MuxCode` to see the line; `open` drops `DYLD_*` itself (SIP); an exported
+  `NODE_OPTIONS` is removed by Electron before main runs (F10), so MuxCode starts, and only computer control's helper refuses it.
+  A packaged main also ignores **SIGUSR1** (logged once): with NodeCliInspect off its default action would end MuxCode at once, exit
+  158, with no quit sequence (F4, F9). Dev and E2E are unchanged (Playwright launches with `--inspect=0 --remote-debugging-port=0`).
+  `sign.cjs` now also checks app.asar against Info.plist after the last signature (step 6), and a packaged main reads its own fuses at
+  launch, from the framework it started from (`ownFusesReader`). Measured on a throwaway, renamed copy of the dev Electron (so
+  `app.isPackaged` is true) running the real gate, never on MuxCode; the packaged app itself is still unlaunched with the closed fuses
+  (the checklist's B9). Still open: `asarUnpack` puts all of `node_modules/node-pty/**` (its JS too, not only `pty.node` and
+  `spawn-helper`) beside the archive in `app.asar.unpacked`; whether Electron checks an unpacked file against the header's integrity
+  when main requires it was not measured. The bundle's seal covers those files [I]; narrowing `asarUnpack` to the native parts needs a
+  packaged terminal run to confirm.
 - **What `npm run dist` reports** (2026-09-26, Developer ID, no notarisation, with the helper still nested): helper and peercheck
   `flags=0x10000(runtime)`, empty entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a
   -vv` "rejected, source=Unnotarized Developer ID" for the app, the helper and peercheck — the expected answer for a Developer ID build

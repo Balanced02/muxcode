@@ -1,6 +1,9 @@
 // MuxCode main process bootstrap (docs/ARCHITECTURE.md §1, §5.10): single instance, the window (bounds persisted), the
 // application menu, the service graph (src/main/services.ts) behind IPC, and the quit sequence.
 
+// FIRST, before any other module of main runs: a packaged MuxCode started with a switch or variable that would run someone else's code
+// in it exits here, and a clean one ignores SIGUSR1 (launchGuard.ts, §5.21 "The Electron fuses", TF 5.17 F8–F9). Keep it the first import.
+import './launchGate';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,7 +19,7 @@ import { snapshotTestOverride, type PageCapturer } from './agents/PageSnapshots'
 import { snapshotResponse } from './agents/snapshotProtocol';
 import { createJsonFileKeychain } from './claude/keychain';
 import { createElectronOverlay, isOverlayUrl } from './computer/electronOverlay';
-import { readOwnFuses } from './computer/fuses';
+import { ownFusesReader } from './computer/fuses';
 import { selectHelper } from './computer/helperPaths';
 import { armExitWatchdog } from './exitWatchdog';
 import { assertExternalUrl } from './ipc/handlers';
@@ -60,6 +63,12 @@ const rendererIndex = path.join(__dirname, '../renderer/index.html');
 // §5.8f: the E2E journey serves its pages on 127.0.0.1. Only unpackaged, only with MUXCODE_E2E=1 (or NODE_ENV=test), and loopback only.
 const snapshotAllowLocal = snapshotTestOverride(process.env, app.isPackaged);
 if (snapshotAllowLocal) console.warn('[muxcode] page snapshots may load loopback pages (MUXCODE_SNAPSHOT_ALLOW_LOCAL, tests only)');
+/**
+ * MuxCode's own Electron fuses (§5.21, Settings' "Electron fuses" cell), read from the framework on disk: a packaged build starts the read
+ * now, while that is still the framework this process was started from (an update copied over a running MuxCode would otherwise be read
+ * for it); dev and E2E read on first use (fuses.ts ownFusesReader).
+ */
+const ownFuses = ownFusesReader(process.execPath, app.isPackaged);
 /** The off-screen page capturer (§5.8f), created in whenReady; none on the preview mock. */
 let pageCapturer: PageCapturer | undefined;
 
@@ -353,7 +362,7 @@ async function startServices(): Promise<Services> {
         accessibility: systemPreferences.isTrustedAccessibilityClient(false),
       }),
       // The fuses of the binary this is: closed in a packaged build (build/fuses.cjs), open in the stock dev and E2E Electron.
-      ownFuses: () => readOwnFuses(process.execPath),
+      ownFuses,
     },
     // Native UI (menus, dialogs, the traffic lights and the window background) follows the app theme setting.
     onSettingsChanged: (settings) => {

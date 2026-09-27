@@ -111,3 +111,14 @@ export async function readOwnFuses(execPath: string, chunkBytes = FUSE_SCAN_CHUN
     return 'unknown';
   }
 }
+
+/**
+ * This binary's fuses, read once (ComputerServiceOptions.ownFuses). The file on disk is read, not the running image, so WHEN matters:
+ * `atLaunch` (a packaged build, index.ts) starts the read now, while the framework on disk is the one this process was started from. Read
+ * on first use instead — Settings opened hours later — a MuxCode.app replaced under the running one (an update copied over it) would have
+ * the old process show the new build's fuses. Dev and E2E read on the first call: the stock Electron's are open either way.
+ */
+export function ownFusesReader(execPath: string, atLaunch: boolean, read: (execPath: string) => Promise<FuseState> = readOwnFuses): () => Promise<FuseState> {
+  let reading = atLaunch ? read(execPath) : undefined;
+  return () => (reading ??= read(execPath));
+}

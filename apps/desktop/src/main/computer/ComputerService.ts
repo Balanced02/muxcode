@@ -96,8 +96,8 @@ export interface ComputerServiceOptions {
   /** node:inspector url(), for the release-only inspector watch. */
   inspectorUrl?: () => string | undefined;
   /**
-   * MuxCode's own Electron fuses, read from the binary it runs (fuses.ts readOwnFuses(process.execPath)): once, on the first
-   * `stateNow()`. Absent: only the helper's reading of its peer counts (tests).
+   * MuxCode's own Electron fuses, read from the binary it runs (index.ts: fuses.ts ownFusesReader(process.execPath), whose read a
+   * packaged build starts at launch): asked once, on the first `stateNow()`. Absent: only the helper's reading of its peer counts (tests).
    */
   ownFuses?: () => Promise<FuseState>;
   notice?: (text: string) => void;

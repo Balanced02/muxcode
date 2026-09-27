@@ -100,6 +100,8 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
                               the argument guards, the event pipeline, the client proxy. Module list: docs/REMOTE.md §7
   main/                       (apps/desktop/src/main)
     index.ts                  app bootstrap: single instance, BrowserWindow (bounds persisted), menu, IPC registration, quit
+    launchGate.ts             index.ts's FIRST import: launchGuard on the real process (app.exit before anything else of main runs)
+    launchGuard.ts            a packaged launch carrying a switch or variable no fuse covers is refused; SIGUSR1 ignored (§5.21)
     services.ts               createServices(): the service graph, event stream, per-window handlers (no electron import)
     menu.ts                   native application menu template (menu actions -> `menu` events)
     windowState.ts            window bounds restore helpers
@@ -5172,21 +5174,21 @@ and the socket 0600, replacing a stale socket file. Both sides identify the othe
 - **The one path the checks cannot see while the Electron fuses are open**: a same-user program sending SIGUSR1 to the *running* main
   opens its inspector. `inspectorWatch.ts` polls `inspector.url()` once a second while a **release** helper is connected; if a debugger
   is open, main quits the helper and computer control is off until MuxCode restarts (`INSPECTOR_OPENED_NOTICE`). Not for the fake or the
-  dev helper: Playwright's `_electron` drives E2E through that very inspector. A packaged MuxCode closes the path (below): SIGUSR1 then
-  opens no inspector and ends the process instead (the signal's default action, TF 5.17 F4), so the watch never fires there and stays
-  as defence in depth, for a build whose fuses were left open.
+  dev helper: Playwright's `_electron` drives E2E through that very inspector. A packaged MuxCode closes the path (below): SIGUSR1
+  opens no inspector there, and main ignores the signal (`launchGuard.ts`; left alone, its default action would end the process at
+  once, TF 5.17 F4, F9), so the watch never fires there and stays as defence in depth, for a build whose fuses were left open.
 
-**The Electron fuses** (owner decision 3; `build/fuses.cjs`, TF 5.17 F1–F7, BUILD-NOTES §12). Stock Electron ships with RunAsNode,
-`NODE_OPTIONS` and the `--inspect` flags on: any program on the Mac could start MuxCode's binary as Node, preload code into it or open
-a debugger in it, and run its own code *as* MuxCode — its folder access, its keychain items, its standing with the helper. A packaged
-MuxCode ships with:
+**The Electron fuses** (owner decision 3; `build/fuses.cjs`, `launchGuard.ts`, TF 5.17 F1–F10, BUILD-NOTES §12). Stock Electron ships
+with RunAsNode, `NODE_OPTIONS` and the `--inspect` flags on: any program on the Mac could start MuxCode's binary as Node, preload code
+into it or open a debugger in it, and run its own code *as* MuxCode — its folder access, its keychain items, its standing with the
+helper. A packaged MuxCode ships with:
 
 | Fuse (`FuseV1Options`) | Packaged | Why |
 |---|---|---|
 | `RunAsNode` | off | `ELECTRON_RUN_AS_NODE=1 MuxCode -e …` runs MuxCode, not Node (F4) |
 | `EnableCookieEncryption` | on | the cookie store is encrypted with the key safeStorage already keeps for the remote-control keys ("MuxCode Safe Storage", §4c); MuxCode keeps no cookie it reads back — the renderer is `file://`, the snapshot partition is in memory, the agent browser is Chrome's own profile — and a cookie written before in plain text is still read (F6) |
 | `EnableNodeOptionsEnvironmentVariable` | off | `NODE_OPTIONS=--require …` is ignored (F4) |
-| `EnableNodeCliInspectArguments` | off | `--inspect*`, `--inspect-brk-node` ignored; SIGUSR1 opens no inspector (F4) |
+| `EnableNodeCliInspectArguments` | off | `--inspect*`, `--inspect-brk-node` ignored; SIGUSR1 opens no inspector (F4), and main ignores the signal, which would otherwise end it (F9) |
 | `EnableEmbeddedAsarIntegrityValidation` | on | app.asar's header must hash to Info.plist's `ElectronAsarIntegrity` (electron-builder writes it), else MuxCode stops at launch (F5) |
 | `OnlyLoadAppFromAsar` | on | the app is loaded from app.asar only |
 | `LoadBrowserProcessSpecificV8Snapshot` | off (as shipped) | checked, not flipped |
@@ -5199,14 +5201,43 @@ them back again after `codesign --verify` (`checkFuses`); a fuse in the wrong st
 `electronFuses` option is not used: 26.x runs it after the `afterPack` hook, i.e. after sign.cjs signed (F2). The dev and E2E Electron
 (`node_modules/electron`) is never flipped: E2E drives it through its inspector, and `helper:probe`, `check:native` and
 `check:terminal` run it as Node. Nothing in the packaged app runs itself as Node (the CLI, node-pty's spawn-helper, peercheck and the
-helper are native; no production path sets `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` or `--inspect`). The exec screen and `inspectorWatch`
-stay: the screen still refuses `DYLD_*`, `--remote-debugging-*` and `--js-flags`, which no fuse covers (F7), and a dev peer.
+helper are native; no production path sets `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` or `--inspect`; no `fork`, `utilityProcess` or
+worker runs `process.execPath`). `sign.cjs` checks app.asar against Info.plist again after the last signature: steps 1–5 write into
+`Contents` (signatures, peercheck, the helper payload), and none may reach the archive the integrity fuse checks at every launch (F5).
+The exec screen and `inspectorWatch` stay as defence in depth.
+
+**What no fuse covers: the launch guard** (`launchGuard.ts`, run by `launchGate.ts`, `index.ts`'s first import; TF 5.17 F7–F10). A
+program on the Mac can still start MuxCode's binary with Chromium's `--remote-debugging-port` / `-pipe` / `-address` (DevTools for every
+page MuxCode opens, so `window.mux`), `--js-flags` (main's own V8 flags), Chromium's child launchers (`--renderer-cmd-prefix`,
+`--utility-cmd-prefix`, `--gpu-launcher`, `--browser-subprocess-path`: a program of its choosing run as MuxCode's child), or with
+`DYLD_*` in the environment (MuxCode has no hardened runtime, so dyld honours `DYLD_INSERT_LIBRARIES` — before any JS runs: refusing to
+go on is all main can do; the hardened runtime is what would close it). A **packaged** main reads its argv (whole, `-switch` read as
+`--switch`, case and `_`/`-` folded, value never printed), `process.execArgv`, `app.commandLine.hasSwitch` for each name (Chromium's
+command line cannot be listed) and its environment first, and when any is there writes one line to stderr — `MuxCode won't start: it
+was launched with <argument --name | switch --name | environment NAME>, which would let another program run its own code as MuxCode.
+Open MuxCode from the Finder or the Dock (TF 5.17 F8).` — and ends with `app.exit(64)`. That exit is synchronous before `ready`: no
+window, no service, no single-instance hand-off (the running MuxCode is never told), no DevTools server; `app.quit()` there would not
+stop Chromium starting the DevTools server and reaching `ready` (F8). It refuses what the fuses already make inert too — the
+`--inspect*`, `--debug*` and `--remote-debugging-*` families, `-e`/`--eval`, `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` —, because those are
+the helper's exec-screen lists (`PeerRules.swift`, kept in step by a test) and the release helper refuses a peer launched with any of
+them. `NODE_OPTIONS` never reaches main's JS in a packaged build, though: with its fuse off Electron removes it (and
+`NODE_EXTRA_CA_CERTS`) from the environment before main runs, while the exec-time environment the helper reads keeps it (F10). So a
+MuxCode started with `NODE_OPTIONS` (`open -a MuxCode` from a shell that exports it: `open` hands over its own environment, A3) runs,
+with `NODE_OPTIONS` inert and not inherited, and its helper refuses it; `open` drops `DYLD_*` (SIP), so only a direct exec carries those.
+A LaunchServices launch from the Finder or the Dock carries none of them. A packaged main also **ignores SIGUSR1**: with NodeCliInspect
+off nothing handles it, and its default action would end MuxCode at once (exit 158) with no quit sequence — no store flushed, no child
+stopped, the helper never told (F4, F9); it logs the first one. **Dev and E2E (unpackaged) are unchanged**: Playwright's `_electron`
+launches main with `--inspect=0 --remote-debugging-port=0`, and SIGUSR1 keeps Node's handler (the inspector `inspectorWatch` watches for).
+The same refusal is also why E2E cannot drive a packaged MuxCode by accident: Playwright's own switches would end it at the gate, before
+any service could reach the real keychain or profiles.
 
 **What Settings shows.** `ComputerState.fuses` is main's own reading of the framework it runs (`fuses.ts` `readOwnFuses(process.execPath)`:
-the wire found by a chunked scan — ~150 MB into a ~200 MB file, ~30 ms —, once a run, on the first `stateNow()`), combined with the
-helper's reading of its peer (`status.fuses`, `Fuses.swift`): `open` if either says so, else `closed` if either does. Both call the wire
-open when RunAsNode, NODE_OPTIONS or NodeCliInspect is enabled, closed when all three are off or removed. A packaged build reads
-**closed**; the dev and E2E Electron **open**.
+the wire found by a chunked scan — ~150 MB into a ~200 MB file, ~30 ms —, once a run; `ownFusesReader` starts it at launch in a packaged
+build, because it reads the file on disk and not the running image, and a MuxCode.app copied over a running MuxCode must not be read for
+it; dev and E2E read on the first `stateNow()`), combined with the helper's reading of its peer (`status.fuses`, `Fuses.swift`, also
+from disk, when it connects): `open` if either says so, else `closed` if either does. Both call the wire open when RunAsNode,
+NODE_OPTIONS or NodeCliInspect is enabled, closed when all three are off or removed. A packaged build reads **closed**; the dev and E2E
+Electron **open**.
 
 **Framing, schema v1 and versioning** (`wire.ts`, `Wire.swift`, the fake's own codec). A frame is `[u32 BE length][UTF-8 JSON object]`,
 at most 32 MiB; a longer length (refused from the header alone), bad JSON or a non-object closes the connection. Requests
@@ -7256,3 +7287,16 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `tests/unit/main/computer/fuses.test.ts` (the chunked scan across boundaries, Fuses.swift's cases verbatim, the dev Electron read
   as `@electron/fuses` reads it), ComputerService (read once, combined with the helper's), the Settings cell's three states, and one
   more Swift case (the packaged wire is closed). The owner's live check is the manual checklist's B9.
+- **Review (2026-09-27; §5.21 "What no fuse covers: the launch guard", TF 5.17 F8–F10):** a packaged main now refuses a launch carrying
+  `--remote-debugging-*`, `--js-flags`, Chromium's child launchers, `--inspect*` / `--debug*`, `-e` / `--eval`, or `DYLD_*`,
+  `ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS` in its environment (`launchGuard.ts`, run by `launchGate.ts`, `index.ts`'s first import:
+  one stderr line, `app.exit(64)` before anything else of main runs), and ignores SIGUSR1, which with NodeCliInspect off would end it at
+  once, skipping the quit sequence. Dev and E2E are unchanged. `sign.cjs` checks app.asar against Info.plist again after the last
+  signature, and a packaged main reads its own fuses at launch (`ownFusesReader`) rather than when Settings first asks. Found sound:
+  nothing packaged runs itself as Node; nothing after electron-builder writes the integrity hash touches app.asar (the unpacked files
+  keep their hashes, F3); OnlyLoadAppFromAsar changes only where the app itself loads from (always app.asar), and every packaged
+  resource path (the helper payload, peercheck, the CLI in app.asar.unpacked) is outside it; E2E always launches `node_modules/electron`,
+  and a packaged app would end at the gate on Playwright's own switches; cookie encryption and safeStorage use one keychain item, named
+  after main has run `app.setName` (F6). Tests: `tests/unit/main/launchGuard.test.ts` (every refused switch and variable, the clean
+  launches, the helper's lists in step, the gate on the real process with electron mocked, SIGUSR1, dev untouched, the first import),
+  the re-check's place in sign.cjs, the launch-time read.

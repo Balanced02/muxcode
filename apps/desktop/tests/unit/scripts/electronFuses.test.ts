@@ -152,17 +152,21 @@ describe('sign.cjs runs the fuses before the first signature and checks them aft
   const sign = readFileSync(path.join(desktop, 'build/sign.cjs'), 'utf8');
   const code = sign.slice(sign.indexOf('exports.default'));
 
-  it('flips (and checks app.asar) before `codesign --deep`, and reads them back after `codesign --verify`', () => {
+  it('flips (and checks app.asar) before `codesign --deep`, and reads them back — and checks app.asar again — after `codesign --verify`', () => {
     const flip = code.indexOf('await closeFuses(app)');
     const asarCheck = code.indexOf('assertAsarIntegrity(app)');
     const firstSign = code.indexOf("codesign('--force', '--deep'");
     const verify = code.indexOf("codesign('--verify', '--deep', '--strict', app)");
     const readBack = code.indexOf('await checkFuses(app)');
+    // Steps 1-5 write into Contents (signatures, peercheck, the payload): the archive must still match Info.plist after the last of them.
+    const asarRecheck = code.indexOf('assertAsarIntegrity(app)', readBack);
     expect(flip).toBeGreaterThan(0);
     expect(asarCheck).toBeGreaterThan(flip);
     expect(firstSign).toBeGreaterThan(asarCheck);
     expect(verify).toBeGreaterThan(firstSign);
     expect(readBack).toBeGreaterThan(verify);
+    expect(asarRecheck).toBeGreaterThan(readBack);
+    expect(code.lastIndexOf("codesign('--force'")).toBeLessThan(verify);
   });
 
   it('electron-builder does not flip them itself: its `electronFuses` step runs after afterPack, so it would break the signature', () => {

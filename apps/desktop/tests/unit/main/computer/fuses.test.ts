@@ -8,7 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  FUSE_INDEX, FUSE_SENTINEL, IMPERSONATION_FUSES, combineFuses, electronFramework, findFuseWire, readFuseWire, readOwnFuses, summarizeFuses,
+  FUSE_INDEX, FUSE_SENTINEL, IMPERSONATION_FUSES, combineFuses, electronFramework, findFuseWire, ownFusesReader, readFuseWire, readOwnFuses,
+  summarizeFuses,
 } from '../../../../src/main/computer/fuses';
 
 const require = createRequire(import.meta.url);
@@ -104,6 +105,35 @@ describe('reading it from a binary, in chunks', () => {
     writeFileSync(path.join(frameworkDir, 'Electron Framework'), wire('101100011'));
     expect(await readOwnFuses(exe)).toBe('open');
     expect(await readOwnFuses(path.join(app, 'Nothing.app', 'Contents', 'MacOS', 'Nothing'))).toBe('unknown');
+  });
+
+  it("a packaged build reads its fuses at launch, from the framework it started from; dev on first use; either way once", async () => {
+    const app = mkdtempSync(path.join(os.tmpdir(), 'mcc-ownfuses-launch-'));
+    temps.push(app);
+    const frameworkDir = path.join(app, 'MuxCode.app', 'Contents', 'Frameworks', 'Electron Framework.framework');
+    mkdirSync(frameworkDir, { recursive: true });
+    const exe = path.join(app, 'MuxCode.app', 'Contents', 'MacOS', 'MuxCode');
+    const framework = path.join(frameworkDir, 'Electron Framework');
+    writeFileSync(framework, wire('101100011'));   // the build this process was started from: fuses open
+    const reads: string[] = [];
+    const inFlight: Promise<unknown>[] = [];
+    const counted = (p: string) => {
+      reads.push(p);
+      const r = readOwnFuses(p);
+      inFlight.push(r);
+      return r;
+    };
+    const packaged = ownFusesReader(exe, true, counted);
+    const dev = ownFusesReader(exe, false, counted);
+    expect(reads).toEqual([exe]);   // the packaged one started at once, the dev one not yet
+    await inFlight[0];
+    // An update copies a closed build over the bundle while this MuxCode runs; Settings is opened afterwards.
+    writeFileSync(framework, wire('010011011'));
+    expect(await packaged()).toBe('open');
+    expect(await packaged()).toBe('open');
+    expect(await dev()).toBe('closed');
+    expect(await dev()).toBe('closed');
+    expect(reads).toEqual([exe, exe]);
   });
 
   it('the real dev Electron reads as @electron/fuses reads it, and is open (the dev and E2E Electron is never flipped)', async () => {

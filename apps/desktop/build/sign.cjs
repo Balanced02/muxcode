@@ -47,9 +47,10 @@
 //   4. It is zipped (`ditto -c -k --keepParent`) into Contents/Resources/computer-helper/, and manifest.json written beside it.
 //   5. The app again, WITHOUT --deep, to seal the payload. (When MuxCode itself gains the hardened runtime or entitlements, they go on
 //      this line only.)
-//   6. `codesign --verify --deep --strict`, the fuses read back again from the signed app, the peercheck assertions (verify alone passes
-//      a nested tool re-signed WITHOUT the runtime, P7), NO app left in Contents/Helpers, and the payload unpacked again into a temp
-//      folder and verified: signature valid, cdhash = the manifest's, runtime, identifier.
+//   6. `codesign --verify --deep --strict`, the fuses read back again from the signed app and app.asar checked against Info.plist again
+//      (nothing in steps 1-5 may touch either: with the integrity fuse on, a mismatch stops MuxCode at launch), the peercheck
+//      assertions (verify alone passes a nested tool re-signed WITHOUT the runtime, P7), NO app left in Contents/Helpers, and the
+//      payload unpacked again into a temp folder and verified: signature valid, cdhash = the manifest's, runtime, identifier.
 // A build with MUXCODE_SKIP_HELPER=1 (or without a built helper) has neither the payload nor peercheck, and the log says so.
 
 const { execFileSync, spawnSync } = require('node:child_process');
@@ -231,8 +232,11 @@ exports.default = async function sign(context) {
     // 6. Verified rather than assumed: a signature that does not verify is exactly the state this hook exists to prevent, and it fails
     // silently at runtime — the app launches, and only notifications are missing.
     codesign('--verify', '--deep', '--strict', app);
-    // The signed framework still carries the flipped wire (signing rewrites only the signature, and nothing may flip it after).
+    // The signed framework still carries the flipped wire (signing rewrites only the signature, and nothing may flip it after), and the
+    // archive still matches the hash Info.plist carries: steps 1-5 wrote into Contents (signatures, peercheck, the payload), and any of them
+    // reaching Resources/app.asar would stop MuxCode at launch ("Integrity check failed", TF 5.17 F5) with a build that verifies.
     await checkFuses(app);
+    assertAsarIntegrity(app);
     const described = describeCode(app);
     if (described.identifier !== context.packager.appInfo.id) {
       throw new Error(`Signing left the identifier as "${described.identifier}", expected "${context.packager.appInfo.id}"`);

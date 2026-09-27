@@ -26,6 +26,8 @@
 // The dev and E2E Electron (node_modules/electron) is never flipped: Playwright drives E2E through its inspector, and `npm run
 // helper:probe`, `check:native` and `check:terminal` run it as Node. Nothing in the packaged app runs itself as Node: the CLI, node-pty's
 // spawn-helper, peercheck and the helper are native binaries, and no production path sets ELECTRON_RUN_AS_NODE, NODE_OPTIONS or --inspect.
+// What no fuse covers (--remote-debugging-*, --js-flags, Chromium's child launchers, DYLD_*), a packaged main refuses at launch, and it
+// ignores SIGUSR1, whose default action would end it once NodeCliInspect is off (src/main/launchGuard.ts, TF 5.17 F8-F9).
 
 const { createHash } = require('node:crypto');
 const { closeSync, existsSync, openSync, readSync, readdirSync } = require('node:fs');

@@ -125,7 +125,7 @@ export interface CreateServicesOptions {
    * Computer control (§5.21). `selection`: which helper this build uses (index.ts: helperPaths.selectHelper; absent: none — "Computer
    * control isn't included in this build"). `ui`: the overlay windows and the menu-bar item (electronOverlay.ts; absent headless).
    * `muxcodeHolds`: MuxCode.app's OWN Screen Recording and Accessibility, read without prompting (both must stay false).
-   * `ownFuses`: MuxCode's own Electron fuses, read from the binary it runs (index.ts: fuses.ts readOwnFuses(process.execPath)).
+   * `ownFuses`: MuxCode's own Electron fuses, read from the binary it runs (index.ts: fuses.ts ownFusesReader, at launch when packaged).
    * `installDeps`: what installs the helper in ~/Applications (default: installerDeps.ts defaultInstallDeps — codesign for a packaged
    * app, the test double for the E2E fake's payload).
    */
