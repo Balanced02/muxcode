@@ -10,7 +10,7 @@ import type { ComputerState } from '@shared/computer';
 import { api, errorMessage } from '../lib/api';
 import { useAppStore, type LoadStatus } from './appStore';
 
-export type ComputerBusy = 'start' | 'restart' | 'screenRecording' | 'accessibility' | 'stop';
+export type ComputerBusy = 'start' | 'install' | 'remove' | 'restart' | 'screenRecording' | 'accessibility' | 'stop';
 
 export interface ComputerStoreState {
   state?: ComputerState;
@@ -25,6 +25,10 @@ export interface ComputerStoreState {
   /** Apply a `computer.state` event. */
   apply(state: ComputerState): void;
   startHelper(): Promise<boolean>;
+  /** Setup step 1: install the helper in ~/Applications (main verifies it), then start it. */
+  installHelper(): Promise<boolean>;
+  /** Settings: quit the helper, move it to the Trash, clear its Screen Recording entry; computer control goes off and not set up. */
+  removeHelper(): Promise<boolean>;
   restartHelper(): Promise<boolean>;
   requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<boolean>;
   /** Stop Claude: one session, or every session using the computer. */
@@ -81,6 +85,13 @@ export const useComputerStore = create<ComputerStoreState>()((set, get) => {
     },
 
     startHelper: () => act('start', () => api.computer.startHelper(), "Couldn't start the computer helper"),
+    installHelper: () => act('install', () => api.computer.installHelper(), "Couldn't install the computer helper"),
+    async removeHelper() {
+      const ok = await act('remove', () => api.computer.removeHelper(), "Couldn't remove the computer helper");
+      // Main switched computer control off and marked it not set up; the app's copy of the settings follows (same patch, idempotent).
+      if (ok) await useAppStore.getState().updateSettings({ computerControl: false, computerSetupDone: false });
+      return ok;
+    },
     restartHelper: () => act('restart', () => api.computer.restartHelper(), "Couldn't reopen the computer helper"),
     requestPermission: (kind) => act(kind, () => api.computer.requestPermission(kind),
       kind === 'screenRecording' ? "Couldn't open Screen Recording settings" : "Couldn't open Accessibility settings"),

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // Settings › Computer control (plan §6.3, Direction B b-settings) against the mock backend's default computer state (computerMock
 // 'idle': set up, Screen Recording granted to the helper, the fuses still open, a few standing rules): the master switches and setup,
-// the five status cells, the lock holder with Stop, app by app with the owner's decisions (defaults a rule lifts, finance warned not
-// blocked), the never list (system UI in, finance out) with the owner's own entries, and the activity log that shows hashes, never text.
+// the five status cells, where the helper lives (~/Applications, never inside MuxCode — TF 5.17) with Remove the helper, the lock
+// holder with Stop, app by app with the owner's decisions (defaults a rule lifts, finance warned not blocked), the never list (system UI
+// in, finance out) with the owner's own entries, and the activity log that shows hashes, never text.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '@shared/models';
@@ -60,6 +61,64 @@ describe('Settings › Computer control', () => {
     expect(cell('holds').getAttribute('data-tone')).toBe('error');
     expect(cell('holds').textContent).toContain('MuxCode holds Screen Recording');
     expect(screen.getByTestId('computer-peer-refusals').textContent).toBe('The helper turned away 2 connections from something other than MuxCode.');
+  });
+
+  it('says where the helper lives: an app of its own in ~/Applications, installed', async () => {
+    await renderSection();
+    const row = screen.getByTestId('computer-helper-location');
+    expect(row.getAttribute('data-install')).toBe('current');
+    expect(screen.getByTestId('computer-helper-path').textContent).toBe('~/Applications/MuxCode Computer Helper.app');
+    expect(row.textContent).toContain('An app of its own, outside MuxCode, so macOS names it — not MuxCode — in its permission prompts.');
+    expect(screen.getByTestId('computer-remove-helper').textContent).toBe('Remove the helper…');
+  });
+
+  it('an older copy is replaced by MuxCode; something else there is never touched and can’t be removed from here', async () => {
+    useComputerStore.setState({ state: { ...base, helper: { ...base.helper, install: 'stale' } } });
+    const view = await renderSection();
+    expect(screen.getByTestId('computer-helper-location').textContent).toContain('MuxCode replaces it the next time it starts the helper');
+    expect(screen.getByTestId('computer-remove-helper')).toBeTruthy();
+    view.unmount();
+    const foreign = 'Something that isn’t MuxCode’s helper is at ~/Applications/MuxCode Computer Helper.app: it isn’t signed by MuxCode’s developer.';
+    useComputerStore.setState({ state: { ...base, helper: { ...base.helper, phase: 'error', install: 'foreign', error: foreign } } });
+    await renderSection();
+    expect(screen.getByTestId('computer-helper-location').textContent).toContain(foreign);
+    expect(screen.queryByTestId('computer-remove-helper')).toBeNull();
+  });
+
+  it('whatever the helper says its build is, one MuxCode installed can be removed (the E2E test helper with a payload says dev)', async () => {
+    useComputerStore.setState({ state: { ...base, helper: { phase: 'ready', build: 'dev', fake: true, location: '~/Applications/MuxCode Computer Helper.app', install: 'current' } } });
+    await renderSection();
+    expect(screen.getByTestId('computer-helper-location').textContent).toContain('Installed. An app of its own');
+    expect(screen.getByTestId('computer-remove-helper')).toBeTruthy();
+  });
+
+  it('the dev helper runs where it was built, and has nothing to remove', async () => {
+    useComputerStore.setState({ state: { ...base, helper: { phase: 'ready', build: 'dev', version: '0.1.0', location: '/Users/alex/muxcode/apps/desktop/native/computer-helper/dist/dev/MuxCode Computer Helper (Dev).app' } } });
+    await renderSection();
+    expect(screen.getByTestId('computer-helper-location').textContent).toContain('The dev helper runs where `npm run helper:dev` built it');
+    expect(screen.queryByTestId('computer-remove-helper')).toBeNull();
+  });
+
+  it('Remove the helper: asks first, says what it does, then tells how to clear the list in System Settings', async () => {
+    const removed: ComputerState = { ...base, enabled: false, setupDone: false, helper: { phase: 'off', build: 'release', location: base.helper.location, install: 'missing' } };
+    const remove = vi.spyOn(api.computer, 'removeHelper').mockResolvedValue(removed);
+    const update = vi.spyOn(useAppStore.getState(), 'updateSettings').mockResolvedValue(undefined);
+    await renderSection();
+    fireEvent.click(screen.getByTestId('computer-remove-helper'));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Remove MuxCode Computer Helper?');
+    expect(dialog.textContent).toContain('Quits the helper and moves ~/Applications/MuxCode Computer Helper.app to the Trash.');
+    expect(dialog.textContent).toContain('Clears its Screen Recording permission — the helper’s only; MuxCode’s own entry is never touched.');
+    expect(remove).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-remove-helper-confirm'));
+    });
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({ computerControl: false, computerSetupDone: false });
+    await waitFor(() => expect(screen.getByTestId('computer-helper-removed').textContent)
+      .toContain('Privacy & Security › Screen & System Audio Recording, select MuxCode Computer Helper, then click −'));
+    expect(screen.getByTestId('computer-helper-location').getAttribute('data-install')).toBe('missing');
+    expect(screen.queryByTestId('computer-remove-helper')).toBeNull();
   });
 
   it('a test helper says so', async () => {

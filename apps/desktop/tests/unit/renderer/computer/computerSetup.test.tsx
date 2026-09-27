@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// Computer control's first-run setup (plan §6.4, Direction B b-setup-1..3): installing the helper (and its errors as sentences), giving
+// Computer control's first-run setup (plan §6.4, Direction B b-setup-1..3): installing the helper in ~/Applications — an app of its own,
+// never inside MuxCode, because macOS names the outer app of a nested one (TF 5.17) — and its errors as sentences, giving
 // Screen Recording to "MuxCode Computer Helper" — never to MuxCode — with Accessibility left for later in this view-only version, the test
 // screenshot and its three checks, and Finish. Placeholder apps only.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -12,11 +13,12 @@ import { resetComputerIcons, useComputerStore } from '../../../../src/renderer/s
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { installDomShims } from '../session/fixtures';
 
+const WHERE = '~/Applications/MuxCode Computer Helper.app';
 const OFF: ComputerState = {
-  included: true, enabled: false, setupDone: false, helper: { phase: 'off' },
+  included: true, enabled: false, setupDone: false, helper: { phase: 'off', build: 'release', location: WHERE, install: 'missing' },
   screenRecording: 'unknown', accessibility: 'unknown', muxcodeHolds: { screen: false, accessibility: false }, fuses: 'unknown',
 };
-const READY: ComputerState = { ...OFF, helper: { phase: 'ready', version: '0.1.0', build: 'release' }, screenRecording: 'denied', accessibility: 'denied', fuses: 'open' };
+const READY: ComputerState = { ...OFF, helper: { phase: 'ready', version: '0.1.0', build: 'release', location: WHERE, install: 'current' }, screenRecording: 'denied', accessibility: 'denied', fuses: 'open' };
 const GRANTED: ComputerState = { ...READY, screenRecording: 'granted' };
 
 beforeAll(installDomShims);
@@ -35,33 +37,54 @@ function renderAt(state: ComputerState) {
 const apply = (state: ComputerState) => act(() => useComputerStore.getState().apply(state));
 
 describe('step 1: install the helper', () => {
-  it('explains that the helper, not MuxCode, holds the permissions, and Install starts it', async () => {
-    const start = vi.spyOn(api.computer, 'startHelper').mockImplementation(async () => {
+  it('explains that the helper, not MuxCode, holds the permissions, and where it goes; Install installs it and starts it', async () => {
+    const install = vi.spyOn(api.computer, 'installHelper').mockImplementation(async () => {
       useComputerStore.getState().apply(READY);
       return READY;
     });
+    const start = vi.spyOn(api.computer, 'startHelper');
     const root = renderAt(OFF);
     expect(root().getAttribute('data-step')).toBe('1');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('MuxCode holds no screen permissions. A helper does.');
     expect(root().textContent).toContain('MuxCode Computer Helper — and never to MuxCode');
     expect(root().textContent).toContain('If MuxCode held them');
-    expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('Developer ID signed · hardened runtime · removed with MuxCode');
+    const where = screen.getByTestId('computer-setup-location');
+    expect(where.textContent).toContain(`Installs to ${WHERE}`);
+    expect(where.textContent).toContain('never inside MuxCode');
+    expect(screen.getByTestId('computer-setup-install').textContent).toBe('Install the helper');
+    expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('Developer ID signed · hardened runtime · an app of its own');
     await act(async () => {
       fireEvent.click(screen.getByTestId('computer-setup-install'));
     });
-    expect(start).toHaveBeenCalled();
+    expect(install).toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
     expect(root().getAttribute('data-step')).toBe('2');
+  });
+
+  it('an installed helper that is not running offers to start it, and says where it is', () => {
+    renderAt({ ...OFF, helper: { ...OFF.helper, install: 'current' } });
+    expect(screen.getByTestId('computer-setup-location').textContent).toContain(`Installed at ${WHERE}`);
+    expect(screen.getByTestId('computer-setup-install').textContent).toBe('Start the helper');
+  });
+
+  it('something else at the helper’s path: main’s sentence, and nothing to click but Try again', () => {
+    const foreign = 'Something that isn’t MuxCode’s helper is at ~/Applications/MuxCode Computer Helper.app: it isn’t signed by MuxCode’s developer.';
+    renderAt({ ...OFF, helper: { ...OFF.helper, phase: 'error', install: 'foreign', error: foreign } });
+    expect(screen.getByTestId('computer-setup-error').textContent).toBe(foreign);
+    expect(screen.getByTestId('computer-setup-install').textContent).toBe('Try again');
   });
 
   it('the footnote gives the helper’s size as main read it from the bundle, and says when it is a dev build', () => {
     renderAt({ ...OFF, helper: { phase: 'off', build: 'release', bytes: 4_213_000 } });
-    expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('4.2 MB · Developer ID signed · hardened runtime · removed with MuxCode');
+    expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('4.2 MB · Developer ID signed · hardened runtime · an app of its own');
     cleanup();
-    renderAt({ ...OFF, helper: { phase: 'off', build: 'dev', bytes: 5_000_000 } });
+    renderAt({ ...OFF, helper: { phase: 'off', build: 'dev', bytes: 5_000_000, location: '/Users/alex/muxcode/apps/desktop/native/computer-helper/dist/dev/MuxCode Computer Helper (Dev).app' } });
     expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('5.0 MB · Dev build · its own permissions, separate from the release helper');
+    expect(screen.getByTestId('computer-setup-location').textContent).toContain('Runs from /Users/alex/muxcode/');
     cleanup();
     renderAt({ ...OFF, helper: { phase: 'off', fake: true } });
     expect(screen.getByTestId('computer-setup-footnote').textContent).toBe('Test helper');
+    expect(screen.queryByTestId('computer-setup-location')).toBeNull();
   });
 
   it('a failed start shows main’s sentence and offers to try again', () => {
@@ -90,6 +113,7 @@ describe('step 2: Screen Recording for the helper', () => {
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Switch on the helper in System Settings');
     expect(screen.getByTestId('computer-setup').textContent).toContain('Switch on MuxCode Computer Helper there — not MuxCode.');
     expect(screen.getByRole('note').textContent).toContain('If a prompt names MuxCode, choose Don’t Allow.');
+    expect(screen.getByRole('note').textContent).toContain('allowing it would pass the permission to every command Claude runs');
     await act(async () => {
       fireEvent.click(screen.getByTestId('computer-open-screen-settings'));
     });

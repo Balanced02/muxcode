@@ -1,6 +1,7 @@
 // Settings › Computer control (plan §6.3, Direction B sample b-settings): the master switches and setup; who is using the Mac now; the
-// helper's health in five cells (the helper, its two permissions, that MuxCode itself holds neither, and the Electron fuses); standing
-// rules app by app; what Claude can never touch; and the local activity log, where typed text and screenshots are only ever hashes.
+// helper's health in five cells (the helper, its two permissions, that MuxCode itself holds neither, and the Electron fuses); where the
+// helper lives (an app of its own in ~/Applications, never inside MuxCode — TF 5.17) with Remove the helper; standing rules app by app;
+// what Claude can never touch; and the local activity log, where typed text and screenshots are only ever hashes.
 //
 // Everything about the helper and macOS comes from `computer.state` (computerStore); rules, apps and the log are read when the section
 // shows and again after each change. The owner's decisions apply: a rule or bypass can allow any level of any app that isn't never-listed
@@ -14,7 +15,8 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   COMPUTER_LEVELS, levelAtLeast,
-  type AppRef, type ComputerApp, type ComputerAuditEntry, type ComputerLevel, type ComputerRule, type ComputerState, type NeverReason,
+  type AppRef, type ComputerApp, type ComputerAuditEntry, type ComputerLevel, type ComputerRule, type ComputerState, type HelperInstallState,
+  type NeverReason,
 } from '@shared/computer';
 import type { AppSettings } from '@shared/models';
 import { api, errorMessage } from '../../lib/api';
@@ -140,6 +142,7 @@ export function ComputerControlSection({ settings }: { settings: AppSettings }) 
                 />
               </div>
               <StatusGrid state={state} />
+              <HelperLocation state={state} />
               <StopNote state={state} />
             </div>
           </div>
@@ -275,6 +278,83 @@ function StatusGrid({ state }: { state: ComputerState }) {
         testId="computer-status-fuses"
         className="col-span-2 border-t border-l border-border-soft"
       />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------------------------- where it lives
+
+/** What the install state means, in the owner's words (main's own sentence wins when it has one: `helper.error`). */
+const INSTALL_TEXT: Readonly<Record<HelperInstallState, string>> = {
+  current: 'Installed. An app of its own, outside MuxCode, so macOS names it — not MuxCode — in its permission prompts.',
+  stale: 'An older version. MuxCode replaces it the next time it starts the helper; the permission you gave it stays.',
+  missing: 'Not installed. Setup installs it here.',
+  foreign: 'Something that isn’t MuxCode’s helper is here. MuxCode won’t replace, open or remove it: check where it came from, and move it to the Trash yourself.',
+  blocked: 'MuxCode can’t use this: it is a symbolic link, or this build can’t check signatures.',
+};
+
+function HelperLocation({ state }: { state: ComputerState }) {
+  const removing = useComputerStore((s) => !!s.busy.remove);
+  const [confirming, setConfirming] = useState(false);
+  const [removed, setRemoved] = useState(false);
+  const location = state.helper.location;
+  if (!location) return null;
+  // `install` is present exactly when MuxCode installed the helper (release, or the test helper with a payload); without it the helper
+  // runs in place (the dev build) and there is nothing to remove.
+  const install = state.helper.install;
+  const dev = !install && state.helper.build === 'dev';
+  const removable = install === 'current' || install === 'stale';
+  const sentence = (install === 'foreign' || install === 'blocked') && state.helper.phase === 'error' && state.helper.error
+    ? state.helper.error
+    : dev ? 'The dev helper runs where `npm run helper:dev` built it: its own permissions, separate from the release helper.'
+    : install ? INSTALL_TEXT[install] : 'An app of its own, outside MuxCode.';
+  const remove = async () => {
+    const ok = await useComputerStore.getState().removeHelper();
+    setConfirming(false);
+    if (ok) setRemoved(true);
+  };
+  return (
+    <div className="px-4 py-3.5" data-testid="computer-helper-location" data-install={install ?? ''}>
+      <div className="flex flex-wrap items-start gap-3">
+        <FolderOpen size={16} aria-hidden className={cn('mt-px shrink-0', install === 'foreign' || install === 'blocked' ? 'text-error' : 'text-text-3')} />
+        <div className="min-w-[240px] flex-1">
+          <div className="text-[12.5px] font-semibold text-text">Where the helper lives</div>
+          <code className="selectable mt-0.5 block font-mono text-[11.5px] break-all text-text-2" data-testid="computer-helper-path">{location}</code>
+          <p className={cn('mt-1 text-[11px] leading-[1.45]', install === 'foreign' || install === 'blocked' ? 'text-error-text' : 'text-text-3')}>{sentence}</p>
+        </div>
+        {removable && (
+          <Button size="sm" variant="danger" onClick={() => setConfirming(true)} data-testid="computer-remove-helper">Remove the helper…</Button>
+        )}
+      </div>
+      {removed && install !== 'current' && install !== 'stale' && (
+        <p role="status" className="mt-2.5 rounded-[9px] border border-border bg-inset px-3 py-2 text-[11.5px] leading-normal text-text-2" data-testid="computer-helper-removed">
+          The helper is in the Trash, and its Screen Recording permission was cleared. If System Settings still lists it: Privacy &amp;
+          Security › Screen &amp; System Audio Recording, select <b className="font-semibold text-text">MuxCode Computer Helper</b>, then
+          click −. (If you gave it Accessibility, remove it under Accessibility the same way.)
+        </p>
+      )}
+      <Dialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title="Remove MuxCode Computer Helper?"
+        description="Computer control stays off until you set it up again."
+        showTitle
+        width={480}
+        placement="center"
+        actions={(
+          <>
+            <Button variant="ghost" onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="danger" loading={removing} onClick={() => void remove()} data-testid="computer-remove-helper-confirm">Remove the helper</Button>
+          </>
+        )}
+      >
+        <ul className="flex list-disc flex-col gap-1.5 px-6 pt-1 pb-2 pl-10 text-[12.5px] leading-normal text-text-2">
+          <li>Stops any session using your Mac.</li>
+          <li>Quits the helper and moves <code className="font-mono text-[11.5px] text-text">{location}</code> to the Trash.</li>
+          <li>Clears its Screen Recording permission — the helper’s only; MuxCode’s own entry is never touched.</li>
+          <li>Turns computer control off. Setup installs the helper again.</li>
+        </ul>
+      </Dialog>
     </div>
   );
 }

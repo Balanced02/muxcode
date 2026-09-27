@@ -1580,6 +1580,20 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     and typing use it"; **MuxCode holds neither** "So no command Claude runs inherits them" — `error` "MuxCode holds Screen Recording" if it
     does; and, two wide, **Electron fuses closed** / `warning` **Electron fuses open** "MuxCode's fuses are open: another program could pose as
     MuxCode. A build step closes them.", with "The helper turned away 2 connections from something other than MuxCode." when any.
+  - **Where the helper lives** (`computer-helper-location`, `data-install`; absent for the test helper): a folder icon (`error` when
+    something else is there), 12.5/600 "Where the helper lives", the mono path `~/Applications/MuxCode Computer Helper.app` (selectable),
+    and 11 `text-3` by install state — installed "Installed. An app of its own, outside MuxCode, so macOS names it — not MuxCode — in its
+    permission prompts."; stale "An older version. MuxCode replaces it the next time it starts the helper; the permission you gave it
+    stays."; missing "Not installed. Setup installs it here."; something else there (`error-text`, main's sentence when it has one)
+    "Something that isn't MuxCode's helper is here. MuxCode won't replace, open or remove it: check where it came from, and move it to the
+    Trash yourself."; the dev helper "The dev helper runs where `npm run helper:dev` built it: its own permissions, separate from the
+    release helper." Right: a small `danger` **Remove the helper…** (installed or stale only). It asks first (a 480 centred dialog,
+    "Remove MuxCode Computer Helper?" / "Computer control stays off until you set it up again.", four bullets — stops any session using
+    your Mac; quits the helper and moves it to the Trash; clears its Screen Recording permission, the helper's only, MuxCode's own entry
+    never touched; turns computer control off, setup installs it again — Cancel · `danger` **Remove the helper**). After: an `inset` note
+    "The helper is in the Trash, and its Screen Recording permission was cleared. If System Settings still lists it: Privacy & Security ›
+    Screen & System Audio Recording, select **MuxCode Computer Helper**, then click −. (If you gave it Accessibility, remove it under
+    Accessibility the same way.)", and the master switch is off with **Set up…**.
   - **Stop note**: "Stop Claude any time with the Stop bar on your screen, the ✱ Claude item in the menu bar, or the session's chip. Pressing
     Esc twice to stop needs Accessibility, which the helper doesn't have yet." With it: "Pressing Esc twice anywhere stops it too; a single Esc
     still reaches your app."
@@ -1600,17 +1614,23 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     its tone (**allowed** `success-text`, **denied** / **held** / **stopped** `warning-text`, **refused** `error-text`), the detail — typed text
     as "24 characters", hashes as a mono chip "#3f9a…c21e", a "Finance app" chip; "Typed text and screenshots are logged as a hash, never as
     the text or the picture." + **Reveal log**.
-- **Setup** (`computer-setup`, `#/computer/setup`): a 300 rail on `chrome` (Back; "Install the helper" · "Allow it in System Settings" · "Test a
-  screenshot" as 24 px circles, `success` + check when done, a `primary` ring when current; a step opens once the one before holds; "Nothing is
-  granted to MuxCode itself.") beside the step ("Step 1 of 3", a 26/600 title).
+- **Setup** (`computer-setup`, `#/computer/setup`): a 300 rail on `chrome` (Back; "Install the helper" "A small signed app of its own" ·
+  "Allow it in System Settings" · "Test a screenshot" as 24 px circles, `success` + check when done, a `primary` ring when current; a step
+  opens once the one before holds; "Nothing is granted to MuxCode itself.") beside the step ("Step 1 of 3", a 26/600 title).
   1. **"MuxCode holds no screen permissions. A helper does."** MuxCode → Computer Helper → Apps you allow; `error-soft` "If MuxCode held them"
-     beside `success-soft` "With the helper"; **Install the helper** (**Try again** under main's sentence; **Helper running · Continue**),
-     **Not now**, and "Developer ID signed · hardened runtime · removed with MuxCode".
+     beside `success-soft` "With the helper"; then **where it goes** (`computer-setup-location`, a folder icon in a `surface` box, 12.5
+     `text-2`): "Installs to `~/Applications/MuxCode Computer Helper.app`. An app of its own, never inside MuxCode: macOS names an app
+     inside another app after that app, and these permissions must name the helper. MuxCode checks the helper's signature before every
+     launch." ("Installed at …" once it is; the dev build: "Runs from <its path>. The dev helper runs where it was built."); main's
+     sentence in the `error-soft` alert when it refuses (something else at the path, a symbolic link, the helper turning MuxCode away);
+     **Install the helper** (**Start the helper** when installed but not running; **Try again** under main's sentence; **Helper running ·
+     Continue**), **Not now**, and "<size> · Developer ID signed · hardened runtime · an app of its own".
   2. **"Switch on the helper in System Settings"**: two cards with a state chip (Off / "Waiting for you" / `success` On / Later) and the row to
      find, **drawn in macOS's own neutrals, not our tokens** ("System Settings › Privacy & Security › Screen & System Audio Recording" ·
      "MuxCode Computer Helper" and its switch). Screen Recording: **Open Screen Recording settings ↗**, then **Reopen the helper**.
      Accessibility: **Later**, dimmed, "Not needed yet…". A `warning-soft` note: "**If a prompt names MuxCode, choose Don't Allow.** These
-     permissions belong to the helper only. MuxCode will never ask for them." **Back** / primary **Continue with view only**.
+     permissions belong to the helper only. MuxCode will never ask for them: a prompt that names MuxCode means something is wrong, and
+     allowing it would pass the permission to every command Claude runs." **Back** / primary **Continue with view only**.
   3. **"This is exactly what Claude would see"**: the capture in a 2 px `primary` box on diagonal stripes, tagged "Captured: Notes" and
      "Everything striped was left out"; three checks — "Only Notes' window", "Scaled to 1232 × 1032", ⓘ "Real screenshots do leave your Mac";
      "Test with: Notes"; **Finish set-up** turns the master switch on and opens Settings. The picture is never stored.
@@ -1629,7 +1649,10 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   twice stops" / "stop with the button" (owner decision 4) and paused reads "you're using your Mac", not "you're typing"; the banner shows while
   viewing too; Terminal is an information row, "Stops at Click by default", not "Never" (decision 1), and finance apps carry a warning, not a
   never row (decision 2); the rule chip "Never · added by you" is the rule "Never", listed in the never card; setup's footnote shows the helper's
-  size only when main reads one from the bundle (`helper.bytes`; never for the test helper), and step 2 offers only Continue with view only; tool rows have no "allowed · click", "(x, y)" or "refused" meta.
+  size only when main reads one (`helper.bytes`; never for the test helper), and step 2 offers only Continue with view only; tool rows have no "allowed · click", "(x, y)" or "refused" meta.
+  The plan put the helper inside MuxCode ("removed with MuxCode"); a nested helper's prompt named MuxCode (TF 5.17, 2026-09-27), so it
+  lives in ~/Applications: setup says where, its footnote ends "an app of its own", and Settings has "Where the helper lives" with
+  Remove the helper.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

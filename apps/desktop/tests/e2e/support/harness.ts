@@ -57,8 +57,11 @@ export interface World {
   /**
    * Computer control's fake helper (ARCHITECTURE §5.21, tests/fixtures/fake-computer-helper.mjs), copied into the world: its world file
    * (re-read on every request, so a journey changes the Mac mid-run), its request log, and its socket (short: sun_path is 104 bytes).
+   * `payload`: where makeComputerPayload() writes the fake helper payload (a real zip and its manifest); a journey that launches with
+   * `MUXCODE_COMPUTER_PAYLOAD` pointing there gets the release helper's install step — into <home>/Applications of THIS world, never
+   * the owner's (main honours it only with MUXCODE_HOME set). `installed`: that destination.
    */
-  computer: { helper: string; world: string; log: string; socket: string };
+  computer: { helper: string; world: string; log: string; socket: string; payload: string; installed: string };
 }
 
 export interface Launched {
@@ -160,6 +163,8 @@ export async function createWorld(journey: string): Promise<World> {
       world: path.join(root, 'computer-world.json'),
       log: path.join(root, 'computer-helper.jsonl'),
       socket: path.join(os.tmpdir(), `mcc-${randomBytes(4).toString('hex')}.sock`),
+      payload: path.join(root, 'MuxCode.app', 'Contents', 'Resources', 'computer-helper'),
+      installed: path.join(home, 'Applications', 'MuxCode Computer Helper.app'),
     },
   };
   mkdirSync(home, { recursive: true });
@@ -201,6 +206,28 @@ export async function createWorld(journey: string): Promise<World> {
 export function setComputerWorld(w: World, patch: Record<string, unknown>): void {
   const current = JSON.parse(readFileSync(w.computer.world, 'utf8')) as Record<string, unknown>;
   writeFileSync(w.computer.world, `${JSON.stringify({ ...current, ...patch })}\n`);
+}
+
+/**
+ * Writes the fake helper payload into the world (tests/fixtures/fake-helper-payload.mjs: a real zip made by ditto, whose bundle's
+ * "signature" the test double of codesign reads). Launch with `{ MUXCODE_COMPUTER_PAYLOAD: w.computer.payload }` to use it.
+ */
+export async function makeComputerPayload(w: World): Promise<void> {
+  const fixture: typeof import('../../fixtures/fake-helper-payload.mjs') = await import('../../fixtures/fake-helper-payload.mjs');
+  fixture.makeFakePayload(w.computer.payload);
+}
+
+/** A fake app bundle at `bundlePath` with the given test-double signature (e.g. another team's app squatting the helper's path). */
+export async function writeFakeApp(bundlePath: string, code: { identifier?: string; team?: string | null; version?: string }): Promise<void> {
+  const fixture: typeof import('../../fixtures/fake-helper-payload.mjs') = await import('../../fixtures/fake-helper-payload.mjs');
+  fixture.writeFakeBundle(bundlePath, code);
+}
+
+/** Lifecycle lines of the fake's log that main wrote itself: `tccutil` (Remove the helper's reset, recorded — never run in a test). */
+export function computerEvents(w: World, event: string): Record<string, unknown>[] {
+  if (!existsSync(w.computer.log)) return [];
+  return readFileSync(w.computer.log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
+    .filter((l) => l.event === event);
 }
 
 /** The fake helper's requests so far (method and params), oldest first. */

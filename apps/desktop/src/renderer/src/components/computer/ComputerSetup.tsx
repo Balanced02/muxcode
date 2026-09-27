@@ -1,7 +1,9 @@
 // Computer control's first-run setup (plan §6.4, Direction B samples b-setup-1..3): a rail of three steps and one step at a time.
 //
-//   1. Install the helper — why MuxCode holds no screen permissions and a separate signed helper does, then `computer.startHelper()`
-//      (LaunchServices launch, mutual signature check, responsibility check). Errors are shown as the sentences main sends.
+//   1. Install the helper — why MuxCode holds no screen permissions and a separate signed helper does, and where it goes: an app of its
+//      own in ~/Applications (macOS names an app nested inside another app after the outer one, TF 5.17), then
+//      `computer.installHelper()` (main extracts it from its payload, verifies its signature, moves it into place, launches it through
+//      LaunchServices, and runs the mutual signature and responsibility checks). Errors are shown as the sentences main sends.
 //   2. Allow it in System Settings — Screen Recording for the HELPER ("MuxCode Computer Helper"), never MuxCode; the card shows the exact
 //      row to switch on. Accessibility is drawn but not asked for until this version can click (Phase B is view only).
 //   3. Test a screenshot — exactly what Claude would see of one app, kept in this page's memory only and dropped when it closes.
@@ -9,7 +11,7 @@
 // Finish stores computerSetupDone and turns the master switch on.
 
 import {
-  ArrowLeft, ArrowRight, Check, CircleCheck, Download, ExternalLink, Eye, Info, MousePointerClick, RotateCw, ScanEye, TriangleAlert, X,
+  ArrowLeft, ArrowRight, Check, CircleCheck, Download, ExternalLink, Eye, FolderOpen, Info, MousePointerClick, RotateCw, ScanEye, TriangleAlert, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ComputerApp, ComputerState, ComputerTestCapture } from '@shared/computer';
@@ -30,7 +32,7 @@ import { HelperTile } from './AppTile';
 type Step = 1 | 2 | 3;
 
 const STEPS: { title: string; detail: string }[] = [
-  { title: 'Install the helper', detail: 'A small signed app inside MuxCode' },
+  { title: 'Install the helper', detail: 'A small signed app of its own' },
   { title: 'Allow it in System Settings', detail: 'Screen Recording for the helper' },
   { title: 'Test a screenshot', detail: 'See exactly what Claude would see' },
 ];
@@ -123,18 +125,21 @@ function Heading({ step, title, children }: { step: Step; title: string; childre
 // ---------------------------------------------------------------------------------------------------------------- step 1
 
 function InstallStep({ state, onNext }: { state: ComputerState; onNext(): void }) {
-  const starting = useComputerStore((s) => !!s.busy.start) || state.helper.phase === 'starting';
+  const starting = useComputerStore((s) => !!s.busy.install || !!s.busy.start) || state.helper.phase === 'starting';
   const ready = state.helper.phase === 'ready';
   const back = useUiStore((s) => s.back);
   const install = async () => {
-    const ok = await useComputerStore.getState().startHelper();
+    const ok = await useComputerStore.getState().installHelper();
     if (ok && useComputerStore.getState().state?.helper.phase === 'ready') onNext();
   };
-  // The size is read from the bundle by main (`helper.bytes`), never written here; it is absent for the test helper.
+  // The size is read by main (`helper.bytes`: the payload's manifest, or the dev bundle), never written here; absent for the test helper.
   const size = state.helper.bytes ? `${formatMegabytes(state.helper.bytes)} · ` : '';
+  // Installed by MuxCode (`install` present: release, or the test helper with a payload) or run in place (the dev build).
+  const dev = !state.helper.install && state.helper.build === 'dev';
   const footnote = state.helper.fake ? 'Test helper'
-    : state.helper.build === 'dev' ? `${size}Dev build · its own permissions, separate from the release helper`
-    : `${size}Developer ID signed · hardened runtime · removed with MuxCode`;
+    : dev ? `${size}Dev build · its own permissions, separate from the release helper`
+    : `${size}Developer ID signed · hardened runtime · an app of its own`;
+  const installed = state.helper.install === 'current';
   return (
     <div>
       <Heading step={1} title="MuxCode holds no screen permissions. A helper does.">
@@ -177,6 +182,18 @@ function InstallStep({ state, onNext }: { state: ComputerState; onNext(): void }
           </p>
         </div>
       </div>
+      {state.helper.location && (
+        <p className="mt-4 flex items-start gap-2.5 rounded-[10px] border border-border bg-surface px-3.5 py-2.5 text-[12.5px] leading-normal text-text-2" data-testid="computer-setup-location">
+          <FolderOpen size={15} aria-hidden className="mt-px shrink-0 text-text-3" />
+          <span>
+            {dev ? 'Runs from ' : installed ? 'Installed at ' : 'Installs to '}
+            <code className="selectable font-mono text-[12px] break-all text-text">{state.helper.location}</code>
+            {dev
+              ? '. The dev helper runs where it was built.'
+              : '. An app of its own, never inside MuxCode: macOS names an app inside another app after that app, and these permissions must name the helper. MuxCode checks the helper’s signature before every launch.'}
+          </span>
+        </p>
+      )}
       {state.helper.phase === 'error' && state.helper.error && (
         <p role="alert" className="mt-4 flex items-start gap-2 rounded-[10px] border border-[color-mix(in_srgb,var(--mux-error)_30%,transparent)] bg-error-soft px-3.5 py-2.5 text-[12.5px] text-text" data-testid="computer-setup-error">
           <TriangleAlert size={15} aria-hidden className="mt-px shrink-0 text-error" />
@@ -188,7 +205,7 @@ function InstallStep({ state, onNext }: { state: ComputerState; onNext(): void }
           <Button size="lg" variant="primary" icon={ArrowRight} onClick={onNext} data-testid="computer-setup-install">Helper running · Continue</Button>
         ) : (
           <Button size="lg" variant="primary" icon={Download} loading={starting} onClick={() => void install()} data-testid="computer-setup-install">
-            {state.helper.phase === 'error' ? 'Try again' : 'Install the helper'}
+            {state.helper.phase === 'error' ? 'Try again' : installed ? 'Start the helper' : 'Install the helper'}
           </Button>
         )}
         <Button size="lg" variant="ghost" onClick={() => back()}>Not now</Button>
@@ -281,7 +298,8 @@ function PermissionsStep({ state, onBack, onNext }: { state: ComputerState; onBa
         <TriangleAlert size={16} aria-hidden className="mt-px shrink-0 text-warning" />
         <p className="text-[12.5px] leading-normal text-text-2">
           <b className="font-semibold text-text">If a prompt names MuxCode, choose Don’t Allow.</b> These permissions belong to the helper only.
-          MuxCode will never ask for them.
+          MuxCode will never ask for them: a prompt that names MuxCode means something is wrong, and allowing it would pass the permission to
+          every command Claude runs.
         </p>
       </div>
       <div className="mt-6 flex flex-wrap items-center gap-2.5">
