@@ -2208,6 +2208,35 @@ ARCHITECTURE §5.21 "What no fuse covers: the launch guard".
 | F9 | SIGUSR1 to a clean launch of the same copy. | Without a handler (the control): the process ends, killed by SIGUSR1 (158), within milliseconds, `quit` never emitted — F4 again [E]. With `launchGate.ts`'s handler: one "[muxcode] SIGUSR1 ignored…" line, the process stays up, and it quits normally when the probe's timer calls `app.quit()` (`quit 0`, exit 0) [E]. |
 | F10 | `NODE_OPTIONS=--no-warnings` and `NODE_EXTRA_CA_CERTS=/dev/null` at launch of the same copy (NodeOptions off). | Neither is in main's `process.env` (the guard saw a clean launch, and the probe listed no `NODE_*` key), while `ps eww` — the exec-time environment, KERN_PROCARGS2, what the helper's exec screen reads (P6) — still shows both [E]. So with the fuse off Electron removes them from the environment before main's JS runs, and no child inherits them [E: the observation; the Electron source was not read]. `ELECTRON_RUN_AS_NODE` and `DYLD_*` stay in `process.env` (F8) [E]. A packaged MuxCode started with `NODE_OPTIONS` therefore runs, and its release helper refuses it as a peer ("environment NODE_OPTIONS"). |
 
+**Phase C (click), the helper's side, 2026-09-27, same machine, still with no permission granted and no prompt** (`npm run test:helper`,
+`npm run helper:dev`, then `npm run helper:probe` and `npm run helper:probe -- --negative`; the probe runs as a RunAsNode dev peer, so the
+dev helper flags it and lends it none of its grants). ARCHITECTURE §5.21 "The helper's side of click".
+
+| # | Check | Result |
+|---|---|---|
+| C-a | CGWindowList's on-screen list (`optionOnScreenOnly`, `excludeDesktopElements`), read by a throwaway read-only tool, no grant. | **The pointer itself is listed**: a Window Server window at layer 2147483630 (kCGCursorWindowLevel), 28 × 40 pt, where the cursor is [E]. So are the menu bar (Window Server, layer 24, the display's width × 30 pt) and desktop widgets (Notification Centre, layer −2147483601, behind every app) [E]. A hit test that counted the pointer would find it on top of every point the helper had just moved it to, so Targeting skips that one layer, and counts every other window, the menu bar included (failing closed) [E: ClickMethodsTests]. |
+| C-b | The negative probe against the rebuilt dev helper, which holds no Accessibility (`status.accessibility` and `status.postEvents` `denied`, preflights). | `click`, `drag`, `scroll`, `elementAt` and `focused` — each aimed at a point on no display, for an app that isn't there — all answered **`no_accessibility`** [E]; no prompt appeared, and nothing on that path can raise one [E: SourceRulesTests]. The gate answers an Accessibility method before it reads the peer's standing or the request (so the flagged probe gets `no_accessibility`, not `not_authorized`), and Input.swift checks the preflights again before it makes any event [E: ClickMethodsTests, SourceRulesTests]. The probe sends these only while `status.accessibility` is `denied`. |
+| C-c | `hitTest`, `activity` and the owner watch with no grant (the probe). | `hitTest` at a point on no display: `offDisplay`; inside a Stop pill set with `setOverlays`: `stopBar` [E]. At nine points inside the frontmost window of the apps the helper may list: in one run all nine hits were a never-listed app's window lying over it (System Settings), which the read-only stack listing confirmed; in a later run, with nothing over it, all nine were that very window [E]. `activity` read the HID state (`source: 'hid'`: a flagged peer's owner watch makes no tap), and `watch {owner: true}` sent its first `owner` reading [E]. |
+| C-d | Events constructed in `swift test` (never posted). | A `.privateState` source's `CGEvent(mouseEventSource:…)` and `CGEvent(scrollWheelEvent2Source: units: .line…)` read back what was set on them: `eventSourceUserData` 0x4D55584343, `mouseEventClickState` 1 and 2, button number 2 for the middle button, the modifier flags, line deltas (wheel 1 = −dy, wheel 2 = −dx) and `scrollWheelEventIsContinuous` 0 [E: ClickMethodsTests]. |
+
+**Phase C, to verify live** (each needs the owner to grant Accessibility to the dev helper — the only grant it asks for — and to take it
+away afterwards; plan §8.4 C1–C3):
+- whether the tag set on a posted event still reaches the helper's own listen-only tap, so its clicks are not counted as the owner's
+  (C1) [I: `eventSourceUserData` survives within a process; across the HID tap is unmeasured];
+- whether `CGPreflightPostEventAccess` reads granted once Accessibility is (the helper requires both before it posts; `status.postEvents`
+  shows it) [I];
+- whether events posted at the HID level reset the HID state's idle times and its button state — why the owner's mouse is timed by the
+  tap, not the HID state, once the helper can post [I];
+- that the Accessibility prompt names the helper, and only the helper is listed under Accessibility (as B1 for Screen Recording);
+- a click, a double click, a right click, a drag and a scroll in a scratch TextEdit document land where the hit test said, the pointer
+  moved there; the scroll's direction (positive `dy` down) with natural scrolling on and off [I: wheel 1 positive is up];
+- refusals: a point under another app, on MuxCode's own window, on the Stop pill; `stale` after the window moved (C2);
+- `elementAt`'s label for a button, none for a password field; an unresponsive app held to the 0.5 s messaging timeout;
+- the listen-only tap with its gesture types (18, 29–31) created with Accessibility and no prompt; trackpad gestures counted as the owner's;
+- the patch's hash stable on an unchanged screen and changed by a moved window — whether ScreenCaptureKit's pixels repeat bit for bit [I];
+- `kill -9` of the helper during a held click or a drag: no button left down, main's `HELPER_RESTARTED`, nothing replayed (C3);
+- the release helper with the packaged, fuse-closed MuxCode: `status.fuses` `closed`, input accepted (and refused with the dev Electron).
+
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
 the Screen Recording prompt names the helper and only the helper is listed (B1 — **failed on 2026-09-27 with the nested helper, N1; to run
@@ -2216,7 +2245,8 @@ helper relaunched (B2); how
 often 27 re-prompts (B6); the overlay over full-screen Spaces, Mission Control and several displays, and the front app unchanged (B4); the
 double Esc once the helper holds Accessibility (B5); a `request_access` held for minutes under the CLI's 600 s tool timeout, and an
 interrupt's `notifications/cancelled` withdrawing the card (B7); whether `CGEventPostToPid` keys reach Cocoa apps and leave
-`.hidSystemState` idle alone; whether `eventSourceUserData` reaches our mouse tap; the packaged app's own main as the accepted peer;
+`.hidSystemState` idle alone (Phase D); Phase C's list above, `eventSourceUserData` reaching our mouse tap first; the packaged app's own
+main as the accepted peer;
 whether reading a running app's signature in ~/Downloads is prompt-free under the release helper; the packaged app with its fuses
 closed — it starts, Settings reads "Electron fuses closed", the helper accepts it, and a remote-control pairing still reads its keys
 from safeStorage (B9).

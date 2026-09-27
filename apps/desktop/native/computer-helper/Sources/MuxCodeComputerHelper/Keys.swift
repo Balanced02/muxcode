@@ -1,6 +1,6 @@
-// The Stop key (docs/ARCHITECTURE.md §5.21; owner decision 4: a DOUBLE Esc stops Claude while it is in control). THE ONLY FILE THAT
-// MAY CREATE AN EVENT TAP (HelperCoreTests' source scan). The helper reports every Esc the owner presses and main decides what two
-// within 400 ms mean.
+// The Stop key (docs/ARCHITECTURE.md §5.21; owner decision 4: a DOUBLE Esc stops Claude while it is in control). ONE OF THE TWO FILES
+// THAT MAY CREATE AN EVENT TAP, and the only KEYBOARD one (HelperCoreTests' source scan; Activity.swift's is a listen-only mouse tap).
+// The helper reports every Esc the owner presses and main decides what two within 400 ms mean.
 //
 // A keyboard tap is what macOS guards with Input Monitoring (listen only) or Accessibility, and creating one without the grant may
 // itself raise the Input Monitoring prompt (TF 5.17, P3b: only a MOUSE tap was shown to be prompt-free). So a tap is created only when

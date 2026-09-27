@@ -23,7 +23,7 @@ public enum PolicyError: Error, Equatable, Sendable {
   case withoutMuxCode
 }
 
-/// A system shortcut Claude never presses (Phase D enforces it; Phase B only carries it).
+/// A system shortcut Claude never presses (Phase D enforces it; Phases B and C only carry it).
 public struct SystemCombo: Equatable, Sendable {
   public let mods: [String]
   public let key: String
@@ -121,4 +121,11 @@ public struct Policy: Sendable {
   public static func neverAppMessage(bundleId: String, reason: String) -> String {
     "\(bundleId) is on MuxCode's never list (\(reason)), so the helper won't capture it."
   }
+
+  /// Phase C: the helper won't click, drag or scroll in a never-listed app, or read what is under the pointer there.
+  public static func neverActMessage(bundleId: String, reason: String) -> String {
+    "\(bundleId) is on MuxCode's never list (\(reason)), so the helper won't act in it."
+  }
+
+  public static let missingForInputMessage = "The helper's policy file is missing, so it refuses to act."
 }

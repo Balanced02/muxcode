@@ -7,6 +7,11 @@
 // and quit; so does a helper inside another app's bundle, whose prompts macOS would show in that app's name (Placement.swift).
 // hello reports both (`responsibleSelf`, `standalone`) so main can say why. A peer the exec screen flagged (only a dev helper accepts one,
 // PeerRules.execScreenOutcome) gets no method that uses or asks for a grant (`grantMethods`); hello reports that too (`peerScreen`).
+// Phase C: a method that needs Accessibility (`accessibilityMethods`: reading an element, clicking, dragging, scrolling) is answered
+// `no_accessibility` whenever the helper does not hold it, read with the preflight — first, for every peer, before anything else about
+// the request is looked at, so an unpermitted helper never reaches the code that makes or posts an event. A release helper also
+// refuses the input methods to a MuxCode whose Electron fuses it does not read as closed (owner decision 3: click and type never run
+// while another program could pose as MuxCode); the dev Electron's are open by design, and the dev helper does not ask.
 
 import Foundation
 
@@ -27,18 +32,41 @@ public let viewFeatures = [
 /// What a Phase B helper answers besides hello.
 public let phaseBFeatures = phaseAFeatures + viewFeatures
 
+/// wire.ts CLICK_FEATURES, in its order: what clicking needs (Phase C). WireTests pins the two lists together.
+public let clickFeatures = ["hitTest", "elementAt", "focused", "patch", "activity", "click", "drag", "scroll"]
+
+/// What a Phase C helper answers besides hello.
+public let phaseCFeatures = phaseBFeatures + clickFeatures
+
 /// hello.features for this build. Only a dev helper built for the owner's content-protection check (`npm run helper:dev --
 /// --capture-test`, and only until the deadline sealed into it: CaptureTestOptIn) also has captureDisplayForTest — a capture of the
 /// whole display that leaves nothing out, TF 5.17's open question; the everyday dev helper and every release helper do not, so the gate
 /// calls it unknown (security review CC-SEC-2).
 public func helperFeatures(build: Build, captureTest: Bool = false) -> [String] {
-  build == .dev && captureTest ? phaseBFeatures + ["captureDisplayForTest"] : phaseBFeatures
+  build == .dev && captureTest ? phaseCFeatures + ["captureDisplayForTest"] : phaseCFeatures
 }
 
-/// The methods that use one of the helper's grants, or ask for one: a picture (Screen Recording), the Esc watch (Accessibility or Input
-/// Monitoring), the permission request itself (it raises the prompt), and the dev-only full-display capture. A peer the exec screen
-/// flagged (only a dev helper accepts one: PeerRules.execScreenOutcome) gets none of them, and `windows` answers it without titles.
-public let grantMethods: Set<String> = ["screenshot", "requestPermission", "keyWatch", "captureDisplayForTest"]
+/// The methods that use one of the helper's grants, or ask for one: a picture (Screen Recording: `screenshot`, `patch`), the Esc watch
+/// (Accessibility or Input Monitoring), the permission request itself (it raises the prompt), the dev-only full-display capture, and
+/// every Accessibility method (reading an element, the focus, and posting input). A peer the exec screen flagged (only a dev helper
+/// accepts one: PeerRules.execScreenOutcome) gets none of them, `windows` answers it without titles, and its owner watch reads the HID
+/// state only (no event tap).
+public let grantMethods: Set<String> = [
+  "screenshot", "requestPermission", "keyWatch", "captureDisplayForTest", "patch", "elementAt", "focused", "click", "drag", "scroll",
+]
+
+/// The methods that need Accessibility (Phase C): answered `no_accessibility`, before anything else about the request is read, while the
+/// helper does not hold it (preflight).
+public let accessibilityMethods: Set<String> = ["elementAt", "focused", "click", "drag", "scroll"]
+
+/// The methods that post events (Input.swift).
+public let inputMethods: Set<String> = ["click", "drag", "scroll"]
+
+public let noAccessibilityMessage =
+  "The helper doesn't have Accessibility permission, so it can't click, drag, scroll or read what is under the pointer."
+
+public let fusesNotClosedMessage =
+  "MuxCode's Electron fuses aren't closed, so another program could pose as MuxCode: the helper won't click or type for it."
 
 public func screenedPeerMessage(_ finding: String) -> String {
   "This connection was started with \(finding), so the helper lends it none of its permissions. Start MuxCode without it."
@@ -96,9 +124,12 @@ public func checkHello(_ params: [String: Any], helperVersion: String, build: Bu
 
 /// nil when `method` may run now; else the error to answer it with. `hello` and `quit` always pass: a verified MuxCode whose hello
 /// was refused (another version) must still be able to tell this helper to go, so the right one can start. `execScreen` is what the
-/// exec screen found in this peer's launch (a dev helper accepts such a peer): no grant method for it.
+/// exec screen found in this peer's launch (a dev helper accepts such a peer): no grant method for it. `accessibility` is the
+/// Accessibility preflight, read only for an Accessibility method (it fails closed: false unless the caller says otherwise);
+/// `peerFuses` is the peer's Electron fuses, read only for an input method in a release build.
 public func gate(method: String, helloDone: Bool, responsibleSelf: Bool?, standalone: Bool = true, execScreen: String? = nil,
-                 features: [String]) -> (HelperErrorCode, String)? {
+                 features: [String], build: Build = .dev, accessibility: @autoclosure () -> Bool = false,
+                 peerFuses: @autoclosure () -> FuseSummary = .unknown) -> (HelperErrorCode, String)? {
   if method == "hello" || method == "quit" { return nil }
   if method.isEmpty { return (.badRequest, "A request needs a method.") }
   if !helloDone { return (.badRequest, "Send hello first.") }
@@ -107,6 +138,9 @@ public func gate(method: String, helloDone: Bool, responsibleSelf: Bool?, standa
   // null means the private call is gone on this macOS: reported in hello, not refused (TF 5.17).
   if responsibleSelf == false { return (.notAuthorized, wrongLaunchMessage) }
   if !features.contains(method) { return (.unknownMethod, "This helper has no method \(method).") }
+  // Before the peer's own standing: a fact about this helper, the same answer for everyone, and nothing below it runs without it.
+  if accessibilityMethods.contains(method) && !accessibility() { return (.noAccessibility, noAccessibilityMessage) }
   if let finding = execScreen, grantMethods.contains(method) { return (.notAuthorized, screenedPeerMessage(finding)) }
+  if build == .release && inputMethods.contains(method) && peerFuses() != .closed { return (.notAuthorized, fusesNotClosedMessage) }
   return nil
 }

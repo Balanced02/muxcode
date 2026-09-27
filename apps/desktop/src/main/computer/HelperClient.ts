@@ -84,13 +84,18 @@ export const NESTED_HELPER_MESSAGE =
 export const REFUSED_BY_DEV_HELPER_MESSAGE = "The dev computer helper didn't accept this MuxCode: rebuild it with `npm run helper:dev` (it is pinned to this checkout's Electron).";
 export const versionMessage = (helper: string, app: string): string => `The computer helper is version ${helper} and MuxCode is ${app}.`;
 
-/** Why a request failed: a helper error code (`not_authorized`, `busy`…), or `timeout`, `restarted`, `stopped`, `unavailable`. */
+/**
+ * Why a request failed: a helper error code (`not_authorized`, `busy`, Phase C's `covered`, `stale`…), or `timeout`, `restarted`,
+ * `stopped`, `unavailable`. `data` is what the helper found, when it says (Phase C's input refusals: `{hit: HelperHit}`).
+ */
 export class HelperRequestError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  readonly data: Record<string, unknown> | undefined;
+  constructor(code: string, message: string, data?: Record<string, unknown>) {
     super(message);
     this.name = 'HelperRequestError';
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -412,8 +417,9 @@ export class HelperClient extends EventEmitter {
       this.pending.delete(message.frame.id);
       clearTimeout(pending.timer);
       if (pending.method !== 'ping') this.consecutiveTimeouts = 0;
-      if (message.frame.ok) pending.resolve(message.frame.r ?? {});
-      else pending.reject(new HelperRequestError(message.frame.e.code, message.frame.e.message));
+      // A null result is an answer (elementAt: nothing there); only a missing one reads as {}.
+      if (message.frame.ok) pending.resolve(message.frame.r === undefined ? {} : message.frame.r);
+      else pending.reject(new HelperRequestError(message.frame.e.code, message.frame.e.message, message.frame.e.data));
     } else if (message.kind === 'event') {
       this.emit('event', message.frame satisfies HelperEvent);
     }

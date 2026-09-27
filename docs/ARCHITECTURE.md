@@ -4983,13 +4983,17 @@ headless phone the owner can run — as the device, on an injectable clock where
 
 ---
 
-### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phases A and B (view only)
+### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phases A and B (view only), and the helper's side of C (click)
 
 **Phase A is the foundation** (the separate signed helper app that holds the macOS grants, the channel to it with mutual code-signature
 checks, the contracts, the build and signing, a fake helper). **Phase B is view only**: a session with computer control on may ask to
 *see* an app and take screenshots of the apps it was allowed, through the in-process `muxcode-computer` MCP server, MuxCode's own card,
 the guard, the overlay and Settings; nothing clicks or types (Phases C and D; owner decision 3 put the Electron fuses first, and a
-packaged build now closes them: "The Electron fuses", below).
+packaged build now closes them: "The Electron fuses", below). **The helper's side of Phase C is built** ("The helper's side of click",
+below): the helper can hit-test a point, read the element there, hash a patch of the screen, report the owner's activity, and click,
+drag and scroll — each refused without Accessibility before anything else is read, and checked again against the screen right before a
+single event is posted. Main's click tools, the owner-activity hold and its re-check, and the paused overlay are not built yet, so no
+session can click.
 The plan is `designs/exports/computer-control-plan.md` (Direction B, with the owner's decisions of 2026-09-26 at its end, which override
 it); the contract changes Phase B made to it are in `designs/exports/computer-control-contract-changes.md`. The verified facts are TF 5.17.
 
@@ -5009,18 +5013,27 @@ apps/desktop/native/computer-helper/          SwiftPM package (swift-tools 6.0, 
                           features), PeerRules.swift (requirement strings, the exec-time argv/env screen, KERN_PROCARGS2 parsing),
                           Fuses.swift, Policy.swift (the sealed computer-policy.json: never list, fails closed), Geometry.swift (crop,
                           fit, which display), Params.swift (every method's parameters, read strictly), KeyRules.swift (an owner's Esc),
-                          Placement.swift (is this bundle inside another app's? then it refuses all work, TF 5.17)
+                          Placement.swift (is this bundle inside another app's? then it refuses all work, TF 5.17); Phase C:
+                          Targeting.swift (what a click at a point would reach, and whether the helper may send it), InputEvents.swift
+                          (the steps of a click, drag or scroll and their tagged CGEvents: the ONLY file that constructs one, and it
+                          posts none), ActivityRules.swift (the owner tap's mask and rules, idle), AXRules.swift (an element's label)
   Sources/CodeIdentity/   audit token of a socket peer (LOCAL_PEERTOKEN) -> SecCode -> requirement check / signing info; this process's own
-  Sources/MuxCodeComputerHelper/   the app: main.swift, Server.swift (socket, one controller, idle exit, rebind, the method switch),
-                          Peer.swift (who may connect), Permissions.swift (preflight; the ONLY Screen Recording request),
-                          Diagnostics.swift (responsible pid), Displays.swift, Apps.swift, Windows.swift (CGWindowList, watch,
-                          overlays), Capture.swift (the ONLY ScreenCaptureKit file), ImageEncoding.swift, Keys.swift (the ONLY event tap)
+  Sources/MuxCodeComputerHelper/   the app: main.swift, Server.swift (socket, one controller, idle exit, rebind, the method switch,
+                          the dead-man switch), Peer.swift (who may connect), Permissions.swift (preflight; the ONLY permission
+                          requests: Screen Recording, and Accessibility on the owner's click), Diagnostics.swift (responsible pid),
+                          Displays.swift, Apps.swift, Windows.swift (CGWindowList, watch, overlays), Capture.swift (the ONLY
+                          ScreenCaptureKit file: screenshots and the patch), ImageEncoding.swift, Keys.swift (the Stop key's keyboard
+                          tap); Phase C: Targets.swift (what is at a point now), Input.swift (the ONLY file that posts an event),
+                          Activity.swift (the owner's listen-only MOUSE tap, the other event tap), AX.swift (the ONLY Accessibility reads)
   Sources/PeerCheck/      muxcode-peercheck: main's half of the mutual check (fd 3)
   Tests/HelperCoreTests/  `npm run test:helper`: codec, gate, requirements, screen, fuses, real audit tokens over real sockets, policy
-                          (parity with gen-computer-policy.ts), geometry, the view methods' parameters, the source-rule scan
+                          (parity with gen-computer-policy.ts), geometry, the view methods' parameters, the source-rule scan; Phase C
+                          (ClickMethodsTests): the gate's order, the input parameters, events built and read (never posted), their tag,
+                          the owner tap's rules, hit tests on fixture window lists, the label
   Resources/Info.plist.template
 apps/desktop/src/main/computer/
-  wire.ts                 schema v1 (below), the frame codec, per-method timeouts, REQUIRED_FEATURES, VIEW_FEATURES
+  wire.ts                 schema v1 (below), the frame codec, per-method timeouts, REQUIRED_FEATURES, VIEW_FEATURES, CLICK_FEATURES,
+                          ACCESSIBILITY_METHODS
   helperPaths.ts          selectHelper(): which helper, peercheck and socket (packaged: the copy installed in ~/Applications / fake / dev /
                           missing), and the install plan (the payload, ~/Applications)
   helperInstall.ts        HelperInstaller: check / install / verifyForLaunch / remove of ~/Applications/MuxCode Computer Helper.app from
@@ -5051,7 +5064,8 @@ apps/desktop/scripts/build-computer-helper.mjs, gen-computer-policy.ts   the bui
 apps/desktop/build/identity.cjs, sign.cjs, computer-helper.entitlements  identity choice and signing (below)
 apps/desktop/build/fuses.cjs                  the Electron fuses: flipped by sign.cjs before any signature, read back, app.asar's integrity
 apps/desktop/build/helper-dev-keys.cjs         the dev helper's sealed Info.plist keys: its one peer, the capture test's opt-in
-apps/desktop/tools/computer-probe.ts          `npm run helper:probe`: the dev helper end to end, no grant
+apps/desktop/tools/computer-probe.ts          `npm run helper:probe`: the dev helper end to end, no grant (and `-- --negative`: an untrusted
+                          helper refuses every Accessibility method)
 apps/desktop/tests/fixtures/fake-computer-helper.mjs                     the fake helper (every view method, from a world file)
 apps/desktop/tests/fixtures/fake-helper-payload.mjs                      a fake helper payload: a real ditto zip, a test-double signature
 ```
@@ -5257,7 +5271,13 @@ plus `tcc` events whenever a preflight changes. A helper without every VIEW_FEAT
 (`HELPER_TOO_OLD`). `captureDisplayForTest` (a PNG of the whole display that leaves nothing out, for the owner's content-protection
 check) exists only in a dev helper built with `npm run helper:dev -- --capture-test`, which seals `MuxCaptureTestUntil` (epoch ms, an
 hour after the build) into its Info.plist (`build/helper-dev-keys.cjs`): it answers ONE capture per launch, before that deadline, to a peer
-the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper and every release helper call it unknown.
+the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper and every release helper call it unknown. **Phase C adds
+`CLICK_FEATURES`**: `hitTest`, `elementAt`, `focused`, `patch`, `activity`, `click`, `drag`, `scroll` (below), `watch {owner: true}`
+(`owner` events), `requestPermission {kind: 'accessibility'}`, `status.postEvents` (CGPreflightPostEventAccess), and an optional
+`e.data` on an error (an input refusal's `{hit}`, what is at the point; HelperClient keeps it as `HelperRequestError.data`, and keeps a
+`null` result as `null`). The protocol stays 1: each addition is a method a helper lists in `features`, or a field an older reader
+ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`) are the ones a helper without Accessibility answers
+`no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`.
 
 **The helper's second line (Phase B).** Every capture passes one door that checks the Screen Recording **preflight** first: without the
 grant the answer is `no_screen_recording` and ScreenCaptureKit is never touched (it could raise the prompt itself). A request naming a
@@ -5281,7 +5301,67 @@ and MuxCode's own windows are never listed. App bundles are read only under /App
 asking about an app in Documents or Downloads cannot raise a folder prompt. The keyboard tap for the Stop key is created only when
 Accessibility or Input Monitoring is already granted (preflight), hands every event back unchanged, and runs on its own thread. The
 source scan keeps capture in Capture.swift, the tap in Keys.swift, the Screen Recording request and System Settings in Permissions.swift,
-and every posting, activation, window and Accessibility/Input Monitoring prompt call out of Sources/ altogether.
+and every posting, activation, window and Accessibility/Input Monitoring prompt call out of Sources/ altogether (Phase B; Phase C's
+changes to the scan are below).
+
+**The helper's side of click (Phase C;** plan §3.5, §4.3, §9 Phase C; TF 5.17 "Phase C"). Main's side — the tools, the hold, the paused
+overlay, "Grant Accessibility to the helper" — is still to come; nothing below runs until main asks.
+- **Accessibility is not part of setup.** Setup is done once the helper holds Screen Recording. The first time a session needs to click
+  and `status.accessibility` is `denied`, main tells the model the helper needs Accessibility, and offers the owner "Grant Accessibility
+  to the helper"; only that click sends `requestPermission {kind: 'accessibility'}`, the one call in the helper that may show the prompt
+  (`AXIsProcessTrustedWithOptions` with the prompt, then the Accessibility pane: Permissions.swift, nowhere else). Everything else reads
+  the preflights (`AXIsProcessTrusted`, `CGPreflightPostEventAccess`), which never prompt.
+- **The gate, in this order** (Handshake.swift `gate`): hello first; a nested or wrongly launched helper refuses all work; an unknown
+  method is `unknown_method`; then **an `ACCESSIBILITY_METHODS` method is `no_accessibility` while the helper lacks Accessibility** —
+  before the peer's standing or the request's parameters are read, the same answer for every peer (the dev probe, a flagged RunAsNode
+  peer, is refused this way too); then a flagged dev peer gets no grant method (`grantMethods` now also holds `patch`, `elementAt`,
+  `focused`, `click`, `drag`, `scroll`); then a **release helper posts no input for a MuxCode whose Electron fuses it does not read as
+  closed** (`not_authorized`, owner decision 3's belt and braces beside main's own check; the dev Electron's are open by design, and the
+  dev helper does not ask).
+- **An input action** (`click` — left, right or middle, count 1 or 2, modifiers; `drag` — left, `from` → `to`; `scroll` — whole lines, ±15
+  each, positive `dy` down and `dx` right) names the app main's guard resolved, `expect {pid, bundleId, windows?}` (`windows`: the latest
+  shot's windows of that app). It runs on the helper's input queue, one at a time (Input.swift): (1) the Accessibility **and**
+  post-event preflights again; (2) for a click, the label under the point (AX.swift); (3) **the targets looked at again, now**
+  (Targets.swift over CGWindowList at this moment; the decision is Targeting.swift): the expected app itself must not be MuxCode, the
+  helper or never-listed (`muxcode` / `never_app`); then each point — a click's or a scroll's one, both ends of a drag — must be on a
+  display (`off_display`), not on the Stop pill main sent with `setOverlays` or within 4 pt of it (`stop_bar`), not on the bare desktop
+  (`no_window`), not on a window of MuxCode's (its pid, or the `app.muxcode` family) or the helper's (`muxcode`), on a window of exactly
+  `expect.pid` with `expect.bundleId` (`covered` otherwise — the refusal's `e.data.hit` names what is on top, and its never reason),
+  and, with `expect.windows`, one of those windows where the shot saw it, ±0.5 pt (`stale`). MuxCode's overlays (click-through) and the
+  pointer's own window (CGWindowList lists it at the cursor level, exactly where a click goes; TF 5.17 C-a) are skipped; every other
+  window counts, the menu bar and notifications included (failing closed), and a window on another Space is not on screen at all;
+  (4) a mouse button already down is the owner's (`owner_active`: the helper releases whatever it presses before an action ends); (5)
+  only then the events: a private event source, every event tagged `eventSourceUserData = 0x4D55584343` ("MUXCC"), posted at the HID
+  level — a move to the point, then press/release (clickState 1, and 2 for a double click, 100 ms apart); a drag presses at `from`,
+  moves through 4-24 evenly spaced points (≤ 24 pt apart) ending exactly on `to`, and releases there; a scroll moves to the point and
+  sends line events of at most 5 lines. `click` answers `{label?}`.
+- **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
+  holds, with a tagged release; the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
+  pings every 2 s).
+- **`hitTest {x, y}`** (no grant) answers `HelperHit` (`kind: 'window' | 'none' | 'stopBar' | 'offDisplay'`, the window's id, pid, bundle id,
+  name, frame and layer, `muxcode`, `never`) by the same rules. **`elementAt {x, y, expect?}`** and **`focused`** read Accessibility
+  (AX.swift, the only file that does; its own queue, a 0.5 s messaging timeout): role, subrole and a label — title, else description,
+  whitespace folded, ≤ 60 characters — never an element's value, no label for a password field (AXRules.swift), and nothing (`null`) for
+  MuxCode's, the helper's or a never-listed app's element, or (with `expect`) another app's; `focused` also says whether the field is
+  secure and secure input is on. **`patch {apps, at, size?}`** captures a square (16-256 pt, default 96) around a point at the display's
+  resolution, of the listed apps only (the rest black), through the screenshot's one door and filter (Screen Recording, never-listed
+  refused), and answers only its SHA-256, width, height and rect: the pixels never leave the helper. Main takes one when it holds a
+  click and another before sending it.
+- **The owner's activity** (Activity.swift, ActivityRules.swift): `activity` answers `{mouseIdleMs, keyIdleMs, active, front, source}`;
+  `watch {owner: true}` sends `owner` with its first reading and whenever the owner turns active or idle (2 s without an event of
+  theirs), polled at 10 Hz. The mouse comes from a **listen-only tap for mouse and trackpad events only** (never a keyboard event, so no
+  Input Monitoring), created only while the helper holds Accessibility and for a peer the exec screen passed, which ignores events
+  carrying the helper's tag and is turned back on when macOS disables it (`source: 'tap'`); otherwise from the HID state's idle time
+  (`'hid'` — an unpermitted helper posts nothing, so it is the owner's alone). The keyboard comes from the HID state (key-down and
+  modifier changes). Main holds a click while the owner is active (the owner's rail: 2 s idle, ≤ 30 s held).
+- **The source scan now** (SourceRulesTests): `CGEvent(` only in HelperCore/InputEvents.swift, which never posts; `.post(`,
+  `CGEventSource(stateID` and `buttonState(` only in Input.swift, where the preflight, the targets' check and the owner's press come
+  before the one posting function, each returning; `tapCreate` only in Keys.swift and Activity.swift (listen-only, the mouse mask,
+  `AXIsProcessTrusted` before it); the Accessibility reads only in AX.swift (role, subrole, title, description, focus: no other
+  attribute); `AXIsProcessTrustedWithOptions`, its prompt key and the Accessibility pane only in Permissions.swift, called once from
+  Server.swift's `requestPermission`; nowhere at all: `CGEventPost`/`postToPid` (Phase D), `CGWarpMouseCursorPosition`,
+  `AXUIElementPerformAction`, `AXUIElementSetAttributeValue`, `kAXValueAttribute`, `IOHID*`, `CGRequestPostEventAccess`,
+  `CGRequestListenEventAccess`, activation and windows.
 
 **Main's HelperClient** (`start`, `stop`, `restart`, `request(m, p, {timeoutMs})`, `state()`; events `state` and `event`). Timeouts:
 screenshot 10 s, input 5 s, `requestPermission` 60 s, the rest 3 s; two in a row mark the helper unhealthy: SIGTERM, SIGKILL after
@@ -5453,12 +5533,16 @@ own ~/Applications), else the dev helper if built (run in place from `dist/dev`)
 
 **How it is tested.** Nothing in any test can raise a permission prompt: the real Screen Recording grant is the owner's manual step
 (`designs/exports/computer-control-manual-checklist.md`, the plan's §8.4 B), and no test runs tccutil or writes a real ~/Applications.
-`npm run test:helper` (Swift, 73 tests: `Placement` — a nested bundle refuses all work, a link cannot hide it, every app around a bundle
+`npm run test:helper` (Swift, 104 tests: `Placement` — a nested bundle refuses all work, a link cannot hide it, every app around a bundle
 outermost first —; the apps around a process in the policy and in every listing and capture; real audit tokens
 both ways against `/usr/bin/nc`, a stale token, the requirement strings and their injection, the exec screen (the debugger flag
 families; release refuses, dev withholds every grant method and window titles), the capture test's one-shot opt-in, fuses, the policy (parity with `gen-computer-policy.ts`, look-alikes, fail closed), geometry, every view method's parameters,
 app identities and `AppScope` (bundle id AND signer), an ad-hoc copy of `/usr/bin/nc` read as not Apple's on disk and running, VIEW_FEATURES
-and the error codes against `wire.ts`, and the source-rule scan). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
+and the error codes against `wire.ts`, and the source-rule scan; Phase C's `ClickMethodsTests`: CLICK_FEATURES and ACCESSIBILITY_METHODS
+against `wire.ts`, the gate's order — Accessibility first, then the flagged peer, then a release helper's peer fuses —, the input
+parameters, a click's, a drag's and a scroll's events built and read, never posted, each tagged, the drag's interpolation, the owner
+tap's mouse-only mask and own-event rule, hit tests on fixture window lists — covered, MuxCode's own, the Stop pill and its margin, off
+every display, another Space, stale, the pointer skipped —, and the label). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
 `tests/unit/main/computer/*` (the guard's decision table, audit/rules/lock/double Esc, the overlay manager and window options, the
 no-focus-theft scan, main's own fuse reading: the chunked scan, Fuses.swift's cases, the dev Electron read as `@electron/fuses` reads
 it), `tests/unit/scripts/computerHelperBuild.test.ts` (sign.cjs: the payload, its manifest and round trip, a DR of
@@ -5484,13 +5568,17 @@ overlay's DOM and window options, the never list, bypass, two accounts at once, 
 and journey 22's second case, which shows the overlays for real (`MUXCODE_COMPUTER_OVERLAY=show`) and checks `lsappinfo front` never
 names MuxCode through viewing and a click on the Stop pill — and that the pill really sits in the bottom-right corner of its display's
 work area, 16 pt in, 32 tall, inside the rect main sent the helper (`setOverlays`). `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev Electron against the real dev helper,
-including the no-grant view methods (the owner's A1); it runs as node, so the dev helper reports `peerScreen` for it and lends it none
-of its grants.
+including the no-grant view methods (the owner's A1) and Phase C's (`hitTest`, `activity`, the `owner` watch); it runs as node, so the
+dev helper reports `peerScreen` for it and lends it none of its grants. With `--negative`, and only while the dev helper does not hold
+Accessibility, it sends `click`, `drag`, `scroll`, `elementAt` and `focused` at a point on no display for an app that isn't there, and
+every one is `no_accessibility` (TF 5.17 C-b).
 
-**Deferred to later phases** (plan §9, owner decision 3): click (hit tests, input, the owner-activity pause and the held-action re-check,
-`open_app`), then type and keys (the keyboard rails, the audit HMAC in use), then the phone's `computer` capability ("Allow view only"
-from a phone). The Electron-fuse hardening that had to come first is done (above, §9.27); click and type never run while
-`ComputerState.fuses` is `open`.
+**Deferred to later phases** (plan §9, owner decision 3): main's side of click (the click tools and their guard rows, the owner-activity
+hold and the held-action re-check with `patch`, `lastShot` staleness, the paused overlay, "Grant Accessibility to the helper" in the card,
+Settings and setup, `open_app`; the helper's side is above), then type and keys (the keyboard rails, the audit HMAC in use), then the
+phone's `computer` capability ("Allow view only" from a phone). The Electron-fuse hardening that had to come first is done (above,
+§9.27); click and type never run while `ComputerState.fuses` is `open`, and a release helper refuses input to a MuxCode whose fuses it
+does not read as closed.
 
 ---
 
@@ -7300,3 +7388,38 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   after main has run `app.setName` (F6). Tests: `tests/unit/main/launchGuard.test.ts` (every refused switch and variable, the clean
   launches, the helper's lists in step, the gate on the real process with electron mocked, SIGUSR1, dev untouched, the first import),
   the re-check's place in sign.cjs, the launch-time read.
+
+### 9.28 Computer control, Phase C, the helper's side: it can click, drag and scroll, and only when it may
+
+- **Plan:** `designs/exports/computer-control-plan.md` §3.5, §4.3 and §9 Phase C ("Swift" and the wire), with the owner's decisions
+  (the rails: 2 s owner-idle before a held action, ≤ 30 s held, ≤ 8 actions a second; only click and type hold the lock) and the
+  changes since: Accessibility is not part of setup (the first click asks for it, on the owner's click), the overlay is compact (a
+  held target, if main draws one, is small and click-through), and a packaged MuxCode's fuses are closed.
+- **Built (§5.21 "The helper's side of click", §4 wire, TF 5.17 C-a–C-d):** the helper's `hitTest`, `elementAt`, `focused`, `patch`,
+  `activity`, `click`, `drag` and `scroll` (`CLICK_FEATURES`), `watch {owner: true}` and its `owner` events, and
+  `requestPermission {kind: 'accessibility'}`. An Accessibility method is refused `no_accessibility` before anything else about it is
+  read; an input action checks the preflights again, then the expected app and every point against the screen as it is at that moment,
+  then the owner's press, and only then posts tagged events from a private source at the HID level. `stop`, a disconnect and 6 s
+  without a request stop it between two events and release what it holds. A release helper posts nothing for a MuxCode whose fuses
+  are not closed. The owner's mouse comes from a listen-only mouse tap made only with Accessibility; the keyboard from the HID state.
+  The wire: `Expect.windows`, `HelperHit`, `HelperOwnerActivity`, `status.postEvents`, `e.data`, five new error codes
+  (`stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`), `ACCESSIBILITY_METHODS`; HelperClient keeps `e.data` and a `null`
+  result.
+- **Changed from the plan, and why:**
+  - **The helper refuses Accessibility methods first**, before the flagged-peer check the plan's gate would have run first: the answer
+    is about the helper, is the same for every peer, and keeps an unpermitted helper from reading anything of an input request.
+  - **`hitTest` answers `HelperHit`** (`kind`, the window, `muxcode`, `never`) rather than the plan's flat shape with `overlay`: the
+    overlays are click-through and never the answer, and main needs the never reason of whatever covers its target.
+  - **`Expect.windows`** (the shot's windows of the target app) lets the helper itself refuse a stale target (`stale`) at the moment it
+    posts, not only main's guard before a hold; **`owner_active`** refuses to click into the owner's own press; **`muxcode`**,
+    **`stop_bar`** and **`off_display`** are codes of their own so main needs no message parsing.
+  - **The pointer's own window is skipped** in every hit test: CGWindowList lists it at the cursor level, exactly where a click goes
+    (TF 5.17 C-a).
+  - `patch` answers only a hash (and its size and rect); `elementAt` never reads a value and returns `null` for MuxCode, the helper, a
+    never-listed app, or another app than `expect`'s; the owner tap is made only with Accessibility although a mouse tap needs no grant
+    (P3b), so an unpermitted helper makes none.
+  - `open_app` (`activate`) stays unbuilt: it is main's Phase C work to decide when bringing an app forward is allowed.
+- **Tests:** Swift `ClickMethodsTests` and the extended `SourceRulesTests` (104 tests in all; every new rule was broken on purpose and a
+  test failed), the wire and contract tests;
+  `npm run helper:probe -- --negative` against the rebuilt dev helper (TF 5.17 C-b). What needs the owner's Accessibility grant to the
+  helper is TF 5.17's "to verify live" list.

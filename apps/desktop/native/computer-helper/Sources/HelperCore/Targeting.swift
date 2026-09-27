@@ -1,0 +1,234 @@
+// Where a click would land, and whether the helper may send it there (docs/ARCHITECTURE.md §5.21, Phase C; plan §3.5, §4.3).
+//
+// Main's guard picks the point from Claude's latest screenshot and names the app it expects there (`expect`: its pid, its bundle id,
+// and the shot's windows of that app). Right before the helper posts anything, it looks again, here, from CGWindowList as it is at
+// that moment (no grant needed, TF 5.17 P3d), and refuses — before a single event exists — when the point is:
+//   off every display (`off_display`), inside MuxCode's Stop pill or a few points around it (`stop_bar`), on nothing but the desktop
+//   (`no_window`), on a window of MuxCode or of this helper (`muxcode`), on another app's window (`covered`: the owner pid or its
+//   bundle id is not the expected app's), on a never-listed app's window (`never_app`), or on a window of the expected app that is not
+//   one of the shot's windows, or has moved or been resized since the shot (`stale`).
+// The overlay windows main names with setOverlays are click-through and skipped; so is the pointer itself, which CGWindowList lists as
+// a Window Server window at the cursor level, exactly where a click goes (measured on macOS 27.0, 2026-09-27). Every other window
+// counts, whatever its layer or transparency: the menu bar, a notification, an invisible window of another app all cover the point
+// (failing closed: a click the helper can't place is not sent). A window on another Space is not on screen, so it is not in the list.
+//
+// Everything here is pure; the app reads the live window list and the owners' bundle ids (Windows.swift) and posts (Input.swift).
+
+import CoreGraphics
+import Foundation
+
+/// A window as CGWindowList lists it, front to back.
+public struct WindowEntry: Equatable, Sendable {
+  public let id: UInt32
+  public let pid: Int32
+  public let layer: Int
+  public let frame: CGRect
+  public let onScreen: Bool
+
+  public init(id: UInt32, pid: Int32, layer: Int, frame: CGRect, onScreen: Bool = true) {
+    self.id = id
+    self.pid = pid
+    self.layer = layer
+    self.frame = frame
+    self.onScreen = onScreen
+  }
+}
+
+public enum HitKind: String, Sendable {
+  case window
+  case none
+  case stopBar
+  case offDisplay
+}
+
+/// What is at a point.
+public struct Hit: Equatable, Sendable {
+  public let kind: HitKind
+  /// The display the point is on; nil when it is on none.
+  public let displayId: UInt32?
+  /// The frontmost window that would take the click (kind `window`).
+  public let window: WindowEntry?
+
+  public init(kind: HitKind, displayId: UInt32?, window: WindowEntry?) {
+    self.kind = kind
+    self.displayId = displayId
+    self.window = window
+  }
+}
+
+/// What the helper read about the owner of the hit window.
+public struct OwnerInfo: Equatable, Sendable {
+  /// Its bundle id; nil for a process without one (Window Server's menu bar, a command-line tool).
+  public let bundleId: String?
+  /// Why the sealed policy never lists it (its own id, or an app its bundle sits inside); nil when it may be used.
+  public let never: String?
+
+  public init(bundleId: String?, never: String?) {
+    self.bundleId = bundleId
+    self.never = never
+  }
+}
+
+/// A window of the expected app as Claude's latest screenshot showed it.
+public struct ExpectedWindow: Equatable, Sendable {
+  public let id: UInt32
+  public let frame: CGRect
+
+  public init(id: UInt32, frame: CGRect) {
+    self.id = id
+    self.frame = frame
+  }
+}
+
+/// The app main's guard resolved for an action (wire.ts Expect).
+public struct ExpectedTarget: Equatable, Sendable {
+  public let pid: Int32
+  public let bundleId: String
+  /// The shot's windows of this app; nil when main named none (then only the owner is checked).
+  public let windows: [ExpectedWindow]?
+
+  public init(pid: Int32, bundleId: String, windows: [ExpectedWindow]? = nil) {
+    self.pid = pid
+    self.bundleId = bundleId
+    self.windows = windows
+  }
+}
+
+/// What the helper knows besides the window list: who is MuxCode, what is click-through, where the Stop pill is.
+public struct TargetContext: Equatable, Sendable {
+  /// The connected peer: MuxCode main.
+  public let peerPid: Int32
+  /// This helper.
+  public let selfPid: Int32
+  /// MuxCode's overlay windows (setOverlays): click-through, so skipped.
+  public let overlays: Set<UInt32>
+  /// MuxCode's Stop pill (setOverlays' stopBar), in global points.
+  public let stopBar: CGRect?
+  public let displays: [DisplayFrame]
+
+  public init(peerPid: Int32, selfPid: Int32, overlays: Set<UInt32>, stopBar: CGRect?, displays: [DisplayFrame]) {
+    self.peerPid = peerPid
+    self.selfPid = selfPid
+    self.overlays = overlays
+    self.stopBar = stopBar
+    self.displays = displays
+  }
+}
+
+public enum Targeting {
+  /// kCGCursorWindowLevel: the pointer's own window, listed by CGWindowList at the pointer (so right where a click goes).
+  public static let cursorLayer = 2_147_483_630
+  /// Points around the Stop pill that are refused too: a click on its edge must never be read as Claude pressing Stop, nor land on it.
+  public static let stopBarMargin: CGFloat = 4
+  /// How far a window may have moved or grown since the shot, in points, and still be the one Claude saw (rounding only).
+  public static let frameTolerance: CGFloat = 0.5
+
+  /// What a click at `point` would reach: off every display; inside the Stop pill (with its margin); else the frontmost on-screen window
+  /// whose frame contains the point — skipping MuxCode's click-through overlays and the pointer's own window —; else nothing.
+  public static func hit(_ point: CGPoint, windows: [WindowEntry], context: TargetContext) -> Hit {
+    guard let display = context.displays.first(where: { $0.frame.contains(point) }) else {
+      return Hit(kind: .offDisplay, displayId: nil, window: nil)
+    }
+    if let bar = context.stopBar, !bar.isNull, bar.insetBy(dx: -stopBarMargin, dy: -stopBarMargin).contains(point) {
+      return Hit(kind: .stopBar, displayId: display.id, window: nil)
+    }
+    for window in windows where window.onScreen && window.layer != cursorLayer && !context.overlays.contains(window.id) {
+      if window.frame.contains(point) { return Hit(kind: .window, displayId: display.id, window: window) }
+    }
+    return Hit(kind: .none, displayId: display.id, window: nil)
+  }
+
+  /// Whether a window is MuxCode's or this helper's own: by process, or by bundle id (`app.muxcode` and its family, which the sealed
+  /// policy never-lists with the reason "muxcode").
+  public static func isMuxCode(_ window: WindowEntry, owner: OwnerInfo?, context: TargetContext) -> Bool {
+    window.pid == context.peerPid || window.pid == context.selfPid || owner?.never == muxcodeReason
+  }
+
+  public static let muxcodeReason = "muxcode"
+
+  /// The expected app itself, before any point is looked at: MuxCode, the helper or a never-listed app is never a target.
+  public static func refusal(expect: ExpectedTarget, context: TargetContext, never: String?) -> HelperFailure? {
+    if expect.pid <= 0 { return HelperFailure(.badRequest, "expect needs the target app's pid.") }
+    if expect.pid == context.peerPid || expect.pid == context.selfPid || never == muxcodeReason {
+      return HelperFailure(.muxcode, "The helper never acts on MuxCode or on itself.")
+    }
+    if let never { return HelperFailure(.neverApp, Policy.neverActMessage(bundleId: expect.bundleId, reason: never)) }
+    return nil
+  }
+
+  /// Why the helper won't send an event to `point`, from what is there now; nil when the expected app's window, as the shot showed it,
+  /// takes it. `owner` describes `hit.window`'s process.
+  public static func refusal(at point: CGPoint, hit: Hit, owner: OwnerInfo?, expect: ExpectedTarget, context: TargetContext) -> HelperFailure? {
+    let at = "(\(format(point.x)), \(format(point.y)))"
+    switch hit.kind {
+    case .offDisplay:
+      return HelperFailure(.offDisplay, "\(at) is on no display.")
+    case .stopBar:
+      return HelperFailure(.stopBar, "\(at) is on MuxCode's Stop button.")
+    case .none:
+      return HelperFailure(.noWindow, "Nothing but the desktop is at \(at).")
+    case .window:
+      break
+    }
+    guard let window = hit.window else { return HelperFailure(.noWindow, "Nothing but the desktop is at \(at).") }
+    if isMuxCode(window, owner: owner, context: context) {
+      return HelperFailure(.muxcode, "MuxCode's own window is at \(at).")
+    }
+    let ownerId = owner?.bundleId ?? ""
+    if window.pid != expect.pid || ownerId.lowercased() != expect.bundleId.lowercased() {
+      let who = owner?.bundleId ?? "another process"
+      return HelperFailure(.covered, "\(who) is on top at \(at), not \(expect.bundleId).")
+    }
+    if let never = owner?.never {
+      return HelperFailure(.neverApp, Policy.neverActMessage(bundleId: ownerId, reason: never))
+    }
+    if let expected = expect.windows {
+      guard let seen = expected.first(where: { $0.id == window.id }) else {
+        return HelperFailure(.stale, "A window Claude's screenshot didn't show is at \(at).")
+      }
+      if !sameFrame(seen.frame, window.frame) {
+        return HelperFailure(.stale, "The window at \(at) moved or changed size since the screenshot.")
+      }
+    }
+    return nil
+  }
+
+  public static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
+    abs(a.minX - b.minX) <= frameTolerance && abs(a.minY - b.minY) <= frameTolerance
+      && abs(a.width - b.width) <= frameTolerance && abs(a.height - b.height) <= frameTolerance
+  }
+
+  /// A mouse button already down means the owner is pressing it (the helper releases every button it presses before an action ends):
+  /// the helper does not click into the middle of the owner's drag.
+  public static func ownerRefusal(buttonsDown: [Bool]) -> HelperFailure? {
+    buttonsDown.contains(true) ? HelperFailure(.ownerActive, "The user is holding a mouse button down.") : nil
+  }
+
+  private static func format(_ v: CGFloat) -> String {
+    v == v.rounded() ? String(Int(v)) : String(format: "%.1f", Double(v))
+  }
+
+  /// {kind, displayId, window: {id, pid, bundleId, name, frame, layer} | null, muxcode, never}: wire.ts HelperHit.
+  public static func json(_ hit: Hit, owner: OwnerInfo?, name: String?, context: TargetContext) -> [String: Any] {
+    var out: [String: Any] = [
+      "kind": hit.kind.rawValue,
+      "displayId": hit.displayId.map { Int($0) as Any } ?? NSNull(),
+      "window": NSNull(),
+      "muxcode": false,
+      "never": NSNull(),
+    ]
+    if let window = hit.window {
+      out["window"] = [
+        "id": Int(window.id),
+        "pid": Int(window.pid),
+        "bundleId": owner?.bundleId.map { $0 as Any } ?? NSNull(),
+        "name": name.map { $0 as Any } ?? NSNull(),
+        "frame": Geometry.json(window.frame),
+        "layer": window.layer,
+      ] as [String: Any]
+      out["muxcode"] = isMuxCode(window, owner: owner, context: context)
+      out["never"] = owner?.never.map { $0 as Any } ?? NSNull()
+    }
+    return out
+  }
+}

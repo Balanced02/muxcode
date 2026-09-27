@@ -1237,10 +1237,21 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
     expectTypeOf<HelperWire.HelloResult>().toEqualTypeOf<{ protocol: number; helperVersion: string; build: 'release' | 'dev'; pid: number;
       bundlePath: string; responsibleSelf: boolean | null; features: string[]; standalone?: boolean; peerScreen?: string | null }>();
     expectTypeOf<HelperWire.HelperStatus>().toEqualTypeOf<{ screenRecording: SharedComputer.TccState; accessibility: SharedComputer.TccState;
-      secureInput: boolean; fuses: SharedComputer.FuseState; peerRefusals: number }>();
+      postEvents?: SharedComputer.TccState; secureInput: boolean; fuses: SharedComputer.FuseState; peerRefusals: number }>();
     expectTypeOf<HelperWire.HelperRequest>().toEqualTypeOf<{ id: number; m: string; p?: Record<string, unknown> }>();
     expectTypeOf<HelperWire.HelperResponse>().toEqualTypeOf<
-      { id: number; ok: true; r?: unknown } | { id: number; ok: false; e: { code: string; message: string } }>();
+      { id: number; ok: true; r?: unknown } | { id: number; ok: false; e: { code: string; message: string; data?: Record<string, unknown> } }>();
+    // Phase C: the input methods' target check and what a point holds.
+    expectTypeOf<HelperWire.Expect>().toEqualTypeOf<{ pid: number; bundleId: string; windows?: { id: number; frame: HelperWire.Rect }[] }>();
+    expectTypeOf<HelperWire.HelperHit>().toEqualTypeOf<{ kind: 'window' | 'none' | 'stopBar' | 'offDisplay'; displayId: number | null;
+      window: { id: number; pid: number; bundleId: string | null; name: string | null; frame: HelperWire.Rect; layer: number } | null;
+      muxcode: boolean; never: string | null }>();
+    expectTypeOf<HelperWire.HelperOwnerActivity>().toEqualTypeOf<{ mouseIdleMs: number; keyIdleMs: number; active: boolean;
+      front: { bundleId: string; name: string } | null; source: 'tap' | 'hid' }>();
+    expectTypeOf<HelperWire.ResultOf<'hitTest'>>().toEqualTypeOf<HelperWire.HelperHit>();
+    expectTypeOf<HelperWire.ResultOf<'activity'>>().toEqualTypeOf<HelperWire.HelperOwnerActivity>();
+    expectTypeOf<HelperWire.ParamsOf<'click'>>().toEqualTypeOf<HelperWire.Pt & { button?: 'left' | 'right' | 'middle'; count?: 1 | 2;
+      mods?: HelperWire.Mod[]; expect: HelperWire.Expect }>();
     expectTypeOf<HelperWire.HelperEvent>().toEqualTypeOf<{ ev: string; d: Record<string, unknown> }>();
     // Main's side.
     expectTypeOf<HelperPaths.HelperSelection>().toEqualTypeOf<

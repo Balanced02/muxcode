@@ -1,10 +1,11 @@
-// Permission state and the one permission request (docs/ARCHITECTURE.md §5.21, TF 5.17). THE ONLY FILE THAT MAY ASK macOS FOR A
+// Permission state and the permission requests (docs/ARCHITECTURE.md §5.21, TF 5.17). THE ONLY FILE THAT MAY ASK macOS FOR A
 // PERMISSION OR OPEN SYSTEM SETTINGS (HelperCoreTests' source scan).
 //
 // State is read with the PREFLIGHT calls only (TF 5.17, P3): none of them shows a prompt or adds the helper to a list in System
 // Settings, so `status`, the tcc poll and every guard may call them freely. Asking is `requestPermission`, which main sends only
-// when the owner presses a setup button, and only for Screen Recording: Phase B never asks for Accessibility, and the prompting form
-// of the Accessibility check stays out of the helper altogether.
+// when the owner presses a button for it: Screen Recording in setup (setup is done once the helper holds it), and Accessibility —
+// never part of setup — when the owner chooses "Grant Accessibility to the helper", the first time a session needs to click. The
+// prompting form of the Accessibility check is called here and nowhere else.
 
 import AppKit
 import ApplicationServices
@@ -15,8 +16,11 @@ import Foundation
 enum Preflight {
   static func screenRecordingGranted() -> Bool { CGPreflightScreenCaptureAccess() }
   static func accessibilityGranted() -> Bool { AXIsProcessTrusted() }
+  /// Whether macOS lets this process post events (the Accessibility list grants it; to confirm live, TF 5.17 C-items).
+  static func postEventsGranted() -> Bool { CGPreflightPostEventAccess() }
   static func screenRecording() -> String { screenRecordingGranted() ? "granted" : "denied" }
   static func accessibility() -> String { accessibilityGranted() ? "granted" : "denied" }
+  static func postEvents() -> String { postEventsGranted() ? "granted" : "denied" }
   /// Another app has a password field focused (macOS secure input); no grant needed.
   static func secureInput() -> Bool { IsSecureEventInputEnabled() }
 }
@@ -27,7 +31,22 @@ enum PermissionRequest {
   @MainActor
   static func screenRecording() -> Bool {
     _ = CGRequestScreenCaptureAccess()
-    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else { return false }
+    return openPane("Privacy_ScreenCapture")
+  }
+
+  /// The Accessibility prompt ("MuxCode Computer Helper would like to control this computer using accessibility features"), then the
+  /// Accessibility pane, where the owner switches the helper on. Only on the owner's click; nothing else in the helper asks.
+  @MainActor
+  static func accessibility() -> Bool {
+    // kAXTrustedCheckOptionPrompt's value, spelled out: the C global is not concurrency-safe to read in Swift 6.
+    let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+    _ = AXIsProcessTrustedWithOptions(options)
+    return openPane("Privacy_Accessibility")
+  }
+
+  @MainActor
+  private static func openPane(_ anchor: String) -> Bool {
+    guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") else { return false }
     return NSWorkspace.shared.open(url)
   }
 }

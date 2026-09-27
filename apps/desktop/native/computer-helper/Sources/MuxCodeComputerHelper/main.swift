@@ -8,7 +8,11 @@
 // Phase A: hello, ping, status (permission state read with preflight calls only: nothing here can raise a prompt) and quit.
 // Phase B, view only: displays, apps, windows and their watch, the overlay self-check, screenshots of the apps main names, the Esc
 // watch, and the one Screen Recording request (hello.features lists them). The never list comes from the sealed
-// Contents/Resources/computer-policy.json; without it the helper captures nothing.
+// Contents/Resources/computer-policy.json; without it the helper captures nothing, and acts nowhere.
+// Phase C, click: what is at a point (hitTest), the element there (elementAt) and the focus, a hashed patch of the screen, the owner's
+// activity and its `owner` events, and click, drag and scroll — each refused without Accessibility before anything else is read, and
+// checked again against the screen as it is right before a single event is posted (Input.swift). The Accessibility request is the
+// owner's click, like Screen Recording's.
 
 import AppKit
 import Foundation

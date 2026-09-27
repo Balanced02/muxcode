@@ -21,11 +21,12 @@ final class ViewMethodsTests: XCTestCase {
     XCTAssertEqual(viewFeatures, try quoted(after: "export const VIEW_FEATURES: readonly HelperMethod[] = [", until: "];"))
     XCTAssertEqual(phaseBFeatures, ["ping", "quit", "status", "displays", "apps", "resolveApp", "icon", "windows", "watch", "unwatch",
                                     "setOverlays", "screenshot", "requestPermission", "keyWatch", "stop"])
-    XCTAssertEqual(helperFeatures(build: .release), phaseBFeatures)
+    // Phase C's methods follow Phase B's (ClickMethodsTests pins them to wire.ts CLICK_FEATURES).
+    XCTAssertEqual(helperFeatures(build: .release), phaseBFeatures + clickFeatures)
     // The full-display capture only in a dev helper built for the check (security review CC-SEC-2), never in a release one.
-    XCTAssertEqual(helperFeatures(build: .dev), phaseBFeatures)
-    XCTAssertEqual(helperFeatures(build: .dev, captureTest: true), phaseBFeatures + ["captureDisplayForTest"])
-    XCTAssertEqual(helperFeatures(build: .release, captureTest: true), phaseBFeatures)
+    XCTAssertEqual(helperFeatures(build: .dev), phaseBFeatures + clickFeatures)
+    XCTAssertEqual(helperFeatures(build: .dev, captureTest: true), phaseBFeatures + clickFeatures + ["captureDisplayForTest"])
+    XCTAssertEqual(helperFeatures(build: .release, captureTest: true), phaseBFeatures + clickFeatures)
     for required in try quoted(after: "export const REQUIRED_FEATURES: readonly HelperMethod[] = [", until: "];") {
       XCTAssertTrue(phaseBFeatures.contains(required), required)
     }
@@ -53,7 +54,7 @@ final class ViewMethodsTests: XCTestCase {
                    .unknownMethod)
     XCTAssertNil(gate(method: "captureDisplayForTest", helloDone: true, responsibleSelf: true,
                       features: helperFeatures(build: .dev, captureTest: true)))
-    XCTAssertEqual(gate(method: "click", helloDone: true, responsibleSelf: true, features: release)?.0, .unknownMethod)
+    XCTAssertEqual(gate(method: "click", helloDone: true, responsibleSelf: true, features: phaseBFeatures)?.0, .unknownMethod)
   }
 
   /// Security review CC-SEC-2: the dev helper accepts any process running the dev Electron (its cdhash), `ELECTRON_RUN_AS_NODE=1 … -e`
@@ -62,12 +63,14 @@ final class ViewMethodsTests: XCTestCase {
   func testAPeerTheExecScreenFlaggedGetsNoGrantMethod() {
     let features = helperFeatures(build: .dev, captureTest: true)
     let flagged = "environment ELECTRON_RUN_AS_NODE"
-    XCTAssertEqual(grantMethods, ["screenshot", "requestPermission", "keyWatch", "captureDisplayForTest"])
+    XCTAssertEqual(grantMethods, ["screenshot", "requestPermission", "keyWatch", "captureDisplayForTest",
+                                  "patch", "elementAt", "focused", "click", "drag", "scroll"])
     for method in grantMethods {
-      let refusal = gate(method: method, helloDone: true, responsibleSelf: true, execScreen: flagged, features: features)
+      // With Accessibility (so the Accessibility methods get as far as the screen): refused for the flagged peer, allowed otherwise.
+      let refusal = gate(method: method, helloDone: true, responsibleSelf: true, execScreen: flagged, features: features, accessibility: true)
       XCTAssertEqual(refusal?.0, .notAuthorized, method)
       XCTAssertEqual(refusal?.1, screenedPeerMessage(flagged), method)
-      XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, execScreen: nil, features: features), method)
+      XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, execScreen: nil, features: features, accessibility: true), method)
     }
     for method in features where !grantMethods.contains(method) {
       XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, execScreen: flagged, features: features), method)
@@ -252,7 +255,6 @@ final class ViewMethodsTests: XCTestCase {
     XCTAssertEqual(try PermissionParams.parse(["kind": "screenRecording"]).get().kind, .screenRecording)
     XCTAssertEqual(try PermissionParams.parse(["kind": "accessibility"]).get().kind, .accessibility)
     XCTAssertEqual(code(PermissionParams.parse(["kind": "camera"])), .badRequest)
-    XCTAssertEqual(PermissionParams.accessibilityNotYet, "This helper doesn't ask for Accessibility yet.")
   }
 
   func testListResponses() throws {

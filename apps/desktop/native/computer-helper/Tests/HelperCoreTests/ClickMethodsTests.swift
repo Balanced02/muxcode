@@ -1,0 +1,488 @@
+// Phase C's pure parts (docs/ARCHITECTURE.md §5.21): the features and error codes against wire.ts, the gate (Accessibility first, the
+// flagged peer, a release helper and its peer's fuses), the input methods' parameters, the events a click, a drag and a scroll are made
+// of (constructed and read here, NEVER posted), their tag, the owner tap's rules, the hit test on fixture window lists, and the label.
+import CoreGraphics
+import XCTest
+@testable import HelperCore
+
+final class ClickMethodsTests: XCTestCase {
+  let wireTs = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("src/main/computer/wire.ts")
+
+  func quoted(after start: String, until end: String) throws -> [String] {
+    let text = try String(contentsOf: wireTs, encoding: .utf8)
+    let from = try XCTUnwrap(text.range(of: start), "wire.ts has no \(start)")
+    let to = try XCTUnwrap(text.range(of: end, range: from.upperBound..<text.endIndex))
+    let body = String(text[from.upperBound..<to.lowerBound])
+    let regex = try NSRegularExpression(pattern: "'([A-Za-z_]+)'")
+    return regex.matches(in: body, range: NSRange(body.startIndex..., in: body)).map { String(body[Range($0.range(at: 1), in: body)!]) }
+  }
+
+  func code<T>(_ r: Result<T, HelperFailure>) -> HelperErrorCode? {
+    if case .failure(let f) = r { return f.code }
+    return nil
+  }
+
+  // MARK: the contract
+
+  func testClickFeaturesMatchWireTs() throws {
+    XCTAssertEqual(clickFeatures, try quoted(after: "export const CLICK_FEATURES: readonly HelperMethod[] = [", until: "];"))
+    XCTAssertEqual(phaseCFeatures, phaseBFeatures + clickFeatures)
+    XCTAssertEqual(Set(accessibilityMethods), ["elementAt", "focused", "click", "drag", "scroll"])
+    XCTAssertEqual(inputMethods, ["click", "drag", "scroll"])
+    XCTAssertTrue(inputMethods.isSubset(of: accessibilityMethods))
+    XCTAssertTrue(accessibilityMethods.isSubset(of: grantMethods))
+    XCTAssertTrue(grantMethods.contains("patch"))   // Screen Recording
+    XCTAssertFalse(grantMethods.contains("hitTest"))   // window frames need no grant
+    XCTAssertFalse(grantMethods.contains("activity"))
+    // wire.ts lists the same methods as needing Accessibility.
+    XCTAssertEqual(Set(try quoted(after: "export const ACCESSIBILITY_METHODS: readonly HelperMethod[] = [", until: "];")), accessibilityMethods)
+  }
+
+  func testPhaseCErrorCodesAreStable() {
+    XCTAssertEqual(HelperErrorCode.stopBar.rawValue, "stop_bar")
+    XCTAssertEqual(HelperErrorCode.offDisplay.rawValue, "off_display")
+    XCTAssertEqual(HelperErrorCode.stale.rawValue, "stale")
+    XCTAssertEqual(HelperErrorCode.muxcode.rawValue, "muxcode")
+    XCTAssertEqual(HelperErrorCode.ownerActive.rawValue, "owner_active")
+    XCTAssertEqual(HelperErrorCode.noAccessibility.rawValue, "no_accessibility")
+    XCTAssertEqual(HelperErrorCode.covered.rawValue, "covered")
+    XCTAssertEqual(HelperErrorCode.noWindow.rawValue, "no_window")
+    XCTAssertEqual(HelperErrorCode.neverApp.rawValue, "never_app")
+  }
+
+  func testARefusalCarriesWhatWasFound() throws {
+    let frame = try encodeFrame(errorResponse(id: 9, failure: HelperFailure(.covered, "Notes is on top"), data: ["hit": ["kind": "window"]]))
+    var decoder = FrameDecoder()
+    let back = try XCTUnwrap(decoder.push(frame).first)
+    let e = try XCTUnwrap(back["e"] as? [String: Any])
+    XCTAssertEqual(e["code"] as? String, "covered")
+    XCTAssertEqual(((e["data"] as? [String: Any])?["hit"] as? [String: Any])?["kind"] as? String, "window")
+  }
+
+  // MARK: the gate
+
+  let features = helperFeatures(build: .dev)
+
+  /// Without Accessibility every Accessibility method is refused before anything else about the request is read — the flagged peer
+  /// and a release helper's fuses included — so an unpermitted helper never reaches the code that makes or posts an event.
+  func testAnUntrustedHelperAnswersNoAccessibilityFirst() {
+    for method in accessibilityMethods {
+      for execScreen in [nil, "environment ELECTRON_RUN_AS_NODE"] {
+        for build in [Build.dev, .release] {
+          let refusal = gate(method: method, helloDone: true, responsibleSelf: true, execScreen: execScreen, features: features, build: build,
+                             accessibility: false, peerFuses: .open)
+          XCTAssertEqual(refusal?.0, .noAccessibility, "\(method) \(build)")
+          XCTAssertEqual(refusal?.1, noAccessibilityMessage)
+        }
+      }
+      // The default fails closed.
+      XCTAssertEqual(gate(method: method, helloDone: true, responsibleSelf: true, features: features)?.0, .noAccessibility, method)
+    }
+    // But the handshake's own refusals still come first: no hello, a wrong launch, a nested helper, an unknown method.
+    XCTAssertEqual(gate(method: "click", helloDone: false, responsibleSelf: true, features: features)?.0, .badRequest)
+    XCTAssertEqual(gate(method: "click", helloDone: true, responsibleSelf: false, features: features)?.0, .notAuthorized)
+    XCTAssertEqual(gate(method: "click", helloDone: true, responsibleSelf: true, standalone: false, features: features)?.0, .notAuthorized)
+    XCTAssertEqual(gate(method: "click", helloDone: true, responsibleSelf: true, features: phaseBFeatures)?.0, .unknownMethod)
+    // Methods that need no Accessibility don't ask for it.
+    for method in ["hitTest", "activity", "patch", "watch"] {
+      XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, features: features, accessibility: false), method)
+    }
+  }
+
+  /// The preflight is read only for an Accessibility method.
+  func testThePreflightIsReadOnlyWhenNeeded() {
+    var reads = 0
+    func trusted() -> Bool {
+      reads += 1
+      return true
+    }
+    _ = gate(method: "hitTest", helloDone: true, responsibleSelf: true, features: features, accessibility: trusted())
+    _ = gate(method: "ping", helloDone: true, responsibleSelf: true, features: features, accessibility: trusted())
+    XCTAssertEqual(reads, 0)
+    XCTAssertNil(gate(method: "click", helloDone: true, responsibleSelf: true, features: features, accessibility: trusted()))
+    XCTAssertEqual(reads, 1)
+  }
+
+  /// Owner decision 3 in the helper too: a release helper posts no input for a MuxCode whose fuses it does not read as closed. The dev
+  /// Electron's are open by design, and the dev helper does not ask; nothing but input is affected.
+  func testAReleaseHelperPostsNothingForAMuxCodeWhoseFusesAreNotClosed() {
+    for method in inputMethods {
+      for fuses in [FuseSummary.open, .unknown] {
+        let refusal = gate(method: method, helloDone: true, responsibleSelf: true, features: features, build: .release, accessibility: true,
+                           peerFuses: fuses)
+        XCTAssertEqual(refusal?.0, .notAuthorized, "\(method) \(fuses)")
+        XCTAssertEqual(refusal?.1, fusesNotClosedMessage)
+      }
+      XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, features: features, build: .release, accessibility: true,
+                        peerFuses: .closed), method)
+      XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, features: features, build: .dev, accessibility: true,
+                        peerFuses: .open), method)
+    }
+    for method in ["elementAt", "focused", "hitTest", "patch", "screenshot"] {
+      XCTAssertNil(gate(method: method, helloDone: true, responsibleSelf: true, features: features, build: .release, accessibility: true,
+                        peerFuses: .open), method)
+    }
+  }
+
+  // MARK: parameters
+
+  let expect: [String: Any] = ["pid": 4102, "bundleId": "com.apple.Preview"]
+
+  func testClickParams() throws {
+    let c = try ClickParams.parse(["x": 300, "y": 200.5, "expect": expect]).get()
+    XCTAssertEqual(c.point, CGPoint(x: 300, y: 200.5))
+    XCTAssertEqual(c.button, .left)
+    XCTAssertEqual(c.count, 1)
+    XCTAssertEqual(c.flags, [])
+    XCTAssertEqual(c.expect, ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview"))
+    let d = try ClickParams.parse(["x": 1, "y": 2, "button": "right", "count": 2, "mods": ["cmd", "shift", "option", "ctrl", "fn"],
+                                   "expect": ["pid": 7, "bundleId": "a.b", "windows": [["id": 201, "frame": ["x": 0, "y": 0, "w": 10, "h": 10]]]],
+                                   "extra": true]).get()
+    XCTAssertEqual(d.button, .right)
+    XCTAssertEqual(d.count, 2)
+    XCTAssertEqual(d.flags, [.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn])
+    XCTAssertEqual(d.expect.windows, [ExpectedWindow(id: 201, frame: CGRect(x: 0, y: 0, width: 10, height: 10))])
+    for bad: [String: Any] in [
+      ["y": 2, "expect": expect], ["x": "1", "y": 2, "expect": expect], ["x": 1, "y": 2], ["x": 1, "y": 2, "expect": ["pid": 7]],
+      ["x": 1, "y": 2, "expect": ["pid": 0, "bundleId": "a.b"]], ["x": 1, "y": 2, "expect": ["pid": 1.5, "bundleId": "a.b"]],
+      ["x": 1, "y": 2, "expect": ["pid": true, "bundleId": "a.b"]], ["x": 1, "y": 2, "expect": ["pid": 7, "bundleId": ""]],
+      ["x": 1, "y": 2, "expect": ["pid": 7, "bundleId": "a.b", "windows": [["id": 1]]]],
+      ["x": 1, "y": 2, "button": "back", "expect": expect], ["x": 1, "y": 2, "count": 3, "expect": expect],
+      ["x": 1, "y": 2, "count": 0, "expect": expect], ["x": 1, "y": 2, "mods": ["cmd", "hyper"], "expect": expect],
+      ["x": 1, "y": 2, "mods": "cmd", "expect": expect], ["x": true, "y": 2, "expect": expect],
+    ] {
+      XCTAssertEqual(code(ClickParams.parse(bad)), .badRequest, "\(bad)")
+    }
+  }
+
+  func testDragScrollElementAndPatchParams() throws {
+    let d = try DragParams.parse(["from": ["x": 10, "y": 20], "to": ["x": 110, "y": 20], "expect": expect]).get()
+    XCTAssertEqual([d.from, d.to], [CGPoint(x: 10, y: 20), CGPoint(x: 110, y: 20)])
+    XCTAssertEqual(code(DragParams.parse(["from": ["x": 10, "y": 20], "expect": expect])), .badRequest)
+    XCTAssertEqual(code(DragParams.parse(["from": ["x": 10], "to": ["x": 1, "y": 1], "expect": expect])), .badRequest)
+
+    let s = try ScrollParams.parse(["x": 5, "y": 6, "dy": 3, "expect": expect]).get()
+    XCTAssertEqual([s.dx, s.dy], [0, 3])
+    XCTAssertEqual(try ScrollParams.parse(["x": 5, "y": 6, "dx": -99, "dy": 40, "expect": expect]).get().dy, 15)   // clamped
+    XCTAssertEqual(try ScrollParams.parse(["x": 5, "y": 6, "dx": -99, "expect": expect]).get().dx, -15)
+    XCTAssertEqual(code(ScrollParams.parse(["x": 5, "y": 6, "expect": expect])), .badRequest)             // nothing to scroll
+    XCTAssertEqual(code(ScrollParams.parse(["x": 5, "y": 6, "dy": 1.5, "expect": expect])), .badRequest)
+    XCTAssertEqual(code(ScrollParams.parse(["x": 5, "y": 6, "dy": "3", "expect": expect])), .badRequest)
+
+    XCTAssertNil(try ElementAtParams.parse(["x": 1, "y": 2]).get().expect)
+    XCTAssertEqual(try ElementAtParams.parse(["x": 1, "y": 2, "expect": expect]).get().expect?.pid, 4102)
+    XCTAssertEqual(code(ElementAtParams.parse(["x": 1])), .badRequest)
+    XCTAssertEqual(try PointParams.parse(["x": -30000, "y": 1e6], method: "hitTest").get().point, CGPoint(x: -30000, y: 1e6))
+    XCTAssertEqual(code(PointParams.parse(["x": 1, "y": NSNull()], method: "hitTest")), .badRequest)
+
+    let preview: [String: Any] = ["bundleId": "com.apple.Preview", "platform": true]
+    let p = try PatchParams.parse(["apps": [preview], "at": ["x": 100, "y": 100]]).get()
+    XCTAssertEqual(p.size, 96)
+    XCTAssertEqual(p.rect(on: CGRect(x: 0, y: 0, width: 1512, height: 982)), CGRect(x: 52, y: 52, width: 96, height: 96))
+    // Clamped to its display at an edge; nil off it.
+    XCTAssertEqual(p.rect(on: CGRect(x: 80, y: 0, width: 500, height: 500)), CGRect(x: 80, y: 52, width: 68, height: 96))
+    XCTAssertNil(p.rect(on: CGRect(x: 1000, y: 1000, width: 10, height: 10)))
+    XCTAssertEqual(try PatchParams.parse(["apps": [preview], "at": ["x": 1, "y": 1], "size": 9999]).get().size, 256)
+    XCTAssertEqual(code(PatchParams.parse(["apps": [], "at": ["x": 1, "y": 1]])), .badRequest)
+    XCTAssertEqual(code(PatchParams.parse(["apps": [preview]])), .badRequest)
+    XCTAssertEqual(code(PatchParams.parse(["apps": [preview], "at": ["x": 1, "y": 1], "size": "big"])), .badRequest)
+
+    XCTAssertTrue(try WatchParams.parse(["apps": [], "owner": true]).get().owner)
+    XCTAssertFalse(try WatchParams.parse(["apps": []]).get().owner)
+    XCTAssertEqual(code(WatchParams.parse(["apps": [], "owner": 1])), .badRequest)
+  }
+
+  func testAPatchIsRefusedLikeAScreenshot() throws {
+    let policy = try Policy(json: Data(#"{"version": 1, "never": {"exact": {"app.muxcode": "muxcode", "com.apple.passwords": "passwords"}, "prefix": [["app.muxcode.", "muxcode"]]}, "systemCombos": []}"#.utf8))
+    let fine = try PatchParams.parse(["apps": [["bundleId": "com.apple.Preview", "platform": true]], "at": ["x": 1, "y": 1]]).get()
+    let never = try PatchParams.parse(["apps": [["bundleId": "com.apple.Passwords", "platform": true]], "at": ["x": 1, "y": 1]]).get()
+    XCTAssertEqual(patchRefusal(fine, policy: nil, screenRecording: true)?.code, .internalError)
+    XCTAssertEqual(patchRefusal(never, policy: policy, screenRecording: true)?.code, .neverApp)
+    XCTAssertEqual(patchRefusal(fine, policy: policy, screenRecording: false)?.code, .noScreenRecording)
+    XCTAssertNil(patchRefusal(fine, policy: policy, screenRecording: true))
+  }
+
+  // MARK: the events (constructed, never posted)
+
+  func steps(_ steps: [InputStep]) -> [InputStep] { steps.filter { if case .pause = $0 { return false } else { return true } } }
+
+  func testAClickIsAMoveAPressAndARelease() throws {
+    let p = CGPoint(x: 300, y: 200)
+    XCTAssertEqual(steps(InputPlan.click(at: p, button: .left, count: 1)),
+                   [.move(p), .down(.left, p, clickState: 1), .up(.left, p, clickState: 1)])
+    XCTAssertEqual(steps(InputPlan.click(at: p, button: .right, count: 2)),
+                   [.move(p), .down(.right, p, clickState: 1), .up(.right, p, clickState: 1), .down(.right, p, clickState: 2), .up(.right, p, clickState: 2)])
+    // A double click's two presses are closer together than any double-click interval macOS offers (the shortest is over 150 ms).
+    let plan = InputPlan.click(at: p, button: .left, count: 2)
+    let first = try XCTUnwrap(plan.firstIndex(of: .down(.left, p, clickState: 1)))
+    let second = try XCTUnwrap(plan.firstIndex(of: .down(.left, p, clickState: 2)))
+    let gap = plan[first..<second].reduce(0) { total, step in
+      if case .pause(let ms) = step { return total + ms }
+      return total
+    }
+    XCTAssertEqual(gap, InputPlan.pressMs + InputPlan.doubleGapMs)
+    XCTAssertLessThan(gap, 150)
+  }
+
+  func testEveryEventIsTaggedAndWhatItSays() throws {
+    let source = CGEventSource(stateID: .privateState)
+    let p = CGPoint(x: 300, y: 200)
+    let click = InputPlan.click(at: p, button: .left, count: 2).compactMap { InputEvents.event(for: $0, flags: [.maskCommand], source: source) }
+    XCTAssertEqual(click.map(\.type), [.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp])
+    XCTAssertEqual(click.dropFirst().map { $0.getIntegerValueField(.mouseEventClickState) }, [1, 1, 2, 2])
+    XCTAssertEqual(click.dropFirst().map { $0.flags.contains(.maskCommand) }, [true, true, true, true])
+    for event in click { XCTAssertEqual(event.location, p) }
+
+    let middle = try XCTUnwrap(InputEvents.event(for: .down(.middle, p, clickState: 1), source: nil))
+    XCTAssertEqual(middle.type, .otherMouseDown)
+    XCTAssertEqual(middle.getIntegerValueField(.mouseEventButtonNumber), 2)
+    XCTAssertEqual(try XCTUnwrap(InputEvents.event(for: .up(.right, p, clickState: 1), source: nil)).type, .rightMouseUp)
+
+    let drag = InputPlan.drag(from: CGPoint(x: 10, y: 10), to: CGPoint(x: 210, y: 110)).compactMap { InputEvents.event(for: $0, source: source) }
+    XCTAssertEqual(drag.first?.type, .mouseMoved)
+    XCTAssertEqual(drag[1].type, .leftMouseDown)
+    XCTAssertEqual(drag.last?.type, .leftMouseUp)
+    XCTAssertEqual(drag.last?.location, CGPoint(x: 210, y: 110))
+    XCTAssertTrue(drag.dropFirst(2).dropLast().allSatisfy { $0.type == .leftMouseDragged })
+
+    // Down is positive dy (the wire), which CoreGraphics' wheel 1 calls negative; right is positive dx, wheel 2 negative.
+    let scroll = InputPlan.scroll(at: p, dx: 2, dy: 7).compactMap { InputEvents.event(for: $0, source: source) }
+    XCTAssertEqual(scroll.map(\.type), [.mouseMoved, .scrollWheel, .scrollWheel])
+    XCTAssertEqual(scroll.dropFirst().map { $0.getIntegerValueField(.scrollWheelEventDeltaAxis1) }, [-5, -2])
+    XCTAssertEqual(scroll.dropFirst().map { $0.getIntegerValueField(.scrollWheelEventDeltaAxis2) }, [-2, 0])
+    XCTAssertEqual(scroll.dropFirst().map { $0.getIntegerValueField(.scrollWheelEventIsContinuous) }, [0, 0])   // lines, not pixels
+    XCTAssertEqual(scroll.last?.location, p)
+
+    // The tag, on every event of every kind: the owner's taps tell these apart by it.
+    for event in click + drag + scroll + [middle] {
+      XCTAssertEqual(event.getIntegerValueField(.eventSourceUserData), 0x4D55584343)
+      XCTAssertFalse(ActivityRules.isOwnerEvent(sourceUserData: event.getIntegerValueField(.eventSourceUserData)))
+    }
+    XCTAssertEqual(InputEvents.tag, KeyRules.ownEventTag)
+    XCTAssertNil(InputEvents.event(for: .pause(ms: 10), source: source))
+  }
+
+  func testTheModifierFlags() {
+    XCTAssertEqual(InputEvents.flags([]), [])
+    XCTAssertEqual(InputEvents.flags(["ctrl"]), .maskControl)
+    XCTAssertNil(InputEvents.flags(["command"]))
+    XCTAssertNil(InputEvents.flags(["CMD"]))
+  }
+
+  func testADragMovesThroughAFewEvenStepsAndEndsExactlyOnItsTarget() {
+    let from = CGPoint(x: 10, y: 10), to = CGPoint(x: 250, y: 190)
+    let path = InputPlan.dragPath(from: from, to: to)
+    XCTAssertEqual(path.count, 13)   // 300 pt at ≤ 24 pt a step
+    XCTAssertEqual(path.last, to)
+    var previous = from
+    for point in path {
+      XCTAssertGreaterThan(point.x, previous.x)
+      XCTAssertGreaterThan(point.y, previous.y)
+      XCTAssertLessThanOrEqual(hypot(point.x - previous.x, point.y - previous.y), InputPlan.dragStepPoints + 0.001)
+      previous = point
+    }
+    // A short drag still moves in a few steps, a long one in at most maxDragSteps; a drag to the same point still ends on it.
+    XCTAssertEqual(InputPlan.dragPath(from: from, to: CGPoint(x: 12, y: 10)).count, InputPlan.minDragSteps)
+    XCTAssertEqual(InputPlan.dragPath(from: from, to: CGPoint(x: 5000, y: 10)).count, InputPlan.maxDragSteps)
+    XCTAssertEqual(InputPlan.dragPath(from: from, to: from), Array(repeating: from, count: InputPlan.minDragSteps))
+    // The plan presses at `from`, drags through the path and releases at `to`.
+    let plan = steps(InputPlan.drag(from: from, to: to))
+    XCTAssertEqual(plan.first, .move(from))
+    XCTAssertEqual(plan[1], .down(.left, from, clickState: 1))
+    XCTAssertEqual(Array(plan[2..<(plan.count - 1)]), path.map { .dragged(.left, $0) })
+    XCTAssertEqual(plan.last, .up(.left, to, clickState: 1))
+    XCTAssertEqual(InputPlan.points(plan).last, to)
+  }
+
+  func testAScrollIsSplitIntoSmallSteps() {
+    let p = CGPoint(x: 1, y: 1)
+    XCTAssertEqual(steps(InputPlan.scroll(at: p, dx: 0, dy: -12)), [.move(p), .scroll(p, dx: 0, dy: -5), .scroll(p, dx: 0, dy: -5), .scroll(p, dx: 0, dy: -2)])
+    XCTAssertEqual(steps(InputPlan.scroll(at: p, dx: 3, dy: 0)), [.move(p), .scroll(p, dx: 3, dy: 0)])
+  }
+
+  // MARK: the owner's activity
+
+  func testTheOwnerTapIgnoresTheHelpersOwnEvents() {
+    XCTAssertFalse(ActivityRules.isOwnerEvent(sourceUserData: 0x4D55584343))
+    XCTAssertTrue(ActivityRules.isOwnerEvent(sourceUserData: 0))   // the owner's hardware
+    XCTAssertTrue(ActivityRules.isOwnerEvent(sourceUserData: 42))  // another program's: counted as the owner, failing safe (Claude waits)
+  }
+
+  func testTheOwnerTapAsksForTheMouseOnly() {
+    let mask = ActivityRules.mouseEventMask
+    for type in ActivityRules.keyboardEventTypes { XCTAssertEqual(mask & (UInt64(1) << UInt64(type)), 0, "type \(type)") }
+    for type: CGEventType in [.keyDown, .keyUp, .flagsChanged] { XCTAssertEqual(mask & (UInt64(1) << UInt64(type.rawValue)), 0) }
+    for type: CGEventType in [.mouseMoved, .leftMouseDown, .leftMouseUp, .rightMouseDown, .leftMouseDragged, .scrollWheel, .otherMouseDown] {
+      XCTAssertNotEqual(mask & (UInt64(1) << UInt64(type.rawValue)), 0, "\(type.rawValue)")
+    }
+    XCTAssertEqual(mask.nonzeroBitCount, ActivityRules.mouseEventTypes.count)
+  }
+
+  func testTheOwnerIsActiveUntilTwoQuietSeconds() {
+    XCTAssertTrue(ActivityRules.isActive(mouseIdleMs: 1_999, keyIdleMs: 60_000))
+    XCTAssertTrue(ActivityRules.isActive(mouseIdleMs: 60_000, keyIdleMs: 10))
+    XCTAssertFalse(ActivityRules.isActive(mouseIdleMs: 2_000, keyIdleMs: 2_000))
+    // Emitted with the first reading and on each change only.
+    XCTAssertTrue(ActivityRules.shouldEmit(previous: nil, now: false))
+    XCTAssertTrue(ActivityRules.shouldEmit(previous: false, now: true))
+    XCTAssertFalse(ActivityRules.shouldEmit(previous: true, now: true))
+  }
+
+  func testTheOwnersMouseIdleTime() {
+    // No tap: the HID state's.
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: nil, lastOwnerEventAt: nil, now: 100, hidIdleMs: 750), 750)
+    // With the tap: since the owner's last event, whatever the HID state says (the helper's own clicks reset it).
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 90, lastOwnerEventAt: 97, now: 100, hidIdleMs: 5), 3_000)
+    // Before the tap saw one: at least since it started, and no less than the HID state (from before it started).
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 99, lastOwnerEventAt: nil, now: 100, hidIdleMs: 5), 1_000)
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 99, lastOwnerEventAt: nil, now: 100, hidIdleMs: 30_000), 30_000)
+  }
+
+  // MARK: the hit test (fixture window lists, front to back)
+
+  let display = DisplayFrame(id: 1, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))
+  let second = DisplayFrame(id: 2, frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080))
+  let preview = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 120, y: 90, width: 900, height: 640))
+  let notes = WindowEntry(id: 202, pid: 4103, layer: 0, frame: CGRect(x: 700, y: 200, width: 600, height: 500))
+  let muxcode = WindowEntry(id: 300, pid: 900, layer: 0, frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+  let overlay = WindowEntry(id: 301, pid: 900, layer: 1000, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))
+  let cursor = WindowEntry(id: 5, pid: 150, layer: Targeting.cursorLayer, frame: CGRect(x: 290, y: 190, width: 28, height: 40))
+  var context: TargetContext {
+    TargetContext(peerPid: 900, selfPid: 901, overlays: [301], stopBar: CGRect(x: 1384, y: 924, width: 112, height: 32), displays: [display, second])
+  }
+  let previewExpect = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview",
+                                     windows: [ExpectedWindow(id: 201, frame: CGRect(x: 120, y: 90, width: 900, height: 640))])
+  let previewOwner = OwnerInfo(bundleId: "com.apple.Preview", never: nil)
+  let notesOwner = OwnerInfo(bundleId: "com.apple.Notes", never: nil)
+
+  func refusal(_ point: CGPoint, _ windows: [WindowEntry], owner: (WindowEntry) -> OwnerInfo?, expect: ExpectedTarget? = nil) -> HelperFailure? {
+    let hit = Targeting.hit(point, windows: windows, context: context)
+    return Targeting.refusal(at: point, hit: hit, owner: hit.window.flatMap(owner), expect: expect ?? previewExpect, context: context)
+  }
+
+  func owners(_ w: WindowEntry) -> OwnerInfo? {
+    switch w.pid {
+    case 4102: return previewOwner
+    case 4103: return notesOwner
+    case 900: return OwnerInfo(bundleId: "com.github.Electron", never: nil)   // the dev Electron: MuxCode by pid
+    case 777: return OwnerInfo(bundleId: "com.1password.1password", never: "passwords")
+    case 778: return OwnerInfo(bundleId: "app.muxcode", never: "muxcode")
+    default: return OwnerInfo(bundleId: nil, never: nil)
+    }
+  }
+
+  func testTheExpectedAppsWindowAsTheShotShowedItTakesTheClick() {
+    let windows = [cursor, overlay, notes, preview]
+    let hit = Targeting.hit(CGPoint(x: 300, y: 200), windows: windows, context: context)
+    XCTAssertEqual(hit.kind, .window)
+    XCTAssertEqual(hit.window, preview)       // the pointer's own window and the click-through overlay are skipped
+    XCTAssertEqual(hit.displayId, 1)
+    XCTAssertNil(refusal(CGPoint(x: 300, y: 200), windows, owner: owners))
+    // Without the shot's windows only the owner is checked.
+    XCTAssertNil(refusal(CGPoint(x: 300, y: 200), windows, owner: owners, expect: ExpectedTarget(pid: 4102, bundleId: "COM.APPLE.PREVIEW")))
+  }
+
+  func testCovered() {
+    // Notes over Preview at (800, 300).
+    let covered = refusal(CGPoint(x: 800, y: 300), [notes, preview], owner: owners)
+    XCTAssertEqual(covered?.code, .covered)
+    XCTAssertEqual(covered?.message, "com.apple.Notes is on top at (800, 300), not com.apple.Preview.")
+    // The menu bar, a notification, an invisible window of another process: all cover the point (failing closed).
+    let menuBar = WindowEntry(id: 9, pid: 150, layer: 24, frame: CGRect(x: 0, y: 0, width: 1512, height: 30))
+    XCTAssertEqual(refusal(CGPoint(x: 300, y: 10), [menuBar, WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 0, y: 0, width: 900, height: 640))],
+                           owner: owners, expect: ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview"))?.code, .covered)
+    // A window of a never-listed app on top is "covered" (and the hit names its reason for main).
+    let vault = WindowEntry(id: 400, pid: 777, layer: 3, frame: CGRect(x: 200, y: 150, width: 300, height: 300))
+    XCTAssertEqual(refusal(CGPoint(x: 300, y: 200), [vault, preview], owner: owners)?.code, .covered)
+    let json = Targeting.json(Targeting.hit(CGPoint(x: 300, y: 200), windows: [vault, preview], context: context),
+                              owner: owners(vault), name: "1Password", context: context)
+    XCTAssertEqual(json["never"] as? String, "passwords")
+    XCTAssertEqual((json["window"] as? [String: Any])?["bundleId"] as? String, "com.1password.1password")
+    // The right pid under another bundle id (a reused pid) is not the expected app either.
+    XCTAssertEqual(refusal(CGPoint(x: 300, y: 200), [preview], owner: { _ in self.notesOwner })?.code, .covered)
+  }
+
+  func testMuxCodesOwnWindowsAreNeverTargets() {
+    // By pid (the peer; the dev Electron's bundle id says nothing), by the helper's own pid, and by bundle id.
+    XCTAssertEqual(refusal(CGPoint(x: 100, y: 100), [muxcode, preview], owner: owners)?.code, .muxcode)
+    let helper = WindowEntry(id: 302, pid: 901, layer: 0, frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+    XCTAssertEqual(refusal(CGPoint(x: 100, y: 100), [helper, preview], owner: owners)?.code, .muxcode)
+    let packaged = WindowEntry(id: 303, pid: 778, layer: 0, frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+    XCTAssertEqual(refusal(CGPoint(x: 100, y: 100), [packaged, preview], owner: owners)?.code, .muxcode)
+    // And MuxCode is never the expected app.
+    XCTAssertEqual(Targeting.refusal(expect: ExpectedTarget(pid: 900, bundleId: "com.github.Electron"), context: context, never: nil)?.code, .muxcode)
+    XCTAssertEqual(Targeting.refusal(expect: ExpectedTarget(pid: 901, bundleId: "x"), context: context, never: nil)?.code, .muxcode)
+    XCTAssertEqual(Targeting.refusal(expect: ExpectedTarget(pid: 55, bundleId: "app.muxcode"), context: context, never: "muxcode")?.code, .muxcode)
+    XCTAssertEqual(Targeting.refusal(expect: ExpectedTarget(pid: 777, bundleId: "com.1password.1password"), context: context, never: "passwords")?.code,
+                   .neverApp)
+    XCTAssertNil(Targeting.refusal(expect: previewExpect, context: context, never: nil))
+    XCTAssertEqual(Targeting.json(Targeting.hit(CGPoint(x: 100, y: 100), windows: [muxcode], context: context), owner: owners(muxcode),
+                                  name: "Electron", context: context)["muxcode"] as? Bool, true)
+  }
+
+  func testTheStopPillAndAMarginAroundIt() {
+    let windows = [WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))]
+    let expect = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview")
+    XCTAssertEqual(refusal(CGPoint(x: 1440, y: 940), windows, owner: owners, expect: expect)?.code, .stopBar)
+    XCTAssertEqual(refusal(CGPoint(x: 1381, y: 921), windows, owner: owners, expect: expect)?.code, .stopBar)   // within 4 pt
+    XCTAssertNil(refusal(CGPoint(x: 1378, y: 918), windows, owner: owners, expect: expect))
+    // Without a pill (no overlay showing) there is nothing to avoid.
+    let noPill = TargetContext(peerPid: 900, selfPid: 901, overlays: [], stopBar: nil, displays: [display])
+    XCTAssertEqual(Targeting.hit(CGPoint(x: 1440, y: 940), windows: windows, context: noPill).kind, .window)
+  }
+
+  func testOffEveryDisplay() {
+    XCTAssertEqual(refusal(CGPoint(x: -5, y: 100), [preview], owner: owners)?.code, .offDisplay)
+    XCTAssertEqual(refusal(CGPoint(x: 1600, y: 1200), [preview], owner: owners)?.code, .offDisplay)   // below the second display
+    XCTAssertEqual(refusal(CGPoint(x: -30_000, y: -30_000), [preview], owner: owners)?.code, .offDisplay)
+    // On the second display it is a display, and there only the desktop.
+    let hit = Targeting.hit(CGPoint(x: 1600, y: 100), windows: [preview], context: context)
+    XCTAssertEqual(hit.kind, .none)
+    XCTAssertEqual(hit.displayId, 2)
+    XCTAssertEqual(refusal(CGPoint(x: 1600, y: 100), [preview], owner: owners)?.code, .noWindow)
+  }
+
+  func testAnotherSpaceIsNotOnScreen() {
+    // CGWindowList lists on-screen windows only; one marked off screen (another Space, minimised) never takes a click.
+    let elsewhere = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 120, y: 90, width: 900, height: 640), onScreen: false)
+    XCTAssertEqual(refusal(CGPoint(x: 300, y: 200), [elsewhere], owner: owners)?.code, .noWindow)
+    XCTAssertEqual(refusal(CGPoint(x: 300, y: 200), [elsewhere, notes], owner: owners)?.code, .noWindow)
+  }
+
+  func testStale() {
+    // Preview moved 10 pt since the shot.
+    let moved = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 130, y: 90, width: 900, height: 640))
+    XCTAssertEqual(refusal(CGPoint(x: 300, y: 200), [moved], owner: owners)?.code, .stale)
+    // Rounding is not moving.
+    let rounded = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 120.4, y: 90, width: 900, height: 640))
+    XCTAssertNil(refusal(CGPoint(x: 300, y: 200), [rounded], owner: owners))
+    // A window of Preview the shot didn't show (a sheet, a new document) is on top.
+    let sheet = WindowEntry(id: 250, pid: 4102, layer: 0, frame: CGRect(x: 200, y: 150, width: 300, height: 200))
+    XCTAssertEqual(refusal(CGPoint(x: 300, y: 200), [sheet, preview], owner: owners)?.code, .stale)
+  }
+
+  func testTheOwnersPress() {
+    XCTAssertNil(Targeting.ownerRefusal(buttonsDown: [false, false, false]))
+    XCTAssertEqual(Targeting.ownerRefusal(buttonsDown: [true, false, false])?.code, .ownerActive)
+    XCTAssertEqual(Targeting.ownerRefusal(buttonsDown: [false, false, true])?.code, .ownerActive)
+  }
+
+  // MARK: the label
+
+  func testTheLabel() {
+    XCTAssertEqual(AXRules.label(title: "Continue", description: nil, role: "AXButton", subrole: nil), "Continue")
+    XCTAssertEqual(AXRules.label(title: "  ", description: "Close\n window", role: "AXButton", subrole: nil), "Close window")
+    XCTAssertNil(AXRules.label(title: nil, description: nil, role: "AXGroup", subrole: nil))
+    let long = String(repeating: "word ", count: 30)
+    let label = AXRules.label(title: long, description: nil, role: "AXStaticText", subrole: nil)
+    XCTAssertEqual(label?.count, 60)
+    XCTAssertEqual(label?.last, "…")
+    XCTAssertEqual(AXRules.label(title: String(repeating: "a", count: 60), description: nil, role: nil, subrole: nil)?.count, 60)
+    // A password field says nothing about itself, in either attribute.
+    XCTAssertNil(AXRules.label(title: "Password", description: nil, role: "AXTextField", subrole: "AXSecureTextField"))
+    XCTAssertNil(AXRules.label(title: "Password", description: nil, role: "AXSecureTextField", subrole: nil))
+    XCTAssertTrue(AXRules.isSecure(role: "AXTextField", subrole: "AXSecureTextField"))
+    XCTAssertFalse(AXRules.isSecure(role: "AXTextField", subrole: nil))
+  }
+}

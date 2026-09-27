@@ -1,0 +1,61 @@
+// What is at a point right now, and whether the helper may act there (docs/ARCHITECTURE.md §5.21, Phase C). The live half of
+// HelperCore's Targeting: the window list as CGWindowList has it at this moment (Windows.entries, no grant), each owner's bundle id
+// from its running process, and the sealed policy's never list (its own id, or an app its bundle sits inside). `hitTest` answers with
+// it, and Input.swift runs `refusal` for every point of an action immediately before it posts anything.
+
+import AppKit
+import CoreGraphics
+import Foundation
+import HelperCore
+
+enum Targets {
+  struct Found {
+    let hit: Hit
+    let owner: OwnerInfo?
+    let name: String?
+  }
+
+  /// MuxCode's pid, the helper's own, the overlays and the Stop pill main named last, and the displays as they are now.
+  static func context(peerPid: pid_t, overlays: Set<UInt32>, stopBar: CGRect?) -> TargetContext {
+    TargetContext(peerPid: peerPid, selfPid: getpid(), overlays: overlays, stopBar: stopBar, displays: Displays.frames())
+  }
+
+  /// Who owns a window's process: its bundle id, and why the policy never lists it (its own id, or the apps its bundle sits inside;
+  /// a process the helper cannot place counts as never-listed, failing closed).
+  static func owner(pid: pid_t, policy: Policy) -> (OwnerInfo, name: String?) {
+    let app = NSRunningApplication(processIdentifier: pid)
+    let bundleId = app?.bundleIdentifier
+    let never = bundleId.flatMap { policy.neverReason(bundleId: $0) } ?? policy.enclosingReason(Apps.enclosing(pid: pid))
+    return (OwnerInfo(bundleId: bundleId, never: never), app?.localizedName)
+  }
+
+  static func find(_ point: CGPoint, context: TargetContext, policy: Policy) -> Found {
+    let hit = Targeting.hit(point, windows: Windows.entries(), context: context)
+    guard let window = hit.window else { return Found(hit: hit, owner: nil, name: nil) }
+    let (owner, name) = owner(pid: window.pid, policy: policy)
+    return Found(hit: hit, owner: owner, name: name)
+  }
+
+  /// `hitTest`: wire.ts HelperHit.
+  static func report(_ point: CGPoint, context: TargetContext, policy: Policy) -> [String: Any] {
+    let found = find(point, context: context, policy: policy)
+    return Targeting.json(found.hit, owner: found.owner, name: found.name, context: context)
+  }
+
+  /// Why the helper won't act at these points for the expected app, looking now: the app itself first (MuxCode, the helper, a
+  /// never-listed app), then each point in order against the window list as it is at this moment. With the refusal, what was found
+  /// at the point (`{hit}`, for main's message); nil when every point is the expected app's, as Claude's screenshot showed it.
+  static func refusal(points: [CGPoint], expect: ExpectedTarget, context: TargetContext, policy: Policy) -> (HelperFailure, [String: Any]?)? {
+    let expectNever = policy.neverReason(bundleId: expect.bundleId) ?? policy.enclosingReason(Apps.enclosing(pid: expect.pid))
+    if let failure = Targeting.refusal(expect: expect, context: context, never: expectNever) { return (failure, nil) }
+    let windows = Windows.entries()
+    for point in points {
+      let hit = Targeting.hit(point, windows: windows, context: context)
+      let (owner, name) = hit.window.map { owner(pid: $0.pid, policy: policy) } ?? (nil, nil)
+      if let failure = Targeting.refusal(at: point, hit: hit, owner: owner, expect: expect, context: context) {
+        return (failure, ["hit": Targeting.json(hit, owner: owner, name: name, context: context)])
+      }
+    }
+    return nil
+  }
+}

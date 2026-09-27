@@ -9,6 +9,10 @@
 //   - anything else on the screen: the filter INCLUDES apps rather than excluding some, so every other window, the desktop, the Dock
 //     and the menu bar are simply not drawn (the background is black, or clear for the setup test).
 // Whether ScreenCaptureKit also honours content protection on macOS 27 is still open (TF 5.17, P10); nothing here depends on it.
+//
+// Phase C adds `patch`: a small square around a point, at the display's own resolution, of the same apps and through the same door and
+// filter, of which only a SHA-256 leaves the helper (never the pixels). Main takes one when it holds a click for the owner and another
+// before it sends it: a different hash means the screen changed under Claude's target (HELD_CHANGED).
 
 import CodeIdentity
 import CoreGraphics
@@ -45,6 +49,57 @@ enum Capture {
     }
   }
 
+  /// `patch`.
+  static func patch(_ p: PatchParams, policy: Policy?, peerPid: pid_t, reply: @escaping Reply) {
+    if let refusal = patchRefusal(p, policy: policy, screenRecording: CGPreflightScreenCaptureAccess()) {
+      reply(.failure(refusal))
+      return
+    }
+    guard let policy else { return }   // refused just above: no policy, no picture
+    shareableContent { result in
+      switch result {
+      case .failure(let failure): reply(.failure(failure))
+      case .success(let content): capturePatch(content, p, policy: policy, peerPid: peerPid, reply: reply)
+      }
+    }
+  }
+
+  /// The apps a picture may hold: the listed ones (bundle id AND signer), never MuxCode, the helper, a never-listed app or one inside
+  /// a never-listed app's bundle.
+  private static func admitted(_ content: SCShareableContent, _ scope: AppScope, policy: Policy, peerPid: pid_t) -> [SCRunningApplication] {
+    let me = getpid()
+    return content.applications.filter { app in
+      scope.names(bundleId: app.bundleIdentifier) && app.processID != peerPid && app.processID != me
+        && policy.neverReason(bundleId: app.bundleIdentifier) == nil
+        && policy.enclosingReason(Apps.enclosing(pid: app.processID)) == nil   // nor anything inside a never-listed app's bundle
+        && scope.admits(bundleId: app.bundleIdentifier, signer: CodeIdentity.signer(pid: app.processID))
+    }
+  }
+
+  private static func capturePatch(_ content: SCShareableContent, _ p: PatchParams, policy: Policy, peerPid: pid_t, reply: @escaping Reply) {
+    guard let display = content.displays.first(where: { $0.frame.contains(p.at) }), let rect = p.rect(on: display.frame) else {
+      reply(.failure(HelperFailure(.offDisplay, "(\(p.at.x), \(p.at.y)) is on no display.")))
+      return
+    }
+    // Only the listed apps are drawn: the rest of the square is black, so a window of another app sliding over it changes the hash.
+    let filter = SCContentFilter(display: display, including: admitted(content, p.scope, policy: policy, peerPid: peerPid), exceptingWindows: [])
+    filter.includeMenuBar = false
+    let scale = filter.pointPixelScale > 0 ? Double(filter.pointPixelScale) : Displays.nativeScale(display.displayID)
+    let config = SCStreamConfiguration()
+    config.sourceRect = CGRect(x: rect.minX - display.frame.minX, y: rect.minY - display.frame.minY, width: rect.width, height: rect.height)
+    config.width = max(Int((rect.width * scale).rounded()), 1)
+    config.height = max(Int((rect.height * scale).rounded()), 1)
+    config.showsCursor = false
+    config.backgroundColor = CGColor.black
+    SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, error in
+      guard let image, let png = ImageEncoding.png(image) else {
+        reply(.failure(failure(from: error)))
+        return
+      }
+      reply(.success(["sha256": sha256Hex(png), "width": image.width, "height": image.height, "rect": Geometry.json(rect)]))
+    }
+  }
+
   /// The one door to ScreenCaptureKit's content list: the preflight comes first, every time.
   private static func shareableContent(_ done: @escaping @Sendable (Result<SCShareableContent, HelperFailure>) -> Void) {
     guard CGPreflightScreenCaptureAccess() else {
@@ -61,13 +116,7 @@ enum Capture {
       reply(.failure(HelperFailure(.notFound, "No display has id \(p.displayId).")))
       return
     }
-    let me = getpid()
-    let apps = content.applications.filter { app in
-      p.scope.names(bundleId: app.bundleIdentifier) && app.processID != peerPid && app.processID != me
-        && policy.neverReason(bundleId: app.bundleIdentifier) == nil
-        && policy.enclosingReason(Apps.enclosing(pid: app.processID)) == nil   // nor anything inside a never-listed app's bundle
-        && p.scope.admits(bundleId: app.bundleIdentifier, signer: CodeIdentity.signer(pid: app.processID))
-    }
+    let apps = admitted(content, p.scope, policy: policy, peerPid: peerPid)
     let pids = Set(apps.map(\.processID))
     let windows: [ShotWindow] = content.windows.compactMap { window in
       guard let owner = window.owningApplication, pids.contains(owner.processID), window.isOnScreen,

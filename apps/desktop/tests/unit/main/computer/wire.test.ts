@@ -1,7 +1,8 @@
 // The helper wire's codec and budgets (docs/ARCHITECTURE.md §5.21). The Swift twin is tested by `npm run test:helper`.
 import { describe, expect, it } from 'vitest';
 import {
-  classifyInbound, encodeFrame, FrameDecoder, FrameError, HELPER_PROTOCOL, HELPER_TIMEOUTS_MS, MAX_FRAME_BYTES, REQUIRED_FEATURES, timeoutFor,
+  ACCESSIBILITY_METHODS, classifyInbound, CLICK_FEATURES, encodeFrame, FrameDecoder, FrameError, HELPER_PROTOCOL, HELPER_TIMEOUTS_MS, MAX_FRAME_BYTES,
+  REQUIRED_FEATURES, timeoutFor, VIEW_FEATURES,
 } from '../../../../src/main/computer/wire';
 
 const frame = (json: string): Buffer => {
@@ -62,6 +63,15 @@ describe('inbound frames, read leniently', () => {
       kind: 'response', frame: { id: 3, ok: false, e: { code: 'busy', message: 'm' } },
     });
     expect(classifyInbound({ id: 3, ok: false })).toEqual({ kind: 'response', frame: { id: 3, ok: false, e: { code: 'internal', message: '' } } });
+    // Phase C: a refusal may say what the helper found; anything but an object there is dropped.
+    expect(classifyInbound({ id: 4, ok: false, e: { code: 'covered', message: 'm', data: { hit: { kind: 'window' } } } })).toEqual({
+      kind: 'response', frame: { id: 4, ok: false, e: { code: 'covered', message: 'm', data: { hit: { kind: 'window' } } } },
+    });
+    expect(classifyInbound({ id: 4, ok: false, e: { code: 'covered', message: 'm', data: 'x' } })).toEqual({
+      kind: 'response', frame: { id: 4, ok: false, e: { code: 'covered', message: 'm' } },
+    });
+    // A null result is kept (elementAt: nothing there).
+    expect(classifyInbound({ id: 5, ok: true, r: null })).toEqual({ kind: 'response', frame: { id: 5, ok: true, r: null } });
     expect(classifyInbound({ ev: 'tcc', d: { screenRecording: 'granted' } })).toEqual({ kind: 'event', frame: { ev: 'tcc', d: { screenRecording: 'granted' } } });
     expect(classifyInbound({ ev: 'owner', d: 'nope' })).toEqual({ kind: 'event', frame: { ev: 'owner', d: {} } });
   });
@@ -75,6 +85,10 @@ describe('inbound frames, read leniently', () => {
 describe('budgets', () => {
   it('gives each method its timeout', () => {
     expect(timeoutFor('screenshot')).toBe(HELPER_TIMEOUTS_MS.screenshot);
+    expect(timeoutFor('patch')).toBe(HELPER_TIMEOUTS_MS.screenshot);
+    expect(timeoutFor('drag')).toBe(HELPER_TIMEOUTS_MS.input);
+    expect(timeoutFor('scroll')).toBe(HELPER_TIMEOUTS_MS.input);
+    expect(timeoutFor('hitTest')).toBe(3_000);
     expect(timeoutFor('click')).toBe(HELPER_TIMEOUTS_MS.input);
     expect(timeoutFor('type')).toBe(HELPER_TIMEOUTS_MS.input);
     expect(timeoutFor('requestPermission')).toBe(60_000);
@@ -84,5 +98,12 @@ describe('budgets', () => {
 
   it('needs ping, status and quit of a Phase A helper', () => {
     expect([...REQUIRED_FEATURES].sort()).toEqual(['ping', 'quit', 'status']);
+  });
+
+  it('names what clicking needs, and which of it needs Accessibility', () => {
+    expect(CLICK_FEATURES).toEqual(['hitTest', 'elementAt', 'focused', 'patch', 'activity', 'click', 'drag', 'scroll']);
+    expect(ACCESSIBILITY_METHODS).toEqual(['elementAt', 'focused', 'click', 'drag', 'scroll']);
+    expect(ACCESSIBILITY_METHODS.every((m) => CLICK_FEATURES.includes(m))).toBe(true);
+    expect(CLICK_FEATURES.some((m) => VIEW_FEATURES.includes(m))).toBe(false);
   });
 });

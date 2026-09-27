@@ -77,6 +77,22 @@ enum Windows {
     return out
   }
 
+  /// Every on-screen window, front to back, as the hit test reads it (Targeting): number, owner pid, layer, frame. No grant is needed.
+  static func entries() -> [WindowEntry] {
+    guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+      return []
+    }
+    return infos.compactMap { info in
+      guard let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+            let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
+            let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+            let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+      return WindowEntry(id: number, pid: pid, layer: layer, frame: frame,
+                         onScreen: (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? true)
+    }
+  }
+
   /// kCGWindowSharingState of each window that still exists: 0 means nothing else can capture it (MuxCode's overlays set content
   /// protection). A window that is gone is left out; it cannot show up in anyone's picture.
   static func sharingStates(of ids: [UInt32]) -> [UInt32: Int] {

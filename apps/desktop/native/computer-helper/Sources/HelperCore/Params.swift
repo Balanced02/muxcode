@@ -1,9 +1,10 @@
-// The Phase B methods' parameters, read from a request's `p` (docs/ARCHITECTURE.md §5.21; the shapes are wire.ts HelperMethods).
+// The Phase B and C methods' parameters, read from a request's `p` (docs/ARCHITECTURE.md §5.21; the shapes are wire.ts HelperMethods).
 //
 // Read leniently like the rest of the wire — unknown fields are ignored, a missing optional takes its default, numbers are clamped
 // into range — but a value of the wrong type, or a required one missing, is `bad_request`: guessing what a malformed request meant is
 // how a helper ends up capturing something nobody asked for.
 
+import CoreGraphics
 import CryptoKit
 import Foundation
 
@@ -176,16 +177,24 @@ public struct WatchParams: Equatable, Sendable {
   public static let minHz = 1.0, maxHz = 10.0, defaultHz = 4.0
   public let scope: AppScope
   public let hz: Double
+  /// Phase C: also send `owner` events (the owner turning active or idle, ActivityRules).
+  public let owner: Bool
+
+  public init(scope: AppScope, hz: Double, owner: Bool = false) {
+    self.scope = scope
+    self.hz = hz
+    self.owner = owner
+  }
 
   /// The poll interval in seconds.
   public var interval: Double { 1 / hz }
 
-  /// `owner` (the owner-activity events) is Phase C's and is ignored here.
   public static func parse(_ p: [String: Any]) -> Result<WatchParams, HelperFailure> {
     guard let scope = AppScope.parse(p["apps"]) else { return .failure(bad(appsMessage("watch"))) }
     if p["maxHz"] != nil && jsonNumber(p["maxHz"]) == nil { return .failure(bad("watch's maxHz is a number.")) }
+    if p["owner"] != nil && jsonBool(p["owner"]) == nil { return .failure(bad("watch's owner is true or false.")) }
     let hz = jsonNumber(p["maxHz"]) ?? defaultHz
-    return .success(WatchParams(scope: scope, hz: min(max(hz, minHz), maxHz)))
+    return .success(WatchParams(scope: scope, hz: min(max(hz, minHz), maxHz), owner: jsonBool(p["owner"]) ?? false))
   }
 }
 
@@ -223,8 +232,10 @@ public enum PermissionKind: String, Sendable {
   case accessibility
 }
 
+/// `requestPermission`: the one path that raises a macOS permission prompt (Permissions.swift). Main sends it only when the owner
+/// presses a button for it — Screen Recording in setup; Accessibility ("Grant Accessibility to the helper") the first time a session
+/// needs to click.
 public struct PermissionParams: Equatable, Sendable {
-  public static let accessibilityNotYet = "This helper doesn't ask for Accessibility yet."
   public let kind: PermissionKind
 
   public static func parse(_ p: [String: Any]) -> Result<PermissionParams, HelperFailure> {
@@ -319,4 +330,176 @@ public let noScreenRecordingMessage = "The helper doesn't have Screen Recording 
 /// The picture's fingerprint for the audit log: SHA-256 of the encoded bytes, lowercase hex.
 public func sha256Hex(_ data: Data) -> String {
   SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+// MARK: Phase C: points, the expected app, and the input methods
+
+/// {x, y} in global points: finite numbers. The display check comes later (Targeting): a point on no display is `off_display`, not a
+/// malformed request.
+public func jsonPoint(_ value: Any?) -> CGPoint? {
+  guard let o = value as? [String: Any], let x = jsonNumber(o["x"]), let y = jsonNumber(o["y"]) else { return nil }
+  return CGPoint(x: x, y: y)
+}
+
+/// A pid: a whole number in 1...Int32.max.
+public func jsonPid(_ value: Any?) -> Int32? {
+  guard let d = jsonNumber(value), d >= 1, d <= Double(Int32.max), d == d.rounded() else { return nil }
+  return Int32(d)
+}
+
+/// `hitTest`, `elementAt`: a point, as the request's own x and y.
+public struct PointParams: Equatable, Sendable {
+  public let point: CGPoint
+
+  public static func parse(_ p: [String: Any], method: String) -> Result<PointParams, HelperFailure> {
+    guard let point = jsonPoint(p) else { return .failure(bad("\(method) needs x and y, numbers in global points.")) }
+    return .success(PointParams(point: point))
+  }
+}
+
+/// wire.ts Expect: `{pid, bundleId, windows?: [{id, frame}]}` — the app main's guard resolved, checked again by the helper against what is
+/// really under the point right before it posts (Targeting).
+public enum ExpectParams {
+  public static let maxWindows = 64
+
+  public static func parse(_ value: Any?, method: String) -> Result<ExpectedTarget, HelperFailure> {
+    let message = "\(method) needs expect: {pid, bundleId, windows?: [{id, frame}]}."
+    guard let o = value as? [String: Any], let pid = jsonPid(o["pid"]), let bundleId = o["bundleId"] as? String, !bundleId.isEmpty,
+          bundleId.count <= 255 else { return .failure(bad(message)) }
+    var windows: [ExpectedWindow]?
+    if let raw = o["windows"], !(raw is NSNull) {
+      guard let list = raw as? [Any], list.count <= maxWindows else { return .failure(bad(message)) }
+      var out: [ExpectedWindow] = []
+      for item in list {
+        guard let w = item as? [String: Any], let id = jsonUInt32(w["id"]), let frame = jsonRect(w["frame"]) else { return .failure(bad(message)) }
+        out.append(ExpectedWindow(id: id, frame: frame))
+      }
+      windows = out
+    }
+    return .success(ExpectedTarget(pid: pid, bundleId: bundleId, windows: windows))
+  }
+}
+
+public struct ClickParams: Equatable, Sendable {
+  public let point: CGPoint
+  public let button: MouseButton
+  public let count: Int
+  public let mods: [String]
+  public let flags: CGEventFlags
+  public let expect: ExpectedTarget
+
+  public static func parse(_ p: [String: Any]) -> Result<ClickParams, HelperFailure> {
+    guard let point = jsonPoint(p) else { return .failure(bad("click needs x and y, numbers in global points.")) }
+    var button = MouseButton.left
+    if let raw = p["button"] {
+      guard let s = raw as? String, let b = MouseButton(rawValue: s) else { return .failure(bad("click's button is left, right or middle.")) }
+      button = b
+    }
+    var count = 1
+    if let raw = p["count"] {
+      guard let n = jsonNumber(raw), n == 1 || n == 2 else { return .failure(bad("click's count is 1 or 2.")) }
+      count = Int(n)
+    }
+    var mods: [String] = []
+    if let raw = p["mods"] {
+      guard let list = raw as? [String] else { return .failure(bad("click's mods is a list of cmd, shift, option, ctrl, fn.")) }
+      mods = list
+    }
+    guard let flags = InputEvents.flags(mods) else { return .failure(bad("click's mods is a list of cmd, shift, option, ctrl, fn.")) }
+    return ExpectParams.parse(p["expect"], method: "click").map {
+      ClickParams(point: point, button: button, count: count, mods: mods, flags: flags, expect: $0)
+    }
+  }
+
+  public var steps: [InputStep] { InputPlan.click(at: point, button: button, count: count) }
+}
+
+public struct DragParams: Equatable, Sendable {
+  public let from: CGPoint
+  public let to: CGPoint
+  public let expect: ExpectedTarget
+
+  public static func parse(_ p: [String: Any]) -> Result<DragParams, HelperFailure> {
+    guard let from = jsonPoint(p["from"]), let to = jsonPoint(p["to"]) else {
+      return .failure(bad("drag needs from and to, {x, y} in global points."))
+    }
+    return ExpectParams.parse(p["expect"], method: "drag").map { DragParams(from: from, to: to, expect: $0) }
+  }
+
+  public var steps: [InputStep] { InputPlan.drag(from: from, to: to) }
+}
+
+public struct ScrollParams: Equatable, Sendable {
+  /// The most lines one scroll moves on either axis (the tool's amount is 1-15); more is clamped.
+  public static let maxLines: Int32 = 15
+  public let point: CGPoint
+  /// Lines: positive `dy` scrolls down, positive `dx` right.
+  public let dx: Int32
+  public let dy: Int32
+  public let expect: ExpectedTarget
+
+  public static func parse(_ p: [String: Any]) -> Result<ScrollParams, HelperFailure> {
+    guard let point = jsonPoint(p) else { return .failure(bad("scroll needs x and y, numbers in global points.")) }
+    var lines: [Int32] = []
+    for key in ["dx", "dy"] {
+      guard let raw = p[key] else {
+        lines.append(0)
+        continue
+      }
+      guard let n = jsonNumber(raw), n == n.rounded() else { return .failure(bad("scroll's dx and dy are whole numbers of lines.")) }
+      lines.append(Int32(min(max(n, -Double(maxLines)), Double(maxLines))))
+    }
+    let dx = lines[0], dy = lines[1]
+    if dx == 0 && dy == 0 { return .failure(bad("scroll needs dx or dy.")) }
+    return ExpectParams.parse(p["expect"], method: "scroll").map { ScrollParams(point: point, dx: dx, dy: dy, expect: $0) }
+  }
+
+  public var steps: [InputStep] { InputPlan.scroll(at: point, dx: dx, dy: dy) }
+}
+
+/// `elementAt`: a point, and (optional) the app whose element it must be.
+public struct ElementAtParams: Equatable, Sendable {
+  public let point: CGPoint
+  public let expect: ExpectedTarget?
+
+  public static func parse(_ p: [String: Any]) -> Result<ElementAtParams, HelperFailure> {
+    guard let point = jsonPoint(p) else { return .failure(bad("elementAt needs x and y, numbers in global points.")) }
+    guard let raw = p["expect"], !(raw is NSNull) else { return .success(ElementAtParams(point: point, expect: nil)) }
+    return ExpectParams.parse(raw, method: "elementAt").map { ElementAtParams(point: point, expect: $0) }
+  }
+}
+
+/// `patch`: a small picture around a point (Capture.swift), for main's held-click re-check; only its hash leaves the helper.
+public struct PatchParams: Equatable, Sendable {
+  public static let minSize = 16.0, maxSize = 256.0, defaultSize = 96.0
+  public let scope: AppScope
+  public let at: CGPoint
+  /// The square's side, in points.
+  public let size: Double
+
+  public static func parse(_ p: [String: Any]) -> Result<PatchParams, HelperFailure> {
+    guard let scope = AppScope.parse(p["apps"]) else { return .failure(bad(appsMessage("patch"))) }
+    guard !scope.apps.isEmpty else { return .failure(bad("patch needs at least one app.")) }
+    guard let at = jsonPoint(p["at"]) else { return .failure(bad("patch needs at, {x, y} in global points.")) }
+    if p["size"] != nil && jsonNumber(p["size"]) == nil { return .failure(bad("patch's size is a number of points.")) }
+    let size = min(max(jsonNumber(p["size"]) ?? defaultSize, minSize), maxSize)
+    return .success(PatchParams(scope: scope, at: at, size: size))
+  }
+
+  /// The square around `at`, clamped to the display it is on (global points, whole points).
+  public func rect(on display: CGRect) -> CGRect? {
+    let square = CGRect(x: at.x - size / 2, y: at.y - size / 2, width: size, height: size).integral
+    return Geometry.clamp(square, to: display)
+  }
+}
+
+/// Why a patch is refused before anything is captured: no policy, a never-listed app, then no Screen Recording (preflight), as for a
+/// screenshot.
+public func patchRefusal(_ p: PatchParams, policy: Policy?, screenRecording: Bool) -> HelperFailure? {
+  guard let policy else { return HelperFailure(.internalError, Policy.missingMessage) }
+  if let (id, reason) = policy.firstNeverListed(p.scope.bundleIds) {
+    return HelperFailure(.neverApp, Policy.neverAppMessage(bundleId: id, reason: reason))
+  }
+  if !screenRecording { return HelperFailure(.noScreenRecording, noScreenRecordingMessage) }
+  return nil
 }

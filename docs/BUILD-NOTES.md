@@ -603,6 +603,14 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
   `keyWatch {escape: true}`), and granting Screen Recording to the helper is the owner's manual step
   (`designs/exports/computer-control-manual-checklist.md`). A dev helper built before this checkout's `wire.ts` gained a method still
   connects, and Settings shows it; no computer tool runs on it ("older than MuxCode") until `npm run helper:dev` again.
+- **Phase C (the helper's side of click)** adds no framework and no entitlement. Posting now exists, in ONE file: `Input.swift` posts,
+  `HelperCore/InputEvents.swift` alone constructs the events (and never posts), `Activity.swift` holds the second event tap (listen-only,
+  mouse only, made only with Accessibility), `AX.swift` the only Accessibility reads, and `Permissions.swift` the Accessibility request
+  (the owner's click; nothing else asks) — the source scan fails the tests otherwise, and checks that the preflights, the targets and the
+  owner's press come before Input.swift's one posting function. The Swift tests construct events and read them back; nothing in them
+  posts. `npm run helper:probe -- --negative` sends click, drag, scroll, elementAt and focused only while the dev helper does NOT hold
+  Accessibility (a preflight), at a point on no display, and expects `no_accessibility` for each; with the grant it sends none of them.
+  Rebuild the dev helper (`npm run helper:dev`) after pulling: an older one lists no `CLICK_FEATURES`.
 - **E2E** uses the fake helper, never the Swift one: the harness copies `tests/fixtures/fake-computer-helper.mjs` into the world and
   sets `MUXCODE_COMPUTER_HELPER=fake:<path>`, `MUXCODE_COMPUTER_SOCKET` (a short `os.tmpdir()` path: `sun_path` is 104 bytes),
   `FAKE_HELPER_WORLD`, `FAKE_HELPER_LOG` and `MUXCODE_COMPUTER_OVERLAY=hidden` (the overlay windows paint but never cover the screen);

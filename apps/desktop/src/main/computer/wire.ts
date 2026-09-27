@@ -5,15 +5,16 @@
 // Inside a good frame everything is read leniently: unknown fields and unknown events are ignored.
 //
 //   request   {id: number, m: string, p?: object}
-//   response  {id, ok: true, r?} | {id, ok: false, e: {code, message}}
+//   response  {id, ok: true, r?} | {id, ok: false, e: {code, message, data?}}
 //   event     {ev: string, d: object}
 //
 // `hello` is always the first request. The Swift mirror is native/computer-helper/Sources/HelperCore/Wire.swift, and the fake helper
 // (tests/fixtures/fake-computer-helper.mjs) carries its own small codec; the integration test runs the real HelperClient against it.
 //
 // Coordinates are CoreGraphics global points (origin at the top-left of the main display). Phase A implements hello, ping, status
-// and quit; Phase B (view only) adds VIEW_FEATURES below; the rest of HelperMethods is the contract later phases fill in, and
-// `hello.features` says which ones a helper has.
+// and quit; Phase B (view only) adds VIEW_FEATURES below; Phase C (click) adds CLICK_FEATURES; the rest of HelperMethods (keys, type,
+// activate) is the contract later phases fill in, and `hello.features` says which ones a helper has. The protocol stays 1: every
+// addition is a new method a helper lists in `features`, or a field an older reader ignores.
 
 import type { FuseState, TccState } from '@shared/computer';
 
@@ -23,8 +24,12 @@ export const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 export type Rect = { x: number; y: number; w: number; h: number };
 export type Pt = { x: number; y: number };
 export type Mod = 'cmd' | 'shift' | 'option' | 'ctrl' | 'fn';
-/** The app main's guard resolved for an action; the helper checks it again against what is really under the point or focus. */
-export type Expect = { pid: number; bundleId: string };
+/**
+ * The app main's guard resolved for an action; the helper checks it again against what is really under the point or focus, right
+ * before it posts anything (Targeting.swift): the window on top must be this pid's, with this bundle id, and — when `windows` is given
+ * (the latest screenshot's windows of this app) — one of them, where the shot saw it (±0.5 pt), else `stale`.
+ */
+export type Expect = { pid: number; bundleId: string; windows?: { id: number; frame: Rect }[] };
 /**
  * An app as a grant names it (@shared/computer AppRef): its bundle id AND its signer — Apple (`platform`), a team, or, for code that is
  * neither, its cdhash. `windows`, `watch` and `screenshot` take a list of these, and the helper counts a process only when its bundle
@@ -32,9 +37,19 @@ export type Expect = { pid: number; bundleId: string };
  */
 export type HelperAppIdentity = { bundleId: string; teamId: string | null; platform: boolean; cdhash?: string };
 
+/**
+ * Stable codes main maps to what the agent reads (messages.ts). Phase C's input refusals (`click`, `drag`, `scroll`), checked right
+ * before anything is posted: `no_accessibility` (the helper doesn't hold Accessibility: main says the helper needs it), `off_display`,
+ * `stop_bar` (on MuxCode's Stop pill or within 4 pt of it), `no_window` (only the desktop there), `muxcode` (MuxCode's or the helper's
+ * own window, or MuxCode as the expected app), `covered` (another app's window on top: `e.data.hit` names it), `never_app` (the expected
+ * app is never-listed), `stale` (a window the shot didn't show, or one that moved), `owner_active` (the owner is holding a mouse
+ * button), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a release helper asked to
+ * post input for a MuxCode whose Electron fuses it doesn't read as closed.
+ */
 export type HelperErrorCode = 'bad_request' | 'unknown_method' | 'version' | 'busy' | 'not_authorized' | 'no_screen_recording'
   | 'no_accessibility' | 'never_app' | 'not_found' | 'no_window' | 'covered' | 'secure_input' | 'password_field'
-  | 'system_combo' | 'not_front' | 'stopped' | 'timeout' | 'internal';
+  | 'system_combo' | 'not_front' | 'stopped' | 'timeout' | 'internal'
+  | 'stop_bar' | 'off_display' | 'stale' | 'muxcode' | 'owner_active';
 
 export interface HelloResult {
   protocol: number;
@@ -59,6 +74,9 @@ export interface HelloResult {
 export interface HelperStatus {
   screenRecording: TccState;
   accessibility: TccState;
+  /** Phase C: whether macOS lets the helper post events (CGPreflightPostEventAccess; the Accessibility grant should give it, TF 5.17).
+   *  Absent from an older helper. */
+  postEvents?: TccState;
   secureInput: boolean;
   fuses: FuseState;
   peerRefusals: number;
@@ -69,12 +87,42 @@ export interface HelperWindow {
   onScreen: boolean; displayId: number; sharing: number;
 }
 
+/**
+ * What is at a point (Phase C, `hitTest`, and `e.data.hit` of an input refusal): off every display; MuxCode's Stop pill (with a 4 pt
+ * margin); nothing but the desktop; or the frontmost window that would take a click — MuxCode's click-through overlays and the pointer's
+ * own window skipped, every other window counted, the menu bar included. `muxcode`: that window is MuxCode's or the helper's; `never`:
+ * its app's never reason (its own bundle id, or an app its bundle sits inside; "inside an app the helper can't identify" for a process
+ * it cannot place, such as the menu bar's Window Server, which has no bundle id either).
+ */
+export interface HelperHit {
+  kind: 'window' | 'none' | 'stopBar' | 'offDisplay';
+  displayId: number | null;
+  window: { id: number; pid: number; bundleId: string | null; name: string | null; frame: Rect; layer: number } | null;
+  muxcode: boolean;
+  never: string | null;
+}
+
+/**
+ * The owner's activity now (Phase C, `activity`, and the body of an `owner` event). The mouse from a listen-only MOUSE tap while the
+ * helper holds Accessibility and `watch {owner: true}` runs (`source: 'tap'`; the helper's own tagged events are not the owner's),
+ * else from the HID state (`'hid'`); the keyboard from the HID state. `active`: an event of the owner's within the last 2 s.
+ */
+export interface HelperOwnerActivity {
+  mouseIdleMs: number;
+  keyIdleMs: number;
+  active: boolean;
+  front: { bundleId: string; name: string } | null;
+  source: 'tap' | 'hid';
+}
+
 /** Schema v1: method -> [params, result]. */
 export interface HelperMethods {
   hello: [{ protocol: number; appVersion: string }, HelloResult];
   status: [Record<string, never>, HelperStatus];
   ping: [Record<string, never>, Record<string, never>];
   quit: [Record<string, never>, Record<string, never>];
+  /** Raises the macOS prompt (it names the helper) and opens the System Settings pane: Screen Recording in setup; Accessibility (Phase
+   *  C) only when the owner chooses "Grant Accessibility to the helper". Nothing else in the helper ever asks. */
   requestPermission: [{ kind: 'screenRecording' | 'accessibility' }, { opened: boolean }];
   displays: [Record<string, never>, { id: number; frame: Rect; visibleFrame: Rect; scale: number; main: boolean }[]];
   /** `teamId` only when the helper verified it (an Apple-issued certificate for that team, or a Mac App Store signature); `signed` is
@@ -91,9 +139,11 @@ export interface HelperMethods {
     enclosing?: string[] }];
   icon: [{ bundleId: string; px: number }, { png: string }];
   windows: [{ apps: HelperAppIdentity[]; titles: boolean }, HelperWindow[]];
+  /** `owner: true` (Phase C) also sends `owner` events: the first reading, then each change between active and idle. The next `watch`
+   *  replaces both; `unwatch`, `stop` and a disconnect end both. */
   watch: [{ apps: HelperAppIdentity[]; maxHz: number; owner: boolean }, Record<string, never>];
   unwatch: [Record<string, never>, Record<string, never>];
-  activity: [Record<string, never>, { mouseIdleMs: number; keyIdleMs: number; front: { bundleId: string; name: string } | null }];
+  activity: [Record<string, never>, HelperOwnerActivity];
   setOverlays: [{ windowIds: number[]; stopBar: Rect | null }, Record<string, never>];
   /** `maxBytes` (Phase B): a JPEG over it is encoded again 10 quality points lower, down to 60 (the CLI's 512 KB image cap, TF 5.14);
    *  `quality` in the result is the one used. Only the listed apps are in the picture (bundle id AND signer); a never-listed one is
@@ -101,14 +151,26 @@ export interface HelperMethods {
   screenshot: [{ apps: HelperAppIdentity[]; displayId: number; crop: 'apps' | 'display'; maxEdge: number; format: 'jpeg' | 'png';
     quality?: number; maxBytes?: number; background: 'black' | 'clear' }, { data: string; mediaType: string; width: number; height: number;
     displayId: number; origin: Pt; scale: number; windows: { id: number; bundleId: string; frame: Rect }[]; sha256: string; quality?: number }];
-  patch: [{ apps: HelperAppIdentity[]; at: Pt; size: number }, { sha256: string }];
-  hitTest: [Pt, { windowId: number; pid: number; bundleId: string | null; name: string; overlay: boolean; muxcode: boolean; stopBar: boolean }];
-  elementAt: [Pt, { role: string; subrole?: string; label?: string } | null];
-  focused: [Record<string, never>, { pid: number; bundleId: string | null; role?: string; subrole?: string; secure: boolean; secureInput: boolean }];
+  /** Phase C: a square of `size` pt (16-256, default 96) around `at`, at the display's resolution, of the listed apps only (the rest
+   *  black), through the screenshot's door (Screen Recording, never-listed refused); only its SHA-256 leaves the helper. */
+  patch: [{ apps: HelperAppIdentity[]; at: Pt; size?: number }, { sha256: string; width: number; height: number; rect: Rect }];
+  /** Phase C: what is at a point now (no grant needed). */
+  hitTest: [Pt, HelperHit];
+  /** Phase C, Accessibility: the element under a point — role, subrole, and a label (title or description, ≤ 60 chars) — never its
+   *  value; null for MuxCode's, the helper's or a never-listed app's element, or (with `expect`) another app's. No label for a
+   *  password field. */
+  elementAt: [Pt & { expect?: Expect }, { pid: number; role: string; subrole?: string; label?: string } | null];
+  /** Phase C, Accessibility: the focused element (pid and bundleId null when nothing has the focus). */
+  focused: [Record<string, never>, { pid: number | null; bundleId: string | null; role?: string; subrole?: string; secure: boolean; secureInput: boolean }];
   activate: [{ bundleId: string }, { launched: boolean; activated: boolean }];
-  click: [Pt & { button: 'left' | 'right' | 'middle'; count: 1 | 2; mods: Mod[]; expect: Expect }, { label?: string }];
+  /** Phase C, Accessibility: move, press, release (count 2: a double click). `label` is the element's under the point, read before
+   *  the targets are checked again and the events posted. Every event is tagged "MUXCC" (eventSourceUserData 0x4D55584343). */
+  click: [Pt & { button?: 'left' | 'right' | 'middle'; count?: 1 | 2; mods?: Mod[]; expect: Expect }, { label?: string }];
+  /** Phase C, Accessibility: left press at `from`, a few interpolated moves (≤ 24 pt apart, 4-24 of them), release at `to`; both ends
+   *  must be the expected app's. */
   drag: [{ from: Pt; to: Pt; expect: Expect }, Record<string, never>];
-  scroll: [Pt & { dx: number; dy: number; expect: Expect }, Record<string, never>];
+  /** Phase C, Accessibility: whole lines, clamped to ±15 each; positive `dy` scrolls down, positive `dx` right. */
+  scroll: [Pt & { dx?: number; dy?: number; expect: Expect }, Record<string, never>];
   keys: [{ combos: { key: string; mods: Mod[] }[]; repeat: number; expect: Expect }, Record<string, never>];
   type: [{ text: string; expect: Expect }, { chars: number }];
   stop: [Record<string, never>, Record<string, never>];
@@ -126,8 +188,8 @@ export type HelperMethod = keyof HelperMethods;
 export type ParamsOf<M extends HelperMethod> = HelperMethods[M][0];
 export type ResultOf<M extends HelperMethod> = HelperMethods[M][1];
 
-/** Events: windows {windows} · owner {active, mouseIdleMs, keyIdleMs, front} · apps {} · displays {} · tcc {screenRecording,
- *  accessibility} · overlayCheck {ok, unprotected} · escape {} (Phase B, only while keyWatch is on). */
+/** Events: windows {windows} · owner HelperOwnerActivity (Phase C, only while `watch {owner: true}` runs) · apps {} · displays {} ·
+ *  tcc {screenRecording, accessibility} · overlayCheck {ok, unprotected} · escape {} (Phase B, only while keyWatch is on). */
 export type HelperEventName = 'windows' | 'owner' | 'apps' | 'displays' | 'tcc' | 'overlayCheck' | 'escape';
 
 /** The methods a helper must list in `hello.features` for main to use it at all (Phase A). */
@@ -141,6 +203,19 @@ export const VIEW_FEATURES: readonly HelperMethod[] = [
   'displays', 'apps', 'resolveApp', 'icon', 'windows', 'watch', 'unwatch', 'setOverlays', 'screenshot', 'requestPermission', 'keyWatch', 'stop',
 ];
 
+/**
+ * The methods clicking uses (Phase C). A helper without them still views; main runs no click tool on it. In the helper's order
+ * (HelperCore clickFeatures; the Swift tests pin the two lists together).
+ */
+export const CLICK_FEATURES: readonly HelperMethod[] = ['hitTest', 'elementAt', 'focused', 'patch', 'activity', 'click', 'drag', 'scroll'];
+
+/**
+ * The methods that need the helper to hold Accessibility (Phase C). Without it the helper answers each `no_accessibility` before it
+ * reads anything else of the request, and posts nothing; `status.accessibility` says so beforehand. Accessibility is not part of
+ * setup: the owner grants it with `requestPermission {kind: 'accessibility'}` the first time a session needs to click.
+ */
+export const ACCESSIBILITY_METHODS: readonly HelperMethod[] = ['elementAt', 'focused', 'click', 'drag', 'scroll'];
+
 /** Main's per-request budgets (§5.21). Two timeouts in a row mark the helper unhealthy, and main restarts it. */
 export const HELPER_TIMEOUTS_MS = {
   screenshot: 10_000,
@@ -151,7 +226,7 @@ export const HELPER_TIMEOUTS_MS = {
 const INPUT_METHODS: ReadonlySet<string> = new Set(['click', 'drag', 'scroll', 'keys', 'type', 'activate']);
 
 export function timeoutFor(method: string): number {
-  if (method === 'screenshot' || method === 'captureDisplayForTest') return HELPER_TIMEOUTS_MS.screenshot;
+  if (method === 'screenshot' || method === 'patch' || method === 'captureDisplayForTest') return HELPER_TIMEOUTS_MS.screenshot;
   if (method === 'requestPermission') return HELPER_TIMEOUTS_MS.requestPermission;
   if (INPUT_METHODS.has(method)) return HELPER_TIMEOUTS_MS.input;
   return HELPER_TIMEOUTS_MS.default;
@@ -160,7 +235,7 @@ export function timeoutFor(method: string): number {
 export type HelperRequest = { id: number; m: string; p?: Record<string, unknown> };
 export type HelperResponse =
   | { id: number; ok: true; r?: unknown }
-  | { id: number; ok: false; e: { code: string; message: string } };
+  | { id: number; ok: false; e: { code: string; message: string; data?: Record<string, unknown> } };
 export type HelperEvent = { ev: string; d: Record<string, unknown> };
 export type HelperInbound = { kind: 'response'; frame: HelperResponse } | { kind: 'event'; frame: HelperEvent } | { kind: 'other' };
 
@@ -228,7 +303,13 @@ export function classifyInbound(frame: Record<string, unknown>): HelperInbound {
     const e = isObject(frame.e) ? frame.e : {};
     return {
       kind: 'response',
-      frame: { id: frame.id, ok: false, e: { code: typeof e.code === 'string' ? e.code : 'internal', message: typeof e.message === 'string' ? e.message : '' } },
+      frame: {
+        id: frame.id, ok: false,
+        e: {
+          code: typeof e.code === 'string' ? e.code : 'internal', message: typeof e.message === 'string' ? e.message : '',
+          ...(isObject(e.data) ? { data: e.data } : {}),
+        },
+      },
     };
   }
   if (typeof frame.ev === 'string') return { kind: 'event', frame: { ev: frame.ev, d: isObject(frame.d) ? frame.d : {} } };

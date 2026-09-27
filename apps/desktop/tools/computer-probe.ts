@@ -17,6 +17,13 @@
 // counts and shapes only: no app name, bundle id, window title or path, so the output is safe to paste into a public issue. It NEVER
 // calls screenshot, requestPermission or keyWatch: those are the owner's steps at the Mac (plan §8.4), and the last two could raise
 // a macOS prompt. (Run as node, it could not have them anyway: the dev helper's exec screen withholds every grant method from it.)
+//
+// Phase C (click), no grant: `activity` (the owner's idle times, from the HID state: a flagged peer's owner watch gets no tap), `watch
+// {owner: true}` and its first `owner` event, and `hitTest` — the frontmost app's window at its own centre, a point on no display, and a
+// Stop pill set with setOverlays. It never calls patch. With --negative, and ONLY while the dev helper does not hold Accessibility
+// (status, a preflight), it sends click, drag, scroll, elementAt and focused, each aimed at a point on no display for an app that
+// isn't there, and expects `no_accessibility` for every one: the helper refuses before it reads the request, so nothing is made,
+// posted or prompted. If the dev helper does hold Accessibility, the probe sends none of them and says so.
 
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
@@ -123,10 +130,47 @@ await client.request('setOverlays', { windowIds: [], stopBar: null });
 await client.request('watch', { apps: scope, maxHz: 4, owner: false });
 await new Promise((r) => setTimeout(r, 700));
 await client.request('unwatch', {});
+
+// Phase C, no grant: what is at a point, and the owner's activity. Shapes and yes/no only. The window is the frontmost one of every
+// running app the helper may list (a never-listed app, MuxCode included, lists none), hit-tested at its centre: the same window,
+// unless something it may not list lies over that point.
+const identity = (a: (typeof apps)[number]) => ({ bundleId: a.bundleId, teamId: a.platform ? null : a.teamId, platform: a.platform,
+  ...(!a.platform && !a.teamId && a.cdhash ? { cdhash: a.cdhash } : {}) });
+const everyWindow = await client.request('windows', { apps: apps.map(identity), titles: false });
+const frontWindow = everyWindow[0];
+if (frontWindow) {
+  // Nine points inside it: where nothing it may not list lies over it, the hit is that very window.
+  const grid = [0.25, 0.5, 0.75].flatMap((fx) => [0.25, 0.5, 0.75].map((fy) => ({
+    x: Math.round(frontWindow.frame.x + frontWindow.frame.w * fx), y: Math.round(frontWindow.frame.y + frontWindow.frame.h * fy) })));
+  const hits = await Promise.all(grid.map((pt) => client.request('hitTest', pt)));
+  report.hitTestFrontWindow = {
+    points: hits.length,
+    thatWindow: hits.filter((hit) => hit.window?.id === frontWindow.id && hit.window.pid === frontWindow.pid).length,
+    coveredByAnotherListedApp: hits.filter((hit) => hit.window && hit.window.id !== frontWindow.id && hit.never === null && !hit.muxcode).length,
+    coveredByNeverListed: hits.filter((hit) => hit.never !== null && !hit.muxcode).length,
+    coveredByMuxCode: hits.filter((hit) => hit.muxcode).length,
+  };
+}
+report.hitTestOffDisplay = (await client.request('hitTest', { x: -30_000, y: -30_000 })).kind;
+if (mainDisplay) {
+  const pill = { x: mainDisplay.visibleFrame.x + mainDisplay.visibleFrame.w - 128, y: mainDisplay.visibleFrame.y + mainDisplay.visibleFrame.h - 48, w: 112, h: 32 };
+  await client.request('setOverlays', { windowIds: [], stopBar: pill });
+  report.hitTestStopPill = (await client.request('hitTest', { x: pill.x + 56, y: pill.y + 16 })).kind;
+  await client.request('setOverlays', { windowIds: [], stopBar: null });
+}
+const activity = await client.request('activity', {});
+report.activity = { source: activity.source, idleTimesAreNumbers: Number.isFinite(activity.mouseIdleMs) && Number.isFinite(activity.keyIdleMs),
+  front: activity.front !== null };
+await client.request('watch', { apps: scope, maxHz: 4, owner: true });
+await new Promise((r) => setTimeout(r, 400));
+await client.request('unwatch', {});
+const owner = events.filter((e) => e.ev === 'owner');
+report.ownerWatch = { events: owner.length, source: owner[0]?.d.source ?? null };   // 1 baseline (more only if the owner turned active/idle)
+
 report.stop = await client.request('stop', {});
 report.events = {
   overlayCheck: events.find((e) => e.ev === 'overlayCheck')?.d ?? null,
-  windows: events.filter((e) => e.ev === 'windows').length,   // 1: the baseline, then only changes
+  windows: events.filter((e) => e.ev === 'windows').length,   // 1 per watch: the baseline, then only changes
   tcc: events.filter((e) => e.ev === 'tcc').length,
 };
 
@@ -137,6 +181,26 @@ if (negative) {
   await new Promise((r) => setTimeout(r, 300));
   const after = (await client.request('status', {})).peerRefusals;
   report.strangerRefused = after === before + 1;
+
+  // Phase C: an untrusted helper refuses every Accessibility method before it reads the request — nothing is made, posted or asked
+  // for. Sent only while the helper does not hold Accessibility (a preflight), and aimed at a point on no display, for an app that
+  // isn't there, so even a helper that got it all wrong would have nowhere to click.
+  const trust = await client.request('status', {});
+  if (trust.accessibility === 'denied') {
+    const nowhere = { x: -30_000, y: -30_000 };
+    const nobody = { pid: 1, bundleId: 'com.example.nothing' };
+    const answer = (p: Promise<unknown>) => p.then(() => 'answered', errorCode);
+    report.untrustedInput = {
+      click: await answer(client.request('click', { ...nowhere, expect: nobody })),
+      drag: await answer(client.request('drag', { from: nowhere, to: nowhere, expect: nobody })),
+      scroll: await answer(client.request('scroll', { ...nowhere, dy: 1, expect: nobody })),
+      elementAt: await answer(client.request('elementAt', nowhere)),
+      focused: await answer(client.request('focused', {})),
+      postEvents: trust.postEvents ?? null,
+    };
+  } else {
+    report.untrustedInput = 'skipped: the dev helper holds Accessibility';
+  }
 
   // The helper started directly by this process instead of by LaunchServices: macOS would charge its permissions to us.
   await client.stop();

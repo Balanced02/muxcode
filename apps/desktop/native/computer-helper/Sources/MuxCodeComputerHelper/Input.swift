@@ -1,0 +1,105 @@
+// Clicks, drags and scrolls (docs/ARCHITECTURE.md §5.21, Phase C; plan §3.5). THE ONLY FILE THAT MAY POST AN EVENT (HelperCoreTests'
+// source scan; HelperCore/InputEvents.swift constructs them and never posts).
+//
+// An action runs on the input queue, one at a time, and in this order — nothing is made or posted before every check has passed:
+//   1. the Accessibility PREFLIGHT (AXIsProcessTrusted and CGPreflightPostEventAccess): without it the answer is `no_accessibility`.
+//      Nothing here ever asks for it (the gate already answered every unpermitted request the same way; Permissions.swift asks, only on
+//      the owner's click);
+//   2. the label under the point, for main's action line (click only; AX.swift, the expected app's element only);
+//   3. the targets, looked at again NOW (Targets.refusal over CGWindowList as it is at this moment): the expected app itself, then each
+//      point — off every display, on the Stop pill, on the desktop, on MuxCode's or the helper's own window, under another app, in a
+//      never-listed app, on a window Claude's screenshot didn't show or that moved since: refused, with what is there;
+//   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed): `owner_active`;
+//   5. then the events, from a private event source, each tagged "MUXCC" (InputEvents.tag), posted at the HID level with short pauses.
+// `cancel` (the `stop` method, the controller's disconnect, the dead-man switch) stops an action between two events and releases any
+// button it holds, with a tagged release where the pointer is; the action answers `stopped`.
+
+import ApplicationServices
+import CoreGraphics
+import Foundation
+import HelperCore
+import os
+
+final class InputPoster: @unchecked Sendable {
+  typealias Reply = @Sendable (Result<[String: Any], HelperFailure>, [String: Any]?) -> Void
+
+  private let queue = DispatchQueue(label: "app.muxcode.computer.input")
+  private let lock = NSLock()
+  private var generation = 0
+  private let log = Logger(subsystem: "app.muxcode.computer", category: "input")
+
+  private var currentGeneration: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return generation
+  }
+
+  /// Stops the action in flight (between two events) and any queued behind it; each answers `stopped`.
+  func cancel() {
+    lock.lock()
+    generation += 1
+    lock.unlock()
+  }
+
+  /// Runs one action: `steps` (InputPlan), `points` the ones that must be the expected app's, `flags` the modifiers on presses.
+  /// `labelAt`: read the label under this point first (click). `context` and `policy` are what the server knew when it was asked.
+  func perform(steps: [InputStep], points: [CGPoint], flags: CGEventFlags, expect: ExpectedTarget, labelAt: CGPoint?,
+               context: TargetContext, policy: Policy, reply: @escaping Reply) {
+    let asked = currentGeneration
+    queue.async { [self] in
+      guard currentGeneration == asked else { return reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil) }
+      // 1. No grant, no event: nothing below runs.
+      guard AXIsProcessTrusted() && CGPreflightPostEventAccess() else {
+        return reply(.failure(HelperFailure(.noAccessibility, noAccessibilityMessage)), nil)
+      }
+      // 2. The label first: an Accessibility read can take up to its timeout, and the targets are looked at after it, right before posting.
+      var label: String?
+      if let at = labelAt, case .success(let element?) = AX.element(at: at, expect: expect, peerPid: context.peerPid, policy: policy) {
+        label = element["label"] as? String
+      }
+      // 3. What is at every point now.
+      if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy) {
+        return reply(.failure(failure), data)
+      }
+      // 4. The owner's own press.
+      let buttons: [CGMouseButton] = [.left, .right, .center]
+      if let failure = Targeting.ownerRefusal(buttonsDown: buttons.map { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
+        return reply(.failure(failure), nil)
+      }
+      // 5. The events.
+      let source = CGEventSource(stateID: .privateState)
+      source?.userData = InputEvents.tag
+      var held: (button: MouseButton, at: CGPoint)?
+      for step in steps {
+        if currentGeneration != asked {
+          if let held { post(.up(held.button, held.at, clickState: 1), flags: [], source: source) }
+          log.info("an action was stopped between two events")
+          return reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil)
+        }
+        switch step {
+        case .pause(let ms):
+          usleep(useconds_t(max(ms, 0) * 1000))
+          continue
+        case .down(let button, let p, _):
+          held = (button, p)
+        case .dragged(let button, let p):
+          held = (button, p)
+        case .up:
+          held = nil
+        case .move, .scroll:
+          break
+        }
+        post(step, flags: flags, source: source)
+      }
+      var result: [String: Any] = [:]
+      if let label { result["label"] = label }
+      reply(.success(result), nil)
+    }
+  }
+
+  private func post(_ step: InputStep, flags: CGEventFlags, source: CGEventSource?) {
+    InputEvents.event(for: step, flags: flags, source: source)?.post(tap: .cghidEventTap)
+  }
+}
+
+let stoppedMessage = "Stopped: MuxCode told the helper to stop."

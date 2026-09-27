@@ -4,7 +4,7 @@
 // a body that is not a JSON object, ends the connection. Inside a good frame everything is read leniently.
 //
 //   request   {id: number, m: string, p?: object}
-//   response  {id, ok: true, r?} | {id, ok: false, e: {code, message}}
+//   response  {id, ok: true, r?} | {id, ok: false, e: {code, message, data?}}
 //   event     {ev: string, d: object}
 
 import Foundation
@@ -40,6 +40,12 @@ public enum HelperErrorCode: String, Sendable, CaseIterable {
   case stopped
   case timeout
   case internalError = "internal"
+  // Phase C: why the helper won't send a mouse event to a point (Targeting.swift), checked again right before it posts.
+  case stopBar = "stop_bar"
+  case offDisplay = "off_display"
+  case stale
+  case muxcode
+  case ownerActive = "owner_active"
 }
 
 /// A refusal on its way to becoming an error response.
@@ -131,6 +137,12 @@ public func errorResponse(id: Int, failure: HelperFailure) -> [String: Any] {
 
 public func errorResponse(id: Int, code: HelperErrorCode, message: String) -> [String: Any] {
   ["id": id, "ok": false, "e": ["code": code.rawValue, "message": message]]
+}
+
+/// A refusal with what the helper found (Phase C: `{hit}` — what is at the point), `e.data`; a reader that knows nothing of it
+/// ignores it.
+public func errorResponse(id: Int, failure: HelperFailure, data: [String: Any]) -> [String: Any] {
+  ["id": id, "ok": false, "e": ["code": failure.code.rawValue, "message": failure.message, "data": data] as [String: Any]]
 }
 
 public func event(_ name: String, _ data: [String: Any] = [:]) -> [String: Any] {
