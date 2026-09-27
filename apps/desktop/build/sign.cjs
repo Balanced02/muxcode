@@ -99,11 +99,21 @@ function assertHelperSignature({ app, helper, peercheck, helperEntitlements, adH
 /**
  * The helper's designated requirement must name its identifier and (for a certificate identity) the team's leaf OU: that is what TCC
  * holds a grant against, so a grant survives every rebuild and update. Pure; `dr` is `codesign -d -r-`'s output. Never prints the team.
+ * An ad-hoc signature's requirement is its cdhash alone (`designated => cdhash H"…"`, measured): nothing survives a rebuild there, and
+ * computer control cannot work in such a build anyway (no team: the installer refuses it), so the build only warns — it must not fail
+ * for a contributor without a certificate.
  */
 function assertStableRequirement(dr, adHoc) {
   const line = /designated => (.*)/.exec(dr)?.[1] ?? '';
+  if (adHoc) {
+    // One cdhash per architecture of the binary (`cdhash H"…" or cdhash H"…"` for a universal one).
+    if (!line.includes(`identifier "${HELPER_ID}"`) && !/^cdhash H"[0-9a-f]{40}"(?: or cdhash H"[0-9a-f]{40}")*$/i.test(line.trim())) {
+      throw new Error("Computer helper signature: its designated requirement is neither its identifier nor an ad-hoc cdhash");
+    }
+    return;
+  }
   if (!line.includes(`identifier "${HELPER_ID}"`)) throw new Error("Computer helper signature: its designated requirement doesn't name its identifier");
-  if (!adHoc && !/certificate leaf\[subject\.OU\]\s*=/.test(line)) {
+  if (!/certificate leaf\[subject\.OU\]\s*=/.test(line)) {
     throw new Error("Computer helper signature: its designated requirement doesn't name the team, so a Screen Recording grant would not survive an update");
   }
 }
@@ -227,7 +237,7 @@ exports.default = async function sign(context) {
       const verified = spawnSync('codesign', ['--verify', '--strict', unpacked]).status === 0;
       const manifest = JSON.parse(readFileSync(path.join(payloadDir, PAYLOAD_MANIFEST), 'utf8'));
       assertPayloadRoundTrip({ manifest, unpacked: describeCode(unpacked), verified });
-      console.log(`  • computer helper   signed (hardened runtime, same team as the app, no entitlements) and packaged: Resources/${PAYLOAD_DIR}/${PAYLOAD_ZIP} ${manifest.version} ${manifest.cdhash.slice(0, 8)}…; setup installs it in ~/Applications`);
+      console.log(`  • computer helper   signed (hardened runtime, ${identity.adHoc ? 'ad hoc: no team, so computer control is off in this build' : 'same team as the app'}, no entitlements) and packaged: Resources/${PAYLOAD_DIR}/${PAYLOAD_ZIP} ${manifest.version} ${manifest.cdhash.slice(0, 8)}…; setup installs it in ~/Applications`);
     }
     console.log(`  • signed            identifier=${described.identifier} identity=${identity.kind}`);
   } finally {

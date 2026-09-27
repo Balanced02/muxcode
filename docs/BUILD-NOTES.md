@@ -519,8 +519,14 @@ MuxCode Computer Helper and `muxcode-peercheck` (ARCHITECTURE §5.21, TF 5.17) a
      without the runtime); **no app in `Contents/Helpers`** (an older layout is removed before step 1); and the payload unpacked again into
      a temp folder, verified, and checked against its manifest (`assertPayloadRoundTrip`). The temp folders go.
   With an ad-hoc identity steps 2–5 still run and the build warns: without a team neither side can verify the other, and main can tell no
-  helper from another, so computer control cannot work in such a build. `MUXCODE_SKIP_HELPER=1` (or no built helper) packages neither
-  half: a peercheck electron-builder copied is removed before anything is sealed.
+  helper from another, so computer control cannot work in such a build. An ad-hoc designated requirement is the cdhash alone
+  (`designated => cdhash H"…"`, one per architecture), which `assertStableRequirement` accepts for an ad-hoc build only — until the
+  2026-09-27 review it demanded the identifier there too, and every build on a Mac without a certificate failed in afterPack. Checked
+  then: `MUXCODE_SIGN_IDENTITY=- electron-builder --mac dir --arm64` into a temp folder (nothing launched, nothing registered with
+  LaunchServices) builds; the app holds no bundle but Electron's own helpers, `Contents/Helpers` only peercheck, the payload the zip and
+  its manifest (every entry under `MuxCode Computer Helper.app/`), `codesign --verify --deep --strict` passes, and the payload unpacks to
+  the manifest's cdhash, 0755. `MUXCODE_SKIP_HELPER=1` (or no built helper) packages neither half: a peercheck electron-builder copied is
+  removed before anything is sealed.
 - **What `npm run dist` reports** (2026-09-26, Developer ID, no notarisation, with the helper still nested — the payload layout has not
   been through a Developer ID `dist` yet: the owner's manual checklist starts there): helper and peercheck `flags=0x10000(runtime)`,
   empty entitlements, `codesign --verify --deep --strict` valid (also for the copy in the DMG), and `spctl -a -vv` "rejected,

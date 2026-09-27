@@ -5,8 +5,9 @@
 // build seals into the helper, the dev helper's extra keys (its one peer, and the capture test's opt-in), and the MUXCODE_SKIP_HELPER
 // switch.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { computerPolicyDocument } from '@shared/computer';
@@ -104,6 +105,29 @@ describe('sign.cjs: the helper is a payload, never an app nested in MuxCode', ()
     expect(message).not.toContain('ABCDE12345');
     // Ad hoc: no team to name (the build warns, and computer control can't work in such a build).
     expect(() => sign.assertStableRequirement('designated => identifier "app.muxcode.computer" and cdhash H"00"', true)).not.toThrow();
+  });
+
+  it('an ad-hoc build (no certificate on this Mac) still builds: the real ad-hoc requirement is a cdhash alone', () => {
+    // A copy of /usr/bin/true in a bundle, signed ad hoc exactly as sign.cjs signs the helper (no identity, no keychain, no prompt).
+    const root = mkdtempSync(path.join(os.tmpdir(), 'mcc-adhoc-dr-'));
+    try {
+      const bundle = path.join(root, 'MuxCode Computer Helper.app');
+      mkdirSync(path.join(bundle, 'Contents', 'MacOS'), { recursive: true });
+      writeFileSync(path.join(bundle, 'Contents', 'Info.plist'), '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>'
+        + '<key>CFBundleIdentifier</key><string>app.muxcode.computer</string><key>CFBundleExecutable</key><string>MuxCodeComputerHelper</string>'
+        + '<key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n');
+      copyFileSync('/usr/bin/true', path.join(bundle, 'Contents', 'MacOS', 'MuxCodeComputerHelper'));
+      execFileSync('/usr/bin/codesign', ['--force', '--timestamp=none', '--options', 'runtime', '--sign', '-', bundle], { stdio: 'ignore', env: { PATH: '/usr/bin:/bin' } });
+      const r = spawnSync('/usr/bin/codesign', ['-d', '-r-', bundle], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+      const dr = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+      expect(dr).toMatch(/designated => cdhash H"[0-9a-f]{40}"/);
+      expect(() => sign.assertStableRequirement(dr, true)).not.toThrow();
+      // The same requirement from a certificate identity would lose every grant on the next build: that fails.
+      expect(() => sign.assertStableRequirement(dr, false)).toThrow(/doesn't name its identifier/);
+      expect(() => sign.assertStableRequirement('designated => identifier "app.muxcode.other"', true)).toThrow(/neither its identifier nor an ad-hoc cdhash/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('the manifest records the signed build: identifier, version, cdhash and size', () => {
