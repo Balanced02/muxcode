@@ -458,7 +458,8 @@ describe('the overlay, the Stop key and Stop', () => {
     expect(interrupted).toEqual(['c1']);
     expect(s.auditLog(20).some((e) => e.outcome === 'stopped' && e.detail === 'stopped by esc')).toBe(true);
     await waitFor(() => ui.last()?.phase === 'off', 'the overlay to go');
-    expect(h.requests('stop').length).toBeGreaterThanOrEqual(1);
+    // Stop turns the overlay off before it tells the helper (cdaae21), and the fake helper logs the request in its own process.
+    await waitFor(() => h.requests('stop').length >= 1, 'the helper to be told to stop');
     await waitFor(() => h.requests('keyWatch').some((l) => l.p?.escape === false), 'the Esc watch off');
   });
 
