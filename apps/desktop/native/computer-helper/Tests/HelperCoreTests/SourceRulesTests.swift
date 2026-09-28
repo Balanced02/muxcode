@@ -237,7 +237,7 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(text.contains("let windows = Geometry.frontToBack(listed, id: \\.id, order: Windows.entries().map(\\.id))"))
     XCTAssertTrue(text.contains("reply(encode(image, p, plan: plan, windows: windows))"))
     XCTAssertTrue(try file("MuxCodeComputerHelper/Targets.swift").contains(
-      "Targeting.refusal(at: point, hit: hit, owner: owner, expect: expect, context: context, front: front)"))
+      "Targeting.pointsRefusal(points: points, fronts: fronts, expect: expect, context: context, windows: Windows.entries,"))
   }
 
   /// The review's finding 18: the hit test knows which process is the Window Server (only its pointer window is skipped), read from
@@ -305,13 +305,11 @@ final class SourceRulesTests: XCTestCase {
     // Every element gets the half-second messaging timeout before it is asked anything; the watchdog and a stop end the walk.
     XCTAssertTrue(text.contains("guard live() else { return nil }\n    AXUIElementSetMessagingTimeout(element, AX.messagingTimeout)"))
     XCTAssertTrue(text.contains("} else if ProcessInfo.processInfo.systemUptime > deadline {"))
-    // A pointer click inside a menu the target has open asks about the item there before anything is posted (Targets.swift).
+    // A pointer click inside a menu the target has open asks about the item there before anything is posted (Targets.swift hands the
+    // live list, the Accessibility read and the clock to Targeting.pointsRefusal, which MenuRulesTests drives: the list read again after).
     let targets = try file("MuxCodeComputerHelper/Targets.swift")
-    XCTAssertTrue(targets.contains("""
-            if let window = hit.window, Targeting.isPopUpMenu(window), let refusal = menuItem(point, window.pid) {
-              return (refusal.failure, ["hit": Targeting.json(hit, owner: owner, name: name, context: context)])
-            }
-      """))
+    XCTAssertTrue(targets.contains("owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem,"))
+    XCTAssertTrue(targets.contains("clock: { ProcessInfo.processInfo.systemUptime }) else { return nil }"))
     // The server hands it the two methods, and a stop, a disconnect and the dead-man switch cancel it.
     let server = try file("MuxCodeComputerHelper/Server.swift")
     XCTAssertTrue(server.contains("menus.perform(menu, context: targetContext(connection), policy: policy) { result, data in"))

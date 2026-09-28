@@ -2247,7 +2247,10 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
   `Targeting.maxPointerSide` (256 pt a side) — a bigger one covers the point, and a click there is refused until it shrinks — and that
   its owner is the Window Server the helper finds (a click would otherwise be refused wherever the pointer already is) [I];
 - that MuxCode's overlay windows are owned by main's own process (the peer the helper verified), so the helper still skips them [I:
-  Electron's windows live in its browser process].
+  Electron's windows live in its browser process];
+- how long the Accessibility walk of a real context menu's item takes (TextEdit, Finder, a browser): a check that reads one must end
+  within `Targeting.maxCheckMs` (300 ms) of its window list, and one that doesn't is refused `stale` [I: a few reads to a responsive
+  app take milliseconds].
 
 **An app's own menus, to verify live** (C-e; the same grant; checklist C4; everything below is covered against the fake helper by
 `menu.test.ts` and journey 27b, which press nothing):

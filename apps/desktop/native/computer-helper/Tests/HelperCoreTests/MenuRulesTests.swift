@@ -383,6 +383,63 @@ final class MenuRulesTests: XCTestCase {
                            shot: [preview201])?.code, .covered)
   }
 
+  /// The review's finding 9: the item under a point inside an open menu is read through Accessibility, which takes time the window list
+  /// doesn't. The list is read again after it, and the point must still be on that very menu: one that closed while it was read (and
+  /// whatever it uncovered: MuxCode's window, a never-listed app) never gets the click on the strength of the list from before. And no
+  /// verdict is older than Targeting.maxCheckMs.
+  func testAMenuReadThroughAccessibilityIsLookedAtAgainAfter() {
+    let menu = WindowEntry(id: 260, pid: 4102, layer: MenuRules.popUpMenuLayer, frame: CGRect(x: 300, y: 200, width: 220, height: 180))
+    let muxcode = WindowEntry(id: 300, pid: 900, layer: 0, frame: CGRect(x: 280, y: 180, width: 400, height: 300))
+    let point = CGPoint(x: 350, y: 250)
+    let expect = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview", windows: [menu, preview201].map { ExpectedWindow(id: $0.id, frame: $0.frame) },
+                                front: [260])
+    var lists: [[WindowEntry]] = []
+    var reads = 0
+    var now = 100.0
+    func check(_ first: [WindowEntry], then second: [WindowEntry], menuTakes seconds: Double = 0.01, item: MenuRefusal? = nil) -> PointRefusal? {
+      lists = [first, second]
+      reads = 0
+      now = 100
+      return Targeting.pointsRefusal(points: [point], fronts: [260], expect: expect, context: context,
+                                     windows: { lists.isEmpty ? [] : lists.removeFirst() },
+                                     owner: { $0 == 900 ? OwnerInfo(bundleId: "com.github.Electron", never: nil) : self.previewOwner },
+                                     menuItem: { _, pid in
+                                       XCTAssertEqual(pid, 4102)
+                                       reads += 1
+                                       now += seconds
+                                       return item
+                                     },
+                                     clock: { now })
+    }
+    // The menu still open after its item was read: the click goes.
+    XCTAssertNil(check([menu, preview201], then: [menu, preview201]))
+    XCTAssertEqual(reads, 1)
+    XCTAssertTrue(lists.isEmpty, "the list was read again after the menu")
+    // It closed while it was read, uncovering MuxCode's window: refused, naming what is there now.
+    let closed = check([menu, muxcode, preview201], then: [muxcode, preview201])
+    XCTAssertEqual(closed?.failure.code, .stale)
+    XCTAssertEqual(closed?.failure.message, "What is at (350, 250) changed while the helper read the menu there.")
+    XCTAssertEqual(closed?.hit.window, muxcode)
+    // It moved (another menu in its place, a submenu opened over it): refused too.
+    let moved = WindowEntry(id: 260, pid: 4102, layer: MenuRules.popUpMenuLayer, frame: CGRect(x: 320, y: 200, width: 220, height: 180))
+    XCTAssertEqual(check([menu, preview201], then: [moved, preview201])?.failure.code, .stale)
+    // The item refused (the Apple menu, Services, unreadable): that answer, with no second look needed.
+    XCTAssertEqual(check([menu, preview201], then: [], item: .appleMenu)?.failure.code, .appleMenu)
+    // A read slower than the cap: refused, though the menu is still there.
+    let slow = check([menu, preview201], then: [menu, preview201], menuTakes: (Targeting.maxCheckMs + 1) / 1000)
+    XCTAssertEqual(slow?.failure.code, .stale)
+    XCTAssertEqual(slow?.failure.message, "The helper took too long reading what is at (350, 250) to be sure of it now.")
+    XCTAssertNil(check([menu, preview201], then: [menu, preview201], menuTakes: (Targeting.maxCheckMs - 1) / 1000))
+    // No menu at the point: one look at the list, no Accessibility read.
+    let plain = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview")
+    lists = [[preview201], [muxcode]]
+    reads = 0
+    XCTAssertNil(Targeting.pointsRefusal(points: [point], fronts: [nil], expect: plain, context: context, windows: { lists.removeFirst() },
+                                         owner: { _ in self.previewOwner }, menuItem: { _, _ in reads += 1; return nil }, clock: { 5 }))
+    XCTAssertEqual(reads, 0)
+    XCTAssertEqual(lists.count, 1)
+  }
+
   // MARK: the app a menu method names
 
   func testTheAppAMenuMethodNames() {

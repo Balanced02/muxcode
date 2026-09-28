@@ -5355,8 +5355,10 @@ nothing here runs until main asks.
   kernel — `WindowServerProcess`; not found, no cursor-level window is skipped); every other
   window counts, notifications and another app's cursor-level window included (failing closed), the **menu bar strip** — the menu bar (layer 24) and anyone's status items on
   it (layer 25), the target's own too — is `menu_bar` (right after MuxCode's own, before `covered`: an app's menus are the menu methods'),
-  a menu the target has open (layer 101) is its own window like any other and its item is asked about through Accessibility ("Menus"),
-  and a window on another Space is not on screen at all;
+  a menu the target has open (layer 101) is its own window like any other and its item is asked about through Accessibility ("Menus")
+  — **and after such a read the window list is read again**, every point still on the very window it was on (a menu that closed while
+  its item was read, and whatever it uncovered, is `stale`: `Targeting.pointsRefusal`), and no check's verdict is older than 300 ms from
+  the list it rests on (`maxCheckMs`, `stale`) —, and a window on another Space is not on screen at all;
   (4) a mouse button already down is the owner's (`owner_active`: the helper releases whatever it presses before an action ends); (5)
   only then the events: a private event source, every event tagged `eventSourceUserData = 0x4D55584343` ("MUXCC"), posted at the HID
   level — a move to the point, then press/release (clickState 1, and 2 for a double click, 100 ms apart); a drag presses at `from`,
@@ -7839,3 +7841,11 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   of the password manager's and of the target's own, another app's cursor-level window, one too big, an unknown Window Server, the
   Window Server by path and user), `SourceRulesTests` (Targets passes the Window Server), `clickWire.test.ts` (the fake's overlay
   rule); each rule broken on purpose, a test failed.
+- **A menu read through Accessibility is looked at again after** (the review's finding 9): the check read the window list once, then —
+  for a point inside a menu the target has open — walked the item's parents through Accessibility (up to 0.5 s a read), and the click
+  went on the strength of the list from before; a menu that closed meanwhile left the click to whatever it uncovered. Now a check that
+  read a menu reads the list again and every point must still be on the very window it was on, and no check's verdict is older than
+  `Targeting.maxCheckMs` (300 ms) from its list — both `stale`. The check is now pure (`Targeting.pointsRefusal`, fed the live list, the
+  Accessibility read and the clock by Targets.swift). Tests: Swift `MenuRulesTests` (a menu open, closed or moved after its read, an
+  item refused, a read slower and faster than the cap, no menu: one look), `SourceRulesTests`; each rule broken on purpose, a test
+  failed.

@@ -19,6 +19,10 @@
 // the target's own included — is `menu_bar`: an app's menus are chosen by name through Accessibility (Menu.swift), never clicked there.
 // A menu the target has open (a context menu, at the pop-up menu layer) is the target's own window like any other, and Input.swift asks
 // MenuRules about the item under the point (never the Apple menu, never Services).
+// Reading that item through Accessibility takes time the window list doesn't (up to the messaging timeout per read), so a check that
+// read one reads the window list again after it, and every point must still be on the very window it was on — a menu that closed
+// while it was read, and whatever it uncovered, never gets the click on the strength of the list from before (the review's finding
+// 9); and no check's verdict is older than `maxCheckMs` when it is given (`pointsRefusal`).
 //
 // Everything here is pure; the app reads the live window list and the owners' bundle ids (Windows.swift) and posts (Input.swift).
 
@@ -61,6 +65,19 @@ public struct Hit: Equatable, Sendable {
     self.kind = kind
     self.displayId = displayId
     self.window = window
+  }
+}
+
+/// A refusal at one of an action's points, with what the helper found there (main names it in its message: `e.data.hit`).
+public struct PointRefusal: Equatable, Sendable {
+  public let failure: HelperFailure
+  public let hit: Hit
+  public let owner: OwnerInfo?
+
+  public init(failure: HelperFailure, hit: Hit, owner: OwnerInfo?) {
+    self.failure = failure
+    self.hit = hit
+    self.owner = owner
   }
 }
 
@@ -233,6 +250,52 @@ public enum Targeting {
     return .success(front.map { Optional($0) })
   }
 
+  /// The longest a check may take, in milliseconds, from the window list its verdict rests on to the verdict: past it the check is
+  /// `stale` (what is at the points may have changed since), and main's answer is to take a new screenshot.
+  public static let maxCheckMs: Double = 300
+
+  /// Why the helper won't act at `points` (one `fronts` entry each: Targeting.frontWindows), looking now: the window list
+  /// (`windows`), each point's hit and its owner's process (`owner`) against `refusal(at:)`, and for a point inside a menu the target
+  /// has open the item there (`menuItem`: AX.menuItemRefusal, slow). When a menu item was read, the list is read again after it and
+  /// every point must still be on the very window it was on (`stale` otherwise: the menu closed, or something came or went, while it
+  /// was read); and the whole check must end within `maxCheckMs` of the list its verdict rests on (`clock`: seconds). nil: every point
+  /// is the expected app's, as Claude's screenshot showed it, now.
+  public static func pointsRefusal(points: [CGPoint], fronts: [UInt32?], expect: ExpectedTarget, context: TargetContext,
+                                   windows: () -> [WindowEntry], owner: (Int32) -> OwnerInfo,
+                                   menuItem: (CGPoint, Int32) -> MenuRefusal?, clock: () -> Double) -> PointRefusal? {
+    let started = clock()
+    let list = windows()
+    var hits: [Hit] = []
+    var readAMenu = false
+    for (point, front) in zip(points, fronts) {
+      let hit = hit(point, windows: list, context: context)
+      let who = hit.window.map { owner($0.pid) }
+      if let failure = refusal(at: point, hit: hit, owner: who, expect: expect, context: context, front: front) {
+        return PointRefusal(failure: failure, hit: hit, owner: who)
+      }
+      if let window = hit.window, isPopUpMenu(window) {
+        readAMenu = true
+        if let refused = menuItem(point, window.pid) { return PointRefusal(failure: refused.failure, hit: hit, owner: who) }
+      }
+      hits.append(hit)
+    }
+    if readAMenu {
+      let again = windows()
+      for (point, before) in zip(points, hits) {
+        let now = hit(point, windows: again, context: context)
+        if now != before {
+          return PointRefusal(failure: HelperFailure(.stale, "What is at \(format(point)) changed while the helper read the menu there."),
+                              hit: now, owner: now.window.map { owner($0.pid) })
+        }
+      }
+    }
+    if (clock() - started) * 1000 > maxCheckMs, let point = points.first {
+      return PointRefusal(failure: HelperFailure(.stale, "The helper took too long reading what is at \(format(point)) to be sure of it now."),
+                          hit: hits.first ?? hit(point, windows: list, context: context), owner: hits.first?.window.map { owner($0.pid) })
+    }
+    return nil
+  }
+
   /// Why the helper won't send an event to `point`, from what is there now; nil when the expected app's window, as the shot showed it,
   /// takes it — with `front`, the very window the shot showed in front there. `owner` describes `hit.window`'s process.
   public static func refusal(at point: CGPoint, hit: Hit, owner: OwnerInfo?, expect: ExpectedTarget, context: TargetContext,
@@ -292,6 +355,8 @@ public enum Targeting {
   private static func format(_ v: CGFloat) -> String {
     v == v.rounded() ? String(Int(v)) : String(format: "%.1f", Double(v))
   }
+
+  private static func format(_ p: CGPoint) -> String { "(\(format(p.x)), \(format(p.y)))" }
 
   /// {kind, displayId, window: {id, pid, bundleId, name, frame, layer} | null, muxcode, never}: wire.ts HelperHit.
   public static func json(_ hit: Hit, owner: OwnerInfo?, name: String?, context: TargetContext) -> [String: Any] {

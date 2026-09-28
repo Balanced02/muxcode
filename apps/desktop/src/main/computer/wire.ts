@@ -47,7 +47,7 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * own window, or MuxCode as the expected app), `menu_bar` (the menu bar strip: the menu bar, or anyone's status item on it — an app's
  * menus are chosen with `menuChoose`), `covered` (another app's window on top: `e.data.hit` names it), `never_app` (the expected app is
  * never-listed), `stale` (a window the shot didn't show, one that moved, or one other than `expect.front` names in front at the
- * point), `apple_menu` / `services` / `menu_unreadable` (a point
+ * point; what is at a point changed while the helper read a menu item there; a check slower than 300 ms), `apple_menu` / `services` / `menu_unreadable` (a point
  * inside a menu the target has open: the Apple menu, Services or Quick Actions, or an item the helper can't read), `owner_active` (the
  * owner is holding a mouse button), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a
  * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed.
