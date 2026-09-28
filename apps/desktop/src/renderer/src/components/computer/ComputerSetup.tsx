@@ -5,7 +5,8 @@
 //      `computer.installHelper()` (main extracts it from its payload, verifies its signature, moves it into place, launches it through
 //      LaunchServices, and runs the mutual signature and responsibility checks). Errors are shown as the sentences main sends.
 //   2. Allow it in System Settings — Screen Recording for the HELPER ("MuxCode Computer Helper"), never MuxCode; the card shows the exact
-//      row to switch on. Accessibility is drawn but not asked for until this version can click (Phase B is view only).
+//      row to switch on. Accessibility (clicking, Phase C) is optional: its card offers "Grant Accessibility to the helper", and setup is
+//      done without it — Settings and a card offer the same button later.
 //   3. Test a screenshot (optional) — exactly what Claude would see of one app, kept in this page's memory only and dropped when it
 //      closes.
 //
@@ -19,7 +20,7 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ComputerApp, ComputerState, ComputerTestCapture } from '@shared/computer';
 import { api, errorMessage } from '../../lib/api';
-import { AVAILABLE_LEVELS, formatMegabytes } from '../../lib/computer';
+import { CLICK_BLOCKER_TEXT, clickBlocker, formatMegabytes } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
 import { useComputerState, useComputerStore } from '../../state/computerStore';
@@ -29,6 +30,7 @@ import { Button } from '../ui/Button';
 import { Select } from '../ui/Select';
 import { Spinner } from '../ui/Spinner';
 import { ClaudeMark } from '../ui/Surfaces';
+import { GrantAccessibilityButton } from './AccessibilityAction';
 import { AppIcon } from './AppIcon';
 import { HelperTile } from './AppTile';
 
@@ -255,17 +257,19 @@ function PermissionsStep({ state, onBack, onNext }: { state: ComputerState; onBa
   const busy = useComputerStore((s) => s.busy);
   const { finishing, finish } = useFinish();
   const [asked, setAsked] = useState(false);
-  const clicksBuilt = AVAILABLE_LEVELS.includes('click');
+  const [askedAccess, setAskedAccess] = useState(false);
   const screen = state.screenRecording === 'granted';
-  const access = state.accessibility === 'granted';
-  const ask = async (kind: 'screenRecording' | 'accessibility') => {
-    if (kind === 'screenRecording') setAsked(true);
-    await useComputerStore.getState().requestPermission(kind);
+  const blocker = clickBlocker(state);
+  // Granted and usable; macOS can lag a moment on letting the helper post events (main's `click` says so).
+  const access = state.accessibility === 'granted' && blocker !== 'accessibility';
+  const ask = async () => {
+    setAsked(true);
+    await useComputerStore.getState().requestPermission('screenRecording');
   };
   return (
     <div>
-      <Heading step={2} title={clicksBuilt ? 'Switch on the helper in two places' : 'Switch on the helper in System Settings'}>
-        The button opens the right page of System Settings. Switch on <b className="font-semibold text-text">{HELPER_NAME}</b> there — not
+      <Heading step={2} title="Switch on the helper in System Settings">
+        Each button opens the right page of System Settings. Switch on <b className="font-semibold text-text">{HELPER_NAME}</b> there — not
         MuxCode. This page notices when you’re done.
       </Heading>
       <div className="mt-5 grid grid-cols-2 gap-3.5">
@@ -280,7 +284,7 @@ function PermissionsStep({ state, onBack, onNext }: { state: ComputerState; onBa
         >
           {!screen && (
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" loading={busy.screenRecording} onClick={() => void ask('screenRecording')} data-testid="computer-open-screen-settings">
+              <Button variant="primary" loading={busy.screenRecording} onClick={() => void ask()} data-testid="computer-open-screen-settings">
                 Open Screen Recording settings
                 <ExternalLink size={13} aria-hidden />
               </Button>
@@ -297,18 +301,15 @@ function PermissionsStep({ state, onBack, onNext }: { state: ComputerState; onBa
           testId="computer-perm-accessibility"
           icon={MousePointerClick}
           title="Accessibility"
-          state={access ? 'granted' : clicksBuilt ? 'off' : 'later'}
+          state={access ? 'granted' : askedAccess ? 'waiting' : 'optional'}
           pane="Accessibility"
           on={access}
-          body={clicksBuilt
-            ? <>Lets Claude <b className="font-semibold text-text">click and type</b> in the apps you allow at those levels.</>
-            : <>Lets Claude <b className="font-semibold text-text">click and type</b>. Not needed yet: this version of MuxCode only lets Claude see, so the helper doesn’t ask for it.</>}
+          body={<>Lets Claude <b className="font-semibold text-text">click</b> in the apps you allow it to. Optional: setup is done without it, and Settings offers it later.</>}
         >
-          {clicksBuilt && !access && (
-            <Button variant="primary" loading={busy.accessibility} onClick={() => void ask('accessibility')} className="self-start">
-              Open Accessibility settings
-              <ExternalLink size={13} aria-hidden />
-            </Button>
+          {!access && (blocker === 'helper' || blocker === 'fuses') ? (
+            <p className="text-[11.5px] text-warning-text" data-testid="computer-setup-click-blocked">{CLICK_BLOCKER_TEXT[blocker]}</p>
+          ) : !access && (
+            <GrantAccessibilityButton size="md" className="self-start" testId="computer-setup-accessibility" onAsked={() => setAskedAccess(true)} />
           )}
         </PermCard>
       </div>
@@ -325,7 +326,7 @@ function PermissionsStep({ state, onBack, onNext }: { state: ComputerState; onBa
           <CircleCheck size={15} aria-hidden className="mt-px shrink-0 text-success" />
           <span>
             <b className="font-semibold text-text">Set up.</b> The helper holds Screen Recording, so computer control is ready. Finish turns it
-            on; a test screenshot is optional.
+            on; a test screenshot is optional.{!access && ' Clicking also needs Accessibility, whenever you like.'}
           </span>
         </p>
       )}
@@ -334,14 +335,15 @@ function PermissionsStep({ state, onBack, onNext }: { state: ComputerState; onBa
         <span className="flex-1" />
         <Button size="lg" variant="ghost" disabled={!screen} onClick={onNext} data-testid="computer-setup-test">Test a screenshot</Button>
         <Button size="lg" variant="primary" disabled={!screen} loading={finishing} onClick={() => void finish()} data-testid="computer-setup-finish">
-          {clicksBuilt && !access ? 'Finish with view only' : 'Finish set-up'}
+          Finish set-up
         </Button>
       </div>
     </div>
   );
 }
 
-type PermState = 'granted' | 'waiting' | 'off' | 'later';
+/** `optional`: Accessibility, which setup doesn't need (clicking does). */
+type PermState = 'granted' | 'waiting' | 'off' | 'optional';
 
 function PermCard({ testId, icon: Icon, title, state, pane, on, body, children }: {
   testId: string; icon: typeof ScanEye; title: string; state: PermState; pane: string; on: boolean; body: ReactNode; children?: ReactNode;
@@ -354,7 +356,7 @@ function PermCard({ testId, icon: Icon, title, state, pane, on, body, children }
         'flex flex-col gap-2.5 rounded-[12px] border bg-surface p-4',
         state === 'granted' && 'border-[color-mix(in_srgb,var(--mux-success)_30%,transparent)]',
         state === 'waiting' && 'border-[color-mix(in_srgb,var(--mux-primary)_55%,transparent)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--mux-primary)_12%,transparent)]',
-        (state === 'off' || state === 'later') && 'border-border',
+        (state === 'off' || state === 'optional') && 'border-border',
       )}
     >
       <div className="flex items-center gap-2.5">
@@ -363,7 +365,7 @@ function PermCard({ testId, icon: Icon, title, state, pane, on, body, children }
         <PermChip state={state} />
       </div>
       <p className="text-[12.5px] leading-[1.55] text-text-2">{body}</p>
-      <SystemPane title={pane} on={on} dim={state === 'later'} />
+      <SystemPane title={pane} on={on} />
       {children}
     </div>
   );
@@ -376,8 +378,8 @@ function PermChip({ state }: { state: PermState }) {
       return <span className={cn(base, 'border-[color-mix(in_srgb,var(--mux-success)_35%,transparent)] bg-success-soft text-success-text')}><Check size={12} strokeWidth={2.6} aria-hidden />On</span>;
     case 'waiting':
       return <span className={cn(base, 'border-border bg-surface-2 text-text-2')}><Spinner size={11} />Waiting for you</span>;
-    case 'later':
-      return <span className={cn(base, 'border-border bg-surface-2 text-text-3')}>Later</span>;
+    case 'optional':
+      return <span className={cn(base, 'border-border bg-surface-2 text-text-3')}>Optional</span>;
     default:
       return <span className={cn(base, 'border-border bg-surface-2 text-text-3')}>Off</span>;
   }
@@ -387,13 +389,12 @@ function PermChip({ state }: { state: PermState }) {
  * The row the owner is looking for in System Settings, drawn the way macOS draws it (its own neutral palette, not MuxCode's tokens, so it
  * reads as "that window over there"): the pane's path, then MuxCode Computer Helper with its switch.
  */
-function SystemPane({ title, on, dim }: { title: string; on: boolean; dim?: boolean }) {
+function SystemPane({ title, on }: { title: string; on: boolean }) {
   return (
     <div
       aria-hidden
       className={cn(
         'overflow-hidden rounded-[10px] border border-[#3b3b3e] font-[-apple-system,system-ui,sans-serif] light:border-[#d9d9dc]',
-        dim && 'opacity-60',
       )}
     >
       <div className="bg-[#2b2b2d] px-2.5 py-[7px] text-[10.5px] font-semibold text-[#a0a0a6] light:bg-[#f1f1f3] light:text-[#6e6e73]">

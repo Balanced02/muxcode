@@ -21,8 +21,8 @@ import {
 import type { AppSettings } from '@shared/models';
 import { api, errorMessage } from '../../lib/api';
 import {
-  AVAILABLE_LEVELS, NEVER_LABEL, NEVER_ROWS, OUTCOME_WORD, RULE_LABEL, SETUP_LEFT_TEXT, WARNING_TEXT, ceilingRowNote, clockTime, ruleChoice,
-  ruleInput, setupButtonLabel, setupLeft, shortHash, type RuleChoice,
+  AVAILABLE_LEVELS, CLICK_BLOCKER_TEXT, HELPER_NAME, NEVER_LABEL, NEVER_ROWS, OUTCOME_WORD, RULE_LABEL, SETUP_LEFT_TEXT, WARNING_TEXT,
+  ceilingRowNote, clickBlocker, clockTime, ruleChoice, ruleInput, setupButtonLabel, setupLeft, shortHash, type RuleChoice,
 } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import { plural } from '../../lib/format';
@@ -31,6 +31,7 @@ import { useAppStore } from '../../state/appStore';
 import { useComputerState, useComputerStore } from '../../state/computerStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useUiStore } from '../../state/uiStore';
+import { GrantAccessibilityButton } from '../computer/AccessibilityAction';
 import { AppIcon } from '../computer/AppIcon';
 import { AccountMonogram } from '../ui/Account';
 import { Button } from '../ui/Button';
@@ -95,8 +96,8 @@ export function ComputerControlSection({ settings }: { settings: AppSettings }) 
     <section aria-labelledby={COMPUTER_SECTION_ID} className="flex scroll-mt-6 flex-col gap-2" id={`${COMPUTER_SECTION_ID}-section`} data-testid="computer-settings">
       <SectionLabel as="h2" id={COMPUTER_SECTION_ID} className="px-0.5">Computer control</SectionLabel>
       <p className="-mt-1 px-0.5 text-[12px] leading-relaxed text-text-2">
-        What Claude may see and do in other apps on this Mac, app by app. This version of MuxCode only lets Claude take screenshots of the
-        apps you allow; clicking and typing come later.
+        What Claude may see and do in other apps on this Mac, app by app. This version of MuxCode lets Claude take screenshots of and click
+        in the apps you allow; typing comes later.
       </p>
 
       {!state ? (
@@ -242,6 +243,24 @@ function helperCell(state: ComputerState): { tone: Tone; title: string; detail: 
   }
 }
 
+/**
+ * The helper's Accessibility (Phase C: clicking needs it; setup does not): granted to the helper; or not yet, with the one button that asks
+ * macOS for it — for MuxCode Computer Helper, never MuxCode; or what else stands in the way of a click (an older helper). Known only while
+ * the helper runs.
+ */
+function accessibilityCell(state: ComputerState): { tone: Tone; detail: string; grant?: boolean } {
+  const blocker = clickBlocker(state);
+  if (blocker === 'accessibility') {
+    return state.accessibility === 'granted'
+      ? { tone: 'warn', detail: 'Granted, but macOS doesn’t let the helper click yet', grant: true }
+      : { tone: 'warn', detail: 'Not granted: Claude can look but not click', grant: true };
+  }
+  if (blocker === 'helper') return { tone: 'warn', detail: CLICK_BLOCKER_TEXT.helper };
+  if (state.accessibility === 'granted') return { tone: 'ok', detail: 'Granted to the helper: Claude can click in the apps you allow' };
+  if (state.helper.phase !== 'ready') return { tone: 'neutral', detail: 'Needed to click; known once the helper runs' };
+  return { tone: 'warn', detail: 'Not granted: Claude can look but not click', grant: true };
+}
+
 function StatusGrid({ state }: { state: ComputerState }) {
   const helper = helperCell(state);
   const holds = state.muxcodeHolds;
@@ -249,16 +268,23 @@ function StatusGrid({ state }: { state: ComputerState }) {
   const screen: [Tone, string, string] = state.screenRecording === 'granted' ? ['ok', 'Screen Recording', 'Granted to the helper']
     : state.screenRecording === 'denied' ? ['warn', 'Screen Recording', 'Not granted yet: Claude can’t see any app']
     : ['neutral', 'Screen Recording', 'Known once the helper runs'];
-  const clicksBuilt = AVAILABLE_LEVELS.includes('click');
-  const access: [Tone, string, string] = state.accessibility === 'granted' ? ['ok', 'Accessibility', 'Granted to the helper']
-    : clicksBuilt ? ['warn', 'Accessibility', 'Not granted: Claude can only look']
-    : ['neutral', 'Accessibility', 'Not needed yet: only clicking and typing use it'];
+  const access = accessibilityCell(state);
   const refusals = state.helper.peerRefusals ?? 0;
   return (
     <div className="grid grid-cols-3" data-testid="computer-status">
       <Cell tone={helper.tone} title={helper.title} detail={helper.detail} testId="computer-status-helper" />
       <Cell tone={screen[0]} title={screen[1]} detail={screen[2]} testId="computer-status-screen" className="border-l border-border-soft" />
-      <Cell tone={access[0]} title={access[1]} detail={access[2]} testId="computer-status-accessibility" className="border-l border-border-soft" />
+      <Cell tone={access.tone} title="Accessibility" detail={access.detail} testId="computer-status-accessibility" className="border-l border-border-soft" />
+      {access.grant && (
+        // The one way to give the helper Accessibility from here: a row of its own under the permissions, never MuxCode's.
+        <div className="col-span-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border-soft bg-warning-soft px-4 py-2.5" data-testid="computer-accessibility-action">
+          <p className="min-w-[260px] flex-1 text-[11.5px] leading-[1.45] text-text-2">
+            Grant it to <b className="font-semibold text-text">{HELPER_NAME}</b> — never to MuxCode. macOS asks, then opens Privacy &amp; Security ›
+            Accessibility: switch the helper on there.
+          </p>
+          <GrantAccessibilityButton testId="computer-grant-accessibility" />
+        </div>
+      )}
       <Cell
         tone={heldNames.length ? 'error' : 'ok'}
         icon={heldNames.length ? ShieldAlert : ShieldCheck}
@@ -449,15 +475,16 @@ function Th({ children, className }: { children: ReactNode; className?: string }
 
 const RULE_CHOICES: RuleChoice[] = ['ask', 'see', 'click', 'type', 'never'];
 
-function ruleOptions(app: AppRef, policy: ComputerApp['policy']): SelectOption[] {
+export function ruleOptions(app: AppRef, policy: ComputerApp['policy']): SelectOption[] {
   return RULE_CHOICES.map((c) => ({
     value: c,
     label: RULE_LABEL[c],
     textValue: RULE_LABEL[c],
     // An allow rule for an unsigned app is refused (plan §5.5): it can't be told from an impostor.
     disabled: c !== 'ask' && c !== 'never' && app.signed === false,
+    // Click takes effect now (Phase C); Full acts as Click until this version can type.
     description: c === 'click' || c === 'type'
-      ? (AVAILABLE_LEVELS.includes(c) ? undefined : 'Takes effect when this version can click and type')
+      ? (AVAILABLE_LEVELS.includes(c) ? undefined : 'Clicks only, until this version can type')
       : c === 'see' && policy.warning === 'finance' ? 'A finance app: Claude could see your money' : undefined,
   }));
 }

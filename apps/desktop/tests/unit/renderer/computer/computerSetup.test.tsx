@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // Computer control's first-run setup (plan §6.4, Direction B b-setup-1..3): installing the helper in ~/Applications — an app of its own,
 // never inside MuxCode, because macOS names the outer app of a nested one (TF 5.17) — and its errors as sentences, giving
-// Screen Recording to "MuxCode Computer Helper" — never to MuxCode — with Accessibility left for later in this view-only version, and
-// Finish as soon as the helper holds it (the owner, 2026-09-27: setup is done then); the test screenshot and its three checks are optional,
-// still offered. Placeholder apps only.
+// Screen Recording to "MuxCode Computer Helper" — never to MuxCode — with Accessibility (clicking, Phase C) an optional card with its
+// button, and Finish as soon as the helper holds Screen Recording (the owner, 2026-09-27: setup is done then; Accessibility is never
+// required); the test screenshot and its three checks are optional, still offered. Placeholder apps only.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComputerApp, ComputerState } from '@shared/computer';
@@ -123,14 +123,41 @@ describe('step 2: Screen Recording for the helper', () => {
     expect(screen.getByTestId('computer-setup-reopen')).toBeTruthy();
   });
 
-  it('Accessibility waits for a version that clicks: drawn, not asked for', () => {
-    const ask = vi.spyOn(api.computer, 'requestPermission');
-    renderAt(READY);
-    const card = screen.getByTestId('computer-perm-accessibility');
-    expect(card.getAttribute('data-state')).toBe('later');
-    expect(card.textContent).toContain('Not needed yet: this version of MuxCode only lets Claude see');
-    expect(within(card).queryByRole('button')).toBeNull();
+  it('Accessibility is optional: nothing is asked until the owner clicks its button, which asks for the helper’s, and the card follows', async () => {
+    const ask = vi.spyOn(api.computer, 'requestPermission').mockResolvedValue({ ...READY, click: 'accessibility' });
+    renderAt({ ...READY, click: 'accessibility' });
+    const card = () => screen.getByTestId('computer-perm-accessibility');
+    expect(card().getAttribute('data-state')).toBe('optional');
+    expect(card().textContent).toContain('Optional');
+    expect(card().textContent).toContain('Optional: setup is done without it, and Settings offers it later.');
+    expect(card().textContent).toContain('System Settings › Privacy & Security › Accessibility');
+    expect(card().textContent).toContain('MuxCode Computer Helper');
     expect(ask).not.toHaveBeenCalled();
+    const grant = within(card()).getByTestId('computer-setup-accessibility');
+    expect(grant.textContent).toBe('Grant Accessibility to the helper');
+    await act(async () => {
+      fireEvent.click(grant);
+    });
+    expect(ask).toHaveBeenCalledWith('accessibility');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(card().getAttribute('data-state')).toBe('waiting');
+    apply({ ...READY, accessibility: 'granted', postEvents: 'granted', click: 'ready' });
+    expect(card().getAttribute('data-state')).toBe('granted');
+    expect(within(card()).queryByTestId('computer-setup-accessibility')).toBeNull();
+  });
+
+  it('Accessibility is never what setup waits for: Screen Recording alone finishes it, and the note says clicking can come later', () => {
+    renderAt({ ...GRANTED, click: 'accessibility' });
+    expect((screen.getByTestId('computer-setup-finish') as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('computer-setup-finish').textContent).toBe('Finish set-up');
+    expect(screen.getByTestId('computer-setup-done-note').textContent).toContain('Clicking also needs Accessibility, whenever you like.');
+  });
+
+  it('an older helper can’t click: the Accessibility card says so and offers nothing to grant', () => {
+    renderAt({ ...READY, click: 'helper' });
+    const card = screen.getByTestId('computer-perm-accessibility');
+    expect(within(card).getByTestId('computer-setup-click-blocked').textContent).toBe('This computer helper can’t click: it is older than MuxCode. Rebuild the dev helper, or run setup again.');
+    expect(within(card).queryByTestId('computer-setup-accessibility')).toBeNull();
   });
 
   it('Finish and Test a screenshot both wait for Screen Recording; then setup is done and the test is optional', async () => {

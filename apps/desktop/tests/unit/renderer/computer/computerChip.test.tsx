@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // The toolbar's Computer chip, its popover and the banner under the toolbar (plan §6.2, Direction B b-chip): every phase — off (with the
 // way to set up), idle, waiting for a card, viewing (never worded as "controlling"), controlling, paused — the split Stop, taking an app
-// back, the refused-app row, the session switch, the double-Esc hint only when the helper can watch the keyboard, and no chip at all in a
-// build without the helper. Placeholder apps only.
+// back, the refused-app row, the session switch, the double-Esc hint only when the helper can watch the keyboard, what stands in the way
+// of a click (the helper's Accessibility, with its button), and no chip at all in a build without the helper. Placeholder apps only.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppRef, ComputerGrant, ComputerSessionState, ComputerState } from '@shared/computer';
@@ -69,7 +69,7 @@ async function open(): Promise<HTMLElement> {
 }
 
 describe('the Computer chip', () => {
-  it('off: a muted chip; the popover explains the view-only feature and offers setup when it isn’t set up', async () => {
+  it('off: a muted chip; the popover explains the feature (see and click, no typing yet) and offers setup when it isn’t set up', async () => {
     useComputerStore.setState({ state: { ...READY, setupDone: false, helper: { phase: 'off', install: 'missing' }, screenRecording: 'unknown' } });
     const navigate = vi.spyOn(useUiStore.getState(), 'navigate');
     chip({ enabled: false, computer: undefined });
@@ -77,7 +77,7 @@ describe('the Computer chip', () => {
     expect(trigger().className).toContain('border-dashed');
     expect(trigger().getAttribute('aria-label')).toBe('Computer control: off');
     const pop = await open();
-    expect(pop.textContent).toContain('This version of MuxCode only lets it look: it can’t click or type.');
+    expect(pop.textContent).toContain('Claude can see and click in the apps you allow, after asking you each time. It can’t type yet.');
     expect(within(pop).getByRole('switch').getAttribute('data-disabled')).toBe('');
     expect(pop.textContent).toContain('Set up computer control first.');
     expect(within(pop).getByTestId('computer-open-setup').textContent).toBe('Set up computer control…');
@@ -210,7 +210,7 @@ describe('the Computer chip', () => {
     expect(trigger().getAttribute('data-phase')).toBe('paused');
     expect(trigger().textContent).toContain('Paused');
     const pop = await open();
-    expect(within(pop).getByTestId('computer-popover-headline').textContent).toBe('Paused while you use your Mac');
+    expect(within(pop).getByTestId('computer-popover-headline').textContent).toBe('Paused while you use the Mac');
     expect(pop.textContent).toContain('Claude waits until you’ve stopped using your Mac for 2 seconds.');
   });
 
@@ -223,6 +223,33 @@ describe('the Computer chip', () => {
     chip({ computer: CONTROLLING });
     pop = await open();
     expect(within(pop).getByTestId('computer-popover-stop').textContent).toBe('Stop Claudeesc esc');
+  });
+
+  it('a session that may click, and a helper without Accessibility: the popover says so with the button, which asks for the helper only', async () => {
+    const ask = vi.spyOn(api.computer, 'requestPermission').mockResolvedValue({ ...READY, click: 'accessibility' });
+    useComputerStore.setState({ state: { ...READY, click: 'accessibility' } });
+    chip({ computer: CONTROLLING });
+    const pop = await open();
+    const note = within(pop).getByTestId('computer-popover-click-blocked');
+    expect(note.getAttribute('data-blocker')).toBe('accessibility');
+    expect(note.textContent).toContain('Clicking needs Accessibility, which MuxCode Computer Helper doesn’t have yet. Grant it to the helper — never to MuxCode.');
+    await act(async () => {
+      fireEvent.click(within(note).getByTestId('computer-popover-click-blocked-grant'));
+    });
+    expect(ask).toHaveBeenCalledWith('accessibility');
+    expect(within(note).getByTestId('computer-popover-click-blocked-grant').textContent).toBe('Grant Accessibility to the helper');
+  });
+
+  it('no Accessibility note when clicks can go, or when the session may only look', async () => {
+    useComputerStore.setState({ state: { ...READY, accessibility: 'granted', click: 'ready' } });
+    chip({ computer: CONTROLLING });
+    let pop = await open();
+    expect(within(pop).queryByTestId('computer-popover-click-blocked')).toBeNull();
+    cleanup();
+    useComputerStore.setState({ state: { ...READY, click: 'accessibility' } });
+    chip({ computer: VIEWING });
+    pop = await open();
+    expect(within(pop).queryByTestId('computer-popover-click-blocked')).toBeNull();
   });
 
   it('a build without the helper shows no chip', () => {
@@ -251,7 +278,7 @@ describe('the banner under the toolbar', () => {
     const { rerender } = render(<ComputerBanner conversationId={CONV} computer={CONTROLLING} />);
     expect(screen.getByTestId('computer-banner').textContent).toContain('This session is controlling your Mac');
     rerender(<ComputerBanner conversationId={CONV} computer={{ ...CONTROLLING, phase: 'paused' }} />);
-    expect(screen.getByTestId('computer-banner').textContent).toContain('This session is paused while you use your Mac');
+    expect(screen.getByTestId('computer-banner').textContent).toContain('This session is paused while you use the Mac');
     rerender(<ComputerBanner conversationId={CONV} computer={session({})} />);
     expect(screen.queryByTestId('computer-banner')).toBeNull();
   });

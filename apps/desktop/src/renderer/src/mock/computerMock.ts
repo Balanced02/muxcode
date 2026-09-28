@@ -6,13 +6,13 @@
 //   setup         the same, for walking the three setup steps (the helper "starts", Screen Recording "turns on" 1.5 s after asking)
 //   idle          (default) set up and on; "Import from calendar" has computer control on, nothing granted yet
 //   card          a card waiting: Claude asks to see Preview
-//   card-click    a card waiting: Claude asks to click in Figma; this build offers View only
+//   card-click    a card waiting: Claude asks to click in Figma; the helper has no Accessibility yet, so the card offers the button
 //   card-browser  a card waiting: Safari (browsers stop at See)
 //   card-terminal a card waiting: Terminal (terminals stop at Click; the shell warning)
 //   card-finance  a card waiting: a finance app, with the owner's warning
 //   viewing       Claude can see Preview and Calendar (screenshots only)
-//   controlling   Claude clicks in Figma and sees Preview and Calendar; it holds the lock (Phase C on — drawn here for the look)
-//   paused        the same, paused while the owner types in Notes
+//   controlling   Claude clicks in Figma and sees Preview and Calendar; it holds the lock (the helper holds Accessibility)
+//   paused        the same, an action held while the owner uses Notes
 //   missing       a build without the helper (the chip is hidden, Settings says so)
 //
 // Placeholder apps, team ids and hashes only.
@@ -85,10 +85,10 @@ function mockApps(rules: readonly ComputerRule[]): ComputerApp[] {
   }));
 }
 
-/** A computer card as main raises it (plan §5.1): options up to the default ceiling and what this build does (Phase B: see). */
+/** A computer card as main raises it (plan §5.1): options up to the default ceiling and what this build does (main's MAX_LEVEL: click). */
 export function mockComputerRequest(requestId: string, a: AppRef, asked: ComputerLevel, reason: string, t0: number): PermissionRequest {
   const policy = appPolicy(a.bundleId, CATEGORY[a.bundleId] ?? null, new Set());
-  const options: ComputerLevel[] = (['see'] as ComputerLevel[]).filter((l) => !policy.ceiling || levelAtLeast(policy.ceiling.level, l));
+  const options: ComputerLevel[] = (['see', 'click'] as ComputerLevel[]).filter((l) => !policy.ceiling || levelAtLeast(policy.ceiling.level, l));
   const computer: ComputerAccessRequest = {
     app: a, asked, options, ceiling: policy.ceiling, reason,
     warnings: policy.warning ? [WARNING_TEXT[policy.warning]] : [],
@@ -142,6 +142,8 @@ export function applyComputerVariant(variant: ComputerMockVariant, t0: number, s
         included: true, enabled: true, setupDone: true,
         helper: { phase: 'ready', version: '0.1.0', build: 'release', peerRefusals: 0, bytes: MOCK_HELPER_BYTES, location: MOCK_HELPER_LOCATION, install: 'current' },
         screenRecording: 'granted', accessibility: holding ? 'granted' : 'denied',
+        // What stands in the way of a click (main's `click`): the helper's Accessibility, until the owner grants it.
+        postEvents: holding ? 'granted' : 'denied', click: holding ? 'ready' : 'accessibility',
         muxcodeHolds: { screen: false, accessibility: false }, fuses: 'closed',
         lock: holding ? { conversationId: MOCK_COMPUTER_CONVERSATION_ID, since: t0 - 4 * MIN } : undefined,
       };
@@ -185,7 +187,8 @@ export function applyComputerVariant(variant: ComputerMockVariant, t0: number, s
       case 'controlling':
       case 'paused':
         computer = {
-          connected: true, phase: variant, holdsLock: true, actions: 18, since: t0 - 4 * MIN, action: 'Clicking “Continue” in Figma',
+          connected: true, phase: variant, holdsLock: true, actions: 18, since: t0 - 4 * MIN,
+          action: 'Clicking “Continue” in Figma',
           grants: [grant(A.figma, 'click', t0 - 2 * MIN), grant(A.preview, 'see', t0 - 5 * MIN), grant(A.calendar, 'see', t0 - 6 * MIN, 'rule')],
           refused: [{ app: A.onepassword, reason: 'passwords' }],
         };
@@ -246,7 +249,12 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
     }
     setState({ helper: { phase: 'starting', ...place, install: 'current' } });
     await ctx.sleep(700);
-    setState({ included: true, helper: { phase: 'ready', version: '0.1.0', peerRefusals: 0, ...place, install: 'current' }, screenRecording: d.state.screenRecording === 'unknown' ? 'denied' : d.state.screenRecording, accessibility: d.state.accessibility === 'unknown' ? 'denied' : d.state.accessibility });
+    const accessibility = d.state.accessibility === 'unknown' ? 'denied' : d.state.accessibility;
+    setState({
+      included: true, helper: { phase: 'ready', version: '0.1.0', peerRefusals: 0, ...place, install: 'current' },
+      screenRecording: d.state.screenRecording === 'unknown' ? 'denied' : d.state.screenRecording, accessibility,
+      postEvents: accessibility, click: accessibility === 'granted' ? 'ready' : 'accessibility',
+    });
     return ctx.reply(d.state);
   };
   const startHelper = () => launch(false);
@@ -273,7 +281,12 @@ export function createComputerMock(ctx: MockContext): ComputerMock {
     restartHelper: startHelper,
     requestPermission: (kind) => {
       if (d.state.helper.phase !== 'ready') return ctx.fail('Install the helper first.');
-      if (kind === 'accessibility') return ctx.fail('Accessibility isn’t used before click and type.');
+      if (kind === 'accessibility') {
+        // The owner switches MuxCode Computer Helper on under Accessibility a moment later; main then reads it and clicks can go.
+        d.audit.unshift({ ts: ctx.now(), outcome: 'done', detail: 'asked macOS for Accessibility for the helper' });
+        setTimeout(() => setState({ accessibility: 'granted', postEvents: 'granted', click: 'ready' }), 1500);
+        return ctx.reply(d.state);
+      }
       // The owner "switches the helper on" in System Settings a moment later; like main, that is setup done (the test is optional).
       setTimeout(() => {
         ctx.data.settings = { ...ctx.data.settings, computerSetupDone: true };

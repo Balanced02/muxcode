@@ -9,17 +9,18 @@
 
 import { Ban, Check, ChevronDown, Eye, Minus, Monitor, Pause, Settings as SettingsIcon, Square, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { ComputerGrant, ComputerSessionState } from '@shared/computer';
+import { levelAtLeast, type ComputerGrant, type ComputerSessionState } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import { api, errorMessage } from '../../lib/api';
 import {
-  CHIP_LABEL, NEVER_LABEL, SETUP_LEFT_TEXT, STOP_KEYS, activeHeadline, bannerHeadline, chipAriaLabel, chipPhase, isActivePhase, setupButtonLabel,
-  setupLeft, sortedGrants, type ChipPhase,
+  CHIP_LABEL, NEVER_LABEL, SETUP_LEFT_TEXT, STOP_KEYS, activeHeadline, bannerHeadline, chipAriaLabel, chipPhase, clickBlocker, isActivePhase,
+  setupButtonLabel, setupLeft, sortedGrants, type ChipPhase,
 } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
 import { useComputerState, useComputerStore } from '../../state/computerStore';
 import { useUiStore } from '../../state/uiStore';
+import { ClickBlockerNote } from '../computer/AccessibilityAction';
 import { AppIcon } from '../computer/AppIcon';
 import { Button } from '../ui/Button';
 import { Switch } from '../ui/Controls';
@@ -167,6 +168,9 @@ function PopoverBodyFor({ conversationId, phase, shown, computer, running, grant
   const masterOn = settings?.computerControl === true;
   const active = isActivePhase(phase);
   const refused = computer?.refused ?? [];
+  // The session may click an app, and something stands in the way (the helper's Accessibility, most often): say so where it is given.
+  const blocker = clickBlocker(state);
+  const clickBlocked = blocker && grants.some((g) => levelAtLeast(g.level, 'click')) ? blocker : undefined;
 
   const status = (() => {
     if (!shown) return computer?.connected ? 'Turns off when the current task finishes.' : undefined;
@@ -197,7 +201,7 @@ function PopoverBodyFor({ conversationId, phase, shown, computer, running, grant
               {phase === 'off' ? 'Computer control' : phase === 'waiting' ? 'Claude asked to use an app' : 'Computer control is on'}
             </div>
             <p className="mt-1 leading-normal text-text-2">
-              {phase === 'off' && 'Claude can take screenshots of the apps you allow, after asking you each time. This version of MuxCode only lets it look: it can’t click or type.'}
+              {phase === 'off' && 'Claude can see and click in the apps you allow, after asking you each time. It can’t type yet.'}
               {phase === 'idle' && 'Claude asks before it sees any app, and you choose what it may do.'}
               {phase === 'waiting' && 'Answer the card under the conversation to choose what Claude may do.'}
             </p>
@@ -259,6 +263,7 @@ function PopoverBodyFor({ conversationId, phase, shown, computer, running, grant
               </div>
             ))}
           </div>
+          {clickBlocked && <ClickBlockerNote blocker={clickBlocked} testId="computer-popover-click-blocked" className="mt-2" />}
         </Sec>
       )}
 

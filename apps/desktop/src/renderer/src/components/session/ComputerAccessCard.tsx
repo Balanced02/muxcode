@@ -5,18 +5,22 @@
 // warnings (finance, a shell, any file, an unsigned app) sit under the matrix; a locked line says what stays blocked whatever is chosen;
 // Allow names the chosen level. Presentational like PermissionCard: the container owns the chosen level, the keys and the answering.
 //
-// Phase B builds View only. Click and Full control are drawn, disabled, with the reason — a default ceiling ("Browsers stop at See"), or
-// "Not in this version of MuxCode" — so the owner sees exactly what is and is not being given.
+// This version gives View only and Click (Phase C). Full control is drawn, disabled, "Not in this version of MuxCode", and a level above a
+// default ceiling says so ("Browsers stop at See"), so the owner sees exactly what is and is not being given. When Click is chosen and
+// something stands in the way of clicking — the helper doesn't hold Accessibility yet — the card says so under the matrix, with the one
+// button that asks macOS for it, for MuxCode Computer Helper (never MuxCode).
 
 import { Check, Lock, Minus, ShieldAlert, TriangleAlert } from 'lucide-react';
 import { useId, type KeyboardEvent, type ReactNode } from 'react';
-import { appSignerLabel, type ComputerAccessRequest, type ComputerLevel } from '@shared/computer';
+import { appSignerLabel, levelAtLeast, type ComputerAccessRequest, type ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import {
-  ALLOW_LABEL, LEVEL_COLUMN, LEVEL_NAME, UNSIGNED_TEXT, cardFootnote, cardTitle, computerCardModel, type CardOption,
+  ALLOW_LABEL, LEVEL_COLUMN, LEVEL_NAME, UNSIGNED_TEXT, cardFootnote, cardTitle, clickBlocker, computerCardModel, type CardOption,
 } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import { useAccount } from '../../state/accountsStore';
+import { useComputerState } from '../../state/computerStore';
+import { ClickBlockerNote } from '../computer/AccessibilityAction';
 import { useSummary } from '../../state/projectsStore';
 import { AppIcon } from '../computer/AppIcon';
 import { AccountMonogram } from '../ui/Account';
@@ -52,6 +56,9 @@ export function ComputerAccessCard({
   const app = req.app.name;
   const warnings = [...req.warnings, ...(req.unsigned ? [UNSIGNED_TEXT] : [])];
   const inbox = surface === 'inbox';
+  // What stands in the way of a click, shown only while Click (or more) is what the owner is about to give.
+  const blocker = clickBlocker(useComputerState());
+  const clickBlocked = blocker && level !== undefined && levelAtLeast(level, 'click') ? blocker : undefined;
 
   const onRadioKey = (e: KeyboardEvent<HTMLInputElement>, l: ComputerLevel) => {
     // ↵ on a focused option allows it: the arrows choose, ↵ answers, the way the rest of the card's keys work.
@@ -128,6 +135,7 @@ export function ComputerAccessCard({
             ))}
           </div>
           {model.ceilingHint && <p className="mt-2 text-[11.5px] text-text-3">{model.ceilingHint}</p>}
+          {clickBlocked && <ClickBlockerNote blocker={clickBlocked} testId="computer-card-click-blocked" className="mt-2.5" />}
           {warnings.length > 0 && (
             <ul className="mt-2.5 flex flex-col gap-1.5" aria-label="Warnings" data-testid="computer-card-warnings">
               {warnings.map((w) => (

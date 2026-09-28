@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '@shared/models';
 import type { ComputerState } from '@shared/computer';
-import { ComputerControlSection } from '../../../../src/renderer/src/components/settings/ComputerControlSection';
+import { ComputerControlSection, ruleOptions } from '../../../../src/renderer/src/components/settings/ComputerControlSection';
 import { TooltipProvider } from '../../../../src/renderer/src/components/ui/Tooltip';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
@@ -47,12 +47,50 @@ describe('Settings › Computer control', () => {
     await renderSection();
     expect(cell('helper').textContent).toBe('Helper runningMuxCode Computer Helper 0.1.0, signed');
     expect(cell('screen').textContent).toBe('Screen RecordingGranted to the helper');
-    expect(cell('accessibility').textContent).toBe('AccessibilityNot needed yet: only clicking and typing use it');
-    expect(cell('accessibility').getAttribute('data-tone')).toBe('neutral');
+    // The helper holds no Accessibility yet (main's `click`: 'accessibility'): the cell says what that means and offers the button.
+    expect(cell('accessibility').textContent).toBe('AccessibilityNot granted: Claude can look but not click');
+    expect(cell('accessibility').getAttribute('data-tone')).toBe('warn');
+    expect(screen.getByTestId('computer-accessibility-action').textContent).toBe(
+      'Grant it to MuxCode Computer Helper — never to MuxCode. macOS asks, then opens Privacy & Security › Accessibility: switch the helper on there.Grant Accessibility to the helper');
     expect(cell('holds').textContent).toBe('MuxCode holds neitherSo no command Claude runs inherits them');
     expect(cell('holds').getAttribute('data-tone')).toBe('ok');
     expect(cell('fuses').getAttribute('data-tone')).toBe('ok');
     expect(cell('fuses').textContent).toBe('Electron fuses closedAnother program can’t start MuxCode as Node or open its debugger to pose as it.');
+  });
+
+  it('Accessibility (Phase C): "Grant Accessibility to the helper" asks main for the helper’s, never MuxCode’s; granted reads as the helper’s', async () => {
+    const ask = vi.spyOn(api.computer, 'requestPermission').mockResolvedValue({ ...base, click: 'accessibility' });
+    const view = await renderSection();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('computer-grant-accessibility'));
+    });
+    expect(ask).toHaveBeenCalledWith('accessibility');
+    expect(ask).toHaveBeenCalledTimes(1);
+    // "MuxCode holds neither" stays: the grant is the helper's.
+    expect(cell('holds').textContent).toBe('MuxCode holds neitherSo no command Claude runs inherits them');
+    view.unmount();
+    useComputerStore.setState({ state: { ...base, accessibility: 'granted', postEvents: 'granted', click: 'ready' } });
+    await renderSection();
+    expect(cell('accessibility').textContent).toBe('AccessibilityGranted to the helper: Claude can click in the apps you allow');
+    expect(cell('accessibility').getAttribute('data-tone')).toBe('ok');
+    expect(screen.queryByTestId('computer-grant-accessibility')).toBeNull();
+  });
+
+  it('Accessibility: granted but macOS not letting it post yet still offers the button; an older helper says so; before it runs, nothing is known', async () => {
+    useComputerStore.setState({ state: { ...base, accessibility: 'granted', postEvents: 'denied', click: 'accessibility' } });
+    let view = await renderSection();
+    expect(cell('accessibility').textContent).toBe('AccessibilityGranted, but macOS doesn’t let the helper click yet');
+    expect(screen.getByTestId('computer-grant-accessibility')).toBeTruthy();
+    view.unmount();
+    useComputerStore.setState({ state: { ...base, click: 'helper' } });
+    view = await renderSection();
+    expect(cell('accessibility').textContent).toBe('AccessibilityThis computer helper can’t click: it is older than MuxCode. Rebuild the dev helper, or run setup again.');
+    expect(screen.queryByTestId('computer-grant-accessibility')).toBeNull();
+    view.unmount();
+    useComputerStore.setState({ state: { ...base, helper: { ...base.helper, phase: 'off' }, click: undefined, accessibility: 'unknown' } });
+    await renderSection();
+    expect(cell('accessibility').textContent).toBe('AccessibilityNeeded to click; known once the helper runs');
+    expect(cell('accessibility').getAttribute('data-tone')).toBe('neutral');
   });
 
   it('the fuses cell as a dev build shows it (open), and when MuxCode could not read them', async () => {
@@ -241,6 +279,20 @@ describe('app by app', () => {
     expect(row('com.apple.Safari').textContent).toContain('Stops at See by default · a rule or bypass can allow more');
     expect(within(row('com.apple.Safari')).getAllByLabelText('Only with a rule or bypass mode')).toHaveLength(2);
     expect(row('com.apple.finder').textContent).toContain('Can read or write any file');
+  });
+
+  it('the Rule menu: Click takes effect now; Full acts as Click until this version can type; an unsigned app may only ask or be never', () => {
+    const notes = { bundleId: 'com.apple.Notes', teamId: null, name: 'Notes', signed: true };
+    const opts = ruleOptions(notes, {});
+    expect(opts.map((o) => [o.value, o.label, o.description, !!o.disabled])).toEqual([
+      ['ask', 'Asks each session', undefined, false],
+      ['see', 'View only · without asking', undefined, false],
+      ['click', 'Click · without asking', undefined, false],
+      ['type', 'Full · without asking', 'Clicks only, until this version can type', false],
+      ['never', 'Never', undefined, false],
+    ]);
+    expect(ruleOptions({ ...notes, signed: false }, {}).filter((o) => !o.disabled).map((o) => o.value)).toEqual(['ask', 'never']);
+    expect(ruleOptions(notes, { warning: 'finance' }).find((o) => o.value === 'see')?.description).toBe('A finance app: Claude could see your money');
   });
 
   it('a finance app is allowed by rule and warned about, not blocked', async () => {

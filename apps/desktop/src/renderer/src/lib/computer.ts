@@ -13,11 +13,11 @@ import {
 } from '@shared/computer';
 
 /**
- * The levels this version of MuxCode can act at. Phase B is view only: clicking is Phase C, which never runs while the Electron fuses
- * are open (owner decision 3; a packaged build closes them), and typing comes after clicking. The card still draws all three rows, and Settings still explains all three columns; what is not
- * built yet is disabled and says so.
+ * The levels this version of MuxCode can act at: see and click (Phase C; main's MAX_LEVEL). Typing comes after clicking (Phase D). The
+ * card still draws all three rows, and Settings still explains all three columns; what is not built yet is disabled and says so. A click
+ * also needs the helper to hold Accessibility (`clickBlocker`), which the owner grants from a button — never a reason to hide Click.
  */
-export const AVAILABLE_LEVELS: readonly ComputerLevel[] = ['see'];
+export const AVAILABLE_LEVELS: readonly ComputerLevel[] = ['see', 'click'];
 
 export const levelAvailable = (level: ComputerLevel): boolean => AVAILABLE_LEVELS.includes(level);
 
@@ -88,6 +88,34 @@ export const UNSIGNED_TEXT = 'This app isn’t signed by a developer: MuxCode ca
 
 /** How the owner stops Claude while it has the Mac (owner decision 4): Esc twice, within ~400 ms. A single Esc reaches the app. */
 export const STOP_KEYS = 'esc esc';
+
+// ---------------------------------------------------------------------------------------------------------------- clicking
+
+/** The helper's name, as macOS lists it in System Settings — the one app the owner ever grants anything to. */
+export const HELPER_NAME = 'MuxCode Computer Helper';
+
+/** The one button that asks macOS for Accessibility, for the helper (card, Settings, setup, the chip's popover). */
+export const GRANT_ACCESSIBILITY = 'Grant Accessibility to the helper';
+
+export type ClickBlocker = Exclude<NonNullable<ComputerState['click']>, 'ready'>;
+
+/**
+ * What stands in the way of Claude clicking right now (main's `ComputerState.click`), or undefined when nothing does or the helper isn't
+ * running (main says `click` only while it runs). `accessibility`: the helper doesn't hold Accessibility (or macOS doesn't let it post
+ * events yet) — the owner grants it to MuxCode Computer Helper, never to MuxCode; `helper`: the helper is older than MuxCode; `fuses`: a
+ * packaged MuxCode whose own Electron fuses don't read closed never clicks.
+ */
+export function clickBlocker(state: Pick<ComputerState, 'click'> | undefined): ClickBlocker | undefined {
+  const c = state?.click;
+  return c === 'accessibility' || c === 'helper' || c === 'fuses' ? c : undefined;
+}
+
+/** Each blocker in the owner's words (the card's and the chip's note; Settings' Accessibility cell). */
+export const CLICK_BLOCKER_TEXT: Readonly<Record<ClickBlocker, string>> = {
+  accessibility: `Clicking needs Accessibility, which ${HELPER_NAME} doesn’t have yet. Grant it to the helper — never to MuxCode.`,
+  helper: 'This computer helper can’t click: it is older than MuxCode. Rebuild the dev helper, or run setup again.',
+  fuses: 'This MuxCode can’t click: its Electron fuses aren’t closed. A packaged MuxCode closes them.',
+};
 
 // ---------------------------------------------------------------------------------------------------------------- the card
 
@@ -204,14 +232,14 @@ export function appList(names: readonly string[]): string {
 /** The popover's and the banner's headline for an active phase, in words that never overstate a view-only session. */
 export function activeHeadline(phase: 'viewing' | 'controlling' | 'paused', grants: readonly ComputerGrant[]): string {
   if (phase === 'controlling') return 'Claude is controlling your Mac';
-  if (phase === 'paused') return 'Paused while you use your Mac';
+  if (phase === 'paused') return 'Paused while you use the Mac';
   return `Claude can see ${appList(sortedGrants(grants).map((g) => g.app.name))}`;
 }
 
 /** The banner's line: "This session is controlling your Mac", "Claude can see Preview in this session". */
 export function bannerHeadline(phase: 'viewing' | 'controlling' | 'paused', grants: readonly ComputerGrant[]): string {
   if (phase === 'controlling') return 'This session is controlling your Mac';
-  if (phase === 'paused') return 'This session is paused while you use your Mac';
+  if (phase === 'paused') return 'This session is paused while you use the Mac';
   return `Claude can see ${appList(sortedGrants(grants).map((g) => g.app.name))} in this session`;
 }
 

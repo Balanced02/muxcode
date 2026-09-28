@@ -1519,10 +1519,12 @@ both rows are written to the same rule — **say what is on disk, in bytes, befo
   not go to the Trash." Its notice reports what really happened — deleted, deleted-but-not-all, or nothing left to delete — never one fixed sentence.
 
 ### 6.19 Computer control (MuxCode addition; ARCHITECTURE §5.21 · §6)
-Claude looking at other apps on this Mac, app by app, through MuxCode Computer Helper. No .pen artboard: the plan's Direction B ("Unmistakable")
-samples in the design language, tokens only, dark and light. **This version is view only** (Phase B): Click and Full control are drawn wherever
-levels are, disabled, with the reason, so the owner sees exactly what is and is not being given. One rule binds every string: **nothing says
-"controlling" while Claude can only see** — viewing has its own words everywhere. The words and small decisions (level names, titles, the chip's
+Claude looking at and clicking in other apps on this Mac, app by app, through MuxCode Computer Helper. No .pen artboard: the plan's Direction B
+("Unmistakable") samples in the design language, tokens only, dark and light. **This version sees and clicks** (Phase C): Full control (typing)
+is drawn wherever levels are, disabled, with the reason, so the owner sees exactly what is and is not being given. Clicking needs the helper
+to hold **Accessibility**, which setup never asks for: wherever a click is being given and the helper lacks it, the one button **Grant
+Accessibility to the helper** asks macOS for it — for "MuxCode Computer Helper", never MuxCode (`AccessibilityAction.tsx`; main's
+`ComputerState.click`). One rule binds every string: **nothing says "controlling" while Claude can only see** — viewing has its own words everywhere. The words and small decisions (level names, titles, the chip's
 phase, the never and warning sentences) live in `lib/computer.ts`, so the surfaces cannot drift (`dev:web`: `?computer=<state>`, `overlay.html`).
 - **Toolbar chip** (`computer-chip`, `data-phase`; before the Browser chip; absent in a build without the helper): 26 tall, radius 7, 11 px.
   **off** — dashed `border`, `text-3`, a monitor, "Computer"; **idle** — solid, "Computer" and up to three 13 px tiles of the granted apps;
@@ -1531,14 +1533,15 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   `warning` soft / border / text. The last three are a **split chip**: its right half a 26 × 26 `error` square with a filled 9 px square ("Stop
   Claude using your Mac"). The label hides under 700 px of tab bar; the `aria-label` names both: "Computer control: viewing, Preview see".
 - **Popover** (`computer-popover`, 380, 12 px, sections split by `border`). Active: a 7 px dot (pulsing `primary`, `warning` paused) and 13/600
-  "Claude can see Preview" ("Preview and Calendar", "3 apps") / "Claude is controlling your Mac" / "Paused while you use your Mac", then the action
+  "Claude can see Preview" ("Preview and Calendar", "3 apps") / "Claude is controlling your Mac" / "Paused while you use the Mac", then the action
   and "Screenshots only: Claude can't click or type. Your screen has a dashed border while it looks." / "Your screen has a clay border until this
-  stops." / "Claude waits until you've stopped using your Mac for 2 seconds." Otherwise "Computer control" (off: "Claude can take screenshots of
-  the apps you allow, after asking you each time. This version of MuxCode only lets it look: it can't click or type."), "Computer control is on",
+  stops." / "Claude waits until you've stopped using your Mac for 2 seconds." Otherwise "Computer control" (off: "Claude can see and click in
+  the apps you allow, after asking you each time. It can't type yet."), "Computer control is on",
   or "Claude asked to use an app" ("Answer the card under the conversation…"), and `text-3` "Connects when the session starts." / "Turns on (off)
   when the current task finishes." **This session may** (See · Click · Type): 34-tall rows — an 18 px tile, the name over "by your rule" /
   "bypass mode" / "from your phone", `success-soft` check circles (Type's `warning`) or `text-4` minuses, and ✕ ("Take back Preview"); an app
-  refused this turn is dimmed, with an `error-soft` chip "Never: password managers" / "Not offered: default limit". Active: a full-width 44-tall
+  refused this turn is dimmed, with an `error-soft` chip "Never: password managers" / "Not offered: default limit". When the session may click an
+  app and something stands in the way, the **click note** under the rows (below, the card's). Active: a full-width 44-tall
   `error` **Stop Claude** and "Ends this turn and takes back every app above." (+ " One session controls your Mac at a time, across all your
   accounts." unless viewing, which holds no lock). Footer: the switch "Let Claude use apps on this Mac in this session", disabled with
   exactly what is left of setup (`lib/computer.ts` `setupLeft`, never "… first" to someone nearly done): nothing installed — "Set up computer
@@ -1547,9 +1550,9 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   setup: Screen Recording is on — one click left."; set up, master off — "Computer control is off in Settings." + **Open Settings**.
 - **Banner** (`computer-banner`, `role="status"`, under the toolbar while viewing, controlling or paused): 40 tall, a 12 % `primary` wash over `bg`
   and a 30 % `primary` line (paused `warning-soft` / `warning-border`), the dot, 12.5/600 "Claude can see Preview in this session" / "This session
-  is controlling your Mac" / "This session is paused while you use your Mac", the action in `text-2` ("· taking a screenshot of Preview") and
+  is controlling your Mac" / "This session is paused while you use the Mac", the action in `text-2` ("· taking a screenshot of Preview") and
   **Stop** (26 tall, `rounded-control`, `error`). The labelled Stops (popover, banner, the overlay's pill) add an `esc esc` cap **only when Esc twice can stop**
-  (the helper holds Accessibility; never in Phase B).
+  (the helper holds Accessibility).
 - **The card** (`computer-card`; `PermissionCard` picks it for `request.computer`, above the composer and in Mission Control): radius 12,
   `border-strong`, `tool-card` (light `surface`). **Head** on `warning-soft` over a `warning-border` line: a 34 px tile, the 14.5/600 title **by the
   level Claude asked for** — "Let Claude see Preview?" / "Let Claude click in Figma?" / "Let Claude control Figma?" — then **which app that
@@ -1560,9 +1563,15 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     **Click** / **Full control** with their checks (Type's `warning`) and a `text-3` note: "Screenshots of Preview only" / "Click and scroll, no
     typing" / "Can type into Preview". Chosen: a `primary` border and inset ring on a 9 % `primary` tint. The asked level carries **CLAUDE ASKED**
     (9.5/700 `primary-text`, a 45 % `primary` outline) and is preselected (else the most that can be given below it). A row is live only if main
-    offered it **and** this build can do it — so only View only; the others sit at 60 % with the note in italics: "Not in this version of
-    MuxCode", or a default ceiling, "Browsers stop at See" / "Terminals and IDEs stop at Click", then "A standing rule in Settings › Computer
-    control, or bypass mode, can allow more." Arrows choose; ↵ allows the level shown.
+    offered it **and** this build can do it — View only and Click; Full control sits at 60 % with the note in italics: "Not in this version of
+    MuxCode", and a level above a default ceiling says "Browsers stop at See" / "Terminals and IDEs stop at Click", then "A standing rule in
+    Settings › Computer control, or bypass mode, can allow more." Arrows choose; ↵ allows the level shown.
+  - **The click note** (`computer-card-click-blocked`, `data-blocker`), only while Click is the level shown and something stands in the way
+    of a click (`lib/computer` `clickBlocker`, main's `ComputerState.click`): a `warning-soft` box, 12 px, a triangle and "Clicking needs
+    Accessibility, which MuxCode Computer Helper doesn't have yet. Grant it to the helper — never to MuxCode." with a small secondary
+    **Grant Accessibility to the helper ↗** (a pointer-click icon; it answers nothing — the card still waits for Allow or Deny); an older
+    helper "This computer helper can't click: it is older than MuxCode. Rebuild the dev helper, or run setup again."; open fuses "This MuxCode
+    can't click: its Electron fuses aren't closed. A packaged MuxCode closes them." (no button for those two). View only shows none.
   - **Warnings**, one `warning-soft` box each, in main's words: "This is a finance/trading app: Claude could place trades or move money",
     "Clicking in a terminal can run commands", "Can read or write any file", and "This app isn't signed by a developer: MuxCode can't tell it
     from an impostor." On `inset`, a lock and "**Blocked whatever you choose:** other apps · password fields · ⌘Q ⌘Tab ⌘Space · MuxCode itself".
@@ -1580,9 +1589,9 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   Claude's screenshot", "Not done: that point is under the Stop button", "Not done: you were using the Mac, and the screen changed while the
   click waited" (its new screenshot as a thumbnail), "Not done: you were using the Mac for 30 seconds". A refusal or a stop is a failed row with
   the same kind of line in `error-text`: "Not done: clicking needs Accessibility for MuxCode Computer Helper", "Stopped by you (Esc)".
-- **Settings › Computer control** (`computer-settings`, after Browser; `#/settings/computer-control`): "… This version of MuxCode only lets Claude
-  take screenshots of the apps you allow; clicking and typing come later." (Without the helper: "Computer control isn't included in this build".)
-  - **Lock row**, only while a click/type session holds the lock (never in Phase B): a 7 % `primary` wash, "Harbor report is controlling your
+- **Settings › Computer control** (`computer-settings`, after Browser; `#/settings/computer-control`): "… This version of MuxCode lets Claude
+  take screenshots of and click in the apps you allow; typing comes later." (Without the helper: "Computer control isn't included in this build".)
+  - **Lock row**, only while a clicking session holds the lock (viewing never does): a 7 % `primary` wash, "Harbor report is controlling your
     Mac", the account, "since 10:42", "12 actions", "the only session that can, across all 3 accounts", and an `error` **Stop**.
   - **Let Claude use apps on this Mac** ("Sessions with computer control on can ask to see an app. Claude asks every time, unless a rule below
     says otherwise."; before setup, disabled, saying what is left — "Set it up first: install the helper and give it Screen Recording. A
@@ -1590,8 +1599,13 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     **Finish setup…**) with **Run setup again** once set up, and **Turn on for new sessions**. Set up is main's word (`state.setupDone`):
     main records it itself, and the window's copy of the settings can lag.
   - **Five status cells** (12.5/600 over 11 `text-3`, a `success` / `warning` / `error` / dashed `text-3` icon): **Helper running** ("MuxCode
-    Computer Helper 1.0, signed", "Test helper"); **Screen Recording** "Granted to the helper"; **Accessibility** "Not needed yet: only clicking
-    and typing use it"; **MuxCode holds neither** "So no command Claude runs inherits them" — `error` "MuxCode holds Screen Recording" if it
+    Computer Helper 1.0, signed", "Test helper"); **Screen Recording** "Granted to the helper"; **Accessibility** — the helper's — `success`
+    "Granted to the helper: Claude can click in the apps you allow", `warning` "Not granted: Claude can look but not click" (or "Granted, but
+    macOS doesn't let the helper click yet"), `warning` for an older helper ("This computer helper can't click…"), neutral "Needed to click;
+    known once the helper runs"; when it can be granted, a full-width row under the first three cells (`computer-accessibility-action`, a
+    `warning-soft` wash): "Grant it to **MuxCode Computer Helper** — never to MuxCode. macOS asks, then opens Privacy & Security ›
+    Accessibility: switch the helper on there." and a small secondary **Grant Accessibility to the helper ↗**; **MuxCode holds neither** "So
+    no command Claude runs inherits them" — `error` "MuxCode holds Screen Recording" if it
     does; and, two wide, the fuses of the MuxCode that is running (main reads them itself, so the cell is right before the helper
     runs): **Electron fuses closed** "Another program can't start MuxCode as Node or open its debugger to pose as it." — what every
     packaged build shows —, `warning` **Electron fuses open** "MuxCode's fuses are open: another program could pose as MuxCode. A
@@ -1618,8 +1632,8 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   - **App by app** ("An app not listed asks each session"): **App · See · Click · Type & keys · Rule**, 46-tall rows with a note ("Stops at Click
     by default · a rule or bypass can allow more", "Can read or write any file", or the finance sentence in `warning-text`); cells a check where a
     rule allows without asking, a `text-4` lock above a default ceiling, else "asks"; a pill Select **Asks each session · View only · without
-    asking · Click · without asking · Full · without asking · Never** (Click and Full: "Takes effect when this version can click and type"; an
-    unsigned app may only ask or be never). Rows are the allow rules plus information rows for the apps a card treats differently (a browser,
+    asking · Click · without asking · Full · without asking · Never** (Click takes effect now; Full: "Clicks only, until this version can
+    type"; an unsigned app may only ask or be never). Rows are the allow rules plus information rows for the apps a card treats differently (a browser,
     a terminal or IDE, Finder, a finance app). **Add an app…** (never-listed apps disabled, "Never: <reason>"); "“Without asking” still shows
     the border and the Stop button while Claude acts."
   - **Claude can never touch these** (the label `error-text`, a 30 % `error` border on a 5 % wash): "Refused at every setting, by rules and bypass
@@ -1643,14 +1657,17 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
      sentence in the `error-soft` alert when it refuses (something else at the path, a symbolic link, the helper turning MuxCode away);
      **Install the helper** (**Start the helper** when installed but not running; **Try again** under main's sentence; **Helper running ·
      Continue**), **Not now**, and "<size> · Developer ID signed · hardened runtime · an app of its own".
-  2. **"Switch on the helper in System Settings"**: two cards with a state chip (Off / "Waiting for you" / `success` On / Later) and the row to
-     find, **drawn in macOS's own neutrals, not our tokens** ("System Settings › Privacy & Security › Screen & System Audio Recording" ·
-     "MuxCode Computer Helper" and its switch). Screen Recording: **Open Screen Recording settings ↗**, then **Reopen the helper**.
-     Accessibility: **Later**, dimmed, "Not needed yet…". A `warning-soft` note: "**If a prompt names MuxCode, choose Don't Allow.** These
+  2. **"Switch on the helper in System Settings"** ("Each button opens the right page…"): two cards with a state chip (Off / "Waiting for
+     you" / `success` On / Optional) and the row to find, **drawn in macOS's own neutrals, not our tokens** ("System Settings › Privacy &
+     Security › Screen & System Audio Recording" · "MuxCode Computer Helper" and its switch). Screen Recording: **Open Screen Recording
+     settings ↗**, then **Reopen the helper**. Accessibility (`data-state` optional / waiting / granted): chip **Optional**, "Lets Claude
+     **click** in the apps you allow it to. Optional: setup is done without it, and Settings offers it later." and **Grant Accessibility to the
+     helper ↗** ("Waiting for you" once clicked; an older helper's sentence instead of the button). A `warning-soft` note: "**If a prompt names MuxCode, choose Don't Allow.** These
      permissions belong to the helper only. MuxCode will never ask for them: a prompt that names MuxCode means something is wrong, and
      allowing it would pass the permission to every command Claude runs." **Setup is done once the helper holds Screen Recording** (the
      owner, 2026-09-27; main records it the moment it reads the grant): a `success` check and "**Set up.** The helper holds Screen
-     Recording, so computer control is ready. Finish turns it on; a test screenshot is optional." **Back** / ghost **Test a screenshot** /
+     Recording, so computer control is ready. Finish turns it on; a test screenshot is optional." (+ " Clicking also needs Accessibility,
+     whenever you like." without it) **Back** / ghost **Test a screenshot** /
      primary **Finish set-up** (turns the master switch on, opens Settings), both waiting for Screen Recording.
   3. **"This is exactly what Claude would see"** ("Step 3 of 3 · optional"): the capture in a 2 px `primary` box on diagonal stripes, tagged "Captured: Notes" and
      "Everything striped was left out"; three checks — "Only Notes' window", "Scaled to 1232 × 1032", ⓘ "Real screenshots do leave your Mac";

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // A computer card in Mission Control's inbox (DESIGN §6.8, plan §6.2): the row reads "Computer Figma · click", the detail shows the same
-// card as the session, `a` allows the level its radio shows (never a plain allow), `d` denies, and there is no ⇧A "allow for this
-// session" — a computer grant is always one level for one app. `?computer=card-click` puts the card in "Import from calendar".
+// card as the session, `a` allows the level its radio shows (never a plain allow; Claude asked to click, so Click), `d` denies, and there
+// is no ⇧A "allow for this session" — a computer grant is always one level for one app. The mock's helper has no Accessibility yet, so the
+// card says clicking needs it, with the button. `?computer=card-click` puts the card in "Import from calendar".
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,6 +26,7 @@ const sleep = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, m
 const press = (key: string, o: Partial<KeyboardEventInit> = {}) => fireEvent.keyDown(document.activeElement ?? document.body, { key, ...o });
 const row = () => screen.getAllByTestId('inbox-item').find((r) => r.getAttribute('data-conversation-id') === CONV)!;
 const FIGMA_SEE = { type: 'muxcodeComputerGrant', bundleId: 'com.figma.Desktop', teamId: 'EXAMPLETM1', level: 'see', destination: 'session' };
+const FIGMA_CLICK = { ...FIGMA_SEE, level: 'click' };
 
 async function mountAtCard() {
   window.location.hash = '#/mission?computer=card-click&view=inbox';
@@ -60,7 +62,8 @@ describe('a computer card in the inbox', () => {
     expect(row().textContent).toContain('Computer');
     expect(row().textContent).toContain('Figma · click');
     const card = within(screen.getByTestId('inbox-detail')).getByRole('group', { name: 'Let Claude click in Figma?' });
-    expect(within(card).getByTestId('computer-card-allow').textContent).toContain('Allow viewing');
+    expect(within(card).getByTestId('computer-card-allow').textContent).toContain('Allow clicking');
+    expect(within(card).getByTestId('computer-card-click-blocked').textContent).toContain('Grant Accessibility to the helper');
     expect(screen.getByTestId('inbox-legend').textContent).not.toContain('allow for this session');
     expect(screen.getByTestId('inbox-legend').textContent).not.toContain('always');
   });
@@ -71,7 +74,7 @@ describe('a computer card in the inbox', () => {
     press('a');
     await sleep(0);
     expect(respond).toHaveBeenCalledTimes(1);
-    expect(respond).toHaveBeenCalledWith(CONV, 'computer-figma', { behavior: 'allow', updatedPermissions: [FIGMA_SEE] });
+    expect(respond).toHaveBeenCalledWith(CONV, 'computer-figma', { behavior: 'allow', updatedPermissions: [FIGMA_CLICK] });
   });
 
   it('d denies', async () => {

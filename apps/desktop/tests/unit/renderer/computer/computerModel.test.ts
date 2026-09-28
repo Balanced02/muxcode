@@ -1,11 +1,12 @@
 // Computer control's words and decisions in the renderer (lib/computer.ts; plan §6, Direction B, the owner's decisions of 2026-09-26):
-// what the card offers and preselects in this view-only version, how an unoffered level explains itself, the chip's phases, and the
-// honesty rule — a session that can only see never reads as "controlling". Placeholder apps only.
+// what the card offers and preselects in this version (see and click; typing is Phase D), how an unoffered level explains itself, what
+// stands in the way of a click (the helper's Accessibility), the chip's phases, and the honesty rule — a session that can only see never
+// reads as "controlling". Placeholder apps only.
 import { describe, expect, it } from 'vitest';
 import type { AppRef, ComputerAccessRequest, ComputerGrant, ComputerState, NeverReason } from '@shared/computer';
 import {
-  ALLOW_LABEL, AVAILABLE_LEVELS, NEVER_LABEL, NEVER_ROWS, NOT_YET_NOTE, RULE_LABEL, SETUP_LEFT_TEXT, WARNING_TEXT, activeHeadline, appList,
-  bannerHeadline, cardFootnote, cardTitle, ceilingRowNote, chipAriaLabel, chipPhase, clockTime, computerCardModel, grantSuggestionFor, ruleChoice,
+  ALLOW_LABEL, AVAILABLE_LEVELS, CLICK_BLOCKER_TEXT, GRANT_ACCESSIBILITY, HELPER_NAME, NEVER_LABEL, NEVER_ROWS, NOT_YET_NOTE, RULE_LABEL, SETUP_LEFT_TEXT, WARNING_TEXT, activeHeadline, appList,
+  bannerHeadline, cardFootnote, cardTitle, ceilingRowNote, chipAriaLabel, chipPhase, clickBlocker, clockTime, computerCardModel, grantSuggestionFor, ruleChoice,
   ruleInput, setupButtonLabel, setupLeft, shortHash,
 } from '../../../../src/renderer/src/lib/computer';
 
@@ -19,34 +20,54 @@ const req = (over: Partial<ComputerAccessRequest>): ComputerAccessRequest => ({
 });
 const grant = (app: AppRef, level: ComputerGrant['level'], by: ComputerGrant['by'] = 'owner'): ComputerGrant => ({ app, level, by, at: 0 });
 
-describe('this version is view only', () => {
-  it('can act at See and nothing more', () => {
-    expect(AVAILABLE_LEVELS).toEqual(['see']);
+describe('this version sees and clicks (Phase C)', () => {
+  it('can act at See and Click; typing is not built yet', () => {
+    expect(AVAILABLE_LEVELS).toEqual(['see', 'click']);
+  });
+
+  it('what stands in the way of a click is main’s word, and the Accessibility is always the helper’s, never MuxCode’s', () => {
+    expect(clickBlocker(undefined)).toBeUndefined();
+    expect(clickBlocker({ click: undefined })).toBeUndefined();   // the helper isn't running: main says nothing
+    expect(clickBlocker({ click: 'ready' })).toBeUndefined();
+    expect(clickBlocker({ click: 'accessibility' })).toBe('accessibility');
+    expect(clickBlocker({ click: 'helper' })).toBe('helper');
+    expect(clickBlocker({ click: 'fuses' })).toBe('fuses');
+    expect(HELPER_NAME).toBe('MuxCode Computer Helper');
+    expect(GRANT_ACCESSIBILITY).toBe('Grant Accessibility to the helper');
+    expect(CLICK_BLOCKER_TEXT.accessibility).toBe('Clicking needs Accessibility, which MuxCode Computer Helper doesn’t have yet. Grant it to the helper — never to MuxCode.');
+    for (const t of Object.values(CLICK_BLOCKER_TEXT)) expect(t).not.toMatch(/grant (it )?to MuxCode\b/i);
   });
 });
 
 describe('the card model', () => {
-  it('a See request: View only offered and preselected; Click and Full control drawn but not in this version', () => {
-    const m = computerCardModel(req({}));
+  it('a See request (main offers see and click): View only preselected, Click offered, Full control drawn but not in this version', () => {
+    const m = computerCardModel(req({ options: ['see', 'click'] }));
     expect(m.initial).toBe('see');
-    expect(m.options.map((o) => [o.level, o.enabled, o.asked])).toEqual([['see', true, true], ['click', false, false], ['type', false, false]]);
+    expect(m.options.map((o) => [o.level, o.enabled, o.asked])).toEqual([['see', true, true], ['click', true, false], ['type', false, false]]);
     expect(m.options[0]!.note).toBe('Screenshots of Preview only');
-    expect(m.options[1]!.note).toBe(NOT_YET_NOTE);
+    expect(m.options[1]!.note).toBe('Click and scroll, no typing');
+    expect(m.options[2]!.note).toBe(NOT_YET_NOTE);
     expect(m.options[2]!.note).toBe('Not in this version of MuxCode');
     expect(m.ceilingHint).toBeUndefined();
   });
 
-  it('a Click request this version cannot give: Claude asked marks Click, View only is what is preselected', () => {
-    const m = computerCardModel(req({ app: figma, asked: 'click', options: ['see'] }));
-    expect(m.initial).toBe('see');
+  it('a Click request: Click is offered, marked Claude asked and preselected', () => {
+    const m = computerCardModel(req({ app: figma, asked: 'click', options: ['see', 'click'] }));
+    expect(m.initial).toBe('click');
     expect(m.options.find((o) => o.asked)?.level).toBe('click');
-    expect(m.options.find((o) => o.level === 'click')?.enabled).toBe(false);
+    expect(m.options.find((o) => o.level === 'click')?.enabled).toBe(true);
   });
 
-  it('even if main offered Click, this build keeps it off (only AVAILABLE_LEVELS can be given)', () => {
-    const m = computerCardModel(req({ app: figma, asked: 'click', options: ['see', 'click'] }));
-    expect(m.options.find((o) => o.level === 'click')?.enabled).toBe(false);
+  it('a level main didn’t offer stays off whatever this build can do: an older main offering See only', () => {
+    const m = computerCardModel(req({ app: figma, asked: 'click', options: ['see'] }));
     expect(m.initial).toBe('see');
+    expect(m.options.find((o) => o.level === 'click')).toMatchObject({ enabled: false, asked: true, note: NOT_YET_NOTE });
+  });
+
+  it('a Full control request: Claude asked marks Full control, and the most this version gives below it is preselected', () => {
+    const m = computerCardModel(req({ app: figma, asked: 'type', options: ['see', 'click'] }));
+    expect(m.initial).toBe('click');
+    expect(m.options.find((o) => o.level === 'type')).toMatchObject({ enabled: false, asked: true, note: NOT_YET_NOTE });
   });
 
   it('a browser: the levels above its default ceiling say "Browsers stop at See", with the rule/bypass hint', () => {
@@ -56,10 +77,11 @@ describe('the card model', () => {
     expect(m.ceilingHint).toBe('A standing rule in Settings › Computer control, or bypass mode, can allow more.');
   });
 
-  it('a terminal: Click is not built yet, Type is above the default ceiling', () => {
-    const m = computerCardModel(req({ app: terminal, asked: 'click', ceiling: { level: 'click', category: 'terminal' } }));
-    expect(m.options[1]!.note).toBe(NOT_YET_NOTE);
+  it('a terminal: Click is offered, Type is above the default ceiling', () => {
+    const m = computerCardModel(req({ app: terminal, asked: 'click', options: ['see', 'click'], ceiling: { level: 'click', category: 'terminal' } }));
+    expect(m.options[1]).toMatchObject({ enabled: true, note: 'Click and scroll, no typing' });
     expect(m.options[2]!.note).toBe('Terminals and IDEs stop at Click');
+    expect(m.initial).toBe('click');
   });
 
   it('nothing offered: nothing preselected (the card can only deny)', () => {
@@ -105,7 +127,8 @@ describe('the chip', () => {
     expect(bannerHeadline('viewing', grants)).toBe('Claude can see Calendar and Preview in this session');
     expect(activeHeadline('viewing', grants)).not.toMatch(/control/i);
     expect(activeHeadline('controlling', grants)).toBe('Claude is controlling your Mac');
-    expect(activeHeadline('paused', grants)).toBe('Paused while you use your Mac');
+    expect(activeHeadline('paused', grants)).toBe('Paused while you use the Mac');
+    expect(bannerHeadline('paused', grants)).toBe('This session is paused while you use the Mac');
     expect(appList(['A', 'B', 'C'])).toBe('3 apps');
   });
 });
