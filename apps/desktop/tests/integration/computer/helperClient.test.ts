@@ -13,7 +13,7 @@ import {
 } from '../../../src/main/computer/HelperClient';
 import { HELPER_RESTARTED, HELPER_UNAVAILABLE } from '../../../src/main/computer/messages';
 import { LISTENER_MISMATCH_MESSAGE, NO_TEAM_MESSAGE, OTHER_COPY_MESSAGE, runPeercheck } from '../../../src/main/computer/peercheck';
-import { CLICK_FEATURES, encodeFrame, FrameDecoder, MAX_FRAME_BYTES, VIEW_FEATURES } from '../../../src/main/computer/wire';
+import { CLICK_FEATURES, encodeFrame, FrameDecoder, MAX_FRAME_BYTES, MENU_FEATURES, VIEW_FEATURES } from '../../../src/main/computer/wire';
 import { alive, ComputerHarness, FAKE_HELPER, FAST, waitFor } from './harness';
 
 let h: ComputerHarness;
@@ -62,8 +62,9 @@ describe('the handshake', () => {
     const state = await c.start();
     expect(state).toMatchObject({ phase: 'ready', fake: true, failures: 0 });
     expect(state.hello).toMatchObject({ protocol: 1, helperVersion: '0.1.0', build: 'dev', responsibleSelf: true });
-    // Phase A's three, Phase B's view-only methods (wire.ts VIEW_FEATURES) and Phase C's click methods (CLICK_FEATURES).
-    expect(state.hello!.features).toEqual(['ping', 'quit', 'status', ...VIEW_FEATURES, ...CLICK_FEATURES]);
+    // Phase A's three, Phase B's view-only methods (wire.ts VIEW_FEATURES) and Phase C's click and menu methods (CLICK_FEATURES,
+    // MENU_FEATURES).
+    expect(state.hello!.features).toEqual(['ping', 'quit', 'status', ...VIEW_FEATURES, ...CLICK_FEATURES, ...MENU_FEATURES]);
     expect(alive(state.pid)).toBe(true);
     expect(await c.request('status', {})).toEqual({ screenRecording: 'denied', accessibility: 'denied', postEvents: 'denied', secureInput: false,
       fuses: 'open', peerRefusals: 0 });

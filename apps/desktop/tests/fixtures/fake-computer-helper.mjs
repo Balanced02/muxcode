@@ -49,12 +49,20 @@
 //   focused {pid, bundleId, role, subrole, secure}   postEvents 'granted' | 'denied' (status)
 //   FAKE_HELPER_LOG gets one {event: 'posted', m, …} line per input action that went through, with its exact global points
 //   (at, or from/to), button, count, mods, dx/dy and expect — what the real helper would have posted; a refused action gets none.
+//   A window at layer 24 or 25 is the menu bar strip (`menu_bar`); one at layer 101 is a menu its app has open, and a click there asks
+//   menuItemsAt {"x,y": {chain: [item, …submenus, menu bar item?], menuBar?, menuBarIndex?} | null} about the item (null: unreadable;
+//   absent: an ordinary item; menuBar true: it hangs from a menu bar menu, whose index must then be known)
+//   exactly as HelperCore MenuRules.pointRefusal does. `windows`, `watch` and `screenshot` list only app content layers (0-19, 101).
+//   Menus (the owner's decision of 2026-09-28; HelperCore MenuRules, mirrored): menus {"<bundleId>": [{title, enabled?, checked?, items?}]}
+//   — the menu bar's menus, the Apple menu first (a default tree otherwise: Apple, the app's menu with Services, File, Edit, Window,
+//   Help). menuList / menuChoose read and press the expected pid's tree; FAKE_HELPER_LOG gets one {event: 'pressed', m: 'menuChoose',
+//   path, expect} line per choice that went through. menuHang true: the app doesn't answer (`timeout`).
 //
 // Like the real helper: one controller (a second connection's first request is answered `busy`, then closed); `hello` first (every
 // other method but `quit` is `bad_request` before it); `responsibleSelf: false` refuses everything but hello and quit; `quit` answers
 // and exits; with no controller for idleExitMs it removes its socket and exits; a frame over 32 MiB or not a JSON object closes the
 // connection. Phase A's hello, ping, status and quit, Phase B's view-only methods (see VIEW_FEATURES in wire.ts) and Phase C's click
-// methods (CLICK_FEATURES).
+// methods (CLICK_FEATURES) and menu methods (MENU_FEATURES).
 
 import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
@@ -127,8 +135,9 @@ const calls = new Map();
 const PHASE_A = ['ping', 'quit', 'status'];
 const VIEW = ['displays', 'apps', 'resolveApp', 'icon', 'windows', 'watch', 'unwatch', 'setOverlays', 'screenshot', 'requestPermission', 'keyWatch', 'stop'];
 const CLICK = ['hitTest', 'elementAt', 'focused', 'patch', 'activity', 'click', 'drag', 'scroll'];
-const ACCESSIBILITY = new Set(['elementAt', 'focused', 'click', 'drag', 'scroll']);
-const INPUT = new Set(['click', 'drag', 'scroll']);
+const MENU = ['menuList', 'menuChoose'];
+const ACCESSIBILITY = new Set(['elementAt', 'focused', 'click', 'drag', 'scroll', 'menuList', 'menuChoose']);
+const INPUT = new Set(['click', 'drag', 'scroll', 'menuChoose']);
 const DEFAULT_DISPLAYS = [{ id: 1, frame: { x: 0, y: 0, w: 1512, h: 982 }, visibleFrame: { x: 0, y: 33, w: 1512, h: 890 }, scale: 2, main: true }];
 const DEFAULT_APPS = [
   { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4101, category: null, signed: true, platform: true },
@@ -170,12 +179,14 @@ const scopeOf = (p) => {
   const apps = Array.isArray(p.apps) ? p.apps.filter((i) => i && typeof i.bundleId === 'string') : [];
   return { ids: apps.map((i) => i.bundleId), admits: (a) => apps.some((i) => lower(i.bundleId) === lower(a.bundleId) && signerOfIdentity(i) === signerOfApp(a)) };
 };
+/** HelperCore Geometry.isAppContentLayer: an app's own windows (0-19) and its open menus (101); never the menu bar strip or the Dock. */
+const contentLayer = (layer) => (layer >= 0 && layer < 20) || layer === 101;
 /** The world's on-screen windows a scope admits. A window names its owner by `pid`, else the first app with its bundle id. */
 const helperWindows = (w, scope) => {
   const apps = appsOf(w);
   return windowsOf(w).flatMap((x) => {
     const owner = (x.pid ? apps.find((a) => a.pid === x.pid) : undefined) ?? apps.find((a) => lower(a.bundleId) === lower(x.bundleId));
-    if (!owner || !scope.admits(owner) || view.overlays.includes(x.id) || nestedInNever(w, owner)) return [];
+    if (!owner || !scope.admits(owner) || view.overlays.includes(x.id) || nestedInNever(w, owner) || !contentLayer(x.layer ?? 0)) return [];
     return [{
       id: x.id, pid: owner.pid ?? 0, bundleId: x.bundleId, frame: x.frame, layer: x.layer ?? 0,
       onScreen: x.onScreen !== false, displayId: x.displayId ?? 1, sharing: 1, ...(x.title ? { title: x.title } : {}),
@@ -276,6 +287,9 @@ function inputRefusal(w, points, expect) {
     if (hit.kind === 'stopBar') return refuse('stop_bar', `${at} is on MuxCode's Stop button.`);
     if (hit.kind === 'none') return refuse('no_window', `Nothing but the desktop is at ${at}.`);
     if (hit.muxcode) return refuse('muxcode', `MuxCode's own window is at ${at}.`);
+    if (hit.window.layer === 24 || hit.window.layer === 25) {
+      return refuse('menu_bar', `${at} is on the menu bar: an app's menus are chosen by name (menuChoose), never clicked there.`);
+    }
     if (hit.window.pid !== expect.pid || lower(hit.window.bundleId) !== lower(expect.bundleId)) {
       return refuse('covered', `${hit.window.bundleId ?? 'another process'} is on top at ${at}, not ${expect.bundleId}.`);
     }
@@ -284,6 +298,14 @@ function inputRefusal(w, points, expect) {
       const seen = expect.windows.find((x) => x.id === hit.window.id);
       if (!seen) return refuse('stale', `A window Claude's screenshot didn't show is at ${at}.`);
       if (!sameFrame(seen.frame, hit.window.frame)) return refuse('stale', `The window at ${at} moved or changed size since the screenshot.`);
+    }
+    // A menu the target has open: the item there, as AX would read it (MenuRules.pointRefusal).
+    if (hit.window.layer === 101) {
+      const item = w.menuItemsAt && typeof w.menuItemsAt === 'object' ? w.menuItemsAt[`${pt.x},${pt.y}`] : undefined;
+      if (item !== undefined) {
+        const refusal = menuPointRefusal(item);
+        if (refusal) return refuse(refusal[0], refusal[1]);
+      }
     }
   }
   if (w.ownerButton === true) return ['owner_active', 'The user is holding a mouse button down.'];
@@ -302,6 +324,114 @@ function activityOf(w) {
   };
 }
 const labelAt = (w, pt) => (w.elementLabels && typeof w.elementLabels === 'object' ? w.elementLabels[`${pt.x},${pt.y}`] : undefined);
+
+// ---- Phase C, menus: HelperCore MenuRules, mirrored in its order ---------------------------------------------------------------------
+const MAX_DEPTH = 8;
+const MAX_LABEL = 60;
+// @shared/computer MENU_SERVICES_TITLES and MENU_QUICK_ACTIONS_TITLES (= HelperCore MenuRules; menu.test.ts pins the copy).
+const SERVICES = [
+  'Services', 'Dienste', 'Dịch vụ', 'Layanan', 'Palvelut', 'Perkhidmatan', 'Serveis', 'Servicii', 'Servicios', 'Servisler', 'Servizi',
+  'Serviços', 'Služby', 'Storitve', 'Szolgáltatások', 'Tjenester', 'Tjänster', 'Usluge', 'Usługi', 'Voorzieningen', 'Υπηρεσίες',
+  'Служби', 'Службы', 'שירותים', 'خدمات', 'सेवाएँ', 'บริการ', 'サービス', '服务', '服務', '서비스',
+  'Quick Actions', 'Acciones rápidas', 'Accions ràpides', 'Actions rapides', 'Acțiuni rapide', 'Azioni rapide', 'Ações Rápidas',
+  'Ações rápidas', 'Brzi postupci', 'Gyorsműveletek', 'Hitra dejanja', 'Hurtige kommandoer', 'Hurtighandlinger', 'Hızlı Eylemler',
+  'Menú de acciones rápidas', 'Pikatoiminnot', 'Rychlé akce', 'Rýchle akcie', 'Schnellaktionen', 'Snabbåtgärder', 'Snelle taken',
+  'Szybkie czynności', 'Tindakan Cepat', 'Tác vụ nhanh', 'Γρήγορες ενέργειες', 'Быстрые действия', 'Швидкі дії', 'פעולות מהירות',
+  'الإجراءات السريعة', 'त्वरित क्रिया मेन्यू', 'การทำงานด่วน', 'クイックアクション', '快速動作', '快速操作', '빠른 동작',
+];
+const fold = (t) => String(t ?? '').split(/\s+/u).filter(Boolean).join(' ');
+const key = (t) => fold(t).replace(/\.\.\./g, '…').toLowerCase();
+const bare = (k) => k.replace(/…+$/u, '').trim();
+const refusedTitle = (t) => SERVICES.some((x) => key(x) === key(t));
+const label = (t) => {
+  const f = fold(t);
+  if (!f) return null;
+  return f.length <= MAX_LABEL ? f : `${f.slice(0, MAX_LABEL - 1)}…`;
+};
+/** The default menu bar of an app with no `menus` entry. */
+const defaultMenus = (name) => [
+  { title: 'Apple', items: [{ title: 'About This Mac' }, { title: 'System Settings…' }, { title: 'Force Quit…' }, { title: 'Shut Down…' }] },
+  { title: name, items: [{ title: `About ${name}` }, { title: '' }, { title: 'Settings…' }, { title: '' },
+    { title: 'Services', items: [{ title: 'Get Result of AppleScript' }] }, { title: '' }, { title: `Quit ${name}` }] },
+  { title: 'File', items: [{ title: 'Open…' }, { title: 'Export as PDF…' }, { title: 'Print…', enabled: false }] },
+  { title: 'Edit', items: [{ title: 'Copy' }, { title: 'Paste' }] },
+  { title: 'Window', items: [{ title: 'Minimize' }] },
+  { title: 'Help', items: [] },
+];
+const entryOf = (n, menuBar) => ({ title: String(n.title ?? ''), enabled: n.enabled !== false, checked: n.checked === true,
+  hasSubmenu: menuBar || Array.isArray(n.items) });
+const visible = (level, menuBar) => level.flatMap((n, i) => ((menuBar && i === 0) || !label(n.title) || refusedTitle(n.title) ? [] : [{ n, i }]));
+const available = (level, menuBar) => visible(level, menuBar).slice(0, 100).map(({ n }) => label(n.title));
+/** [refusal, why?] or the index `name` names at a level. */
+function resolveMenu(name, level, menuBar) {
+  const want = key(name);
+  if (menuBar && want === 'apple') return { refuse: ['apple_menu'] };
+  if (refusedTitle(name)) return { refuse: ['services', fold(name)] };
+  const titled = level.map((n, i) => ({ n, i })).filter(({ n }) => label(n.title));
+  let found = titled.find(({ n }) => key(n.title) === want)
+    ?? (bare(want) ? titled.find(({ n }) => bare(key(n.title)) === bare(want)) : undefined);
+  if (!found && fold(name).length === MAX_LABEL && want.endsWith('…')) {
+    const matches = titled.filter(({ n }) => key(n.title).startsWith(bare(want)));
+    if (matches.length === 1) found = matches[0];
+  }
+  if (!found) return { refuse: ['not_found', 'missing', fold(name), available(level, menuBar)] };
+  if (menuBar && found.i === 0) return { refuse: ['apple_menu'] };
+  if (refusedTitle(found.n.title)) return { refuse: ['services', fold(found.n.title)] };
+  return { index: found.i };
+}
+const MENU_MESSAGES = {
+  apple_menu: () => 'The Apple menu is never used: it holds Shut Down, Restart, Log Out, Lock Screen, Force Quit and System Settings.',
+  services: (t) => `“${t}” is the Services menu or a service, which hands the selection to another app: never used.`,
+  missing: (t) => `No menu item is called “${t}” there.`,
+  disabled: (t) => `“${t}” is disabled.`,
+  noSubmenu: (t) => `“${t}” opens no submenu.`,
+  isSubmenu: (t) => `“${t}” only opens a submenu: choose one of its items.`,
+};
+/** HelperCore MenuRules.walk over a world tree: {ok: {path, items}} or {code, message, data}. */
+function walkMenus(tree, path, action) {
+  let level = tree;
+  const at = [];
+  const stop = (code, why, name, items) => ({
+    code, message: code === 'apple_menu' ? MENU_MESSAGES.apple_menu() : MENU_MESSAGES[code === 'services' ? 'services' : why](name),
+    ...(why ? { data: { why, name, items, at: at.map(label) } } : {}),
+  });
+  for (const [depth, name] of path.entries()) {
+    const menuBar = depth === 0;
+    const last = depth === path.length - 1;
+    const r = resolveMenu(name, level, menuBar);
+    if (r.refuse) {
+      const [code, a, b, c] = r.refuse;
+      return code === 'not_found' ? stop('not_found', a, b, c) : stop(code, undefined, a);
+    }
+    const node = level[r.index];
+    const entry = entryOf(node, menuBar);
+    const title = fold(node.title);
+    const others = available(level, menuBar);
+    if (action === 'choose' && !entry.enabled) return stop('disabled', 'disabled', title, others);
+    if ((action === 'list' || !last) && !entry.hasSubmenu && !menuBar) return stop('not_found', 'noSubmenu', title, others);
+    if (action === 'choose' && last && entry.hasSubmenu) return stop('not_found', 'isSubmenu', title, available(node.items ?? [], false));
+    at.push(title);
+    if (action === 'choose' && last) return { ok: { path: at.map(label), confirmed: true } };
+    level = Array.isArray(node.items) ? node.items : [];
+  }
+  const items = visible(level, path.length === 0).slice(0, 100).map(({ n }) => {
+    const e = entryOf(n, path.length === 0);
+    return { title: label(e.title), enabled: e.enabled, hasSubmenu: e.hasSubmenu, checked: e.checked };
+  });
+  return { ok: { path: at.map(label), items } };
+}
+/** HelperCore MenuRules.pointRefusal: [code, message] or null. `menuBar`: the item hangs from a menu bar menu (the chain's last title). */
+function menuPointRefusal(item) {
+  const unreadable = ['menu_unreadable', 'The menu item under the point could not be read, so the helper won\'t click it.'];
+  if (item === null || !Array.isArray(item.chain)) return unreadable;
+  const underMenuBar = item.menuBar === true || Number.isInteger(item.menuBarIndex);
+  if (item.menuBarIndex === 0) return ['apple_menu', MENU_MESSAGES.apple_menu()];
+  if (underMenuBar && item.chain.length && key(item.chain.at(-1)) === 'apple') return ['apple_menu', MENU_MESSAGES.apple_menu()];
+  if (underMenuBar && !Number.isInteger(item.menuBarIndex)) return unreadable;
+  if (!label(item.chain[0])) return unreadable;
+  const refused = item.chain.find(refusedTitle);
+  return refused ? ['services', MENU_MESSAGES.services(fold(refused))] : null;
+}
 
 const cleanupAndExit = (code) => {
   try {
@@ -360,7 +490,7 @@ function answer(socket, state, frame) {
     for (const e of Array.isArray(after) ? after : []) socket.write(encode({ ev: e.ev, d: e.d ?? {} }));
   };
   const fail = (code, message) => socket.write(encode({ id, ok: false, e: { code, message } }));
-  const features = Array.isArray(w.features) ? w.features : [...PHASE_A, ...VIEW, ...CLICK];
+  const features = Array.isArray(w.features) ? w.features : [...PHASE_A, ...VIEW, ...CLICK, ...MENU];
   const responsibleSelf = w.responsibleSelf === undefined ? true : w.responsibleSelf;
   const standalone = w.standalone !== false;
 
@@ -376,7 +506,7 @@ function answer(socket, state, frame) {
     if (!features.includes(m)) return fail('unknown_method', `This helper has no method ${m}.`);
     // Phase C, as the real gate: without Accessibility first, then (release) a MuxCode whose fuses aren't closed gets no input.
     if (ACCESSIBILITY.has(m) && untrustedIn(w)) {
-      return fail('no_accessibility', "The helper doesn't have Accessibility permission, so it can't click, drag, scroll or read what is under the pointer.");
+      return fail('no_accessibility', "The helper doesn't have Accessibility permission, so it can't click, drag, scroll, use an app's menus or read what is under the pointer.");
     }
     if (INPUT.has(m) && w.build === 'release' && (w.fuses ?? 'open') !== 'closed') {
       return fail('not_authorized', "MuxCode's Electron fuses aren't closed, so another program could pose as MuxCode: the helper won't click or type for it.");
@@ -517,6 +647,34 @@ function answer(socket, state, frame) {
       log({ event: 'posted', m, ...posted, expect: p.expect });
       const label = m === 'click' ? labelAt(w, p) : undefined;
       return ok(label ? { label } : {});
+    }
+    case 'menuList':
+    case 'menuChoose': {
+      const action = m === 'menuList' ? 'list' : 'choose';
+      const path = p.path;
+      const least = action === 'list' ? 0 : 2;
+      if (!Array.isArray(path) || path.length < least || path.length > MAX_DEPTH || path.some((t) => typeof t !== 'string' || !fold(t) || t.length > 200)) {
+        return fail('bad_request', `${m} needs path, a list of ${least}-${MAX_DEPTH} menu titles of 1-200 characters.`);
+      }
+      const expect = p.expect;
+      if (!expect || !Number.isInteger(expect.pid) || expect.pid < 1 || typeof expect.bundleId !== 'string' || !expect.bundleId) {
+        return fail('bad_request', `${m} needs expect: {pid, bundleId, windows?: [{id, frame}]}.`);
+      }
+      // The app itself (Targeting.menuTargetRefusal): never MuxCode or never-listed; the pid running with that very bundle id.
+      const expectNever = neverOf(w, expect.bundleId);
+      if (expectNever === 'muxcode') return fail('muxcode', 'The helper never acts on MuxCode or on itself.');
+      if (expectNever) return fail('never_app', `${expect.bundleId} is on MuxCode's never list (${expectNever}), so the helper won't act in it.`);
+      const running = appsOf(w).find((a) => a.pid === expect.pid && a.running !== false);
+      if (!running || lower(running.bundleId) !== lower(expect.bundleId)) {
+        return fail('not_found', `No running app with pid ${expect.pid} is ${expect.bundleId}.`);
+      }
+      if (w.menuHang === true) return fail('timeout', `${running.name} didn't answer about its menus in time.`);
+      const tree = (w.menus && typeof w.menus === 'object' && Array.isArray(w.menus[running.bundleId]) ? w.menus[running.bundleId] : null)
+        ?? defaultMenus(running.name ?? running.bundleId);
+      const walked = walkMenus(tree, path, action);
+      if (!walked.ok) return socket.write(encode({ id, ok: false, e: { code: walked.code, message: walked.message, ...(walked.data ? { data: walked.data } : {}) } }));
+      if (action === 'choose') log({ event: 'pressed', m, path: walked.ok.path, expect });
+      return ok(walked.ok);
     }
     case 'screenshot': {
       if (w.tcc?.screenRecording !== 'granted') return fail('no_screen_recording', "The helper doesn't have Screen Recording permission.");

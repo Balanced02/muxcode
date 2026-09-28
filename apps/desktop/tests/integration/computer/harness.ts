@@ -28,6 +28,8 @@ export interface LogLine {
   // Phase C: an input action the fake would have posted ({event: 'posted'})
   at?: { x: number; y: number }; from?: { x: number; y: number }; to?: { x: number; y: number }; button?: string; count?: number;
   mods?: string[]; dx?: number; dy?: number; expect?: Record<string, unknown>;
+  // Phase C, menus: a menu choice the fake would have pressed ({event: 'pressed'})
+  path?: string[];
 }
 
 export interface FakeWorld {
@@ -52,7 +54,10 @@ export interface FakeWorld {
   owner?: { active: boolean; mouseIdleMs?: number; keyIdleMs?: number; front?: { bundleId: string; name: string } | null };
   ownerButton?: boolean; patchChanges?: boolean; elementLabels?: Record<string, string>;
   focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
+  // Phase C, menus
+  menus?: Record<string, FakeMenu[]>; menuItemsAt?: Record<string, { chain: string[]; menuBar?: boolean; menuBarIndex?: number } | null>; menuHang?: boolean;
 }
+export interface FakeMenu { title: string; enabled?: boolean; checked?: boolean; items?: FakeMenu[] }
 type Rect = { x: number; y: number; w: number; h: number };
 
 export class ComputerHarness {
