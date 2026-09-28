@@ -6,7 +6,7 @@ import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, FUSES_OPEN, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, NOTHING_THERE,
-  NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
+  NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, accessTakenBack, DONE_BEFORE_CANCEL,
@@ -27,6 +27,7 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(NOTHING_THERE).toBe("Not done: there is no window at that point, only the desktop. Take a new screenshot and pick a point inside the app's window.");
     expect(dragAcross('Finder', 'Preview')).toBe('Not done: a drag starts and ends in the same app, and this one would go from Finder to Preview. Drag within one app, or ask the user to do this part.');
     expect(OWNER_PRESSING).toBe("Not done: the user was pressing the mouse button, so nothing was clicked. Take a new screenshot and try again once they're done.");
+    expect(OWNER_ACTIVE).toBe('Not done: the user started using the Mac just before the action went, so nothing was sent. Take a new screenshot and try again; MuxCode waits until they stop.');
     expect(OWNER_STILL_ACTIVE).toBe("Not done: the user has been using the Mac for 30 seconds. Try again later; don't retry in a tight loop.");
     expect(heldChanged('click')).toBe('Not done: the user was using the Mac, so the click waited, and the screen changed meanwhile. Here is a new screenshot; call the tool again if the target is still right.');
     expect(heldChangedNoShot('drag')).toBe('Not done: the user was using the Mac, so the drag waited, and the screen changed meanwhile. Take a new screenshot, then call the tool again if the target is still right.');
@@ -105,6 +106,7 @@ describe('every answer a click can get reads in the owner’s words under its to
       [NOTHING_THERE, 'Not done: there was no window there, only the desktop'],
       [dragAcross('Finder', 'Preview'), 'Not done: the drag went from Finder to Preview'],
       [OWNER_PRESSING, 'Not done: you were pressing the mouse button'],
+      [OWNER_ACTIVE, 'Not done: you started using the Mac just before it went'],
       [OWNER_STILL_ACTIVE, 'Not done: you were using the Mac for 30 seconds'],
       [heldChanged('click'), 'Not done: you were using the Mac, and the screen changed while the click waited'],
       [heldChangedNoShot('drag'), 'Not done: you were using the Mac, and the screen changed while the drag waited'],

@@ -53,7 +53,7 @@ export interface FakeWorld {
   // Phase C (click)
   untrusted?: boolean; covered?: true | { bundleId: string; name?: string; pid?: number }; stale?: boolean;
   owner?: { active: boolean; mouseIdleMs?: number; keyIdleMs?: number; front?: { bundleId: string; name: string } | null };
-  ownerButton?: boolean; patchChanges?: boolean; elementLabels?: Record<string, string>;
+  ownerButton?: boolean; ownerActiveAtPost?: boolean; patchChanges?: boolean; elementLabels?: Record<string, string>;
   focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
   // Phase C, menus
   menus?: Record<string, FakeMenu[]>; menuItemsAt?: Record<string, { chain: string[]; menuBar?: boolean; menuBarIndex?: number } | null>; menuHang?: boolean;

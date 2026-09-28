@@ -154,11 +154,16 @@ final class SourceRulesTests: XCTestCase {
     let text = try file("MuxCodeComputerHelper/Input.swift")
     let preflight = try XCTUnwrap(text.range(of: "guard AXIsProcessTrusted() && CGPreflightPostEventAccess() else {"))
     let targets = try XCTUnwrap(text.range(of: "Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu:"))
-    let owner = try XCTUnwrap(text.range(of: "Targeting.ownerRefusal(buttonsDown:"))
+    let buttonCheck = try XCTUnwrap(text.range(of: "Targeting.ownerRefusal(buttonsDown:"))
+    let owner = try XCTUnwrap(text.range(of: "Targeting.ownerActivityRefusal(mouseIdleMs: idle.mouseIdleMs, keyIdleMs: idle.keyIdleMs)"))
     let source = try XCTUnwrap(text.range(of: "CGEventSource(stateID: .privateState)"))
     XCTAssertLessThan(preflight.lowerBound, targets.lowerBound)
-    XCTAssertLessThan(targets.lowerBound, owner.lowerBound)
+    XCTAssertLessThan(targets.lowerBound, buttonCheck.lowerBound)
+    XCTAssertLessThan(buttonCheck.lowerBound, owner.lowerBound)
     XCTAssertLessThan(owner.lowerBound, source.lowerBound)
+    // The owner's activity is the owner watch's own reading, the one main's hold takes through `activity` (the review's finding 20).
+    XCTAssertTrue(text.contains("let idle = owner.snapshot()"))
+    XCTAssertTrue(try file("MuxCodeComputerHelper/Server.swift").contains("policy: policy, owner: ownerWatch.monitor) { result, data in"))
     XCTAssertTrue(text.contains("source?.userData = InputEvents.tag"))
     // Each check answers, and returns, before the next one; a point inside an open menu is asked about the item there.
     XCTAssertTrue(text.contains("""
@@ -168,7 +173,12 @@ final class SourceRulesTests: XCTestCase {
       """))
     XCTAssertTrue(text.contains("""
             if let failure = Targeting.ownerRefusal(buttonsDown: buttons.map { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
-              return reply(.failure(failure), nil)
+              return reply(.failure(failure), ["owner": Targeting.ownerPressing])
+            }
+      """))
+    XCTAssertTrue(text.contains("""
+            if let failure = Targeting.ownerActivityRefusal(mouseIdleMs: idle.mouseIdleMs, keyIdleMs: idle.keyIdleMs) {
+              return reply(.failure(failure), ["owner": Targeting.ownerUsing])
             }
       """))
     XCTAssertTrue(text.contains("let buttons: [CGMouseButton] = [.left, .right, .center]"))

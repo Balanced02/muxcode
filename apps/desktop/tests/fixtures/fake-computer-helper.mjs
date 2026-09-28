@@ -45,7 +45,9 @@
 //   stale true (the window at every point moved 10 pt since the shot: `stale` when main sent expect.windows); `expect.front` (one window
 //   id per point, as main sends it) must name the window on top at each point, else `stale` (a window raised over it since the shot)
 //   owner {active, mouseIdleMs?, keyIdleMs?, front?} (activity, and `owner` events while `watch {owner: true}` runs: the first reading
-//   and each change of active, polled every 100 ms)   ownerButton true (the owner holds a mouse button: input is `owner_active`)
+//   and each change of active, polled every 100 ms)   ownerButton true (the owner holds a mouse button: input is `owner_active`,
+//   e.data.owner 'pressing')   ownerActiveAtPost true (the owner moved the mouse or typed after main's hold last read `activity`, which
+//   still reads idle: input is `owner_active`, e.data.owner 'active' — the helper's own reading right before its first event)
 //   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)
 //   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
 //   focused {pid, bundleId, role, subrole, secure}   postEvents 'granted' | 'denied' (status)
@@ -324,7 +326,10 @@ function inputRefusal(w, points, expect) {
       }
     }
   }
-  if (w.ownerButton === true) return ['owner_active', 'The user is holding a mouse button down.'];
+  if (w.ownerButton === true) return ['owner_active', 'The user is holding a mouse button down.', { owner: 'pressing' }];
+  if (w.ownerActiveAtPost === true) {
+    return ['owner_active', 'The user is using the Mac: a mouse or keyboard event of theirs in the last 2 s.', { owner: 'active' }];
+  }
   return null;
 }
 /** wire.ts HelperOwnerActivity, from world.owner. */

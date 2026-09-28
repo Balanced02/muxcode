@@ -552,6 +552,20 @@ final class ClickMethodsTests: XCTestCase {
     XCTAssertEqual(Targeting.ownerRefusal(buttonsDown: [false, false, true])?.code, .ownerActive)
   }
 
+  /// The review's finding 20: right before the first event the owner's rail is read again — a mouse or keyboard event of theirs in the
+  /// last 2 s (the reading main's hold takes) since main last looked, and nothing is sent. Two quiet seconds on both, and it goes.
+  func testTheOwnerStartingToUseTheMacJustBeforeTheFirstEvent() {
+    XCTAssertNil(Targeting.ownerActivityRefusal(mouseIdleMs: 2_000, keyIdleMs: 60_000))
+    XCTAssertNil(Targeting.ownerActivityRefusal(mouseIdleMs: 86_400_000, keyIdleMs: 2_000))
+    let moved = Targeting.ownerActivityRefusal(mouseIdleMs: 40, keyIdleMs: 60_000)
+    XCTAssertEqual(moved?.code, .ownerActive)
+    XCTAssertEqual(moved?.message, "The user is using the Mac: a mouse or keyboard event of theirs in the last 2 s.")
+    XCTAssertEqual(Targeting.ownerActivityRefusal(mouseIdleMs: 60_000, keyIdleMs: 1_999)?.code, .ownerActive)
+    // The same line as main's hold (ActivityRules.idleAfterMs) — a click main let go is not refused unless the owner moved since.
+    XCTAssertEqual(ActivityRules.idleAfterMs, 2_000)
+    XCTAssertEqual([Targeting.ownerPressing, Targeting.ownerUsing], ["pressing", "active"])
+  }
+
   // MARK: the label
 
   func testTheLabel() {

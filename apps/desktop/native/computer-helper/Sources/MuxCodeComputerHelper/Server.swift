@@ -484,7 +484,7 @@ final class Server: @unchecked Sendable {
     }
     guard let policy else { return connection.send(errorResponse(id: id, code: .internalError, message: Policy.missingForInputMessage)) }
     input.perform(steps: action.steps, points: action.points, flags: action.flags, expect: action.expect, labelAt: action.labelAt,
-                  context: targetContext(connection), policy: policy) { result, data in
+                  context: targetContext(connection), policy: policy, owner: ownerWatch.monitor) { result, data in
       switch result {
       case .success(let value): connection.send(okResponse(id: id, result: value))
       case .failure(let failure):

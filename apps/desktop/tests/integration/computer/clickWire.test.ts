@@ -127,7 +127,12 @@ describe('refusals, each with its stable code and what is at the point', () => {
     expect((await click(300, 200, { pid: 900, bundleId: 'app.muxcode' })).code).toBe('muxcode');
     expect((await click(300, 200, { pid: 777, bundleId: 'com.1password.1password' })).code).toBe('never_app');
     h.setWorld({ ...TRUSTED, ownerButton: true });
-    expect((await click(300, 200)).code).toBe('owner_active');
+    const pressing = await click(300, 200);
+    expect([pressing.code, pressing.data]).toEqual(['owner_active', { owner: 'pressing' }]);
+    // The owner's rail read again right before the first event (the review's finding 20).
+    h.setWorld({ ...TRUSTED, ownerActiveAtPost: true });
+    const using = await click(300, 200);
+    expect([using.code, using.data]).toEqual(['owner_active', { owner: 'active' }]);
     expect(posted()).toEqual([]);
   });
 

@@ -352,6 +352,18 @@ public enum Targeting {
     buttonsDown.contains(true) ? HelperFailure(.ownerActive, "The user is holding a mouse button down.") : nil
   }
 
+  /// The owner's rail, read once more right before the first event (the review's finding 20): a mouse or keyboard event of theirs in
+  /// the last 2 s (ActivityRules.isActive, over the same reading main's hold takes) means they started using the Mac after main's last
+  /// look, and nothing is sent — the pointer is not pulled from under their hand, nor the focus from their typing.
+  public static func ownerActivityRefusal(mouseIdleMs: Double, keyIdleMs: Double) -> HelperFailure? {
+    ActivityRules.isActive(mouseIdleMs: mouseIdleMs, keyIdleMs: keyIdleMs)
+      ? HelperFailure(.ownerActive, "The user is using the Mac: a mouse or keyboard event of theirs in the last 2 s.") : nil
+  }
+
+  /// `owner_active`'s `e.data.owner`: what the owner was doing — holding a button, or using the Mac (wire.ts).
+  public static let ownerPressing = "pressing"
+  public static let ownerUsing = "active"
+
   private static func format(_ v: CGFloat) -> String {
     v == v.rounded() ? String(Int(v)) : String(format: "%.1f", Double(v))
   }

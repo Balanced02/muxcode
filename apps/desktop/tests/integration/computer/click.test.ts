@@ -17,7 +17,7 @@ import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/compu
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, DONE_BEFORE_CANCEL, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PLAN_MODE, accessTakenBack,
-  OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
+  OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
   levelTooLow, outOfShot, scrolled, stopped,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
@@ -588,6 +588,19 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
     const r = await s.call(c, 'click', { x: 686, y: 491 });
     expect([textOf(r), r.isError]).toEqual([OWNER_PRESSING, undefined]);
     expect(posted()).toEqual([]);
+  });
+
+  it('the owner starting to use the Mac after the hold last looked, before the helper posts: not done, in words of its own (finding 20)', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    // Main's hold reads `activity` idle; the helper's own reading right before its first event finds them active.
+    h.setWorld({ ...WORLD, ownerActiveAtPost: true });
+    const r = await s.call(c, 'drag', { from_x: 686, from_y: 491, to_x: 700, to_y: 500 });
+    expect([textOf(r), r.isError]).toEqual([OWNER_ACTIVE, undefined]);
+    expect(posted()).toEqual([]);
+    expect(h.requests('activity').length).toBeGreaterThan(0);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'refused', detail: 'OWNER_ACTIVE · drag (686, 491) → (700, 500)' });
   });
 });
 

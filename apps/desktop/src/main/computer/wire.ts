@@ -49,7 +49,8 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * never-listed), `stale` (a window the shot didn't show, one that moved, or one other than `expect.front` names in front at the
  * point; what is at a point changed while the helper read a menu item there; a check slower than 300 ms), `apple_menu` / `services` / `menu_unreadable` (a point
  * inside a menu the target has open: the Apple menu, Services or Quick Actions, or an item the helper can't read), `owner_active` (the
- * owner is holding a mouse button), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a
+ * owner is holding a mouse button: `e.data.owner` 'pressing'; or moved the mouse or typed in the last 2 s, read right before the first
+ * event: 'active'), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a
  * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed.
  * The menu methods' refusals: `apple_menu` (the menu bar's first menu, whatever its title, or one called "Apple"), `services` (the
  * Services submenu or anything in it, or Quick Actions), `not_found` (no such item, an item that opens no submenu, a choice of one that

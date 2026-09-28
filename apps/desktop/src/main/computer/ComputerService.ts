@@ -40,7 +40,7 @@ import { ComputerLock } from './lock';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_CANT_CLICK,
   HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT,
-  NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING,
+  NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
   OWNER_STILL_ACTIVE, PLAN_MODE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
   appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, menuAppGone,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, noAnswer, noWindow, noWindowOnDisplay, outOfShot,
@@ -1646,7 +1646,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'no_window': return notDone('NOTHING_THERE', NOTHING_THERE);
       case 'muxcode': return notDone('COVERED', covered('MuxCode', app.ref.name));
       case 'stale': return notDone('STALE_SHOT', STALE_SHOT);
-      case 'owner_active': return notDone('OWNER_PRESSING', OWNER_PRESSING);
+      // The owner holding a button, or (e.data.owner 'active', the review's finding 20) using the Mac since main's hold last looked.
+      case 'owner_active': return e.data?.owner === 'active' ? notDone('OWNER_ACTIVE', OWNER_ACTIVE) : notDone('OWNER_PRESSING', OWNER_PRESSING);
       // The menu bar strip, and a point inside a menu the app has open: the Apple menu, Services, an item the helper can't read.
       case 'menu_bar': return notDone('MENU_BAR', MENU_BAR);
       case 'apple_menu': return { code: 'APPLE_MENU', text: APPLE_MENU, isError: true };

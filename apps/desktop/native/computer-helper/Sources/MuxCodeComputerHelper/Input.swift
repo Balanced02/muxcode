@@ -10,7 +10,9 @@
 //      point — off every display, on the Stop pill, on the desktop, on MuxCode's or the helper's own window, on the menu bar strip,
 //      under another app, in a never-listed app, on a window Claude's screenshot didn't show or that moved since: refused, with what is
 //      there; and a point inside a menu the target has open, on the Apple menu, Services or an item it can't read (AX.swift);
-//   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed): `owner_active`;
+//   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
+//      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
+//      Activity.swift): `owner_active`, with `e.data.owner` "pressing" or "active";
 //   5. then the events, from a private event source, each tagged "MUXCC" (InputEvents.tag), posted at the HID level with short pauses.
 // `cancel` (the `stop` method, the controller's disconnect, the dead-man switch) stops an action between two events and releases any
 // button it holds, with a tagged release where the pointer is; the action answers `stopped`.
@@ -44,8 +46,9 @@ final class InputPoster: @unchecked Sendable {
 
   /// Runs one action: `steps` (InputPlan), `points` the ones that must be the expected app's, `flags` the modifiers on presses.
   /// `labelAt`: read the label under this point first (click). `context` and `policy` are what the server knew when it was asked.
+  /// `owner`: the owner watch's monitor (the reading main's hold takes through `activity`).
   func perform(steps: [InputStep], points: [CGPoint], flags: CGEventFlags, expect: ExpectedTarget, labelAt: CGPoint?,
-               context: TargetContext, policy: Policy, reply: @escaping Reply) {
+               context: TargetContext, policy: Policy, owner: ActivityMonitor, reply: @escaping Reply) {
     let asked = currentGeneration
     queue.async { [self] in
       guard currentGeneration == asked else { return reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil) }
@@ -62,10 +65,14 @@ final class InputPoster: @unchecked Sendable {
       if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal) {
         return reply(.failure(failure), data)
       }
-      // 4. The owner's own press.
+      // 4. The owner's own press, and their use of the Mac since main last looked.
       let buttons: [CGMouseButton] = [.left, .right, .center]
       if let failure = Targeting.ownerRefusal(buttonsDown: buttons.map { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
-        return reply(.failure(failure), nil)
+        return reply(.failure(failure), ["owner": Targeting.ownerPressing])
+      }
+      let idle = owner.snapshot()
+      if let failure = Targeting.ownerActivityRefusal(mouseIdleMs: idle.mouseIdleMs, keyIdleMs: idle.keyIdleMs) {
+        return reply(.failure(failure), ["owner": Targeting.ownerUsing])
       }
       // 5. The events.
       let source = CGEventSource(stateID: .privateState)

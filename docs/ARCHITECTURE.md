@@ -5359,7 +5359,10 @@ nothing here runs until main asks.
   — **and after such a read the window list is read again**, every point still on the very window it was on (a menu that closed while
   its item was read, and whatever it uncovered, is `stale`: `Targeting.pointsRefusal`), and no check's verdict is older than 300 ms from
   the list it rests on (`maxCheckMs`, `stale`) —, and a window on another Space is not on screen at all;
-  (4) a mouse button already down is the owner's (`owner_active`: the helper releases whatever it presses before an action ends); (5)
+  (4) a mouse button already down is the owner's (`owner_active`, `e.data.owner: 'pressing'`: the helper releases whatever it presses
+  before an action ends), and **the owner's rail is read once more**: a mouse or keyboard event of theirs in the last 2 s — the owner
+  watch's own reading, the one main's hold takes through `activity` — means they started using the Mac since main last looked
+  (`owner_active`, `e.data.owner: 'active'`; the review's finding 20); (5)
   only then the events: a private event source, every event tagged `eventSourceUserData = 0x4D55584343` ("MUXCC"), posted at the HID
   level — a move to the point, then press/release (clickState 1, and 2 for a double click, 100 ms apart); a drag presses at `from`,
   moves through 4-24 evenly spaced points (≤ 24 pt apart) ending exactly on `to`, and releases there; a scroll moves to the point and
@@ -5382,7 +5385,8 @@ nothing here runs until main asks.
   Input Monitoring), created only while the helper holds Accessibility and for a peer the exec screen passed, which ignores events
   carrying the helper's tag and is turned back on when macOS disables it (`source: 'tap'`); otherwise from the HID state's idle time
   (`'hid'` — an unpermitted helper posts nothing, so it is the owner's alone). The keyboard comes from the HID state (key-down and
-  modifier changes). Main holds a click while the owner is active (the owner's rail: 2 s idle, ≤ 30 s held).
+  modifier changes). Main holds a click while the owner is active (the owner's rail: 2 s idle, ≤ 30 s held), and the helper reads the
+  same once more right before an action's first event (step 4 above).
 - **The source scan now** (SourceRulesTests): `CGEvent(` only in HelperCore/InputEvents.swift, which never posts; `.post(`,
   `CGEventSource(stateID` and `buttonState(` only in Input.swift, where the preflight, the targets' check and the owner's press come
   before the one posting function, each returning; `tapCreate` only in Keys.swift and Activity.swift (listen-only, the mouse mask,
@@ -5531,7 +5535,9 @@ this order — the first failure is the answer, every outcome audited with the t
    over that one between main's look and the helper's included. Its refusals map one to one (`inputError`): `no_accessibility` → `NO_ACCESSIBILITY`; `off_display`,
    `stop_bar`, `no_window`, `muxcode`, `covered` / `never_app` (named from `e.data.hit`; a window with no app → `SYSTEM_ON_TOP`), `stale`
    → the messages above; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
-   `menu_unreadable` → `MENU_UNREADABLE`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`; `stopped` (a `stop`, the
+   `menu_unreadable` → `MENU_UNREADABLE`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
+   'active'` (they moved the mouse or typed between the hold's last look and the helper's first event) → `OWNER_ACTIVE`, nothing sent;
+   `stopped` (a `stop`, the
    dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; `not_authorized`
    (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`.
    **The action is sent with `act`, never given up on** (the review: an abort used to answer "cancelled" at once while the helper still
@@ -5549,7 +5555,7 @@ this order — the first failure is the answer, every outcome audited with the t
    409.81) · “Continue”` (the element's label, ≤ 60 characters, never a value).
 
 The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `MENU_BAR`, `MENU_UNREADABLE`, `OVER_STOP_BAR`, `OFF_DISPLAY`,
-`NOTHING_THERE`, `DRAG_ACROSS`, `HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `ACTION_CUT_SHORT`) are normal results, and so is
+`NOTHING_THERE`, `DRAG_ACROSS`, `HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `OWNER_ACTIVE`, `ACTION_CUT_SHORT`) are normal results, and so is
 `DONE_BEFORE_CANCEL`; the rest are errors (`APPLE_MENU` and `SERVICES_MENU` included: never available, whatever changes; and
 `ACCESS_TAKEN_BACK`, as a denial is). **Accessibility is
 the helper's, asked for only on the owner's click**: `computer.requestPermission('accessibility')` (the same IPC channel as Screen
@@ -7849,3 +7855,14 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   Accessibility read and the clock by Targets.swift). Tests: Swift `MenuRulesTests` (a menu open, closed or moved after its read, an
   item refused, a read slower and faster than the cap, no menu: one look), `SourceRulesTests`; each rule broken on purpose, a test
   failed.
+- **The owner's rail, read once more by the helper** (the review's finding 20): main's hold read the owner idle, then the picture, a
+  patch and the helper's own checks took 0.1–0.5 s, and the helper looked only at held buttons before it moved the pointer and clicked —
+  an owner who had just reached for the mouse or started typing had the pointer pulled away and the focus moved. Now the helper reads
+  the owner watch's own reading (the one main's hold takes) right before an action's first event, and a mouse or keyboard event of
+  theirs in the last 2 s answers `owner_active` with `e.data.owner: 'active'` (a held button says `'pressing'`); main answers
+  `OWNER_ACTIVE` ("…started using the Mac just before the action went, so nothing was sent…"; the owner reads "Not done: you started
+  using the Mac just before it went"), and the next try is held for them. Left as it is: the owner starting to move during the action's
+  own events (at most about half a second, a drag's) does not cut it short — the double Esc and the Stop pill do. Tests: Swift
+  `ClickMethodsTests` (the reading's line, the data), `SourceRulesTests` (the check after the button check, before any event; the owner
+  watch's monitor passed in); `clickWire.test.ts` and `click.test.ts` (the fake's `ownerActiveAtPost`: nothing posted, audited
+  refused), `messages.test.ts` (the wording, the owner's words); each rule broken on purpose, a test failed.
