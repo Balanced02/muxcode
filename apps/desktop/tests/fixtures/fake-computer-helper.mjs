@@ -50,6 +50,10 @@
 //   focused {pid, bundleId, role, subrole, secure}   postEvents 'granted' | 'denied' (status)
 //   FAKE_HELPER_LOG gets one {event: 'posted', m, …} line per input action that went through, with its exact global points
 //   (at, or from/to), button, count, mods, dx/dy and expect — what the real helper would have posted; a refused action gets none.
+//   Like InputPoster.cancel: a `stop` (or a disconnect) cuts short every input action or menu choice still waiting on `delay` — it
+//   answers `stopped`, posts and presses nothing, and logs {event: 'cut', m} — as the real helper stops one between two of its events.
+//   lateAnswer {"<method>": ms}: the action is done at once (posted, or pressed) but answered ms later — an action the helper finished
+//   before a `stop` reached it; the stop changes nothing then.
 //   A window at layer 24 or 25 is the menu bar strip (`menu_bar`); one at layer 101 is a menu its app has open, and a click there asks
 //   menuItemsAt {"x,y": {chain: [item, …submenus, menu bar item?], menuBar?, menuBarIndex?} | null} about the item (null: unreadable;
 //   absent: an ordinary item; menuBar true: it hangs from a menu bar menu, whose index must then be known)
@@ -153,7 +157,8 @@ const DEFAULT_WINDOWS = [
 const BUILT_IN_NEVER = { exact: { 'app.muxcode': 'muxcode', 'com.apple.passwords': 'passwords', 'com.apple.systempreferences': 'systemSettings' },
   prefix: [['app.muxcode.', 'muxcode'], ['com.anthropic.', 'anthropic'], ['com.1password.', 'passwords']] };
 const lower = (x) => String(x ?? '').toLowerCase();
-const view = { overlays: [], stopBar: null, watching: null, watchKey: '', keyWatch: false, sent: new Set(), owner: false, ownerLast: undefined, patches: 0 };
+const view = { overlays: [], stopBar: null, watching: null, watchKey: '', keyWatch: false, sent: new Set(), owner: false, ownerLast: undefined, patches: 0,
+  inputGen: 0 };
 
 const displaysOf = (w) => (Array.isArray(w.displays) && w.displays.length ? w.displays : DEFAULT_DISPLAYS);
 const appsOf = (w) => (Array.isArray(w.apps) ? w.apps : DEFAULT_APPS).map((a) => ({
@@ -483,7 +488,8 @@ function answer(socket, state, frame) {
   // later request (a `stop`) is answered first. The world is read again when the answer is made.
   const delay = Number(w.delay?.[m]);
   if (delay > 0 && !frame.delayed) {
-    setTimeout(() => answer(socket, state, { ...frame, delayed: true }), delay);
+    const later = { ...frame, delayed: true, inputGen: view.inputGen };   // a `stop` before it is answered cuts an action short
+    setTimeout(() => answer(socket, state, later), delay);
     return;
   }
   if (w.oversizeOn === m) {
@@ -499,6 +505,14 @@ function answer(socket, state, frame) {
     for (const e of Array.isArray(after) ? after : []) socket.write(encode({ ev: e.ev, d: e.d ?? {} }));
   };
   const fail = (code, message) => socket.write(encode({ id, ok: false, e: { code, message } }));
+  // An action still waiting when a `stop` came (InputPoster.cancel, MenuActor.cancel): cut short, nothing posted or pressed.
+  if (frame.delayed && INPUT.has(m) && frame.inputGen !== view.inputGen) {
+    log({ event: 'cut', m });
+    return fail('stopped', 'Stopped: MuxCode told the helper to stop.');
+  }
+  /** The answer of an action already done: at once, or world.lateAnswer[m] ms later (a `stop` meanwhile changes nothing). */
+  const late = Number(w.lateAnswer?.[m]);
+  const done = (r) => (late > 0 ? setTimeout(() => ok(r), late) : ok(r));
   const features = Array.isArray(w.features) ? w.features : [...PHASE_A, ...VIEW, ...CLICK, ...MENU];
   const responsibleSelf = w.responsibleSelf === undefined ? true : w.responsibleSelf;
   const standalone = w.standalone !== false;
@@ -611,6 +625,7 @@ function answer(socket, state, frame) {
     case 'stop':
       view.watching = null;
       view.owner = false;
+      view.inputGen += 1;
       return ok();
     case 'hitTest':
       if (!isPoint(p)) return fail('bad_request', 'hitTest needs x and y, numbers in global points.');
@@ -655,7 +670,7 @@ function answer(socket, state, frame) {
           : { at: { x: p.x, y: p.y }, button: p.button ?? 'left', count: p.count ?? 1, mods: p.mods ?? [] };
       log({ event: 'posted', m, ...posted, expect: p.expect });
       const label = m === 'click' ? labelAt(w, p) : undefined;
-      return ok(label ? { label } : {});
+      return done(label ? { label } : {});
     }
     case 'menuList':
     case 'menuChoose': {
@@ -682,7 +697,10 @@ function answer(socket, state, frame) {
         ?? defaultMenus(running.name ?? running.bundleId);
       const walked = walkMenus(tree, path, action);
       if (!walked.ok) return socket.write(encode({ id, ok: false, e: { code: walked.code, message: walked.message, ...(walked.data ? { data: walked.data } : {}) } }));
-      if (action === 'choose') log({ event: 'pressed', m, path: walked.ok.path, expect });
+      if (action === 'choose') {
+        log({ event: 'pressed', m, path: walked.ok.path, expect });
+        return done(walked.ok);
+      }
       return ok(walked.ok);
     }
     case 'screenshot': {
@@ -794,10 +812,11 @@ const server = net.createServer((socket) => {
     clearInterval(poll);
     if (controller !== socket) return;
     controller = null;
-    // The dead-man switch: nothing watched survives the controller.
+    // The dead-man switch: nothing watched survives the controller, and no action waiting goes.
     view.watching = null;
     view.keyWatch = false;
     view.owner = false;
+    view.inputGen += 1;
     log({ event: 'disconnect' });
     armIdle();
   });
