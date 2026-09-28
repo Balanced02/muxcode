@@ -289,7 +289,7 @@ describe('computer control end to end (ComputerService over the fake helper)', (
     setScenario(H.defaultProfile.dir, 'computer');
     await H.sm.send(conv.id, 'Look at the report');
     const card = await H.waitFor(() => H.state(conv.id)?.pendingPermissions.find((p) => p.computer), 'the card');
-    expect(card.computer).toMatchObject({ app: { bundleId: 'com.apple.Preview', name: 'Preview' }, asked: 'see', options: ['see'], reason: 'To read the chart in the report you have open.' });
+    expect(card.computer).toMatchObject({ app: { bundleId: 'com.apple.Preview', name: 'Preview' }, asked: 'see', options: ['see', 'click'], reason: 'To read the chart in the report you have open.' });
     await H.sm.respondPermission(conv.id, card.requestId, { behavior: 'allow', updatedPermissions: [(card.suggestions as unknown[])[0]] });
     await turnDone(conv.id);
     const tools = ofKind(H.items(conv.id), 'tool_use');

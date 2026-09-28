@@ -1210,7 +1210,7 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
   });
 });
 
-describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the channel, the guard, the IPC)', () => {
+describe('ARCHITECTURE §5.21 computer control (Phases A, B and C: the helper, the channel, the guard, the IPC, clicking)', () => {
   it('matches', () => {
     type C = typeof SharedComputer;
     expectTypeOf<C['COMPUTER_MCP_SERVER']>().toEqualTypeOf<'muxcode-computer'>();
@@ -1230,8 +1230,10 @@ describe('ARCHITECTURE §5.21 computer control (Phases A and B: the helper, the 
       helper: { phase: 'off' | 'starting' | 'ready' | 'error'; version?: string; build?: 'release' | 'dev'; fake?: boolean; error?: string; peerRefusals?: number; bytes?: number;
         location?: string; install?: 'missing' | 'current' | 'stale' | 'foreign' | 'blocked' };
       screenRecording: 'granted' | 'denied' | 'unknown'; accessibility: 'granted' | 'denied' | 'unknown';
+      postEvents?: 'granted' | 'denied' | 'unknown'; click?: 'ready' | 'accessibility' | 'helper' | 'fuses';
       muxcodeHolds: { screen: boolean; accessibility: boolean }; fuses: 'open' | 'closed' | 'unknown';
       lock?: { conversationId: string; since: number } }>();
+    expectTypeOf<SharedComputer.ComputerClickReadiness>().toEqualTypeOf<'ready' | 'accessibility' | 'helper' | 'fuses'>();
     // The wire (schema v1).
     expectTypeOf<typeof HelperWire.HELPER_PROTOCOL>().toEqualTypeOf<1>();
     expectTypeOf<HelperWire.HelloResult>().toEqualTypeOf<{ protocol: number; helperVersion: string; build: 'release' | 'dev'; pid: number;

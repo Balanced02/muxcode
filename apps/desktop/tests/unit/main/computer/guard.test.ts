@@ -1,18 +1,24 @@
 // The guard's decision table (ARCHITECTURE §5.21, plan §5.3, the owner's decisions of 2026-09-26): every row names the answer it expects,
-// and every rule and rail has a row that shows it refusing. Pure: no helper, no session.
+// and every rule and rail has a row that shows it refusing. Pure: no helper, no session. Phase C (click) adds the input tools' readiness
+// (a helper that clicks, a packaged build's own fuses, the helper's Accessibility), the point's target (judgePoint), the rate and the
+// click level.
 import { describe, expect, it } from 'vitest';
-import { appKey, type AppRef, type ComputerGrant, type ComputerLevel, type ComputerRule } from '@shared/computer';
+import { appKey, type AppRef, type ComputerGrant, type ComputerLevel, type ComputerRule, type FuseState } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import {
-  MAX_LEVEL, checkCall, decideAccess, decideUse, needsLock, offeredLevels, type AppFacts, type FeatureFacts, type TargetApp,
+  INPUTS_PER_SECOND, MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, isInputTool, judgePoint, judgePoints,
+  needsLock, offeredLevels, withinRate, type AppFacts, type FeatureFacts, type TargetApp,
 } from '../../../../src/main/computer/guard';
 import {
-  COMPUTER_OFF, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_SCREEN_RECORDING, NOT_SET_UP, PLAN_MODE, appBackground, appNever,
-  ceilingReached, levelNotAvailable, levelTooLow, notAllowed,
+  COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_ACCESSIBILITY, NO_SCREEN_RECORDING, NOT_SET_UP, NOTHING_THERE,
+  OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever, ceilingReached, covered, dragAcross,
+  levelNotAvailable, levelTooLow, notAllowed,
 } from '../../../../src/main/computer/messages';
+import type { HelperHit } from '../../../../src/main/computer/wire';
 
 const FEATURES: FeatureFacts = {
   enabled: true, setupDone: true, helperReady: true, helperCurrent: true, screenRecording: 'granted', mode: 'default', conversationId: 'c1',
+  helperClicks: true, fusesAllowInput: true, accessibility: 'granted', postEvents: 'granted',
 };
 const app = (bundleId: string, name: string, o: { teamId?: string | null; category?: string | null; signed?: boolean } = {}): TargetApp => ({
   ref: { bundleId, teamId: o.teamId === undefined ? null : o.teamId, name }, category: o.category ?? null, signed: o.signed ?? true,
@@ -50,6 +56,23 @@ describe('steps 1–3: feature, mode, lock', () => {
     ['another session holds the lock: clicking waits', { lockHolder: 'c2' }, 'click', LOCK_HELD],
     ['another session holds the lock: typing waits', { lockHolder: 'c2' }, 'type_text', LOCK_HELD],
     ['this session holds the lock', { lockHolder: 'c1' }, 'click', undefined],
+    // Phase C: what only acting needs, in the order the owner can fix it.
+    ['a helper without the click methods cannot click', { helperClicks: false }, 'click', HELPER_TOO_OLD],
+    ['a helper without the click methods still looks', { helperClicks: false }, 'screenshot', undefined],
+    ['a packaged build whose fuses are open never clicks (owner decision 3)', { fusesAllowInput: false }, 'drag', FUSES_OPEN],
+    ['a packaged build whose fuses are open still looks', { fusesAllowInput: false }, 'screenshot', undefined],
+    ['an old helper is named before the fuses', { helperClicks: false, fusesAllowInput: false }, 'click', HELPER_TOO_OLD],
+    ['the fuses are named before Accessibility (granting it would not help)', { fusesAllowInput: false, accessibility: 'denied' }, 'click', FUSES_OPEN],
+    ['no Accessibility for the helper: clicking is refused', { accessibility: 'denied' }, 'click', NO_ACCESSIBILITY],
+    ['Accessibility not read yet counts as not granted', { accessibility: 'unknown' }, 'scroll', NO_ACCESSIBILITY],
+    ['macOS does not let the helper post events', { postEvents: 'denied' }, 'double_click', NO_ACCESSIBILITY],
+    ['a helper that does not report postEvents is judged by Accessibility', { postEvents: undefined }, 'click', undefined],
+    ['no Accessibility: screenshots still work (setup never needs it)', { accessibility: 'denied' }, 'screenshot', undefined],
+    ['no Screen Recording: clicking is refused too (it acts on a screenshot)', { screenRecording: 'denied' }, 'drag', NO_SCREEN_RECORDING],
+    ['plan mode is said before Accessibility', { mode: 'plan', accessibility: 'denied' }, 'click', PLAN_MODE],
+    ['the lock is looked at last', { lockHolder: 'c2', accessibility: 'denied' }, 'click', NO_ACCESSIBILITY],
+    ['another session holds the lock: scrolling waits', { lockHolder: 'c2' }, 'scroll', LOCK_HELD],
+    ['another session holds the lock: dragging waits', { lockHolder: 'c2' }, 'drag', LOCK_HELD],
   ];
   for (const [what, patch, tool, want, asked] of rows) {
     it(what, () => {
@@ -60,6 +83,45 @@ describe('steps 1–3: feature, mode, lock', () => {
   it('only click and type take the lock (owner decision 5)', () => {
     expect(['list_apps', 'list_windows', 'request_access', 'screenshot', 'wait', 'open_app'].filter((t) => needsLock(t as never))).toEqual([]);
     expect(['click', 'double_click', 'drag', 'scroll', 'type_text', 'press_keys'].every((t) => needsLock(t as never))).toBe(true);
+    expect(isInputTool('click')).toBe(true);
+    expect(isInputTool('screenshot')).toBe(false);
+  });
+});
+
+describe('Phase C rails: the fuses, readiness, the rate', () => {
+  it('a packaged MuxCode clicks only while its own fuses read closed and the helper does not read them open; unpackaged, always', () => {
+    const rows: [boolean, FuseState | undefined, FuseState | undefined, boolean][] = [
+      [false, 'open', 'open', true],            // dev and E2E: the stock Electron is open by design
+      [false, undefined, undefined, true],
+      [true, 'closed', 'closed', true],
+      [true, 'closed', undefined, true],        // the helper has not said
+      [true, 'closed', 'unknown', true],
+      [true, 'open', 'closed', false],          // main's own reading is the belt
+      [true, 'unknown', 'closed', false],       // fails closed
+      [true, undefined, 'closed', false],       // not read yet
+      [true, 'closed', 'open', false],          // and the helper's the braces
+    ];
+    for (const [packaged, own, helper, want] of rows) expect([packaged, own, helper, fusesAllowInput(packaged, own, helper)]).toEqual([packaged, own, helper, want]);
+  });
+
+  it('says what stands in the way of clicking, first thing first', () => {
+    const ok = { helperClicks: true, fusesAllowInput: true, accessibility: 'granted' as const, postEvents: 'granted' as const };
+    expect(clickReadiness(ok)).toBe('ready');
+    expect(clickReadiness({ ...ok, postEvents: undefined })).toBe('ready');
+    expect(clickReadiness({ ...ok, postEvents: 'denied' })).toBe('accessibility');
+    expect(clickReadiness({ ...ok, accessibility: 'denied' })).toBe('accessibility');
+    expect(clickReadiness({ ...ok, fusesAllowInput: false, accessibility: 'denied' })).toBe('fuses');
+    expect(clickReadiness({ ...ok, helperClicks: false, fusesAllowInput: false })).toBe('helper');
+  });
+
+  it(`lets at most ${INPUTS_PER_SECOND} actions go in any second`, () => {
+    expect(INPUTS_PER_SECOND).toBe(8);
+    const at = (n: number, t: number) => Array.from({ length: n }, () => t);
+    expect(withinRate(at(7, 10_000), 10_500)).toBe(true);
+    expect(withinRate(at(8, 10_000), 10_500)).toBe(false);
+    expect(withinRate(at(8, 10_000), 10_999)).toBe(false);
+    expect(withinRate(at(8, 10_000), 11_000)).toBe(true);    // a second later they no longer count
+    expect(withinRate([...at(4, 9_000), ...at(7, 10_000)], 10_100)).toBe(true);
   });
 });
 
@@ -107,7 +169,27 @@ describe('steps 4–6: never, ceiling, grant (a tool using an app)', () => {
       facts({ ...FIGMA, regular: false }, { mode: 'bypassPermissions', rule: allow(FIGMA.ref, 'see') }), appBackground('Figma')],
     ['an app whose Dock presence is unknown is not refused for it', { ...PREVIEW, regular: null }, 'see',
       facts({ ...PREVIEW, regular: null }, { mode: 'bypassPermissions' }), { ok: true, level: 'see', by: 'bypass' }],
-    ['clicking is not in this version', PREVIEW, 'click', facts(PREVIEW, { grants: [grant(PREVIEW, 'see')] }), levelNotAvailable('click')],
+    ['typing is not in this version', PREVIEW, 'type', facts(PREVIEW, { grants: [grant(PREVIEW, 'click')] }), levelNotAvailable('type')],
+    // Phase C: a tool that clicks needs `click` of the app on top.
+    ['clicking needs click: a see grant is too low', PREVIEW, 'click', facts(PREVIEW, { grants: [grant(PREVIEW, 'see')] }),
+      levelTooLow('Preview', 'see', 'screenshot', 'click')],
+    ['a click grant covers it', PREVIEW, 'click', facts(PREVIEW, { grants: [grant(PREVIEW, 'click')] }), { ok: true, level: 'click', by: 'session' }],
+    ['a rule at click covers it (recorded by the rule)', FIGMA, 'click', facts(FIGMA, { rule: allow(FIGMA.ref, 'click') }), { ok: true, level: 'click', by: 'rule' }],
+    ['a rule at full control covers it, at the most this version acts', FIGMA, 'click', facts(FIGMA, { rule: allow(FIGMA.ref, 'type') }),
+      { ok: true, level: 'click', by: 'rule' }],
+    ['a rule at see does not', FIGMA, 'click', facts(FIGMA, { rule: allow(FIGMA.ref, 'see') }), notAllowed('Figma')],
+    ['bypass mode grants click', PREVIEW, 'click', facts(PREVIEW, { mode: 'bypassPermissions' }), { ok: true, level: 'click', by: 'bypass' }],
+    ['a browser seen by the owner is not clicked by default (its default ceiling)', SAFARI, 'click', facts(SAFARI, { grants: [grant(SAFARI, 'see')] }),
+      levelTooLow('Safari', 'see', 'screenshot', 'click')],
+    ["the owner's rule lifts a browser's default ceiling (owner decision 1)", SAFARI, 'click', facts(SAFARI, { rule: allow(SAFARI.ref, 'click') }),
+      { ok: true, level: 'click', by: 'rule' }],
+    ['bypass mode lifts it too (owner decision 1)', SAFARI, 'click', facts(SAFARI, { mode: 'bypassPermissions' }), { ok: true, level: 'click', by: 'bypass' }],
+    ['a terminal clicked with a click grant', TERMINAL, 'click', facts(TERMINAL, { grants: [grant(TERMINAL, 'click')] }), { ok: true, level: 'click', by: 'session' }],
+    ['never: no click in a password manager, in bypass mode and with a rule', app('com.1password.1password', '1Password', { teamId: 'T3AM000004' }), 'click',
+      facts(app('com.1password.1password', '1Password', { teamId: 'T3AM000004' }), { mode: 'bypassPermissions', rule: allow(app('com.1password.1password', '1Password', { teamId: 'T3AM000004' }).ref, 'click') }),
+      appNever('1Password', 'passwords')],
+    ['a finance app may be clicked with a click grant (a warning, not a refusal: owner decision 2)', TRADER, 'click',
+      facts(TRADER, { grants: [grant(TRADER, 'click')] }), { ok: true, level: 'click', by: 'session' }],
     ['finance apps are not never-listed (owner decision 2)', TRADER, 'see', facts(TRADER, { grants: [grant(TRADER, 'see')] }), { ok: true, level: 'see', by: 'session' }],
   ];
   for (const [what, a, need, f, want] of rows) {
@@ -119,7 +201,6 @@ describe('steps 4–6: never, ceiling, grant (a tool using an app)', () => {
   }
 
   it('a lower grant says what is missing', () => {
-    // Only reachable once click exists; the wording is pinned now.
     expect(levelTooLow('Figma', 'see', 'click', 'click')).toBe('Figma is allowed for seeing in this session; click needs click. Call request_access to ask for more.');
   });
 });
@@ -135,13 +216,24 @@ describe('request_access', () => {
   it('a rule answers without a card; bypass too; an unsigned app always gets the card', () => {
     expect(decideAccess('see', facts(FIGMA, { rule: allow(FIGMA.ref, 'see') }))).toMatchObject({ kind: 'grant', by: 'rule', level: 'see' });
     expect(decideAccess('see', facts(PREVIEW, { mode: 'bypassPermissions' }))).toMatchObject({ kind: 'grant', by: 'bypass', level: 'see' });
-    expect(decideAccess('see', facts(UNSIGNED, { mode: 'bypassPermissions', rule: allow(UNSIGNED.ref, 'see') }))).toMatchObject({ kind: 'ask', options: ['see'] });
+    expect(decideAccess('see', facts(UNSIGNED, { mode: 'bypassPermissions', rule: allow(UNSIGNED.ref, 'see') }))).toMatchObject({ kind: 'ask', options: ['see', 'click'] });
   });
-  it('otherwise the card, offering up to the default ceiling and no further than this version acts', () => {
-    expect(decideAccess('see', facts(PREVIEW))).toMatchObject({ kind: 'ask', asked: 'see', options: ['see'] });
+  it('otherwise the card, offering up to the default ceiling and no further than this version acts (click, Phase C)', () => {
+    expect(MAX_LEVEL).toBe('click');
+    expect(decideAccess('see', facts(PREVIEW))).toMatchObject({ kind: 'ask', asked: 'see', options: ['see', 'click'] });
+    expect(decideAccess('click', facts(PREVIEW))).toMatchObject({ kind: 'ask', asked: 'click', options: ['see', 'click'] });
+    expect(decideAccess('click', facts(TERMINAL))).toMatchObject({ kind: 'ask', options: ['see', 'click'], policy: { ceiling: { level: 'click' }, warning: 'shell' } });
     expect(decideAccess('see', facts(SAFARI))).toMatchObject({ kind: 'ask', options: ['see'], policy: { ceiling: { level: 'see', category: 'browser' } } });
-    expect(offeredLevels({})).toEqual([MAX_LEVEL]);
+    expect(offeredLevels({})).toEqual(['see', 'click']);
     expect(offeredLevels({ ceiling: { level: 'see', category: 'browser' } })).toEqual(['see']);
+    expect(offeredLevels({ ceiling: { level: 'click', category: 'terminal' } })).toEqual(['see', 'click']);
+  });
+  it('asking to click a browser is the default ceiling; a rule or bypass mode grants it without a card (owner decision 1)', () => {
+    expect(decideAccess('click', facts(SAFARI))).toMatchObject({ ok: false, code: 'CEILING', text: ceilingReached('Safari', { level: 'see', category: 'browser' }) });
+    expect(decideAccess('click', facts(SAFARI, { rule: allow(SAFARI.ref, 'click') }))).toMatchObject({ kind: 'grant', by: 'rule', level: 'click' });
+    expect(decideAccess('click', facts(SAFARI, { mode: 'bypassPermissions' }))).toMatchObject({ kind: 'grant', by: 'bypass', level: 'click' });
+    expect(decideAccess('click', facts(PREVIEW, { grants: [grant(PREVIEW, 'see')] }))).toMatchObject({ kind: 'ask', asked: 'click' });
+    expect(decideAccess('see', facts(PREVIEW, { grants: [grant(PREVIEW, 'click')] }))).toMatchObject({ kind: 'already', level: 'click' });
   });
   it('the never list refuses before any card', () => {
     const vault = app('com.bitwarden.desktop', 'Bitwarden', { teamId: 'T3AM000006' });
@@ -154,5 +246,64 @@ describe('request_access', () => {
     expect(ceilingReached('Safari', { level: 'see', category: 'browser' })).toBe(
       'Safari is a browser, so a request can let Claude at most see it. The user can allow more with a rule in Settings › Computer control. '
       + 'For web pages use the agent browser if this session has one.');
+  });
+});
+
+describe('step 4: the point an input tool acts at (judgePoint)', () => {
+  const SHOT = {
+    windows: [
+      { id: 202, bundleId: 'com.apple.Notes', frame: { x: 700, y: 200, w: 600, h: 500 } },
+      { id: 201, bundleId: 'com.apple.Preview', frame: { x: 120, y: 90, w: 900, h: 640 } },
+    ],
+  };
+  const NAMES: Record<string, string> = { 'com.apple.preview': 'Preview', 'com.apple.notes': 'Notes' };
+  const nameOf = (b: string) => NAMES[b.toLowerCase()];
+  const win = (id: number, bundleId: string | null, name: string | null, frame = { x: 120, y: 90, w: 900, h: 640 }, pid = 4102) =>
+    ({ id, pid, bundleId, name, frame, layer: 0 });
+  const hit = (o: Partial<HelperHit>): HelperHit => ({ kind: 'window', displayId: 1, window: null, muxcode: false, never: null, ...o });
+  const AT = { x: 300, y: 200 };   // Preview in the picture
+  const rows: [string, HelperHit, { x: number; y: number }, { code: string; text: string; isError: boolean } | { pid: number; bundleId: string; windowId: number }][] = [
+    ['the window the picture showed, where it showed it: its owner is the target', hit({ window: win(201, 'com.apple.Preview', 'Preview') }), AT,
+      { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 }],
+    ['on no display now', hit({ kind: 'offDisplay', displayId: null }), AT, { code: 'OFF_DISPLAY', text: OFF_DISPLAY, isError: false }],
+    ["on MuxCode's Stop pill", hit({ kind: 'stopBar' }), AT, { code: 'OVER_STOP_BAR', text: OVER_STOP_BAR, isError: false }],
+    ['only the desktop where the picture showed a window: it is old', hit({ kind: 'none' }), AT, { code: 'STALE_SHOT', text: STALE_SHOT, isError: false }],
+    ['only the desktop where the picture showed nothing either', hit({ kind: 'none' }), { x: 50, y: 900 }, { code: 'NOTHING_THERE', text: NOTHING_THERE, isError: false }],
+    ["MuxCode's own window on top", hit({ window: win(900, 'app.muxcode', 'MuxCode', undefined, 90), muxcode: true, never: 'muxcode' }), AT,
+      { code: 'COVERED', text: covered('MuxCode', 'Preview'), isError: false }],
+    ["MuxCode's window in dev, whose process is the stock Electron: still named MuxCode", hit({ window: win(901, 'com.github.Electron', 'Electron', undefined, 91), muxcode: true }),
+      AT, { code: 'COVERED', text: covered('MuxCode', 'Preview'), isError: false }],
+    ['a window the picture showed that the helper now reads as never-listed is never a target', hit({ window: win(201, 'com.apple.Preview', 'Preview'), never: 'passwords' }),
+      AT, { code: 'COVERED', text: covered('Preview'), isError: false }],
+    ['the menu bar (no app: the hit test fails closed on it)', hit({ window: win(7, null, null, { x: 0, y: 0, w: 1512, h: 30 }, 390), never: "inside an app the helper can't identify" }),
+      AT, { code: 'COVERED', text: SYSTEM_ON_TOP, isError: false }],
+    ["another app's window on top", hit({ window: win(310, 'com.apple.TextEdit', 'TextEdit', { x: 250, y: 150, w: 200, h: 200 }, 4200) }), AT,
+      { code: 'COVERED', text: covered('TextEdit', 'Preview'), isError: false }],
+    ['a never-listed app on top is named, never targeted', hit({ window: win(311, 'com.1password.1password', '1Password', { x: 250, y: 150, w: 200, h: 200 }, 4300), never: 'passwords' }),
+      AT, { code: 'COVERED', text: covered('1Password', 'Preview'), isError: false }],
+    ['a window of the same app the picture did not show (a sheet, a menu): the picture is old', hit({ window: win(205, 'com.apple.Preview', 'Preview', { x: 200, y: 150, w: 300, h: 200 }) }),
+      AT, { code: 'STALE_SHOT', text: STALE_SHOT, isError: false }],
+    ['the window moved since the picture', hit({ window: win(201, 'com.apple.Preview', 'Preview', { x: 130, y: 90, w: 900, h: 640 }) }), AT,
+      { code: 'STALE_SHOT', text: STALE_SHOT, isError: false }],
+    ['within half a point it has not moved', hit({ window: win(201, 'com.apple.Preview', 'Preview', { x: 120.4, y: 90, w: 900, h: 640 }) }), AT,
+      { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 }],
+    ['a point the picture showed black (no allowed app there), another app on top', hit({ window: win(320, 'com.apple.TextEdit', 'TextEdit', { x: 0, y: 800, w: 400, h: 150 }, 4200) }),
+      { x: 50, y: 900 }, { code: 'COVERED', text: covered('TextEdit'), isError: false }],
+  ];
+  for (const [what, h, at, want] of rows) {
+    it(what, () => {
+      const got = judgePoint(h, SHOT, at, nameOf);
+      if ('pid' in want) expect(got).toEqual({ ok: true, target: want });
+      else expect(got).toEqual({ ok: false, ...want });
+    });
+  }
+
+  it('a drag starts and ends in one app; both ends are judged', () => {
+    const preview = hit({ window: win(201, 'com.apple.Preview', 'Preview') });
+    const notes = hit({ window: win(202, 'com.apple.Notes', 'Notes', { x: 700, y: 200, w: 600, h: 500 }, 4103) });
+    expect(judgePoints([preview, preview], SHOT, [AT, { x: 500, y: 600 }], nameOf)).toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 } });
+    expect(judgePoints([preview, notes], SHOT, [AT, { x: 900, y: 300 }], nameOf))
+      .toEqual({ ok: false, code: 'DRAG_ACROSS', text: dragAcross('Preview', 'Notes'), isError: false });
+    expect(judgePoints([preview, hit({ kind: 'stopBar' })], SHOT, [AT, { x: 1400, y: 900 }], nameOf)).toMatchObject({ ok: false, code: 'OVER_STOP_BAR' });
   });
 });

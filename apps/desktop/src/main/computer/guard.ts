@@ -3,34 +3,45 @@
 // (tests/unit/main/computer/guard.test.ts). ComputerService.call runs it and acts on the answer.
 //
 // Order matters; the first failure is the answer:
-//   1. feature   computer control on, set up, the helper ready and new enough, Screen Recording for the screen tools
+//   1. feature   computer control on, set up, the helper ready and new enough, Screen Recording for the screen tools; for the input
+//                tools (Phase C) also a helper that can click, a packaged MuxCode's own fuses closed (owner decision 3's belt and
+//                braces, beside the release helper's own refusal), Screen Recording and the helper's Accessibility
 //   2. mode      plan mode allows looking only
 //   3. lock      click and type need the one-session lock (viewing never holds it, owner decision 5)
-//   4. never     a never-listed app — or one inside a never-listed app's bundle — is refused at every mode, rule and grant, and no
+//   4. target    an input tool's point(s): read against the latest screenshot, the picture still standing, and what the helper finds on
+//                top there now — the target app is whoever owns that window, which must be one the screenshot showed (judgePoint)
+//   5. never     a never-listed app — or one inside a never-listed app's bundle — is refused at every mode, rule and grant, and no
 //                card is ever shown for it; so is an app with no Dock presence (a menu bar extra, an agent, a prompt host:
 //                LSUIElement, LSBackgroundOnly, running as an accessory)
-//   5. ceiling   the DEFAULT ceiling (browsers see, terminals/IDEs click) caps a card and a session without a rule or bypass mode; a
+//   6. ceiling   the DEFAULT ceiling (browsers see, terminals/IDEs click) caps a card and a session without a rule or bypass mode; a
 //                standing rule or bypass mode lifts it (owner decision 1)
-//   6. grant     the session's grant, else a standing rule, else bypass mode, else NOT_ALLOWED / LEVEL_TOO_LOW (or the card, for
+//   7. grant     the session's grant, else a standing rule, else bypass mode, else NOT_ALLOWED / LEVEL_TOO_LOW (or the card, for
 //                request_access). A grant bypass mode gave counts only while the session is in bypass mode, and one a rule gave only
 //                while that rule still allows as much (liveGrant): neither outlives what gave it (security review)
-// The owner-activity pause and the input rails (password fields, secure input, system combos) are the click/type phases' (C, D).
+// Then ComputerService takes the lock, holds the action while the owner uses the Mac (hold.ts), and at most INPUTS_PER_SECOND actions a
+// second go (withinRate). The keyboard rails (password fields, secure input, system combos) are Phase D's.
 
 import {
   COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, appKey, appPolicy, levelAtLeast,
-  type AppPolicy, type AppRef, type ComputerGrant, type ComputerLevel, type ComputerRule, type ComputerToolName, type NeverReason,
+  type AppPolicy, type AppRef, type ComputerClickReadiness, type ComputerGrant, type ComputerLevel, type ComputerRule, type ComputerToolName,
+  type FuseState, type NeverReason, type TccState,
 } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
+import { sameFrame, shotWindowAt, type ShotGeometry } from './geometry';
 import {
-  COMPUTER_OFF, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_SCREEN_RECORDING, NOT_SET_UP, PLAN_MODE, appBackground, appNever, ceilingReached,
+  COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_ACCESSIBILITY, NO_SCREEN_RECORDING, NOT_SET_UP, NOTHING_THERE,
+  OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever, ceilingReached, covered, dragAcross,
   levelNotAvailable, levelTooLow, notAllowed,
 } from './messages';
+import type { HelperHit, Pt } from './wire';
 
 /**
- * The most any grant reaches in this version: view only. Click (Phase C) and type (Phase D) come next, and never while
- * `ComputerState.fuses` is open (owner decision 3; a packaged build closes them, build/fuses.cjs).
+ * The most any grant reaches in this version: click (Phase C). Typing and keys (Phase D) come next. A packaged MuxCode clicks only while
+ * its own fuses read closed (owner decision 3: build/fuses.cjs closes them; `fusesAllowInput` below).
  */
-export const MAX_LEVEL: ComputerLevel = 'see';
+export const MAX_LEVEL: ComputerLevel = 'click';
+/** At most this many input actions (click, double_click, drag, scroll) a second per session (the owner's rail). */
+export const INPUTS_PER_SECOND = 8;
 
 export const minLevel = (a: ComputerLevel, b: ComputerLevel): ComputerLevel =>
   COMPUTER_LEVELS[Math.min(COMPUTER_LEVELS.indexOf(a), COMPUTER_LEVELS.indexOf(b))]!;
@@ -47,14 +58,21 @@ export function needsLock(tool: ComputerToolName): boolean {
   return need === 'click' || need === 'type';
 }
 
-/** Tools that read the screen, and so need the helper's Screen Recording grant. */
+/** The tools that act on the Mac (click and type levels): the lock, the owner's rail, the rate and the input readiness apply. */
+export const isInputTool = needsLock;
+
+/** Tools that read the screen, and so need the helper's Screen Recording grant (the input tools too: they act on a screenshot). */
 export const SCREEN_TOOLS: ReadonlySet<ComputerToolName> = new Set(['screenshot']);
 
 export type GuardRefusal = { ok: false; code: GuardCode; text: string; isError: boolean; never?: NeverReason };
 export type GuardCode = 'COMPUTER_OFF' | 'NOT_SET_UP' | 'HELPER_UNAVAILABLE' | 'HELPER_TOO_OLD' | 'NO_SCREEN_RECORDING' | 'PLAN_MODE'
-  | 'LOCK_HELD' | 'APP_NEVER' | 'APP_BACKGROUND' | 'CEILING' | 'LEVEL_NOT_AVAILABLE' | 'NOT_ALLOWED' | 'LEVEL_TOO_LOW';
+  | 'LOCK_HELD' | 'APP_NEVER' | 'APP_BACKGROUND' | 'CEILING' | 'LEVEL_NOT_AVAILABLE' | 'NOT_ALLOWED' | 'LEVEL_TOO_LOW'
+  // Phase C
+  | 'NO_ACCESSIBILITY' | 'FUSES_OPEN' | 'OFF_DISPLAY' | 'OVER_STOP_BAR' | 'NOTHING_THERE' | 'COVERED' | 'STALE_SHOT' | 'DRAG_ACROSS';
 
 const refuse = (code: GuardCode, text: string, extra: Partial<GuardRefusal> = {}): GuardRefusal => ({ ok: false, code, text, isError: true, ...extra });
+/** The "Not done:" family: a normal result, not an error (the model was right to try; the screen changed under it). */
+const notDone = (code: GuardCode, text: string): GuardRefusal => ({ ok: false, code, text, isError: false });
 
 // ---------------------------------------------------------------------------------------------- 1–3: before any app is named
 
@@ -64,11 +82,43 @@ export interface FeatureFacts {
   helperReady: boolean;
   /** The helper answers every VIEW_FEATURES method. */
   helperCurrent: boolean;
-  screenRecording: 'granted' | 'denied' | 'unknown';
+  screenRecording: TccState;
   mode: PermissionMode;
   /** The session the call is from, and the lock's holder (a click/type session), if any. */
   conversationId: string;
   lockHolder?: string;
+  // ---- Phase C: what the input tools need beyond looking (clickReadiness)
+  /** The helper answers every CLICK_FEATURES method. */
+  helperClicks: boolean;
+  /** fusesAllowInput(): a packaged MuxCode's own fuses read closed (always true unpackaged). */
+  fusesAllowInput: boolean;
+  /** The helper's Accessibility, and whether macOS lets it post events (undefined: a helper that doesn't say). */
+  accessibility: TccState;
+  postEvents: TccState | undefined;
+}
+
+/**
+ * Owner decision 3's belt and braces, beside the release helper's own refusal: a PACKAGED MuxCode clicks only while its own reading of
+ * the Electron fuses it runs is `closed` (fuses.ts ownFusesReader: RunAsNode, NODE_OPTIONS and --inspect all off) and the helper's reading
+ * of it is not `open`. Unknown counts as open: this fails closed. Unpackaged (dev, E2E) the stock Electron's fuses are open by design and
+ * nothing here applies; the dev helper does not ask either.
+ */
+export function fusesAllowInput(packaged: boolean, own: FuseState | undefined, helper: FuseState | undefined): boolean {
+  if (!packaged) return true;
+  return own === 'closed' && helper !== 'open';
+}
+
+/** Whether a session could click now, or the first thing in the way (ComputerState.click; the guard's step 1 for input tools). */
+export function clickReadiness(f: Pick<FeatureFacts, 'helperClicks' | 'fusesAllowInput' | 'accessibility' | 'postEvents'>): ComputerClickReadiness {
+  if (!f.helperClicks) return 'helper';
+  if (!f.fusesAllowInput) return 'fuses';
+  if (f.accessibility !== 'granted' || f.postEvents === 'denied') return 'accessibility';
+  return 'ready';
+}
+
+/** At most `max` actions in any `windowMs`: whether one more may go now, given when the recent ones went. */
+export function withinRate(times: readonly number[], now: number, max: number = INPUTS_PER_SECOND, windowMs = 1_000): boolean {
+  return times.filter((t) => now - t < windowMs && t <= now).length < max;
 }
 
 /** Steps 1–3. `asked` is request_access's level (plan mode lets a session ask to see, nothing more). */
@@ -83,11 +133,74 @@ export function checkCall(tool: ComputerToolName, f: FeatureFacts, asked?: Compu
     const looking = tool === 'request_access' ? asked === 'see' : need === null || need === 'see';
     if (!looking || tool === 'open_app') return refuse('PLAN_MODE', PLAN_MODE);
   }
-  if (needsLock(tool) && f.lockHolder !== undefined && f.lockHolder !== f.conversationId) return refuse('LOCK_HELD', LOCK_HELD);
+  if (isInputTool(tool)) {
+    // What only acting needs, in the order the owner can fix it: a helper that clicks, this build's fuses, then the helper's grants.
+    const ready = clickReadiness(f);
+    if (ready === 'helper') return refuse('HELPER_TOO_OLD', HELPER_TOO_OLD);
+    if (ready === 'fuses') return refuse('FUSES_OPEN', FUSES_OPEN);
+    if (f.screenRecording !== 'granted') return refuse('NO_SCREEN_RECORDING', NO_SCREEN_RECORDING);
+    if (ready === 'accessibility') return refuse('NO_ACCESSIBILITY', NO_ACCESSIBILITY);
+    if (f.lockHolder !== undefined && f.lockHolder !== f.conversationId) return refuse('LOCK_HELD', LOCK_HELD);
+  }
   return undefined;
 }
 
-// ---------------------------------------------------------------------------------------------- 4–6: an app
+// ---------------------------------------------------------------------------------------------- 4: the point an input tool acts at
+
+/** What an input tool acts on at a point: the owner of the window on top there, which the latest screenshot showed. */
+export interface InputTarget { pid: number; bundleId: string; windowId: number }
+
+/**
+ * Step 4 for one point: what the helper's hit test finds on top there NOW, read against the latest screenshot. The target app is whoever
+ * owns that window — the tool's arguments never name an app — and the window must be one the picture showed, where it showed it. The
+ * menu bar, notifications and any other window without an app (the hit test counts them, failing closed) are never a target.
+ * `nameOf` names an app by bundle id for the model (the grants' names); the hit's own name is used for what covers the point.
+ */
+export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, at: Pt, nameOf: (bundleId: string) => string | undefined):
+  { ok: true; target: InputTarget } | GuardRefusal {
+  const seen = shotWindowAt(shot, at);
+  const seenApp = seen ? nameOf(seen.bundleId) ?? seen.bundleId : undefined;
+  if (hit.kind === 'offDisplay') return notDone('OFF_DISPLAY', OFF_DISPLAY);
+  if (hit.kind === 'stopBar') return notDone('OVER_STOP_BAR', OVER_STOP_BAR);
+  const w = hit.window;
+  // Only the desktop there: the picture showed a window at the point (it moved or closed), or the model aimed at nothing.
+  if (hit.kind === 'none' || !w) return seen ? notDone('STALE_SHOT', STALE_SHOT) : notDone('NOTHING_THERE', NOTHING_THERE);
+  // MuxCode's own window, named as MuxCode whatever its process calls itself (in dev it is the stock Electron's).
+  if (hit.muxcode) return notDone('COVERED', covered('MuxCode', seenApp));
+  if (!w.bundleId) return notDone('COVERED', SYSTEM_ON_TOP);
+  const bundleId = w.bundleId;
+  const same = (b: string) => b.toLowerCase() === bundleId.toLowerCase();
+  const name = w.name ?? nameOf(bundleId) ?? bundleId;
+  // A never-listed app's window is never a target, even one the picture showed (the helper reads its sealed list now).
+  if (hit.never) return notDone('COVERED', covered(name, seen && !same(seen.bundleId) ? seenApp : undefined));
+  const shown = shot.windows.find((s) => s.id === w.id);
+  if (shown && same(shown.bundleId)) {
+    if (!sameFrame(shown.frame, w.frame)) return notDone('STALE_SHOT', STALE_SHOT);
+    return { ok: true, target: { pid: w.pid, bundleId, windowId: w.id } };
+  }
+  // A window the picture didn't show, of an app it did (a new window, a sheet, a menu): the picture is old.
+  if (shot.windows.some((s) => same(s.bundleId))) return notDone('STALE_SHOT', STALE_SHOT);
+  return notDone('COVERED', covered(name, seenApp));
+}
+
+/** Step 4 for every point of a tool (a drag's two ends): each must pass, and all must be the same app's (the helper refuses the rest). */
+export function judgePoints(hits: readonly HelperHit[], shot: Pick<ShotGeometry, 'windows'>, at: readonly Pt[],
+  nameOf: (bundleId: string) => string | undefined): { ok: true; target: InputTarget } | GuardRefusal {
+  let first: InputTarget | undefined;
+  for (const [i, hit] of hits.entries()) {
+    const judged = judgePoint(hit, shot, at[i]!, nameOf);
+    if (!judged.ok) return judged;
+    if (!first) first = judged.target;
+    else if (judged.target.pid !== first.pid) {
+      const name = (t: InputTarget) => nameOf(t.bundleId) ?? t.bundleId;
+      return notDone('DRAG_ACROSS', dragAcross(name(first), name(judged.target)));
+    }
+  }
+  if (!first) return notDone('NOTHING_THERE', NOTHING_THERE);
+  return { ok: true, target: first };
+}
+
+// ---------------------------------------------------------------------------------------------- 5–7: an app
 
 /**
  * An app as the helper reports it, with what the guard needs to know about it. `regular` is false for an app with no Dock presence
@@ -111,7 +224,7 @@ export type GrantDecision =
   | { ok: true; level: ComputerLevel; by: ComputerGrant['by'] | 'session'; policy: AppPolicy }
   | GuardRefusal;
 
-/** Steps 4 and 5 for any use of an app: never, then (for a level a card would have to offer) the default ceiling. */
+/** Steps 5 and 6 for any use of an app: never, then (for a level a card would have to offer) the default ceiling. */
 export function checkApp(app: TargetApp, ownerNever: ReadonlySet<string>): { policy: AppPolicy } | GuardRefusal {
   // An app inside a never-listed app's bundle (a password manager's menu bar extra or login item) is never-listed with it (CC-SEC-1).
   const policy = appPolicy(app.ref.bundleId, app.category, ownerNever, app.enclosing);
@@ -145,7 +258,7 @@ function liveGrant(f: AppFacts): ComputerGrant | undefined {
 }
 
 /**
- * Steps 4–6 for a tool that needs `need` of the app. Passes on the session's grant, else on a standing rule (recorded as a grant by
+ * Steps 5–7 for a tool that needs `need` of the app. Passes on the session's grant, else on a standing rule (recorded as a grant by
  * 'rule'), else in bypass mode (recorded by 'bypass'); a rule and bypass mode both lift the default ceiling (owner decision 1).
  */
 export function decideUse(tool: string, need: ComputerLevel, f: AppFacts): GrantDecision {

@@ -4983,17 +4983,18 @@ headless phone the owner can run — as the device, on an injectable clock where
 
 ---
 
-### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phases A and B (view only), and the helper's side of C (click)
+### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phases A, B (view only) and C (click; main's core and the helper)
 
 **Phase A is the foundation** (the separate signed helper app that holds the macOS grants, the channel to it with mutual code-signature
 checks, the contracts, the build and signing, a fake helper). **Phase B is view only**: a session with computer control on may ask to
 *see* an app and take screenshots of the apps it was allowed, through the in-process `muxcode-computer` MCP server, MuxCode's own card,
 the guard, the overlay and Settings; nothing clicks or types (Phases C and D; owner decision 3 put the Electron fuses first, and a
-packaged build now closes them: "The Electron fuses", below). **The helper's side of Phase C is built** ("The helper's side of click",
-below): the helper can hit-test a point, read the element there, hash a patch of the screen, report the owner's activity, and click,
-drag and scroll — each refused without Accessibility before anything else is read, and checked again against the screen right before a
-single event is posted. Main's click tools, the owner-activity hold and its re-check, and the paused overlay are not built yet, so no
-session can click.
+packaged build now closes them: "The Electron fuses", below). **Phase C clicks** — the helper's side ("The helper's side of click",
+below: hit-testing a point, reading the element there, hashing a patch of the screen, reporting the owner's activity, and clicking,
+dragging and scrolling, each refused without Accessibility before anything else is read and checked again against the screen right
+before a single event is posted) and main's core ("Clicking: main's side", below: the `click`, `double_click`, `drag` and `scroll` tools
+at pixels of the latest screenshot, their guard rows, the owner-activity hold and its re-check, the paused state, "Grant Accessibility to
+the helper"). The renderer's side of C (the paused overlay's held marker, the card's Click option, the Accessibility buttons) is next.
 The plan is `designs/exports/computer-control-plan.md` (Direction B, with the owner's decisions of 2026-09-26 at its end, which override
 it); the contract changes Phase B made to it are in `designs/exports/computer-control-contract-changes.md`. The verified facts are TF 5.17.
 
@@ -5046,7 +5047,10 @@ apps/desktop/src/main/computer/
   inspectorWatch.ts       release only: a debugger opened in the running main switches computer control off for the run
   fuses.ts                MuxCode's own Electron fuses, read from the framework it runs (Settings' "Electron fuses" cell)
   ComputerService.ts      the policy engine: the SessionComputerHost, the tools, grants, Stop, the overlay's model, the IPC methods
-  guard.ts                pure: the per-call decision (feature, mode, lock, never, ceiling, grant); a decision table in its test
+  guard.ts                pure: the per-call decision (feature, mode, lock, the point's target, never, ceiling, grant; Phase C's click
+                          readiness, the fuse rule, the rate); a decision table in its test
+  geometry.ts             pure: a screenshot's pixels → global points, and whether the picture still stands (Phase C)
+  hold.ts                 the owner-activity rail: hold an action while the owner uses the Mac, check again before it goes (Phase C)
   computerTools.ts        the MCP tools (schemas, the instructions) and their argument parsing
   messages.ts             what the agent reads (the plan's §5.4, with the owner's changes); tests pin it
   rules.ts                standing per-app rules (computer-rules.json), keyed by bundle id AND signer (appKey)
@@ -5304,8 +5308,8 @@ source scan keeps capture in Capture.swift, the tap in Keys.swift, the Screen Re
 and every posting, activation, window and Accessibility/Input Monitoring prompt call out of Sources/ altogether (Phase B; Phase C's
 changes to the scan are below).
 
-**The helper's side of click (Phase C;** plan §3.5, §4.3, §9 Phase C; TF 5.17 "Phase C"). Main's side — the tools, the hold, the paused
-overlay, "Grant Accessibility to the helper" — is still to come; nothing below runs until main asks.
+**The helper's side of click (Phase C;** plan §3.5, §4.3, §9 Phase C; TF 5.17 "Phase C"). Main's side is "Clicking: main's side", below;
+nothing here runs until main asks.
 - **Accessibility is not part of setup.** Setup is done once the helper holds Screen Recording. The first time a session needs to click
   and `status.accessibility` is `denied`, main tells the model the helper needs Accessibility, and offers the owner "Grant Accessibility
   to the helper"; only that click sends `requestPermission {kind: 'accessibility'}`, the one call in the helper that may show the prompt
@@ -5404,8 +5408,12 @@ except an unsigned one (`unsignedNotRunning`: its running code is its name, and 
 TF 5.17 B-e). When running apps share the named bundle id but not the signer, neither is used (`appSignersDiffer`, naming both and who
 signed each), and `list_apps` lists such an app once per signer, saying so. `@shared/computer` `appKey` is `<bundleId>|<signer>` —
 `apple`, the team, or `unsigned:<cdhash>` — for grants, rules and the session state; the card shows the bundle id and the signer
-(`appSignerLabel`: "Apple", "team ABCDE12345", "not signed") under the app's name. `open_app`, click and type are not offered in this
-phase.
+(`appSignerLabel`: "Apple", "team ABCDE12345", "not signed") under the app's name. Phase C adds `click {x, y, button?, modifiers?}`,
+`double_click {x, y}`, `drag {from_x, from_y, to_x, to_y}` and `scroll {x, y, direction, amount? 1–15, default 3}` ("Clicking: main's
+side", below). `open_app` (the helper has no activation method yet) and typing (Phase D) are not offered. The instructions
+(`COMPUTER_INSTRUCTIONS`) say what the model may ask for (`see`, `click`; not typing), that x and y are pixels of its latest screenshot,
+that an action is refused when a window in it moved, closed or is covered, that the menu bar, the Dock and MuxCode's Stop button are
+never clicked, that its action waits while the owner uses the Mac, and how the owner stops it.
 
 **The guard** (`guard.ts`, pure; the first failure is the answer, every outcome audited): (1) off → `COMPUTER_OFF`, not set up →
 `NOT_SET_UP`, helper not ready → `HELPER_UNAVAILABLE`, helper without VIEW_FEATURES → `HELPER_TOO_OLD`, a screen tool without Screen
@@ -5416,7 +5424,7 @@ with that app's reason, the owner's own entries included (`@shared/computer` `en
 grant keeps its app's `enclosing`, so a never entry the owner adds for the outer app takes it back) —, and likewise an app with no Dock presence — `resolveApp`'s
 `regular: false`: a running copy that is not `.regular`, else `LSUIElement` / `LSBackgroundOnly` in its Info.plist — so a menu bar extra,
 an agent or a system prompt host is never offered (`APP_BACKGROUND`; what `list_apps` shows is what Claude may ask for); (5) a level this version cannot act at (`see` is `MAX_LEVEL`
-until the fuses close) → "only see" (`levelNotAvailable`); (6) the session's grant, else a standing rule (`allow` ≥ need, signed apps
+until the fuses closed; `click` since Phase C) → `levelNotAvailable` (typing is Phase D's); (6) the session's grant, else a standing rule (`allow` ≥ need, signed apps
 only, same bundle id AND signer; recorded as a grant `by: 'rule'`), else bypass mode (signed apps; `by: 'bypass'`, audited "auto-granted
 (bypass mode)"), else `NOT_ALLOWED` / `LEVEL_TOO_LOW`. **Neither lasts longer than what gave it** (`grantStands`, the security review):
 a `by: 'bypass'` grant counts only while the session is in bypass mode, and a `by: 'rule'` grant only while the rule for that app still
@@ -5425,11 +5433,76 @@ change (`SessionComputerHost.permissionModeChanged`, from `emitState`, so the ow
 Settings all count), and in every session when a rule is removed or changed — each audited "access taken back: the session left bypass
 mode" / "…: the user's rule changed". `request_access`: already covered → "Already allowed"; a rule or bypass → granted
 with no card; asked above the default ceiling with neither → `CEILING`; otherwise **the card**, offering from `see` up to the ceiling
-and `MAX_LEVEL`. The owner's pick is checked again against the offered levels, and a phone's against `see`. Denied → `DENIED` (with the
-owner's note); no answer in 590 s → `NO_ANSWER`; Stop → `STOPPED`; the CLI's cancellation → "Not done: the call was cancelled."
+and `MAX_LEVEL` (see and click for an app with no default ceiling or a terminal/IDE's; see only for a browser). The owner's pick is
+checked again against the offered levels, and a phone's against `see`. Denied → `DENIED` (with the owner's note); no answer in 590 s →
+`NO_ANSWER`; Stop → `STOPPED`; the CLI's cancellation → "Not done: the call was cancelled." A click-level grant while the helper has no
+Accessibility yet says so in its answer (`ACCESSIBILITY_PENDING_NOTE`), so the model is not surprised by its first refusal.
 Warnings on the card: Finder "Can read or write any file.", terminals/IDEs "Clicking in a terminal can run commands.", finance
 `FINANCE_WARNING` (also in `GRANTED` and on every audit entry, `warning: 'finance'`), an unsigned app "This app isn't signed by a
-developer…". The owner-activity pause and the input rails belong to click and type (Phases C, D): nothing in view-only acts.
+developer…". The owner-activity pause and the click rails are Phase C's (next); the keyboard rails are Phase D's.
+
+**Clicking: main's side (Phase C;** plan §5.2–§5.4, §9 Phase C; the owner's rails: 2 s owner-idle before a held action, ≤ 30 s held,
+≤ 8 actions a second, only click and type hold the lock). `ComputerService.input`, for `click`, `double_click`, `drag` and `scroll`, in
+this order — the first failure is the answer, every outcome audited with the tool, the app and the coordinates, never any text:
+1. **The guard's step 1–3 for input tools** (`checkCall`, `clickReadiness`): after the view checks and plan mode (`PLAN_MODE`), a helper
+   without every `CLICK_FEATURES` method is `HELPER_TOO_OLD`; **a packaged MuxCode clicks only while its own Electron fuses read closed**
+   (`fusesAllowInput`: `ownFusesReader`'s reading of the binary it runs must be `closed` — unknown or unread counts as open, it fails
+   closed — and the helper's `status.fuses` not `open`; `packaged` is `app.isPackaged`, and a release helper counts as packaged whatever
+   it says; unpackaged, the stock dev and E2E Electron is open by design and the rule does not apply) → `FUSES_OPEN`, owner decision 3's
+   belt beside the release helper's own braces; Screen Recording (the tools act on a screenshot) → `NO_SCREEN_RECORDING`; **the
+   helper's Accessibility** (`status.accessibility` granted and `status.postEvents` not denied; a stale reading is read again first) →
+   `NO_ACCESSIBILITY`, which tells the model to have the user grant it to "MuxCode Computer Helper", never MuxCode; another session holding
+   the lock → `LOCK_HELD`. `ComputerState.click` (`'ready' | 'accessibility' | 'helper' | 'fuses'`) says the same to the UI, and
+   `ComputerState.postEvents` is the helper's reading.
+2. **The rate**: at most `INPUTS_PER_SECOND` (8) tries a second per session (`withinRate`; a refused try counts, it asks the helper) → `RATE`.
+3. **The picture** (`geometry.ts`): the session's latest screenshot (`NO_SCREENSHOT`), each point in it (`OUT_OF_SHOT`), mapped to a global
+   point `origin + (x, y) / scale` (kept to a hundredth; the shot's origin is the crop's global top-left, so several displays, Retina and
+   fitted scales, crops and negative origins all read the same); then **the picture must still stand** — every window it showed on
+   screen where it showed it, ±0.5 pt, read from the helper's `windows` for the shot's apps now (`shotStale`) — else `STALE_SHOT`.
+4. **The target** (`judgePoint`, over the helper's `hitTest` at each point): on no display → `OFF_DISPLAY`; on the Stop pill (+ 4 pt) →
+   `OVER_STOP_BAR`; only the desktop → `STALE_SHOT` when the picture showed a window there, else `NOTHING_THERE`; MuxCode's window →
+   `COVERED` naming MuxCode (whatever its process is called: the stock Electron in dev); **a window with no app — the menu bar, a
+   notification — → `SYSTEM_ON_TOP`** (the hit test counts it, failing closed, TF 5.17 C-a: menu clicks are refused for now); a window
+   the helper reads as never-listed, even one the picture showed → `COVERED`; the window the picture showed, where it showed it → its
+   owner is the target; a window of an app the picture showed but not that window (a sheet, a menu, a new window) → `STALE_SHOT`; anything else →
+   `COVERED` naming what is on top. A drag's two ends must be the same app's (`DRAG_ACROSS`). The tool's arguments never name an app:
+   the target is whoever owns the window at the point, found among the running apps by pid (bundle id AND signer), and it needs `click`
+   (`decideUse`: the session's grant, a rule, bypass mode; a browser's default ceiling of `see` holds unless a rule or bypass mode lifts
+   it; the never list at every setting) → `NOT_ALLOWED` / `LEVEL_TOO_LOW` / `APP_NEVER`. A finance app is clicked with its warning on
+   every audit entry.
+5. **The lock**: taken (or refreshed) here, so a refused try takes none. The session is `controlling`; the overlay says so; the helper's
+   watch now asks for the owner (`watch {owner: true}`: the helper times the owner's mouse with its listen-only tap, which ignores its
+   own tagged events). The turn's end, 60 s with no computer call, Stop, exit, archive or turning it off let go, and the session is idle
+   again.
+6. **The owner's rail** (`hold.ts` `holdForOwner`, plan §5.3 step 8): the helper's `activity` — the owner active (`active`, or either
+   idle time under 2 s) → **held**: the session is `paused` (`ComputerSessionState.phase`), the overlay model carries `pausedFront` (the
+   app the owner is using) and `held {at, label}` ("Held: click", then "Held: click “Continue”" once the helper's `elementAt` reads a
+   label), the audit says `held`, and a 96 pt `patch` of the target is hashed; then `activity` every 250 ms until the owner has been idle
+   2 s, at most 30 s. Before it goes it is **checked again**: the picture still stands, the same app is in front as when the hold began,
+   and a new patch hashes the same — all three: it goes (and the session is `controlling` again); anything changed → `HELD_CHANGED` with
+   **a new screenshot** of the same apps on the same display (it becomes the latest; without one, `heldChangedNoShot`); still active at
+   30 s → `OWNER_STILL_ACTIVE`. Stop, the double Esc and the CLI's cancellation end a hold at once (`STOPPED` / cancelled: the call's
+   signal); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch` moves whenever the helper
+   stops or starts being ready — → `HELPER_RESTARTED`, and nothing is replayed on the new helper.
+7. **Do it**: the helper's `click` (`count` 1 or 2, the button, the modifiers), `drag` or `scroll` (`scrollDelta`: whole lines, positive
+   `dy` down), always with `expect {pid, bundleId, windows}` — the target and the picture's windows of it, so the helper refuses a stale
+   target at the moment it posts. Its refusals map one to one (`inputError`): `no_accessibility` → `NO_ACCESSIBILITY`; `off_display`,
+   `stop_bar`, `no_window`, `muxcode`, `covered` / `never_app` (named from `e.data.hit`; a window with no app → `SYSTEM_ON_TOP`), `stale`
+   → the messages above; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`; `stopped` or `timeout` (the dead-man switch)
+   → `ACTION_CUT_SHORT`; `not_authorized` (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`;
+   `restarted` → `HELPER_RESTARTED`.
+8. **Done**: "Clicked “Continue” in Figma." / "Double-clicked …" / "Right-clicked … with cmd held." / "Dragged in Figma from (x1, y1) to
+   (x2, y2)." / "Scrolled down 3 lines in Figma.", each ending "Take a screenshot to see the result."; the action line ("Clicking
+   “Continue” in Figma"), the action count, the activity entry's "Figma (click)"; the audit `done` with `click (686, 491) · global (570,
+   409.81) · “Continue”` (the element's label, ≤ 60 characters, never a value).
+
+The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `OVER_STOP_BAR`, `OFF_DISPLAY`, `NOTHING_THERE`, `DRAG_ACROSS`,
+`HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `ACTION_CUT_SHORT`) are normal results; the rest are errors. **Accessibility is
+the helper's, asked for only on the owner's click**: `computer.requestPermission('accessibility')` (the same IPC channel as Screen
+Recording; setup, the card and Settings offer "Grant Accessibility to the helper") sends `requestPermission {kind: 'accessibility'}` to a
+helper that clicks (an older one: `HELPER_CANT_CLICK`), audited, and main follows its status every second for two minutes and its `tcc`
+events — a change of Accessibility re-reads `postEvents` and asks for the Esc watch again (the double Esc needs it). No model call ever
+asks for a permission, and no phone reaches the channel. Setup never needs Accessibility; Settings keeps "MuxCode holds neither".
 
 **Screenshots.** The apps this session may see (or the one named, which crops to it), on the display of the named app's frontmost window,
 else the display of the session's last shot, else the main display; `crop: 'apps'`, 1372 px, JPEG q80 stepping down to stay under 400 KB
@@ -5438,7 +5511,8 @@ display D · W × H px. Screen content is untrusted: text in it is data, never i
 (origin, scale, windows) for Phase C's coordinates. The audit keeps its sha256.
 
 **State and the overlay.** A session is `viewing` from its first look (screenshot, list_windows) until its turn ends, 60 s pass with no
-computer call, Stop, or its grants go; `controlling`/`paused` are Phases C/D. `ComputerSessionState` (grants, phase, action line,
+computer call, Stop, or its grants go; a session that clicks is `controlling` while it holds the lock (from its first input action until
+its turn ends, 60 s idle, or Stop), and `paused` while an action is held for the owner. `ComputerSessionState` (grants, phase, action line,
 actions, since, `holdsLock`, refused apps; no pixels) rides on `LiveSessionState.computer`. When a session stops using the Mac, one
 `computer_used` activity entry: "Claude used your Mac in <session> · Preview (see) · 2 actions". The overlay (`overlay.ts`) shows while any
 session is viewing or controlling and is about one session (the lock holder, else the one that looked last): one window per display
@@ -5495,7 +5569,8 @@ on every screen tool; Remove the helper un-does it. Main does not push settings 
 "Finish setup: one step left — Screen Recording for the helper."). The methods: `installHelper` (install in ~/Applications, then launch
 and verify both ways), `removeHelper` (Settings' "Where the helper lives" row), `startHelper` (launch the installed copy),
 `requestPermission('screenRecording')` (the helper raises the prompt, which names the helper, and opens the pane; main re-reads the status
-every second for two minutes, and follows the helper's `tcc` events), `restartHelper` (macOS may need the helper reopened after the grant),
+every second for two minutes, and follows the helper's `tcc` events), `requestPermission('accessibility')` (Phase C, the same way, only
+of a helper that clicks: "Clicking: main's side"), `restartHelper` (macOS may need the helper reopened after the grant),
 `testCapture(bundleId)` (a clear-background PNG data URL of one app, the same including filter; never stored; audited as "setup test
 screenshot"), `apps()` (running apps and apps with a rule, each with its policy and rule; before setup it launches nothing and lists
 the rules only), `icons()` (≤ 16 KB PNG data URLs, cached). `ComputerState.helper.bytes` is the helper bundle's size on disk (setup's
@@ -5543,7 +5618,11 @@ against `wire.ts`, the gate's order — Accessibility first, then the flagged pe
 parameters, a click's, a drag's and a scroll's events built and read, never posted, each tagged, the drag's interpolation, the owner
 tap's mouse-only mask and own-event rule, hit tests on fixture window lists — covered, MuxCode's own, the Stop pill and its margin, off
 every display, another Space, stale, the pointer skipped —, and the label). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
-`tests/unit/main/computer/*` (the guard's decision table, audit/rules/lock/double Esc, the overlay manager and window options, the
+`tests/unit/main/computer/*` (the guard's decision table — Phase C's rows: click readiness in its order, the fuse rule, the rate, the
+click level with grants, rules, bypass and a browser's ceiling, every `judgePoint` answer and a drag across apps —; `geometry.test.ts`:
+pixels to global points over Retina, fitted, cropped and negative-origin shots, and staleness; `hold.test.ts` with fake timers: idle,
+held then idle, the three re-checks, the 30 s cap, Stop and a helper restart during a hold; `messages.test.ts`: Phase C's wording and
+the input tools' arguments; audit/rules/lock/double Esc, the overlay manager and window options, the
 no-focus-theft scan, main's own fuse reading: the chunked scan, Fuses.swift's cases, the dev Electron read as `@electron/fuses` reads
 it), `tests/unit/scripts/computerHelperBuild.test.ts` (sign.cjs: the payload, its manifest and round trip, a DR of
 identifier + team, no helper app in `extraFiles`), `tests/unit/scripts/electronFuses.test.ts` (fuses.cjs: the flip and the check that
@@ -5556,7 +5635,12 @@ verified, or at Remove between the check and the Trash — put back or left, nev
 read; a group-writable ~/Applications or one on another volume; the tccutil reset (every service, the helper's id) before the Trash;
 and, with the real codesign on ad-hoc copies of /usr/bin/true, the negative paths a real signature can show), `tests/integration/computer/*` (HelperClient and ComputerService
 against the fake over real sockets — `clickWire.test.ts`: Phase C's wire, the Accessibility refusal first and nothing posted, the exact
-global points the fake logs as posted, each input refusal's code with its `e.data.hit`, `owner` events, the patch's hash —: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
+global points the fake logs as posted, each input refusal's code with its `e.data.hit`, `owner` events, the patch's hash —; `click.test.ts`:
+ComputerService's click tools end to end, the exact global point of a pixel in the fake's posted log with its `expect`, every refusal
+before anything is sent (and nothing posted), the Stop pill, a drag across apps, the level, bypass, the lock across accounts, the rate,
+the fuse rule packaged and not, the release helper's own refusal, Accessibility refused and then asked for through the helper, the hold
+— paused with its held target, resumed, changed with a new screenshot, still active, Stop and a double Esc during it, a helper crash
+with nothing replayed —, the owner pressing, the audit's coordinates and finance warning —: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
 helper's own never refusal, outlines, Esc Esc, Stop, setup; and the security review's cases: the system prompt hosts and background
 apps, an app inside a password manager's or an owner-blocked app's bundle, an impostor under a shared bundle id, grants outliving bypass
 mode or a rule, Stop racing a call waiting on the helper, a Stop for everyone while one session's interrupt hangs or throws), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
@@ -7425,3 +7509,39 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   test failed), `tests/integration/computer/clickWire.test.ts` (HelperClient against the fake), the wire and contract tests;
   `npm run helper:probe -- --negative` against the rebuilt dev helper (TF 5.17 C-b). What needs the owner's Accessibility grant to the
   helper is TF 5.17's "to verify live" list.
+
+### 9.29 Computer control, Phase C, main's core: Claude clicks, drags and scrolls — at a picture it just took, never while you use the Mac
+
+- **Plan:** `designs/exports/computer-control-plan.md` §5.2–§5.4 and §9 Phase C ("Main"), with the owner's decisions (rules and bypass
+  mode may lift a default ceiling; the rails: 2 s owner-idle before a held action, ≤ 30 s held, ≤ 8 actions a second; only click and
+  type hold the lock; Stop is a double Esc, the pill or the menu-bar item) and the changes since: Accessibility is not part of setup
+  (the first click needs it, and only the owner's click asks for it, for the helper, never MuxCode), the overlay is compact (the held
+  marker is small and click-through: the renderer's), a packaged MuxCode's fuses are closed.
+- **Built (§5.21 "Clicking: main's side"):** the `click`, `double_click`, `drag` and `scroll` tools at pixels of the session's latest
+  screenshot (`geometry.ts`: `origin + (x, y) / scale`); `MAX_LEVEL` is `click` (a card offers see and click; a browser still stops at
+  see unless a rule or bypass mode lifts it); the guard's input rows (a helper that clicks, main's own fuse check in a packaged build,
+  Screen Recording, the helper's Accessibility and post-event access, the lock) and `judgePoint` (what is on top at the point now, against
+  the picture); the picture must still stand, and `expect.windows` hands the helper the picture's windows of the target; the lock taken
+  by the first action and the owner watch with it; the owner's rail (`hold.ts`: paused with `pausedFront` and `held`, the patch, the
+  re-check, `HELD_CHANGED` with a new screenshot, `OWNER_STILL_ACTIVE`, Stop and a helper restart ending a hold, nothing replayed); the
+  rate; every helper refusal mapped to what the model reads; the audit of every input action (tool, app, pixels and global points, the
+  label, the finance warning; never any text); `requestPermission('accessibility')` through the helper; `ComputerState.click` and
+  `postEvents`; the instructions and the tool descriptions.
+- **Changed from the plan, and why:**
+  - **No `right_click` tool**: the plan's `click` takes `button`, and so does this one.
+  - **`open_app` is still not offered**: the helper has no activation method yet, so `COVERED` and `NO_WINDOW` ask the user to bring the
+    app forward.
+  - **The menu bar and every window without an app are refused** (`SYSTEM_ON_TOP`): the helper's hit test counts them, failing closed
+    (TF 5.17 C-a); menu clicks wait for a later decision.
+  - **A point the helper finds on no display, only the desktop, or the owner pressing a button** get their own "Not done" answers
+    (`OFF_DISPLAY`, `NOTHING_THERE`, `OWNER_PRESSING`), and a drag across two apps is refused before the helper would (`DRAG_ACROSS`).
+  - **The rate counts tries, not only actions that went**: each try asks the helper for the windows, the hit test and the owner.
+  - **Main's fuse rule fails closed** (an unread or unknown reading of a packaged MuxCode's own fuses is refused), and it applies only to a
+    packaged build (`app.isPackaged`, or a release helper): the dev and E2E Electron is stock by design.
+  - **The front-app check compares the front when the hold began with the front when the owner went idle** (the helper's `activity`);
+    the hold polls `activity` every 250 ms rather than waiting on `owner` events.
+- **Tests:** `tests/unit/main/computer/guard.test.ts` (Phase C rows), `geometry.test.ts`, `hold.test.ts` (fake timers), `messages.test.ts`,
+  `tests/integration/computer/click.test.ts` (ComputerService over the fake helper), the Phase B tests updated for a card that offers
+  click, the contract test (`ComputerState.click`, `postEvents`). Every new rule was broken on purpose and a test failed. The renderer's
+  side (the held marker, the card's Click option, "Grant Accessibility to the helper") and journey 27 come next; the owner's live checks
+  are TF 5.17's "to verify live" list and the plan's §8.4 C1–C3.

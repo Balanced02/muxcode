@@ -361,8 +361,10 @@ async function startServices(): Promise<Services> {
         screen: systemPreferences.getMediaAccessStatus('screen') === 'granted',
         accessibility: systemPreferences.isTrustedAccessibilityClient(false),
       }),
-      // The fuses of the binary this is: closed in a packaged build (build/fuses.cjs), open in the stock dev and E2E Electron.
+      // The fuses of the binary this is: closed in a packaged build (build/fuses.cjs), open in the stock dev and E2E Electron. A packaged
+      // MuxCode clicks only while they read closed (§5.21, owner decision 3's belt and braces beside the release helper's own check).
       ownFuses,
+      packaged: app.isPackaged,
     },
     // Native UI (menus, dialogs, the traffic lights and the window background) follows the app theme setting.
     onSettingsChanged: (settings) => {

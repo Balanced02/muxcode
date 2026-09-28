@@ -1,9 +1,10 @@
 // What the agent reads when computer control refuses, waits or answers (docs/ARCHITECTURE.md §5.21). Exported so the guard, the
 // tools and their tests share one wording; the tests pin it. HelperClient uses HELPER_UNAVAILABLE and HELPER_RESTARTED; the guard and
-// the view-only tools (Phase B) use the rest that concerns looking; the click and type wording waits for Phases C and D.
+// the tools use the rest: looking (Phase B) and clicking (Phase C); the typing wording waits for Phase D.
 //
 // Errors are `isError: true`, except the "Not done:" family (HELD_CHANGED, STALE_SHOT, COVERED, OVER_STOP_BAR, OWNER_STILL_ACTIVE,
-// NOT_FRONT, FOCUS_OTHER), which are normal results, as with the agent browser.
+// NOT_FRONT, FOCUS_OTHER, and Phase C's OFF_DISPLAY, NOTHING_THERE, OWNER_PRESSING, DRAG_ACROSS, ACTION_CUT_SHORT), which are normal
+// results, as with the agent browser: the model was right to try, and the screen changed under it.
 //
 // The owner's decisions of 2026-09-26 are in the wording: a ceiling is a default a standing rule or bypass mode lifts, and finance
 // and trading apps are never refused for being finance apps, only warned about.
@@ -17,13 +18,35 @@ export const COMPUTER_UNKNOWN_TOOL_MESSAGE = "MuxCode doesn't know this computer
 export const HELPER_UNAVAILABLE = "MuxCode's computer helper isn't running (it may be restarting). Try again in a few seconds; if it keeps failing, tell the user.";
 export const HELPER_RESTARTED = 'Not done: the computer helper restarted. Take a new screenshot before acting again.';
 export const NO_SCREEN_RECORDING = "The helper doesn't have Screen Recording permission, so it can't see apps. Ask the user to allow it in Settings › Computer control.";
-export const NO_ACCESSIBILITY = "The helper doesn't have Accessibility permission, so it can only take screenshots. Ask the user to allow it in Settings › Computer control.";
+/** Phase C: clicking needs the HELPER to hold Accessibility (never MuxCode: CLAUDE.md's hard rule); setup does not ask for it. */
+export const NO_ACCESSIBILITY =
+  "The helper doesn't have Accessibility permission, so it can only take screenshots. Ask the user to grant Accessibility to “MuxCode Computer Helper” (never to MuxCode itself): Settings › Computer control has a button for it.";
 export const LOCK_HELD = 'Another MuxCode session is using the computer right now, and only one can at a time. Wait and try later, or carry on without the computer.';
 export const PLAN_MODE = 'The session is in plan mode: screenshots are allowed, computer actions are not.';
 export const NO_SCREENSHOT = 'Take a screenshot first: coordinates are read against your latest screenshot.';
 export const STALE_SHOT = 'Not done: a window in your latest screenshot moved, resized or closed. Take a new screenshot and use its coordinates.';
-export const OVER_STOP_BAR = "Not done: that point is under MuxCode's Stop bar. Scroll or move the window, then take a new screenshot.";
+/** The Stop pill in the corner of the screen (and 4 pt around it): the one thing on screen Claude never clicks. */
+export const OVER_STOP_BAR = "Not done: that point is under MuxCode's Stop button in the corner of the screen. Scroll or pick another point, then take a new screenshot.";
 export const OWNER_STILL_ACTIVE = "Not done: the user has been using the Mac for 30 seconds. Try again later; don't retry in a tight loop.";
+/** Phase C: a point the helper finds on no display (the displays changed since the screenshot). */
+export const OFF_DISPLAY = 'Not done: that point is on no display now (the displays changed since your latest screenshot). Take a new screenshot and use its coordinates.';
+/** Phase C: nothing but the desktop is at the point, and the screenshot showed nothing there either. */
+export const NOTHING_THERE = "Not done: there is no window at that point, only the desktop. Take a new screenshot and pick a point inside the app's window.";
+/** Phase C: the menu bar, a notification or another window of the system's is on top (the hit test fails closed on them). */
+export const SYSTEM_ON_TOP =
+  "Not done: at that point the menu bar or another system window is on top, which Claude can't click. Pick a point inside the app's window, or ask the user to do this part.";
+/** Phase C: the owner was holding a mouse button when the helper was about to act (`owner_active`): nothing was sent. */
+export const OWNER_PRESSING = "Not done: the user was pressing the mouse button, so nothing was clicked. Take a new screenshot and try again once they're done.";
+/** Phase C: the helper stopped an action between two of its events (the dead-man switch); part of a drag may have happened. */
+export const ACTION_CUT_SHORT = 'Not done: the action was cut short before it finished (part of it may have happened). Take a new screenshot before acting again.';
+/** Phase C: a packaged MuxCode whose own Electron fuses don't read closed never clicks or types (owner decision 3's belt and braces). */
+export const FUSES_OPEN =
+  "This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.";
+/** Phase C: the helper refused to act for this MuxCode (`not_authorized`: e.g. a release helper that doesn't read MuxCode's fuses as closed). */
+export const HELPER_REFUSED_INPUT = 'Not done: the computer helper refused to act for this MuxCode. Tell the user; Settings › Computer control says why.';
+/** Phase C: said after a click-level grant while the helper has no Accessibility yet, so the model isn't surprised by NO_ACCESSIBILITY. */
+export const ACCESSIBILITY_PENDING_NOTE =
+  "The helper doesn't have Accessibility yet, so clicks are refused until the user grants it to “MuxCode Computer Helper”.";
 export const PASSWORD_FIELD = 'Not done: the focused field is a password field. Claude never types into password fields; ask the user to enter it.';
 export const TEXT_TOO_LONG = 'type_text takes at most 2 000 characters at a time.';
 export const RATE = 'Slow down: at most 8 actions a second.';
@@ -58,9 +81,9 @@ const LEVEL_VERB: Readonly<Record<ComputerLevel, string>> = { see: 'see', click:
 const LEVEL_GERUND: Readonly<Record<ComputerLevel, string>> = { see: 'seeing', click: 'clicking', type: 'typing' };
 
 export const appNotRunning = (app: string): string => `No running app matches “${app}”. Call list_apps to see what is running, or ask the user to open it.`;
-/** Levels this version cannot act at yet (Phase B is view only; click and type are Phases C and D, owner decision 3). */
+/** Levels this version cannot act at yet (Phase C clicks; typing and keys are Phase D). */
 export const levelNotAvailable = (level: ComputerLevel): string =>
-  `This version of MuxCode lets Claude only see apps (screenshots); ${level === 'type' ? 'typing' : 'clicking'} isn't available yet. Ask for 'see', or ask the user to do this part.`;
+  `This version of MuxCode lets Claude see and click apps; ${level === 'type' ? 'typing and keys aren\'t' : `${level} isn't`} available yet. Ask for 'click' or 'see', or ask the user to do this part.`;
 export const alreadyAllowed = (app: string, level: ComputerLevel): string => `Already allowed: ${app} — ${LEVEL_VERB[level]} for this session.`;
 export const screenshotCaption = (n: number, apps: string[], display: number, w: number, h: number): string =>
   `Screenshot ${n} of ${apps.join(', ')} on display ${display} · ${w} × ${h} px. ${UNTRUSTED_SCREEN}`;
@@ -101,12 +124,21 @@ export const granted = (app: string, level: ComputerLevel, by: 'owner' | 'phone'
 export const denied = (app: string, note?: string): string => `The user denied access to ${app}.${note ? ` Their note: ${note}` : ''}`;
 export const noAnswer = (app: string): string => `The user didn't answer the request for ${app} within 10 minutes.`;
 export const outOfShot = (x: number, y: number, w: number, h: number): string => `(${x}, ${y}) is outside your latest screenshot (${w} × ${h}).`;
-export const covered = (other: string, app: string): string =>
-  `Not done: at that point ${other} is on top. Bring ${app} forward with open_app, or pick a point you can see.`;
+/** Another app's window is on top at the point (`app`: what the screenshot showed there, when it showed an app). */
+export const covered = (other: string, app?: string): string =>
+  `Not done: at that point ${other} is on top${app ? ` of ${app}` : ''}. Pick a point you can see, or ask the user to bring ${app ?? 'the app'} forward.`;
+/** A drag has to start and end in one app's windows (the helper refuses the rest too). */
+export const dragAcross = (from: string, to: string): string =>
+  `Not done: a drag starts and ends in the same app, and this one would go from ${from} to ${to}. Drag within one app, or ask the user to do this part.`;
 export const noWindow = (app: string): string =>
   `${app} has no window on screen (minimised, hidden or on another Space). Ask the user to bring it forward.`;
 export const heldChanged = (action: string): string =>
   `Not done: the user was using the Mac, so the ${action} waited, and the screen changed meanwhile. Here is a new screenshot; call the tool again if the target is still right.`;
+/** HELD_CHANGED when no new picture could be taken (the apps it was of are no longer allowed, or the helper failed to take it). */
+export const heldChangedNoShot = (action: string): string =>
+  `Not done: the user was using the Mac, so the ${action} waited, and the screen changed meanwhile. Take a new screenshot, then call the tool again if the target is still right.`;
+/** The owner's side (Settings, setup): only a helper that clicks is asked for Accessibility. */
+export const HELPER_CANT_CLICK = "This computer helper can't click: it is older than MuxCode. Rebuild the dev helper (npm run helper:dev), or set up computer control again.";
 export const notFront = (app: string): string => `Not done: ${app} isn't the frontmost app, so the keys would go elsewhere. Click in ${app} first.`;
 export const focusOther = (other: string, app: string): string => `Not done: the keyboard focus is in ${other}, not ${app}.`;
 export const secureInput = (holder: string): string =>
@@ -115,3 +147,17 @@ export const systemComboRefused = (combo: string): string =>
   `${combo} is a system shortcut (quit, switch app, lock, log out, force quit, screenshot, Spotlight, Mission Control), which Claude never presses.`;
 export const stopped = (by: 'Esc' | 'the Stop button' | 'their phone'): string =>
   `Stopped: the user stopped computer control (${by}). Don't use the computer again unless they ask.`;
+
+// ---------------------------------------------------------------------------------------------- Phase C: what was done
+
+/** Every input tool's answer ends with this: the tool changed the screen, and the model's picture of it is now old. */
+export const AFTER_ACTION = 'Take a screenshot to see the result.';
+const CLICK_VERB: Readonly<Record<'left' | 'right' | 'middle', string>> = { left: 'Clicked', right: 'Right-clicked', middle: 'Middle-clicked' };
+/** "Clicked “Continue” in Figma." — the label is the element's title or description under the point (≤ 60 characters, never a value). */
+export const clicked = (app: string, o: { button?: 'left' | 'right' | 'middle'; count?: 1 | 2; mods?: readonly string[]; label?: string }): string =>
+  `${o.count === 2 ? 'Double-clicked' : CLICK_VERB[o.button ?? 'left']}${o.label ? ` “${o.label}”` : ''} in ${app}`
+  + `${o.mods?.length ? ` with ${o.mods.join('+')} held` : ''}. ${AFTER_ACTION}`;
+export const dragged = (app: string, from: { x: number; y: number }, to: { x: number; y: number }): string =>
+  `Dragged in ${app} from (${from.x}, ${from.y}) to (${to.x}, ${to.y}). ${AFTER_ACTION}`;
+export const scrolled = (app: string, direction: 'up' | 'down' | 'left' | 'right', lines: number): string =>
+  `Scrolled ${direction} ${lines} ${lines === 1 ? 'line' : 'lines'} in ${app}. ${AFTER_ACTION}`;

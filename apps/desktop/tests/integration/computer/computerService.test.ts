@@ -51,7 +51,8 @@ describe('ComputerService', () => {
     expect(await s.startHelper()).toEqual({
       included: true, enabled: true, setupDone: false,
       helper: { phase: 'ready', version: '0.1.0', build: 'dev', fake: true, peerRefusals: 2 },
-      screenRecording: 'denied', accessibility: 'denied', muxcodeHolds: { screen: false, accessibility: false }, fuses: 'open',
+      screenRecording: 'denied', accessibility: 'denied', postEvents: 'denied', click: 'accessibility',
+      muxcodeHolds: { screen: false, accessibility: false }, fuses: 'open',
     });
     expect(states.length).toBeGreaterThan(1);
     expect(h.requests().map((l) => l.m)).toEqual(['hello', 'status']);

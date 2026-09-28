@@ -135,7 +135,7 @@ describe('request_access', () => {
     const r = await s.call(c, 'request_access', { app: 'MetaTrader 5', level: 'see', reason: 'To read the open positions.' });
     expect(cards).toEqual([{
       app: { bundleId: 'net.metaquotes.wine.MetaTrader5', teamId: 'ABCDE12346', name: 'MetaTrader 5', platform: false, signed: true },
-      asked: 'see', options: ['see'], reason: 'To read the open positions.', warnings: [FINANCE_WARNING],
+      asked: 'see', options: ['see', 'click'], reason: 'To read the open positions.', warnings: [FINANCE_WARNING],
     }]);
     expect(textOf(r)).toBe(`Allowed: MetaTrader 5 — see for this session. ${FINANCE_WARNING}`);
     expect(s.auditLog(5).find((e) => e.outcome === 'granted')).toMatchObject({ warning: 'finance', detail: 'by the user' });
@@ -160,7 +160,8 @@ describe('request_access', () => {
     const { s } = await make();
     s.setRule({ bundleId: 'com.apple.Notes', teamId: null, name: 'Notes', signed: true }, { mode: 'allow', level: 'type' });
     const { c, cards } = ctx();
-    expect(textOf(await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' }))).toBe("Allowed: Notes — see for this session, by the user's rule.");
+    // The rule allows up to full control: what this version acts at (click) is granted, with no card.
+    expect(textOf(await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' }))).toBe("Allowed: Notes — click for this session, by the user's rule.");
     expect(cards).toEqual([]);
     s.setRule({ bundleId: 'com.apple.Notes', teamId: null, name: 'Notes' }, { mode: 'never' });
     expect(s.sessionState('c1').grants).toEqual([]);
@@ -690,11 +691,13 @@ describe('Settings and setup', () => {
     expect(textOf(await s.call(c, 'list_apps', {}))).toBe(COMPUTER_OFF);
   });
 
-  it('asks for Screen Recording through the helper; Accessibility is not asked for in view-only', async () => {
+  it('asks for Screen Recording through the helper, and Accessibility too (Phase C: the helper’s, on the owner’s click)', async () => {
     const { s } = await make();
     await s.requestPermission('screenRecording');
     expect(h.requests('requestPermission').map((l) => l.p)).toEqual([{ kind: 'screenRecording' }]);
-    await expect(s.requestPermission('accessibility')).rejects.toThrow("Accessibility isn't used before click and type.");
-    expect(h.requests('requestPermission')).toHaveLength(1);
+    await s.requestPermission('accessibility');
+    expect(h.requests('requestPermission').map((l) => l.p)).toEqual([{ kind: 'screenRecording' }, { kind: 'accessibility' }]);
+    await expect(s.requestPermission('camera' as never)).rejects.toThrow('Unknown permission');
+    expect(h.requests('requestPermission')).toHaveLength(2);
   });
 });

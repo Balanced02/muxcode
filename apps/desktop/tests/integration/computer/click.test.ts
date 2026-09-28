@@ -1,0 +1,565 @@
+// ComputerService's click tools (ARCHITECTURE §5.21, plan §5.2–§5.4, Phase C) over the fake helper and a real socket: click,
+// double_click, drag and scroll at pixels of the latest screenshot, landing on exact global points in the helper's log; every refusal
+// before anything is sent (no screenshot, off the picture, a stale picture, covered, the menu bar, MuxCode, the Stop pill, nothing there,
+// a drag across apps, the level, the lock, the rate, Accessibility, a packaged build's open fuses) and the helper's own; the owner's rail
+// (held and paused, then it goes; the screen changed → a new screenshot; still active → not done; Stop and double Esc during a hold; a
+// helper crash → nothing replayed); the audit (coordinates, the finance warning); "Grant Accessibility to the helper". Nothing here posts
+// a real event: the fake only logs what it would have posted.
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { computerPolicyDocument, type ComputerAccessRequest, type OverlayDisplay, type OverlayView, type FuseState } from '@shared/computer';
+import type { PermissionMode } from '@shared/models';
+import { ComputerAudit } from '../../../src/main/computer/audit';
+import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
+import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
+import {
+  ACCESSIBILITY_PENDING_NOTE, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT,
+  OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
+  levelTooLow, outOfShot, scrolled, stopped,
+} from '../../../src/main/computer/messages';
+import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
+import { ComputerRules } from '../../../src/main/computer/rules';
+import type { ComputerAccessAnswer, ComputerCallContext } from '../../../src/main/sessions/SessionManager';
+import { ComputerHarness, FAST, waitFor, type FakeWorld, type LogLine } from './harness';
+
+const PREVIEW_FRAME = { x: 120, y: 90, w: 900, h: 640 };
+const APPS: NonNullable<FakeWorld['apps']> = [
+  { bundleId: 'com.apple.Preview', name: 'Preview', teamId: null, pid: 4102, category: null, signed: true, platform: true, active: true },
+  { bundleId: 'com.apple.Notes', name: 'Notes', teamId: null, pid: 4103, category: null, signed: true, platform: true },
+  { bundleId: 'net.metaquotes.wine.MetaTrader5', name: 'MetaTrader 5', teamId: 'ABCDE12346', pid: 4105, category: 'public.app-category.finance', signed: true, platform: false },
+  { bundleId: 'com.apple.Safari', name: 'Safari', teamId: null, pid: 4106, category: null, signed: true, platform: true },
+];
+/** Front to back: Preview is in front of Notes where they overlap. */
+const WINDOWS: NonNullable<FakeWorld['windows']> = [
+  { id: 201, bundleId: 'com.apple.Preview', frame: PREVIEW_FRAME, displayId: 1, title: 'Report.pdf' },
+  { id: 202, bundleId: 'com.apple.Notes', frame: { x: 700, y: 200, w: 600, h: 500 }, displayId: 1, title: 'Groceries' },
+  { id: 205, bundleId: 'net.metaquotes.wine.MetaTrader5', frame: { x: 10, y: 40, w: 800, h: 600 }, displayId: 1 },
+  { id: 206, bundleId: 'com.apple.Safari', frame: { x: 30, y: 760, w: 600, h: 200 }, displayId: 1 },
+];
+const WORLD: FakeWorld = {
+  tcc: { screenRecording: 'granted', accessibility: 'granted' }, policy: computerPolicyDocument(), apps: APPS, windows: WINDOWS,
+  elementLabels: { '570,409.81': 'Continue' },
+};
+/** The fake's shot of Preview alone: its window ± 8 pt, fitted into 1372 px (916 pt wide). Pixel (686, 491) is global (570, 409.81). */
+const PREVIEW_SHOT = { origin: { x: 112, y: 82 }, scale: 1372 / 916 };
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const globalOf = (px: number, py: number, s = PREVIEW_SHOT) => ({ x: round2(s.origin.x + px / s.scale), y: round2(s.origin.y + py / s.scale) });
+
+let h: ComputerHarness;
+let dir: string;
+const services: ComputerService[] = [];
+beforeEach(() => {
+  h = new ComputerHarness(WORLD);
+  dir = mkdtempSync(path.join(os.tmpdir(), 'mcc-click-'));
+});
+afterEach(async () => {
+  for (const s of services.splice(0)) await s.dispose();
+  await h.cleanup();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function fakeUi() {
+  const displays: (OverlayDisplay & { primary: boolean })[] = [
+    { id: 1, bounds: { x: 0, y: 0, w: 1512, h: 982 }, workArea: { x: 0, y: 33, w: 1512, h: 890 }, primary: true },
+  ];
+  const views: OverlayView[] = [];
+  const ui: ComputerUiBindings = {
+    displays: () => displays,
+    onDisplaysChanged: () => () => undefined,
+    createOverlay: (): OverlayWindowHandle => ({
+      windowNumber: () => 777, send: (v) => void views.push(v), setClickThrough: () => undefined, setBounds: () => undefined,
+      showInactive: () => undefined, hide: () => undefined, destroy: () => undefined, contentsId: () => 9001,
+    }),
+    theme: () => 'dark',
+    showTray: () => undefined,
+    hideTray: () => undefined,
+    showSession: () => undefined,
+  };
+  return { ui, views, last: () => views.at(-1)?.model };
+}
+
+async function make(o: Partial<ComputerServiceOptions> = {}) {
+  const rules = new ComputerRules({ path: path.join(dir, `rules-${services.length}.json`), debounceMs: 0 });
+  await rules.load();
+  const s = new ComputerService({
+    selection: () => h.target, appVersion: '0.1.0', childEnv: h.childEnv, timing: FAST,
+    enabled: () => true, setupDone: () => true, rules, audit: new ComputerAudit({ dir: path.join(dir, `computer-${services.length}`) }),
+    interrupt: async () => undefined, holdTiming: { pollMs: 40, maxHoldMs: 5_000 }, ...o,
+  });
+  services.push(s);
+  return s;
+}
+
+function ctx(o: { id?: string; account?: string; mode?: PermissionMode; answer?: (req: ComputerAccessRequest) => ComputerAccessAnswer } = {}) {
+  const cards: ComputerAccessRequest[] = [];
+  const c: ComputerCallContext = {
+    conversationId: o.id ?? 'c1', accountId: o.account ?? 'acc-personal', accountAlias: 'claude', sessionTitle: 'Harbor report',
+    permissionMode: o.mode ?? 'default', toolUseId: 'toolu_1', signal: new AbortController().signal,
+    ask: async (req) => {
+      cards.push(req);
+      return (o.answer ?? ((r) => ({ granted: r.asked, by: 'owner' as const })))(req);
+    },
+  };
+  return { c, cards };
+}
+const textOf = (r: { content: { type: string; text?: string }[] }) => r.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+const posted = (): LogLine[] => h.log().filter((l) => l.event === 'posted');
+const PREVIEW_EXPECT = { pid: 4102, bundleId: 'com.apple.Preview', windows: [{ id: 201, frame: PREVIEW_FRAME }] };
+
+/** Preview allowed to click, and a screenshot of it: what every click below is read against. */
+async function readyToClick(s: ComputerService, c: ComputerCallContext) {
+  expect(textOf(await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'To press Continue.' }))).toBe('Allowed: Preview — click for this session.');
+  expect(textOf(await s.call(c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot \d+ of Preview on display 1 · 1372 × 983 px\./);
+}
+
+describe('the tools the model is offered', () => {
+  it('click, double_click, drag and scroll join the view tools; the instructions are no longer view only', () => {
+    expect(computerToolList().map((t) => t.name)).toEqual(['list_apps', 'list_windows', 'request_access', 'screenshot', 'wait', 'click', 'double_click', 'drag', 'scroll']);
+    expect(computerToolList().every((t) => (t.inputSchema as { additionalProperties?: boolean }).additionalProperties === false)).toBe(true);
+    expect(COMPUTER_INSTRUCTIONS).not.toMatch(/view only/i);
+    expect(COMPUTER_INSTRUCTIONS).toMatch(/"click" \(click, double-click, scroll and drag too\)/);
+    expect(COMPUTER_INSTRUCTIONS).toMatch(/pixels of your latest screenshot/);
+    expect(COMPUTER_INSTRUCTIONS).toMatch(/The menu bar, the Dock and MuxCode's Stop button are\s+never clicked/);
+    expect(COMPUTER_INSTRUCTIONS).toMatch(/Typing and keys are not available/);
+  });
+});
+
+describe('clicking, end to end', () => {
+  it('a click lands on the exact global point of the pixel, in the app on top there, with the element’s label; the session controls the Mac', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui });
+    const { c, cards } = ctx();
+    await readyToClick(s, c);
+    expect(cards[0]).toMatchObject({ asked: 'click', options: ['see', 'click'] });
+    expect(s.getState()).toMatchObject({ click: 'ready', accessibility: 'granted', postEvents: 'granted' });
+    expect(s.getState().lock).toBeUndefined();   // looking holds no lock
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect(r.isError).toBeUndefined();
+    expect(textOf(r)).toBe(clicked('Preview', { label: 'Continue' }));
+    expect(textOf(r)).toBe('Clicked “Continue” in Preview. Take a screenshot to see the result.');
+    expect(posted()).toEqual([expect.objectContaining({
+      m: 'click', at: { x: 570, y: 409.81 }, button: 'left', count: 1, mods: [], expect: PREVIEW_EXPECT,
+    })]);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'controlling', holdsLock: true, action: 'Clicking “Continue” in Preview' });
+    expect(s.getState().lock).toMatchObject({ conversationId: 'c1' });
+    await waitFor(() => ui.last()?.phase === 'controlling', 'the overlay to say controlling');
+    // While it holds the lock, the helper times the owner with its tap (the watch asks for the owner's activity).
+    await waitFor(() => h.requests('watch').at(-1)?.p?.owner === true, 'the owner watch');
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'click', app: { bundleId: 'com.apple.Preview' }, level: 'click', outcome: 'done',
+      detail: 'click (686, 491) · global (570, 409.81) · “Continue”',
+    });
+    // The turn ends: the lock goes, the owner watch with it.
+    s.turnEnded('c1');
+    expect(s.getState().lock).toBeUndefined();
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', holdsLock: false });
+    await waitFor(() => h.requests('watch').at(-1)?.p?.owner === false || h.requests('unwatch').length > 0, 'the owner watch off');
+  });
+
+  it('double_click, a right click with cmd, scroll and drag, each as the helper would post it', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    expect(textOf(await s.call(c, 'double_click', { x: 686, y: 491 }))).toBe(clicked('Preview', { count: 2, label: 'Continue' }));
+    expect(textOf(await s.call(c, 'click', { x: 700, y: 500, button: 'right', modifiers: ['cmd'] })))
+      .toBe('Right-clicked in Preview with cmd held. Take a screenshot to see the result.');
+    expect(textOf(await s.call(c, 'scroll', { x: 686, y: 491, direction: 'down', amount: 5 }))).toBe(scrolled('Preview', 'down', 5));
+    expect(textOf(await s.call(c, 'scroll', { x: 686, y: 491, direction: 'left' }))).toBe(scrolled('Preview', 'left', 3));
+    expect(textOf(await s.call(c, 'drag', { from_x: 150, from_y: 150, to_x: 1200, to_y: 900 })))
+      .toBe(dragged('Preview', { x: 150, y: 150 }, { x: 1200, y: 900 }));
+    expect(posted().map(({ m, at, from, to, button, count, mods, dx, dy }) => ({ m, at, from, to, button, count, mods, dx, dy }))).toEqual([
+      { m: 'click', at: { x: 570, y: 409.81 }, button: 'left', count: 2, mods: [] },
+      { m: 'click', at: globalOf(700, 500), button: 'right', count: 1, mods: ['cmd'] },
+      { m: 'scroll', at: { x: 570, y: 409.81 }, dx: 0, dy: 5 },
+      { m: 'scroll', at: { x: 570, y: 409.81 }, dx: -3, dy: 0 },
+      { m: 'drag', from: globalOf(150, 150), to: globalOf(1200, 900) },
+    ]);
+    expect(posted().every((l) => JSON.stringify(l.expect) === JSON.stringify(PREVIEW_EXPECT))).toBe(true);
+    expect(s.sessionState('c1').actions).toBeGreaterThanOrEqual(7);
+  });
+});
+
+describe('refused before anything is sent', () => {
+  it('no screenshot, a pixel outside it, arguments the schema forbids', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    const none = await s.call(c, 'click', { x: 10, y: 10 });
+    expect([textOf(none), none.isError]).toEqual([NO_SCREENSHOT, true]);
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    expect(textOf(await s.call(c, 'click', { x: 1372, y: 10 }))).toBe(outOfShot(1372, 10, 1372, 983));
+    expect(textOf(await s.call(c, 'click', { x: -1, y: 10 }))).toMatch(/pixels of your latest screenshot: whole numbers from 0/);
+    expect(textOf(await s.call(c, 'click', { x: 1.5, y: 10 }))).toMatch(/whole numbers/);
+    expect(textOf(await s.call(c, 'click', { x: 1, y: 1, button: 'back' }))).toBe('"button" is one of left, right, middle.');
+    expect(textOf(await s.call(c, 'click', { x: 1, y: 1, modifiers: ['cmd', 'cmd'] }))).toMatch(/each at most once/);
+    expect(textOf(await s.call(c, 'scroll', { x: 1, y: 1, direction: 'down', amount: 16 }))).toMatch(/from 1 to 15/);
+    expect(textOf(await s.call(c, 'click', { x: 1, y: 1, text: 'hi' }))).toBe('click doesn\'t take "text".');
+    expect(h.requests('hitTest')).toEqual([]);
+    expect(posted()).toEqual([]);
+  });
+
+  it('a stale picture, another app on top, the menu bar, MuxCode itself, the desktop: each said, nothing posted', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    // The window moved since the picture.
+    h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.id === 201 ? { ...w, frame: { ...w.frame, x: 160 } } : w)) });
+    const stale = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(stale), stale.isError]).toEqual([STALE_SHOT, undefined]);
+    // Another app's window lies over the point now.
+    h.setWorld({ ...WORLD, covered: { bundleId: 'com.apple.TextEdit', name: 'TextEdit', pid: 4999 } });
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(covered('TextEdit', 'Preview'));
+    // The menu bar (no app of its own): refused, failing closed.
+    h.setWorld({ ...WORLD, covered: { bundleId: null as unknown as string, name: undefined, pid: 390 } });
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(SYSTEM_ON_TOP);
+    // MuxCode's own window.
+    h.setWorld({
+      ...WORLD, apps: [...APPS, { bundleId: 'app.muxcode', name: 'MuxCode', teamId: 'ABCDE12345', pid: 900 }],
+      windows: [{ id: 300, bundleId: 'app.muxcode', frame: { x: 500, y: 300, w: 200, h: 200 }, displayId: 1 }, ...WINDOWS],
+    });
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(covered('MuxCode', 'Preview'));
+    // Only the desktop there (the picture showed nothing there either: its margin). With MetaTrader's window there, it is on top.
+    expect(textOf(await s.call(c, 'click', { x: 2, y: 2 }))).toBe(covered('MetaTrader 5'));
+    h.setWorld({ ...WORLD, windows: WINDOWS.filter((w) => w.id !== 205) });
+    expect(textOf(await s.call(c, 'click', { x: 2, y: 2 }))).toBe(NOTHING_THERE);
+    expect(posted()).toEqual([]);
+    const refusals = s.auditLog(20).filter((e) => e.outcome === 'refused' && e.tool === 'click').map((e) => e.detail);
+    expect(refusals).toEqual(expect.arrayContaining(['STALE_SHOT · click (686, 491)', 'COVERED · click (686, 491)', 'NOTHING_THERE · click (2, 2)']));
+  });
+
+  it('the picture is old once ANY window in it moved or closed, even with the target’s own window where it was', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    await s.call(c, 'request_access', { app: 'Notes', level: 'click', reason: 'r' });
+    await s.call(c, 'screenshot', {});
+    const both = { origin: { x: 112, y: 82 }, scale: 1372 / 1196 };
+    const px = { x: Math.round((300 - 112) * both.scale), y: Math.round((300 - 82) * both.scale) };   // Preview alone
+    // Notes closed: where the model saw Notes, something else may be now — the whole picture is old.
+    h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.id === 202 ? { ...w, onScreen: false } : w)) });
+    expect(textOf(await s.call(c, 'click', px))).toBe(STALE_SHOT);
+    // Notes moved.
+    h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.id === 202 ? { ...w, frame: { ...w.frame, y: 260 } } : w)) });
+    expect(textOf(await s.call(c, 'click', px))).toBe(STALE_SHOT);
+    expect(h.requests('hitTest')).toEqual([]);
+    expect(posted()).toEqual([]);
+    h.setWorld(WORLD);
+    expect(textOf(await s.call(c, 'click', px))).toMatch(/^Clicked in Preview\./);
+  });
+
+  it("the Stop pill in the corner: never clicked, whatever is under it", async () => {
+    const ui = fakeUi();
+    const full = { x: 0, y: 0, w: 1512, h: 982 };
+    h.setWorld({ ...WORLD, windows: [{ id: 201, bundleId: 'com.apple.Preview', frame: full, displayId: 1 }] });
+    const s = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    // The overlay's pill: the work area's bottom-right corner (stopPillRect; with the esc esc cap, since the helper holds Accessibility
+    // and so watches Esc), sent to the helper with setOverlays.
+    await waitFor(() => (h.requests('setOverlays').at(-1)?.p?.stopBar as { w?: number } | undefined)?.w === 176, 'the pill sent to the helper');
+    expect(h.requests('setOverlays').at(-1)!.p!.stopBar).toEqual({ x: 1320, y: 875, w: 176, h: 32 });
+    const scale = 1372 / 1512;
+    const r = await s.call(c, 'click', { x: Math.round(1400 * scale), y: Math.round(890 * scale) });
+    expect([textOf(r), r.isError]).toEqual([OVER_STOP_BAR, undefined]);
+    expect(posted()).toEqual([]);
+  });
+
+  it('a drag starts and ends in one app', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    await s.call(c, 'request_access', { app: 'Notes', level: 'click', reason: 'r' });
+    await s.call(c, 'screenshot', {});
+    // The shot of both: Preview's and Notes' windows ± 8 pt → {112, 82, 1196, 626}, fitted into 1372 px.
+    const both = { origin: { x: 112, y: 82 }, scale: 1372 / 1196 };
+    const px = (g: { x: number; y: number }) => ({ x: Math.round((g.x - both.origin.x) * both.scale), y: Math.round((g.y - both.origin.y) * both.scale) });
+    const from = px({ x: 300, y: 300 });   // Preview only
+    const to = px({ x: 1200, y: 300 });    // Notes only
+    expect(textOf(await s.call(c, 'drag', { from_x: from.x, from_y: from.y, to_x: to.x, to_y: to.y }))).toBe(dragAcross('Preview', 'Notes'));
+    expect(posted()).toEqual([]);
+  });
+
+  it('clicking needs click of the app on top: a see grant, a browser, another app than the one allowed', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(levelTooLow('Preview', 'see', 'click', 'click'));
+    // A browser stops at see by default: the card isn't even shown for click (a rule or bypass mode lifts it).
+    const browser = ctx();
+    expect(textOf(await s.call(browser.c, 'request_access', { app: 'Safari', level: 'click', reason: 'r' }))).toMatch(/^Safari is a browser/);
+    expect(browser.cards).toEqual([]);
+    expect(posted()).toEqual([]);
+    expect(s.getState().lock).toBeUndefined();   // a refused action takes no lock
+  });
+
+  it('bypass mode clicks with no card; a standing rule does too', async () => {
+    const s = await make();
+    const bypass = ctx({ mode: 'bypassPermissions' });
+    await s.call(bypass.c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(bypass.c, 'screenshot', { app: 'Preview' });
+    expect(textOf(await s.call(bypass.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked “Continue” in Preview\./);
+    expect(bypass.cards).toEqual([]);
+    expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ level: 'click', by: 'bypass' })]);
+    expect(s.auditLog(5).some((e) => e.outcome === 'granted' && e.level === 'click' && e.detail === 'auto-granted (bypass mode)')).toBe(true);
+  });
+});
+
+describe('Accessibility is the helper’s, asked for only on the owner’s click', () => {
+  it('without it: the model is told before its first click, nothing reaches the helper, and Settings can ask for it', async () => {
+    h.setWorld({ ...WORLD, tcc: { screenRecording: 'granted', accessibility: 'denied' } });
+    const s = await make();
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' })))
+      .toBe(`Allowed: Preview — click for this session. ${ACCESSIBILITY_PENDING_NOTE}`);
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([NO_ACCESSIBILITY, true]);
+    expect(NO_ACCESSIBILITY).toMatch(/“MuxCode Computer Helper” \(never to MuxCode itself\)/);
+    expect(h.requests('hitTest')).toEqual([]);
+    expect(h.requests('click')).toEqual([]);
+    expect(s.getState()).toMatchObject({ accessibility: 'denied', click: 'accessibility' });
+    expect(h.requests('requestPermission')).toEqual([]);   // nothing asked on the model's behalf
+    // The owner's click in Settings: the helper raises the prompt (it names the helper) and main follows.
+    await s.requestPermission('accessibility');
+    expect(h.requests('requestPermission').map((l) => l.p)).toEqual([{ kind: 'accessibility' }]);
+    expect(s.auditLog(1)[0]).toMatchObject({ outcome: 'done', detail: expect.stringMatching(/asked macOS to let the helper use Accessibility/) });
+    h.setWorld(WORLD);
+    await s.refreshStatus();
+    expect(s.getState()).toMatchObject({ accessibility: 'granted', click: 'ready' });
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+  });
+
+  it('the helper refuses too when it lacks it (read later than main’s reading): nothing posted', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, untrusted: true });
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(NO_ACCESSIBILITY);
+    expect(posted()).toEqual([]);
+  });
+
+  it('a helper that cannot click is never asked for Accessibility, and says so', async () => {
+    h.setWorld({ ...WORLD, features: ['ping', 'quit', 'status', 'displays', 'apps', 'resolveApp', 'icon', 'windows', 'watch', 'unwatch', 'setOverlays', 'screenshot', 'requestPermission', 'keyWatch', 'stop'] });
+    const s = await make();
+    await s.startHelper();
+    expect(s.getState().click).toBe('helper');
+    await expect(s.requestPermission('accessibility')).rejects.toThrow(/can't click: it is older than MuxCode/);
+    expect(h.requests('requestPermission')).toEqual([]);
+  });
+});
+
+describe('the one-session lock, the rate, the fuses', () => {
+  it('only one session clicks at a time, across accounts; the other can still look; the turn’s end lets go', async () => {
+    const s = await make();
+    const a = ctx({ id: 'c1', account: 'acc-personal' });
+    const b = ctx({ id: 'c2', account: 'acc-work' });
+    await readyToClick(s, a.c);
+    await readyToClick(s, b.c);
+    expect(textOf(await s.call(a.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    const held = await s.call(b.c, 'click', { x: 686, y: 491 });
+    expect([textOf(held), held.isError]).toEqual([LOCK_HELD, true]);
+    expect(textOf(await s.call(b.c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot/);
+    s.turnEnded('c1');
+    expect(textOf(await s.call(b.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    expect(s.getState().lock).toMatchObject({ conversationId: 'c2' });
+    expect(posted()).toHaveLength(2);
+  });
+
+  it('at most 8 actions a second', async () => {
+    let clock = 1_000_000;
+    const s = await make({ now: () => clock });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    for (let i = 0; i < 8; i++) expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    const ninth = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(ninth), ninth.isError]).toEqual([RATE, true]);
+    clock += 1_000;
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    expect(posted()).toHaveLength(9);
+  });
+
+  const fuseCases: [string, Partial<ComputerServiceOptions>, FakeWorld, 'posted' | 'refused'][] = [
+    ['a packaged MuxCode whose own fuses read open', { packaged: true, ownFuses: async (): Promise<FuseState> => 'open' }, { ...WORLD, fuses: 'closed' }, 'refused'],
+    ['a packaged MuxCode that could not read them', { packaged: true, ownFuses: async (): Promise<FuseState> => 'unknown' }, { ...WORLD, fuses: 'closed' }, 'refused'],
+    ['a packaged MuxCode the helper reads open', { packaged: true, ownFuses: async (): Promise<FuseState> => 'closed' }, { ...WORLD, fuses: 'open' }, 'refused'],
+    ['a packaged MuxCode with its fuses closed', { packaged: true, ownFuses: async (): Promise<FuseState> => 'closed' }, { ...WORLD, fuses: 'closed' }, 'posted'],
+    ['the dev and E2E Electron (open by design)', { ownFuses: async (): Promise<FuseState> => 'open' }, WORLD, 'posted'],
+  ];
+  for (const [what, options, world, want] of fuseCases) {
+    it(`fuses: ${what} → ${want}`, async () => {
+      h.setWorld(world);
+      const s = await make(options);
+      const { c } = ctx();
+      await readyToClick(s, c);
+      const r = await s.call(c, 'click', { x: 686, y: 491 });
+      if (want === 'refused') {
+        expect([textOf(r), r.isError]).toEqual([FUSES_OPEN, true]);
+        expect(h.requests('hitTest')).toEqual([]);
+        expect(s.getState().click).toBe('fuses');
+        expect(posted()).toEqual([]);
+      } else {
+        expect(textOf(r)).toMatch(/^Clicked/);
+        expect(posted()).toHaveLength(1);
+      }
+    });
+  }
+
+  it('a release helper that does not read this MuxCode’s fuses as closed refuses on its own (the braces)', async () => {
+    h.setWorld({ ...WORLD, build: 'release', fuses: 'open' });
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([HELPER_REFUSED_INPUT, true]);
+    expect(posted()).toEqual([]);
+  });
+});
+
+describe('the owner’s rail: held while the owner uses the Mac', () => {
+  const OWNER = { bundleId: 'com.apple.Notes', name: 'Notes' };
+
+  it('held and paused (the held target, what the owner uses), then after their idle it goes, nothing having changed', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    await waitFor(() => ui.last()?.phase === 'paused' && ui.last()?.held?.label === 'Held: click “Continue”', 'the paused overlay');
+    expect(ui.last()).toMatchObject({ phase: 'paused', pausedFront: 'Notes', held: { at: { x: 570, y: 409.81 } } });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(posted()).toEqual([]);
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    expect(textOf(await pending)).toBe(clicked('Preview', { label: 'Continue' }));
+    expect(posted()).toHaveLength(1);
+    expect(h.requests('patch').map((l) => l.p)).toEqual([
+      { apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], at: { x: 570, y: 409.81 }, size: 96 },
+      { apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], at: { x: 570, y: 409.81 }, size: 96 },
+    ]);
+    expect(s.sessionState('c1').phase).toBe('controlling');
+    await waitFor(() => ui.last()?.phase === 'controlling' && !ui.last()?.held, 'the overlay back to controlling');
+    const held = s.auditLog(10).filter((e) => e.outcome === 'held').map((e) => e.detail);
+    expect(held).toEqual(expect.arrayContaining([expect.stringMatching(/^click \(686, 491\): held while the user was using the Mac \(Notes\)$/),
+      expect.stringMatching(/^click \(686, 491\): went after .* s, nothing changed$/)]));
+  });
+
+  it('the screen changed while it waited: not done, and a new screenshot comes with the answer', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER }, patchChanges: true });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER }, patchChanges: true });
+    const r = await pending;
+    expect(r.isError).toBeUndefined();
+    expect(r.content[0]).toEqual({ type: 'text', text: heldChanged('click') });
+    expect(r.content[1]).toMatchObject({ type: 'text', text: expect.stringMatching(/^Screenshot 2 of Preview/) });
+    expect(r.content[2]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+    expect(posted()).toEqual([]);
+  });
+
+  it('the owner kept using the Mac for the longest hold: not done, nothing posted', async () => {
+    const s = await make({ holdTiming: { pollMs: 40, maxHoldMs: 300 } });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([OWNER_STILL_ACTIVE, undefined]);
+    expect(posted()).toEqual([]);
+    expect(s.sessionState('c1').phase).toBe('controlling');
+  });
+
+  it('Stop during the hold: STOPPED, and nothing is posted when the owner goes idle after', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    await s.stop('c1', 'chip');
+    expect(textOf(await pending)).toBe(stopped('the Stop button'));
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(posted()).toEqual([]);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [], holdsLock: false });
+  });
+
+  it('a double Esc during the hold stops it too (the helper watches Esc: it holds Accessibility)', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    await waitFor(() => ui.last()?.esc === true, 'the Esc watch');
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER }, emitNow: [{ id: 'e1', ev: 'escape' }, { id: 'e2', ev: 'escape' }] });
+    expect(textOf(await pending)).toBe(stopped('Esc'));
+    expect(posted()).toEqual([]);
+  });
+
+  it('the helper crashed while the action waited: HELPER_RESTARTED, and nothing is replayed on the new helper', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER }, crashOn: 'activity#3' });
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([HELPER_RESTARTED, true]);
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    await waitFor(() => s.helper()?.state().phase === 'ready', 'the helper back');
+    await new Promise((r2) => setTimeout(r2, 200));
+    expect(posted()).toEqual([]);
+    expect(h.requests('click')).toEqual([]);
+    expect(s.auditLog(5).some((e) => e.outcome === 'held' && /helper restarted/.test(e.detail))).toBe(true);
+  });
+
+  it('a helper that died and came back between two looks at the owner: the new helper is never asked to do the old action', async () => {
+    const s = await make({ holdTiming: { pollMs: 1_500, maxHoldMs: 10_000 } });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    const pid = s.helper()!.state().pid!;
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    process.kill(pid, 'SIGKILL');   // the fake helper, our own child
+    await waitFor(() => s.helper()!.state().phase === 'ready' && s.helper()!.state().pid !== pid, 'a new helper, ready before the next look');
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([HELPER_RESTARTED, true]);
+    expect(posted()).toEqual([]);
+    expect(h.requests('patch')).toHaveLength(1);   // the new helper was asked nothing about it
+  });
+
+  it('the owner pressing a button when the helper was about to act: not done', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, ownerButton: true });
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([OWNER_PRESSING, undefined]);
+    expect(posted()).toEqual([]);
+  });
+});
+
+describe('the audit', () => {
+  it('records every input action with the app and its coordinates, and a finance app’s warning', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'MetaTrader 5', level: 'click', reason: 'r' });
+    await s.call(c, 'screenshot', { app: 'MetaTrader 5' });
+    // MetaTrader's window {10, 40, 800, 600} ± 8 pt; (50, 300) is its alone (Preview starts at x 120).
+    const mt = { origin: { x: 2, y: 32 }, scale: Math.min(2, 1372 / 816) };
+    const px = { x: Math.round((50 - 2) * mt.scale), y: Math.round((300 - 32) * mt.scale) };
+    expect(textOf(await s.call(c, 'click', { x: px.x, y: px.y }))).toBe(clicked('MetaTrader 5', {}));
+    const done = s.auditLog(5).find((e) => e.outcome === 'done' && e.tool === 'click');
+    expect(done).toMatchObject({ app: { bundleId: 'net.metaquotes.wine.MetaTrader5' }, warning: 'finance', level: 'click' });
+    expect(done!.detail).toBe(`click (${px.x}, ${px.y}) · global (${globalOf(px.x, px.y, mt).x}, ${globalOf(px.x, px.y, mt).y})`);
+    expect(done).not.toHaveProperty('textHmac');
+  });
+});

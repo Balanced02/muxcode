@@ -365,6 +365,13 @@ export type HelperPhase = 'off' | 'starting' | 'ready' | 'error';
  * on another volume than the home folder, or a build that can't verify signatures).
  */
 export type HelperInstallState = 'missing' | 'current' | 'stale' | 'foreign' | 'blocked';
+/**
+ * Whether a session can click right now (Phase C), or what stands in the way: `accessibility` — the helper doesn't hold Accessibility
+ * (or macOS doesn't let it post events): the owner grants it to "MuxCode Computer Helper", never to MuxCode, with `requestPermission
+ * ('accessibility')`; `helper` — the running helper is older than this MuxCode and can't click; `fuses` — a packaged MuxCode whose own
+ * Electron fuses don't read closed never clicks (owner decision 3).
+ */
+export type ComputerClickReadiness = 'ready' | 'accessibility' | 'helper' | 'fuses';
 export interface ComputerState {
   /** Whether this build carries the helper (a `MUXCODE_SKIP_HELPER` build, or a dev checkout without `npm run helper:dev`, does not). */
   included: boolean;
@@ -381,7 +388,12 @@ export interface ComputerState {
     location?: string; install?: HelperInstallState;
   };
   screenRecording: TccState;
+  /** The helper's Accessibility (Phase C: clicking needs it; setup does not). Never MuxCode's: that is `muxcodeHolds`. */
   accessibility: TccState;
+  /** Whether macOS lets the helper post events (its CGPreflightPostEventAccess); absent until a helper that reads it answers. */
+  postEvents?: TccState;
+  /** Whether a session can click now (ComputerClickReadiness); absent while the helper isn't running. */
+  click?: ComputerClickReadiness;
   /** MuxCode.app's OWN grants, read by main without prompting; both must stay false (the grants belong to the helper only). */
   muxcodeHolds: { screen: boolean; accessibility: boolean };
   /**

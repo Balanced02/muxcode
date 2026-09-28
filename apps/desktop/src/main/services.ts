@@ -126,6 +126,7 @@ export interface CreateServicesOptions {
    * control isn't included in this build"). `ui`: the overlay windows and the menu-bar item (electronOverlay.ts; absent headless).
    * `muxcodeHolds`: MuxCode.app's OWN Screen Recording and Accessibility, read without prompting (both must stay false).
    * `ownFuses`: MuxCode's own Electron fuses, read from the binary it runs (index.ts: fuses.ts ownFusesReader, at launch when packaged).
+   * `packaged`: app.isPackaged — a packaged MuxCode clicks only while those fuses read closed (§5.21, owner decision 3).
    * `installDeps`: what installs the helper in ~/Applications (default: installerDeps.ts defaultInstallDeps — codesign for a packaged
    * app, the test double for the E2E fake's payload).
    */
@@ -135,6 +136,7 @@ export interface CreateServicesOptions {
     ui?: ComputerUiBindings;
     muxcodeHolds?: () => { screen: boolean; accessibility: boolean };
     ownFuses?: () => Promise<FuseState>;
+    packaged?: boolean;
     revealPath?: (p: string) => void;
     timing?: Partial<HelperTiming>;
   };
@@ -527,6 +529,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     setupDone: () => settings().computerSetupDone === true,
     ...(o.computer?.muxcodeHolds ? { muxcodeHolds: o.computer.muxcodeHolds } : {}),
     ...(o.computer?.ownFuses ? { ownFuses: o.computer.ownFuses } : {}),
+    ...(o.computer?.packaged ? { packaged: true } : {}),
     notice: (text) => notice('warn', text),
     rules: computerRules,
     audit: computerAudit,

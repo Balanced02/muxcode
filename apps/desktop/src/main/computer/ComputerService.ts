@@ -4,8 +4,11 @@
 // `SessionComputerHost` SessionManager declares the in-process `muxcode-computer` MCP server with. No electron import: the Electron
 // pieces (systemPreferences, the overlay windows, the tray) come in as functions and bindings.
 //
-// Phase B is view only: list_apps, list_windows, request_access, screenshot, wait. Every call runs the guard (guard.ts) first, and
-// every decision and action is audited. The helper enforces the never list a second time from its sealed policy (TF 5.17).
+// Phase B looks: list_apps, list_windows, request_access, screenshot, wait. Phase C clicks: click, double_click, drag, scroll — at pixels
+// of the session's latest screenshot, on whatever app is on top there (it must hold `click`), while the picture still stands, under the
+// one-session lock, never while the owner is using the Mac (hold.ts), at most 8 a second, and never in a packaged MuxCode whose own fuses
+// aren't closed. Every call runs the guard (guard.ts) first, and every decision and action is audited. The helper enforces the never
+// list a second time from its sealed policy (TF 5.17), and checks every point again right before it posts anything.
 
 import { EventEmitter } from 'node:events';
 import { readdirSync, statSync } from 'node:fs';
@@ -20,26 +23,33 @@ import type { Conversation, PermissionMode } from '@shared/models';
 import type { McpContent, McpTool, McpToolResult } from '../browser/mcpServer';
 import type { ComputerAccessAnswer, ComputerCallContext, SessionComputerHost } from '../sessions/SessionManager';
 import type { ComputerAudit } from './audit';
-import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type ParsedArgs } from './computerTools';
+import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type InputArgs, type ParsedArgs } from './computerTools';
 import { combineFuses } from './fuses';
+import { shotStale, shotToGlobal } from './geometry';
 import {
-  MAX_LEVEL, checkCall, decideAccess, decideUse, grantStands, type FeatureFacts, type GuardRefusal, type TargetApp,
+  MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, grantStands, isInputTool, judgePoints, withinRate,
+  type FeatureFacts, type GuardRefusal, type TargetApp,
 } from './guard';
+import { PATCH_PT, abortableSleep, holdForOwner, type HoldOutcome, type HoldTiming } from './hold';
 import { HelperClient, HelperRequestError, type HelperClientOptions, type HelperClientState, type HelperTarget, type HelperTiming } from './HelperClient';
 import { HelperInstaller, InstallError, installMessages, tildePath, type HelperInstallPlan, type InstallCheck, type InstallerDeps } from './helperInstall';
 import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helperPaths';
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
-  CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, FINANCE_WARNING, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, NEVER_REASON_TEXT,
-  NOTHING_ALLOWED, NO_SCREEN_RECORDING, SCREENSHOT_RATE, alreadyAllowed, appAmbiguous, appNever, appNotRunning, appSignersDiffer, denied,
-  granted, noAnswer, noWindow, noWindowOnDisplay, screenshotCaption, stopped, unknownDisplay, unsignedNotRunning,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, FINANCE_WARNING, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT,
+  HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, NEVER_REASON_TEXT, NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY,
+  NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, SCREENSHOT_RATE, STALE_SHOT,
+  SYSTEM_ON_TOP, alreadyAllowed, appAmbiguous, appNever, appNotRunning, appSignersDiffer, clicked, covered, denied, dragged, granted,
+  heldChanged, heldChangedNoShot, noAnswer, noWindow, noWindowOnDisplay, outOfShot, screenshotCaption, scrolled, stopped, unknownDisplay,
+  unsignedNotRunning,
 } from './messages';
 import { OFF_INPUT, OverlayManager, type ComputerUiBindings, type OverlayInput } from './overlay';
 import type { ComputerRules } from './rules';
 import { DoubleEsc } from './stopKey';
 import {
-  VIEW_FEATURES, type HelperAppIdentity, type HelperMethod, type HelperStatus, type HelperWindow, type ParamsOf, type Rect, type ResultOf,
+  CLICK_FEATURES, VIEW_FEATURES, type Expect, type HelperAppIdentity, type HelperHit, type HelperMethod, type HelperStatus, type HelperWindow,
+  type ParamsOf, type Pt, type Rect, type ResultOf,
 } from './wire';
 
 /** How long a card waits for the owner before the tool answers NO_ANSWER (under the CLI's 600 s tool timeout). */
@@ -122,15 +132,28 @@ export interface ComputerServiceOptions {
   viewIdleMs?: number;
   /** STOP_SETTLE_MS; tests shorten it. */
   stopSettleMs?: number;
+  // ---- Phase C
+  /**
+   * A packaged MuxCode (index.ts: app.isPackaged): it clicks only while its own Electron fuses read closed (guard.ts fusesAllowInput,
+   * owner decision 3). A release helper counts as packaged whatever this says. Unpackaged, the stock Electron's fuses are open by design.
+   */
+  packaged?: boolean;
+  /** The owner's rail (hold.ts HOLD_TIMING: 2 s idle, 30 s at most, polled every 250 ms); tests shorten it. */
+  holdTiming?: Partial<HoldTiming>;
   /** Test seams. */
   client?: (o: HelperClientOptions) => HelperClient;
   timing?: Partial<HelperTiming>;
   log?: (line: string) => void;
 }
 
+/**
+ * The session's latest screenshot, which input coordinates are read against (geometry.ts): where it was taken, at what scale, the windows
+ * it showed, and the apps it was of (to look at their windows again, and to take the next picture of the same apps after a hold).
+ */
 interface LastShot {
   displayId: number; origin: { x: number; y: number }; scale: number; width: number; height: number;
   bundleIds: string[]; windows: { id: number; bundleId: string; frame: Rect }[]; at: number;
+  scope: AppRef[]; named?: TargetApp;
 }
 
 interface SessionRec {
@@ -150,6 +173,11 @@ interface SessionRec {
   lastShot?: LastShot;
   shots: number;
   shotTimes: number[];
+  /** When this session's recent input actions went (at most INPUTS_PER_SECOND a second). */
+  inputTimes: number[];
+  /** While an action is held for the owner (phase `paused`): where it will land, what it is, and what the owner is using. */
+  held?: { at: Pt; label: string };
+  pausedFront?: string;
   lastActiveAt: number;
   viewTimer?: NodeJS.Timeout;
   /** What this span of use touched, for the activity entry when it ends. */
@@ -197,6 +225,35 @@ const text = (t: string, isError = false): McpToolResult => ({ content: [{ type:
 const refusal = (r: GuardRefusal): McpToolResult => text(r.text, r.isError);
 const lower = (s: string) => s.toLowerCase();
 
+/** How an input action is named where it waits or changed ("the click waited", "Held: double-click"). */
+const INPUT_VERB: Readonly<Record<InputArgs['tool'], string>> = { click: 'click', double_click: 'double-click', drag: 'drag', scroll: 'scroll' };
+
+/** The helper's scroll: whole lines, positive `dy` down and `dx` right (wire.ts). */
+export function scrollDelta(direction: 'up' | 'down' | 'left' | 'right', lines: number): { dx: number; dy: number } {
+  switch (direction) {
+    case 'up': return { dx: 0, dy: -lines };
+    case 'down': return { dx: 0, dy: lines };
+    case 'left': return { dx: -lines, dy: 0 };
+    case 'right': return { dx: lines, dy: 0 };
+  }
+}
+
+/** An input refusal's `e.data.hit` (wire.ts HelperHit), read leniently: only its window is used, to name what covers the point. */
+function hitOf(data: Record<string, unknown> | undefined): Pick<HelperHit, 'window'> | undefined {
+  const hit = data?.hit;
+  if (!hit || typeof hit !== 'object') return undefined;
+  const w = (hit as { window?: unknown }).window;
+  if (!w || typeof w !== 'object') return { window: null };
+  const win = w as Record<string, unknown>;
+  return {
+    window: {
+      id: typeof win.id === 'number' ? win.id : 0, pid: typeof win.pid === 'number' ? win.pid : 0,
+      bundleId: typeof win.bundleId === 'string' ? win.bundleId : null, name: typeof win.name === 'string' ? win.name : null,
+      frame: { x: 0, y: 0, w: 0, h: 0 }, layer: typeof win.layer === 'number' ? win.layer : 0,
+    },
+  };
+}
+
 const STOP_WORDS: Readonly<Record<string, 'Esc' | 'the Stop button' | 'their phone'>> = {
   esc: 'Esc', bar: 'the Stop button', chip: 'the Stop button', tray: 'the Stop button', settings: 'the Stop button',
 };
@@ -238,6 +295,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   /** Why the helper can't be launched from where it should be installed; shown as the helper's error until a start succeeds. */
   private installFailure: string | undefined;
   private installing: Promise<InstallCheck> | undefined;
+  /** Bumped whenever the helper becomes ready or stops being ready: an action that waited across a restart is never replayed. */
+  private helperEpoch = 0;
 
   constructor(o: ComputerServiceOptions) {
     super();
@@ -304,6 +363,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       },
       screenRecording: this.tcc?.screenRecording ?? unknown,
       accessibility: this.tcc?.accessibility ?? unknown,
+      ...(this.status?.postEvents ? { postEvents: this.status.postEvents } : {}),
+      ...(this.helperReady() ? { click: clickReadiness(this.inputFacts()) } : {}),
       muxcodeHolds: this.o.muxcodeHolds?.() ?? { screen: false, accessibility: false },
       // Main's own reading of the binary it runs, and the helper's of its peer's: open if either says so.
       fuses: combineFuses(this.fuses, this.status?.fuses),
@@ -515,6 +576,17 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return this.getState();
   }
 
+  /** The helper's status for what the `tcc` event doesn't carry (postEvents, fuses); the event's permission state stands. */
+  private async refreshPostEvents(): Promise<void> {
+    if (!this.helperReady()) return;
+    try {
+      this.status = await this.client!.request('status', {});
+      this.emitState();
+    } catch {
+      // the next status read has it
+    }
+  }
+
   /** Re-reads the helper's status (permission state, fuses, refused peers). */
   async refreshStatus(): Promise<ComputerState> {
     if (this.client?.state().phase === 'ready') {
@@ -556,6 +628,28 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private helperCurrent(): boolean {
     const features = this.client?.state().hello?.features ?? [];
     return VIEW_FEATURES.every((f) => features.includes(f));
+  }
+
+  /** The helper answers every method clicking uses (Phase C). */
+  private helperClicks(): boolean {
+    const features = this.client?.state().hello?.features ?? [];
+    return CLICK_FEATURES.every((f) => features.includes(f));
+  }
+
+  /** A packaged MuxCode (or a release helper, which only a packaged MuxCode selects): its own fuses must read closed to click. */
+  private packagedBuild(): boolean {
+    const selection = this.o.selection();
+    return this.o.packaged === true || (selection.kind === 'app' && selection.build === 'release');
+  }
+
+  /** What clicking needs beyond looking (guard.ts clickReadiness): a helper that clicks, this build's fuses, the helper's grants. */
+  private inputFacts(): Pick<FeatureFacts, 'helperClicks' | 'fusesAllowInput' | 'accessibility' | 'postEvents'> {
+    return {
+      helperClicks: this.helperClicks(),
+      fusesAllowInput: fusesAllowInput(this.packagedBuild(), this.fuses, this.status?.fuses),
+      accessibility: this.tcc?.accessibility ?? 'unknown',
+      postEvents: this.status?.postEvents,
+    };
   }
 
   /** The helper, started when computer control is on and set up (it idles out on its own when MuxCode lets go of it). */
@@ -649,6 +743,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.pruneGrants(rec, ctx.permissionMode);
     // Step 1–3 (guard.ts): the helper is started here on first use, when computer control is on and set up.
     if ((this.o.enabled?.() ?? false) && (this.o.setupDone?.() ?? false)) await this.ensureHelper();
+    if (isInputTool(tool) && this.helperReady()) {
+      // A packaged build's own fuses are read once, before its first click (fuses.ts: at launch there already).
+      if (this.packagedBuild()) await this.readOwnFuses();
+      // The helper's grants as it reads them now, before a click is refused for a stale reading (the owner may have just granted it).
+      if (this.tcc?.accessibility !== 'granted' || this.status?.postEvents === 'denied') await this.refreshStatus();
+    }
     if (signal.aborted) throw new CallAborted();
     const facts: FeatureFacts = {
       enabled: this.o.enabled?.() ?? false,
@@ -659,10 +759,14 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       mode: ctx.permissionMode,
       conversationId: ctx.conversationId,
       ...(this.lock.holder() ? { lockHolder: this.lock.holder()!.conversationId } : {}),
+      ...this.inputFacts(),
     };
     const stop = checkCall(tool, facts, asked);
     if (stop) {
-      this.audit(ctx, { tool, outcome: 'refused', detail: stop.code });
+      // An input action is audited with its coordinates, whatever stopped it (the model's pixels; never any text).
+      const where = p.tool === 'drag' ? ` · drag (${p.from.x}, ${p.from.y}) → (${p.to.x}, ${p.to.y})`
+        : 'x' in p ? ` · ${p.tool} (${p.x}, ${p.y})` : '';
+      this.audit(ctx, { tool, outcome: 'refused', detail: `${stop.code}${where}`, ...(isInputTool(tool) ? { level: 'click' as const } : {}) });
       return refusal(stop);
     }
     switch (p.tool) {
@@ -671,6 +775,17 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'request_access': return this.requestAccess(ctx, rec, p.app, p.level, p.reason, signal);
       case 'screenshot': return this.screenshot(ctx, rec, p.app, p.display, signal);
       case 'wait': return this.wait(p.seconds, signal);
+      case 'click':
+      case 'double_click':
+      case 'drag':
+      case 'scroll':
+        return this.input(ctx, rec, p, signal).catch((e: unknown) => {
+          // A helper request that failed on the way (a crash: HELPER_RESTARTED) is audited too; a Stop is audited by stop().
+          if (!(e instanceof CallAborted) && !signal.aborted) {
+            this.audit(ctx, { tool, level: 'click', outcome: 'refused', detail: `${e instanceof HelperRequestError ? e.code : 'error'} · ${tool}` });
+          }
+          throw e;
+        });
     }
   }
 
@@ -843,7 +958,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (d.kind === 'already') return text(alreadyAllowed(app.ref.name, d.level));
     if (d.kind === 'grant') {
       this.recordGrant(ctx, rec, app, d.level, d.by);
-      return text(granted(app.ref.name, d.level, d.by, finance));
+      return text(granted(app.ref.name, d.level, d.by, finance) + this.accessibilityNote(level, d.level));
     }
     const warnings = [
       ...(d.policy.warning ? [WARNING_SENTENCE[d.policy.warning]] : []),
@@ -869,7 +984,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       if (!d.options.includes(answer.granted)) return text(denied(app.ref.name), true);
       if (answer.by === 'phone' && answer.granted !== 'see') return text(denied(app.ref.name), true);
       this.recordGrant(ctx, rec, app, answer.granted, answer.by);
-      return text(granted(app.ref.name, answer.granted, answer.by, finance));
+      return text(granted(app.ref.name, answer.granted, answer.by, finance) + this.accessibilityNote(level, answer.granted));
     }
     if ('denied' in answer) {
       this.audit(ctx, { tool: 'request_access', app: app.ref, level, outcome: 'denied', detail: answer.message ? 'denied with a note' : 'denied', ...this.warn(app) });
@@ -908,7 +1023,6 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       for (const g of seeable) names.set(lower(g.app.bundleId), g.app.name);
     }
     const apps = scope.map(identityOf);
-    const bundleIds = scope.map((a) => a.bundleId);
     const displays = await this.ask(signal, 'displays', {});
     const windows = (await this.ask(signal, 'windows', { apps, titles: false })).filter((w) => w.onScreen);
     let displayId: number;
@@ -931,28 +1045,40 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       const list = [...names.values()];
       return text(named && !windows.length ? noWindow(named.ref.name) : noWindowOnDisplay(list, displayId));
     }
-    let shot;
     rec.shotTimes.push(this.now());
+    const taken = await this.shoot(ctx, rec, scope, names, displayId, named, signal, displays.map((d) => d.id));
+    return 'content' in taken ? { content: taken.content } : taken.refused;
+  }
+
+  /**
+   * One picture of `scope` on `displayId` for the model (screenshot, and a held action whose screen changed): taken by the helper, kept
+   * as the session's latest shot (what input coordinates are read against), outlined on the overlay, audited by its hash.
+   */
+  private async shoot(ctx: ComputerCallContext, rec: SessionRec, scope: AppRef[], names: Map<string, string>, displayId: number,
+    named: TargetApp | undefined, signal: AbortSignal, displayIds?: number[]): Promise<{ content: McpContent[] } | { refused: McpToolResult }> {
+    const apps = scope.map(identityOf);
+    const bundleIds = scope.map((a) => a.bundleId);
+    let shot;
     try {
       shot = await this.ask(signal, 'screenshot', {
         apps, displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'jpeg', quality: 80, maxBytes: SHOT_MAX_BYTES, background: 'black',
       });
     } catch (e) {
       if (e instanceof HelperRequestError) {
-        if (e.code === 'never_app') return text(HELPER_REFUSED_NEVER, true);
+        if (e.code === 'never_app') return { refused: text(HELPER_REFUSED_NEVER, true) };
         if (e.code === 'no_screen_recording') {
           void this.refreshStatus();
-          return text(NO_SCREEN_RECORDING, true);
+          return { refused: text(NO_SCREEN_RECORDING, true) };
         }
-        if (e.code === 'no_window') return text(noWindowOnDisplay([...names.values()], displayId));
-        if (e.code === 'not_found') return text(unknownDisplay(displayId, displays.map((d) => d.id)), true);
+        if (e.code === 'no_window') return { refused: text(noWindowOnDisplay([...names.values()], displayId)) };
+        if (e.code === 'not_found') return { refused: text(unknownDisplay(displayId, displayIds ?? []), true) };
       }
       throw e;
     }
     rec.shots += 1;
     rec.lastShot = {
       displayId: shot.displayId, origin: shot.origin, scale: shot.scale, width: shot.width, height: shot.height, bundleIds,
-      windows: shot.windows, at: this.now(),
+      windows: shot.windows, at: this.now(), scope: scope.map((a) => ({ ...a })), ...(named ? { named } : {}),
     };
     const included = [...new Set(shot.windows.map((w) => names.get(lower(w.bundleId)) ?? w.bundleId))];
     const appsInShot = included.length ? included : [...names.values()];
@@ -962,18 +1088,19 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.touched(ctx, rec, 'screenshot', { app: label }, true);
     for (const a of scope) {
       const g = rec.grants.get(appKey(a));
-      if (g) rec.used.set(appKey(g.app), { name: g.app.name, level: 'see' });
+      if (g && !rec.used.has(appKey(g.app))) rec.used.set(appKey(g.app), { name: g.app.name, level: 'see' });
     }
     this.audit(ctx, {
       tool: 'screenshot', outcome: 'screenshot', detail: `${label} on display ${shot.displayId} · ${shot.width} × ${shot.height}`,
       sha256: shot.sha256, level: 'see', ...(named ? { app: named.ref, ...this.warn(named) } : {}),
     });
     this.refreshOverlay(shot.displayId);
-    const content: McpContent[] = [
-      { type: 'text', text: screenshotCaption(rec.shots, appsInShot, shot.displayId, shot.width, shot.height) },
-      { type: 'image', data: shot.data, mimeType: shot.mediaType },
-    ];
-    return { content };
+    return {
+      content: [
+        { type: 'text', text: screenshotCaption(rec.shots, appsInShot, shot.displayId, shot.width, shot.height) },
+        { type: 'image', data: shot.data, mimeType: shot.mediaType },
+      ],
+    };
   }
 
   private wait(seconds: number, signal: AbortSignal): Promise<McpToolResult> {
@@ -988,6 +1115,266 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     });
   }
 
+  // ============================================================================================ Phase C: the input tools
+
+  /**
+   * click, double_click, drag, scroll. In order, the first failure the answer, every outcome audited with the tool, the app and the
+   * coordinates (never any text): at most INPUTS_PER_SECOND a second; the latest screenshot, the point(s) in it, and the picture still
+   * standing (every window it showed where it showed it); what the helper finds on top at each point now — the app that owns it is the
+   * target, and it must hold `click` (a grant, a rule, bypass mode); the one-session lock; the owner's rail (hold.ts: held while the owner
+   * uses the Mac, checked again before it goes); then the helper, told exactly which app and which of the shot's windows to expect, checks
+   * every point once more right before it posts. A restart of the helper while an action waited ends it: nothing is replayed.
+   */
+  private async input(ctx: ComputerCallContext, rec: SessionRec, p: InputArgs, signal: AbortSignal): Promise<McpToolResult> {
+    const tool = p.tool;
+    const points: Pt[] = p.tool === 'drag' ? [p.from, p.to] : [{ x: p.x, y: p.y }];
+    const where = points.map((pt) => `(${pt.x}, ${pt.y})`).join(' → ');
+    const refused = (r: { code: string; text: string; isError: boolean }, app?: TargetApp): McpToolResult => {
+      this.audit(ctx, { tool, ...(app ? { app: app.ref, ...this.warn(app) } : {}), level: 'click', outcome: 'refused', detail: `${r.code} · ${tool} ${where}` });
+      return text(r.text, r.isError);
+    };
+    const now = this.now();
+    rec.inputTimes = rec.inputTimes.filter((t) => now - t < 1_000);
+    if (!withinRate(rec.inputTimes, now)) return refused({ code: 'RATE', text: RATE, isError: true });
+    rec.inputTimes.push(now);
+
+    // The picture the coordinates are read against, and every point in it.
+    const shot = rec.lastShot;
+    if (!shot) return refused({ code: 'NO_SCREENSHOT', text: NO_SCREENSHOT, isError: true });
+    const globals: Pt[] = [];
+    for (const pt of points) {
+      const g = shotToGlobal(shot, pt.x, pt.y);
+      if (!g) return refused({ code: 'OUT_OF_SHOT', text: outOfShot(pt.x, pt.y, shot.width, shot.height), isError: true });
+      globals.push(g);
+    }
+    if (!(await this.shotStands(shot, signal))) return refused({ code: 'STALE_SHOT', text: STALE_SHOT, isError: false });
+
+    // What is on top at each point now; its owner is the target (the arguments never name an app).
+    const hits: HelperHit[] = [];
+    for (const g of globals) hits.push(await this.ask(signal, 'hitTest', g));
+    const judged = judgePoints(hits, shot, globals, (bundleId) => this.appName(rec, bundleId));
+    if (!judged.ok) return refused(judged);
+    const owner = (await this.runningApps(signal)).find((a) => a.pid === judged.target.pid && lower(a.bundleId) === lower(judged.target.bundleId));
+    if (!owner) return refused({ code: 'STALE_SHOT', text: STALE_SHOT, isError: false });
+    const app: TargetApp = { ref: refOf(owner), category: owner.category, signed: owner.signed, enclosing: enclosingOf(owner) };
+    const d = decideUse(tool, 'click', this.appFacts(ctx, rec, app));
+    if (!d.ok) {
+      this.noteRefusal(rec, app.ref, d);
+      return refused(d, app);
+    }
+    if (d.by === 'rule' || d.by === 'bypass') this.recordGrant(ctx, rec, app, d.level, d.by);
+    if (!this.takeLock(rec, shot.displayId)) return refused({ code: 'LOCK_HELD', text: LOCK_HELD, isError: true }, app);
+
+    // The helper checks the point(s) again right before it posts: this app, and the windows of it the picture showed, where it saw them.
+    const expect: Expect = {
+      pid: owner.pid, bundleId: owner.bundleId,
+      windows: shot.windows.filter((w) => lower(w.bundleId) === lower(owner.bundleId)).map((w) => ({ id: w.id, frame: { ...w.frame } })),
+    };
+    const verb = INPUT_VERB[tool];
+    const epoch = this.helperEpoch;
+    const held = await this.holdForOwner(ctx, rec, { tool, app, expect, at: globals[0]!, verb, shot, where }, signal, epoch);
+    if (held) return held;
+    if (this.helperEpoch !== epoch) return refused({ code: 'HELPER_RESTARTED', text: HELPER_RESTARTED, isError: true }, app);
+
+    let label: string | undefined;
+    try {
+      switch (p.tool) {
+        case 'click':
+          label = (await this.ask(signal, 'click', { ...globals[0]!, button: p.button, count: 1, mods: [...p.modifiers], expect })).label;
+          break;
+        case 'double_click':
+          label = (await this.ask(signal, 'click', { ...globals[0]!, button: 'left', count: 2, mods: [], expect })).label;
+          break;
+        case 'drag':
+          await this.ask(signal, 'drag', { from: globals[0]!, to: globals[1]!, expect });
+          break;
+        case 'scroll':
+          await this.ask(signal, 'scroll', { ...globals[0]!, ...scrollDelta(p.direction, p.amount), expect });
+          break;
+      }
+    } catch (e) {
+      if (e instanceof CallAborted || signal.aborted) throw e;
+      return refused(this.inputError(e, app) ?? { code: e instanceof HelperRequestError ? e.code : 'error', text: this.helperErrorText(e), isError: true }, app);
+    }
+    if (typeof label !== 'string' || !label.trim()) label = undefined;
+
+    const name = app.ref.name;
+    rec.action = computerActionLabel(tool, {}, label, name);
+    rec.actions += 1;
+    rec.usedActions += 1;
+    rec.lastActiveAt = this.now();
+    rec.used.set(appKey(app.ref), { name, level: 'click' });
+    this.armViewIdle(rec);
+    const global = globals.map((g) => `(${g.x}, ${g.y})`).join(' → ');
+    const how = p.tool === 'click' ? `${p.button === 'left' ? '' : ` ${p.button}`}${p.modifiers.length ? ` ${p.modifiers.join('+')}` : ''}`
+      : p.tool === 'scroll' ? ` ${p.direction} ${p.amount}` : '';
+    this.audit(ctx, {
+      tool, app: app.ref, level: 'click', outcome: 'done', detail: `${tool}${how} ${where} · global ${global}${label ? ` · “${label}”` : ''}`,
+      ...this.warn(app),
+    });
+    this.emitSession(rec);
+    this.refreshOverlay(shot.displayId);
+    switch (p.tool) {
+      case 'click': return text(clicked(name, { button: p.button, count: 1, mods: p.modifiers, ...(label ? { label } : {}) }));
+      case 'double_click': return text(clicked(name, { count: 2, ...(label ? { label } : {}) }));
+      case 'drag': return text(dragged(name, p.from, p.to));
+      case 'scroll': return text(scrolled(name, p.direction, p.amount));
+    }
+  }
+
+  /** Whether every window of the picture is still on screen where it saw it (geometry.ts shotStale), read from the helper now. */
+  private async shotStands(shot: LastShot, signal: AbortSignal): Promise<boolean> {
+    const now = await this.ask(signal, 'windows', { apps: shot.scope.map(identityOf), titles: false });
+    return !shotStale(shot, now);
+  }
+
+  /** An app's name for the model, by bundle id: the session's grants, else the latest picture's apps. */
+  private appName(rec: SessionRec, bundleId: string): string | undefined {
+    const id = lower(bundleId);
+    return [...rec.grants.values()].find((g) => lower(g.app.bundleId) === id)?.app.name
+      ?? rec.lastShot?.scope.find((a) => lower(a.bundleId) === id)?.name;
+  }
+
+  /**
+   * Takes (or refreshes) the one-session lock for an input action: the session now controls the Mac — the overlay says so, the helper's
+   * owner watch runs (its listen-only tap tells the owner's mouse from the helper's own tagged events). False: another session holds it.
+   */
+  private takeLock(rec: SessionRec, displayId: number): boolean {
+    const had = this.lock.holder()?.conversationId === rec.conversationId;
+    if (!this.lock.acquire(rec.conversationId)) return false;
+    if (rec.phase === 'idle' || rec.phase === 'viewing') {
+      rec.phase = 'controlling';
+      rec.since ??= this.now();
+    }
+    if (!had) {
+      this.emitState();
+      this.emitSession(rec);
+      this.refreshOverlay(displayId);
+    }
+    return true;
+  }
+
+  /**
+   * The owner's rail (hold.ts) around one action. Undefined: act now. Otherwise the call's answer: HELD_CHANGED with a new picture,
+   * OWNER_STILL_ACTIVE, or HELPER_RESTARTED. While it holds, the session is `paused` with the held target and what the owner is using.
+   */
+  private async holdForOwner(ctx: ComputerCallContext, rec: SessionRec,
+    t: { tool: InputArgs['tool']; app: TargetApp; expect: Expect; at: Pt; verb: string; shot: LastShot; where: string },
+    signal: AbortSignal, epoch: number): Promise<McpToolResult | undefined> {
+    const identity = identityOf(t.app.ref);
+    const audit = (detail: string) =>
+      this.audit(ctx, { tool: t.tool, app: t.app.ref, level: 'click', outcome: 'held', detail: `${t.tool} ${t.where}: ${detail}`, ...this.warn(t.app) });
+    let paused = false;
+    let outcome: HoldOutcome;
+    try {
+      outcome = await holdForOwner({
+        signal,
+        ...(this.o.holdTiming ? { timing: this.o.holdTiming } : {}),
+        now: () => this.now(),
+        sleep: abortableSleep,
+        activity: () => this.ask(signal, 'activity', {}),
+        patch: async () => (await this.ask(signal, 'patch', { apps: [identity], at: t.at, size: PATCH_PT })).sha256,
+        framesStand: () => this.shotStands(t.shot, signal),
+        sameHelper: () => this.helperEpoch === epoch && this.helperReady(),
+        paused: (front) => {
+          paused = true;
+          rec.phase = 'paused';
+          rec.pausedFront = front?.name;
+          rec.held = { at: t.at, label: `Held: ${t.verb}` };
+          audit(`held while the user was using the Mac${front ? ` (${front.name})` : ''}`);
+          this.emitSession(rec);
+          this.refreshOverlay(t.shot.displayId);
+          // What is held, for the overlay's marker: the element's label under the point, when the helper can read one (best effort).
+          void this.ask(signal, 'elementAt', { ...t.at, expect: t.expect }).then((el) => {
+            if (!el?.label || rec.phase !== 'paused' || !rec.held) return;
+            rec.held = { at: t.at, label: `Held: ${t.verb} “${el.label}”` };
+            this.refreshOverlay();
+          }, () => undefined);
+        },
+      });
+    } finally {
+      // Back to controlling — unless a Stop already took the session back (endUse), which the hold must not undo.
+      if (paused && rec.phase === 'paused') {
+        rec.phase = 'controlling';
+        rec.held = undefined;
+        rec.pausedFront = undefined;
+        this.emitSession(rec);
+        this.refreshOverlay();
+      }
+    }
+    switch (outcome.kind) {
+      case 'clear':
+        return undefined;
+      case 'resumed':
+        audit(`went after ${Math.round(outcome.heldMs / 100) / 10} s, nothing changed`);
+        return undefined;
+      case 'restarted':
+        audit('not done: the helper restarted while it waited');
+        return text(HELPER_RESTARTED, true);
+      case 'stillActive':
+        audit('not done: the user kept using the Mac for 30 s');
+        return text(OWNER_STILL_ACTIVE);
+      case 'changed': {
+        audit(`not done: the ${outcome.what === 'patch' ? 'pixels around the target' : outcome.what === 'front' ? 'front app' : 'windows'} changed while it waited`);
+        const picture = await this.reshoot(ctx, rec, signal);
+        return { content: picture ? [{ type: 'text', text: heldChanged(t.verb) }, ...picture] : [{ type: 'text', text: heldChangedNoShot(t.verb) }] };
+      }
+    }
+  }
+
+  /** A new picture of what the latest one showed (the apps still seeable, the same display), for HELD_CHANGED; undefined when none. */
+  private async reshoot(ctx: ComputerCallContext, rec: SessionRec, signal: AbortSignal): Promise<McpContent[] | undefined> {
+    const last = rec.lastShot;
+    if (!last) return undefined;
+    const seeable = new Set(this.seeable(rec).map((g) => appKey(g.app)));
+    const scope = last.scope.filter((a) => seeable.has(appKey(a)));
+    if (!scope.length) return undefined;
+    const names = new Map(scope.map((a) => [lower(a.bundleId), a.name]));
+    try {
+      const taken = await this.shoot(ctx, rec, scope, names, last.displayId, scope.length === 1 ? last.named : undefined, signal);
+      return 'content' in taken ? taken.content : undefined;
+    } catch (e) {
+      if (e instanceof CallAborted || signal.aborted) throw e;
+      return undefined;
+    }
+  }
+
+  /** A helper's refusal of an input action, as the model reads it (wire.ts error codes; `e.data.hit` names what is at the point). */
+  private inputError(e: unknown, app: TargetApp): { code: string; text: string; isError: boolean } | undefined {
+    if (!(e instanceof HelperRequestError)) return undefined;
+    const notDone = (code: string, t: string) => ({ code, text: t, isError: false });
+    const hit = hitOf(e.data);
+    switch (e.code) {
+      case 'no_accessibility':
+        void this.refreshStatus();
+        return { code: 'NO_ACCESSIBILITY', text: NO_ACCESSIBILITY, isError: true };
+      case 'off_display': return notDone('OFF_DISPLAY', OFF_DISPLAY);
+      case 'stop_bar': return notDone('OVER_STOP_BAR', OVER_STOP_BAR);
+      case 'no_window': return notDone('NOTHING_THERE', NOTHING_THERE);
+      case 'muxcode': return notDone('COVERED', covered('MuxCode', app.ref.name));
+      case 'stale': return notDone('STALE_SHOT', STALE_SHOT);
+      case 'owner_active': return notDone('OWNER_PRESSING', OWNER_PRESSING);
+      case 'covered':
+      case 'never_app': {
+        const w = hit?.window;
+        if (w) return notDone('COVERED', w.bundleId ? covered(w.name ?? w.bundleId, app.ref.name) : SYSTEM_ON_TOP);
+        return e.code === 'never_app' ? { code: 'HELPER_REFUSED_NEVER', text: HELPER_REFUSED_NEVER, isError: true }
+          : notDone('COVERED', covered('another window', app.ref.name));
+      }
+      case 'stopped':
+      case 'timeout':
+        return notDone('ACTION_CUT_SHORT', ACTION_CUT_SHORT);
+      case 'not_authorized':
+        void this.refreshStatus();
+        return { code: 'HELPER_REFUSED_INPUT', text: HELPER_REFUSED_INPUT, isError: true };
+      case 'restarted':
+      case 'unavailable':
+        return { code: 'HELPER_RESTARTED', text: HELPER_RESTARTED, isError: true };
+      default:
+        return undefined;
+    }
+  }
+
   // ============================================================================================ grants, use, stop
 
   private rec(ctx: Pick<ComputerCallContext, 'conversationId' | 'accountId' | 'accountAlias' | 'sessionTitle'>): SessionRec {
@@ -995,7 +1382,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (!rec) {
       rec = {
         conversationId: ctx.conversationId, accountId: ctx.accountId, accountAlias: ctx.accountAlias, sessionTitle: ctx.sessionTitle,
-        grants: new Map(), phase: 'idle', actions: 0, refused: [], inflight: new Set(), shots: 0, shotTimes: [], lastActiveAt: this.now(),
+        grants: new Map(), phase: 'idle', actions: 0, refused: [], inflight: new Set(), shots: 0, shotTimes: [], inputTimes: [], lastActiveAt: this.now(),
         used: new Map(), usedActions: 0, enclosing: new Map(),
       };
       this.sessions.set(ctx.conversationId, rec);
@@ -1016,6 +1403,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.audit(ctx, { tool: 'request_access', app: app.ref, level: capped, outcome: 'granted', detail, ...this.warn(app) });
     this.emitSession(rec);
     this.refreshOverlay();
+  }
+
+  /** Asked for and given clicking while the helper has no Accessibility yet: the model is told before its first click is refused. */
+  private accessibilityNote(asked: ComputerLevel, given: ComputerLevel): string {
+    return levelAtLeast(asked, 'click') && levelAtLeast(given, 'click') && this.tcc?.accessibility !== 'granted' ? ` ${ACCESSIBILITY_PENDING_NOTE}` : '';
   }
 
   private warn(app: TargetApp): { warning?: 'finance' } {
@@ -1059,6 +1451,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     rec.phase = 'idle';
     rec.action = undefined;
     rec.since = undefined;
+    rec.held = undefined;
+    rec.pausedFront = undefined;
     if (wasUsing && rec.usedActions > 0) {
       const apps = [...rec.used.values()].map((u) => `${u.name} (${u.level})`).join(', ');
       this.o.activity?.({
@@ -1113,6 +1507,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   private lockReleased(conversationId: string): void {
     const rec = this.sessions.get(conversationId);
+    // The holder let go (its turn ended, 60 s with no computer call, Stop, exit): it no longer controls the Mac.
+    if (rec && (rec.phase === 'controlling' || rec.phase === 'paused') && rec.inflight.size === 0) this.endUse(rec);
     if (rec) this.emitSession(rec);
     this.emitState();
     this.refreshOverlay();
@@ -1202,6 +1598,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       sessionTitle: rec.sessionTitle,
       accountAlias: rec.accountAlias,
       ...(rec.action ? { action: rec.action } : {}),
+      ...(rec.phase === 'paused' && rec.pausedFront ? { pausedFront: rec.pausedFront } : {}),
+      ...(rec.phase === 'paused' && rec.held ? { held: { at: { ...rec.held.at }, label: rec.held.label } } : {}),
       scope: { click: this.chips(rec, 'click'), type: this.chips(rec, 'type'), see: this.chips(rec, 'see') },
       windows: this.outline.flatMap((w) => {
         const g = levels.get(lower(w.bundleId));
@@ -1215,11 +1613,16 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.setWatch(rec);
   }
 
-  /** The outlines follow the subject's granted apps' windows (the helper's `windows` events, at most 10 a second, on change only). */
+  /**
+   * The outlines follow the subject's granted apps' windows (the helper's `windows` events, at most 10 a second, on change only). While
+   * the subject holds the lock (it clicks), the watch also asks for the owner's activity (`owner: true`): that is what makes the helper
+   * time the owner's mouse with its listen-only tap, which ignores the helper's own tagged events (hold.ts reads `activity`).
+   */
   private setWatch(rec: SessionRec | undefined): void {
     if (!this.overlay || !this.helperReady()) return;
     const grants = rec ? [...rec.grants.values()].sort((a, b) => appKey(a.app).localeCompare(appKey(b.app))) : [];
-    const key = grants.map((g) => appKey(g.app)).join('\n');
+    const owner = !!rec && grants.length > 0 && this.lock.holder()?.conversationId === rec.conversationId;
+    const key = grants.map((g) => appKey(g.app)).join('\n') + (owner ? '\nowner' : '');
     if (key === (this.watching ?? '')) return;
     this.watching = key || undefined;
     if (!grants.length) {
@@ -1227,7 +1630,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       void this.client!.request('unwatch', {}).catch(() => undefined);
       return;
     }
-    void this.client!.request('watch', { apps: grants.map((g) => identityOf(g.app)), maxHz: 10, owner: false }).catch(() => undefined);
+    void this.client!.request('watch', { apps: grants.map((g) => identityOf(g.app)), maxHz: 10, owner }).catch(() => undefined);
   }
 
   /** The helper's Esc watch is on exactly while the overlay shows (owner decision 4: two Esc stop; one Esc still reaches the app). */
@@ -1264,11 +1667,21 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   // ============================================================================================ IPC: setup, Settings
 
+  /**
+   * The owner's own click only (setup's Screen Recording card; "Grant Accessibility to the helper" in the card, Settings or setup): the
+   * helper raises the macOS prompt — which names the helper, never MuxCode — and opens the pane; main then follows its status. Nothing
+   * else ever asks for a permission, and no phone reaches this (REMOTE policy `never`). Accessibility is asked only of a helper that clicks.
+   */
   async requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState> {
-    if (kind !== 'screenRecording') throw new Error("Accessibility isn't used before click and type.");
+    if (kind !== 'screenRecording' && kind !== 'accessibility') throw new Error('Unknown permission');
     if (!this.helperReady()) await this.startHelper();
     if (!this.helperReady()) throw new Error(this.getState().helper.error ?? HELPER_UNAVAILABLE);
+    if (kind === 'accessibility' && !this.helperClicks()) throw new Error(HELPER_CANT_CLICK);
     await this.client!.request('requestPermission', { kind });
+    this.o.audit?.append({
+      outcome: 'done',
+      detail: kind === 'accessibility' ? 'asked macOS to let the helper use Accessibility (the owner’s click)' : 'asked macOS to let the helper record the screen (the owner’s click)',
+    });
     this.pollTcc();
     return this.refreshStatus();
   }
@@ -1488,6 +1901,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const client = this.o.client?.(options) ?? new HelperClient(options);
     client.on('state', (s: HelperClientState) => {
       const was = this.clientState?.phase;
+      if ((s.phase === 'ready') !== (was === 'ready')) this.helperEpoch += 1;
       this.clientState = s;
       if (s.phase !== 'ready') {
         this.status = undefined;
@@ -1511,8 +1925,17 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     switch (e.ev) {
       case 'tcc': {
         const tcc = (v: unknown): TccState => (v === 'granted' || v === 'denied' ? v : 'unknown');
+        const before = this.tcc?.accessibility;
         this.setTcc({ screenRecording: tcc(e.d.screenRecording), accessibility: tcc(e.d.accessibility) });
         this.emitState();
+        if (this.tcc?.accessibility !== before) {
+          // Accessibility came or went: read postEvents with it, and ask for the Esc watch again (it needs Accessibility, owner decision 4).
+          void this.refreshPostEvents();
+          if (this.escArmed) {
+            this.escArmed = false;
+            this.setEscArmed(true);
+          }
+        }
         return;
       }
       case 'escape':
