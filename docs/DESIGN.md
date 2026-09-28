@@ -1571,7 +1571,15 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     looks, your screen gets a dashed border and a Stop button." (click and type: "While Claude acts … a clay border").
 - **Transcript:** a switch restarts the session ("Restarting session to connect computer control"). Tool rows read **Computer** with the monitor
   icon and a mono target ("apps", "access Preview · see", "Preview · windows", "Preview · screenshot", "open Preview", "4 s", "type 24 characters",
-  never the text), meta "screenshot" / "3 screenshots", thumbnails as §6.13; a refusal or a stop is a failed row with what Claude was told.
+  never the text), meta "screenshot" / "3 screenshots", thumbnails as §6.13. **A click row says what was done**, in the answer's own words:
+  "Clicked “Continue” in Preview" (the element's label, never a field's value), "Right-clicked in Figma with cmd held", "Double-clicked in
+  Finder", "Scrolled in Preview", "Dragged in Finder", with where it acted in the meta — the screenshot's pixel "(686, 491)", "(300, 600) →
+  (900, 600)", or the scroll's "down 3 lines"; while it runs, what is tried ("click (686, 491)"). **One that was not done** keeps what was tried,
+  the meta "not done", and a line under it in `warning-text` with why, **in the owner's words** (`@shared/computer` `computerNotice`, the same
+  on the phone): "Not done: Notes was on top of Preview", "Not done: MuxCode was on top of Preview", "Not done: a window moved or closed after
+  Claude's screenshot", "Not done: that point is under the Stop button", "Not done: you were using the Mac, and the screen changed while the
+  click waited" (its new screenshot as a thumbnail), "Not done: you were using the Mac for 30 seconds". A refusal or a stop is a failed row with
+  the same kind of line in `error-text`: "Not done: clicking needs Accessibility for MuxCode Computer Helper", "Stopped by you (Esc)".
 - **Settings › Computer control** (`computer-settings`, after Browser; `#/settings/computer-control`): "… This version of MuxCode only lets Claude
   take screenshots of the apps you allow; clicking and typing come later." (Without the helper: "Computer control isn't included in this build".)
   - **Lock row**, only while a click/type session holds the lock (never in Phase B): a 7 % `primary` wash, "Harbor report is controlling your

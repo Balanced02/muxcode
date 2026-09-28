@@ -1,12 +1,14 @@
 // What the model reads when it clicks (ARCHITECTURE §5.21, plan §5.4, Phase C), pinned word for word, and the tools' arguments as the
 // guard reads them (computerTools.ts parseArgs): every coordinate a whole pixel of the latest screenshot, nothing the schema forbids.
 import { describe, expect, it } from 'vitest';
+import { computerNotice } from '@shared/computer';
 import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, FUSES_OPEN, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_SHOT, SYSTEM_ON_TOP, clicked,
-  covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled,
+  covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
+  HELPER_RESTARTED, LOCK_HELD, stopped,
 } from '../../../../src/main/computer/messages';
 
 describe('the Phase C wording (tests pin it)', () => {
@@ -81,5 +83,49 @@ describe('the input tools and their arguments', () => {
       parseArgs('scroll', { x: 1, y: 1 }), parseArgs('scroll', { x: 1, y: 1, direction: 'down', amount: 0 }),
       parseArgs('drag', { from_x: 1, from_y: 2, to_x: 3 }), parseArgs('double_click', { x: 1, y: 1, button: 'right' }),
     ]) expect(bad).toHaveProperty('error');
+  });
+});
+
+describe('every answer a click can get reads in the owner’s words under its tool row (@shared/computer computerNotice)', () => {
+  it('each refusal, hold and stop maps to plain second-person words, never the words written for Claude', () => {
+    const cases: [string, string][] = [
+      [STALE_SHOT, 'Not done: a window moved or closed after Claude’s screenshot'],
+      [covered('TextEdit', 'Preview'), 'Not done: TextEdit was on top of Preview'],
+      [covered('MuxCode', 'Preview'), 'Not done: MuxCode was on top of Preview'],
+      [covered('TextEdit'), 'Not done: TextEdit was on top'],
+      [SYSTEM_ON_TOP, 'Not done: the menu bar or a system window was on top'],
+      [OVER_STOP_BAR, 'Not done: that point is under the Stop button'],
+      [OFF_DISPLAY, 'Not done: that point is on no display now'],
+      [NOTHING_THERE, 'Not done: there was no window there, only the desktop'],
+      [dragAcross('Finder', 'Preview'), 'Not done: the drag went from Finder to Preview'],
+      [OWNER_PRESSING, 'Not done: you were pressing the mouse button'],
+      [OWNER_STILL_ACTIVE, 'Not done: you were using the Mac for 30 seconds'],
+      [heldChanged('click'), 'Not done: you were using the Mac, and the screen changed while the click waited'],
+      [heldChangedNoShot('drag'), 'Not done: you were using the Mac, and the screen changed while the drag waited'],
+      [ACTION_CUT_SHORT, 'Not done: it was cut short before it finished'],
+      [HELPER_RESTARTED, 'Not done: the computer helper restarted'],
+      [HELPER_REFUSED_INPUT, 'Not done: the helper refused to act for this MuxCode'],
+      [HELPER_REFUSED_NEVER, 'Not done: the helper refused an app Claude may never use'],
+      [CANCELLED, 'Not done: cancelled'],
+      [NO_ACCESSIBILITY, 'Not done: clicking needs Accessibility for MuxCode Computer Helper'],
+      [FUSES_OPEN, 'Not done: this MuxCode can’t click while its Electron fuses are open'],
+      [LOCK_HELD, 'Not done: another session is using the Mac'],
+      [RATE, 'Not done: too many actions in a second'],
+      [NO_SCREENSHOT, 'Not done: Claude hadn’t taken a screenshot'],
+      [outOfShot(1400, 20, 1372, 983), 'Not done: that point is outside Claude’s screenshot'],
+      [stopped('Esc'), 'Stopped by you (Esc)'],
+      [stopped('the Stop button'), 'Stopped by you (the Stop button)'],
+      [stopped('their phone'), 'Stopped by you (your phone)'],
+    ];
+    for (const [answer, words] of cases) {
+      expect(computerNotice(answer), answer).toBe(words);
+      expect(words).not.toMatch(/\bthe user\b|your latest screenshot|Take a (new )?screenshot/);
+    }
+  });
+
+  it('an answer that went through has no notice', () => {
+    for (const done of [clicked('Preview', { label: 'Continue' }), clicked('Preview', { count: 2 }), dragged('Finder', { x: 1, y: 2 }, { x: 3, y: 4 }), scrolled('Preview', 'down', 3)]) {
+      expect(computerNotice(done), done).toBeUndefined();
+    }
   });
 });

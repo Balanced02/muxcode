@@ -140,8 +140,13 @@ function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map
       ) : (
         <div className="flex h-[22px] min-w-0 items-center gap-2">{rowInner}</div>
       )}
+      {/* A failure in the error tone; a denial, or a computer action the screen changed under ("Not done: …"), in the warning tone. */}
       {errorLine && (
-        <div className={cn('truncate pb-1 pl-5 text-[11.5px]', tool.status === 'denied' ? 'text-warning-text' : 'text-error-text')} title={errorLine}>
+        <div
+          className={cn('truncate pb-1 pl-5 text-[11.5px]', tool.status === 'error' ? 'text-error-text' : 'text-warning-text')}
+          title={errorLine}
+          data-testid="tool-error-line"
+        >
           {errorLine}
         </div>
       )}

@@ -107,7 +107,7 @@ function ToolRow({ tool, nested, depth }: { tool: ToolItem; nested: readonly Cha
         row
       )}
       {errorLine ? (
-        <Text variant="meta" tone={tool.status === 'denied' ? 'warningText' : 'errorText'} style={[styles.errorLine, { paddingLeft: depth * 12 }]} numberOfLines={2}>
+        <Text variant="meta" tone={tool.status === 'error' ? 'errorText' : 'warningText'} style={[styles.errorLine, { paddingLeft: depth * 12 }]} numberOfLines={2}>
           {errorLine}
         </Text>
       ) : null}

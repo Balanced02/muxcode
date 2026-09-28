@@ -2,12 +2,13 @@
 // ceilings, the finance warning, key parsing and the system combos Claude never presses.
 import { describe, expect, it } from 'vitest';
 import {
-  appKey, appPolicy, appSignerLabel, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerPolicyDocument, computerTarget, computerToolName,
+  appKey, appPolicy, appSignerLabel, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerMeta, computerNotice, computerPolicyDocument,
+  computerTarget, computerToolName,
   enclosingNeverReason, isComputerTool, levelAtLeast, neverReason, parseKeys, systemCombo, type KeyCombo, type NeverReason,
 } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import { promptKind, requestTarget, requestVerb } from '@shared/permissionRequest';
-import { toolMeta, toolTarget, toolVerb, type ToolItem } from '@shared/transcript/tools';
+import { toolErrorLine, toolMeta, toolTarget, toolVerb, type ToolItem } from '@shared/transcript/tools';
 
 const none = new Set<string>();
 const combo = (s: string): KeyCombo => {
@@ -247,5 +248,65 @@ describe('tool rows, the card and the action line (Phase B)', () => {
     expect(requestVerb(r)).toBe('Computer');
     expect(requestTarget(r)).toBe('Preview · see');
     expect(promptKind({ ...r, computer: undefined })).toBe('tool');
+  });
+});
+
+describe('tool rows for clicks (Phase C): what was done, where, and a refusal in the owner’s words', () => {
+  const C = 'mcp__muxcode-computer__';
+  const row = (tool: string, input: Record<string, unknown>, text?: string, status: ToolItem['status'] = 'done'): ToolItem => ({
+    kind: 'tool_use', id: 'i1', toolUseId: 't1', name: `${C}${tool}`, input, status, ts: 0, segmentIndex: 0,
+    ...(text !== undefined ? { result: { text, isError: status === 'error' } } : {}),
+  });
+  const read = (item: ToolItem) => ({ target: toolTarget(item), meta: toolMeta(item).text, line: toolErrorLine(item) });
+
+  it('done: the answer’s own first words, the pixel it acted at, and nothing under the row', () => {
+    expect(read(row('click', { x: 686, y: 491 }, 'Clicked “Continue” in Preview. Take a screenshot to see the result.')))
+      .toEqual({ target: 'Clicked “Continue” in Preview', meta: '(686, 491)', line: '' });
+    expect(read(row('click', { x: 40, y: 12 }, 'Clicked in Preview. Take a screenshot to see the result.')))
+      .toEqual({ target: 'Clicked in Preview', meta: '(40, 12)', line: '' });
+    expect(read(row('click', { x: 5, y: 6, button: 'right', modifiers: ['cmd'] }, 'Right-clicked in Figma with cmd held. Take a screenshot to see the result.')))
+      .toEqual({ target: 'Right-clicked in Figma with cmd held', meta: '(5, 6)', line: '' });
+    expect(read(row('double_click', { x: 300, y: 200 }, 'Double-clicked in Finder. Take a screenshot to see the result.')))
+      .toEqual({ target: 'Double-clicked in Finder', meta: '(300, 200)', line: '' });
+    expect(read(row('drag', { from_x: 410, from_y: 220, to_x: 610, to_y: 220 }, 'Dragged in Finder from (410, 220) to (610, 220). Take a screenshot to see the result.')))
+      .toEqual({ target: 'Dragged in Finder', meta: '(410, 220) → (610, 220)', line: '' });
+    expect(read(row('scroll', { x: 686, y: 491, direction: 'down' }, 'Scrolled down 3 lines in Preview. Take a screenshot to see the result.')))
+      .toEqual({ target: 'Scrolled in Preview', meta: 'down 3 lines', line: '' });
+    expect(read(row('scroll', { x: 1, y: 1, direction: 'up', amount: 1 }, 'Scrolled up 1 line in Preview. Take a screenshot to see the result.')).meta).toBe('up 1 line');
+  });
+
+  it('running: what is being tried, no meta yet', () => {
+    expect(read(row('click', { x: 686, y: 491 }, undefined, 'running'))).toEqual({ target: 'click (686, 491)', meta: undefined, line: '' });
+    expect(toolTarget(row('click', { x: 1, y: 2, button: 'right' }, undefined, 'running'))).toBe('right-click (1, 2)');
+    expect(toolTarget(row('double_click', { x: 1, y: 2 }, undefined, 'running'))).toBe('double-click (1, 2)');
+    expect(toolTarget(row('drag', { from_x: 1, from_y: 2, to_x: 3, to_y: 4 }, undefined, 'running'))).toBe('drag');
+  });
+
+  it('not done (a normal result): what was tried, "not done", and why in the owner’s words — never Claude’s', () => {
+    const covered = row('click', { x: 686, y: 491 }, 'Not done: at that point Notes is on top of Preview. Pick a point you can see, or ask the user to bring Preview forward.');
+    expect(read(covered)).toEqual({ target: 'click (686, 491)', meta: 'not done', line: 'Not done: Notes was on top of Preview' });
+    const held = row('double_click', { x: 686, y: 491 }, 'Not done: the user was using the Mac, so the double-click waited, and the screen changed meanwhile. Here is a new screenshot; call the tool again if the target is still right.');
+    expect(read(held)).toEqual({ target: 'double-click (686, 491)', meta: 'not done', line: 'Not done: you were using the Mac, and the screen changed while the double-click waited' });
+    // An answer this build doesn't know yet still reads as not done, in its first sentence.
+    expect(read(row('scroll', { x: 1, y: 1 }, 'Not done: something new happened. Take a new screenshot.'))).toEqual({ target: 'scroll (1, 1)', meta: 'not done', line: 'Not done: something new happened' });
+  });
+
+  it('errors and stops: a failed row with the plain reason', () => {
+    const noAx = row('click', { x: 1, y: 1 }, "The helper doesn't have Accessibility permission, so it can only take screenshots. Ask the user to grant Accessibility to “MuxCode Computer Helper” (never to MuxCode itself): Settings › Computer control has a button for it.", 'error');
+    expect(read(noAx)).toEqual({ target: 'click (1, 1)', meta: 'failed', line: 'Not done: clicking needs Accessibility for MuxCode Computer Helper' });
+    const stoppedRow = row('drag', { from_x: 1, from_y: 1, to_x: 2, to_y: 2 }, "Stopped: the user stopped computer control (the Stop button). Don't use the computer again unless they ask.", 'error');
+    expect(read(stoppedRow).line).toBe('Stopped by you (the Stop button)');
+    expect(toolErrorLine(row('click', {}, "Stopped: the user stopped computer control (their phone). Don't use the computer again unless they ask.", 'error'))).toBe('Stopped by you (your phone)');
+    // An error this build has no words for keeps its first line, as every other tool's does.
+    expect(toolErrorLine(row('click', {}, 'Something else went wrong.\nmore', 'error'))).toBe('Something else went wrong.');
+  });
+
+  it('only the click tools get a meta; other computer rows and other tools are unchanged', () => {
+    expect(computerMeta('screenshot', {}, 'Screenshot 1 of Preview on display 1 · 1 × 1 px.')).toBeUndefined();
+    expect(computerMeta(`${C}click`, { x: 1, y: 2 })).toBeUndefined();
+    expect(computerNotice('Clicked in Preview. Take a screenshot to see the result.')).toBeUndefined();
+    expect(computerNotice('Allowed: Preview — click for this session.')).toBeUndefined();
+    expect(toolErrorLine(row('screenshot', { app: 'Preview' }, 'Screenshot 1 of Preview on display 1 · 1 × 1 px.'))).toBe('');
+    expect(toolErrorLine({ kind: 'tool_use', id: 'x', toolUseId: 'x', name: 'mcp__other__click', input: {}, status: 'done', ts: 0, segmentIndex: 0, result: { text: 'Not done: x.', isError: false } })).toBe('');
   });
 });

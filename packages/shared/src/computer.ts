@@ -597,10 +597,97 @@ export function computerTarget(tool: string, input: unknown, resultText?: string
     case 'click':
     case 'double_click':
     case 'scroll':
-      return typeof i.x === 'number' && typeof i.y === 'number' ? `${name.replace('_', '-')} (${i.x}, ${i.y})` : name.replace('_', '-');
-    case 'drag': return 'drag';
+    case 'drag': {
+      // Done: what happened, in the answer's own words ("Clicked “Continue” in Preview"); otherwise what was tried.
+      const done = resultText ? inputDone(resultText) : undefined;
+      if (done) return done.line;
+      const tried = name === 'click' && (i.button === 'right' || i.button === 'middle') ? `${i.button}-click` : name.replace('_', '-');
+      return name === 'drag' ? 'drag' : typeof i.x === 'number' && typeof i.y === 'number' ? `${tried} (${i.x}, ${i.y})` : tried;
+    }
     case 'type_text': return `type ${typeof i.text === 'string' ? i.text.length : 0} characters`;
     case 'press_keys': return text(i.keys) || 'keys';
     default: return tool;
   }
+}
+
+// ---------------------------------------------------------------------------------------------- Phase C: what a click did
+
+/**
+ * An input tool's answer when it went through (main's messages.ts `clicked` / `dragged` / `scrolled`), as a row says it: "Clicked
+ * “Continue” in Preview", "Right-clicked in Figma with cmd held", "Double-clicked in Finder", "Dragged in Finder", "Scrolled in Preview"
+ * (the direction and lines go to the meta). The label is the element's title or description under the point, never a field's value.
+ */
+function inputDone(resultText: string): { line: string; scroll?: string } | undefined {
+  const t = resultText.trim();
+  const click = /^((?:Double-|Right-|Middle-)?[Cc]licked)( “[^”\n]{0,80}”)? in (.+?)( with [a-z+]+ held)?\. Take a screenshot/.exec(t);
+  if (click) return { line: `${click[1]}${click[2] ?? ''} in ${click[3]}${click[4] ?? ''}` };
+  const drag = /^Dragged in (.+?) from \(/.exec(t);
+  if (drag) return { line: `Dragged in ${drag[1]}` };
+  const scroll = /^Scrolled (up|down|left|right) (\d+) (lines?) in (.+?)\. Take a screenshot/.exec(t);
+  if (scroll) return { line: `Scrolled in ${scroll[4]}`, scroll: `${scroll[1]} ${scroll[2]} ${scroll[3]}` };
+  return undefined;
+}
+
+const INPUT_TOOLS: ReadonlySet<string> = new Set(['click', 'double_click', 'drag', 'scroll']);
+
+/**
+ * The meta at the right of a computer tool row that acted (Phase C): where it acted, in the pixels of Claude's screenshot ("(686, 491)",
+ * "(410, 220) → (610, 220)"), the scroll's direction and lines ("down 3 lines"), or "not done" when the screen changed under it.
+ * Undefined for the other tools, and before an answer.
+ */
+export function computerMeta(tool: string, input: unknown, resultText?: string): string | undefined {
+  const name = computerToolName(tool) ?? tool;
+  if (!INPUT_TOOLS.has(name) || resultText === undefined) return undefined;
+  if (computerNotice(resultText)) return 'not done';
+  const done = inputDone(resultText);
+  if (!done) return undefined;
+  if (done.scroll) return done.scroll;
+  const i = isObj(input) ? input : {};
+  const at = (x: unknown, y: unknown) => (typeof x === 'number' && typeof y === 'number' ? `(${x}, ${y})` : undefined);
+  if (name === 'drag') {
+    const from = at(i.from_x, i.from_y);
+    const to = at(i.to_x, i.to_y);
+    return from && to ? `${from} → ${to}` : undefined;
+  }
+  return at(i.x, i.y);
+}
+
+/**
+ * What the owner reads under a computer tool row that did not do what Claude asked, in plain words and in the second person (the
+ * answer itself is written for Claude: "the user was using the Mac…"). A "Not done:" answer (a normal result: the screen changed under
+ * Claude), a refusal or a stop. Undefined for an answer that went through. Main's messages.ts holds the answers; its test pins that every
+ * refusal a click can get reads here in these words, never in Claude's.
+ */
+export function computerNotice(resultText: string): string | undefined {
+  const t = resultText.trim();
+  const m = (re: RegExp) => re.exec(t);
+  let x: RegExpExecArray | null;
+  if (m(/^Not done: a window in your latest screenshot moved, resized or closed\./)) return 'Not done: a window moved or closed after Claude’s screenshot';
+  if (m(/^Not done: at that point the menu bar or another system window is on top/)) return 'Not done: the menu bar or a system window was on top';
+  if ((x = m(/^Not done: at that point (.+?) is on top(?: of (.+?))?\. /))) return `Not done: ${x[1]} was on top${x[2] ? ` of ${x[2]}` : ''}`;
+  if (m(/^Not done: that point is under MuxCode's Stop button/)) return 'Not done: that point is under the Stop button';
+  if (m(/^Not done: that point is on no display now/)) return 'Not done: that point is on no display now';
+  if (m(/^Not done: there is no window at that point/)) return 'Not done: there was no window there, only the desktop';
+  if (m(/^Not done: the user was pressing the mouse button/)) return 'Not done: you were pressing the mouse button';
+  if (m(/^Not done: the action was cut short/)) return 'Not done: it was cut short before it finished';
+  if ((x = m(/^Not done: the user was using the Mac, so the (.+?) waited, and the screen changed meanwhile/))) {
+    return `Not done: you were using the Mac, and the screen changed while the ${x[1]} waited`;
+  }
+  if (m(/^Not done: the user has been using the Mac for 30 seconds/)) return 'Not done: you were using the Mac for 30 seconds';
+  if ((x = m(/^Not done: a drag starts and ends in the same app, and this one would go from (.+?) to (.+?)\. /))) {
+    return `Not done: the drag went from ${x[1]} to ${x[2]}`;
+  }
+  if (m(/^Not done: the computer helper restarted/)) return 'Not done: the computer helper restarted';
+  if (m(/^Not done: the helper refused an app that is never available/)) return 'Not done: the helper refused an app Claude may never use';
+  if (m(/^Not done: the computer helper refused to act for this MuxCode/)) return 'Not done: the helper refused to act for this MuxCode';
+  if (m(/^Not done: the call was cancelled/)) return 'Not done: cancelled';
+  if (m(/^The helper doesn't have Accessibility permission/)) return 'Not done: clicking needs Accessibility for MuxCode Computer Helper';
+  if (m(/^This MuxCode can't click or type: its Electron fuses/)) return 'Not done: this MuxCode can’t click while its Electron fuses are open';
+  if (m(/^Another MuxCode session is using the computer/)) return 'Not done: another session is using the Mac';
+  if (m(/^Slow down: at most 8 actions a second/)) return 'Not done: too many actions in a second';
+  if (m(/^Take a screenshot first/)) return 'Not done: Claude hadn’t taken a screenshot';
+  if (m(/^\(-?[\d.]+, -?[\d.]+\) is outside your latest screenshot/)) return 'Not done: that point is outside Claude’s screenshot';
+  if ((x = m(/^Stopped: the user stopped computer control \((.+?)\)/))) return `Stopped by you (${x[1].replace(/^their /, 'your ')})`;
+  if (t.startsWith('Not done:')) return (/^[^\n]*?\.(?=\s|$)/.exec(t)?.[0] ?? t.split('\n', 1)[0]!).replace(/\.$/, '');
+  return undefined;
 }

@@ -12,7 +12,7 @@
 // FileWriteOutput, BashOutput, WebFetchOutput); every field is read leniently and text fallbacks cover transcripts without them.
 
 import { BROWSER_MCP_SERVER, isAgentBrowserTool } from '../browser';
-import { COMPUTER_MCP_SERVER, computerTarget, computerToolName, isComputerTool } from '../computer';
+import { COMPUTER_MCP_SERVER, computerMeta, computerNotice, computerTarget, computerToolName, isComputerTool } from '../computer';
 import type { ChatItem } from '../chat';
 import { CHROME_MCP_SERVER, isChromeTool } from '../chrome';
 import { plural } from '../format';
@@ -203,6 +203,9 @@ export function toolMeta(item: ToolItem, o: ToolMetaOptions = {}): ToolMeta {
     case 'Agent':
       return (o.childCount ?? 0) > 0 ? { text: plural(o.childCount!, 'tool use') } : {};
     default: {
+      // MuxCode's click tools (Phase C): where they acted, the scroll's lines, or "not done" (the screen changed under Claude).
+      const acted = computerToolName(item.name) ? computerMeta(item.name, item.input, item.result?.text) : undefined;
+      if (acted) return { text: acted };
       // Images an MCP tool returned: Claude in Chrome's (TF 5.13) and the agent browser's (TF 5.14) are screenshots.
       const images = item.result?.images?.length ?? 0;
       if (images === 0) return {};
@@ -450,8 +453,16 @@ function computeBashOutput(item: ToolItem): { text: string; stderr: boolean } {
   return { text: stripAnsi(item.result?.text ?? '').replace(/\n+$/, ''), stderr: false };
 }
 
-/** Error / denial text worth showing under a failed row (first line, trimmed). */
+/**
+ * Error / denial text worth showing under a failed row (first line, trimmed). MuxCode's computer tools say it in the owner's words
+ * (`computerNotice`), and also under a row that finished "Not done" — the screen changed under Claude, which is a normal result, not a
+ * failure: the row shows it in the warning tone.
+ */
 export function toolErrorLine(item: ToolItem): string {
+  if (computerToolName(item.name) && (item.status === 'error' || item.status === 'done')) {
+    const notice = computerNotice(item.result?.text ?? '');
+    if (notice || item.status === 'done') return notice ?? '';
+  }
   if (item.status !== 'error' && item.status !== 'denied') return '';
   const text = stripAnsi((item.result?.text ?? '').slice(0, 4_000)).replace(/<\/?tool_use_error>/g, '').trim();
   // The CLI's standard rejection texts (ARCHITECTURE §3) add nothing to the "denied" meta; a reason the user typed does.
