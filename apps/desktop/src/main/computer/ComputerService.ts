@@ -7,8 +7,9 @@
 // Phase B looks: list_apps, list_windows, request_access, screenshot, wait. Phase C clicks: click, double_click, drag, scroll — at pixels
 // of the session's latest screenshot, on whatever app is on top there (it must hold `click`), while the picture still stands, under the
 // one-session lock, never while the owner is using the Mac (hold.ts), at most 8 a second, and never in a packaged MuxCode whose own fuses
-// aren't closed. Every call runs the guard (guard.ts) first, and every decision and action is audited. The helper enforces the never
-// list a second time from its sealed policy (TF 5.17), and checks every point again right before it posts anything.
+// aren't closed — and menu, the named app's own menu bar by title (the owner's decision of 2026-09-28), under the same rails. Every call
+// runs the guard (guard.ts) first, and every decision and action is audited. The helper enforces the never list a second time from its
+// sealed policy (TF 5.17), and checks every point again right before it posts anything.
 
 import { EventEmitter } from 'node:events';
 import { readdirSync, statSync } from 'node:fs';
@@ -17,18 +18,18 @@ import {
   appKey, appPolicy, appSignerLabel, levelAtLeast,
   type AppPolicy, type AppRef, type ComputerAccessRequest, type ComputerApp, type ComputerAuditEntry, type ComputerGrant, type ComputerLevel,
   type ComputerPhase, type ComputerRule, type ComputerSessionState, type ComputerState, type ComputerTestCapture, type ComputerToolName,
-  type FuseState, type HelperPhase, type NeverReason, type OverlayAppChip, type TccState, computerActionLabel,
+  type FuseState, type HelperPhase, type NeverReason, type OverlayAppChip, type TccState, computerActionLabel, menuPathLabel,
 } from '@shared/computer';
 import type { Conversation, PermissionMode } from '@shared/models';
 import type { McpContent, McpTool, McpToolResult } from '../browser/mcpServer';
 import type { ComputerAccessAnswer, ComputerCallContext, SessionComputerHost } from '../sessions/SessionManager';
 import type { ComputerAudit } from './audit';
-import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type InputArgs, type ParsedArgs } from './computerTools';
+import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type InputArgs, type MenuArgs, type ParsedArgs } from './computerTools';
 import { combineFuses } from './fuses';
 import { shotStale, shotToGlobal } from './geometry';
 import {
-  MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, grantStands, isInputTool, judgePoints, withinRate,
-  type FeatureFacts, type GuardRefusal, type TargetApp,
+  MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, grantStands, isInputTool, judgePoints, menuPathRefusal,
+  withinRate, type FeatureFacts, type GuardRefusal, type TargetApp,
 } from './guard';
 import { PATCH_PT, abortableSleep, holdForOwner, type HoldOutcome, type HoldTiming } from './hold';
 import { HelperClient, HelperRequestError, type HelperClientOptions, type HelperClientState, type HelperTarget, type HelperTiming } from './HelperClient';
@@ -37,19 +38,20 @@ import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helpe
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, FINANCE_WARNING, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT,
-  HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, NEVER_REASON_TEXT, NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY,
-  NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, SCREENSHOT_RATE, STALE_SHOT,
-  SYSTEM_ON_TOP, alreadyAllowed, appAmbiguous, appNever, appNotRunning, appSignersDiffer, clicked, covered, denied, dragged, granted,
-  heldChanged, heldChangedNoShot, noAnswer, noWindow, noWindowOnDisplay, outOfShot, screenshotCaption, scrolled, stopped, unknownDisplay,
-  unsignedNotRunning,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, FINANCE_WARNING, HELPER_CANT_CLICK,
+  HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT,
+  NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING,
+  OWNER_STILL_ACTIVE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
+  appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, menuAppGone,
+  menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, noAnswer, noWindow, noWindowOnDisplay, outOfShot,
+  screenshotCaption, scrolled, stopped, unknownDisplay, unsignedNotRunning,
 } from './messages';
 import { OFF_INPUT, OverlayManager, type ComputerUiBindings, type OverlayInput } from './overlay';
 import type { ComputerRules } from './rules';
 import { DoubleEsc } from './stopKey';
 import {
-  CLICK_FEATURES, VIEW_FEATURES, type Expect, type HelperAppIdentity, type HelperHit, type HelperMethod, type HelperStatus, type HelperWindow,
-  type ParamsOf, type Pt, type Rect, type ResultOf,
+  CLICK_FEATURES, MENU_FEATURES, VIEW_FEATURES, type Expect, type HelperAppIdentity, type HelperHit, type HelperMethod, type HelperStatus,
+  type HelperWindow, type ParamsOf, type Pt, type Rect, type ResultOf,
 } from './wire';
 
 /** How long a card waits for the owner before the tool answers NO_ANSWER (under the CLI's 600 s tool timeout). */
@@ -224,6 +226,18 @@ class CallAborted extends Error {
 const text = (t: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 const refusal = (r: GuardRefusal): McpToolResult => text(r.text, r.isError);
 const lower = (s: string) => s.toLowerCase();
+
+/** A menu call as the audit and the refusals name it: "menu choose File › Export as PDF…", "menu list (menus)". */
+const menuWhere = (p: Pick<MenuArgs, 'action' | 'path'>): string => `menu ${p.action} ${p.path.length ? menuPathLabel(p.path) : '(menus)'}`;
+
+/** A menu refusal's `e.data` (wire.ts: the helper's MenuStop), read leniently. */
+function menuDataOf(data: Record<string, unknown> | undefined): { why?: string; name: string; items: string[]; at: string[] } {
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  return {
+    ...(typeof data?.why === 'string' ? { why: data.why } : {}),
+    name: typeof data?.name === 'string' ? data.name : '', items: strings(data?.items), at: strings(data?.at),
+  };
+}
 
 /** How an input action is named where it waits or changed ("the click waited", "Held: double-click"). */
 const INPUT_VERB: Readonly<Record<InputArgs['tool'], string>> = { click: 'click', double_click: 'double-click', drag: 'drag', scroll: 'scroll' };
@@ -636,6 +650,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return CLICK_FEATURES.every((f) => features.includes(f));
   }
 
+  /** The helper answers every method the menu tool uses (an app's own menus, Phase C). */
+  private helperMenus(): boolean {
+    const features = this.client?.state().hello?.features ?? [];
+    return MENU_FEATURES.every((f) => features.includes(f));
+  }
+
   /** A packaged MuxCode (or a release helper, which only a packaged MuxCode selects): its own fuses must read closed to click. */
   private packagedBuild(): boolean {
     const selection = this.o.selection();
@@ -760,12 +780,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       conversationId: ctx.conversationId,
       ...(this.lock.holder() ? { lockHolder: this.lock.holder()!.conversationId } : {}),
       ...this.inputFacts(),
+      helperMenus: this.helperMenus(),
     };
     const stop = checkCall(tool, facts, asked);
     if (stop) {
       // An input action is audited with its coordinates, whatever stopped it (the model's pixels; never any text).
       const where = p.tool === 'drag' ? ` · drag (${p.from.x}, ${p.from.y}) → (${p.to.x}, ${p.to.y})`
-        : 'x' in p ? ` · ${p.tool} (${p.x}, ${p.y})` : '';
+        : p.tool === 'menu' ? ` · ${menuWhere(p)}` : 'x' in p ? ` · ${p.tool} (${p.x}, ${p.y})` : '';
       this.audit(ctx, { tool, outcome: 'refused', detail: `${stop.code}${where}`, ...(isInputTool(tool) ? { level: 'click' as const } : {}) });
       return refusal(stop);
     }
@@ -779,7 +800,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'double_click':
       case 'drag':
       case 'scroll':
-        return this.input(ctx, rec, p, signal).catch((e: unknown) => {
+      case 'menu':
+        return (p.tool === 'menu' ? this.menu(ctx, rec, p, signal) : this.input(ctx, rec, p, signal)).catch((e: unknown) => {
           // A helper request that failed on the way (a crash: HELPER_RESTARTED) is audited too; a Stop is audited by stop().
           if (!(e instanceof CallAborted) && !signal.aborted) {
             this.audit(ctx, { tool, level: 'click', outcome: 'refused', detail: `${e instanceof HelperRequestError ? e.code : 'error'} · ${tool}` });
@@ -814,7 +836,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * When running apps share the bundle id but not the signer (an impostor, or two builds of one app), neither is picked: a name or a
    * bundle id could mean either, and the card would name one app while the owner thinks of the other (security review).
    */
-  private async resolve(arg: string, allowInstalled: boolean, signal: AbortSignal): Promise<{ app: TargetApp; running: boolean } | { error: string }> {
+  private async resolve(arg: string, allowInstalled: boolean, signal: AbortSignal):
+    Promise<{ app: TargetApp; running: boolean; process?: HelperApp } | { error: string }> {
     const apps = await this.runningApps(signal);
     const pick = (a: HelperApp): TargetApp => ({ ref: refOf(a), category: a.category, signed: a.signed, enclosing: enclosingOf(a) });
     const byId = apps.filter((a) => lower(a.bundleId) === lower(arg));
@@ -825,7 +848,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       const bundleId = ids[0]!.bundleId;
       const signers = [...new Map(apps.filter((a) => lower(a.bundleId) === lower(bundleId)).map((a) => [appKey(refOf(a)), a])).values()];
       if (signers.length > 1) return { error: appSignersDiffer(bundleId, signers.map((a) => ({ name: a.name, signer: appSignerLabel(a) }))) };
-      return { app: pick(named[0]!), running: true };
+      // The running copy an action goes to (the menu tool): the frontmost one when several run.
+      const process = named.find((a) => a.active) ?? named[0]!;
+      return { app: pick(process), running: true, process };
     }
     if (allowInstalled && /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(arg)) {
       try {
@@ -1222,6 +1247,119 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
   }
 
+  /**
+   * menu {app, action, path} (the owner's decision of 2026-09-28): the named app's OWN menu bar, by title, through the helper's
+   * Accessibility — never a pointer event. In order, the first failure the answer, every outcome audited with the app and the path (the
+   * app's titles; never any text): a choice counts against INPUTS_PER_SECOND with the clicks; the path is never the Apple menu, Services
+   * or Quick Actions (menuPathRefusal, main's belt); the app, running (a bundle id or an exact name, as the other tools take it), must
+   * hold `click` (a grant, a rule, bypass mode; the never list at every setting); the one-session lock; for a choice, the owner's rail
+   * (held while the owner uses the Mac — paused, with no marker: there is no point —, then checked again: the same app in front); then
+   * the helper, told the app's pid and bundle id, walks that pid's own menu bar and refuses the rest again (MenuRules: the Apple menu by
+   * its place, Services and Quick Actions in every language, missing and disabled items), and presses the item with AXPress.
+   */
+  private async menu(ctx: ComputerCallContext, rec: SessionRec, p: MenuArgs, signal: AbortSignal): Promise<McpToolResult> {
+    const tool = 'menu' as const;
+    const where = menuWhere(p);
+    const refused = (r: { code: string; text: string; isError: boolean }, app?: TargetApp): McpToolResult => {
+      this.audit(ctx, { tool, ...(app ? { app: app.ref, ...this.warn(app) } : {}), level: 'click', outcome: 'refused', detail: `${r.code} · ${where}` });
+      return text(r.text, r.isError);
+    };
+    if (p.action === 'choose') {
+      const now = this.now();
+      rec.inputTimes = rec.inputTimes.filter((t) => now - t < 1_000);
+      if (!withinRate(rec.inputTimes, now)) return refused({ code: 'RATE', text: RATE, isError: true });
+      rec.inputTimes.push(now);
+    }
+    const belt = menuPathRefusal(p.path);
+    if (belt) return refused(belt);
+
+    const r = await this.resolve(p.app, false, signal);
+    if ('error' in r) return refused({ code: 'APP_NOT_RUNNING', text: r.error, isError: true });
+    const { app, process } = r;
+    if (!process) return refused({ code: 'APP_NOT_RUNNING', text: appNotRunning(p.app), isError: true });
+    const d = decideUse(tool, 'click', this.appFacts(ctx, rec, app));
+    if (!d.ok) {
+      this.noteRefusal(rec, app.ref, d);
+      return refused(d, app);
+    }
+    if (d.by === 'rule' || d.by === 'bypass') this.recordGrant(ctx, rec, app, d.level, d.by);
+    if (!this.takeLock(rec, rec.lastShot?.displayId)) return refused({ code: 'LOCK_HELD', text: LOCK_HELD, isError: true }, app);
+
+    const expect: Expect = { pid: process.pid, bundleId: process.bundleId };
+    const name = app.ref.name;
+    if (p.action === 'choose') {
+      const epoch = this.helperEpoch;
+      const held = await this.holdForOwner(ctx, rec, { tool, app, expect, verb: 'menu choice', where }, signal, epoch);
+      if (held) return held;
+      if (this.helperEpoch !== epoch) return refused({ code: 'HELPER_RESTARTED', text: HELPER_RESTARTED, isError: true }, app);
+    }
+    rec.action = computerActionLabel(tool, { action: p.action, path: p.path }, undefined, name);
+    this.emitSession(rec);
+    let answer: string;
+    let titles: string[];
+    try {
+      if (p.action === 'list') {
+        const listed = await this.ask(signal, 'menuList', { path: p.path, expect });
+        titles = Array.isArray(listed.path) ? listed.path : p.path;
+        const items = (Array.isArray(listed.items) ? listed.items : []).filter((i) => typeof i?.title === 'string' && i.title.trim() !== '');
+        answer = menuListed(name, titles, items.map((i) => ({ title: i.title, enabled: i.enabled !== false, hasSubmenu: i.hasSubmenu === true, checked: i.checked === true })));
+      } else {
+        const chosen = await this.ask(signal, 'menuChoose', { path: p.path, expect });
+        titles = Array.isArray(chosen.path) && chosen.path.length ? chosen.path : p.path;
+        answer = chose(name, titles, chosen.confirmed !== false);
+      }
+    } catch (e) {
+      if (e instanceof CallAborted || signal.aborted) throw e;
+      return refused(this.menuError(e, app, p.path) ?? { code: e instanceof HelperRequestError ? e.code : 'error', text: this.helperErrorText(e), isError: true }, app);
+    }
+    rec.action = computerActionLabel(tool, { action: p.action, path: titles }, undefined, name);
+    rec.actions += 1;
+    rec.usedActions += 1;
+    rec.lastActiveAt = this.now();
+    rec.used.set(appKey(app.ref), { name, level: 'click' });
+    this.armViewIdle(rec);
+    this.audit(ctx, { tool, app: app.ref, level: 'click', outcome: 'done', detail: menuWhere({ action: p.action, path: titles }), ...this.warn(app) });
+    this.emitSession(rec);
+    this.refreshOverlay();
+    return text(answer);
+  }
+
+  /** A helper's refusal of a menu method, as the model reads it (wire.ts codes; `e.data` says where in the path, and what is there). */
+  private menuError(e: unknown, app: TargetApp, path: readonly string[]): { code: string; text: string; isError: boolean } | undefined {
+    if (!(e instanceof HelperRequestError)) return undefined;
+    const notDone = (code: string, t: string) => ({ code, text: t, isError: false });
+    const name = app.ref.name;
+    const d = menuDataOf(e.data);
+    switch (e.code) {
+      case 'no_accessibility':
+        void this.refreshStatus();
+        return { code: 'NO_ACCESSIBILITY', text: NO_ACCESSIBILITY, isError: true };
+      case 'apple_menu': return { code: 'APPLE_MENU', text: APPLE_MENU, isError: true };
+      case 'services': return { code: 'SERVICES_MENU', text: SERVICES_MENU, isError: true };
+      case 'disabled': return notDone('MENU_DISABLED', menuDisabled(name, d.at, d.name || path.at(-1) || ''));
+      case 'not_found':
+        switch (d.why) {
+          case 'missing': return notDone('MENU_NOT_FOUND', menuNotFound(name, d.at, d.name, d.items));
+          case 'noSubmenu': return notDone('MENU_NO_SUBMENU', menuNoSubmenu(name, d.at, d.name));
+          case 'isSubmenu': return notDone('MENU_IS_SUBMENU', menuIsSubmenu(name, d.at, d.name, d.items));
+          default: return notDone('MENU_APP_GONE', menuAppGone(name));
+        }
+      case 'timeout': return notDone('MENU_NO_ANSWER', menuNoAnswer(name));
+      case 'muxcode':
+      case 'never_app':
+        return { code: 'HELPER_REFUSED_NEVER', text: HELPER_REFUSED_NEVER, isError: true };
+      case 'stopped': return notDone('ACTION_CUT_SHORT', ACTION_CUT_SHORT);
+      case 'not_authorized':
+        void this.refreshStatus();
+        return { code: 'HELPER_REFUSED_INPUT', text: HELPER_REFUSED_INPUT, isError: true };
+      case 'restarted':
+      case 'unavailable':
+        return { code: 'HELPER_RESTARTED', text: HELPER_RESTARTED, isError: true };
+      default:
+        return undefined;
+    }
+  }
+
   /** Whether every window of the picture is still on screen where it saw it (geometry.ts shotStale), read from the helper now. */
   private async shotStands(shot: LastShot, signal: AbortSignal): Promise<boolean> {
     const now = await this.ask(signal, 'windows', { apps: shot.scope.map(identityOf), titles: false });
@@ -1239,7 +1377,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * Takes (or refreshes) the one-session lock for an input action: the session now controls the Mac — the overlay says so, the helper's
    * owner watch runs (its listen-only tap tells the owner's mouse from the helper's own tagged events). False: another session holds it.
    */
-  private takeLock(rec: SessionRec, displayId: number): boolean {
+  private takeLock(rec: SessionRec, displayId: number | undefined): boolean {
     const had = this.lock.holder()?.conversationId === rec.conversationId;
     if (!this.lock.acquire(rec.conversationId)) return false;
     if (rec.phase === 'idle' || rec.phase === 'viewing') {
@@ -1259,11 +1397,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * OWNER_STILL_ACTIVE, or HELPER_RESTARTED. While it holds, the session is `paused` with the held target and what the owner is using.
    */
   private async holdForOwner(ctx: ComputerCallContext, rec: SessionRec,
-    t: { tool: InputArgs['tool']; app: TargetApp; expect: Expect; at: Pt; verb: string; shot: LastShot; where: string },
+    t: { tool: InputArgs['tool'] | 'menu'; app: TargetApp; expect: Expect; at?: Pt; verb: string; shot?: LastShot; where: string },
     signal: AbortSignal, epoch: number): Promise<McpToolResult | undefined> {
     const identity = identityOf(t.app.ref);
-    const audit = (detail: string) =>
-      this.audit(ctx, { tool: t.tool, app: t.app.ref, level: 'click', outcome: 'held', detail: `${t.tool} ${t.where}: ${detail}`, ...this.warn(t.app) });
+    const audit = (detail: string) => this.audit(ctx, {
+      tool: t.tool, app: t.app.ref, level: 'click', outcome: 'held', detail: `${t.tool === 'menu' ? t.where : `${t.tool} ${t.where}`}: ${detail}`,
+      ...this.warn(t.app),
+    });
     let paused = false;
     let outcome: HoldOutcome;
     try {
@@ -1273,21 +1413,24 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         now: () => this.now(),
         sleep: abortableSleep,
         activity: () => this.ask(signal, 'activity', {}),
-        patch: async () => (await this.ask(signal, 'patch', { apps: [identity], at: t.at, size: PATCH_PT })).sha256,
-        framesStand: () => this.shotStands(t.shot, signal),
+        // A menu choice has no point and no picture: only the front app is checked again (a pointer action checks all three).
+        patch: async () => (t.at ? (await this.ask(signal, 'patch', { apps: [identity], at: t.at, size: PATCH_PT })).sha256 : ''),
+        framesStand: () => (t.shot ? this.shotStands(t.shot, signal) : Promise.resolve(true)),
         sameHelper: () => this.helperEpoch === epoch && this.helperReady(),
         paused: (front) => {
           paused = true;
           rec.phase = 'paused';
           rec.pausedFront = front?.name;
-          rec.held = { at: t.at, label: `Held: ${t.verb}` };
+          rec.held = t.at ? { at: t.at, label: `Held: ${t.verb}` } : undefined;
           audit(`held while the user was using the Mac${front ? ` (${front.name})` : ''}`);
           this.emitSession(rec);
-          this.refreshOverlay(t.shot.displayId);
+          this.refreshOverlay(t.shot?.displayId);
           // What is held, for the overlay's marker: the element's label under the point, when the helper can read one (best effort).
-          void this.ask(signal, 'elementAt', { ...t.at, expect: t.expect }).then((el) => {
+          const at = t.at;
+          if (!at) return;
+          void this.ask(signal, 'elementAt', { ...at, expect: t.expect }).then((el) => {
             if (!el?.label || rec.phase !== 'paused' || !rec.held) return;
-            rec.held = { at: t.at, label: `Held: ${t.verb} “${el.label}”` };
+            rec.held = { at, label: `Held: ${t.verb} “${el.label}”` };
             this.refreshOverlay();
           }, () => undefined);
         },
@@ -1316,6 +1459,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         return text(OWNER_STILL_ACTIVE);
       case 'changed': {
         audit(`not done: the ${outcome.what === 'patch' ? 'pixels around the target' : outcome.what === 'front' ? 'front app' : 'windows'} changed while it waited`);
+        if (t.tool === 'menu') return text(heldChangedMenu(t.app.ref.name));
         const picture = await this.reshoot(ctx, rec, signal);
         return { content: picture ? [{ type: 'text', text: heldChanged(t.verb) }, ...picture] : [{ type: 'text', text: heldChangedNoShot(t.verb) }] };
       }
@@ -1354,6 +1498,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'muxcode': return notDone('COVERED', covered('MuxCode', app.ref.name));
       case 'stale': return notDone('STALE_SHOT', STALE_SHOT);
       case 'owner_active': return notDone('OWNER_PRESSING', OWNER_PRESSING);
+      // The menu bar strip, and a point inside a menu the app has open: the Apple menu, Services, an item the helper can't read.
+      case 'menu_bar': return notDone('MENU_BAR', MENU_BAR);
+      case 'apple_menu': return { code: 'APPLE_MENU', text: APPLE_MENU, isError: true };
+      case 'services': return { code: 'SERVICES_MENU', text: SERVICES_MENU, isError: true };
+      case 'menu_unreadable': return notDone('MENU_UNREADABLE', MENU_UNREADABLE);
       case 'covered':
       case 'never_app': {
         const w = hit?.window;

@@ -6,13 +6,13 @@ import { describe, expect, it } from 'vitest';
 import { appKey, type AppRef, type ComputerGrant, type ComputerLevel, type ComputerRule, type FuseState } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import {
-  INPUTS_PER_SECOND, MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, isInputTool, judgePoint, judgePoints,
-  needsLock, offeredLevels, withinRate, type AppFacts, type FeatureFacts, type TargetApp,
+  INPUTS_PER_SECOND, MAX_LEVEL, MENU_BAR_LAYERS, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, isInputTool, judgePoint,
+  judgePoints, menuPathRefusal, needsLock, offeredLevels, withinRate, type AppFacts, type FeatureFacts, type TargetApp,
 } from '../../../../src/main/computer/guard';
 import {
-  COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_ACCESSIBILITY, NO_SCREEN_RECORDING, NOT_SET_UP, NOTHING_THERE,
-  OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever, ceilingReached, covered, dragAcross,
-  levelNotAvailable, levelTooLow, notAllowed,
+  APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
+  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever,
+  ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from '../../../../src/main/computer/messages';
 import type { HelperHit } from '../../../../src/main/computer/wire';
 
@@ -73,6 +73,15 @@ describe('steps 1–3: feature, mode, lock', () => {
     ['the lock is looked at last', { lockHolder: 'c2', accessibility: 'denied' }, 'click', NO_ACCESSIBILITY],
     ['another session holds the lock: scrolling waits', { lockHolder: 'c2' }, 'scroll', LOCK_HELD],
     ['another session holds the lock: dragging waits', { lockHolder: 'c2' }, 'drag', LOCK_HELD],
+    // An app's own menus (the owner's decision of 2026-09-28): clicking, through the helper's Accessibility.
+    ['menus: all set', {}, 'menu', undefined],
+    ['a helper without the menu methods cannot use menus', { helperMenus: false }, 'menu', HELPER_TOO_OLD],
+    ['a helper without the menu methods still clicks', { helperMenus: false }, 'click', undefined],
+    ['an old helper is named first for menus too', { helperMenus: false, accessibility: 'denied', lockHolder: 'c2' }, 'menu', HELPER_TOO_OLD],
+    ['menus are clicking: plan mode refuses them', { mode: 'plan' }, 'menu', PLAN_MODE],
+    ['menus: a packaged build whose fuses are open', { fusesAllowInput: false }, 'menu', FUSES_OPEN],
+    ["menus need the helper's Accessibility", { accessibility: 'denied' }, 'menu', NO_ACCESSIBILITY],
+    ['menus: another session holds the lock', { lockHolder: 'c2' }, 'menu', LOCK_HELD],
   ];
   for (const [what, patch, tool, want, asked] of rows) {
     it(what, () => {
@@ -82,8 +91,9 @@ describe('steps 1–3: feature, mode, lock', () => {
 
   it('only click and type take the lock (owner decision 5)', () => {
     expect(['list_apps', 'list_windows', 'request_access', 'screenshot', 'wait', 'open_app'].filter((t) => needsLock(t as never))).toEqual([]);
-    expect(['click', 'double_click', 'drag', 'scroll', 'type_text', 'press_keys'].every((t) => needsLock(t as never))).toBe(true);
+    expect(['click', 'double_click', 'drag', 'scroll', 'menu', 'type_text', 'press_keys'].every((t) => needsLock(t as never))).toBe(true);
     expect(isInputTool('click')).toBe(true);
+    expect(isInputTool('menu')).toBe(true);
     expect(isInputTool('screenshot')).toBe(false);
   });
 });
@@ -275,8 +285,17 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
       AT, { code: 'COVERED', text: covered('MuxCode', 'Preview'), isError: false }],
     ['a window the picture showed that the helper now reads as never-listed is never a target', hit({ window: win(201, 'com.apple.Preview', 'Preview'), never: 'passwords' }),
       AT, { code: 'COVERED', text: covered('Preview'), isError: false }],
-    ['the menu bar (no app: the hit test fails closed on it)', hit({ window: win(7, null, null, { x: 0, y: 0, w: 1512, h: 30 }, 390), never: "inside an app the helper can't identify" }),
+    ['a notification or another window with no app (the hit test fails closed on it)', hit({ window: win(7, null, null, { x: 250, y: 150, w: 360, h: 80 }, 390), never: "inside an app the helper can't identify" }),
       AT, { code: 'COVERED', text: SYSTEM_ON_TOP, isError: false }],
+    // The menu bar strip (the owner's decision of 2026-09-28): never a pointer click, whoever draws it; the answer points to the menu tool.
+    ["the menu bar itself (Window Server's, layer 24)", hit({ window: { ...win(8, null, null, { x: 0, y: 0, w: 1512, h: 33 }, 390), layer: 24 }, never: "inside an app the helper can't identify" }),
+      AT, { code: 'MENU_BAR', text: MENU_BAR, isError: false }],
+    ["the target's own status item on it (layer 25)", hit({ window: { ...win(11, 'com.apple.Preview', 'Preview', { x: 280, y: 0, w: 30, h: 33 }), layer: 25 } }),
+      AT, { code: 'MENU_BAR', text: MENU_BAR, isError: false }],
+    ["another app's menu extra, never-listed (Control Center)", hit({ window: { ...win(12, 'com.apple.controlcenter', 'Control Center', { x: 280, y: 0, w: 30, h: 33 }, 330), layer: 25 }, never: 'systemUi' }),
+      AT, { code: 'MENU_BAR', text: MENU_BAR, isError: false }],
+    ["MuxCode's own menu-bar item is MuxCode's", hit({ window: { ...win(13, 'app.muxcode', 'MuxCode', { x: 280, y: 0, w: 40, h: 33 }, 90), layer: 25 }, muxcode: true, never: 'muxcode' }),
+      AT, { code: 'COVERED', text: covered('MuxCode', 'Preview'), isError: false }],
     ["another app's window on top", hit({ window: win(310, 'com.apple.TextEdit', 'TextEdit', { x: 250, y: 150, w: 200, h: 200 }, 4200) }), AT,
       { code: 'COVERED', text: covered('TextEdit', 'Preview'), isError: false }],
     ['a never-listed app on top is named, never targeted', hit({ window: win(311, 'com.1password.1password', '1Password', { x: 250, y: 150, w: 200, h: 200 }, 4300), never: 'passwords' }),
@@ -298,6 +317,15 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     });
   }
 
+  it('a menu the target has open (the pop-up menu layer) is its window like any other, once the picture shows it', () => {
+    const menu = { ...win(260, 'com.apple.Preview', 'Preview', { x: 250, y: 150, w: 220, h: 180 }), layer: 101 };
+    const shown = { windows: [{ id: 260, bundleId: 'com.apple.Preview', frame: { x: 250, y: 150, w: 220, h: 180 } }, ...SHOT.windows] };
+    expect(judgePoint(hit({ window: menu }), shown, AT, nameOf)).toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 260 } });
+    expect(judgePoint(hit({ window: menu }), SHOT, AT, nameOf)).toEqual({ ok: false, code: 'STALE_SHOT', text: STALE_SHOT, isError: false });
+    expect(MENU_BAR_LAYERS.has(101)).toBe(false);
+    expect([...MENU_BAR_LAYERS].sort()).toEqual([24, 25]);
+  });
+
   it('a drag starts and ends in one app; both ends are judged', () => {
     const preview = hit({ window: win(201, 'com.apple.Preview', 'Preview') });
     const notes = hit({ window: win(202, 'com.apple.Notes', 'Notes', { x: 700, y: 200, w: 600, h: 500 }, 4103) });
@@ -305,5 +333,36 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     expect(judgePoints([preview, notes], SHOT, [AT, { x: 900, y: 300 }], nameOf))
       .toEqual({ ok: false, code: 'DRAG_ACROSS', text: dragAcross('Preview', 'Notes'), isError: false });
     expect(judgePoints([preview, hit({ kind: 'stopBar' })], SHOT, [AT, { x: 1400, y: 900 }], nameOf)).toMatchObject({ ok: false, code: 'OVER_STOP_BAR' });
+  });
+});
+
+describe("the menu tool's path (main's belt; the helper's MenuRules are the braces)", () => {
+  it('never the Apple menu by name, Services or Quick Actions in any language; anything else goes to the helper', () => {
+    const rows: [string[], string | undefined][] = [
+      [[], undefined],
+      [['File', 'Export as PDF…'], undefined],
+      [['Apple', 'Shut Down…'], APPLE_MENU],
+      [['  apple ', 'About This Mac'], APPLE_MENU],
+      [['File', 'Apple'], undefined],                    // only the first menu is the Apple menu's place
+      [['Preview', 'Services', 'Get Result of AppleScript'], SERVICES_MENU],
+      [['Preview', 'SERVICES'], SERVICES_MENU],
+      [['Edit', 'Dienste', 'Neue Notiz'], SERVICES_MENU],
+      [['Edit', 'サービス'], SERVICES_MENU],
+      [['File', 'Quick Actions', 'Create PDF'], SERVICES_MENU],
+      [['File', 'Azioni rapide', 'x'], SERVICES_MENU],
+      [['Services'], SERVICES_MENU],
+      [['File', 'Service Pack'], undefined],
+    ];
+    for (const [path, want] of rows) {
+      const r = menuPathRefusal(path);
+      expect([path, r?.text]).toEqual([path, want]);
+      if (r) expect(r.isError).toBe(true);
+    }
+  });
+
+  it('the menu tool needs click of the app, like a click', () => {
+    expect(decideUse('menu', 'click', facts(PREVIEW, { grants: [grant(PREVIEW, 'see')] }))).toMatchObject({ ok: false, text: levelTooLow('Preview', 'see', 'menu', 'click') });
+    expect(decideUse('menu', 'click', facts(PREVIEW, { grants: [grant(PREVIEW, 'click')] }))).toMatchObject({ ok: true, level: 'click', by: 'session' });
+    expect(decideUse('menu', 'click', facts(SAFARI, { mode: 'bypassPermissions' }))).toMatchObject({ ok: true, by: 'bypass' });
   });
 });

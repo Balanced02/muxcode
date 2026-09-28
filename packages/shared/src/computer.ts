@@ -25,12 +25,12 @@ export function levelAtLeast(have: ComputerLevel | undefined, need: ComputerLeve
 }
 
 export type ComputerToolName = 'list_apps' | 'list_windows' | 'request_access' | 'screenshot' | 'open_app' | 'wait'
-  | 'click' | 'double_click' | 'drag' | 'scroll' | 'type_text' | 'press_keys';
+  | 'click' | 'double_click' | 'drag' | 'scroll' | 'menu' | 'type_text' | 'press_keys';
 
-/** The level each tool needs of the app it acts on; null when it acts on no app. */
+/** The level each tool needs of the app it acts on; null when it acts on no app. `menu` (the app's own menus) is clicking. */
 export const COMPUTER_TOOL_LEVEL: Readonly<Record<ComputerToolName, ComputerLevel | null>> = {
   list_apps: null, list_windows: 'see', request_access: null, screenshot: 'see', open_app: 'see', wait: null,
-  click: 'click', double_click: 'click', drag: 'click', scroll: 'click', type_text: 'type', press_keys: 'type',
+  click: 'click', double_click: 'click', drag: 'click', scroll: 'click', menu: 'click', type_text: 'type', press_keys: 'type',
 };
 
 // ---------------------------------------------------------------------------------------------- an app's own menus (Phase C)
@@ -605,6 +605,11 @@ export function computerActionLabel(tool: ComputerToolName, input: Record<string
     case 'double_click': return `Double-clicking${quoted}${where ? ` in ${where}` : ''}`;
     case 'drag': return `Dragging${where ? ` in ${where}` : ''}`;
     case 'scroll': return `Scrolling${where ? ` in ${where}` : ''}`;
+    case 'menu': {
+      const path = menuPathOf(input);
+      if (input.action === 'choose') return `Choosing ${path.length ? menuPathLabel(path) : 'a menu item'}${where ? ` in ${where}` : ''}`;
+      return path.length ? `Reading the ${menuPathLabel(path)} menu${where ? ` of ${where}` : ''}` : `Reading ${where ? `${where}'s` : 'the'} menus`;
+    }
     case 'type_text': return `Typing${where ? ` in ${where}` : ''}`;
     case 'press_keys': return `Pressing ${text(input.keys) || 'keys'}${where ? ` in ${where}` : ''}`;
   }
@@ -638,10 +643,29 @@ export function computerTarget(tool: string, input: unknown, resultText?: string
       const tried = name === 'click' && (i.button === 'right' || i.button === 'middle') ? `${i.button}-click` : name.replace('_', '-');
       return name === 'drag' ? 'drag' : typeof i.x === 'number' && typeof i.y === 'number' ? `${tried} (${i.x}, ${i.y})` : tried;
     }
+    case 'menu': {
+      // Chosen: the answer's own words ("Chose File › Export as PDF… in Preview"); otherwise the app and the path.
+      const done = resultText ? menuDone(resultText) : undefined;
+      if (done) return done;
+      const path = menuPathOf(i);
+      const what = !path.length ? 'menus' : i.action === 'choose' ? menuPathLabel(path) : `${menuPathLabel(path)} menu`;
+      return app ? `${app} · ${what}` : what;
+    }
     case 'type_text': return `type ${typeof i.text === 'string' ? i.text.length : 0} characters`;
     case 'press_keys': return text(i.keys) || 'keys';
     default: return tool;
   }
+}
+
+/** A menu tool call's path, read leniently (titles only). */
+function menuPathOf(input: Record<string, unknown>): string[] {
+  return Array.isArray(input.path) ? input.path.filter((t): t is string => typeof t === 'string' && t.trim() !== '') : [];
+}
+
+/** The menu tool's answer when an item was chosen (main's messages.ts `chose`), as a row says it: "Chose File › Export as PDF… in Preview". */
+function menuDone(resultText: string): string | undefined {
+  const m = /^Chose (.+) in (.+?)(?:\. Take a screenshot|; it hasn't answered yet)/.exec(resultText.trim());
+  return m ? `Chose ${m[1]} in ${m[2]}` : undefined;
 }
 
 // ---------------------------------------------------------------------------------------------- Phase C: what a click did
@@ -671,6 +695,12 @@ const INPUT_TOOLS: ReadonlySet<string> = new Set(['click', 'double_click', 'drag
  */
 export function computerMeta(tool: string, input: unknown, resultText?: string): string | undefined {
   const name = computerToolName(tool) ?? tool;
+  if (name === 'menu' && resultText !== undefined) {
+    // A list says how many items it read; a choice says it in the target; a refusal is "not done".
+    if (computerNotice(resultText)) return 'not done';
+    const listed = /^[^\n]*?: (\d+) items?\./.exec(resultText.trim());
+    return listed ? `${listed[1]} ${listed[1] === '1' ? 'item' : 'items'}` : undefined;
+  }
   if (!INPUT_TOOLS.has(name) || resultText === undefined) return undefined;
   if (computerNotice(resultText)) return 'not done';
   const done = inputDone(resultText);
@@ -697,6 +727,8 @@ export function computerNotice(resultText: string): string | undefined {
   const m = (re: RegExp) => re.exec(t);
   let x: RegExpExecArray | null;
   if (m(/^Not done: a window in your latest screenshot moved, resized or closed\./)) return 'Not done: a window moved or closed after Claude’s screenshot';
+  if (m(/^Not done: at that point a notification or another system window is on top/)) return 'Not done: a notification or a system window was on top';
+  // Before the owner's decision of 2026-09-28 the menu bar was refused with this answer too (older transcripts).
   if (m(/^Not done: at that point the menu bar or another system window is on top/)) return 'Not done: the menu bar or a system window was on top';
   if ((x = m(/^Not done: at that point (.+?) is on top(?: of (.+?))?\. /))) return `Not done: ${x[1]} was on top${x[2] ? ` of ${x[2]}` : ''}`;
   if (m(/^Not done: that point is under MuxCode's Stop button/)) return 'Not done: that point is under the Stop button';
@@ -712,6 +744,20 @@ export function computerNotice(resultText: string): string | undefined {
     return `Not done: the drag went from ${x[1]} to ${x[2]}`;
   }
   if (m(/^Not done: the computer helper restarted/)) return 'Not done: the computer helper restarted';
+  // An app's own menus (Phase C, the owner's decision of 2026-09-28).
+  if (m(/^Not done: that point is on the menu bar, which Claude never clicks/)) return 'Not done: that point is on the menu bar';
+  if (m(/^Not done: the Apple menu is never available/)) return 'Not done: the Apple menu is never available to Claude';
+  if (m(/^Not done: the Services menu and Quick Actions/)) return 'Not done: Services and Quick Actions are never available to Claude';
+  if (m(/^Not done: MuxCode couldn't read the menu item at that point/)) return 'Not done: MuxCode couldn’t read that menu item';
+  if ((x = m(/^Not done: (.+?) has no “(.+?)”\./))) return `Not done: ${x[1]} has no “${x[2]}”`;
+  if ((x = m(/^Not done: “(.+?)” in (.+?) is disabled/))) return `Not done: “${x[1]}” in ${x[2]} was greyed out`;
+  if ((x = m(/^Not done: “(.+?)” in (.+?) opens no submenu/))) return `Not done: “${x[1]}” in ${x[2]} opens no submenu`;
+  if ((x = m(/^Not done: “(.+?)” in (.+?) only opens a submenu/))) return `Not done: “${x[1]}” in ${x[2]} only opens a submenu`;
+  if ((x = m(/^Not done: (.+?) didn't answer in time when MuxCode read its menus/))) return `Not done: ${x[1]} didn’t answer in time`;
+  if ((x = m(/^Not done: MuxCode couldn't read (.+?)'s menu bar/))) return `Not done: MuxCode couldn’t read ${x[1]}’s menu bar`;
+  if (m(/^Not done: the user was using the Mac, so the menu choice in .+? waited, and another app came to the front/)) {
+    return 'Not done: you were using the Mac, and another app came to the front while the menu choice waited';
+  }
   if (m(/^Not done: the helper refused an app that is never available/)) return 'Not done: the helper refused an app Claude may never use';
   if (m(/^Not done: the computer helper refused to act for this MuxCode/)) return 'Not done: the helper refused to act for this MuxCode';
   if (m(/^Not done: the call was cancelled/)) return 'Not done: cancelled';

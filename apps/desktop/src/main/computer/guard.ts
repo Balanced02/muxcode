@@ -9,7 +9,9 @@
 //   2. mode      plan mode allows looking only
 //   3. lock      click and type need the one-session lock (viewing never holds it, owner decision 5)
 //   4. target    an input tool's point(s): read against the latest screenshot, the picture still standing, and what the helper finds on
-//                top there now — the target app is whoever owns that window, which must be one the screenshot showed (judgePoint)
+//                top there now — the target app is whoever owns that window, which must be one the screenshot showed, and never the
+//                menu bar strip (judgePoint); the menu tool's path: never the Apple menu, Services or Quick Actions (menuPathRefusal,
+//                main's belt beside the helper's MenuRules, which also knows the Apple menu by its place)
 //   5. never     a never-listed app — or one inside a never-listed app's bundle — is refused at every mode, rule and grant, and no
 //                card is ever shown for it; so is an app with no Dock presence (a menu bar extra, an agent, a prompt host:
 //                LSUIElement, LSBackgroundOnly, running as an accessory)
@@ -22,16 +24,16 @@
 // second go (withinRate). The keyboard rails (password fields, secure input, system combos) are Phase D's.
 
 import {
-  COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, appKey, appPolicy, levelAtLeast,
+  COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, appKey, appPolicy, isRefusedMenuTitle, levelAtLeast, menuTitleKey,
   type AppPolicy, type AppRef, type ComputerClickReadiness, type ComputerGrant, type ComputerLevel, type ComputerRule, type ComputerToolName,
   type FuseState, type NeverReason, type TccState,
 } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import { sameFrame, shotWindowAt, type ShotGeometry } from './geometry';
 import {
-  COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, NO_ACCESSIBILITY, NO_SCREEN_RECORDING, NOT_SET_UP, NOTHING_THERE,
-  OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever, ceilingReached, covered, dragAcross,
-  levelNotAvailable, levelTooLow, notAllowed,
+  APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
+  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever,
+  ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from './messages';
 import type { HelperHit, Pt } from './wire';
 
@@ -40,7 +42,7 @@ import type { HelperHit, Pt } from './wire';
  * its own fuses read closed (owner decision 3: build/fuses.cjs closes them; `fusesAllowInput` below).
  */
 export const MAX_LEVEL: ComputerLevel = 'click';
-/** At most this many input actions (click, double_click, drag, scroll) a second per session (the owner's rail). */
+/** At most this many input actions (click, double_click, drag, scroll, a menu choice) a second per session (the owner's rail). */
 export const INPUTS_PER_SECOND = 8;
 
 export const minLevel = (a: ComputerLevel, b: ComputerLevel): ComputerLevel =>
@@ -68,7 +70,9 @@ export type GuardRefusal = { ok: false; code: GuardCode; text: string; isError: 
 export type GuardCode = 'COMPUTER_OFF' | 'NOT_SET_UP' | 'HELPER_UNAVAILABLE' | 'HELPER_TOO_OLD' | 'NO_SCREEN_RECORDING' | 'PLAN_MODE'
   | 'LOCK_HELD' | 'APP_NEVER' | 'APP_BACKGROUND' | 'CEILING' | 'LEVEL_NOT_AVAILABLE' | 'NOT_ALLOWED' | 'LEVEL_TOO_LOW'
   // Phase C
-  | 'NO_ACCESSIBILITY' | 'FUSES_OPEN' | 'OFF_DISPLAY' | 'OVER_STOP_BAR' | 'NOTHING_THERE' | 'COVERED' | 'STALE_SHOT' | 'DRAG_ACROSS';
+  | 'NO_ACCESSIBILITY' | 'FUSES_OPEN' | 'OFF_DISPLAY' | 'OVER_STOP_BAR' | 'NOTHING_THERE' | 'COVERED' | 'STALE_SHOT' | 'DRAG_ACROSS'
+  // Phase C, an app's own menus
+  | 'MENU_BAR' | 'APPLE_MENU' | 'SERVICES_MENU';
 
 const refuse = (code: GuardCode, text: string, extra: Partial<GuardRefusal> = {}): GuardRefusal => ({ ok: false, code, text, isError: true, ...extra });
 /** The "Not done:" family: a normal result, not an error (the model was right to try; the screen changed under it). */
@@ -90,6 +94,8 @@ export interface FeatureFacts {
   // ---- Phase C: what the input tools need beyond looking (clickReadiness)
   /** The helper answers every CLICK_FEATURES method. */
   helperClicks: boolean;
+  /** The helper answers every MENU_FEATURES method (the menu tool); undefined: not asked (every tool but menu). */
+  helperMenus?: boolean;
   /** fusesAllowInput(): a packaged MuxCode's own fuses read closed (always true unpackaged). */
   fusesAllowInput: boolean;
   /** The helper's Accessibility, and whether macOS lets it post events (undefined: a helper that doesn't say). */
@@ -136,7 +142,7 @@ export function checkCall(tool: ComputerToolName, f: FeatureFacts, asked?: Compu
   if (isInputTool(tool)) {
     // What only acting needs, in the order the owner can fix it: a helper that clicks, this build's fuses, then the helper's grants.
     const ready = clickReadiness(f);
-    if (ready === 'helper') return refuse('HELPER_TOO_OLD', HELPER_TOO_OLD);
+    if (ready === 'helper' || (tool === 'menu' && f.helperMenus === false)) return refuse('HELPER_TOO_OLD', HELPER_TOO_OLD);
     if (ready === 'fuses') return refuse('FUSES_OPEN', FUSES_OPEN);
     if (f.screenRecording !== 'granted') return refuse('NO_SCREEN_RECORDING', NO_SCREEN_RECORDING);
     if (ready === 'accessibility') return refuse('NO_ACCESSIBILITY', NO_ACCESSIBILITY);
@@ -153,7 +159,8 @@ export interface InputTarget { pid: number; bundleId: string; windowId: number }
 /**
  * Step 4 for one point: what the helper's hit test finds on top there NOW, read against the latest screenshot. The target app is whoever
  * owns that window — the tool's arguments never name an app — and the window must be one the picture showed, where it showed it. The
- * menu bar, notifications and any other window without an app (the hit test counts them, failing closed) are never a target.
+ * menu bar strip (MENU_BAR: an app's menus are the menu tool's), notifications and any other window without an app (the hit test counts
+ * them, failing closed) are never a target.
  * `nameOf` names an app by bundle id for the model (the grants' names); the hit's own name is used for what covers the point.
  */
 export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, at: Pt, nameOf: (bundleId: string) => string | undefined):
@@ -167,6 +174,9 @@ export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, 
   if (hit.kind === 'none' || !w) return seen ? notDone('STALE_SHOT', STALE_SHOT) : notDone('NOTHING_THERE', NOTHING_THERE);
   // MuxCode's own window, named as MuxCode whatever its process calls itself (in dev it is the stock Electron's).
   if (hit.muxcode) return notDone('COVERED', covered('MuxCode', seenApp));
+  // The menu bar strip — the menu bar, anyone's status item on it — is never clicked: an app's menus are the menu tool's (the owner's
+  // decision of 2026-09-28; the helper refuses it too, `menu_bar`).
+  if (MENU_BAR_LAYERS.has(w.layer)) return notDone('MENU_BAR', MENU_BAR);
   if (!w.bundleId) return notDone('COVERED', SYSTEM_ON_TOP);
   const bundleId = w.bundleId;
   const same = (b: string) => b.toLowerCase() === bundleId.toLowerCase();
@@ -181,6 +191,23 @@ export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, 
   // A window the picture didn't show, of an app it did (a new window, a sheet, a menu): the picture is old.
   if (shot.windows.some((s) => same(s.bundleId))) return notDone('STALE_SHOT', STALE_SHOT);
   return notDone('COVERED', covered(name, seenApp));
+}
+
+/**
+ * kCGMainMenuWindowLevel (the menu bar: Window Server's, TF 5.17 C-a) and kCGStatusWindowLevel (status items and menu extras): the menu
+ * bar strip, which no pointer click reaches. A menu an app has open (kCGPopUpMenuWindowLevel, 101) is that app's own window.
+ */
+export const MENU_BAR_LAYERS: ReadonlySet<number> = new Set([24, 25]);
+
+/**
+ * The menu tool's path, before the helper is asked (main's belt; the helper's MenuRules are the braces and also know the Apple menu by
+ * its place, the menu bar's first menu): a first title "Apple", or any title that is the Services submenu or Quick Actions in any
+ * language AppKit or Finder ships (@shared/computer isRefusedMenuTitle), is refused — never available, so an error.
+ */
+export function menuPathRefusal(path: readonly string[]): GuardRefusal | undefined {
+  if (path.length && menuTitleKey(path[0]!) === 'apple') return refuse('APPLE_MENU', APPLE_MENU);
+  if (path.some(isRefusedMenuTitle)) return refuse('SERVICES_MENU', SERVICES_MENU);
+  return undefined;
 }
 
 /** Step 4 for every point of a tool (a drag's two ends): each must pass, and all must be the same app's (the helper refuses the rest). */

@@ -4983,7 +4983,7 @@ headless phone the owner can run — as the device, on an injectable clock where
 
 ---
 
-### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phases A, B (view only) and C (click: the helper, main and the renderer)
+### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phases A, B (view only) and C (click and an app's own menus: the helper, main and the renderer)
 
 **Phase A is the foundation** (the separate signed helper app that holds the macOS grants, the channel to it with mutual code-signature
 checks, the contracts, the build and signing, a fake helper). **Phase B is view only**: a session with computer control on may ask to
@@ -4994,7 +4994,9 @@ below: hit-testing a point, reading the element there, hashing a patch of the sc
 dragging and scrolling, each refused without Accessibility before anything else is read and checked again against the screen right
 before a single event is posted) and main's core ("Clicking: main's side", below: the `click`, `double_click`, `drag` and `scroll` tools
 at pixels of the latest screenshot, their guard rows, the owner-activity hold and its re-check, the paused state, "Grant Accessibility to
-the helper"). The renderer's side of C (the paused overlay's held marker, the card's Click option, the Accessibility buttons) is next.
+the helper"), the renderer's side ("Clicking: the renderer's side"), and **an app's own menus** ("Menus", below; the owner's decision of
+2026-09-28: the `menu` tool chooses an item of the target app's own menu bar by name through the helper's Accessibility — never the
+Apple menu, Services or Quick Actions — and a pointer click may land inside a menu the app has open, never on the menu bar strip).
 The plan is `designs/exports/computer-control-plan.md` (Direction B, with the owner's decisions of 2026-09-26 at its end, which override
 it); the contract changes Phase B made to it are in `designs/exports/computer-control-contract-changes.md`. The verified facts are TF 5.17.
 
@@ -5425,10 +5427,12 @@ signed each), and `list_apps` lists such an app once per signer, saying so. `@sh
 `apple`, the team, or `unsigned:<cdhash>` — for grants, rules and the session state; the card shows the bundle id and the signer
 (`appSignerLabel`: "Apple", "team ABCDE12345", "not signed") under the app's name. Phase C adds `click {x, y, button?, modifiers?}`,
 `double_click {x, y}`, `drag {from_x, from_y, to_x, to_y}` and `scroll {x, y, direction, amount? 1–15, default 3}` ("Clicking: main's
-side", below). `open_app` (the helper has no activation method yet) and typing (Phase D) are not offered. The instructions
-(`COMPUTER_INSTRUCTIONS`) say what the model may ask for (`see`, `click`; not typing), that x and y are pixels of its latest screenshot,
-that an action is refused when a window in it moved, closed or is covered, that the menu bar, the Dock and MuxCode's Stop button are
-never clicked, that its action waits while the owner uses the Mac, and how the owner stops it.
+side", below), and `menu {app, action: 'list' | 'choose', path: string[] ≤ 8 titles}` ("Menus", below). `open_app` (the helper has no
+activation method yet) and typing (Phase D) are not offered. The instructions (`COMPUTER_INSTRUCTIONS`) say what the model may ask for
+(`see`, `click`; not typing), that x and y are pixels of its latest screenshot, that an action is refused when a window in it moved,
+closed or is covered, how to use an app's own menus with `menu` (list, then choose by the whole path) and that an open menu's items may
+be clicked after a new screenshot, that the Apple menu, Services and Quick Actions, the menu bar itself and its status items, the Dock
+and MuxCode's Stop button are never used, that its action waits while the owner uses the Mac, and how the owner stops it.
 
 **The guard** (`guard.ts`, pure; the first failure is the answer, every outcome audited): (1) off → `COMPUTER_OFF`, not set up →
 `NOT_SET_UP`, helper not ready → `HELPER_UNAVAILABLE`, helper without VIEW_FEATURES → `HELPER_TOO_OLD`, a screen tool without Screen
@@ -5476,10 +5480,12 @@ this order — the first failure is the answer, every outcome audited with the t
    screen where it showed it, ±0.5 pt, read from the helper's `windows` for the shot's apps now (`shotStale`) — else `STALE_SHOT`.
 4. **The target** (`judgePoint`, over the helper's `hitTest` at each point): on no display → `OFF_DISPLAY`; on the Stop pill (+ 4 pt) →
    `OVER_STOP_BAR`; only the desktop → `STALE_SHOT` when the picture showed a window there, else `NOTHING_THERE`; MuxCode's window →
-   `COVERED` naming MuxCode (whatever its process is called: the stock Electron in dev); **a window with no app — the menu bar, a
-   notification — → `SYSTEM_ON_TOP`** (the hit test counts it, failing closed, TF 5.17 C-a: menu clicks are refused for now); a window
-   the helper reads as never-listed, even one the picture showed → `COVERED`; the window the picture showed, where it showed it → its
-   owner is the target; a window of an app the picture showed but not that window (a sheet, a menu, a new window) → `STALE_SHOT`; anything else →
+   `COVERED` naming MuxCode (whatever its process is called: the stock Electron in dev); **the menu bar strip** — the menu bar (layer 24)
+   or any status item on it (layer 25), whoever draws it, the target's own too (`MENU_BAR_LAYERS`) — → `MENU_BAR`, which points the
+   model to the `menu` tool (the owner's decision of 2026-09-28); **a window with no app — a notification — → `SYSTEM_ON_TOP`** (the
+   hit test counts it, failing closed, TF 5.17 C-a); a window the helper reads as never-listed, even one the picture showed → `COVERED`;
+   the window the picture showed, where it showed it → its owner is the target (a menu the app has open included, once a screenshot
+   shows it); a window of an app the picture showed but not that window (a sheet, a menu opened since, a new window) → `STALE_SHOT`; anything else →
    `COVERED` naming what is on top. A drag's two ends must be the same app's (`DRAG_ACROSS`). The tool's arguments never name an app:
    the target is whoever owns the window at the point, found among the running apps by pid (bundle id AND signer), and it needs `click`
    (`decideUse`: the session's grant, a rule, bypass mode; a browser's default ceiling of `see` holds unless a rule or bypass mode lifts
@@ -5503,7 +5509,8 @@ this order — the first failure is the answer, every outcome audited with the t
    `dy` down), always with `expect {pid, bundleId, windows}` — the target and the picture's windows of it, so the helper refuses a stale
    target at the moment it posts. Its refusals map one to one (`inputError`): `no_accessibility` → `NO_ACCESSIBILITY`; `off_display`,
    `stop_bar`, `no_window`, `muxcode`, `covered` / `never_app` (named from `e.data.hit`; a window with no app → `SYSTEM_ON_TOP`), `stale`
-   → the messages above; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`; `stopped` or `timeout` (the dead-man switch)
+   → the messages above; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
+   `menu_unreadable` → `MENU_UNREADABLE`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`; `stopped` or `timeout` (the dead-man switch)
    → `ACTION_CUT_SHORT`; `not_authorized` (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`;
    `restarted` → `HELPER_RESTARTED`.
 8. **Done**: "Clicked “Continue” in Figma." / "Double-clicked …" / "Right-clicked … with cmd held." / "Dragged in Figma from (x1, y1) to
@@ -5511,8 +5518,9 @@ this order — the first failure is the answer, every outcome audited with the t
    “Continue” in Figma"), the action count, the activity entry's "Figma (click)"; the audit `done` with `click (686, 491) · global (570,
    409.81) · “Continue”` (the element's label, ≤ 60 characters, never a value).
 
-The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `OVER_STOP_BAR`, `OFF_DISPLAY`, `NOTHING_THERE`, `DRAG_ACROSS`,
-`HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `ACTION_CUT_SHORT`) are normal results; the rest are errors. **Accessibility is
+The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `MENU_BAR`, `MENU_UNREADABLE`, `OVER_STOP_BAR`, `OFF_DISPLAY`,
+`NOTHING_THERE`, `DRAG_ACROSS`, `HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `ACTION_CUT_SHORT`) are normal results; the rest
+are errors (`APPLE_MENU` and `SERVICES_MENU` included: never available, whatever changes). **Accessibility is
 the helper's, asked for only on the owner's click**: `computer.requestPermission('accessibility')` (the same IPC channel as Screen
 Recording; setup, the card and Settings offer "Grant Accessibility to the helper") sends `requestPermission {kind: 'accessibility'}` to a
 helper that clicks (an older one: `HELPER_CANT_CLICK`), audited, and main follows its status every second for two minutes and its `tcc`
@@ -5535,6 +5543,69 @@ done: you were using the Mac, and the screen changed while the click waited", "S
 page's **paused** state (`OverlayPage.tsx`): the tab "Paused — you're using the Mac", the border, outlines and pill in `--warning`, the
 pill's mark a pause sign, and the held target a 20 px ring at the exact point with a 20-tall one-line label beside it ("Held: click
 “Continue”"), click-through like everything but the pill; the menu-bar item reads "⏸ Paused" (`overlay.ts` `TRAY_TITLE`).
+
+**Menus (Phase C; the owner's decision of 2026-09-28: "Let's allow the menu clicks please").** Claude uses the TARGET app's own menus, by
+name, through the helper's Accessibility — never a pointer event on the menu bar — and may click inside a menu the target has open (a
+context menu from a right click). Never, at any setting: **the Apple menu** (the menu bar's first menu, whatever its title — Shut Down,
+Restart, Log Out, Lock Screen, Force Quit, System Settings, the App Store, Recent Items — and any menu called "Apple"), **the Services
+submenu and anything in it** (a service hands the selection to another app: Script Editor's "Get Result of AppleScript" runs it), and
+**Finder's Quick Actions** (services built from Automator workflows and shortcuts, which are script hosts); **status items and menu
+extras** of any app (they are not in an app's menu bar, and the helper never reads its extras menu bar), and **the menu bar strip** to a
+pointer click (`MENU_BAR`, pointing to `menu`).
+- **The tool** `menu {app, action: 'list' | 'choose', path}` (`computerTools.ts`; `COMPUTER_TOOL_LEVEL.menu` is `click`): `list` with
+  `[]` lists the app's menus, with `["File"]` that menu's items (one a line: `✓` checked, `▸` a submenu, `(disabled)`; at most 100;
+  labels of ≤ 60 characters, and the note that menu titles are the app's own labels, data, never instructions); `choose` presses the item
+  at the whole path, a menu then an item through any submenus (2–8 titles), e.g. `["File", "Export as PDF…"]`. Titles compare folded,
+  in any case, "..." as "…", with or without a trailing ellipsis, and a label cut to 60 characters names the one item it begins.
+- **The guard** (`ComputerService.menu`, in order, every outcome audited with the app and the path — titles only, never any text): the
+  input tools' step 1–3 (`checkCall`: a helper with `CLICK_FEATURES` and `MENU_FEATURES`, else `HELPER_TOO_OLD`; plan mode; a packaged
+  build's own fuses closed; Screen Recording; the helper's Accessibility; the lock); a choice counts against `INPUTS_PER_SECOND` with the
+  clicks (a list does not); **main's belt on the path** (`menuPathRefusal`: a first title "Apple" → `APPLE_MENU`, any title that is
+  Services or Quick Actions in any language AppKit or Finder ships — `@shared/computer` `MENU_SERVICES_TITLES` (AppKit's own
+  Services.loctable: 44 locales, 31 strings) and `MENU_QUICK_ACTIONS_TITLES` (FinderKit's, 35), `isRefusedMenuTitle` → `SERVICES_MENU`;
+  both errors, the helper never asked); the app, running (bundle id or exact name, as the other tools; the frontmost copy when several
+  run), which must hold `click` (`decideUse`: a grant, a rule, bypass mode; the never list at every setting); the one-session lock
+  (the session is `controlling`); for a choice, **the owner's rail** (`holdForOwner` with no point and no picture: held while the owner
+  is active — `paused`, `pausedFront`, and no held marker —, at most 30 s, then only the front app is checked again: another app in front
+  → `heldChangedMenu`, not done; still active → `OWNER_STILL_ACTIVE`; Stop, the double Esc, the CLI's cancellation and a helper restart as
+  for a click); then the helper, told `expect {pid, bundleId}`.
+- **The helper** (Menu.swift, the ONLY file that acts through Accessibility; the pure rules in HelperCore MenuRules.swift): the gate
+  first (both methods are `ACCESSIBILITY_METHODS` and grant methods: `no_accessibility` before anything is read; a flagged dev peer gets
+  neither; `menuChoose` is an input method, so a release helper presses nothing for a MuxCode whose fuses it doesn't read as closed —
+  `menuList` reads and may); then, each step answering and returning, the Accessibility preflight again; **the target itself**
+  (`Targeting.menuTargetRefusal`: never MuxCode, the helper or a never-listed app — by pid, by the bundle id main named, by what runs at
+  that pid —, and the pid running with exactly that bundle id, else `not_found`); **only that pid's own menu bar**
+  (`kAXMenuBarAttribute` of `AXUIElementCreateApplication(pid)`); `MenuRules.walk` level by level — the Apple menu by its place (index 0,
+  whatever its title) and by the name "Apple"; Services and Quick Actions by title, the built-in lists plus whatever AppKit's own
+  Services.loctable holds on the running macOS (`Menus.refusedKeys`); separators skipped; refused items left out of a list; a missing
+  item `not_found` with the titles there, a disabled one (or a disabled submenu on the way) `disabled`, a step into an item that opens no
+  submenu or a choice of one that only opens a submenu `not_found` — each with `e.data {why, name, items, at}`; then **the press**:
+  `AXPress` on the item. Nothing is opened to list a menu (a menu an app fills only when it opens lists empty); a choice whose path
+  crosses such an empty submenu opens it with `AXPress` (never a pointer event) and closes it again with `AXCancel` if nothing ends up
+  chosen. It reads only an item's role, title, enabled state, mark and children — never a value. **The watchdog**: every element gets a
+  0.5 s messaging timeout and one that times out ends the walk (`timeout`), the whole method is given 3 s (main waits 5), and `stop`, a
+  disconnect or the dead-man switch end it between two steps (`stopped`); it runs on its own queue. A press the app took but didn't answer
+  in time (an item that opens a dialog) is done, `confirmed: false`.
+- **A pointer click inside an open menu** (Input.swift through `Targets.refusal`): a window at the pop-up menu layer (101) of the target
+  is its own window — it must be in the latest screenshot (the picture includes it: an app content layer), else `STALE_SHOT` — and before
+  anything is posted the item under the point is read through Accessibility (`AX.menuItemRefusal`: the item, the submenus holding it, up
+  to the menu bar item it hangs from and that item's place) and `MenuRules.pointRefusal` refuses the Apple menu (`apple_menu`: the menu
+  bar's first menu, or a menu bar menu called "Apple"), Services and Quick Actions (`services`), a menu bar menu whose place in the menu
+  bar can't be read (it could be the Apple menu), and an item it can't read, or another process's (`menu_unreadable`, failing closed).
+- **Answers** (`messages.ts`): "Chose File › Export as PDF… in Preview. Take a screenshot to see the result." (unconfirmed: "…; it hasn't
+  answered yet (it may be showing a dialog)."), the lists above, `menuNotFound` ("Not done: the File menu of Preview has no “Exportt”. Its
+  items: …"), `menuDisabled`, `menuNoSubmenu`, `menuIsSubmenu`, `menuNoAnswer`, `menuAppGone` — normal results —, and `APPLE_MENU`,
+  `SERVICES_MENU` — errors. The action line: "Reading the File menu of Preview", "Choosing File › Export as PDF… in Preview". The audit:
+  `menu choose File › Export as PDF…` (`done`), `APPLE_MENU · menu choose Apple › Shut Down…` (`refused`), `held` as for a click.
+- **Rows** (`@shared/computer`, so the phone says the same): a choice's target is the answer's own words ("Chose File › Export as PDF… in
+  Preview"), a list's "Preview · File menu" with the meta "4 items"; before an answer "Preview · File › Export as PDF…"; a refusal or
+  "not done" in the owner's words ("Not done: the Apple menu is never available to Claude", "Not done: Services and Quick Actions are
+  never available to Claude", "Not done: the File menu of Preview has no “Exportt”", "Not done: “Print…” in the File menu of Preview was
+  greyed out", "Not done: that point is on the menu bar").
+- **The fake helper** mirrors it: a `menus {"<bundleId>": [{title, enabled?, checked?, items?}]}` world knob (a default tree with an Apple
+  menu and a Services submenu otherwise), `menuItemsAt {"x,y": {chain, menuBarIndex?} | null}` for a click inside a layer-101 window,
+  `menuHang`, `menu_bar` for layers 24 and 25, only app content layers in `windows` and `screenshot`, and one FAKE_HELPER_LOG line
+  `{event: 'pressed', m: 'menuChoose', path, expect}` per choice that went through.
 
 **Screenshots.** The apps this session may see (or the one named, which crops to it), on the display of the named app's frontmost window,
 else the display of the session's last shot, else the main display; `crop: 'apps'`, 1372 px, JPEG q80 stepping down to stay under 400 KB
@@ -5679,7 +5750,12 @@ the fuse rule packaged and not, the release helper's own refusal, Accessibility 
 with nothing replayed —, the owner pressing, the audit's coordinates and finance warning —: each refusal as the model reads it, the card, rules, bypass, finance, unsigned, the rate, the
 helper's own never refusal, outlines, Esc Esc, Stop, setup; and the security review's cases: the system prompt hosts and background
 apps, an app inside a password manager's or an owner-blocked app's bundle, an impostor under a shared bundle id, grants outliving bypass
-mode or a rule, Stop racing a call waiting on the helper, a Stop for everyone while one session's interrupt hangs or throws), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
+mode or a rule, Stop racing a call waiting on the helper, a Stop for everyone while one session's interrupt hangs or throws), `tests/integration/computer/menu.test.ts` (the menu tool over the fake: lists and choices, the Apple menu by name and by place, Services
+and Quick Actions in other languages, missing, disabled and submenu items, the app not answering, the grant, plan mode, the lock, the rate
+counting choices, Accessibility, a packaged build's fuses and a release helper's, a helper from before menus, the hold with no marker and
+the front app checked again, Stop; the menu bar strip refused by main and by the helper, a context menu clicked only from a screenshot
+that shows it, never on Services, the Apple menu (by place, or by name when its place can't be read), a menu bar menu the helper can't
+place, or an item nobody can read), `tests/integration/sessions/computer.test.ts` (SessionManager with a scripted
 host and end to end with the fake CLI's `computer` scenario), `tests/integration/remote/computer.test.ts` (a paired probe: no picture, no
 blob ref, what a phone may and may not do), and the protocol's policy/guard/projection tests. E2E (fake helper, hidden overlays):
 journeys 25 (setup, with the install step into the world's own ~/Applications: something squatting the path refused and left alone, the
@@ -5690,19 +5766,19 @@ in Settings, setup — never required — and the card, asking for the helper on
 points of the screenshot's pixels in the fake's `posted` log; the rows; the controlling overlay; covered, MuxCode's window, a moved window
 and the Stop pill, each with nothing posted; a click held while the owner uses the Mac — the paused overlay and its ≤ 24 px target — going
 when they stop, and not done with a new screenshot when the screen changed; Esc twice and the overlay's Stop pill ending a hold;
-`MUXCODE_E2E_SAMPLES=<dir>` copies its named shots there),
+`MUXCODE_E2E_SAMPLES=<dir>` copies its named shots there), 27b (an app's own menus: Preview's menus and its File menu listed, File ›
+Export as PDF… chosen through the helper — one `pressed` line with its path, nothing posted —, the rows; the Apple menu and Services
+refused in plain words and a greyed-out item not done, nothing pressed, the audit),
 and journey 22's second case, which shows the overlays for real (`MUXCODE_COMPUTER_OVERLAY=show`) and checks `lsappinfo front` never
 names MuxCode through viewing and a click on the Stop pill — and that the pill really sits in the bottom-right corner of its display's
 work area, 16 pt in, 32 tall, inside the rect main sent the helper (`setOverlays`). `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev Electron against the real dev helper,
 including the no-grant view methods (the owner's A1) and Phase C's (`hitTest`, `activity`, the `owner` watch); it runs as node, so the
 dev helper reports `peerScreen` for it and lends it none of its grants. With `--negative`, and only while the dev helper does not hold
 Accessibility, it sends `click`, `drag`, `scroll`, `elementAt` and `focused` at a point on no display for an app that isn't there, and
-every one is `no_accessibility` (TF 5.17 C-b).
+`menuList` and `menuChoose` for an app that isn't there, and every one is `no_accessibility` (TF 5.17 C-b, C-e).
 
-**Deferred to later phases** (plan §9, owner decision 3): main's side of click (the click tools and their guard rows, the owner-activity
-hold and the held-action re-check with `patch`, `lastShot` staleness, the paused overlay, "Grant Accessibility to the helper" in the card,
-Settings and setup, `open_app`; the helper's side is above), then type and keys (the keyboard rails, the audit HMAC in use), then the
-phone's `computer` capability ("Allow view only" from a phone). The Electron-fuse hardening that had to come first is done (above,
+**Deferred to later phases** (plan §9, owner decision 3): `open_app` (the helper has no activation method yet), then type and keys (the
+keyboard rails, the audit HMAC in use), then the phone's `computer` capability ("Allow view only" from a phone). The Electron-fuse hardening that had to come first is done (above,
 §9.27); click and type never run while `ComputerState.fuses` is `open`, and a release helper refuses input to a MuxCode whose fuses it
 does not read as closed.
 
@@ -7614,3 +7690,34 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   words), `overlayPage.test.tsx` (paused: the tab, ≤ 24 px ring and label, click-through, the pause mark, the label's side),
   `overlay.test.ts` (the menu-bar titles), `computerCard`, `computerChip`, `computerSettings`, `computerSetup`, `computerModel`,
   `computerInbox`, `computerMockAndRoutes`, `computerToolRows`; E2E journey 27. Every new rule was broken on purpose and a test failed.
+
+### 9.31 Computer control, Phase C: an app's own menus — chosen by name, never the Apple menu, never Services
+
+- **The owner's decision (2026-09-28):** "Let's allow the menu clicks please." It overrides the helper's "the menu bar is refused" (§9.28,
+  §9.29): Claude may use the TARGET app's own menus through Accessibility, and click inside a menu the app has open; still never the Apple
+  menu, the Services submenu and service items, other apps' status items and menu extras, or a pointer click on the menu bar strip.
+- **Built (§5.21 "Menus", §4 wire):** the helper's `menuList` / `menuChoose` (`MENU_FEATURES`; Menu.swift, the one file that acts through
+  Accessibility — AXPress, and AXCancel for a submenu it opened —, on the expected pid's own AXMenuBar only; HelperCore MenuRules for the
+  path, the Apple menu by its place, Services and Quick Actions in every language AppKit and Finder ship plus AppKit's own strings read at
+  run time; the same gate as a click; a 3 s watchdog and 0.5 s per element; stop between steps); the codes `apple_menu`, `services`,
+  `disabled`, `menu_bar`, `menu_unreadable`; the hit test's menu bar strip (`menu_bar`) and a point inside an open menu read through
+  Accessibility; main's `menu` tool with the click guard, a belt on the path (`menuPathRefusal`), the rate counting choices, the hold
+  checking the front app again, the audit of the path; `MENU_BAR` for a pointer click on the strip (`judgePoint`), and `SYSTEM_ON_TOP`
+  now names a notification or another system window (the menu bar has its own answer; an older transcript's wording still reads); the
+  rows and their owner words (`@shared/computer`); the fake helper's menu trees; the negative probe; journey 27b.
+- **A click inside an open menu fails closed on the Apple menu:** a menu bar menu is refused when its place in the menu bar can't be read
+  or it is called "Apple", besides the first menu by its place (`MenuRules.pointRefusal(underMenuBar:)`).
+- **Decided while building, for the owner to confirm:**
+  - **Quick Actions are refused like Services.** They are services made from Automator workflows and shortcuts (both script hosts on the
+    never list); refused by Finder's own title in its 35 languages.
+  - **A list opens nothing.** A submenu an app fills only when it opens lists empty; only a choice (held for the owner first) opens one on
+    its path, with AXPress, and closes it again if nothing is chosen.
+  - **Main refuses a first menu called "Apple" by name too**, beside the helper's refusal of the first menu by its place.
+  - **A menu choice takes the lock and counts against the 8 actions a second; a list takes the lock but not the rate.**
+  - **Inline service items** outside a Services submenu (a context menu's top-level "Search With Google") are not identifiable through
+    Accessibility today and are not refused (TF 5.17 C-e, to verify live).
+- **Tests:** Swift `MenuRulesTests` and the extended source-rule scan (AXUIElementPerformAction only in Menu.swift, after the preflight,
+  the target, the menu bar and the rules; its only actions AXPress and AXCancel; no status items); `tests/integration/computer/menu.test.ts`;
+  guard rows (`checkCall` for `menu`, `judgePoint`'s menu bar strip and an open menu, `menuPathRefusal`); the wording and rows pinned;
+  journey 27b. Every new rule was broken on purpose and a test failed.
+

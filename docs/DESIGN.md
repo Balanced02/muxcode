@@ -1589,6 +1589,15 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   Claude's screenshot", "Not done: that point is under the Stop button", "Not done: you were using the Mac, and the screen changed while the
   click waited" (its new screenshot as a thumbnail), "Not done: you were using the Mac for 30 seconds". A refusal or a stop is a failed row with
   the same kind of line in `error-text`: "Not done: clicking needs Accessibility for MuxCode Computer Helper", "Stopped by you (Esc)".
+  **An app's own menus** (the `menu` tool; the owner's decision of 2026-09-28) read the same way: a choice's target is the answer's own words,
+  "Chose File › Export as PDF… in Preview" (the app's titles, joined by " › "), with no meta; a list's "Preview · File menu" (or "Preview ·
+  menus") with the meta "4 items"; while it runs "Preview · File › Export as PDF…". Not done, in `warning-text`: "Not done: the File menu of
+  Preview has no “Exportt”", "Not done: “Print…” in the File menu of Preview was greyed out", "Not done: “Share” in the File menu of Preview
+  only opens a submenu", "Not done: Preview didn't answer in time", "Not done: you were using the Mac, and another app came to the front while
+  the menu choice waited"; failed, in `error-text`: "Not done: the Apple menu is never available to Claude", "Not done: Services and Quick
+  Actions are never available to Claude". A pointer click on the menu bar: "Not done: that point is on the menu bar"; inside an open menu on an
+  item nobody can read: "Not done: MuxCode couldn't read that menu item". A menu choice held for the owner shows the paused tab and pill with no
+  target marker (a menu has no point).
 - **Settings › Computer control** (`computer-settings`, after Browser; `#/settings/computer-control`): "… This version of MuxCode lets Claude
   take screenshots of and click in the apps you allow; typing comes later." (Without the helper: "Computer control isn't included in this build".)
   - **Lock row**, only while a clicking session holds the lock (viewing never does): a 7 % `primary` wash, "Harbor report is controlling your

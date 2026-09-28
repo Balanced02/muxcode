@@ -116,12 +116,12 @@ async function readyToClick(s: ComputerService, c: ComputerCallContext) {
 
 describe('the tools the model is offered', () => {
   it('click, double_click, drag and scroll join the view tools; the instructions are no longer view only', () => {
-    expect(computerToolList().map((t) => t.name)).toEqual(['list_apps', 'list_windows', 'request_access', 'screenshot', 'wait', 'click', 'double_click', 'drag', 'scroll']);
+    expect(computerToolList().map((t) => t.name)).toEqual(['list_apps', 'list_windows', 'request_access', 'screenshot', 'wait', 'click', 'double_click', 'drag', 'scroll', 'menu']);
     expect(computerToolList().every((t) => (t.inputSchema as { additionalProperties?: boolean }).additionalProperties === false)).toBe(true);
     expect(COMPUTER_INSTRUCTIONS).not.toMatch(/view only/i);
     expect(COMPUTER_INSTRUCTIONS).toMatch(/"click" \(click, double-click, scroll and drag too\)/);
     expect(COMPUTER_INSTRUCTIONS).toMatch(/pixels of your latest screenshot/);
-    expect(COMPUTER_INSTRUCTIONS).toMatch(/The menu bar, the Dock and MuxCode's Stop button are\s+never clicked/);
+    expect(COMPUTER_INSTRUCTIONS).toMatch(/the menu bar itself and its status items, the Dock and MuxCode's Stop button are never used/);
     expect(COMPUTER_INSTRUCTIONS).toMatch(/Typing and keys are not available/);
   });
 });
@@ -211,7 +211,7 @@ describe('refused before anything is sent', () => {
     // Another app's window lies over the point now.
     h.setWorld({ ...WORLD, covered: { bundleId: 'com.apple.TextEdit', name: 'TextEdit', pid: 4999 } });
     expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(covered('TextEdit', 'Preview'));
-    // The menu bar (no app of its own): refused, failing closed.
+    // A window with no app of its own (a notification): refused, failing closed. (The menu bar strip has its own answer: menu.test.ts.)
     h.setWorld({ ...WORLD, covered: { bundleId: null as unknown as string, name: undefined, pid: 390 } });
     expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(SYSTEM_ON_TOP);
     // MuxCode's own window.

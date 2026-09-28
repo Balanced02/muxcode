@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appKey, appPolicy, appSignerLabel, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerMeta, computerNotice, computerPolicyDocument,
-  computerTarget, computerToolName,
+  computerTarget, computerToolName, isRefusedMenuTitle, MENU_QUICK_ACTIONS_TITLES, MENU_SERVICES_TITLES, menuPathLabel, menuTitleKey,
   enclosingNeverReason, isComputerTool, levelAtLeast, neverReason, parseKeys, systemCombo, type KeyCombo, type NeverReason,
 } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
@@ -308,5 +308,80 @@ describe('tool rows for clicks (Phase C): what was done, where, and a refusal in
     expect(computerNotice('Allowed: Preview — click for this session.')).toBeUndefined();
     expect(toolErrorLine(row('screenshot', { app: 'Preview' }, 'Screenshot 1 of Preview on display 1 · 1 × 1 px.'))).toBe('');
     expect(toolErrorLine({ kind: 'tool_use', id: 'x', toolUseId: 'x', name: 'mcp__other__click', input: {}, status: 'done', ts: 0, segmentIndex: 0, result: { text: 'Not done: x.', isError: false } })).toBe('');
+  });
+});
+
+describe('an app’s own menus (Phase C, the owner’s decision of 2026-09-28): the tool, its row, and what is never chosen', () => {
+  const C = 'mcp__muxcode-computer__';
+  const row = (input: Record<string, unknown>, text?: string, status: ToolItem['status'] = 'done'): ToolItem => ({
+    kind: 'tool_use', id: 'i1', toolUseId: 't1', name: `${C}menu`, input, status, ts: 0, segmentIndex: 0,
+    ...(text !== undefined ? { result: { text, isError: status === 'error' } } : {}),
+  });
+  const read = (item: ToolItem) => ({ target: toolTarget(item), meta: toolMeta(item).text, line: toolErrorLine(item) });
+
+  it('is a clicking tool, a computer tool row, and an action line', () => {
+    expect(COMPUTER_TOOL_LEVEL.menu).toBe('click');
+    expect(computerToolName(`${C}menu`)).toBe('menu');
+    expect(toolVerb(row({ app: 'Preview', action: 'list', path: [] }))).toBe('Computer');
+    expect(computerActionLabel('menu', { action: 'choose', path: ['File', 'Export as PDF…'] }, undefined, 'Preview')).toBe('Choosing File › Export as PDF… in Preview');
+    expect(computerActionLabel('menu', { action: 'list', path: ['File', 'Share'] }, undefined, 'Preview')).toBe('Reading the File › Share menu of Preview');
+    expect(computerActionLabel('menu', { action: 'list', path: [], app: 'com.apple.Preview' })).toBe("Reading Preview's menus");
+    expect(computerActionLabel('menu', { action: 'list' })).toBe('Reading the menus');
+  });
+
+  it('a choice says what was chosen, in the answer’s own words; a list says what and how many', () => {
+    expect(read(row({ app: 'Preview', action: 'choose', path: ['file', 'export as pdf'] }, 'Chose File › Export as PDF… in Preview. Take a screenshot to see the result.')))
+      .toEqual({ target: 'Chose File › Export as PDF… in Preview', meta: undefined, line: '' });
+    expect(read(row({ app: 'Preview', action: 'choose', path: ['View', 'Open in New Tab'] }, "Chose View › Open in New Tab in Preview; it hasn't answered yet (it may be showing a dialog). Take a screenshot to see the result.")).target)
+      .toBe('Chose View › Open in New Tab in Preview');
+    expect(read(row({ app: 'com.apple.Preview', action: 'list', path: ['File'] }, 'The File menu of Preview: 4 items.\nOpen…\nExport as PDF…\nPrint… (disabled)\nShare ▸\nTo choose…')))
+      .toEqual({ target: 'Preview · File menu', meta: '4 items', line: '' });
+    expect(read(row({ app: 'Preview', action: 'list', path: [] }, 'The menus of Preview: 1 item.\nPreview\nList a menu…')))
+      .toEqual({ target: 'Preview · menus', meta: '1 item', line: '' });
+    expect(read(row({ app: 'Preview', action: 'choose', path: ['File', 'Export as PDF…'] }, undefined, 'running')))
+      .toEqual({ target: 'Preview · File › Export as PDF…', meta: undefined, line: '' });
+  });
+
+  it('refusals and "not done" in the owner’s words, never Claude’s', () => {
+    const cases: [string, string, ToolItem['status']][] = [
+      ['Not done: the Apple menu is never available to Claude (it holds Shut Down, Restart, Log Out, Lock Screen, Force Quit and System Settings). Ask the user to do this part.',
+        'Not done: the Apple menu is never available to Claude', 'error'],
+      ["Not done: the Services menu and Quick Actions hand what is selected to other apps, so Claude never uses them. Use the app's own menu items, or ask the user to do this part.",
+        'Not done: Services and Quick Actions are never available to Claude', 'error'],
+      ['Not done: the File menu of Preview has no “Exportt”. Its items: Open…, Export as PDF….', 'Not done: the File menu of Preview has no “Exportt”', 'done'],
+      ["Not done: Preview's menu bar has no “Filez”. Its menus: Preview, File.", "Not done: Preview's menu bar has no “Filez”", 'done'],
+      ['Not done: “Print…” in the File menu of Preview is disabled (greyed out) right now.', 'Not done: “Print…” in the File menu of Preview was greyed out', 'done'],
+      ['Not done: “Share” in the File menu of Preview only opens a submenu. Its items: Mail. Choose one with its whole path.', 'Not done: “Share” in the File menu of Preview only opens a submenu', 'done'],
+      ['Not done: “Open…” in the File menu of Preview opens no submenu. Choose it with action "choose" and its whole path.', 'Not done: “Open…” in the File menu of Preview opens no submenu', 'done'],
+      ["Not done: Preview didn't answer in time when MuxCode read its menus. Try again in a moment; if it keeps happening, take a screenshot to see what it is doing.", 'Not done: Preview didn’t answer in time', 'done'],
+      ["Not done: MuxCode couldn't read Preview's menu bar (it may have quit). Call list_apps to see what is running.", 'Not done: MuxCode couldn’t read Preview’s menu bar', 'done'],
+      ['Not done: the user was using the Mac, so the menu choice in Preview waited, and another app came to the front meanwhile. Call menu again if the choice is still right.',
+        'Not done: you were using the Mac, and another app came to the front while the menu choice waited', 'done'],
+    ];
+    for (const [text, words, status] of cases) {
+      const r = read(row({ app: 'Preview', action: 'choose', path: ['File', 'x'] }, text, status));
+      expect(r.line, text).toBe(words);
+      expect(r.meta).toBe(status === 'error' ? 'failed' : 'not done');
+    }
+    // A pointer click on the menu bar, and inside an open menu on an item nobody can read.
+    expect(computerNotice(`Not done: that point is on the menu bar, which Claude never clicks. To use the app's own menus, call menu with the app: action "list" to see them, then "choose" with an item's whole path.`))
+      .toBe('Not done: that point is on the menu bar');
+    expect(computerNotice("Not done: MuxCode couldn't read the menu item at that point, so it didn't click it. Use the menu tool for the app's menu bar, or ask the user."))
+      .toBe('Not done: MuxCode couldn’t read that menu item');
+    // A window with no app is a notification now (the menu bar has its own answer); an older transcript's wording still reads.
+    expect(computerNotice("Not done: at that point a notification or another system window is on top, which Claude can't click. Pick a point inside the app's window, or ask the user to do this part."))
+      .toBe('Not done: a notification or a system window was on top');
+    expect(computerNotice("Not done: at that point the menu bar or another system window is on top, which Claude can't click. Pick a point inside the app's window, or ask the user to do this part."))
+      .toBe('Not done: the menu bar or a system window was on top');
+  });
+
+  it('Services and Quick Actions in every language AppKit and Finder ship; titles compare as the helper compares them', () => {
+    expect(MENU_SERVICES_TITLES).toHaveLength(31);
+    expect(MENU_QUICK_ACTIONS_TITLES).toHaveLength(35);
+    for (const t of [...MENU_SERVICES_TITLES, ...MENU_QUICK_ACTIONS_TITLES]) expect(isRefusedMenuTitle(t), t).toBe(true);
+    for (const t of ['services', ' Dienste ', 'SERVIZI', 'quick  actions', 'サービス']) expect(isRefusedMenuTitle(t), t).toBe(true);
+    for (const t of ['Service', 'Services Settings…', 'Export as PDF…', 'Apple', '']) expect(isRefusedMenuTitle(t), t).toBe(false);
+    expect(menuTitleKey('  Export  as PDF... ')).toBe('export as pdf…');
+    expect(menuPathLabel(['File', ' Export  as PDF… '])).toBe('File › Export as PDF…');
   });
 });
