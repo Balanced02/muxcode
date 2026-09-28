@@ -106,6 +106,52 @@ enum Windows {
   }
 }
 
+/// The Window Server's process, for the hit test's pointer (Targeting.isPointer: only its cursor-level window is the pointer). Found
+/// once over every process from what the kernel says of each (its executable path, the user it runs as: Targeting
+/// .isWindowServerProcess) and kept while that pid still is it — a Window Server that restarts ends the login session, and the helper
+/// with it. Not found: nil, and no cursor-level window is skipped (failing closed).
+final class WindowServerProcess: @unchecked Sendable {
+  static let shared = WindowServerProcess()
+  private let lock = NSLock()
+  private var known: pid_t?
+  /// `_windowserver`'s uid, read once; nil when there is no such user to read (then the path alone decides).
+  private lazy var serverUid: UInt32? = getpwnam("_windowserver").map { $0.pointee.pw_uid }
+
+  var pid: pid_t? {
+    lock.lock()
+    defer { lock.unlock() }
+    if let known, isServer(known) { return known }
+    known = allPids().first(where: isServer)
+    return known
+  }
+
+  private func isServer(_ pid: pid_t) -> Bool {
+    Targeting.isWindowServerProcess(path: Self.path(of: pid), uid: Self.uid(of: pid), windowServerUid: serverUid)
+  }
+
+  private func allPids() -> [pid_t] {
+    let count = proc_listallpids(nil, 0)
+    guard count > 0 else { return [] }
+    var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+    let got = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+    return got > 0 ? Array(pids.prefix(Int(got))).filter { $0 > 0 } : []
+  }
+
+  private static func path(of pid: pid_t) -> String? {
+    var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+    return String(cString: buffer)
+  }
+
+  private static func uid(of pid: pid_t) -> UInt32? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+    return info.kp_eproc.e_ucred.cr_uid
+  }
+}
+
 /// `watch`: polls the window list and emits it only when it changed. Touched on the server's queue only.
 final class WindowWatch: @unchecked Sendable {
   private var timer: DispatchSourceTimer?

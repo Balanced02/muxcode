@@ -364,9 +364,11 @@ final class ClickMethodsTests: XCTestCase {
   let notes = WindowEntry(id: 202, pid: 4103, layer: 0, frame: CGRect(x: 700, y: 200, width: 600, height: 500))
   let muxcode = WindowEntry(id: 300, pid: 900, layer: 0, frame: CGRect(x: 0, y: 0, width: 400, height: 300))
   let overlay = WindowEntry(id: 301, pid: 900, layer: 1000, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))
+  /// The pointer: the Window Server's (pid 150 here) window at the cursor level, 28 x 40 pt, where the pointer is (TF 5.17 C-a).
   let cursor = WindowEntry(id: 5, pid: 150, layer: Targeting.cursorLayer, frame: CGRect(x: 290, y: 190, width: 28, height: 40))
   var context: TargetContext {
-    TargetContext(peerPid: 900, selfPid: 901, overlays: [301], stopBar: CGRect(x: 1384, y: 924, width: 112, height: 32), displays: [display, second])
+    TargetContext(peerPid: 900, selfPid: 901, overlays: [301], stopBar: CGRect(x: 1384, y: 924, width: 112, height: 32), displays: [display, second],
+                  windowServerPid: 150)
   }
   let previewExpect = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview",
                                      windows: [ExpectedWindow(id: 201, frame: CGRect(x: 120, y: 90, width: 900, height: 640))])
@@ -416,6 +418,52 @@ final class ClickMethodsTests: XCTestCase {
     XCTAssertNil(refusal(CGPoint(x: 300, y: 200), windows, owner: owners))
     // Without the shot's windows only the owner is checked.
     XCTAssertNil(refusal(CGPoint(x: 300, y: 200), windows, owner: owners, expect: ExpectedTarget(pid: 4102, bundleId: "COM.APPLE.PREVIEW")))
+  }
+
+  /// The review's finding 4: main names only MuxCode's own windows as overlays. A window of another process it names — a never-listed
+  /// app's lying over the target, or the target's own — counts like any other: skipping it would let a compromised main click through
+  /// to the never-listed window (the helper's own rails hold even then: plan §10).
+  func testAnOverlayIsSkippedOnlyWhileMuxCodeOwnsIt() {
+    let vault = WindowEntry(id: 400, pid: 777, layer: 3, frame: CGRect(x: 200, y: 150, width: 300, height: 300))
+    let point = CGPoint(x: 300, y: 200)
+    let named = TargetContext(peerPid: 900, selfPid: 901, overlays: [301, 400, 201], stopBar: nil, displays: [display], windowServerPid: 150)
+    let hit = Targeting.hit(point, windows: [overlay, vault, preview], context: named)
+    XCTAssertEqual(hit.window, vault)   // MuxCode's overlay 301 is skipped; the password manager's 400 is not
+    XCTAssertEqual(Targeting.refusal(at: point, hit: hit, owner: owners(vault), expect: previewExpect, context: named)?.code, .covered)
+    XCTAssertFalse(Targeting.isOverlay(vault, context: named))
+    XCTAssertTrue(Targeting.isOverlay(overlay, context: named))
+    // The target's own window named as one is still the target's window, checked as such.
+    XCTAssertEqual(Targeting.hit(point, windows: [overlay, preview], context: named).window, preview)
+    XCTAssertNil(Targeting.refusal(at: point, hit: Targeting.hit(point, windows: [overlay, preview], context: named), owner: previewOwner,
+                                   expect: previewExpect, context: named))
+  }
+
+  /// The review's finding 18: only the Window Server's pointer-sized window at the cursor level is the pointer. Another app's window at
+  /// that level, a cursor-level window bigger than any pointer, or any cursor-level window while the helper can't tell which process is
+  /// the Window Server covers the point.
+  func testOnlyTheWindowServersPointerIsSkipped() {
+    let point = CGPoint(x: 300, y: 200)
+    XCTAssertEqual(Targeting.hit(point, windows: [cursor, preview], context: context).window, preview)
+    let annotate = WindowEntry(id: 6, pid: 5555, layer: Targeting.cursorLayer, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))
+    let covered = refusal(point, [annotate, preview], owner: { $0.pid == 5555 ? OwnerInfo(bundleId: "com.example.annotate", never: nil) : self.owners($0) })
+    XCTAssertEqual(covered?.code, .covered)
+    XCTAssertEqual(covered?.message, "com.example.annotate is on top at (300, 200), not com.apple.Preview.")
+    let huge = WindowEntry(id: 7, pid: 150, layer: Targeting.cursorLayer, frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+    XCTAssertEqual(Targeting.hit(point, windows: [huge, preview], context: context).window, huge)
+    let atTheLimit = WindowEntry(id: 8, pid: 150, layer: Targeting.cursorLayer, frame: CGRect(x: 250, y: 150, width: 256, height: 256))
+    XCTAssertEqual(Targeting.hit(point, windows: [atTheLimit, preview], context: context).window, preview)
+    let unknown = TargetContext(peerPid: 900, selfPid: 901, overlays: [], stopBar: nil, displays: [display], windowServerPid: nil)
+    XCTAssertEqual(Targeting.hit(point, windows: [cursor, preview], context: unknown).window, cursor)
+    // The Window Server, by what the kernel says: its executable in the system's /System/Library, run as _windowserver.
+    let server = "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer"
+    XCTAssertTrue(Targeting.isWindowServerProcess(path: server, uid: 88, windowServerUid: 88))
+    XCTAssertTrue(Targeting.isWindowServerProcess(path: server, uid: nil, windowServerUid: nil))
+    XCTAssertFalse(Targeting.isWindowServerProcess(path: server, uid: 501, windowServerUid: 88))
+    XCTAssertFalse(Targeting.isWindowServerProcess(path: server, uid: nil, windowServerUid: 88))
+    XCTAssertFalse(Targeting.isWindowServerProcess(path: "/Applications/Annotate.app/Contents/MacOS/WindowServer", uid: 88, windowServerUid: 88))
+    XCTAssertFalse(Targeting.isWindowServerProcess(path: "/System/Library/../../Users/alex/WindowServer", uid: 88, windowServerUid: 88))
+    XCTAssertFalse(Targeting.isWindowServerProcess(path: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock", uid: 88, windowServerUid: 88))
+    XCTAssertFalse(Targeting.isWindowServerProcess(path: nil, uid: 88, windowServerUid: 88))
   }
 
   func testCovered() {

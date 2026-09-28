@@ -240,6 +240,16 @@ final class SourceRulesTests: XCTestCase {
       "Targeting.refusal(at: point, hit: hit, owner: owner, expect: expect, context: context, front: front)"))
   }
 
+  /// The review's finding 18: the hit test knows which process is the Window Server (only its pointer window is skipped), read from
+  /// the kernel, never from a name an app gives itself.
+  func testTheHitTestKnowsTheWindowServerFromTheKernel() throws {
+    XCTAssertTrue(try file("MuxCodeComputerHelper/Targets.swift").contains("windowServerPid: WindowServerProcess.shared.pid)"))
+    let windows = try file("MuxCodeComputerHelper/Windows.swift")
+    XCTAssertTrue(windows.contains("Targeting.isWindowServerProcess(path: Self.path(of: pid), uid: Self.uid(of: pid), windowServerUid: serverUid)"))
+    XCTAssertTrue(windows.contains("guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }"))
+    XCTAssertFalse(windows.contains("kCGWindowOwnerName"))
+  }
+
   func testListingsAndCapturesLeaveOutAppsInsideNeverListedApps() throws {
     XCTAssertTrue(try file("MuxCodeComputerHelper/Capture.swift").contains("&& policy.enclosingReason(Apps.enclosing(pid: app.processID)) == nil"))
     XCTAssertTrue(try file("MuxCodeComputerHelper/Windows.swift").contains("scope.policy?.enclosingReason(Apps.enclosing(pid: pid)) != nil"))

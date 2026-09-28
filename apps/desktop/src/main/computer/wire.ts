@@ -100,8 +100,9 @@ export interface HelperWindow {
 
 /**
  * What is at a point (Phase C, `hitTest`, and `e.data.hit` of an input refusal): off every display; MuxCode's Stop pill (with a 4 pt
- * margin); nothing but the desktop; or the frontmost window that would take a click — MuxCode's click-through overlays and the pointer's
- * own window skipped, every other window counted, the menu bar included. `muxcode`: that window is MuxCode's or the helper's; `never`:
+ * margin); nothing but the desktop; or the frontmost window that would take a click — MuxCode's click-through overlays (while MuxCode's
+ * own process owns them) and the pointer's own window (the Window Server's, pointer-sized) skipped, every other window counted, the
+ * menu bar and another process's window at the cursor level included. `muxcode`: that window is MuxCode's or the helper's; `never`:
  * its app's never reason (its own bundle id, or an app its bundle sits inside; "inside an app the helper can't identify" for a process
  * it cannot place, such as the menu bar's Window Server, which has no bundle id either).
  */

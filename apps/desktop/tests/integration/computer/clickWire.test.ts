@@ -146,13 +146,21 @@ describe('refusals, each with its stable code and what is at the point', () => {
 });
 
 describe('what is at a point, and the element there', () => {
-  it('answers hitTest with the frontmost window, skipping the overlays main named', async () => {
+  it("answers hitTest with the frontmost window, skipping the overlays main named — MuxCode's own only", async () => {
     // The world's windows are front to back: Preview (201), Notes (202), Finder (203).
     const hit = await c.request('hitTest', { x: 300, y: 200 });
     expect(hit).toMatchObject({ kind: 'window', displayId: 1, muxcode: false, never: null });
     expect(hit.window).toMatchObject({ id: 201, pid: 4102, bundleId: 'com.apple.Preview', name: 'Preview' });
+    // Another app's window named as an overlay is not skipped (the review's finding 4: HelperCore Targeting.isOverlay).
     await c.request('setOverlays', { windowIds: [201], stopBar: null });
-    expect((await c.request('hitTest', { x: 300, y: 200 })).window?.id).toBe(203);
+    expect((await c.request('hitTest', { x: 300, y: 200 })).window?.id).toBe(201);
+    // MuxCode's own overlay, over everything, is.
+    const overlay = { id: 301, bundleId: 'app.muxcode', frame: { x: 0, y: 0, w: 1512, h: 982 }, displayId: 1, layer: 1000 };
+    const preview = { id: 201, bundleId: 'com.apple.Preview', frame: { x: 120, y: 90, w: 900, h: 640 }, displayId: 1 };
+    h.setWorld({ ...TRUSTED, windows: [overlay, preview] });
+    expect((await c.request('hitTest', { x: 300, y: 200 })).window?.id).toBe(301);
+    await c.request('setOverlays', { windowIds: [301], stopBar: null });
+    expect((await c.request('hitTest', { x: 300, y: 200 })).window?.id).toBe(201);
     expect(await c.request('hitTest', { x: -1, y: -1 })).toEqual({ kind: 'offDisplay', displayId: null, window: null, muxcode: false, never: null });
   });
 

@@ -5347,8 +5347,13 @@ nothing here runs until main asks.
   and, with `expect.windows`, one of those windows where the shot saw it, ±0.5 pt (`stale`), and, with `expect.front` (one window id per
   point, in order; a list of another length is `bad_request`), the very window the shot showed in front at that point (`stale`: one of
   the shot's windows raised over it since keeps its frame, but Claude never saw it there). MuxCode's overlays (click-through) and the
-  pointer's own window (CGWindowList lists it at the cursor level, exactly where a click goes; TF 5.17 C-a) are skipped; every other
-  window counts, notifications included (failing closed), the **menu bar strip** — the menu bar (layer 24) and anyone's status items on
+  pointer's own window (CGWindowList lists it at the cursor level, exactly where a click goes; TF 5.17 C-a) are skipped — **each only as
+  its owner draws it**: an overlay id main named only while MuxCode's own process (the peer) owns that window (`Targeting.isOverlay`: a
+  window of another process main names counts like any other, so even a compromised main cannot hide a never-listed window lying over
+  the target), and a cursor-level window only when it is the Window Server's and pointer-sized, ≤ 256 pt a side (`isPointer`; the
+  Window Server is the process whose executable is WindowServer inside `/System/Library/`, run as `_windowserver`, read once from the
+  kernel — `WindowServerProcess`; not found, no cursor-level window is skipped); every other
+  window counts, notifications and another app's cursor-level window included (failing closed), the **menu bar strip** — the menu bar (layer 24) and anyone's status items on
   it (layer 25), the target's own too — is `menu_bar` (right after MuxCode's own, before `covered`: an app's menus are the menu methods'),
   a menu the target has open (layer 101) is its own window like any other and its item is asked about through Accessibility ("Menus"),
   and a window on another Space is not on screen at all;
@@ -5757,7 +5762,8 @@ and the error codes against `wire.ts`, and the source-rule scan; Phase C's `Clic
 against `wire.ts`, the gate's order — Accessibility first, then the flagged peer, then a release helper's peer fuses —, the input
 parameters, a click's, a drag's and a scroll's events built and read, never posted, each tagged, the drag's interpolation, the owner
 tap's mouse-only mask and own-event rule, hit tests on fixture window lists — covered, MuxCode's own, the Stop pill and its margin, off
-every display, another Space, stale, the pointer skipped —, and the label; `MenuRulesTests`: MENU_FEATURES and the codes against `wire.ts`,
+every display, another Space, stale, the pointer skipped (the Window Server's only, pointer-sized only), an overlay skipped only while
+MuxCode owns it —, and the label; `MenuRulesTests`: MENU_FEATURES and the codes against `wire.ts`,
 the refused titles against `@shared/computer`, AppKit's own Services strings on this Mac, the menu parameters and gate, paths on fixture
 menu trees — the Apple menu by place and by name, Services and Quick Actions in other languages, missing, disabled, separators,
 submenus, cut labels, where a refusal happened —, a point inside an open menu, the menu bar strip, the app a menu method names).
@@ -7819,3 +7825,17 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   owner watch (the hold then read the helper's own clicks as the owner's) and its outlines. `stop` now goes through `cutShort`, which asks
   for the watches again once the helper has answered; a Stop for everyone asks for none. Tests: `click.test.ts`; broken on purpose, a
   test failed.
+
+
+### 9.34 Computer control, Phase C: the review's helper-side findings — what the helper skips, and looking again at every press
+
+- **Only MuxCode's own overlays and the Window Server's pointer are click-through** (the review's findings 4 and 18): the hit test
+  skipped any window main named with `setOverlays`, whoever owned it — a compromised main could name a never-listed window lying over an
+  approved one, and the click would land on it with every helper check passed — and any window at the cursor level, whoever drew it,
+  whatever its size. Now an overlay id is skipped only while the peer's process owns that window (`Targeting.isOverlay`), and a
+  cursor-level window only when it is the Window Server's and pointer-sized (`isPointer`, ≤ 256 pt a side; the Window Server found from
+  the kernel by `WindowServerProcess`, TF 5.17 C-a); another process's window at the cursor level, or one bigger than a pointer, covers
+  the point (`covered`). The fake helper skips an overlay only when it is MuxCode's own. Tests: Swift `ClickMethodsTests` (an overlay
+  of the password manager's and of the target's own, another app's cursor-level window, one too big, an unknown Window Server, the
+  Window Server by path and user), `SourceRulesTests` (Targets passes the Window Server), `clickWire.test.ts` (the fake's overlay
+  rule); each rule broken on purpose, a test failed.

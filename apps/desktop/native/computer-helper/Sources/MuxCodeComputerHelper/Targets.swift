@@ -16,9 +16,11 @@ enum Targets {
     let name: String?
   }
 
-  /// MuxCode's pid, the helper's own, the overlays and the Stop pill main named last, and the displays as they are now.
+  /// MuxCode's pid, the helper's own, the overlays and the Stop pill main named last, the displays as they are now, and the Window
+  /// Server's pid (its pointer window is the only cursor-level window skipped).
   static func context(peerPid: pid_t, overlays: Set<UInt32>, stopBar: CGRect?) -> TargetContext {
-    TargetContext(peerPid: peerPid, selfPid: getpid(), overlays: overlays, stopBar: stopBar, displays: Displays.frames())
+    TargetContext(peerPid: peerPid, selfPid: getpid(), overlays: overlays, stopBar: stopBar, displays: Displays.frames(),
+                  windowServerPid: WindowServerProcess.shared.pid)
   }
 
   /// Who owns a window's process: its bundle id, and why the policy never lists it (its own id, or the apps its bundle sits inside;

@@ -39,7 +39,8 @@
 //   Phase C (click; the real helper's decisions are HelperCore Targeting.swift, mirrored here in order):
 //   untrusted true (the helper lacks Accessibility, whatever tcc says; default: tcc.accessibility isn't 'granted') — elementAt,
 //   focused, click, drag and scroll then answer `no_accessibility` before anything else, and nothing is posted
-//   `windows` is front to back: the first on-screen window containing a point (overlays main named skipped) takes a click
+//   `windows` is front to back: the first on-screen window containing a point takes a click — an overlay main named is skipped only
+//   while it is MuxCode's own (its bundle id never-listed as `muxcode`), as the real helper skips only the peer's (Targeting.isOverlay)
 //   covered true | {bundleId, name?, pid?} (another app's window is on top at every point: `covered`, and e.data.hit names it)
 //   stale true (the window at every point moved 10 pt since the shot: `stale` when main sent expect.windows); `expect.front` (one window
 //   id per point, as main sends it) must name the window on top at each point, else `stale` (a window raised over it since the shot)
@@ -260,7 +261,8 @@ function hitAt(w, pt) {
   const bar = view.stopBar;
   if (bar && inRect(pt, { x: bar.x - 4, y: bar.y - 4, w: bar.w + 8, h: bar.h + 8 })) return { kind: 'stopBar', displayId: display.id, ...none };
   const apps = appsOf(w);
-  let win = windowsOf(w).find((x) => x.onScreen !== false && !view.overlays.includes(x.id) && inRect(pt, x.frame));
+  const overlay = (x) => view.overlays.includes(x.id) && neverOf(w, x.bundleId ?? '') === 'muxcode';
+  let win = windowsOf(w).find((x) => x.onScreen !== false && !overlay(x) && inRect(pt, x.frame));
   if (w.covered) {
     const c = typeof w.covered === 'object' ? w.covered : { bundleId: 'com.apple.Notes', name: 'Notes', pid: 4999 };
     win = { id: 9999, bundleId: c.bundleId, pid: c.pid ?? 4999, name: c.name, frame: { x: pt.x - 50, y: pt.y - 50, w: 100, h: 100 } };

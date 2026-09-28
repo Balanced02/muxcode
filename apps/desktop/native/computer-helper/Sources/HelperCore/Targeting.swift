@@ -8,8 +8,11 @@
 //   bundle id is not the expected app's), on a never-listed app's window (`never_app`), or on a window of the expected app that is not
 //   one of the shot's windows, or has moved or been resized since the shot, or is not the window the shot showed in front at that point
 //   (`expect.front`: one of the shot's windows raised over another since, whose content Claude never saw there) (`stale`).
-// The overlay windows main names with setOverlays are click-through and skipped; so is the pointer itself, which CGWindowList lists as
-// a Window Server window at the cursor level, exactly where a click goes (measured on macOS 27.0, 2026-09-27). Every other window
+// Two kinds of window are click-through and skipped, each only as its owner draws it: an overlay window main names with setOverlays,
+// only while MuxCode's own process owns it (main naming another app's window an overlay would otherwise hide that window, a
+// never-listed one included, from every check here: the review's finding 4); and the pointer itself, which CGWindowList lists as a
+// Window Server window at the cursor level, 28 x 40 pt, exactly where a click goes (TF 5.17 C-a) — only the Window Server's, and only
+// pointer-sized (another app's window at that level covers the point like any other: the review's finding 18). Every other window
 // counts, whatever its layer or transparency: a notification, an invisible window of another app cover the point (failing closed: a
 // click the helper can't place is not sent). A window on another Space is not on screen, so it is not in the list.
 // Menus (the owner's decision of 2026-09-28): the menu bar strip itself — the menu bar and the status items on it, whoever draws them,
@@ -109,24 +112,31 @@ public struct TargetContext: Equatable, Sendable {
   public let peerPid: Int32
   /// This helper.
   public let selfPid: Int32
-  /// MuxCode's overlay windows (setOverlays): click-through, so skipped.
+  /// MuxCode's overlay windows (setOverlays): click-through, so skipped — while the peer owns them (`isOverlay`).
   public let overlays: Set<UInt32>
   /// MuxCode's Stop pill (setOverlays' stopBar), in global points.
   public let stopBar: CGRect?
   public let displays: [DisplayFrame]
+  /// The Window Server's process (`isWindowServerProcess`), whose pointer window is skipped; nil when the helper couldn't find it, and
+  /// then no window at the cursor level is skipped (failing closed).
+  public let windowServerPid: Int32?
 
-  public init(peerPid: Int32, selfPid: Int32, overlays: Set<UInt32>, stopBar: CGRect?, displays: [DisplayFrame]) {
+  public init(peerPid: Int32, selfPid: Int32, overlays: Set<UInt32>, stopBar: CGRect?, displays: [DisplayFrame], windowServerPid: Int32? = nil) {
     self.peerPid = peerPid
     self.selfPid = selfPid
     self.overlays = overlays
     self.stopBar = stopBar
     self.displays = displays
+    self.windowServerPid = windowServerPid
   }
 }
 
 public enum Targeting {
   /// kCGCursorWindowLevel: the pointer's own window, listed by CGWindowList at the pointer (so right where a click goes).
   public static let cursorLayer = 2_147_483_630
+  /// The largest the pointer's window may be, each side, in points, and still be the pointer: 28 x 40 at the standard size (TF 5.17
+  /// C-a), about four times that at Accessibility's largest pointer; anything bigger at the cursor level covers the point.
+  public static let maxPointerSide: CGFloat = 256
   /// Points around the Stop pill that are refused too: a click on its edge must never be read as Claude pressing Stop, nor land on it.
   public static let stopBarMargin: CGFloat = 4
   /// How far a window may have moved or grown since the shot, in points, and still be the one Claude saw (rounding only).
@@ -144,6 +154,31 @@ public enum Targeting {
     window.layer == MenuRules.popUpMenuLayer
   }
 
+  /// A window main named with setOverlays that MuxCode's own process owns: click-through. Main has no reason to name anyone else's
+  /// window, and a window of another process it names counts like any other (the review's finding 4: it would otherwise hide a
+  /// never-listed app's window lying over the target from every check).
+  public static func isOverlay(_ window: WindowEntry, context: TargetContext) -> Bool {
+    context.overlays.contains(window.id) && window.pid == context.peerPid
+  }
+
+  /// The pointer's own window: at the cursor level, the Window Server's, and pointer-sized. Another process's window at that level, or
+  /// one bigger than a pointer, covers the point (the review's finding 18).
+  public static func isPointer(_ window: WindowEntry, context: TargetContext) -> Bool {
+    guard window.layer == cursorLayer, let server = context.windowServerPid else { return false }
+    return window.pid == server && window.frame.width <= maxPointerSide && window.frame.height <= maxPointerSide
+  }
+
+  /// Whether a process is the Window Server, from what the kernel says of it: its executable is WindowServer inside the system's own
+  /// (sealed, SIP-protected) /System/Library, and — when the helper could read which user the Window Server runs as — it runs as that
+  /// user (`_windowserver`). An app can name itself anything; it can put nothing in /System or run as another user.
+  public static func isWindowServerProcess(path: String?, uid: UInt32?, windowServerUid: UInt32?) -> Bool {
+    guard let path, path.hasPrefix("/System/Library/"), !path.contains("/../"), (path as NSString).lastPathComponent == "WindowServer" else {
+      return false
+    }
+    if let windowServerUid { return uid == windowServerUid }
+    return true
+  }
+
   /// What a click at `point` would reach: off every display; inside the Stop pill (with its margin); else the frontmost on-screen window
   /// whose frame contains the point — skipping MuxCode's click-through overlays and the pointer's own window —; else nothing.
   public static func hit(_ point: CGPoint, windows: [WindowEntry], context: TargetContext) -> Hit {
@@ -153,7 +188,7 @@ public enum Targeting {
     if let bar = context.stopBar, !bar.isNull, bar.insetBy(dx: -stopBarMargin, dy: -stopBarMargin).contains(point) {
       return Hit(kind: .stopBar, displayId: display.id, window: nil)
     }
-    for window in windows where window.onScreen && window.layer != cursorLayer && !context.overlays.contains(window.id) {
+    for window in windows where window.onScreen && !isPointer(window, context: context) && !isOverlay(window, context: context) {
       if window.frame.contains(point) { return Hit(kind: .window, displayId: display.id, window: window) }
     }
     return Hit(kind: .none, displayId: display.id, window: nil)
