@@ -12,7 +12,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, UNSIGNED_WARNING, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import {
   COMPUTER_OFF, FINANCE_WARNING, NOT_SET_UP, NOTHING_ALLOWED, NO_SCREEN_RECORDING, PLAN_MODE, SCREENSHOT_RATE, appBackground, appNever,
-  appNotRunning, appSignersDiffer, notAllowed, stopped, unsignedNotRunning,
+  accessTakenBack, appNotRunning, appSignersDiffer, notAllowed, stopped, unsignedNotRunning,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
 import { ComputerRules } from '../../../src/main/computer/rules';
@@ -627,6 +627,101 @@ describe('Stop reaches the calls already in flight (security review)', () => {
     expect(s.sessionState('c1').grants).toEqual([]);
     await stopping;
     expect(h.requests('stop')).toHaveLength(1);
+  });
+});
+
+describe('access taken back while a look is on its way (the re-review): no picture or title of that app comes after', () => {
+  const PREVIEW_REF = { bundleId: 'com.apple.Preview', teamId: null, name: 'Preview', signed: true, platform: true };
+  const shotsAudited = (s: ComputerService) => s.auditLog(40).filter((e) => e.outcome === 'screenshot').length;
+
+  it('a screenshot the helper is taking: the chip’s ✕ (or a phone) answers it at once, without the picture', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    h.setWorld({ ...WORLD, delay: { screenshot: 300 } });
+    const pending = s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('screenshot').length === 1, 'the picture asked for');
+    s.revokeApp('c1', 'com.apple.Preview');
+    const r = await pending;
+    expect([textOf(r), r.isError, r.content.map((x) => x.type)]).toEqual([accessTakenBack('Preview'), true, ['text']]);
+    expect(shotsAudited(s)).toBe(0);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [] });
+  });
+
+  it('taken back before the picture is asked for (the call still reading the windows): the helper is never asked for it', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    const before = h.requests('windows').length;
+    h.setWorld({ ...WORLD, delay: { windows: 300 } });
+    const pending = s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('windows').length > before, 'the windows asked for');
+    s.revokeApp('c1', 'com.apple.Preview');
+    expect(textOf(await pending)).toBe(accessTakenBack('Preview'));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(h.requests('screenshot')).toEqual([]);
+  });
+
+  it('a screenshot of every allowed app, one of them taken back: answered without the picture', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    h.setWorld({ ...WORLD, delay: { screenshot: 300 } });
+    const pending = s.call(c, 'screenshot', {});
+    await waitFor(() => h.requests('screenshot').length === 1, 'the picture asked for');
+    s.revokeApp('c1', 'com.apple.Notes');
+    expect(textOf(await pending)).toBe(accessTakenBack('Notes'));
+    expect(shotsAudited(s)).toBe(0);
+    // The app still allowed is looked at again as usual.
+    h.setWorld(WORLD);
+    expect(textOf(await s.call(c, 'screenshot', {}))).toMatch(/^Screenshot 1 of Preview/);
+  });
+
+  it('taking back another app leaves the look alone', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    h.setWorld({ ...WORLD, delay: { screenshot: 300 } });
+    const pending = s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('screenshot').length === 1, 'the picture asked for');
+    s.revokeApp('c1', 'com.apple.Notes');
+    const r = await pending;
+    expect(textOf(r)).toMatch(/^Screenshot 1 of Preview/);
+    expect(r.content.map((x) => x.type)).toEqual(['text', 'image']);
+  });
+
+  it('list_windows the helper is answering: no window title of the app comes after', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    const before = h.requests('windows').length;
+    h.setWorld({ ...WORLD, delay: { windows: 300 } });
+    const pending = s.call(c, 'list_windows', { app: 'Preview' });
+    await waitFor(() => h.requests('windows').length > before, 'the windows asked for');
+    s.revokeApp('c1', 'com.apple.Preview');
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([accessTakenBack('Preview'), true]);
+    expect(textOf(r)).not.toMatch(/Report\.pdf/);
+  });
+
+  it('a never rule, and bypass mode left, take the look with them too', async () => {
+    const { s } = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
+    h.setWorld({ ...WORLD, delay: { screenshot: 300 } });
+    const first = s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('screenshot').length === 1, 'the picture asked for');
+    s.setRule(PREVIEW_REF, { mode: 'never' });
+    expect(textOf(await first)).toBe(accessTakenBack('Preview'));
+    s.setRule(PREVIEW_REF, null);
+    const bypass = ctx({ mode: 'bypassPermissions' }).c;
+    const second = s.call(bypass, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('screenshot').length === 2, 'the picture asked for again');
+    s.permissionModeChanged('c1', 'default');
+    expect(textOf(await second)).toBe(accessTakenBack('Preview'));
+    expect(shotsAudited(s)).toBe(0);
   });
 });
 

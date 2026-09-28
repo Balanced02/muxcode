@@ -5685,7 +5685,9 @@ a grant `pruneGrants` drops (bypass mode left, a rule lowered) or a never entry 
 the session's calls acting on that app (`targetOf`: a click's target, the menu tool's app, once known) are aborted and answer
 `ACCESS_TAKEN_BACK` ("Not done: the user took back access to Preview. Don't use it again unless they allow it."; an error; the owner
 reads "Not done: you took back access to Preview") — a click or a choice held for the owner never goes, one the helper already has is cut
-short —, its other calls (a card for another app, a screenshot) go on, and with no grant left the session lets go of the lock.
+short —, and so are its calls showing that app (`lookingAt`: a screenshot or `list_windows` of it, alone or with other apps, once the
+call knows its apps — a held action's new picture too): no picture or window title of it comes after (the re-review); its other calls
+(a card, a look at other apps only) go on, and with no grant left the session lets go of the lock.
 Grants survive a restart of the session's process (like the agent browser's sites), never a Stop, an archive, turning it off or quitting.
 
 **Rules and the audit.** `rules.ts` (`<userData>/computer-rules.json`, `{version: 1, rules}` through a JsonStore): allow up to any level
@@ -7802,3 +7804,11 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   refuses `PLAN_MODE` right before an action goes, with the mode as last heard (the belt: a later call of the session carries it too).
   Tests: `click.test.ts` (held, the belt, at the helper, a screenshot going on), `menu.test.ts` (a held choice); each rule broken on
   purpose, a test failed.
+- **A look on its way when its app is taken back** (the same finding, for looking): a screenshot or `list_windows` of an app the owner
+  took back while the helper was answering still came back with the app's picture or window titles (§9.32 let "a screenshot" go on).
+  Now each looking call records its apps once it knows them (`lookingAt`: `screenshot` before it reads the displays, `list_windows`, and
+  `shoot`, so a held action's new picture counts too), and taking one of them back — the chip's ✕, a phone, a never entry, a lowered rule,
+  leaving bypass mode — aborts it (`ACCESS_TAKEN_BACK`, no picture, no audit of one); a look at other apps only goes on. Tests:
+  `viewOnly.test.ts` (at the helper, before the picture is asked for, a picture of every allowed app, another app taken back,
+  `list_windows`, a never rule and bypass mode left), `click.test.ts` (a changed hold's new picture); each rule broken on purpose, a test
+  failed.

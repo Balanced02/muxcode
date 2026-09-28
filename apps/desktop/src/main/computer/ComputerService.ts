@@ -172,6 +172,11 @@ interface SessionRec {
   inflight: Set<AbortController>;
   /** The app each in-flight input call acts on, once it is known (a click's target, the menu tool's app): taking that app back aborts it. */
   targetOf: WeakMap<AbortSignal, AppRef>;
+  /**
+   * The apps each in-flight looking call shows (a screenshot's scope — a held action's new picture too —, list_windows'), once known:
+   * taking one of them back aborts it, so no picture or title of that app comes after (the re-review).
+   */
+  lookingAt: WeakMap<AbortSignal, AppRef[]>;
   /** The session's permission mode as last heard (a call's, then SessionManager's changes): the check right before an action goes. */
   mode?: PermissionMode;
   lastShot?: LastShot;
@@ -981,6 +986,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       scope = seeable.map((g) => g.app);
       for (const g of seeable) names.set(lower(g.app.bundleId), g.app.name);
     }
+    this.looksAt(rec, signal, scope);
     // The helper lists a window only when its owner's bundle id AND signer are a granted app's (wire.ts HelperAppIdentity).
     const windows = await this.ask(signal, 'windows', { apps: scope.map(identityOf), titles: this.tcc?.screenRecording === 'granted' });
     const lines = windows.filter((w) => w.onScreen).map((w) => {
@@ -1073,6 +1079,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       scope = seeable.map((g) => g.app);
       for (const g of seeable) names.set(lower(g.app.bundleId), g.app.name);
     }
+    // From here the call shows these apps: taking one back (revokeApp, a rule, leaving bypass mode) aborts it (abortActingOn).
+    this.looksAt(rec, signal, scope);
     const apps = scope.map(identityOf);
     const displays = await this.ask(signal, 'displays', {});
     const windows = (await this.ask(signal, 'windows', { apps, titles: false })).filter((w) => w.onScreen);
@@ -1107,6 +1115,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    */
   private async shoot(ctx: ComputerCallContext, rec: SessionRec, scope: AppRef[], names: Map<string, string>, displayId: number,
     named: TargetApp | undefined, signal: AbortSignal, displayIds?: number[]): Promise<{ content: McpContent[] } | { refused: McpToolResult }> {
+    this.looksAt(rec, signal, scope);
     const apps = scope.map(identityOf);
     const bundleIds = scope.map((a) => a.bundleId);
     let shot;
@@ -1671,7 +1680,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (!rec) {
       rec = {
         conversationId: ctx.conversationId, accountId: ctx.accountId, accountAlias: ctx.accountAlias, sessionTitle: ctx.sessionTitle,
-        grants: new Map(), phase: 'idle', actions: 0, refused: [], inflight: new Set(), targetOf: new WeakMap(), shots: 0, shotTimes: [], inputTimes: [],
+        grants: new Map(), phase: 'idle', actions: 0, refused: [], inflight: new Set(), targetOf: new WeakMap(), lookingAt: new WeakMap(), shots: 0, shotTimes: [], inputTimes: [],
         lastActiveAt: this.now(),
         used: new Map(), usedActions: 0, enclosing: new Map(),
       };
@@ -1800,14 +1809,23 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   /**
    * Taking an app back (revokeApp, a rule, a never entry, leaving bypass mode) aborts the session's calls acting on it — an action held
-   * for the owner ends at once, and one the helper already has is cut short (`act`) — and answers them ACCESS_TAKEN_BACK. Its other calls
-   * (a card for another app, a screenshot) go on.
+   * for the owner ends at once, and one the helper already has is cut short (`act`) — and the ones showing it (a screenshot or
+   * list_windows of it, alone or with other apps: no picture or title of it comes after), and answers them ACCESS_TAKEN_BACK. Its other
+   * calls (a card, a look at other apps only) go on.
    */
   private abortActingOn(rec: SessionRec, gone: (app: AppRef) => boolean, name: string): void {
     for (const c of rec.inflight) {
+      if (c.signal.aborted) continue;
       const target = rec.targetOf.get(c.signal);
-      if (target && gone(target) && !c.signal.aborted) c.abort({ by: 'revoke', app: name } satisfies AbortWhy);
+      if ((target && gone(target)) || (rec.lookingAt.get(c.signal) ?? []).some(gone)) c.abort({ by: 'revoke', app: name } satisfies AbortWhy);
     }
+  }
+
+  /** A looking call's apps (lookingAt), added to what it already shows. */
+  private looksAt(rec: SessionRec, signal: AbortSignal, apps: readonly AppRef[]): void {
+    const had = rec.lookingAt.get(signal) ?? [];
+    const keys = new Set(had.map(appKey));
+    rec.lookingAt.set(signal, [...had, ...apps.filter((a) => !keys.has(appKey(a))).map((a) => ({ ...a }))]);
   }
 
   /**
@@ -1885,7 +1903,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       rec.grants.delete(key);
       this.o.audit?.append({ conversationId, accountId: rec.accountId, app: g.app, level: g.level, outcome: 'stopped', detail: 'access taken back by the user' });
     }
-    const name = [...rec.inflight].map((c) => rec.targetOf.get(c.signal)).find((a) => a && lower(a.bundleId) === lower(bundleId))?.name ?? bundleId;
+    const name = [...rec.inflight].flatMap((c) => [rec.targetOf.get(c.signal), ...(rec.lookingAt.get(c.signal) ?? [])])
+      .find((a) => a && lower(a.bundleId) === lower(bundleId))?.name ?? bundleId;
     this.abortActingOn(rec, (a) => lower(a.bundleId) === lower(bundleId), name);
     this.lettingGo(rec);
   }

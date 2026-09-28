@@ -681,6 +681,25 @@ describe('access taken back while a click waits for the owner (the review): it n
     expect(posted()).toEqual([]);
   });
 
+  it('an app of the new picture a changed hold takes, taken back while it is taken (the re-review): no picture of it comes', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    // A picture of both: their windows ± 8 pt (112, 82, 1196 × 656 pt), fitted into 1372 px. Pixel (216, 250) is Preview alone.
+    expect(textOf(await s.call(c, 'screenshot', {}))).toMatch(/^Screenshot 1 of Preview, Notes/);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER }, patchChanges: true });
+    const pending = s.call(c, 'click', { x: 216, y: 250 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER }, patchChanges: true, delay: { screenshot: 300 } });
+    await waitFor(() => h.requests('screenshot').length === 2, 'the new picture asked for');
+    s.revokeApp('c1', 'com.apple.Notes');
+    const r = await pending;
+    expect([textOf(r), r.isError, r.content.map((x) => x.type)]).toEqual([accessTakenBack('Notes'), true, ['text']]);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(40).filter((e) => e.outcome === 'screenshot')).toHaveLength(1);
+  });
+
   it('the belt: a session that let go of the lock while its click waited (its turn ended) sends nothing when the owner goes idle', async () => {
     const s = await make();
     const { c } = ctx();
