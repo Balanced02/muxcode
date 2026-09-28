@@ -764,6 +764,7 @@ export function computerNotice(resultText: string): string | undefined {
   if (m(/^Not done: the helper refused an app that is never available/)) return 'Not done: the helper refused an app Claude may never use';
   if (m(/^Not done: the computer helper refused to act for this MuxCode/)) return 'Not done: the helper refused to act for this MuxCode';
   if (m(/^Not done: the call was cancelled/)) return 'Not done: cancelled';
+  if ((x = m(/^Not done: the user took back access to (.+?)\. Don't use it again/))) return `Not done: you took back access to ${x[1]}`;
   if (m(/^The helper doesn't have Accessibility permission/)) return 'Not done: clicking needs Accessibility for MuxCode Computer Helper';
   if (m(/^This MuxCode can't click or type: its Electron fuses/)) return 'Not done: this MuxCode can’t click while its Electron fuses are open';
   if (m(/^Another MuxCode session is using the computer/)) return 'Not done: another session is using the Mac';

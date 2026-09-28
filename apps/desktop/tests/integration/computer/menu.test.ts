@@ -14,7 +14,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  APPLE_MENU, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_TOO_OLD, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NO_ACCESSIBILITY, OWNER_STILL_ACTIVE,
+  ACTION_CUT_SHORT, APPLE_MENU, DONE_BEFORE_CANCEL, FUSES_OPEN, HELPER_REFUSED_INPUT, accessTakenBack, HELPER_TOO_OLD, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NO_ACCESSIBILITY, OWNER_STILL_ACTIVE,
   PLAN_MODE, RATE, SERVICES_MENU, STALE_SHOT, appNever, chose, clicked, heldChangedMenu, levelTooLow, menuDisabled, menuIsSubmenu,
   menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, notAllowed, stopped,
 } from '../../../src/main/computer/messages';
@@ -391,6 +391,58 @@ describe('the same rails as a click', () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(pressed()).toEqual([]);
     expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [], holdsLock: false });
+  });
+});
+
+describe('a menu choice taken back or cancelled on its way (the review)', () => {
+  const OWNER = { bundleId: 'com.apple.Notes', name: 'Notes' };
+
+  it('the app taken back while the choice waits for the owner: answered at once, nothing pressed after they go idle', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await allowClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'menu', { app: 'Preview', action: 'choose', path: ['File', 'Export as PDF…'] });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'paused');
+    s.revokeApp('c1', 'com.apple.Preview');
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([accessTakenBack('Preview'), true]);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [], holdsLock: false });
+    h.setWorld(WORLD);
+    await new Promise((r2) => setTimeout(r2, 200));
+    expect(h.requests('menuChoose')).toEqual([]);
+    expect(pressed()).toEqual([]);
+  });
+
+  it('the CLI cancels it while the helper has it: `stop` goes to the helper, nothing is pressed, and the audit says cut short', async () => {
+    const s = await make();
+    const cancel = new AbortController();
+    const { c } = ctx();
+    const call = { ...c, signal: cancel.signal };
+    await allowClick(s, call);
+    h.setWorld({ ...WORLD, delay: { menuChoose: 400 } });
+    const pending = s.call(call, 'menu', { app: 'Preview', action: 'choose', path: ['File', 'Export as PDF…'] });
+    await waitFor(() => h.requests('menuChoose').length === 1, 'the choice to reach the helper');
+    cancel.abort();
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([ACTION_CUT_SHORT, undefined]);
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(pressed()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'menu', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · menu choose File › Export as PDF…' });
+  });
+
+  it('the helper had pressed it before the cancel came: the answer and the audit say it was done', async () => {
+    const s = await make();
+    const cancel = new AbortController();
+    const { c } = ctx();
+    const call = { ...c, signal: cancel.signal };
+    await allowClick(s, call);
+    h.setWorld({ ...WORLD, lateAnswer: { menuChoose: 400 } });
+    const pending = s.call(call, 'menu', { app: 'Preview', action: 'choose', path: ['File', 'Export as PDF…'] });
+    await waitFor(() => pressed().length === 1, 'the item to be pressed');
+    cancel.abort();
+    expect(textOf(await pending)).toBe(DONE_BEFORE_CANCEL);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'menu', outcome: 'done', detail: 'menu choose File › Export as PDF… · done before the stop reached the helper' });
   });
 });
 

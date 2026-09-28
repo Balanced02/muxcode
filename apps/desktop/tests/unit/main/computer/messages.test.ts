@@ -9,7 +9,7 @@ import {
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
-  menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound,
+  menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, accessTakenBack, DONE_BEFORE_CANCEL,
 } from '../../../../src/main/computer/messages';
 
 describe('the Phase C wording (tests pin it)', () => {
@@ -37,6 +37,9 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(levelNotAvailable('type')).toBe("This version of MuxCode lets Claude see and click apps; typing and keys aren't available yet. Ask for 'click' or 'see', or ask the user to do this part.");
     expect(ACCESSIBILITY_PENDING_NOTE).toBe("The helper doesn't have Accessibility yet, so clicks are refused until the user grants it to “MuxCode Computer Helper”.");
     expect(HELPER_CANT_CLICK).toBe("This computer helper can't click: it is older than MuxCode. Rebuild the dev helper (npm run helper:dev), or set up computer control again.");
+    // The review: access taken back while an action waited, and a call cancelled after the helper had done the action.
+    expect(accessTakenBack('Preview')).toBe("Not done: the user took back access to Preview. Don't use it again unless they allow it.");
+    expect(DONE_BEFORE_CANCEL).toBe('The call was cancelled, but the action had already been done. Take a screenshot to see the result.');
   });
 
   it('what was done (the tool rows read the label from it)', () => {
@@ -110,6 +113,7 @@ describe('every answer a click can get reads in the owner’s words under its to
       [HELPER_REFUSED_INPUT, 'Not done: the helper refused to act for this MuxCode'],
       [HELPER_REFUSED_NEVER, 'Not done: the helper refused an app Claude may never use'],
       [CANCELLED, 'Not done: cancelled'],
+      [accessTakenBack('Preview'), 'Not done: you took back access to Preview'],
       [NO_ACCESSIBILITY, 'Not done: clicking needs Accessibility for MuxCode Computer Helper'],
       [FUSES_OPEN, 'Not done: this MuxCode can’t click while its Electron fuses are open'],
       [LOCK_HELD, 'Not done: another session is using the Mac'],
@@ -127,7 +131,8 @@ describe('every answer a click can get reads in the owner’s words under its to
   });
 
   it('an answer that went through has no notice', () => {
-    for (const done of [clicked('Preview', { label: 'Continue' }), clicked('Preview', { count: 2 }), dragged('Finder', { x: 1, y: 2 }, { x: 3, y: 4 }), scrolled('Preview', 'down', 3)]) {
+    for (const done of [clicked('Preview', { label: 'Continue' }), clicked('Preview', { count: 2 }), dragged('Finder', { x: 1, y: 2 }, { x: 3, y: 4 }), scrolled('Preview', 'down', 3),
+      DONE_BEFORE_CANCEL]) {
       expect(computerNotice(done), done).toBeUndefined();
     }
   });

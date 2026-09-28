@@ -5452,7 +5452,8 @@ a `by: 'bypass'` grant counts only while the session is in bypass mode, and a `b
 allows as much. ComputerService drops the ones that no longer stand — at the start of every call, when SessionManager reports a mode
 change (`SessionComputerHost.permissionModeChanged`, from `emitState`, so the owner, a phone, the CLI's init and bypass switched off in
 Settings all count), and in every session when a rule is removed or changed — each audited "access taken back: the session left bypass
-mode" / "…: the user's rule changed". `request_access`: already covered → "Already allowed"; a rule or bypass → granted
+mode" / "…: the user's rule changed"; the session's calls acting on that app are aborted with it (`ACCESS_TAKEN_BACK`, see "Taking an
+app back" under Stop), and with no grant left the session lets go of the lock. `request_access`: already covered → "Already allowed"; a rule or bypass → granted
 with no card; asked above the default ceiling with neither → `CEILING`; otherwise **the card**, offering from `see` up to the ceiling
 and `MAX_LEVEL` (see and click for an app with no default ceiling or a terminal/IDE's; see only for a browser). The owner's pick is
 checked again against the offered levels, and a phone's against `see`. Denied → `DENIED` (with the owner's note); no answer in 590 s →
@@ -5507,26 +5508,41 @@ this order — the first failure is the answer, every outcome audited with the t
    2 s, at most 30 s. Before it goes it is **checked again**: the picture still stands, the same app is in front as when the hold began,
    and a new patch hashes the same — all three: it goes (and the session is `controlling` again); anything changed → `HELD_CHANGED` with
    **a new screenshot** of the same apps on the same display (it becomes the latest; without one, `heldChangedNoShot`); still active at
-   30 s → `OWNER_STILL_ACTIVE`. Stop, the double Esc and the CLI's cancellation end a hold at once (`STOPPED` / cancelled: the call's
-   signal); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch` moves whenever the helper
-   stops or starts being ready — → `HELPER_RESTARTED`, and nothing is replayed on the new helper.
+   30 s → `OWNER_STILL_ACTIVE`. Stop, the double Esc, the CLI's cancellation and **the app taken back** (the chip's ✕, a phone, leaving
+   bypass mode, a rule lowered or a never entry: `ACCESS_TAKEN_BACK`) end a hold at once (the call's signal; the audit's `held` entry
+   says why it was not done); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch` moves
+   whenever the helper stops or starts being ready — → `HELPER_RESTARTED`, and nothing is replayed on the new helper. **Right before the
+   action goes**, held or not (`stillAllowed`, the belt beside those aborts): the session must still hold the lock (another holder →
+   `LOCK_HELD`; none, its turn having ended meanwhile → `CANCELLED`, audited `LOCK_LOST`) and its grant for the app must still stand with
+   the session's permission mode and the rules as they are now (`decideUse`: the never list → `APP_NEVER`; a grant gone since →
+   `ACCESS_TAKEN_BACK` — a rule or bypass mode does not give it again mid-action).
 7. **Do it**: the helper's `click` (`count` 1 or 2, the button, the modifiers), `drag` or `scroll` (`scrollDelta`: whole lines, positive
    `dy` down), always with `expect {pid, bundleId, windows, front}` — the target, the picture's windows of it, and the window the picture
    showed in front at each point (`judgePoints`' `front`), so the helper refuses a stale target at the moment it posts — a window raised
    over that one between main's look and the helper's included. Its refusals map one to one (`inputError`): `no_accessibility` → `NO_ACCESSIBILITY`; `off_display`,
    `stop_bar`, `no_window`, `muxcode`, `covered` / `never_app` (named from `e.data.hit`; a window with no app → `SYSTEM_ON_TOP`), `stale`
    → the messages above; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
-   `menu_unreadable` → `MENU_UNREADABLE`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`; `stopped` or `timeout` (the dead-man switch)
-   → `ACTION_CUT_SHORT`; `not_authorized` (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`;
-   `restarted` → `HELPER_RESTARTED`.
+   `menu_unreadable` → `MENU_UNREADABLE`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`; `stopped` (a `stop`, the
+   dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; `not_authorized`
+   (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`.
+   **The action is sent with `act`, never given up on** (the review: an abort used to answer "cancelled" at once while the helper still
+   posted, unaudited, with the lock already free): an abort while the helper has it — Stop, a release, the CLI's cancellation, the app
+   taken back — or main's own 5 s timeout sends the helper `stop` (it stops the action between two events and releases its buttons; its
+   watches are asked for again after) and **waits for the helper's own answer**, which is what is audited: done → `done` "click (686, 491)
+   · global … · done before the stop reached the helper", and the call answers `DONE_BEFORE_CANCEL` ("The call was cancelled, but the
+   action had already been done."; `STOPPED` after a Stop); `stopped` → `stopped` `ACTION_CUT_SHORT · click (686, 491)`, answered
+   `ACTION_CUT_SHORT`; a refusal → audited as one, and the abort's own answer. **Until the helper answers, the session keeps the Mac**
+   (`acting`; `holderNow`, which the guard's `LOCK_HELD` and `takeLock` both ask): its lock let go by a Stop, a release or its turn's end,
+   no other session acts while events may still go out.
 8. **Done**: "Clicked “Continue” in Figma." / "Double-clicked …" / "Right-clicked … with cmd held." / "Dragged in Figma from (x1, y1) to
    (x2, y2)." / "Scrolled down 3 lines in Figma.", each ending "Take a screenshot to see the result."; the action line ("Clicking
    “Continue” in Figma"), the action count, the activity entry's "Figma (click)"; the audit `done` with `click (686, 491) · global (570,
    409.81) · “Continue”` (the element's label, ≤ 60 characters, never a value).
 
 The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `MENU_BAR`, `MENU_UNREADABLE`, `OVER_STOP_BAR`, `OFF_DISPLAY`,
-`NOTHING_THERE`, `DRAG_ACROSS`, `HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `ACTION_CUT_SHORT`) are normal results; the rest
-are errors (`APPLE_MENU` and `SERVICES_MENU` included: never available, whatever changes). **Accessibility is
+`NOTHING_THERE`, `DRAG_ACROSS`, `HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `ACTION_CUT_SHORT`) are normal results, and so is
+`DONE_BEFORE_CANCEL`; the rest are errors (`APPLE_MENU` and `SERVICES_MENU` included: never available, whatever changes; and
+`ACCESS_TAKEN_BACK`, as a denial is). **Accessibility is
 the helper's, asked for only on the owner's click**: `computer.requestPermission('accessibility')` (the same IPC channel as Screen
 Recording; setup, the card and Settings offer "Grant Accessibility to the helper") sends `requestPermission {kind: 'accessibility'}` to a
 helper that clicks (an older one: `HELPER_CANT_CLICK`), audited, and main follows its status every second for two minutes and its `tcc`
@@ -5573,8 +5589,9 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   run), which must hold `click` (`decideUse`: a grant, a rule, bypass mode; the never list at every setting); the one-session lock
   (the session is `controlling`); for a choice, **the owner's rail** (`holdForOwner` with no point and no picture: held while the owner
   is active — `paused`, `pausedFront`, and no held marker —, at most 30 s, then only the front app is checked again: another app in front
-  → `heldChangedMenu`, not done; still active → `OWNER_STILL_ACTIVE`; Stop, the double Esc, the CLI's cancellation and a helper restart as
-  for a click); then the helper, told `expect {pid, bundleId}`.
+  → `heldChangedMenu`, not done; still active → `OWNER_STILL_ACTIVE`; Stop, the double Esc, the CLI's cancellation, the app taken back and
+  a helper restart as for a click; then `stillAllowed` as for a click); then the helper, told `expect {pid, bundleId}` — a choice through
+  `act`, as a click (cut short with `stop` on an abort or main's timeout, audited as the helper answers, the Mac kept until it does).
 - **The helper** (Menu.swift, the ONLY file that acts through Accessibility; the pure rules in HelperCore MenuRules.swift): the gate
   first (both methods are `ACCESSIBILITY_METHODS` and grant methods: `no_accessibility` before anything is read; a flagged dev peer gets
   neither; `menuChoose` is an input method, so a release helper presses nothing for a MuxCode whose fuses it doesn't read as closed —
@@ -5656,11 +5673,17 @@ go; audited `stopped by <by>`; **then** the helper's `stop` and the turns' inter
 (`Promise.allSettled`) and are waited for at most `STOP_SETTLE_MS` (2 s), so a slow, hung or throwing helper or CLI holds up neither
 another session nor the Stop's caller. A tool call reaches the helper only through `ask`, which sends nothing once the call is aborted and
 gives up the moment it is (the security review: a call waiting on `apps` or `displays` used to record a bypass grant after the Stop took
-the grants back, or ask for a screenshot after the helper's `stop`). Without an id it stops every session using the computer **or holding
+the grants back, or ask for a screenshot after the helper's `stop`) — except an action the helper already has (`act`: a click, a drag, a
+scroll, a menu choice), which is cut short and answers once the helper does, with what it did audited (Clicking, step 7). Without an id it stops every session using the computer **or holding
 any of it** — viewing, a call in flight, the lock, or a grant (a session allowed an app that has not looked yet is about to) — all of
 them taken back in that first pass before any one is interrupted (security review F2: they were taken back one by one, each after the
 previous session's interrupt had answered, so one CLI slow to answer left every later session looking, and a session with a grant that
-had not looked yet was not stopped at all). `revokeApp(id, bundleId)` takes one app back.
+had not looked yet was not stopped at all). **Taking an app back** — `revokeApp(id, bundleId)` (the chip's ✕, a phone), and likewise
+a grant `pruneGrants` drops (bypass mode left, a rule lowered) or a never entry `setRule` adds — is at once and always safe (the review):
+the session's calls acting on that app (`targetOf`: a click's target, the menu tool's app, once known) are aborted and answer
+`ACCESS_TAKEN_BACK` ("Not done: the user took back access to Preview. Don't use it again unless they allow it."; an error; the owner
+reads "Not done: you took back access to Preview") — a click or a choice held for the owner never goes, one the helper already has is cut
+short —, its other calls (a card for another app, a screenshot) go on, and with no grant left the session lets go of the lock.
 Grants survive a restart of the session's process (like the agent browser's sites), never a Stop, an archive, turning it off or quitting.
 
 **Rules and the audit.** `rules.ts` (`<userData>/computer-rules.json`, `{version: 1, rules}` through a JsonStore): allow up to any level
@@ -7740,3 +7763,28 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   (`stale`; Targeting.swift). The helper now lists a screenshot's windows front to back as CGWindowList stacks them
   (`Geometry.frontToBack`): ScreenCaptureKit's own order is undocumented, and main reads the first window holding a point as what the
   picture showed there.
+- **Access taken back while an action waits** (the review: "taking access back during a hold doesn't stop the held click"): a click or
+  menu choice held for the owner went through once they were idle after the chip's ✕, a phone's revoke, leaving bypass mode or a new
+  never entry — with no grant, and after a revoke with no lock and no double Esc, so a second session could act at the same time. Now
+  taking an app back aborts the session's calls acting on it (`targetOf`, `abortActingOn`; `ACCESS_TAKEN_BACK`, and the `held` audit
+  entry says why it was not done); right before any action goes, `stillAllowed` looks again at the lock and at the grant with the mode
+  and the rules as they are now (the belt); and `pruneGrants` and `setRule`, like `revokeApp`, let go of the lock when no grant is left.
+- **A call aborted while the helper acts** (the review: "the model is told CANCELLED and nothing is audited"): an action is sent with
+  `act`, which on an abort (a Stop, a release, the CLI's cancellation, the app taken back) or main's own timeout tells the helper `stop`,
+  waits for its answer and audits it — done ("… · done before the stop reached the helper", answered `DONE_BEFORE_CANCEL`) or cut short
+  (`stopped`, `ACTION_CUT_SHORT`) — and keeps the Mac for the session until then (`holderNow`). The helper's `stopped` and `timeout`
+  answers are audited `stopped`, no longer `refused`. The fake helper's `stop` now cuts short an action still waiting on `delay`, and
+  `lateAnswer` models one the helper finished first.
+- **Decided while fixing, for the owner to confirm:**
+  - **A Stop still answers `STOPPED`** even when the helper had already done the action: the audit says it was done; the model is told to
+    stop either way.
+  - **Taking one app back aborts only the calls acting on that app** (a card for another app, a screenshot go on), and only once a call
+    knows its target; before that, `stillAllowed` refuses it right before it acts.
+  - **The window order is refused as `STALE_SHOT`** (its code), in words of its own (`STALE_ORDER`): the model takes a new screenshot.
+- **Tests:** `guard.test.ts` (the raised window, two windows of one app, `judgePoints`' `front`), `click.test.ts` (the raised window
+  refused by main, the swap between main's look and the helper's post refused by the helper; the app taken back by the chip, another app
+  taken back, bypass mode left, a never rule, a lowered rule, the lost lock; a cancel cut short, one done first, the Mac kept until the
+  helper answers, a Stop while the helper acts, main's own timeout), `menu.test.ts` (a held choice taken back; a choice cancelled at
+  the helper, cut short or done first), `messages.test.ts` (the wording and the owner's words), the contract test (`Expect.front`);
+  Swift `ClickMethodsTests` (`expect.front` read, held to the points, refused), `GeometryTests` (`frontToBack`), `SourceRulesTests` (the
+  capture orders its windows; Targets passes `front`). Every new rule was broken on purpose and a test failed.

@@ -38,10 +38,10 @@ import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helpe
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, FINANCE_WARNING, HELPER_CANT_CLICK,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_CANT_CLICK,
   HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING,
-  OWNER_STILL_ACTIVE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
+  OWNER_STILL_ACTIVE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
   appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, menuAppGone,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, noAnswer, noWindow, noWindowOnDisplay, outOfShot,
   screenshotCaption, scrolled, stopped, unknownDisplay, unsignedNotRunning,
@@ -170,8 +170,10 @@ interface SessionRec {
   since?: number;
   refused: { app: AppRef; reason: NeverReason | 'ceiling' }[];
   inflight: Set<AbortController>;
-  /** Why the in-flight calls were aborted: a Stop (they answer STOPPED) or a release (CANCELLED). */
-  abortedBy?: StopBy | 'release';
+  /** The app each in-flight input call acts on, once it is known (a click's target, the menu tool's app): taking that app back aborts it. */
+  targetOf: WeakMap<AbortSignal, AppRef>;
+  /** The session's permission mode as last heard (a call's, then SessionManager's changes): the check right before an action goes. */
+  mode?: PermissionMode;
   lastShot?: LastShot;
   shots: number;
   shotTimes: number[];
@@ -212,16 +214,25 @@ export function identityOf(r: AppRef): HelperAppIdentity {
 }
 
 /**
- * Thrown inside a tool call once its signal is aborted (a Stop, a release, the CLI's cancellation): nothing after an await runs on, so
- * no grant is recorded, no helper request goes out and the overlay is not redrawn after a Stop took everything back (security review).
- * `call` answers it with STOPPED or CANCELLED.
+ * Thrown inside a tool call once its signal is aborted (a Stop, a release, the CLI's cancellation, access taken back): nothing after an
+ * await runs on, so no grant is recorded, no helper request goes out and the overlay is not redrawn after a Stop took everything back
+ * (security review). `call` answers it with STOPPED, CANCELLED or ACCESS_TAKEN_BACK — or, for an action the helper already had when the
+ * call was aborted, with what the helper says it did (`action`: done in full, or cut short between two of its events).
  */
 class CallAborted extends Error {
-  constructor() {
+  constructor(readonly action?: 'done' | 'cut') {
     super('The call was stopped.');
     this.name = 'CallAborted';
   }
 }
+
+/**
+ * Why a call's signal was aborted (the abort's reason): a Stop, a release of the session, or access to the app it acts on taken back
+ * (revokeApp, a rule, leaving bypass mode). Undefined: the CLI cancelled the call.
+ */
+type AbortWhy = { by: StopBy } | { by: 'release' } | { by: 'revoke'; app: string };
+const abortWhy = (reason: unknown): AbortWhy | undefined =>
+  (reason && typeof reason === 'object' && typeof (reason as { by?: unknown }).by === 'string' ? reason as AbortWhy : undefined);
 
 const text = (t: string, isError = false): McpToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 const refusal = (r: GuardRefusal): McpToolResult => text(r.text, r.isError);
@@ -311,6 +322,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private installing: Promise<InstallCheck> | undefined;
   /** Bumped whenever the helper becomes ready or stops being ready: an action that waited across a restart is never replayed. */
   private helperEpoch = 0;
+  /**
+   * Sessions with an action the helper has not answered yet (`act`: click, drag, scroll, a menu choice), and how many. Such a session
+   * keeps the Mac until the helper answers, even once its lock is let go (a Stop, a release, the turn's end): no other session acts
+   * meanwhile — one writer at a time (the review: a call aborted while the helper posted freed the lock with events still going out).
+   */
+  private readonly acting = new Map<string, number>();
 
   constructor(o: ComputerServiceOptions) {
     super();
@@ -704,15 +721,14 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       const parsed = parseArgs(tool, args);
       if ('error' in parsed) return text(parsed.error, true);
       const result = await this.run(ctx, rec, parsed, controller.signal);
-      if (controller.signal.aborted) return this.abortedResult(rec);
+      if (controller.signal.aborted) return this.abortedResult(controller.signal);
       return result;
     } catch (e) {
-      if (controller.signal.aborted) return this.abortedResult(rec);
+      if (controller.signal.aborted) return this.abortedResult(controller.signal, e instanceof CallAborted ? e.action : undefined);
       return text(this.helperErrorText(e), true);
     } finally {
       ctx.signal.removeEventListener('abort', onAbort);
       rec.inflight.delete(controller);
-      if (rec.inflight.size === 0) rec.abortedBy = undefined;
     }
   }
 
@@ -723,7 +739,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       return;
     }
     if (rec) {
-      this.abortCalls(rec, 'release');
+      this.abortCalls(rec, { by: 'release' });
       if (why !== 'exit') {
         // Grants survive a restart of the session's process (like the agent browser's sites), never a Stop, an archive, turning computer
         // control off for the session, or quitting MuxCode.
@@ -742,7 +758,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    */
   permissionModeChanged(conversationId: string, mode: PermissionMode): void {
     const rec = this.sessions.get(conversationId);
-    if (rec) this.pruneGrants(rec, mode);
+    if (!rec) return;
+    rec.mode = mode;
+    this.pruneGrants(rec, mode);
   }
 
   turnEnded(conversationId: string): void {
@@ -759,6 +777,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private async run(ctx: ComputerCallContext, rec: SessionRec, p: ParsedArgs, signal: AbortSignal): Promise<McpToolResult> {
     const tool: ComputerToolName = p.tool;
     const asked = p.tool === 'request_access' ? p.level : undefined;
+    rec.mode = ctx.permissionMode;
     // What bypass mode or a rule gave and no longer would goes before anything reads the grants (seeable() included).
     this.pruneGrants(rec, ctx.permissionMode);
     // Step 1–3 (guard.ts): the helper is started here on first use, when computer control is on and set up.
@@ -770,6 +789,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       if (this.tcc?.accessibility !== 'granted' || this.status?.postEvents === 'denied') await this.refreshStatus();
     }
     if (signal.aborted) throw new CallAborted();
+    const holder = this.holderNow();
     const facts: FeatureFacts = {
       enabled: this.o.enabled?.() ?? false,
       setupDone: this.o.setupDone?.() ?? false,
@@ -778,7 +798,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       screenRecording: this.tcc?.screenRecording ?? 'unknown',
       mode: ctx.permissionMode,
       conversationId: ctx.conversationId,
-      ...(this.lock.holder() ? { lockHolder: this.lock.holder()!.conversationId } : {}),
+      ...(holder !== undefined ? { lockHolder: holder } : {}),
       ...this.inputFacts(),
       helperMenus: this.helperMenus(),
     };
@@ -1003,7 +1023,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       clearTimeout(timer);
     }
     // A Stop while the card was up: whatever the card says now, nothing is granted after the grants were taken back.
-    if (signal.aborted) return this.abortedResult(rec);
+    if (signal.aborted) return this.abortedResult(signal);
     if ('granted' in answer) {
       // SessionManager only lets through a level the card offered; checked again here, because a grant is the whole point.
       if (!d.options.includes(answer.granted)) return text(denied(app.ref.name), true);
@@ -1015,7 +1035,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       this.audit(ctx, { tool: 'request_access', app: app.ref, level, outcome: 'denied', detail: answer.message ? 'denied with a note' : 'denied', ...this.warn(app) });
       return text(denied(app.ref.name, answer.message), true);
     }
-    if (signal.aborted) return this.abortedResult(rec);
+    if (signal.aborted) return this.abortedResult(signal);
     if (timeout.signal.aborted) {
       this.audit(ctx, { tool: 'request_access', app: app.ref, level, outcome: 'denied', detail: 'no answer' });
       return text(noAnswer(app.ref.name), true);
@@ -1155,8 +1175,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const tool = p.tool;
     const points: Pt[] = p.tool === 'drag' ? [p.from, p.to] : [{ x: p.x, y: p.y }];
     const where = points.map((pt) => `(${pt.x}, ${pt.y})`).join(' → ');
+    // A cut-short action (the helper stopped it between two events: part of it may have happened) is audited `stopped`, not refused.
     const refused = (r: { code: string; text: string; isError: boolean }, app?: TargetApp): McpToolResult => {
-      this.audit(ctx, { tool, ...(app ? { app: app.ref, ...this.warn(app) } : {}), level: 'click', outcome: 'refused', detail: `${r.code} · ${tool} ${where}` });
+      this.audit(ctx, {
+        tool, ...(app ? { app: app.ref, ...this.warn(app) } : {}), level: 'click', outcome: r.code === 'ACTION_CUT_SHORT' ? 'stopped' : 'refused',
+        detail: `${r.code} · ${tool} ${where}`,
+      });
       return text(r.text, r.isError);
     };
     const now = this.now();
@@ -1190,6 +1214,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
     if (d.by === 'rule' || d.by === 'bypass') this.recordGrant(ctx, rec, app, d.level, d.by);
     if (!this.takeLock(rec, shot.displayId)) return refused({ code: 'LOCK_HELD', text: LOCK_HELD, isError: true }, app);
+    // From here the call acts on this app: taking it back (revokeApp, a rule, leaving bypass mode) aborts it (abortActingOn).
+    rec.targetOf.set(signal, { ...app.ref });
 
     // The helper checks the point(s) again right before it posts: this app, the windows of it the picture showed, where it saw them, and
     // at each point the very window the picture showed in front there (a window raised over it since is `stale`).
@@ -1203,28 +1229,33 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const held = await this.holdForOwner(ctx, rec, { tool, app, expect, at: globals[0]!, verb, shot, where }, signal, epoch);
     if (held) return held;
     if (this.helperEpoch !== epoch) return refused({ code: 'HELPER_RESTARTED', text: HELPER_RESTARTED, isError: true }, app);
+    // The hold may have taken up to 30 s: the lock and the grant are looked at again, with the session's mode and the rules now.
+    const still = this.stillAllowed(ctx, rec, tool, app);
+    if (still) return refused(still, app);
 
-    let label: string | undefined;
-    try {
-      switch (p.tool) {
-        case 'click':
-          label = (await this.ask(signal, 'click', { ...globals[0]!, button: p.button, count: 1, mods: [...p.modifiers], expect })).label;
-          break;
-        case 'double_click':
-          label = (await this.ask(signal, 'click', { ...globals[0]!, button: 'left', count: 2, mods: [], expect })).label;
-          break;
-        case 'drag':
-          await this.ask(signal, 'drag', { from: globals[0]!, to: globals[1]!, expect });
-          break;
-        case 'scroll':
-          await this.ask(signal, 'scroll', { ...globals[0]!, ...scrollDelta(p.direction, p.amount), expect });
-          break;
+    const acted = await (p.tool === 'click' ? this.act(rec, signal, 'click', { ...globals[0]!, button: p.button, count: 1, mods: [...p.modifiers], expect })
+      : p.tool === 'double_click' ? this.act(rec, signal, 'click', { ...globals[0]!, button: 'left', count: 2, mods: [], expect })
+        : p.tool === 'drag' ? this.act(rec, signal, 'drag', { from: globals[0]!, to: globals[1]!, expect })
+          : this.act(rec, signal, 'scroll', { ...globals[0]!, ...scrollDelta(p.direction, p.amount), expect }));
+    const said = acted.ok ? (acted.result as { label?: unknown }).label : undefined;
+    const label = typeof said === 'string' && said.trim() ? said : undefined;
+    const global = globals.map((g) => `(${g.x}, ${g.y})`).join(' → ');
+    const how = p.tool === 'click' ? `${p.button === 'left' ? '' : ` ${p.button}`}${p.modifiers.length ? ` ${p.modifiers.join('+')}` : ''}`
+      : p.tool === 'scroll' ? ` ${p.direction} ${p.amount}` : '';
+    const doneDetail = `${tool}${how} ${where} · global ${global}${label ? ` · “${label}”` : ''}`;
+    const failed = (e: unknown) => this.inputError(e, app) ?? { code: e instanceof HelperRequestError ? e.code : 'error', text: this.helperErrorText(e), isError: true };
+    if (signal.aborted) {
+      // Aborted while the helper had it (a Stop, a release, the CLI's cancellation, the app taken back): the helper was told to stop,
+      // and its answer is what happened — audited as that; the call then answers as aborted, saying the action went if it did.
+      if (acted.ok) {
+        this.audit(ctx, { tool, app: app.ref, level: 'click', outcome: 'done', detail: `${doneDetail} · done before the stop reached the helper`, ...this.warn(app) });
+        throw new CallAborted('done');
       }
-    } catch (e) {
-      if (e instanceof CallAborted || signal.aborted) throw e;
-      return refused(this.inputError(e, app) ?? { code: e instanceof HelperRequestError ? e.code : 'error', text: this.helperErrorText(e), isError: true }, app);
+      const r = failed(acted.error);
+      refused(r, app);
+      throw new CallAborted(r.code === 'ACTION_CUT_SHORT' ? 'cut' : undefined);
     }
-    if (typeof label !== 'string' || !label.trim()) label = undefined;
+    if (!acted.ok) return refused(failed(acted.error), app);
 
     const name = app.ref.name;
     rec.action = computerActionLabel(tool, {}, label, name);
@@ -1233,13 +1264,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     rec.lastActiveAt = this.now();
     rec.used.set(appKey(app.ref), { name, level: 'click' });
     this.armViewIdle(rec);
-    const global = globals.map((g) => `(${g.x}, ${g.y})`).join(' → ');
-    const how = p.tool === 'click' ? `${p.button === 'left' ? '' : ` ${p.button}`}${p.modifiers.length ? ` ${p.modifiers.join('+')}` : ''}`
-      : p.tool === 'scroll' ? ` ${p.direction} ${p.amount}` : '';
-    this.audit(ctx, {
-      tool, app: app.ref, level: 'click', outcome: 'done', detail: `${tool}${how} ${where} · global ${global}${label ? ` · “${label}”` : ''}`,
-      ...this.warn(app),
-    });
+    this.audit(ctx, { tool, app: app.ref, level: 'click', outcome: 'done', detail: doneDetail, ...this.warn(app) });
     this.emitSession(rec);
     this.refreshOverlay(shot.displayId);
     switch (p.tool) {
@@ -1264,7 +1289,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const tool = 'menu' as const;
     const where = menuWhere(p);
     const refused = (r: { code: string; text: string; isError: boolean }, app?: TargetApp): McpToolResult => {
-      this.audit(ctx, { tool, ...(app ? { app: app.ref, ...this.warn(app) } : {}), level: 'click', outcome: 'refused', detail: `${r.code} · ${where}` });
+      this.audit(ctx, {
+        tool, ...(app ? { app: app.ref, ...this.warn(app) } : {}), level: 'click', outcome: r.code === 'ACTION_CUT_SHORT' ? 'stopped' : 'refused',
+        detail: `${r.code} · ${where}`,
+      });
       return text(r.text, r.isError);
     };
     if (p.action === 'choose') {
@@ -1287,6 +1315,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
     if (d.by === 'rule' || d.by === 'bypass') this.recordGrant(ctx, rec, app, d.level, d.by);
     if (!this.takeLock(rec, rec.lastShot?.displayId)) return refused({ code: 'LOCK_HELD', text: LOCK_HELD, isError: true }, app);
+    // From here the call acts on this app: taking it back (revokeApp, a rule, leaving bypass mode) aborts it (abortActingOn).
+    rec.targetOf.set(signal, { ...app.ref });
 
     const expect: Expect = { pid: process.pid, bundleId: process.bundleId };
     const name = app.ref.name;
@@ -1295,25 +1325,40 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       const held = await this.holdForOwner(ctx, rec, { tool, app, expect, verb: 'menu choice', where }, signal, epoch);
       if (held) return held;
       if (this.helperEpoch !== epoch) return refused({ code: 'HELPER_RESTARTED', text: HELPER_RESTARTED, isError: true }, app);
+      // As for a click: after the hold the lock and the grant are looked at again, now.
+      const still = this.stillAllowed(ctx, rec, tool, app);
+      if (still) return refused(still, app);
     }
     rec.action = computerActionLabel(tool, { action: p.action, path: p.path }, undefined, name);
     this.emitSession(rec);
+    const failed = (e: unknown) => this.menuError(e, app, p.path) ?? { code: e instanceof HelperRequestError ? e.code : 'error', text: this.helperErrorText(e), isError: true };
     let answer: string;
     let titles: string[];
-    try {
-      if (p.action === 'list') {
+    if (p.action === 'list') {
+      try {
         const listed = await this.ask(signal, 'menuList', { path: p.path, expect });
         titles = Array.isArray(listed.path) ? listed.path : p.path;
         const items = (Array.isArray(listed.items) ? listed.items : []).filter((i) => typeof i?.title === 'string' && i.title.trim() !== '');
         answer = menuListed(name, titles, items.map((i) => ({ title: i.title, enabled: i.enabled !== false, hasSubmenu: i.hasSubmenu === true, checked: i.checked === true })));
-      } else {
-        const chosen = await this.ask(signal, 'menuChoose', { path: p.path, expect });
-        titles = Array.isArray(chosen.path) && chosen.path.length ? chosen.path : p.path;
-        answer = chose(name, titles, chosen.confirmed !== false);
+      } catch (e) {
+        if (e instanceof CallAborted || signal.aborted) throw e;
+        return refused(failed(e), app);
       }
-    } catch (e) {
-      if (e instanceof CallAborted || signal.aborted) throw e;
-      return refused(this.menuError(e, app, p.path) ?? { code: e instanceof HelperRequestError ? e.code : 'error', text: this.helperErrorText(e), isError: true }, app);
+    } else {
+      const acted = await this.act(rec, signal, 'menuChoose', { path: p.path, expect });
+      titles = acted.ok && Array.isArray(acted.result.path) && acted.result.path.length ? acted.result.path : p.path;
+      if (signal.aborted) {
+        // Aborted while the helper had the choice: it was told to stop (between two steps), and its answer is what happened.
+        if (acted.ok) {
+          this.audit(ctx, { tool, app: app.ref, level: 'click', outcome: 'done', detail: `${menuWhere({ action: p.action, path: titles })} · done before the stop reached the helper`, ...this.warn(app) });
+          throw new CallAborted('done');
+        }
+        const r = failed(acted.error);
+        refused(r, app);
+        throw new CallAborted(r.code === 'ACTION_CUT_SHORT' ? 'cut' : undefined);
+      }
+      if (!acted.ok) return refused(failed(acted.error), app);
+      answer = chose(name, titles, acted.result.confirmed !== false);
     }
     rec.action = computerActionLabel(tool, { action: p.action, path: titles }, undefined, name);
     rec.actions += 1;
@@ -1382,6 +1427,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    */
   private takeLock(rec: SessionRec, displayId: number | undefined): boolean {
     const had = this.lock.holder()?.conversationId === rec.conversationId;
+    // Another session has the Mac: its lock, or an action of its the helper has not answered yet (holderNow).
+    const other = this.holderNow();
+    if (other !== undefined && other !== rec.conversationId) return false;
     if (!this.lock.acquire(rec.conversationId)) return false;
     if (rec.phase === 'idle' || rec.phase === 'viewing') {
       rec.phase = 'controlling';
@@ -1393,6 +1441,77 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       this.refreshOverlay(displayId);
     }
     return true;
+  }
+
+  /**
+   * Who has the Mac now: the lock's holder, else a session whose action the helper has not answered yet (its lock let go meanwhile: a
+   * Stop, a release, the turn's end). The guard's LOCK_HELD and takeLock both ask this.
+   */
+  private holderNow(): string | undefined {
+    return this.lock.holder()?.conversationId ?? this.acting.keys().next().value;
+  }
+
+  /**
+   * Right before an action goes to the helper, after the owner's rail (which may have held it up to 30 s): the session must still hold
+   * the lock, and its grant for the app must still stand — with the session's permission mode and the rules as they are now —, or
+   * nothing is sent. Taking the app back aborts the call first (abortActingOn); this is the belt beside it (the review: a click held
+   * while the owner took the app back used to go once they were idle, with no grant and no lock).
+   */
+  private stillAllowed(ctx: ComputerCallContext, rec: SessionRec, tool: ComputerToolName, app: TargetApp): { code: string; text: string; isError: boolean } | undefined {
+    // The lock let go meanwhile (its turn ended, 60 s idle; a Stop, a release or the app taken back abort the call first).
+    const holder = this.lock.holder()?.conversationId;
+    if (holder !== rec.conversationId) {
+      return holder === undefined ? { code: 'LOCK_LOST', text: CANCELLED, isError: true } : { code: 'LOCK_HELD', text: LOCK_HELD, isError: true };
+    }
+    const d = decideUse(tool, 'click', { ...this.appFacts(ctx, rec, app), mode: rec.mode ?? ctx.permissionMode });
+    if (!d.ok) return d;
+    // The grant the call went ahead on (a rule's and bypass mode's were recorded then): gone since, it is not given again mid-action.
+    if (d.by !== 'session') return { code: 'ACCESS_TAKEN_BACK', text: accessTakenBack(app.ref.name), isError: true };
+    return undefined;
+  }
+
+  /**
+   * One ACTION of a tool call (click, drag, scroll, a menu choice): never sent once the call is aborted; once sent it is never given up
+   * on, unlike `ask`. An abort while the helper has it (a Stop, a release, the CLI's cancellation, the app taken back) — or main's own
+   * timeout — tells the helper to stop (`cutShort`: between two of its events, a menu choice between two steps), and the helper's own
+   * answer is waited for (bounded by the request's timeout): done, cut short (`stopped`) or refused, which the caller audits. Until that
+   * answer the session keeps the Mac (`acting`): no other session takes the lock while events may still go out.
+   */
+  private async act<M extends 'click' | 'drag' | 'scroll' | 'menuChoose'>(rec: SessionRec, signal: AbortSignal, method: M, params: ParamsOf<M>):
+    Promise<{ ok: true; result: ResultOf<M> } | { ok: false; error: unknown }> {
+    if (signal.aborted) throw new CallAborted();
+    const id = rec.conversationId;
+    this.acting.set(id, (this.acting.get(id) ?? 0) + 1);
+    let cut: Promise<void> | undefined;
+    const cutShort = () => {
+      cut ??= this.cutShort();
+    };
+    signal.addEventListener('abort', cutShort, { once: true });
+    try {
+      return { ok: true, result: await this.client!.request(method, params) };
+    } catch (e) {
+      // Main stopped waiting (its own timeout): the helper may still be at it, so it is told to stop as well.
+      if (e instanceof HelperRequestError && e.code === 'timeout') cutShort();
+      return { ok: false, error: e };
+    } finally {
+      signal.removeEventListener('abort', cutShort);
+      if (cut) await cut;
+      const left = (this.acting.get(id) ?? 1) - 1;
+      if (left > 0) this.acting.set(id, left);
+      else this.acting.delete(id);
+    }
+  }
+
+  /**
+   * Tells the helper to stop the action it has — between two of its events, every button it holds released; a menu choice between two
+   * steps — and waits for its answer. The helper's `stop` ends its window and owner watches too: main asks for them again for whoever
+   * still uses the Mac.
+   */
+  private async cutShort(): Promise<void> {
+    if (!this.helperReady()) return;
+    await this.client!.request('stop', {}).catch(() => undefined);
+    this.watching = undefined;
+    this.refreshOverlay();
   }
 
   /**
@@ -1438,6 +1557,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
           }, () => undefined);
         },
       });
+    } catch (e) {
+      // A held action that never went: say why in the audit (a Stop is audited by stop() too; the app taken back by revokeApp and co).
+      if (paused && signal.aborted) {
+        const why = abortWhy(signal.reason);
+        audit(`not done: ${why?.by === 'revoke' ? 'access was taken back' : why && why.by !== 'release' ? `stopped by ${why.by}` : 'the call was cancelled'} while it waited`);
+      }
+      throw e;
     } finally {
       // Back to controlling — unless a Stop already took the session back (endUse), which the hold must not undo.
       if (paused && rec.phase === 'paused') {
@@ -1534,7 +1660,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (!rec) {
       rec = {
         conversationId: ctx.conversationId, accountId: ctx.accountId, accountAlias: ctx.accountAlias, sessionTitle: ctx.sessionTitle,
-        grants: new Map(), phase: 'idle', actions: 0, refused: [], inflight: new Set(), shots: 0, shotTimes: [], inputTimes: [], lastActiveAt: this.now(),
+        grants: new Map(), phase: 'idle', actions: 0, refused: [], inflight: new Set(), targetOf: new WeakMap(), shots: 0, shotTimes: [], inputTimes: [],
+        lastActiveAt: this.now(),
         used: new Map(), usedActions: 0, enclosing: new Map(),
       };
       this.sessions.set(ctx.conversationId, rec);
@@ -1618,7 +1745,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   /**
    * Drops the grants that no longer stand (guard.ts grantStands): bypass mode's when the session is not in it (skipped when `mode` is
-   * unknown), a rule's when the rule for that app no longer allows as much. Each is audited; the session and the overlay are updated.
+   * unknown), a rule's when the rule for that app no longer allows as much. Each is audited, and the session's calls acting on that app
+   * are aborted (abortActingOn: a held click, a menu choice on its way); with no grant left the session lets go of the lock too. The
+   * session and the overlay are updated.
    */
   private pruneGrants(rec: SessionRec, mode: PermissionMode | undefined): void {
     let changed = false;
@@ -1630,9 +1759,18 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       changed = true;
       const why = g.by === 'bypass' ? 'the session left bypass mode' : "the user's rule changed";
       this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, app: g.app, level: g.level, outcome: 'stopped', detail: `access taken back: ${why}` });
+      this.abortActingOn(rec, (a) => appKey(a) === key, g.app.name);
     }
     if (!changed) return;
-    if (!rec.grants.size) this.endUse(rec);
+    this.lettingGo(rec);
+  }
+
+  /** After grants were taken back: with none left the session stops using the Mac and lets go of the lock; then it is redrawn. */
+  private lettingGo(rec: SessionRec): void {
+    if (!rec.grants.size) {
+      this.lock.release(rec.conversationId);
+      this.endUse(rec);
+    }
     this.emitSession(rec);
     this.refreshOverlay();
   }
@@ -1645,16 +1783,36 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     rec.grants.clear();
   }
 
-  private abortCalls(rec: SessionRec, by: StopBy | 'release'): void {
-    if (!rec.inflight.size) return;
-    rec.abortedBy = by;
-    for (const c of rec.inflight) c.abort();
+  private abortCalls(rec: SessionRec, why: AbortWhy): void {
+    for (const c of rec.inflight) if (!c.signal.aborted) c.abort(why);
   }
 
-  private abortedResult(rec: SessionRec): McpToolResult {
-    const by = rec.abortedBy;
-    if (!by || by === 'release') return text(CANCELLED, true);
-    return text(stopped(by.startsWith('phone:') ? 'their phone' : STOP_WORDS[by] ?? 'the Stop button'), true);
+  /**
+   * Taking an app back (revokeApp, a rule, a never entry, leaving bypass mode) aborts the session's calls acting on it — an action held
+   * for the owner ends at once, and one the helper already has is cut short (`act`) — and answers them ACCESS_TAKEN_BACK. Its other calls
+   * (a card for another app, a screenshot) go on.
+   */
+  private abortActingOn(rec: SessionRec, gone: (app: AppRef) => boolean, name: string): void {
+    for (const c of rec.inflight) {
+      const target = rec.targetOf.get(c.signal);
+      if (target && gone(target) && !c.signal.aborted) c.abort({ by: 'revoke', app: name } satisfies AbortWhy);
+    }
+  }
+
+  /**
+   * An aborted call's answer, by why it was aborted (its signal's reason): a Stop → STOPPED; access to its app taken back →
+   * ACCESS_TAKEN_BACK; a release or the CLI's cancellation → CANCELLED. An action the helper already had says what the helper did instead
+   * (`action`, after a Stop too it is STOPPED): done in full → DONE_BEFORE_CANCEL, cut short between two events → ACTION_CUT_SHORT.
+   */
+  private abortedResult(signal: AbortSignal, action?: 'done' | 'cut'): McpToolResult {
+    const why = abortWhy(signal.reason);
+    if (why && why.by !== 'release' && why.by !== 'revoke') {
+      return text(stopped(why.by.startsWith('phone:') ? 'their phone' : STOP_WORDS[why.by] ?? 'the Stop button'), true);
+    }
+    if (action === 'done') return text(DONE_BEFORE_CANCEL);
+    if (action === 'cut') return text(ACTION_CUT_SHORT);
+    if (why?.by === 'revoke') return text(accessTakenBack(why.app), true);
+    return text(CANCELLED, true);
   }
 
   private lockReleased(conversationId: string): void {
@@ -1682,7 +1840,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       : [...this.sessions.values()].filter((r) => r.phase !== 'idle' || r.inflight.size > 0 || r.grants.size > 0
         || this.lock.holder()?.conversationId === r.conversationId);
     for (const rec of targets) {
-      this.abortCalls(rec, by);
+      this.abortCalls(rec, { by });
       this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, outcome: 'stopped', detail: `stopped by ${by}` });
       this.revokeAll(rec, `stopped by ${by}`);
       this.endUse(rec);
@@ -1702,6 +1860,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     clearTimeout(timer);
   }
 
+  /**
+   * The chip popover's ✕ or a phone: one app taken back from the session. Taking access away is always safe, and it is at once: the
+   * session's calls acting on that app are aborted (a click held for the owner never goes; one the helper already has is cut short), and
+   * with no grant left the session lets go of the lock.
+   */
   revokeApp(conversationId: string, bundleId: string): void {
     const rec = this.sessions.get(conversationId);
     if (!rec || typeof bundleId !== 'string') return;
@@ -1710,12 +1873,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       rec.grants.delete(key);
       this.o.audit?.append({ conversationId, accountId: rec.accountId, app: g.app, level: g.level, outcome: 'stopped', detail: 'access taken back by the user' });
     }
-    if (!rec.grants.size) {
-      this.lock.release(conversationId);
-      this.endUse(rec);
-    }
-    this.emitSession(rec);
-    this.refreshOverlay();
+    const name = [...rec.inflight].map((c) => rec.targetOf.get(c.signal)).find((a) => a && lower(a.bundleId) === lower(bundleId))?.name ?? bundleId;
+    this.abortActingOn(rec, (a) => lower(a.bundleId) === lower(bundleId), name);
+    this.lettingGo(rec);
   }
 
   // ============================================================================================ the overlay and the Stop key
@@ -1965,8 +2125,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         rec.grants.delete(key);
         changed = true;
         this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, app: g.app, outcome: 'stopped', detail: 'the user blocked the app' });
+        this.abortActingOn(rec, (a) => appKey(a) === key, g.app.name);
       }
-      if (changed) this.emitSession(rec);
+      if (changed) this.lettingGo(rec);
     }
     this.refreshOverlay();
     return list;
@@ -1989,7 +2150,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (this.tccPoll) clearInterval(this.tccPoll);
     this.tccPoll = undefined;
     for (const rec of this.sessions.values()) {
-      this.abortCalls(rec, 'release');
+      this.abortCalls(rec, { by: 'release' });
       if (rec.viewTimer) clearTimeout(rec.viewTimer);
     }
     this.lock.release();

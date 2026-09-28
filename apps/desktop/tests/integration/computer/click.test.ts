@@ -15,7 +15,8 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, DONE_BEFORE_CANCEL, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, accessTakenBack,
   OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
   levelTooLow, outOfShot, scrolled, stopped,
 } from '../../../src/main/computer/messages';
@@ -588,6 +589,200 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
     expect([textOf(r), r.isError]).toEqual([OWNER_PRESSING, undefined]);
     expect(posted()).toEqual([]);
   });
+});
+
+describe('access taken back while a click waits for the owner (the review): it never goes', () => {
+  const OWNER = { bundleId: 'com.apple.Notes', name: 'Notes' };
+  const PREVIEW_REF = { bundleId: 'com.apple.Preview', teamId: null, name: 'Preview', signed: true, platform: true };
+
+  /** A click on Preview held while the owner uses the Mac: its call (wrapped, so awaiting this doesn't await it), once paused. */
+  async function heldClick(s: ComputerService, c: ComputerCallContext) {
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState(c.conversationId).phase === 'paused', 'the session paused');
+    return { pending };
+  }
+  /** The owner goes idle; long enough for a hold that was still running to have gone. */
+  async function ownerIdle() {
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    await new Promise((r) => setTimeout(r, 300));
+  }
+
+  it('the chip’s ✕ (or the phone): the call is answered at once, while the owner is still busy, and nothing is posted after', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    const { pending } = await heldClick(s, c);
+    s.revokeApp('c1', 'com.apple.Preview');
+    // Answered with the owner still active: the hold ended then (it would otherwise wait for their idle, or the longest hold).
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([accessTakenBack('Preview'), true]);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [], holdsLock: false });
+    await ownerIdle();
+    expect(h.requests('click')).toEqual([]);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(10).map((e) => e.detail)).toEqual(expect.arrayContaining([
+      'access taken back by the user', 'click (686, 491): not done: access was taken back while it waited',
+    ]));
+  });
+
+  it('taking back another app leaves the held click alone: it goes once the owner is idle', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Notes', level: 'click', reason: 'r' });
+    await readyToClick(s, c);
+    const { pending } = await heldClick(s, c);
+    s.revokeApp('c1', 'com.apple.Notes');
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    expect(textOf(await pending)).toBe(clicked('Preview', { label: 'Continue' }));
+    expect(posted()).toHaveLength(1);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, grants: [expect.objectContaining({ app: expect.objectContaining({ bundleId: 'com.apple.Preview' }) })] });
+  });
+
+  it('bypass mode left during the hold: what it gave goes, the click with it, and the session lets go of the lock', async () => {
+    const s = await make();
+    const { c } = ctx({ mode: 'bypassPermissions' });
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    const { pending } = await heldClick(s, c);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, grants: [expect.objectContaining({ by: 'bypass', level: 'click' })] });
+    s.permissionModeChanged('c1', 'default');
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([accessTakenBack('Preview'), true]);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [], holdsLock: false });
+    expect(s.getState().lock).toBeUndefined();
+    await ownerIdle();
+    expect(posted()).toEqual([]);
+  });
+
+  it('a never rule for the app during the hold: the click never goes, and the session lets go of the lock', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    const { pending } = await heldClick(s, c);
+    s.setRule(PREVIEW_REF, { mode: 'never' });
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([accessTakenBack('Preview'), true]);
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [], holdsLock: false });
+    await ownerIdle();
+    expect(posted()).toEqual([]);
+  });
+
+  it('a lowered rule takes back what it gave during the hold, and the lock with it', async () => {
+    const s = await make();
+    const { c } = ctx();
+    s.setRule(PREVIEW_REF, { mode: 'allow', level: 'click' });
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    const { pending } = await heldClick(s, c);
+    expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ by: 'rule', level: 'click' })]);
+    s.setRule(PREVIEW_REF, { mode: 'allow', level: 'see' });
+    expect([textOf(await pending)]).toEqual([accessTakenBack('Preview')]);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false });
+    await ownerIdle();
+    expect(posted()).toEqual([]);
+  });
+
+  it('the belt: a session that let go of the lock while its click waited (its turn ended) sends nothing when the owner goes idle', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    const { pending } = await heldClick(s, c);
+    s.turnEnded('c1');   // the lock let go without the call being aborted
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([CANCELLED, true]);
+    expect(h.requests('click')).toEqual([]);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'refused', detail: 'LOCK_LOST · click (686, 491)' });
+  });
+});
+
+describe('a call aborted while the helper has its click (the review): the helper is told to stop, and what it did is what is said', () => {
+  /** A context whose call the test cancels, as the CLI's notifications/cancelled does. */
+  function cancellable(id = 'c1', account = 'acc-personal') {
+    const cancel = new AbortController();
+    const { c } = ctx({ id, account });
+    return { c: { ...c, signal: cancel.signal }, cancel };
+  }
+  const cut = (): LogLine[] => h.log().filter((l) => l.event === 'cut');
+
+  it('the CLI cancels it: `stop` goes to the helper, the click is cut short, the answer says so, and the audit records it stopped', async () => {
+    const s = await make();
+    const { c, cancel } = cancellable();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, delay: { click: 400 } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => h.requests('click').length === 1, 'the click to reach the helper');
+    cancel.abort();
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([ACTION_CUT_SHORT, undefined]);
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(cut().map((l) => l.m)).toEqual(['click']);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', app: { bundleId: 'com.apple.Preview' }, outcome: 'stopped', detail: 'ACTION_CUT_SHORT · click (686, 491)' });
+  });
+
+  it('the helper had already done it when the cancel came: the answer and the audit say it was done', async () => {
+    const s = await make();
+    const { c, cancel } = cancellable();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, lateAnswer: { click: 400 } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => posted().length === 1, 'the click to be posted');
+    cancel.abort();
+    const r = await pending;
+    expect(textOf(r)).toBe(DONE_BEFORE_CANCEL);
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'click', outcome: 'done', detail: 'click (686, 491) · global (570, 409.81) · “Continue” · done before the stop reached the helper',
+    });
+  });
+
+  it('the session keeps the Mac until the helper answers: its turn ending frees no lock for another session meanwhile', async () => {
+    const s = await make();
+    const a = cancellable('c1', 'acc-personal');
+    const b = ctx({ id: 'c2', account: 'acc-work' });
+    await readyToClick(s, a.c);
+    await readyToClick(s, b.c);
+    h.setWorld({ ...WORLD, delay: { click: 600 } });
+    const pending = s.call(a.c, 'click', { x: 686, y: 491 });
+    await waitFor(() => h.requests('click').length === 1, 'the click to reach the helper');
+    a.cancel.abort();
+    s.turnEnded('c1');   // the interrupt ends its turn: the lock is let go …
+    expect(s.getState().lock).toBeUndefined();
+    const other = await s.call(b.c, 'click', { x: 686, y: 491 });   // … but the helper still has c1's click
+    expect([textOf(other), other.isError]).toEqual([LOCK_HELD, true]);
+    expect(h.requests('click')).toHaveLength(1);
+    expect(textOf(await pending)).toBe(ACTION_CUT_SHORT);
+    h.setWorld(WORLD);
+    expect(textOf(await s.call(b.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    expect(posted()).toHaveLength(1);
+  });
+
+  it('Stop while the helper has it: STOPPED, and the cut-short click is audited', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, delay: { click: 400 } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => h.requests('click').length === 1, 'the click to reach the helper');
+    await s.stop('c1', 'chip');
+    expect(textOf(await pending)).toBe(stopped('the Stop button'));
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(5).map((e) => [e.outcome, e.detail])).toEqual(expect.arrayContaining([
+      ['stopped', 'stopped by chip'], ['stopped', 'ACTION_CUT_SHORT · click (686, 491)'],
+    ]));
+  });
+
+  it("main's own timeout (the helper didn't answer in 5 s): the helper is told to stop, and the audit says cut short", async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, hang: 'click' });
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([ACTION_CUT_SHORT, undefined]);
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · click (686, 491)' });
+  }, 15_000);
 });
 
 describe('the audit', () => {

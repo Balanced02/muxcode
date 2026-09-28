@@ -5,8 +5,9 @@
 // helper's patch hash, taken when the hold began and again now). All three hold: the action goes. Anything changed: it is not done, and
 // the model gets a new screenshot (HELD_CHANGED). The owner still active after 30 s: not done (OWNER_STILL_ACTIVE).
 //
-// Stop, the double Esc and the CLI's cancellation end a hold at once (the call's signal); a restart of the helper ends it too, and
-// nothing is replayed on the new helper (HELPER_RESTARTED). Pure but for what it is handed: ComputerService passes the helper's
+// Stop, the double Esc, the CLI's cancellation and the app taken back (ComputerService.abortActingOn: the chip's ✕, a phone, a rule,
+// leaving bypass mode) end a hold at once (the call's signal); a restart of the helper ends it too, and nothing is replayed on the new
+// helper (HELPER_RESTARTED). ComputerService looks at the lock and the grant again right before the action goes (stillAllowed). Pure but for what it is handed: ComputerService passes the helper's
 // requests, and the unit test drives it with fake timers.
 
 import type { HelperOwnerActivity } from './wire';
