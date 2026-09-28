@@ -5509,12 +5509,14 @@ this order — the first failure is the answer, every outcome audited with the t
    and a new patch hashes the same — all three: it goes (and the session is `controlling` again); anything changed → `HELD_CHANGED` with
    **a new screenshot** of the same apps on the same display (it becomes the latest; without one, `heldChangedNoShot`); still active at
    30 s → `OWNER_STILL_ACTIVE`. Stop, the double Esc, the CLI's cancellation and **the app taken back** (the chip's ✕, a phone, leaving
-   bypass mode, a rule lowered or a never entry: `ACCESS_TAKEN_BACK`) end a hold at once (the call's signal; the audit's `held` entry
-   says why it was not done); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch` moves
+   bypass mode, a rule lowered or a never entry: `ACCESS_TAKEN_BACK`) and **a switch to plan mode** (`permissionModeChanged`: looking
+   only, so the session's input calls answer `PLAN_MODE`; a screenshot on its way goes on) end a hold at once (the call's signal; the
+   audit's `held` entry says why it was not done); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch` moves
    whenever the helper stops or starts being ready — → `HELPER_RESTARTED`, and nothing is replayed on the new helper. **Right before the
    action goes**, held or not (`stillAllowed`, the belt beside those aborts): the session must still hold the lock (another holder →
-   `LOCK_HELD`; none, its turn having ended meanwhile → `CANCELLED`, audited `LOCK_LOST`) and its grant for the app must still stand with
-   the session's permission mode and the rules as they are now (`decideUse`: the never list → `APP_NEVER`; a grant gone since →
+   `LOCK_HELD`; none, its turn having ended meanwhile → `CANCELLED`, audited `LOCK_LOST`), must not be in plan mode since (`PLAN_MODE`,
+   the mode as last heard, from `permissionModeChanged` or a later call of the session: `decideUse` alone knows only bypass mode), and its
+   grant for the app must still stand with the session's permission mode and the rules as they are now (`decideUse`: the never list → `APP_NEVER`; a grant gone since →
    `ACCESS_TAKEN_BACK` — a rule or bypass mode does not give it again mid-action).
 7. **Do it**: the helper's `click` (`count` 1 or 2, the button, the modifiers), `drag` or `scroll` (`scrollDelta`: whole lines, positive
    `dy` down), always with `expect {pid, bundleId, windows, front}` — the target, the picture's windows of it, and the window the picture
@@ -5527,7 +5529,7 @@ this order — the first failure is the answer, every outcome audited with the t
    (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`.
    **The action is sent with `act`, never given up on** (the review: an abort used to answer "cancelled" at once while the helper still
    posted, unaudited, with the lock already free): an abort while the helper has it — Stop, a release, the CLI's cancellation, the app
-   taken back — or main's own 5 s timeout sends the helper `stop` (it stops the action between two events and releases its buttons; its
+   taken back, plan mode — or main's own 5 s timeout sends the helper `stop` (it stops the action between two events and releases its buttons; its
    watches are asked for again after) and **waits for the helper's own answer**, which is what is audited: done → `done` "click (686, 491)
    · global … · done before the stop reached the helper", and the call answers `DONE_BEFORE_CANCEL` ("The call was cancelled, but the
    action had already been done."; `STOPPED` after a Stop); `stopped` → `stopped` `ACTION_CUT_SHORT · click (686, 491)`, answered
@@ -5589,8 +5591,8 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   run), which must hold `click` (`decideUse`: a grant, a rule, bypass mode; the never list at every setting); the one-session lock
   (the session is `controlling`); for a choice, **the owner's rail** (`holdForOwner` with no point and no picture: held while the owner
   is active — `paused`, `pausedFront`, and no held marker —, at most 30 s, then only the front app is checked again: another app in front
-  → `heldChangedMenu`, not done; still active → `OWNER_STILL_ACTIVE`; Stop, the double Esc, the CLI's cancellation, the app taken back and
-  a helper restart as for a click; then `stillAllowed` as for a click); then the helper, told `expect {pid, bundleId}` — a choice through
+  → `heldChangedMenu`, not done; still active → `OWNER_STILL_ACTIVE`; Stop, the double Esc, the CLI's cancellation, the app taken back,
+  plan mode and a helper restart as for a click; then `stillAllowed` as for a click); then the helper, told `expect {pid, bundleId}` — a choice through
   `act`, as a click (cut short with `stop` on an abort or main's timeout, audited as the helper answers, the Mac kept until it does).
 - **The helper** (Menu.swift, the ONLY file that acts through Accessibility; the pure rules in HelperCore MenuRules.swift): the gate
   first (both methods are `ACCESSIBILITY_METHODS` and grant methods: `no_accessibility` before anything is read; a flagged dev peer gets
@@ -7788,3 +7790,15 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   the helper, cut short or done first), `messages.test.ts` (the wording and the owner's words), the contract test (`Expect.front`);
   Swift `ClickMethodsTests` (`expect.front` read, held to the points, refused), `GeometryTests` (`frontToBack`), `SourceRulesTests` (the
   capture orders its windows; Targets passes `front`). Every new rule was broken on purpose and a test failed.
+
+
+### 9.33 Computer control, Phase C: the re-review of the review's fixes
+
+- **Plan mode while an action is on its way** (a variant of "access taken back while an action waits"): a click or a menu choice held
+  for the owner still went once they were idle after the session was switched to plan mode — `stillAllowed` re-ran `decideUse`, which
+  knows only bypass mode, and nothing aborted the call. Now `permissionModeChanged` into plan mode aborts the session's input calls (those
+  with a target: held → answered `PLAN_MODE` at once, the `held` audit entry "not done: the session switched to plan mode while it
+  waited"; at the helper → cut short with `stop`, as any abort), a screenshot on its way goes on (looking is allowed), and `stillAllowed`
+  refuses `PLAN_MODE` right before an action goes, with the mode as last heard (the belt: a later call of the session carries it too).
+  Tests: `click.test.ts` (held, the belt, at the helper, a screenshot going on), `menu.test.ts` (a held choice); each rule broken on
+  purpose, a test failed.

@@ -414,6 +414,23 @@ describe('a menu choice taken back or cancelled on its way (the review)', () => 
     expect(pressed()).toEqual([]);
   });
 
+  it('the session switched to plan mode while the choice waits for the owner (the re-review): answered at once, nothing pressed', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await allowClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'menu', { app: 'Preview', action: 'choose', path: ['File', 'Export as PDF…'] });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'paused');
+    s.permissionModeChanged('c1', 'plan');
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([PLAN_MODE, true]);
+    h.setWorld(WORLD);
+    await new Promise((r2) => setTimeout(r2, 200));
+    expect(h.requests('menuChoose')).toEqual([]);
+    expect(pressed()).toEqual([]);
+    expect(s.auditLog(5).map((e) => e.detail)).toContain('menu choose File › Export as PDF…: not done: the session switched to plan mode while it waited');
+  });
+
   it('the CLI cancels it while the helper has it: `stop` goes to the helper, nothing is pressed, and the audit says cut short', async () => {
     const s = await make();
     const cancel = new AbortController();

@@ -16,7 +16,7 @@ import { ComputerService, type ComputerServiceOptions } from '../../../src/main/
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, DONE_BEFORE_CANCEL, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
-  NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, accessTakenBack,
+  NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PLAN_MODE, accessTakenBack,
   OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
   levelTooLow, outOfShot, scrolled, stopped,
 } from '../../../src/main/computer/messages';
@@ -693,6 +693,73 @@ describe('access taken back while a click waits for the owner (the review): it n
     expect(h.requests('click')).toEqual([]);
     expect(posted()).toEqual([]);
     expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'refused', detail: 'LOCK_LOST · click (686, 491)' });
+  });
+});
+
+describe('plan mode while a click is on its way (the re-review): looking only, so it never goes', () => {
+  const OWNER = { bundleId: 'com.apple.Notes', name: 'Notes' };
+
+  it('switched to plan mode during the hold: answered at once, while the owner is still busy, and nothing is posted after', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    s.permissionModeChanged('c1', 'plan');
+    // Answered with the owner still active: the hold ended then (it would otherwise wait for their idle, or the longest hold).
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([PLAN_MODE, true]);
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    await new Promise((r2) => setTimeout(r2, 300));
+    expect(h.requests('click')).toEqual([]);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(10).map((e) => e.detail)).toContain('click (686, 491): not done: the session switched to plan mode while it waited');
+    // Plan mode keeps the grants: looking goes on.
+    expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ level: 'click' })]);
+    expect(textOf(await s.call({ ...c, permissionMode: 'plan' }, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot 2 of Preview/);
+  });
+
+  it('the belt: plan mode heard from another call of the session while the click waited — nothing is sent when the owner goes idle', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    // A look from the same session, already in plan mode: the mode reaches ComputerService with it, the held call is not aborted.
+    await s.call({ ...c, permissionMode: 'plan' }, 'list_apps', {});
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([PLAN_MODE, true]);
+    expect(h.requests('click')).toEqual([]);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'refused', detail: 'PLAN_MODE · click (686, 491)' });
+  });
+
+  it('switched to plan mode while the helper has the click: the helper is told to stop, and the click is cut short', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, delay: { click: 400 } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => h.requests('click').length === 1, 'the click to reach the helper');
+    s.permissionModeChanged('c1', 'plan');
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([ACTION_CUT_SHORT, undefined]);
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(posted()).toEqual([]);
+  });
+
+  it('a screenshot on its way is looking: plan mode lets it finish', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, delay: { screenshot: 300 } });
+    const pending = s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('screenshot').length === 2, 'the screenshot to reach the helper');
+    s.permissionModeChanged('c1', 'plan');
+    expect(textOf(await pending)).toMatch(/^Screenshot 2 of Preview/);
   });
 });
 

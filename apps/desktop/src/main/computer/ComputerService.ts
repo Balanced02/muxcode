@@ -41,7 +41,7 @@ import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_CANT_CLICK,
   HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING,
-  OWNER_STILL_ACTIVE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
+  OWNER_STILL_ACTIVE, PLAN_MODE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
   appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, menuAppGone,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, noAnswer, noWindow, noWindowOnDisplay, outOfShot,
   screenshotCaption, scrolled, stopped, unknownDisplay, unsignedNotRunning,
@@ -227,10 +227,11 @@ class CallAborted extends Error {
 }
 
 /**
- * Why a call's signal was aborted (the abort's reason): a Stop, a release of the session, or access to the app it acts on taken back
- * (revokeApp, a rule, leaving bypass mode). Undefined: the CLI cancelled the call.
+ * Why a call's signal was aborted (the abort's reason): a Stop, a release of the session, access to the app it acts on taken back
+ * (revokeApp, a rule, leaving bypass mode), or the session switched to plan mode while it acted (looking only). Undefined: the CLI
+ * cancelled the call.
  */
-type AbortWhy = { by: StopBy } | { by: 'release' } | { by: 'revoke'; app: string };
+type AbortWhy = { by: StopBy } | { by: 'release' } | { by: 'revoke'; app: string } | { by: 'plan' };
 const abortWhy = (reason: unknown): AbortWhy | undefined =>
   (reason && typeof reason === 'object' && typeof (reason as { by?: unknown }).by === 'string' ? reason as AbortWhy : undefined);
 
@@ -760,6 +761,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const rec = this.sessions.get(conversationId);
     if (!rec) return;
     rec.mode = mode;
+    // Plan mode allows looking only (the guard's step 2): an action the session has on its way — held for the owner, or at the helper —
+    // ends now, as when its app is taken back (the re-review: a click held while the owner switched to plan mode went once they were idle).
+    if (mode === 'plan') {
+      for (const c of rec.inflight) if (rec.targetOf.has(c.signal) && !c.signal.aborted) c.abort({ by: 'plan' } satisfies AbortWhy);
+    }
     this.pruneGrants(rec, mode);
   }
 
@@ -1453,8 +1459,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   /**
    * Right before an action goes to the helper, after the owner's rail (which may have held it up to 30 s): the session must still hold
-   * the lock, and its grant for the app must still stand — with the session's permission mode and the rules as they are now —, or
-   * nothing is sent. Taking the app back aborts the call first (abortActingOn); this is the belt beside it (the review: a click held
+   * the lock, must not be in plan mode, and its grant for the app must still stand — with the session's permission mode and the rules
+   * as they are now —, or nothing is sent. Taking the app back aborts the call first (abortActingOn); this is the belt beside it (the review: a click held
    * while the owner took the app back used to go once they were idle, with no grant and no lock).
    */
   private stillAllowed(ctx: ComputerCallContext, rec: SessionRec, tool: ComputerToolName, app: TargetApp): { code: string; text: string; isError: boolean } | undefined {
@@ -1463,7 +1469,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (holder !== rec.conversationId) {
       return holder === undefined ? { code: 'LOCK_LOST', text: CANCELLED, isError: true } : { code: 'LOCK_HELD', text: LOCK_HELD, isError: true };
     }
-    const d = decideUse(tool, 'click', { ...this.appFacts(ctx, rec, app), mode: rec.mode ?? ctx.permissionMode });
+    const mode = rec.mode ?? ctx.permissionMode;
+    // Plan mode since (the guard's step 2 — decideUse knows only bypass mode): looking only. permissionModeChanged aborts the call first.
+    if (mode === 'plan') return { code: 'PLAN_MODE', text: PLAN_MODE, isError: true };
+    const d = decideUse(tool, 'click', { ...this.appFacts(ctx, rec, app), mode });
     if (!d.ok) return d;
     // The grant the call went ahead on (a rule's and bypass mode's were recorded then): gone since, it is not given again mid-action.
     if (d.by !== 'session') return { code: 'ACCESS_TAKEN_BACK', text: accessTakenBack(app.ref.name), isError: true };
@@ -1561,7 +1570,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       // A held action that never went: say why in the audit (a Stop is audited by stop() too; the app taken back by revokeApp and co).
       if (paused && signal.aborted) {
         const why = abortWhy(signal.reason);
-        audit(`not done: ${why?.by === 'revoke' ? 'access was taken back' : why && why.by !== 'release' ? `stopped by ${why.by}` : 'the call was cancelled'} while it waited`);
+        const because = why?.by === 'revoke' ? 'access was taken back' : why?.by === 'plan' ? 'the session switched to plan mode'
+          : why && why.by !== 'release' ? `stopped by ${why.by}` : 'the call was cancelled';
+        audit(`not done: ${because} while it waited`);
       }
       throw e;
     } finally {
@@ -1801,17 +1812,18 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   /**
    * An aborted call's answer, by why it was aborted (its signal's reason): a Stop → STOPPED; access to its app taken back →
-   * ACCESS_TAKEN_BACK; a release or the CLI's cancellation → CANCELLED. An action the helper already had says what the helper did instead
+   * ACCESS_TAKEN_BACK; the session switched to plan mode → PLAN_MODE; a release or the CLI's cancellation → CANCELLED. An action the helper already had says what the helper did instead
    * (`action`, after a Stop too it is STOPPED): done in full → DONE_BEFORE_CANCEL, cut short between two events → ACTION_CUT_SHORT.
    */
   private abortedResult(signal: AbortSignal, action?: 'done' | 'cut'): McpToolResult {
     const why = abortWhy(signal.reason);
-    if (why && why.by !== 'release' && why.by !== 'revoke') {
+    if (why && why.by !== 'release' && why.by !== 'revoke' && why.by !== 'plan') {
       return text(stopped(why.by.startsWith('phone:') ? 'their phone' : STOP_WORDS[why.by] ?? 'the Stop button'), true);
     }
     if (action === 'done') return text(DONE_BEFORE_CANCEL);
     if (action === 'cut') return text(ACTION_CUT_SHORT);
     if (why?.by === 'revoke') return text(accessTakenBack(why.app), true);
+    if (why?.by === 'plan') return text(PLAN_MODE, true);
     return text(CANCELLED, true);
   }
 
