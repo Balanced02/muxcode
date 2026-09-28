@@ -871,6 +871,40 @@ describe('a call aborted while the helper has its click (the review): the helper
   }, 15_000);
 });
 
+describe('a Stop for one session leaves another one clicking as it was (the re-review)', () => {
+  it('the session still holding the lock gets its owner and window watch back after the helper’s stop', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui });
+    const a = ctx({ id: 'c1' });
+    const b = ctx({ id: 'c2', account: 'acc-work' });
+    await readyToClick(s, a.c);
+    expect(textOf(await s.call(a.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    await s.call(b.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await s.call(b.c, 'screenshot', { app: 'Notes' });
+    await s.stop('c2', 'chip');
+    // The helper's stop ends every watch; the one for c1 — which still holds the lock — is asked for again after it.
+    await waitFor(() => {
+      const order = h.log().filter((l) => l.event === undefined && (l.m === 'stop' || l.m === 'watch'));
+      const stopAt = order.findIndex((l) => l.m === 'stop');
+      return stopAt > -1 && order.slice(stopAt).some((l) => l.m === 'watch');
+    }, 'the watch asked for again after the stop');
+    expect(h.requests('watch').at(-1)?.p).toEqual({ apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], maxHz: 10, owner: true });
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+  });
+
+  it('a Stop for everyone asks for no watch again', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    await s.stop(undefined, 'bar');
+    await new Promise((r) => setTimeout(r, 200));
+    const order = h.log().filter((l) => l.event === undefined && (l.m === 'stop' || l.m === 'watch'));
+    expect(order.slice(order.findIndex((l) => l.m === 'stop')).map((l) => l.m)).toEqual(['stop']);
+  });
+});
+
 describe('the audit', () => {
   it('records every input action with the app and its coordinates, and a finance app’s warning', async () => {
     const s = await make();

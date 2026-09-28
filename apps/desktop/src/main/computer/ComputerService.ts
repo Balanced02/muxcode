@@ -1881,8 +1881,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.refreshOverlay();
     // Everything above already happened. A slow, hung or throwing helper or CLI holds up neither the others nor the Stop's caller.
     const settle = (work: () => Promise<unknown> | undefined): Promise<unknown> => Promise.resolve().then(work);
+    // The helper's `stop` also ends its window and owner watches: cutShort asks for them again for a session still using the Mac (a
+    // Stop for one session left another one clicking without its owner watch — its own clicks then read as the owner's — and outlines).
     const pending = Promise.allSettled([
-      settle(() => (this.helperReady() ? this.client!.request('stop', {}) : undefined)),
+      settle(() => this.cutShort()),
       ...targets.map((rec) => settle(() => this.o.interrupt?.(rec.conversationId))),
     ]);
     let timer: NodeJS.Timeout | undefined;

@@ -5673,7 +5673,9 @@ is false and the tab says to use the button. `stop(id?, by)`, **first and before
 session is aborted and answers `STOPPED`; its grants go (standing rules stay); a waiting card goes with its call; the lock and the overlay
 go; audited `stopped by <by>`; **then** the helper's `stop` and the turns' interrupts (the queue stays) go out together
 (`Promise.allSettled`) and are waited for at most `STOP_SETTLE_MS` (2 s), so a slow, hung or throwing helper or CLI holds up neither
-another session nor the Stop's caller. A tool call reaches the helper only through `ask`, which sends nothing once the call is aborted and
+another session nor the Stop's caller. The helper's `stop` ends its window and owner watches too, so once it answers they are asked
+for again for a session still using the Mac (`cutShort`; the re-review: a Stop for one viewing session left another one clicking with
+no owner watch — its own clicks then read as the owner's — and frozen outlines). A tool call reaches the helper only through `ask`, which sends nothing once the call is aborted and
 gives up the moment it is (the security review: a call waiting on `apps` or `displays` used to record a bypass grant after the Stop took
 the grants back, or ask for a screenshot after the helper's `stop`) — except an action the helper already has (`act`: a click, a drag, a
 scroll, a menu choice), which is cut short and answers once the helper does, with what it did audited (Clicking, step 7). Without an id it stops every session using the computer **or holding
@@ -7812,3 +7814,8 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `viewOnly.test.ts` (at the helper, before the picture is asked for, a picture of every allowed app, another app taken back,
   `list_windows`, a never rule and bypass mode left), `click.test.ts` (a changed hold's new picture); each rule broken on purpose, a test
   failed.
+- **A Stop for one session left another one without its watches** (flagged by the fixer as pre-existing): `stop(id)` sent the helper
+  `stop` after redrawing the overlay, and the helper's `stop` ends its window and owner watches — so a session still clicking lost its
+  owner watch (the hold then read the helper's own clicks as the owner's) and its outlines. `stop` now goes through `cutShort`, which asks
+  for the watches again once the helper has answered; a Stop for everyone asks for none. Tests: `click.test.ts`; broken on purpose, a
+  test failed.
