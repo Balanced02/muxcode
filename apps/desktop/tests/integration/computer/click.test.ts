@@ -526,6 +526,9 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
     h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
     const pending = s.call(c, 'click', { x: 686, y: 491 });
     await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    // The hold's first patch (taken right after it paused) went to the old helper: only then does it die (a busy machine could
+    // otherwise kill it first, and the count below would read 0 for the wrong reason).
+    await waitFor(() => h.requests('patch').length === 1, 'the hold to hash the target');
     const pid = s.helper()!.state().pid!;
     h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
     process.kill(pid, 'SIGKILL');   // the fake helper, our own child
