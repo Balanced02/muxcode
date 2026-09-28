@@ -1,7 +1,7 @@
 // The helper wire's codec and budgets (docs/ARCHITECTURE.md §5.21). The Swift twin is tested by `npm run test:helper`.
 import { describe, expect, it } from 'vitest';
 import {
-  ACCESSIBILITY_METHODS, classifyInbound, CLICK_FEATURES, encodeFrame, FrameDecoder, FrameError, HELPER_PROTOCOL, HELPER_TIMEOUTS_MS, MAX_FRAME_BYTES,
+  ACCESSIBILITY_METHODS, classifyInbound, CLICK_FEATURES, MENU_FEATURES, encodeFrame, FrameDecoder, FrameError, HELPER_PROTOCOL, HELPER_TIMEOUTS_MS, MAX_FRAME_BYTES,
   REQUIRED_FEATURES, timeoutFor, VIEW_FEATURES,
 } from '../../../../src/main/computer/wire';
 
@@ -102,8 +102,12 @@ describe('budgets', () => {
 
   it('names what clicking needs, and which of it needs Accessibility', () => {
     expect(CLICK_FEATURES).toEqual(['hitTest', 'elementAt', 'focused', 'patch', 'activity', 'click', 'drag', 'scroll']);
-    expect(ACCESSIBILITY_METHODS).toEqual(['elementAt', 'focused', 'click', 'drag', 'scroll']);
-    expect(ACCESSIBILITY_METHODS.every((m) => CLICK_FEATURES.includes(m))).toBe(true);
-    expect(CLICK_FEATURES.some((m) => VIEW_FEATURES.includes(m))).toBe(false);
+    expect(ACCESSIBILITY_METHODS).toEqual(['elementAt', 'focused', 'click', 'drag', 'scroll', 'menuList', 'menuChoose']);
+    // An app's own menus (the owner's decision of 2026-09-28): read and chosen through the helper's Accessibility, never a pointer event.
+    expect(MENU_FEATURES).toEqual(['menuList', 'menuChoose']);
+    expect(ACCESSIBILITY_METHODS.every((m) => CLICK_FEATURES.includes(m) || MENU_FEATURES.includes(m))).toBe(true);
+    expect(CLICK_FEATURES.some((m) => VIEW_FEATURES.includes(m) || MENU_FEATURES.includes(m))).toBe(false);
+    expect(timeoutFor('menuChoose')).toBe(HELPER_TIMEOUTS_MS.input);
+    expect(timeoutFor('menuList')).toBe(HELPER_TIMEOUTS_MS.input);
   });
 });

@@ -5,16 +5,17 @@
 // before a frame is read. One controller at a time: a second verified connection is answered `busy` and closed. Thirty seconds with no
 // controller and the helper removes its socket and exits. If the path stops being this helper's socket (removed, or replaced by
 // another listener), the helper binds it again. On a controller's disconnect it releases whatever it holds — the dead-man switch: an
-// action in flight is stopped between two events and any button it holds is released; the owner watch and its mouse tap, the window
-// watch, the Esc watch, the tcc poll and the overlay list go. The same happens to the input and the owner watch when the controller
-// sends nothing for 6 s (main pings every 2 s): a MuxCode that hangs never leaves a button held down.
+// action in flight is stopped between two events and any button it holds is released, a menu choice between two of its steps; the
+// owner watch and its mouse tap, the window watch, the Esc watch, the tcc poll and the overlay list go. The same happens to the input
+// and the owner watch when the controller sends nothing for 6 s (main pings every 2 s): a MuxCode that hangs never leaves a button held
+// down.
 //
 // Every method passes the gate first (Handshake.swift: hello first; a helper that is not its own responsible process, or that sits
 // inside another app's bundle, refuses all but hello and quit; an Accessibility method is `no_accessibility` without the grant; a dev
 // peer whose launch the exec screen flagged gets no grant method and no window titles; a release helper posts no input for a MuxCode
 // whose fuses are not closed). The work of each lives in its own file: Displays, Apps, Windows, Targets, Capture (the only capture
-// code), Keys and Activity (the only event taps), AX (the only Accessibility reads), Input (the only posting), Permissions (the only
-// permission requests).
+// code), Keys and Activity (the only event taps), AX (Accessibility reads at a point and of the focus), Menu (an app's own menus: the
+// only Accessibility actions, AXPress and AXCancel), Input (the only posting), Permissions (the only permission requests).
 
 import CoreGraphics
 import Darwin
@@ -66,6 +67,7 @@ final class Server: @unchecked Sendable {
   // Phase C, released on disconnect too.
   private let ownerWatch = OwnerWatch()
   private let input = InputPoster()
+  private let menus = MenuActor()
   /// When the controller last sent a request (systemUptime), for the dead-man switch.
   private var lastRequestAt = ProcessInfo.processInfo.systemUptime
   private var deadManTimer: DispatchSourceTimer?
@@ -323,8 +325,9 @@ final class Server: @unchecked Sendable {
       ownerWatch.stop()
       connection.send(okResponse(id: id))
     case "stop":
-      // Release everything and stop an action in flight; Esc stays watched until main turns it off.
+      // Release everything and stop an action or a menu choice in flight; Esc stays watched until main turns it off.
       input.cancel()
+      menus.cancel()
       windowWatch.stop()
       ownerWatch.stop()
       connection.send(okResponse(id: id))
@@ -450,6 +453,21 @@ final class Server: @unchecked Sendable {
       perform(id, connection, DragParams.parse(p).map { ($0.steps, [$0.from, $0.to], CGEventFlags(), $0.expect, nil) })
     case "scroll":
       perform(id, connection, ScrollParams.parse(p).map { ($0.steps, [$0.point], CGEventFlags(), $0.expect, nil) })
+    case "menuList", "menuChoose":
+      // The target's own menus (Menu.swift): read, or one item pressed through Accessibility — never a pointer event.
+      switch MenuParams.parse(p, action: request.method == "menuList" ? .list : .choose) {
+      case .failure(let failure):
+        connection.send(errorResponse(id: id, failure: failure))
+      case .success(let menu):
+        guard let policy else { return connection.send(errorResponse(id: id, code: .internalError, message: Policy.missingForInputMessage)) }
+        menus.perform(menu, context: targetContext(connection), policy: policy) { result, data in
+          switch result {
+          case .success(let value): connection.send(okResponse(id: id, result: value))
+          case .failure(let failure):
+            connection.send(data.map { errorResponse(id: id, failure: failure, data: $0) } ?? errorResponse(id: id, failure: failure))
+          }
+        }
+      }
     default:
       connection.send(errorResponse(id: id, code: .unknownMethod, message: "This helper has no method \(request.method)."))
     }
@@ -491,6 +509,7 @@ final class Server: @unchecked Sendable {
       self.log.notice("no request for \(Self.deadManSeconds, privacy: .public) s: input and the owner watch stopped")
       self.deadManFired = true
       self.input.cancel()
+      self.menus.cancel()
       self.ownerWatch.stop()
     }
     timer.resume()
@@ -536,6 +555,7 @@ final class Server: @unchecked Sendable {
   /// belong to it too.
   private func releaseEverything() {
     input.cancel()
+    menus.cancel()
     ownerWatch.stop()
     deadManTimer?.cancel()
     deadManTimer = nil

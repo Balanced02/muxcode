@@ -7,8 +7,9 @@
 //      the owner's click);
 //   2. the label under the point, for main's action line (click only; AX.swift, the expected app's element only);
 //   3. the targets, looked at again NOW (Targets.refusal over CGWindowList as it is at this moment): the expected app itself, then each
-//      point — off every display, on the Stop pill, on the desktop, on MuxCode's or the helper's own window, under another app, in a
-//      never-listed app, on a window Claude's screenshot didn't show or that moved since: refused, with what is there;
+//      point — off every display, on the Stop pill, on the desktop, on MuxCode's or the helper's own window, on the menu bar strip,
+//      under another app, in a never-listed app, on a window Claude's screenshot didn't show or that moved since: refused, with what is
+//      there; and a point inside a menu the target has open, on the Apple menu, Services or an item it can't read (AX.swift);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed): `owner_active`;
 //   5. then the events, from a private event source, each tagged "MUXCC" (InputEvents.tag), posted at the HID level with short pauses.
 // `cancel` (the `stop` method, the controller's disconnect, the dead-man switch) stops an action between two events and releases any
@@ -58,7 +59,7 @@ final class InputPoster: @unchecked Sendable {
         label = element["label"] as? String
       }
       // 3. What is at every point now.
-      if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy) {
+      if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal) {
         return reply(.failure(failure), data)
       }
       // 4. The owner's own press.

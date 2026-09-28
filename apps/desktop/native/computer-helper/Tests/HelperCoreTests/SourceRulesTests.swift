@@ -1,9 +1,11 @@
 // What the helper's sources may call, and where (docs/ARCHITECTURE.md §5.21). Each dangerous capability lives in ONE audited file:
 // capture in Capture.swift; the event taps in Keys.swift (the Stop key's keyboard tap) and Activity.swift (the owner's listen-only mouse
-// tap); Accessibility reads in AX.swift; event construction in HelperCore/InputEvents.swift and posting in Input.swift; the permission
-// requests and System Settings in Permissions.swift. Nothing activates an app, opens a window, writes an Accessibility attribute, reads
-// a field's value, moves the pointer without an event, touches a HID device or asks for Input Monitoring or event-posting access
-// (only Accessibility, on the owner's click). Comments count too: a forbidden name anywhere in a file is a failure.
+// tap); Accessibility reads in AX.swift (at a point, the focus) and Menu.swift (an app's own menu bar); Accessibility ACTIONS — AXPress
+// and AXCancel on an app's own menus, nothing else — in Menu.swift only (the owner's decision of 2026-09-28); event construction in
+// HelperCore/InputEvents.swift and posting in Input.swift; the permission requests and System Settings in Permissions.swift. Nothing
+// activates an app, opens a window, writes an Accessibility attribute, reads a field's value or anyone's status items, moves the pointer
+// without an event, touches a HID device or asks for Input Monitoring or event-posting access (only Accessibility, on the owner's
+// click). Comments count too: a forbidden name anywhere in a file is a failure.
 import XCTest
 
 final class SourceRulesTests: XCTestCase {
@@ -15,10 +17,10 @@ final class SourceRulesTests: XCTestCase {
     "CGWindowListCreateImage", "CGDisplayCreateImage",
     // posting other than Input.swift's one door, and Phase D's keys-by-pid (not built)
     "CGEventPost", "postToPid",
-    // moving the pointer, or acting through Accessibility, without an event the owner's taps can tell apart
-    "CGWarpMouseCursorPosition", "CGAssociateMouseAndMouseCursorPosition", "AXUIElementPerformAction", "AXUIElementSetAttributeValue",
-    // a field's value is what someone typed
-    "kAXValueAttribute", "kAXSelectedTextAttribute",
+    // moving the pointer without an event the owner's taps can tell apart; writing to another app through Accessibility
+    "CGWarpMouseCursorPosition", "CGAssociateMouseAndMouseCursorPosition", "AXUIElementSetAttributeValue",
+    // a field's value is what someone typed; status items and menu extras are no app's own menus
+    "kAXValueAttribute", "kAXSelectedTextAttribute", "kAXExtrasMenuBarAttribute", "AXExtrasMenuBar",
     // windows, activation, scripting
     "NSWindow(", "NSPanel(", ".activate(", "openApplication(", "launchApplication", "NSAppleScript", "OSAScript",
   ]
@@ -44,7 +46,14 @@ final class SourceRulesTests: XCTestCase {
     ("secondsSinceLastEventType", ["MuxCodeComputerHelper/Activity.swift"], true),
     ("AXUIElementCreateSystemWide", ["MuxCodeComputerHelper/AX.swift"], true),
     ("AXUIElementCopyElementAtPosition", ["MuxCodeComputerHelper/AX.swift"], true),
-    ("AXUIElementCopyAttributeValue", ["MuxCodeComputerHelper/AX.swift"], true),
+    ("AXUIElementCopyAttributeValue", ["MuxCodeComputerHelper/AX.swift", "MuxCodeComputerHelper/Menu.swift"], true),
+    ("AXUIElementCopyMultipleAttributeValues", ["MuxCodeComputerHelper/Menu.swift"], false),
+    // Phase C, menus: the one file that acts through Accessibility, on the one app main named, through its own menu bar
+    ("AXUIElementPerformAction", ["MuxCodeComputerHelper/Menu.swift"], true),
+    ("AXUIElementCreateApplication", ["MuxCodeComputerHelper/Menu.swift"], true),
+    ("kAXMenuBarAttribute", ["MuxCodeComputerHelper/Menu.swift"], true),
+    ("kAXPressAction", ["MuxCodeComputerHelper/Menu.swift"], true),
+    ("kAXCancelAction", ["MuxCodeComputerHelper/Menu.swift"], true),
   ]
 
   func sources() throws -> [(path: String, text: String)] {
@@ -144,16 +153,16 @@ final class SourceRulesTests: XCTestCase {
   func testInputPostsOnlyAfterThePreflightAndTheChecks() throws {
     let text = try file("MuxCodeComputerHelper/Input.swift")
     let preflight = try XCTUnwrap(text.range(of: "guard AXIsProcessTrusted() && CGPreflightPostEventAccess() else {"))
-    let targets = try XCTUnwrap(text.range(of: "Targets.refusal(points: points, expect: expect, context: context, policy: policy)"))
+    let targets = try XCTUnwrap(text.range(of: "Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu:"))
     let owner = try XCTUnwrap(text.range(of: "Targeting.ownerRefusal(buttonsDown:"))
     let source = try XCTUnwrap(text.range(of: "CGEventSource(stateID: .privateState)"))
     XCTAssertLessThan(preflight.lowerBound, targets.lowerBound)
     XCTAssertLessThan(targets.lowerBound, owner.lowerBound)
     XCTAssertLessThan(owner.lowerBound, source.lowerBound)
     XCTAssertTrue(text.contains("source?.userData = InputEvents.tag"))
-    // Each check answers, and returns, before the next one.
+    // Each check answers, and returns, before the next one; a point inside an open menu is asked about the item there.
     XCTAssertTrue(text.contains("""
-            if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy) {
+            if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal) {
               return reply(.failure(failure), data)
             }
       """))
@@ -201,11 +210,22 @@ final class SourceRulesTests: XCTestCase {
   func testAXReadsOnlyWhatALabelNeeds() throws {
     let text = try file("MuxCodeComputerHelper/AX.swift")
     let attributes = Set(text.matches(of: /kAX[A-Za-z]+Attribute/).map { String($0.output) })
+    // A label: role, subrole, title, description; the focus; and, for a click inside an open menu, the parents and the menu bar's items.
     XCTAssertEqual(attributes, ["kAXRoleAttribute", "kAXSubroleAttribute", "kAXTitleAttribute", "kAXDescriptionAttribute",
-                                "kAXFocusedUIElementAttribute"])
+                                "kAXFocusedUIElementAttribute", "kAXParentAttribute", "kAXChildrenAttribute"])
+    XCTAssertFalse(text.contains("Action"), "AX.swift reads; only Menu.swift acts")
+    // The menu item under a point is the expected app's, or nothing (failing closed), and MenuRules decides.
+    XCTAssertTrue(text.contains("self.pid(of: start) == pid else { return .unreadable }"))
+    XCTAssertTrue(text.contains("return MenuRules.pointRefusal(chain: chain, menuBarIndex: menuBarIndex, underMenuBar: underMenuBar, refused: Menus.refusedKeys)"))
+    // A menu bar menu is known as one (its place then decides; one it can't place is refused).
+    let branch = try XCTUnwrap(text.range(of: "if role == kAXMenuBarItemRole {"))
+    let known = try XCTUnwrap(text.range(of: "underMenuBar = true"))
+    XCTAssertLessThan(branch.lowerBound, known.lowerBound)
+    XCTAssertEqual(text.components(separatedBy: "underMenuBar = true").count - 1, 1)
     XCTAssertTrue(text.contains("if pid == peerPid || pid == getpid() { return .success(nil) }"))
     XCTAssertTrue(text.contains("if Targets.owner(pid: pid, policy: policy).0.never != nil { return .success(nil) }"))
-    XCTAssertEqual(text.components(separatedBy: "guard AXIsProcessTrusted() else").count - 1, 2)
+    // Every read checks the preflight first: elementAt, focused, the menu item under a point.
+    XCTAssertEqual(text.components(separatedBy: "guard AXIsProcessTrusted() else").count - 1, 3)
   }
 
   /// Every listing and every capture leaves out a process inside a never-listed app's bundle (security review CC-SEC-1), and `apps`
@@ -237,6 +257,47 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(try file("MuxCodeComputerHelper/main.swift").contains("features: helperFeatures(build: build, captureTest: captureTest),"))
   }
 
+  /// Phase C, menus (the owner's decision of 2026-09-28): Menu.swift acts through Accessibility, and only so: the preflight, then the
+  /// target, then that pid's own menu bar, then MenuRules, then the one press — each returning; AXPress and AXCancel are its only
+  /// actions, a submenu is opened only for a choice, and it reads only what a menu item's title, state and submenu need.
+  func testMenusActOnlyAfterThePreflightTheTargetAndTheRules() throws {
+    let text = try file("MuxCodeComputerHelper/Menu.swift")
+    let preflight = try XCTUnwrap(text.range(of: "guard AXIsProcessTrusted() else { return (.failure(HelperFailure(.noAccessibility, noAccessibilityMessage)), nil) }"))
+    let target = try XCTUnwrap(text.range(of: "if let failure = Targets.menuTargetRefusal(expect: p.expect, context: context, policy: policy) { return (.failure(failure), nil) }"))
+    let app = try XCTUnwrap(text.range(of: "let app = AXUIElementCreateApplication(p.expect.pid)"))
+    let bar = try XCTUnwrap(text.range(of: "guard let bar = reader.child(app, kAXMenuBarAttribute) else {"))
+    let walk = try XCTUnwrap(text.range(of: "let walked = MenuRules.walk(path: p.path, action: p.action, refused: Menus.refusedKeys)"))
+    let refused = try XCTUnwrap(text.range(of: "case .failure(let stop):\n      reader.closeOpened()\n      return (.failure(stop.failure), stop.data)"))
+    let press = try XCTUnwrap(text.range(of: "let pressed = AXUIElementPerformAction(item, kAXPressAction as CFString)"))
+    for (a, b) in [(preflight, target), (target, app), (app, bar), (bar, walk), (walk, refused), (refused, press)] {
+      XCTAssertLessThan(a.lowerBound, b.lowerBound)
+    }
+    XCTAssertTrue(text.contains("if p.action == .list { return (.success(MenuRules.listJSON(walk)), nil) }"))
+    // Its only actions, three calls: the press, opening an empty submenu (a choice only), closing what it opened.
+    XCTAssertEqual(Set(text.matches(of: /kAX[A-Za-z]+Action/).map { String($0.output) }), ["kAXPressAction", "kAXCancelAction"])
+    XCTAssertEqual(text.components(separatedBy: "AXUIElementPerformAction(").count - 1, 3)
+    XCTAssertTrue(text.contains("if items.isEmpty && p.action == .choose, let filled = reader.open(item) {"))
+    XCTAssertEqual(text.components(separatedBy: "reader.open(").count - 1, 1)
+    XCTAssertFalse(text.contains("\"AX"), "no action or attribute spelled as a string")
+    let attributes = Set(text.matches(of: /kAX[A-Za-z]+Attribute/).map { String($0.output) })
+    XCTAssertEqual(attributes, ["kAXMenuBarAttribute", "kAXChildrenAttribute", "kAXRoleAttribute", "kAXTitleAttribute", "kAXEnabledAttribute",
+                                "kAXMenuItemMarkCharAttribute"])
+    // Every element gets the half-second messaging timeout before it is asked anything; the watchdog and a stop end the walk.
+    XCTAssertTrue(text.contains("guard live() else { return nil }\n    AXUIElementSetMessagingTimeout(element, AX.messagingTimeout)"))
+    XCTAssertTrue(text.contains("} else if ProcessInfo.processInfo.systemUptime > deadline {"))
+    // A pointer click inside a menu the target has open asks about the item there before anything is posted (Targets.swift).
+    let targets = try file("MuxCodeComputerHelper/Targets.swift")
+    XCTAssertTrue(targets.contains("""
+            if let window = hit.window, Targeting.isPopUpMenu(window), let refusal = menuItem(point, window.pid) {
+              return (refusal.failure, ["hit": Targeting.json(hit, owner: owner, name: name, context: context)])
+            }
+      """))
+    // The server hands it the two methods, and a stop, a disconnect and the dead-man switch cancel it.
+    let server = try file("MuxCodeComputerHelper/Server.swift")
+    XCTAssertTrue(server.contains("menus.perform(menu, context: targetContext(connection), policy: policy) { result, data in"))
+    XCTAssertEqual(server.components(separatedBy: "menus.cancel()").count - 1, 3)
+  }
+
   /// The dead-man switch: a disconnect, a `stop`, or 6 s without a request stop the input and the owner watch.
   func testTheDeadManSwitchLetsGoOfTheInputAndTheTap() throws {
     let server = try file("MuxCodeComputerHelper/Server.swift")
@@ -244,11 +305,14 @@ final class SourceRulesTests: XCTestCase {
     let releaseBody = String(server[release.lowerBound...].prefix(400))
     XCTAssertTrue(releaseBody.contains("input.cancel()"))
     XCTAssertTrue(releaseBody.contains("ownerWatch.stop()"))
+    XCTAssertTrue(releaseBody.contains("menus.cancel()"))
     let stop = try XCTUnwrap(server.range(of: "case \"stop\":"))
     XCTAssertTrue(String(server[stop.lowerBound...].prefix(300)).contains("input.cancel()"))
+    XCTAssertTrue(String(server[stop.lowerBound...].prefix(300)).contains("menus.cancel()"))
     let deadMan = try XCTUnwrap(server.range(of: "private func armDeadMan() {"))
     let deadManBody = String(server[deadMan.lowerBound...].prefix(900))
     XCTAssertTrue(deadManBody.contains("self.input.cancel()"))
+    XCTAssertTrue(deadManBody.contains("self.menus.cancel()"))
     XCTAssertTrue(deadManBody.contains("self.ownerWatch.stop()"))
     XCTAssertTrue(server.contains("static let deadManSeconds = 6.0"))
     // Every request re-arms it, so a second silence after a recovery stops an action again.

@@ -1,12 +1,15 @@
-// Accessibility reads (docs/ARCHITECTURE.md §5.21, Phase C). THE ONLY FILE THAT MAY READ ANOTHER APP'S ACCESSIBILITY ELEMENTS
-// (HelperCoreTests' source scan). It reads, and only reads: no attribute is ever set, no action performed, and no element's VALUE is
-// ever read (a field's value is what someone typed; AXRules).
+// Accessibility reads at a point or of the focus (docs/ARCHITECTURE.md §5.21, Phase C). With Menu.swift (an app's own menu bar), THE
+// ONLY FILES THAT MAY READ ANOTHER APP'S ACCESSIBILITY ELEMENTS (HelperCoreTests' source scan). This one reads, and only reads: no
+// attribute is ever set, no action performed, and no element's VALUE is ever read (a field's value is what someone typed; AXRules).
 //
 //   elementAt  the element under a point: its role, subrole and a short label (title or description, ≤ 60 characters) for main's
 //              action line, "click “Continue”". Nothing (null) for an element of MuxCode, of this helper, of a never-listed app, or —
 //              when main names the app it expects — of any other app. A password field gets no label.
 //   focused    the focused element's process and role, whether it is a secure (password) field, and whether secure input is on.
-// Both need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
+//   the menu item under a point, for a click inside a menu the target has open (Input.swift, through Targets.refusal): its title and
+//              those of the submenus holding it, up to the menu bar item it hangs from and that item's place — MenuRules refuses the
+//              Apple menu, Services and Quick Actions, and an item it can't read.
+// They need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
 // unresponsive app is given half a second (the messaging timeout), and the reads run on their own queue, never the server's.
 
 import AppKit
@@ -35,6 +38,51 @@ enum AX {
   private static func pid(of element: AXUIElement) -> pid_t? {
     var pid: pid_t = 0
     return AXUIElementGetPid(element, &pid) == .success && pid > 0 ? pid : nil
+  }
+
+  private static func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success, let value,
+          CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return unsafeDowncast(value, to: AXUIElement.self)
+  }
+
+  private static func children(_ element: AXUIElement) -> [AXUIElement] {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
+    return value as? [AXUIElement] ?? []
+  }
+
+  /// How far up from the item under a point the menu read goes (items and the submenus holding them).
+  static let maxMenuWalk = 24
+
+  /// A pointer click inside a menu `pid` has open (Targets.refusal, for a point on its pop-up menu window): the item under the point
+  /// and the submenus that hold it, read up to the menu bar item the menu hangs from, if any, and that item's place in the menu bar;
+  /// MenuRules.pointRefusal decides. Nothing readable there, or another process's element, is refused (failing closed).
+  static func menuItemRefusal(at point: CGPoint, pid: pid_t) -> MenuRefusal? {
+    guard AXIsProcessTrusted() else { return .unreadable }
+    var found: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(systemWide(), Float(point.x), Float(point.y), &found) == .success, let start = found,
+          self.pid(of: start) == pid else { return .unreadable }
+    var chain: [String] = []
+    var menuBarIndex: Int?
+    var underMenuBar = false
+    var current: AXUIElement? = start
+    for _ in 0..<maxMenuWalk {
+      guard let here = current else { break }
+      AXUIElementSetMessagingTimeout(here, messagingTimeout)
+      let role = string(here, kAXRoleAttribute)
+      if role == kAXMenuItemRole || role == kAXMenuBarItemRole { chain.append(string(here, kAXTitleAttribute) ?? "") }
+      if role == kAXMenuBarItemRole {
+        // A menu bar menu: its place decides (the first is the Apple menu); a place that can't be read is refused (MenuRules).
+        underMenuBar = true
+        if let bar = element(here, kAXParentAttribute) { menuBarIndex = children(bar).firstIndex { CFEqual($0, here) } }
+        break
+      }
+      if role == kAXMenuBarRole || role == kAXApplicationRole { break }
+      current = element(here, kAXParentAttribute)
+    }
+    return MenuRules.pointRefusal(chain: chain, menuBarIndex: menuBarIndex, underMenuBar: underMenuBar, refused: Menus.refusedKeys)
   }
 
   /// `elementAt`: `{pid, role, subrole?, label?}`, or nil.

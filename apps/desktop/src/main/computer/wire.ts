@@ -12,9 +12,10 @@
 // (tests/fixtures/fake-computer-helper.mjs) carries its own small codec; the integration test runs the real HelperClient against it.
 //
 // Coordinates are CoreGraphics global points (origin at the top-left of the main display). Phase A implements hello, ping, status
-// and quit; Phase B (view only) adds VIEW_FEATURES below; Phase C (click) adds CLICK_FEATURES; the rest of HelperMethods (keys, type,
-// activate) is the contract later phases fill in, and `hello.features` says which ones a helper has. The protocol stays 1: every
-// addition is a new method a helper lists in `features`, or a field an older reader ignores.
+// and quit; Phase B (view only) adds VIEW_FEATURES below; Phase C (click) adds CLICK_FEATURES, and MENU_FEATURES (the target app's own
+// menus, the owner's decision of 2026-09-28); the rest of HelperMethods (keys, type, activate) is the contract later phases fill in,
+// and `hello.features` says which ones a helper has. The protocol stays 1: every addition is a new method a helper lists in `features`,
+// or a field an older reader ignores.
 
 import type { FuseState, TccState } from '@shared/computer';
 
@@ -41,15 +42,22 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * Stable codes main maps to what the agent reads (messages.ts). Phase C's input refusals (`click`, `drag`, `scroll`), checked right
  * before anything is posted: `no_accessibility` (the helper doesn't hold Accessibility: main says the helper needs it), `off_display`,
  * `stop_bar` (on MuxCode's Stop pill or within 4 pt of it), `no_window` (only the desktop there), `muxcode` (MuxCode's or the helper's
- * own window, or MuxCode as the expected app), `covered` (another app's window on top: `e.data.hit` names it), `never_app` (the expected
- * app is never-listed), `stale` (a window the shot didn't show, or one that moved), `owner_active` (the owner is holding a mouse
- * button), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a release helper asked to
- * post input for a MuxCode whose Electron fuses it doesn't read as closed.
+ * own window, or MuxCode as the expected app), `menu_bar` (the menu bar strip: the menu bar, or anyone's status item on it — an app's
+ * menus are chosen with `menuChoose`), `covered` (another app's window on top: `e.data.hit` names it), `never_app` (the expected app is
+ * never-listed), `stale` (a window the shot didn't show, or one that moved), `apple_menu` / `services` / `menu_unreadable` (a point
+ * inside a menu the target has open: the Apple menu, Services or Quick Actions, or an item the helper can't read), `owner_active` (the
+ * owner is holding a mouse button), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a
+ * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed.
+ * The menu methods' refusals: `apple_menu` (the menu bar's first menu, whatever its title, or one called "Apple"), `services` (the
+ * Services submenu or anything in it, or Quick Actions), `not_found` (no such item, an item that opens no submenu, a choice of one that
+ * only opens a submenu, or a pid that isn't the app: `e.data.items` lists the titles there), `disabled` (greyed out: `e.data.items`),
+ * `timeout` (the app didn't answer within the helper's watchdog), `stopped`.
  */
 export type HelperErrorCode = 'bad_request' | 'unknown_method' | 'version' | 'busy' | 'not_authorized' | 'no_screen_recording'
   | 'no_accessibility' | 'never_app' | 'not_found' | 'no_window' | 'covered' | 'secure_input' | 'password_field'
   | 'system_combo' | 'not_front' | 'stopped' | 'timeout' | 'internal'
-  | 'stop_bar' | 'off_display' | 'stale' | 'muxcode' | 'owner_active';
+  | 'stop_bar' | 'off_display' | 'stale' | 'muxcode' | 'owner_active'
+  | 'apple_menu' | 'services' | 'disabled' | 'menu_bar' | 'menu_unreadable';
 
 export interface HelloResult {
   protocol: number;
@@ -101,6 +109,9 @@ export interface HelperHit {
   muxcode: boolean;
   never: string | null;
 }
+
+/** An item of an app's menu as `menuList` reads it: its title (≤ 60 characters: a label, never a value), and its state. */
+export interface HelperMenuItem { title: string; enabled: boolean; hasSubmenu: boolean; checked: boolean }
 
 /**
  * The owner's activity now (Phase C, `activity`, and the body of an `owner` event). The mouse from a listen-only MOUSE tap while the
@@ -171,6 +182,19 @@ export interface HelperMethods {
   drag: [{ from: Pt; to: Pt; expect: Expect }, Record<string, never>];
   /** Phase C, Accessibility: whole lines, clamped to ±15 each; positive `dy` scrolls down, positive `dx` right. */
   scroll: [Pt & { dx?: number; dy?: number; expect: Expect }, Record<string, never>];
+  /**
+   * Phase C, Accessibility (the owner's decision of 2026-09-28): the items of the menu at `path` in the expected app's OWN menu bar
+   * ([]: the menu bar's menus), never the Apple menu, a separator, Services or Quick Actions. Nothing is opened to list a menu (a menu
+   * an app fills only when it opens lists empty). `path` in the result: the app's own titles for the path.
+   */
+  menuList: [{ path: string[]; expect: Pick<Expect, 'pid' | 'bundleId'> }, { path: string[]; items: HelperMenuItem[] }];
+  /**
+   * Phase C, Accessibility: presses the item at `path` (a menu, then items through any submenus; 2-8 titles) with AXPress — never a
+   * pointer event; an empty submenu on the way is opened with AXPress and closed with AXCancel if nothing is chosen. The same gate as
+   * `click` (Accessibility first; a release helper, a MuxCode whose fuses it reads closed). `confirmed: false`: the app took the press
+   * but did not answer in time (an item that opens a dialog).
+   */
+  menuChoose: [{ path: string[]; expect: Pick<Expect, 'pid' | 'bundleId'> }, { path: string[]; confirmed: boolean }];
   keys: [{ combos: { key: string; mods: Mod[] }[]; repeat: number; expect: Expect }, Record<string, never>];
   type: [{ text: string; expect: Expect }, { chars: number }];
   stop: [Record<string, never>, Record<string, never>];
@@ -214,7 +238,13 @@ export const CLICK_FEATURES: readonly HelperMethod[] = ['hitTest', 'elementAt', 
  * reads anything else of the request, and posts nothing; `status.accessibility` says so beforehand. Accessibility is not part of
  * setup: the owner grants it with `requestPermission {kind: 'accessibility'}` the first time a session needs to click.
  */
-export const ACCESSIBILITY_METHODS: readonly HelperMethod[] = ['elementAt', 'focused', 'click', 'drag', 'scroll'];
+export const ACCESSIBILITY_METHODS: readonly HelperMethod[] = ['elementAt', 'focused', 'click', 'drag', 'scroll', 'menuList', 'menuChoose'];
+
+/**
+ * The target app's own menus (Phase C; the owner's decision of 2026-09-28: "Let's allow the menu clicks please"). A helper without them
+ * still clicks; main offers no `menu` tool call on it. In the helper's order (HelperCore menuFeatures; MenuRulesTests pins them).
+ */
+export const MENU_FEATURES: readonly HelperMethod[] = ['menuList', 'menuChoose'];
 
 /** Main's per-request budgets (§5.21). Two timeouts in a row mark the helper unhealthy, and main restarts it. */
 export const HELPER_TIMEOUTS_MS = {
@@ -223,7 +253,8 @@ export const HELPER_TIMEOUTS_MS = {
   requestPermission: 60_000,
   default: 3_000,
 } as const;
-const INPUT_METHODS: ReadonlySet<string> = new Set(['click', 'drag', 'scroll', 'keys', 'type', 'activate']);
+/** The helper gives a menu method MenuRules' 3 s watchdog; main waits the input budget. */
+const INPUT_METHODS: ReadonlySet<string> = new Set(['click', 'drag', 'scroll', 'keys', 'type', 'activate', 'menuList', 'menuChoose']);
 
 export function timeoutFor(method: string): number {
   if (method === 'screenshot' || method === 'patch' || method === 'captureDisplayForTest') return HELPER_TIMEOUTS_MS.screenshot;

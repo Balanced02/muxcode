@@ -503,3 +503,27 @@ public func patchRefusal(_ p: PatchParams, policy: Policy?, screenRecording: Boo
   if !screenRecording { return HelperFailure(.noScreenRecording, noScreenRecordingMessage) }
   return nil
 }
+
+/// `menuList` / `menuChoose` (Phase C, the owner's decision of 2026-09-28): a path of titles in the target app's own menu bar and the app
+/// main's guard resolved, `{path, expect: {pid, bundleId}}` (`expect.windows` is not read: a menu is named, not pointed at). A list takes
+/// 0...8 titles ([] is the menu bar); a choice 2...8 (a menu, then an item, through any submenus). Each title is 1...200 characters.
+public struct MenuParams: Equatable, Sendable {
+  public let action: MenuAction
+  public let path: [String]
+  public let expect: ExpectedTarget
+
+  public static func parse(_ p: [String: Any], action: MenuAction) -> Result<MenuParams, HelperFailure> {
+    let method = action == .list ? "menuList" : "menuChoose"
+    let least = action == .list ? 0 : 2
+    let message = "\(method) needs path, a list of \(least)-\(MenuRules.maxDepth) menu titles of 1-\(MenuRules.maxRequestTitle) characters."
+    guard let raw = p["path"] as? [Any], raw.count >= least, raw.count <= MenuRules.maxDepth else { return .failure(bad(message)) }
+    var path: [String] = []
+    for item in raw {
+      guard let title = item as? String, !MenuRules.fold(title).isEmpty, title.count <= MenuRules.maxRequestTitle else {
+        return .failure(bad(message))
+      }
+      path.append(title)
+    }
+    return ExpectParams.parse(p["expect"], method: method).map { MenuParams(action: action, path: path, expect: $0) }
+  }
+}

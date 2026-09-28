@@ -33,6 +33,40 @@ export const COMPUTER_TOOL_LEVEL: Readonly<Record<ComputerToolName, ComputerLeve
   click: 'click', double_click: 'click', drag: 'click', scroll: 'click', type_text: 'type', press_keys: 'type',
 };
 
+// ---------------------------------------------------------------------------------------------- an app's own menus (Phase C)
+
+/**
+ * What is never chosen in an app's menus (the owner's decision of 2026-09-28), besides the Apple menu (the menu bar's first menu, which
+ * only the helper can place; main refuses one called "Apple" too): the Services submenu and what is in it — a service hands the
+ * selection to another app (Script Editor's "Get Result of AppleScript" runs it) — in every language AppKit ships (its Services.loctable
+ * on macOS 27.0: 44 locales, these 31 strings; the helper adds whatever the running macOS holds besides), and Finder's Quick Actions
+ * (services made from Automator workflows and shortcuts), in every language FinderKit ships (35 strings). The helper's HelperCore
+ * MenuRules holds the same two lists; its MenuRulesTests pins them to these.
+ */
+export const MENU_SERVICES_TITLES: readonly string[] = [
+  'Services', 'Dienste', 'Dịch vụ', 'Layanan', 'Palvelut', 'Perkhidmatan', 'Serveis', 'Servicii', 'Servicios', 'Servisler', 'Servizi',
+  'Serviços', 'Služby', 'Storitve', 'Szolgáltatások', 'Tjenester', 'Tjänster', 'Usluge', 'Usługi', 'Voorzieningen', 'Υπηρεσίες',
+  'Служби', 'Службы', 'שירותים', 'خدمات', 'सेवाएँ', 'บริการ', 'サービス', '服务', '服務', '서비스',
+];
+export const MENU_QUICK_ACTIONS_TITLES: readonly string[] = [
+  'Quick Actions', 'Acciones rápidas', 'Accions ràpides', 'Actions rapides', 'Acțiuni rapide', 'Azioni rapide', 'Ações Rápidas',
+  'Ações rápidas', 'Brzi postupci', 'Gyorsműveletek', 'Hitra dejanja', 'Hurtige kommandoer', 'Hurtighandlinger', 'Hızlı Eylemler',
+  'Menú de acciones rápidas', 'Pikatoiminnot', 'Rychlé akce', 'Rýchle akcie', 'Schnellaktionen', 'Snabbåtgärder', 'Snelle taken',
+  'Szybkie czynności', 'Tindakan Cepat', 'Tác vụ nhanh', 'Γρήγορες ενέργειες', 'Быстрые действия', 'Швидкі дії', 'פעולות מהירות',
+  'الإجراءات السريعة', 'त्वरित क्रिया मेन्यू', 'การทำงานด่วน', 'クイックアクション', '快速動作', '快速操作', '빠른 동작',
+];
+/** How menu titles compare (the helper's MenuRules.key): whitespace folded, lowercased, "..." read as "…". */
+export function menuTitleKey(title: string): string {
+  return title.split(/\s+/u).filter(Boolean).join(' ').replace(/\.\.\./g, '…').toLowerCase();
+}
+const REFUSED_MENU_KEYS: ReadonlySet<string> = new Set([...MENU_SERVICES_TITLES, ...MENU_QUICK_ACTIONS_TITLES].map(menuTitleKey));
+/** Whether a menu title is the Services submenu or Quick Actions, in any language: never chosen, never listed. */
+export function isRefusedMenuTitle(title: string): boolean {
+  return REFUSED_MENU_KEYS.has(menuTitleKey(title));
+}
+/** A menu path as the rows and the answers write it: "File › Export as PDF…". */
+export const menuPathLabel = (path: readonly string[]): string => path.map((t) => t.split(/\s+/u).filter(Boolean).join(' ')).join(' › ');
+
 /**
  * An app is its bundle id AND its signer: Apple (a platform app, `teamId: null`), a team (verified against an Apple-issued certificate
  * by the helper), or neither — ad hoc, self-signed or unsigned code, named by its code directory hash (`cdhash`), which is all that

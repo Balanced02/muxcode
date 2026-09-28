@@ -21,12 +21,12 @@ final class ViewMethodsTests: XCTestCase {
     XCTAssertEqual(viewFeatures, try quoted(after: "export const VIEW_FEATURES: readonly HelperMethod[] = [", until: "];"))
     XCTAssertEqual(phaseBFeatures, ["ping", "quit", "status", "displays", "apps", "resolveApp", "icon", "windows", "watch", "unwatch",
                                     "setOverlays", "screenshot", "requestPermission", "keyWatch", "stop"])
-    // Phase C's methods follow Phase B's (ClickMethodsTests pins them to wire.ts CLICK_FEATURES).
-    XCTAssertEqual(helperFeatures(build: .release), phaseBFeatures + clickFeatures)
+    // Phase C's methods follow Phase B's (ClickMethodsTests and MenuRulesTests pin them to wire.ts CLICK_FEATURES and MENU_FEATURES).
+    XCTAssertEqual(helperFeatures(build: .release), phaseBFeatures + clickFeatures + menuFeatures)
     // The full-display capture only in a dev helper built for the check (security review CC-SEC-2), never in a release one.
-    XCTAssertEqual(helperFeatures(build: .dev), phaseBFeatures + clickFeatures)
-    XCTAssertEqual(helperFeatures(build: .dev, captureTest: true), phaseBFeatures + clickFeatures + ["captureDisplayForTest"])
-    XCTAssertEqual(helperFeatures(build: .release, captureTest: true), phaseBFeatures + clickFeatures)
+    XCTAssertEqual(helperFeatures(build: .dev), phaseBFeatures + clickFeatures + menuFeatures)
+    XCTAssertEqual(helperFeatures(build: .dev, captureTest: true), phaseBFeatures + clickFeatures + menuFeatures + ["captureDisplayForTest"])
+    XCTAssertEqual(helperFeatures(build: .release, captureTest: true), phaseBFeatures + clickFeatures + menuFeatures)
     for required in try quoted(after: "export const REQUIRED_FEATURES: readonly HelperMethod[] = [", until: "];") {
       XCTAssertTrue(phaseBFeatures.contains(required), required)
     }
@@ -64,7 +64,7 @@ final class ViewMethodsTests: XCTestCase {
     let features = helperFeatures(build: .dev, captureTest: true)
     let flagged = "environment ELECTRON_RUN_AS_NODE"
     XCTAssertEqual(grantMethods, ["screenshot", "requestPermission", "keyWatch", "captureDisplayForTest",
-                                  "patch", "elementAt", "focused", "click", "drag", "scroll"])
+                                  "patch", "elementAt", "focused", "click", "drag", "scroll", "menuList", "menuChoose"])
     for method in grantMethods {
       // With Accessibility (so the Accessibility methods get as far as the screen): refused for the flagged peer, allowed otherwise.
       let refusal = gate(method: method, helloDone: true, responsibleSelf: true, execScreen: flagged, features: features, accessibility: true)

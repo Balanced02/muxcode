@@ -46,6 +46,12 @@ public enum HelperErrorCode: String, Sendable, CaseIterable {
   case stale
   case muxcode
   case ownerActive = "owner_active"
+  // Phase C, menus (MenuRules.swift; the owner's decision of 2026-09-28): what is never chosen or clicked in an app's menus.
+  case appleMenu = "apple_menu"
+  case services
+  case disabled
+  case menuBar = "menu_bar"
+  case menuUnreadable = "menu_unreadable"
 }
 
 /// A refusal on its way to becoming an error response.

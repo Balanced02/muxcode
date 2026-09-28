@@ -22,8 +22,9 @@
 // {owner: true}` and its first `owner` event, and `hitTest` — the frontmost app's window at its own centre, a point on no display, and a
 // Stop pill set with setOverlays. It never calls patch. With --negative, and ONLY while the dev helper does not hold Accessibility
 // (status, a preflight), it sends click, drag, scroll, elementAt and focused, each aimed at a point on no display for an app that
-// isn't there, and expects `no_accessibility` for every one: the helper refuses before it reads the request, so nothing is made,
-// posted or prompted. If the dev helper does hold Accessibility, the probe sends none of them and says so.
+// isn't there, and menuList and menuChoose (an app's own menus, the owner's decision of 2026-09-28) for an app that isn't there, and
+// expects `no_accessibility` for every one: the helper refuses before it reads the request, so nothing is made, posted, pressed or
+// prompted. If the dev helper does hold Accessibility, the probe sends none of them and says so.
 
 import { execFileSync, spawn } from 'node:child_process';
 import path from 'node:path';
@@ -196,6 +197,8 @@ if (negative) {
       scroll: await answer(client.request('scroll', { ...nowhere, dy: 1, expect: nobody })),
       elementAt: await answer(client.request('elementAt', nowhere)),
       focused: await answer(client.request('focused', {})),
+      menuList: await answer(client.request('menuList', { path: [], expect: nobody })),
+      menuChoose: await answer(client.request('menuChoose', { path: ['File', 'Nothing'], expect: nobody })),
       postEvents: trust.postEvents ?? null,
     };
   } else {

@@ -5017,7 +5017,9 @@ apps/desktop/native/computer-helper/          SwiftPM package (swift-tools 6.0, 
                           Placement.swift (is this bundle inside another app's? then it refuses all work, TF 5.17); Phase C:
                           Targeting.swift (what a click at a point would reach, and whether the helper may send it), InputEvents.swift
                           (the steps of a click, drag or scroll and their tagged CGEvents: the ONLY file that constructs one, and it
-                          posts none), ActivityRules.swift (the owner tap's mask and rules, idle), AXRules.swift (an element's label)
+                          posts none), ActivityRules.swift (the owner tap's mask and rules, idle), AXRules.swift (an element's label),
+                          MenuRules.swift (an app's own menus: a path of titles resolved, the Apple menu, Services and Quick Actions
+                          refused, a point inside an open menu)
   Sources/CodeIdentity/   audit token of a socket peer (LOCAL_PEERTOKEN) -> SecCode -> requirement check / signing info; this process's own
   Sources/MuxCodeComputerHelper/   the app: main.swift, Server.swift (socket, one controller, idle exit, rebind, the method switch,
                           the dead-man switch), Peer.swift (who may connect), Permissions.swift (preflight; the ONLY permission
@@ -5025,12 +5027,15 @@ apps/desktop/native/computer-helper/          SwiftPM package (swift-tools 6.0, 
                           Displays.swift, Apps.swift, Windows.swift (CGWindowList, watch, overlays), Capture.swift (the ONLY
                           ScreenCaptureKit file: screenshots and the patch), ImageEncoding.swift, Keys.swift (the Stop key's keyboard
                           tap); Phase C: Targets.swift (what is at a point now), Input.swift (the ONLY file that posts an event),
-                          Activity.swift (the owner's listen-only MOUSE tap, the other event tap), AX.swift (the ONLY Accessibility reads)
+                          Activity.swift (the owner's listen-only MOUSE tap, the other event tap), AX.swift (Accessibility reads at a
+                          point and of the focus), Menu.swift (an app's own menu bar: with AX.swift the only Accessibility reads, and
+                          the ONLY Accessibility actions — AXPress and AXCancel)
   Sources/PeerCheck/      muxcode-peercheck: main's half of the mutual check (fd 3)
   Tests/HelperCoreTests/  `npm run test:helper`: codec, gate, requirements, screen, fuses, real audit tokens over real sockets, policy
                           (parity with gen-computer-policy.ts), geometry, the view methods' parameters, the source-rule scan; Phase C
                           (ClickMethodsTests): the gate's order, the input parameters, events built and read (never posted), their tag,
-                          the owner tap's rules, hit tests on fixture window lists, the label
+                          the owner tap's rules, hit tests on fixture window lists, the label; MenuRulesTests: the menu methods, paths
+                          on fixture menu trees, AppKit's own Services strings, a point inside an open menu, the menu bar strip
   Resources/Info.plist.template
 apps/desktop/src/main/computer/
   wire.ts                 schema v1 (below), the frame codec, per-method timeouts, REQUIRED_FEATURES, VIEW_FEATURES, CLICK_FEATURES,
@@ -5280,8 +5285,14 @@ the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper a
 (`owner` events), `requestPermission {kind: 'accessibility'}`, `status.postEvents` (CGPreflightPostEventAccess), and an optional
 `e.data` on an error (an input refusal's `{hit}`, what is at the point; HelperClient keeps it as `HelperRequestError.data`, and keeps a
 `null` result as `null`). The protocol stays 1: each addition is a method a helper lists in `features`, or a field an older reader
-ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`) are the ones a helper without Accessibility answers
-`no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`.
+ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`, `menuList`, `menuChoose`) are the ones a helper
+without Accessibility answers `no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`.
+**The menus add `MENU_FEATURES`** (the owner's decision of 2026-09-28): `menuList {path, expect: {pid, bundleId}}` → `{path, items:
+[{title, enabled, hasSubmenu, checked}]}` and `menuChoose {path, expect}` → `{path, confirmed}` ("Menus", below), both at the input
+budget (5 s; the helper's own watchdog is 3 s), and the codes `apple_menu`, `services`, `disabled`, `menu_bar` (a pointer click on the
+menu bar strip) and `menu_unreadable` (a pointer click inside an open menu on an item the helper can't read); a menu refusal's `e.data`
+is `{why: 'missing' | 'disabled' | 'noSubmenu' | 'isSubmenu', name, items, at}` (`at`: the app's titles before the refused step).
+A helper without them still clicks; only the `menu` tool is `HELPER_TOO_OLD` on it.
 
 **The helper's second line (Phase B).** Every capture passes one door that checks the Screen Recording **preflight** first: without the
 grant the answer is `no_screen_recording` and ScreenCaptureKit is never touched (it could raise the prompt itself). A request naming a
@@ -5333,7 +5344,10 @@ nothing here runs until main asks.
   `expect.pid` with `expect.bundleId` (`covered` otherwise — the refusal's `e.data.hit` names what is on top, and its never reason),
   and, with `expect.windows`, one of those windows where the shot saw it, ±0.5 pt (`stale`). MuxCode's overlays (click-through) and the
   pointer's own window (CGWindowList lists it at the cursor level, exactly where a click goes; TF 5.17 C-a) are skipped; every other
-  window counts, the menu bar and notifications included (failing closed), and a window on another Space is not on screen at all;
+  window counts, notifications included (failing closed), the **menu bar strip** — the menu bar (layer 24) and anyone's status items on
+  it (layer 25), the target's own too — is `menu_bar` (right after MuxCode's own, before `covered`: an app's menus are the menu methods'),
+  a menu the target has open (layer 101) is its own window like any other and its item is asked about through Accessibility ("Menus"),
+  and a window on another Space is not on screen at all;
   (4) a mouse button already down is the owner's (`owner_active`: the helper releases whatever it presses before an action ends); (5)
   only then the events: a private event source, every event tagged `eventSourceUserData = 0x4D55584343` ("MUXCC"), posted at the HID
   level — a move to the point, then press/release (clickState 1, and 2 for a double click, 100 ms apart); a drag presses at `from`,
@@ -5363,8 +5377,9 @@ nothing here runs until main asks.
   before the one posting function, each returning; `tapCreate` only in Keys.swift and Activity.swift (listen-only, the mouse mask,
   `AXIsProcessTrusted` before it); the Accessibility reads only in AX.swift (role, subrole, title, description, focus: no other
   attribute); `AXIsProcessTrustedWithOptions`, its prompt key and the Accessibility pane only in Permissions.swift, called once from
-  Server.swift's `requestPermission`; nowhere at all: `CGEventPost`/`postToPid` (Phase D), `CGWarpMouseCursorPosition`,
-  `AXUIElementPerformAction`, `AXUIElementSetAttributeValue`, `kAXValueAttribute`, `IOHID*`, `CGRequestPostEventAccess`,
+  Server.swift's `requestPermission`; `AXUIElementPerformAction` (AXPress and AXCancel only), `AXUIElementCreateApplication` and
+  `kAXMenuBarAttribute` only in Menu.swift ("Menus"); nowhere at all: `CGEventPost`/`postToPid` (Phase D), `CGWarpMouseCursorPosition`,
+  `AXUIElementSetAttributeValue`, `kAXValueAttribute`, `kAXExtrasMenuBarAttribute` (anyone's status items), `IOHID*`, `CGRequestPostEventAccess`,
   `CGRequestListenEventAccess`, activation and windows.
 
 **Main's HelperClient** (`start`, `stop`, `restart`, `request(m, p, {timeoutMs})`, `state()`; events `state` and `event`). Timeouts:
@@ -5634,7 +5649,11 @@ and the error codes against `wire.ts`, and the source-rule scan; Phase C's `Clic
 against `wire.ts`, the gate's order — Accessibility first, then the flagged peer, then a release helper's peer fuses —, the input
 parameters, a click's, a drag's and a scroll's events built and read, never posted, each tagged, the drag's interpolation, the owner
 tap's mouse-only mask and own-event rule, hit tests on fixture window lists — covered, MuxCode's own, the Stop pill and its margin, off
-every display, another Space, stale, the pointer skipped —, and the label). Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
+every display, another Space, stale, the pointer skipped —, and the label; `MenuRulesTests`: MENU_FEATURES and the codes against `wire.ts`,
+the refused titles against `@shared/computer`, AppKit's own Services strings on this Mac, the menu parameters and gate, paths on fixture
+menu trees — the Apple menu by place and by name, Services and Quick Actions in other languages, missing, disabled, separators,
+submenus, cut labels, where a refusal happened —, a point inside an open menu, the menu bar strip, the app a menu method names).
+Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
 `tests/unit/main/computer/*` (the guard's decision table — Phase C's rows: click readiness in its order, the fuse rule, the rate, the
 click level with grants, rules, bypass and a browser's ceiling, every `judgePoint` answer and a drag across apps —; `geometry.test.ts`:
 pixels to global points over Retina, fitted, cropped and negative-origin shots, and staleness; `hold.test.ts` with fake timers: idle,

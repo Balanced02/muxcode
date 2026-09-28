@@ -7,11 +7,12 @@
 // and quit; so does a helper inside another app's bundle, whose prompts macOS would show in that app's name (Placement.swift).
 // hello reports both (`responsibleSelf`, `standalone`) so main can say why. A peer the exec screen flagged (only a dev helper accepts one,
 // PeerRules.execScreenOutcome) gets no method that uses or asks for a grant (`grantMethods`); hello reports that too (`peerScreen`).
-// Phase C: a method that needs Accessibility (`accessibilityMethods`: reading an element, clicking, dragging, scrolling) is answered
-// `no_accessibility` whenever the helper does not hold it, read with the preflight — first, for every peer, before anything else about
-// the request is looked at, so an unpermitted helper never reaches the code that makes or posts an event. A release helper also
-// refuses the input methods to a MuxCode whose Electron fuses it does not read as closed (owner decision 3: click and type never run
-// while another program could pose as MuxCode); the dev Electron's are open by design, and the dev helper does not ask.
+// Phase C: a method that needs Accessibility (`accessibilityMethods`: reading an element, clicking, dragging, scrolling, reading or
+// choosing in an app's menus) is answered `no_accessibility` whenever the helper does not hold it, read with the preflight — first, for
+// every peer, before anything else about the request is looked at, so an unpermitted helper never reaches the code that makes or posts
+// an event or presses a menu item. A release helper also refuses the input methods (`menuChoose` among them) to a MuxCode whose Electron
+// fuses it does not read as closed (owner decision 3: click and type never run while another program could pose as MuxCode); the dev
+// Electron's are open by design, and the dev helper does not ask.
 
 import Foundation
 
@@ -35,8 +36,12 @@ public let phaseBFeatures = phaseAFeatures + viewFeatures
 /// wire.ts CLICK_FEATURES, in its order: what clicking needs (Phase C). WireTests pins the two lists together.
 public let clickFeatures = ["hitTest", "elementAt", "focused", "patch", "activity", "click", "drag", "scroll"]
 
+/// wire.ts MENU_FEATURES, in its order: the target app's own menus through Accessibility (Phase C; the owner's decision of 2026-09-28).
+/// WireTests pins the two lists together.
+public let menuFeatures = ["menuList", "menuChoose"]
+
 /// What a Phase C helper answers besides hello.
-public let phaseCFeatures = phaseBFeatures + clickFeatures
+public let phaseCFeatures = phaseBFeatures + clickFeatures + menuFeatures
 
 /// hello.features for this build. Only a dev helper built for the owner's content-protection check (`npm run helper:dev --
 /// --capture-test`, and only until the deadline sealed into it: CaptureTestOptIn) also has captureDisplayForTest — a capture of the
@@ -53,17 +58,19 @@ public func helperFeatures(build: Build, captureTest: Bool = false) -> [String] 
 /// state only (no event tap).
 public let grantMethods: Set<String> = [
   "screenshot", "requestPermission", "keyWatch", "captureDisplayForTest", "patch", "elementAt", "focused", "click", "drag", "scroll",
+  "menuList", "menuChoose",
 ]
 
 /// The methods that need Accessibility (Phase C): answered `no_accessibility`, before anything else about the request is read, while the
-/// helper does not hold it (preflight).
-public let accessibilityMethods: Set<String> = ["elementAt", "focused", "click", "drag", "scroll"]
+/// helper does not hold it (preflight). Reading an app's menus is one of them, and choosing an item.
+public let accessibilityMethods: Set<String> = ["elementAt", "focused", "click", "drag", "scroll", "menuList", "menuChoose"]
 
-/// The methods that post events (Input.swift).
-public let inputMethods: Set<String> = ["click", "drag", "scroll"]
+/// The methods that act on an app: they post events (Input.swift) or press a menu item (Menu.swift). A release helper does neither for
+/// a MuxCode whose fuses it does not read as closed.
+public let inputMethods: Set<String> = ["click", "drag", "scroll", "menuChoose"]
 
 public let noAccessibilityMessage =
-  "The helper doesn't have Accessibility permission, so it can't click, drag, scroll or read what is under the pointer."
+  "The helper doesn't have Accessibility permission, so it can't click, drag, scroll, use an app's menus or read what is under the pointer."
 
 public let fusesNotClosedMessage =
   "MuxCode's Electron fuses aren't closed, so another program could pose as MuxCode: the helper won't click or type for it."

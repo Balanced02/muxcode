@@ -27,9 +27,9 @@ final class ClickMethodsTests: XCTestCase {
 
   func testClickFeaturesMatchWireTs() throws {
     XCTAssertEqual(clickFeatures, try quoted(after: "export const CLICK_FEATURES: readonly HelperMethod[] = [", until: "];"))
-    XCTAssertEqual(phaseCFeatures, phaseBFeatures + clickFeatures)
-    XCTAssertEqual(Set(accessibilityMethods), ["elementAt", "focused", "click", "drag", "scroll"])
-    XCTAssertEqual(inputMethods, ["click", "drag", "scroll"])
+    XCTAssertEqual(phaseCFeatures, phaseBFeatures + clickFeatures + menuFeatures)
+    XCTAssertEqual(Set(accessibilityMethods), ["elementAt", "focused", "click", "drag", "scroll", "menuList", "menuChoose"])
+    XCTAssertEqual(inputMethods, ["click", "drag", "scroll", "menuChoose"])
     XCTAssertTrue(inputMethods.isSubset(of: accessibilityMethods))
     XCTAssertTrue(accessibilityMethods.isSubset(of: grantMethods))
     XCTAssertTrue(grantMethods.contains("patch"))   // Screen Recording
@@ -388,9 +388,10 @@ final class ClickMethodsTests: XCTestCase {
     let covered = refusal(CGPoint(x: 800, y: 300), [notes, preview], owner: owners)
     XCTAssertEqual(covered?.code, .covered)
     XCTAssertEqual(covered?.message, "com.apple.Notes is on top at (800, 300), not com.apple.Preview.")
-    // The menu bar, a notification, an invisible window of another process: all cover the point (failing closed).
-    let menuBar = WindowEntry(id: 9, pid: 150, layer: 24, frame: CGRect(x: 0, y: 0, width: 1512, height: 30))
-    XCTAssertEqual(refusal(CGPoint(x: 300, y: 10), [menuBar, WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 0, y: 0, width: 900, height: 640))],
+    // A notification, an invisible window of another process: they cover the point (failing closed). The menu bar strip is refused
+    // as itself (`menu_bar`, MenuRulesTests: the owner's decision of 2026-09-28 sends Claude to the menu method instead).
+    let banner = WindowEntry(id: 9, pid: 150, layer: 23, frame: CGRect(x: 1100, y: 40, width: 360, height: 80))
+    XCTAssertEqual(refusal(CGPoint(x: 1200, y: 60), [banner, WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 0, y: 0, width: 1512, height: 900))],
                            owner: owners, expect: ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview"))?.code, .covered)
     // A window of a never-listed app on top is "covered" (and the hit names its reason for main).
     let vault = WindowEntry(id: 400, pid: 777, layer: 3, frame: CGRect(x: 200, y: 150, width: 300, height: 300))

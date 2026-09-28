@@ -1,7 +1,8 @@
 // What is at a point right now, and whether the helper may act there (docs/ARCHITECTURE.md §5.21, Phase C). The live half of
 // HelperCore's Targeting: the window list as CGWindowList has it at this moment (Windows.entries, no grant), each owner's bundle id
 // from its running process, and the sealed policy's never list (its own id, or an app its bundle sits inside). `hitTest` answers with
-// it, and Input.swift runs `refusal` for every point of an action immediately before it posts anything.
+// it, Input.swift runs `refusal` for every point of an action immediately before it posts anything, and Menu.swift runs
+// `menuTargetRefusal` before it reads an app's menus.
 
 import AppKit
 import CoreGraphics
@@ -43,9 +44,12 @@ enum Targets {
   }
 
   /// Why the helper won't act at these points for the expected app, looking now: the app itself first (MuxCode, the helper, a
-  /// never-listed app), then each point in order against the window list as it is at this moment. With the refusal, what was found
-  /// at the point (`{hit}`, for main's message); nil when every point is the expected app's, as Claude's screenshot showed it.
-  static func refusal(points: [CGPoint], expect: ExpectedTarget, context: TargetContext, policy: Policy) -> (HelperFailure, [String: Any]?)? {
+  /// never-listed app), then each point in order against the window list as it is at this moment — and, for a point inside a menu the
+  /// target has open, `menuItem`'s verdict on the item there (AX.menuItemRefusal: never the Apple menu, never Services, never an item
+  /// it can't read). With the refusal, what was found at the point (`{hit}`, for main's message); nil when every point is the expected
+  /// app's, as Claude's screenshot showed it.
+  static func refusal(points: [CGPoint], expect: ExpectedTarget, context: TargetContext, policy: Policy,
+                      menu menuItem: (CGPoint, pid_t) -> MenuRefusal?) -> (HelperFailure, [String: Any]?)? {
     let expectNever = policy.neverReason(bundleId: expect.bundleId) ?? policy.enclosingReason(Apps.enclosing(pid: expect.pid))
     if let failure = Targeting.refusal(expect: expect, context: context, never: expectNever) { return (failure, nil) }
     let windows = Windows.entries()
@@ -55,7 +59,17 @@ enum Targets {
       if let failure = Targeting.refusal(at: point, hit: hit, owner: owner, expect: expect, context: context) {
         return (failure, ["hit": Targeting.json(hit, owner: owner, name: name, context: context)])
       }
+      if let window = hit.window, Targeting.isPopUpMenu(window), let refusal = menuItem(point, window.pid) {
+        return (refusal.failure, ["hit": Targeting.json(hit, owner: owner, name: name, context: context)])
+      }
     }
     return nil
+  }
+
+  /// A menu method's app (Menu.swift), as it runs now: Targeting.menuTargetRefusal over the process's own bundle id.
+  static func menuTargetRefusal(expect: ExpectedTarget, context: TargetContext, policy: Policy) -> HelperFailure? {
+    let expectNever = policy.neverReason(bundleId: expect.bundleId) ?? policy.enclosingReason(Apps.enclosing(pid: expect.pid))
+    let running = NSRunningApplication(processIdentifier: expect.pid).map { _ in owner(pid: expect.pid, policy: policy).0 }
+    return Targeting.menuTargetRefusal(expect: expect, context: context, never: expectNever, running: running)
   }
 }

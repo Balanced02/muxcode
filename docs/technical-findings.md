@@ -2218,6 +2218,7 @@ dev helper flags it and lends it none of its grants). ARCHITECTURE §5.21 "The h
 | C-b | The negative probe against the rebuilt dev helper, which holds no Accessibility (`status.accessibility` and `status.postEvents` `denied`, preflights). | `click`, `drag`, `scroll`, `elementAt` and `focused` — each aimed at a point on no display, for an app that isn't there — all answered **`no_accessibility`** [E]; no prompt appeared, and nothing on that path can raise one [E: SourceRulesTests]. The gate answers an Accessibility method before it reads the peer's standing or the request (so the flagged probe gets `no_accessibility`, not `not_authorized`), and Input.swift checks the preflights again before it makes any event [E: ClickMethodsTests, SourceRulesTests]. The probe sends these only while `status.accessibility` is `denied`. |
 | C-c | `hitTest`, `activity` and the owner watch with no grant (the probe). | `hitTest` at a point on no display: `offDisplay`; inside a Stop pill set with `setOverlays`: `stopBar` [E]. At nine points inside the frontmost window of the apps the helper may list: in one run all nine hits were a never-listed app's window lying over it (System Settings), which the read-only stack listing confirmed; in a later run, with nothing over it, all nine were that very window [E]. `activity` read the HID state (`source: 'hid'`: a flagged peer's owner watch makes no tap), and `watch {owner: true}` sent its first `owner` reading [E]. |
 | C-d | Events constructed in `swift test` (never posted). | A `.privateState` source's `CGEvent(mouseEventSource:…)` and `CGEvent(scrollWheelEvent2Source: units: .line…)` read back what was set on them: `eventSourceUserData` 0x4D55584343, `mouseEventClickState` 1 and 2, button number 2 for the middle button, the modifier flags, line deltas (wheel 1 = −dy, wheel 2 = −dx) and `scrollWheelEventIsContinuous` 0 [E: ClickMethodsTests]. |
+| C-e | An app's own menus (the owner's decision of 2026-09-28: "Let's allow the menu clicks please"), 2026-09-28, same machine, no grant, no prompt: AppKit's and FinderKit's own strings read with `plutil` (read-only, system frameworks), `npm run test:helper`, `npm run helper:dev`, then `npm run helper:probe -- --negative`. | AppKit's `Services.loctable` holds the key "Services" in **44 locales, 31 distinct strings** ("Services", "Dienste", "Servizi", "サービス", "服务", …) [E]; FinderKit's `LocalizableMerged.loctable` key `N270` is "Quick Actions" in **35 distinct strings** [E]. Both lists are built into the helper (HelperCore MenuRules) and main (`@shared/computer`), and the helper also reads AppKit's table at run time (`Menus.refusedKeys`) [E: MenuRulesTests reads this Mac's copy: nothing outside the built-in list]. The rebuilt dev helper lists `menuList` and `menuChoose` in `hello.features`, and — holding no Accessibility (`status.accessibility`/`postEvents` `denied`) — answers both **`no_accessibility`** for an app that isn't there [E]: the gate refuses before the request is read, so nothing is read, pressed or prompted [E: MenuRulesTests, SourceRulesTests]. The on-screen window list read again the same day by a throwaway read-only tool (no grant, no prompt) held, between layers 20 and 30, only **Window Server's menu bar at layer 24**, the display's width × 30 pt: the status items and menu extras on it (the clock, Control Center) were **not listed as windows of their own** [E] — they are drawn into that strip, so a pointer click there hits layer 24. Apps' own status items may still be windows at kCGStatusWindowLevel (25) on other set-ups [I: CGWindowLevel.h]; the hit test treats both layers as `menu_bar` [E: MenuRulesTests]. |
 
 **Phase C, to verify live** (each needs the owner to grant Accessibility to the helper — the only grant it asks for, from MuxCode's own
 button — and, for the dev helper, to take it away afterwards; plan §8.4 C1–C3, written out for the standalone helper and the compact
@@ -2242,6 +2243,28 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
 - `kill -9` of the helper during a held click or a drag: no button left down, main's `HELPER_RESTARTED`, nothing replayed, and the row
   reads "Not done: the computer helper restarted" (C3);
 - the release helper with the packaged, fuse-closed MuxCode: `status.fuses` `closed`, input accepted (and refused with the dev Electron).
+
+**An app's own menus, to verify live** (C-e; the same grant; checklist C4; everything below is covered against the fake helper by
+`menu.test.ts` and journey 27b, which press nothing):
+- `menuList` of TextEdit's menu bar lists its menus without the Apple menu, and File's items as the app shows them (titles, the check
+  mark, the submenus, disabled items); how many items a menu an app fills only when it opens (Open Recent, a Window menu) lists closed,
+  and whether the AXPress a choice uses to open such a menu returns while the app tracks it (a press that doesn't answer in time is
+  still followed by a look for the menu, so Menu.swift can AXCancel it; a menu it can't find again would stay open until Esc);
+- `menuChoose ["File", "New"]` in TextEdit: AXPress on an item of a closed menu performs it — for the frontmost app, and for an app in the
+  background (does it come forward? does its menu bar need to be the one shown?) [I: Cocoa performs the item's action];
+- whether AXEnabled of an item in a menu that was never opened is current (NSMenu validates items when a menu opens) [I];
+- an item that opens a dialog (File › Export as PDF…): whether AXPress returns at once or blocks until the 0.5 s messaging timeout
+  (`confirmed: false`), and that the dialog appears;
+- an unresponsive app held to the 0.5 s messaging timeout per element and the 3 s watchdog (`timeout`), the helper still answering pings;
+- the localized "Services" of the running language matched in a real app menu (a second language in System Settings › Language & Region);
+- a context menu from a right click: its window at the pop-up menu layer (101), owned by the app, in the next screenshot; a click on
+  "Copy" lands; a click on an item of its Services submenu, or on the Apple menu the owner opened, is refused; `AXUIElementCopyElementAtPosition`
+  over an open menu returns the item (not the menu) [I]; a context menu's root AXMenu has no menu item or menu bar item above it, and an
+  open menu bar menu's items reach their AXMenuBarItem through AXParent (a menu bar menu whose place can't be read is refused,
+  `menu_unreadable`, since it could be the Apple menu) [I]; who owns the window of a menu bar menu the owner opened (checklist C4.7);
+- inline service items at the top of a text context menu (e.g. "Search With Google") — not identifiable through Accessibility today, so
+  not refused: whether any attribute marks them [I];
+- a pointer click on the menu bar and on a status item: `menu_bar`, nothing posted.
 
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether

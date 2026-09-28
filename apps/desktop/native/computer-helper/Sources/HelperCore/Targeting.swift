@@ -9,8 +9,12 @@
 //   one of the shot's windows, or has moved or been resized since the shot (`stale`).
 // The overlay windows main names with setOverlays are click-through and skipped; so is the pointer itself, which CGWindowList lists as
 // a Window Server window at the cursor level, exactly where a click goes (measured on macOS 27.0, 2026-09-27). Every other window
-// counts, whatever its layer or transparency: the menu bar, a notification, an invisible window of another app all cover the point
-// (failing closed: a click the helper can't place is not sent). A window on another Space is not on screen, so it is not in the list.
+// counts, whatever its layer or transparency: a notification, an invisible window of another app cover the point (failing closed: a
+// click the helper can't place is not sent). A window on another Space is not on screen, so it is not in the list.
+// Menus (the owner's decision of 2026-09-28): the menu bar strip itself — the menu bar and the status items on it, whoever draws them,
+// the target's own included — is `menu_bar`: an app's menus are chosen by name through Accessibility (Menu.swift), never clicked there.
+// A menu the target has open (a context menu, at the pop-up menu layer) is the target's own window like any other, and Input.swift asks
+// MenuRules about the item under the point (never the Apple menu, never Services).
 //
 // Everything here is pure; the app reads the live window list and the owners' bundle ids (Windows.swift) and posts (Input.swift).
 
@@ -122,6 +126,18 @@ public enum Targeting {
   public static let stopBarMargin: CGFloat = 4
   /// How far a window may have moved or grown since the shot, in points, and still be the one Claude saw (rounding only).
   public static let frameTolerance: CGFloat = 0.5
+  /// kCGMainMenuWindowLevel (the menu bar, Window Server's: TF 5.17 C-a) and kCGStatusWindowLevel (status items and menu extras).
+  public static let menuBarLayers: Set<Int> = [24, 25]
+
+  /// Whether a window is the menu bar strip: the menu bar, or a status item or menu extra on it (anyone's).
+  public static func isMenuBarStrip(_ window: WindowEntry) -> Bool {
+    menuBarLayers.contains(window.layer)
+  }
+
+  /// Whether a window is a menu its owner has open (kCGPopUpMenuWindowLevel).
+  public static func isPopUpMenu(_ window: WindowEntry) -> Bool {
+    window.layer == MenuRules.popUpMenuLayer
+  }
 
   /// What a click at `point` would reach: off every display; inside the Stop pill (with its margin); else the frontmost on-screen window
   /// whose frame contains the point — skipping MuxCode's click-through overlays and the pointer's own window —; else nothing.
@@ -156,6 +172,19 @@ public enum Targeting {
     return nil
   }
 
+  /// The app a menu method names (Menu.swift), as the helper finds it running now: the expected app's own refusal first (MuxCode, the
+  /// helper, a never-listed id), then its pid must be a running app with that very bundle id (`running`: what the helper read of the
+  /// process), itself never MuxCode or never-listed.
+  public static func menuTargetRefusal(expect: ExpectedTarget, context: TargetContext, never: String?, running: OwnerInfo?) -> HelperFailure? {
+    if let failure = refusal(expect: expect, context: context, never: never) { return failure }
+    guard let running, let id = running.bundleId, id.lowercased() == expect.bundleId.lowercased() else {
+      return HelperFailure(.notFound, "No running app with pid \(expect.pid) is \(expect.bundleId).")
+    }
+    if running.never == muxcodeReason { return HelperFailure(.muxcode, "The helper never acts on MuxCode or on itself.") }
+    if let never = running.never { return HelperFailure(.neverApp, Policy.neverActMessage(bundleId: id, reason: never)) }
+    return nil
+  }
+
   /// Why the helper won't send an event to `point`, from what is there now; nil when the expected app's window, as the shot showed it,
   /// takes it. `owner` describes `hit.window`'s process.
   public static func refusal(at point: CGPoint, hit: Hit, owner: OwnerInfo?, expect: ExpectedTarget, context: TargetContext) -> HelperFailure? {
@@ -173,6 +202,9 @@ public enum Targeting {
     guard let window = hit.window else { return HelperFailure(.noWindow, "Nothing but the desktop is at \(at).") }
     if isMuxCode(window, owner: owner, context: context) {
       return HelperFailure(.muxcode, "MuxCode's own window is at \(at).")
+    }
+    if isMenuBarStrip(window) {
+      return HelperFailure(.menuBar, "\(at) is on the menu bar: an app's menus are chosen by name (menuChoose), never clicked there.")
     }
     let ownerId = owner?.bundleId ?? ""
     if window.pid != expect.pid || ownerId.lowercased() != expect.bundleId.lowercased() {
