@@ -76,6 +76,30 @@ describe('OverlayManager', () => {
     expect(layouts.at(-1)).toEqual({ windowIds: [100, 101], stopBar: null });
   });
 
+  it('the menu-bar item says what Claude is doing: ✱ Claude while it clicks, ⏸ Paused while an action waits for the owner, 👁 while it looks', () => {
+    const b = bindings([MAIN]);
+    // Pushes are coalesced (at most 20 a second): each update below is flushed before it is read.
+    let queued: (() => void) | undefined;
+    const m = new OverlayManager({ ui: b.ui, onStop: vi.fn(), setTimeout: (fn) => { queued = fn; return 1; }, clearTimeout: () => { queued = undefined; } });
+    const update = (input: OverlayInput) => {
+      m.update(input);
+      const fn = queued;
+      queued = undefined;
+      fn?.();
+    };
+    const controlling: OverlayInput = { ...VIEWING, phase: 'controlling', action: 'Clicking “Continue” in Preview', scope: { click: [{ bundleId: 'com.apple.Preview', name: 'Preview' }], type: [], see: [] } };
+    update(controlling);
+    expect([b.tray.title, b.tray.tooltip]).toEqual(['✱ Claude', 'Claude is using your Mac · Harbor report']);
+    update({ ...controlling, phase: 'paused', pausedFront: 'Notes', held: { at: { x: 570, y: 409.81 }, label: 'Held: click “Continue”' } });
+    expect([b.tray.title, b.tray.tooltip]).toEqual(['⏸ Paused', 'Claude is paused · Harbor report']);
+    expect(b.windows[0]!.views.at(-1)!.model).toMatchObject({ phase: 'paused', pausedFront: 'Notes', held: { at: { x: 570, y: 409.81 }, label: 'Held: click “Continue”' } });
+    update(controlling);
+    expect(b.tray.title).toBe('✱ Claude');
+    update(VIEWING);
+    expect(b.tray.title).toBe('👁 Claude');
+    expect(TRAY_TITLE).toEqual({ viewing: '👁 Claude', controlling: '✱ Claude', paused: '⏸ Paused', reconnecting: '✱ Claude' });
+  });
+
   it('the Stop pill is small and sits in the bottom-right corner of the target display’s work area, 16 pt in, clear of the Dock', () => {
     const bar = stopBarRect(SIDE, false);
     // The work area's right edge is 1512 + 1920, its bottom 25 + 1055: the pill's right and bottom edges are 16 pt inside them.

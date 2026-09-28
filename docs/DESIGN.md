@@ -1662,25 +1662,33 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   **Border** (unchanged): viewing a 3 px **dashed** line; else 6 px solid with an inset glow. **Tab** under the menu bar: one line, 22 tall,
   11/600 sentence case, radius 8 at the bottom, `elevated` with a 1 px ring of the frame colour (45 % viewing, 70 % otherwise; acting on a
   14 % frame-colour tint), its icon in `primary-text` / `warning-text`: viewing is **neutral**, an eye and "Claude can see Preview and
-  Calendar — screenshots only" (the app list truncates, "screenshots only" never does); else "Claude is controlling your Mac" / "Paused —
-  you're using your Mac" / "Reconnecting to the helper…". No key chip: how to stop is the pill's. **Outlines** 3 px outside each window
+  Calendar — screenshots only" (the app list truncates, "screenshots only" never does); else "Claude is controlling your Mac" / a pause and
+  "Paused — you're using the Mac" / "Reconnecting to the helper…". No key chip: how to stop is the pill's. **Outlines** 3 px outside each window
   Claude may use, lighter: See a 1.5 px dashed line (80 % viewing, 55 % otherwise) and a 20-tall 10.5/600 `elevated` tag "Claude can see
-  this" ("… · screenshots only" while viewing); Click / Type 2 px solid at 85 %, "Claude can click here" / "Claude can type here"; a held
-  target a 44 px dashed `warning` ring. **Stop pill** (one display; `stopPillRect`): in the **bottom-right corner of the work area**, 16
+  this" ("… · screenshots only" while viewing); Click / Type 2 px solid at 85 %, "Claude can click here" / "Claude can type here".
+  **Paused** (an action held while the owner uses the Mac: the border, tab, outlines and pill mark turn `warning`): **the held target** is
+  small and never in the way — a **20 px** dashed `warning` ring (a 14 % wash, a 4 px dot at the exact point; the owner's limit is 24) and,
+  6 px beside it, a one-line label 20 tall, 11/600 on `elevated` with a `warning-border` ring, a clock and "Held: click" → "Held: click
+  “Continue”" once the helper reads the element (≤ 240 wide, truncating; to the left of the ring near the display's right edge); all of it
+  `pointer-events-none`, like everything but the pill. **Stop pill** (one display; `stopPillRect`): in the **bottom-right corner of the work area**, 16
   in from its right and bottom edges — never over the Dock or the menu bar — 32 tall, radius full, `elevated` 94 % with a backdrop blur,
-  the popover shadow, a 1 px border of 55 % frame colour: a 15 px ✱ in the frame's text colour, then a 24-tall `error` segment "■ Stop"
+  the popover shadow, a 1 px border of 55 % frame colour: a 15 px ✱ in the frame's text colour (a pause sign while paused), then a 24-tall `error` segment "■ Stop"
   12/700 (`on-primary`, light white) and the `esc esc` cap **only when double Esc works**. About 100 × 32 without the cap, 150 with it (main's
   rect bounds it: 112 / 176). All of it is one button, "Stop Claude" / "Stop Claude (Esc twice)", with the pointer cursor. **On hover** it
   opens up and to the left only into a small card (≤ 360 × 64, radius 16): the ✱ and what Claude is doing now 12/600 ("Clicking
-  “Continue” in Figma" / "Viewing Preview and Calendar" / "Paused: you're using Notes" / "Reconnecting to the helper…"; never
+  “Continue” in Figma" / "Viewing Preview and Calendar" / "Paused: you're using Notes" (else "… the Mac") / "Reconnecting to the helper…"; never
   "controlling" for a look) over the session's title 11 `text-3`, the Stop segment exactly where it was — its bottom-right corner never
   moves, so it stays under the pointer; it closes when the pointer leaves. (`dev:web`: `overlay.html?state=…&theme=light&esc=0&hover=1`.)
+  **The menu-bar item** says the same in its title: "✱ Claude" while Claude clicks, "⏸ Paused" while an action waits for the owner, "👁 Claude"
+  while it looks; its menu is "Stop Claude" and "Show session…".
 - **Where the code departs from the plan (§6):** the card's title follows the asked level (the plan always said "control"); "esc stops" is "esc
-  twice stops" / "stop with the button" (owner decision 4) and paused reads "you're using your Mac", not "you're typing"; the banner shows while
+  twice stops" / "stop with the button" (owner decision 4) and paused reads "you're using the Mac", not "you're typing"; the banner shows while
   viewing too; Terminal is an information row, "Stops at Click by default", not "Never" (decision 1), and finance apps carry a warning, not a
   never row (decision 2); the rule chip "Never · added by you" is the rule "Never", listed in the never card; setup's footnote shows the helper's
   size only when main reads one (`helper.bytes`; never for the test helper), and setup is done at step 2, once the helper holds Screen
-  Recording (the owner, 2026-09-27: the test screenshot is optional, still offered); tool rows have no "allowed · click", "(x, y)" or "refused" meta.
+  Recording (the owner, 2026-09-27: the test screenshot is optional, still offered); tool rows have no "allowed · click" or "refused" meta —
+  a click row's meta is where it acted, and a refusal says why in a line under it. The held target is a 20 px ring with its label beside it,
+  not the plan's 44 px ring with a label under it (the compact overlay).
   The plan's 820 × 84 Stop bar (a tile, headline, scope column and a 56-tall Stop) and its 30-tall uppercase tab with a key chip became the
   corner pill and the one-line tab above, at the owner's request after seeing it live (2026-09-27).
   The plan put the helper inside MuxCode ("removed with MuxCode"); a nested helper's prompt named MuxCode (TF 5.17, 2026-09-27), so it

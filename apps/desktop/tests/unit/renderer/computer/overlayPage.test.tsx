@@ -9,7 +9,7 @@ import path from 'node:path';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STOP_PILL, stopPillRect, type OverlayModel, type OverlayView } from '@shared/computer';
-import { OverlayPage, pillWhat } from '../../../../src/renderer/src/overlay/OverlayPage';
+import { HELD_LABEL, HELD_RING, OverlayPage, pillWhat } from '../../../../src/renderer/src/overlay/OverlayPage';
 import { mockOverlay } from '../../../../src/renderer/src/overlay/overlayMock';
 
 afterEach(cleanup);
@@ -133,9 +133,50 @@ describe('the overlay page', () => {
   it('paused: amber, the app the owner is using, and the held target', () => {
     page(view(model({ phase: 'paused', pausedFront: 'Notes', held: { at: { x: 1092, y: 664 }, label: 'Held: click “Continue”' } })), true);
     expect(screen.getByTestId('overlay-root').getAttribute('style')).toContain('--mux-warning');
-    expect(screen.getByTestId('overlay-tab').textContent).toBe('Paused — you’re using your Mac');
+    expect(screen.getByTestId('overlay-tab').textContent).toBe('Paused — you’re using the Mac');
     expect(screen.getByTestId('overlay-stop-what').textContent).toBe('Paused: you’re using Notes');
     expect(screen.getByTestId('overlay-held').textContent).toBe('Held: click “Continue”');
+  });
+
+  it('paused, compact: the held target is a ring of at most 24 px at the exact point, its label one line of at most 24 px beside it, all click-through', () => {
+    const held = { at: { x: 700, y: 400 }, label: 'Held: click “Continue”' };
+    page(view(model({ phase: 'paused', pausedFront: 'Notes', held })));
+    const ring = screen.getByTestId('overlay-held-ring');
+    expect(HELD_RING).toBeLessThanOrEqual(24);
+    expect([ring.style.width, ring.style.height]).toEqual([`${HELD_RING}px`, `${HELD_RING}px`]);
+    // Centred on the point.
+    expect([ring.style.left, ring.style.top]).toEqual([`${700 - HELD_RING / 2}px`, `${400 - HELD_RING / 2}px`]);
+    const label = screen.getByTestId('overlay-held-label');
+    expect(HELD_LABEL.h).toBeLessThanOrEqual(24);
+    expect(label.style.height).toBe(`${HELD_LABEL.h}px`);
+    expect(label.style.maxWidth).toBe(`${HELD_LABEL.maxW}px`);
+    // Beside the ring, never over the point: to its right.
+    expect(label.style.left).toBe(`${700 + HELD_RING / 2 + HELD_LABEL.gap}px`);
+    expect(label.style.right).toBe('');
+    expect(label.style.top).toBe(`${400 - HELD_LABEL.h / 2}px`);
+    // Nothing on it takes the pointer: the only element that does is still the pill.
+    expect(screen.getByTestId('overlay-held').className).toContain('pointer-events-none');
+    const takers = [...document.querySelectorAll<HTMLElement>('[class*="pointer-events-auto"]')];
+    expect(takers.map((el) => el.getAttribute('data-testid'))).toEqual(['overlay-stop']);
+    // The pill's mark is a pause sign while paused (✱ otherwise).
+    expect(screen.getByTestId('overlay-stop-mark').getAttribute('data-mark')).toBe('pause');
+    expect(screen.getByTestId('overlay-stop-mark').getAttribute('class')).toContain('lucide-pause');
+  });
+
+  it('paused near the right edge: the held label goes to the left of the ring, so it stays on the display', () => {
+    page(view(model({ phase: 'paused', held: { at: { x: 1400, y: 300 }, label: 'Held: drag' } })));
+    const label = screen.getByTestId('overlay-held-label');
+    expect(label.style.left).toBe('');
+    expect(label.style.right).toBe(`${1440 - (1400 - HELD_RING / 2 - HELD_LABEL.gap)}px`);
+  });
+
+  it('a held target on another display is not drawn on this one; the pill’s mark is ✱ when Claude acts', () => {
+    page(view(model({ phase: 'paused', held: { at: { x: 1700, y: 300 }, label: 'Held: click' } })));
+    expect(screen.queryByTestId('overlay-held')).toBeNull();
+    cleanup();
+    page(view(model({})));
+    expect(screen.getByTestId('overlay-stop-mark').getAttribute('data-mark')).toBe('asterisk');
+    expect(screen.getByTestId('overlay-stop-mark').getAttribute('class')).toContain('lucide-asterisk');
   });
 
   it('reconnecting: amber, and says the helper is coming back', () => {
@@ -151,7 +192,7 @@ describe('the overlay page', () => {
     expect(pillWhat({ ...m, action: undefined })).toBe('Claude is controlling your Mac');
     expect(pillWhat({ ...m, phase: 'viewing', scope: { ...m.scope, see: [chip('com.apple.Preview', 'Preview')] } })).toBe('Viewing Preview');
     expect(pillWhat({ ...m, phase: 'viewing', scope: { ...m.scope, see: [] } })).toBe('Taking screenshots');
-    expect(pillWhat({ ...m, phase: 'paused', pausedFront: undefined })).toBe('Paused: you’re using your Mac');
+    expect(pillWhat({ ...m, phase: 'paused', pausedFront: undefined })).toBe('Paused: you’re using the Mac');
     for (const see of [[], [chip('a', 'A')], [chip('a', 'A'), chip('b', 'B'), chip('c', 'C')]]) {
       expect(pillWhat({ ...m, phase: 'viewing', action: 'Clicking in Figma', scope: { ...m.scope, see } })).not.toMatch(/click|control/i);
     }

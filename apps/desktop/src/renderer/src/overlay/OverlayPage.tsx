@@ -7,8 +7,9 @@
 // the signal, and the rest is quiet: the pill is ✱ and Stop in the corner of the work area (it grows to the left on hover to say what
 // Claude is doing, its bottom-right corner fixed), and the tab is one small line.
 //
-// Four looks: controlling (clay, solid), paused (amber), viewing (a dashed clay border and a neutral tab: Claude can only see, so nothing
-// says "controlling"), and reconnecting (amber, while main restarts the helper).
+// Four looks: controlling (clay, solid), paused (amber: an action waits while the owner uses the Mac, its target a small ring of at most
+// 24 px with a one-line label, never in the way of a click), viewing (a dashed clay border and a neutral tab: Claude can only see, so
+// nothing says "controlling"), and reconnecting (amber, while main restarts the helper).
 
 import { Asterisk, Clock, Eye, Keyboard, MousePointerClick, Pause, RotateCw, Square } from 'lucide-react';
 import { useState, type CSSProperties } from 'react';
@@ -42,7 +43,8 @@ export function OverlayPage({ view, onStop, onPointer, hover }: OverlayPageProps
   const fc = frameColor(model.phase);
   const tabTop = Math.max(0, display.workArea.y - display.bounds.y);
   const windows = model.windows.filter((w) => onDisplay(w.frame, display));
-  const held = model.held && onDisplay({ x: model.held.at.x - 22, y: model.held.at.y - 22, w: 44, h: 44 }, display) ? model.held : undefined;
+  const held = model.held && onDisplay({ x: model.held.at.x - HELD_RING / 2, y: model.held.at.y - HELD_RING / 2, w: HELD_RING, h: HELD_RING }, display)
+    ? model.held : undefined;
   const bar = model.barDisplayId === display.id ? localRect(model.stopBar, display) : undefined;
 
   return (
@@ -55,7 +57,7 @@ export function OverlayPage({ view, onStop, onPointer, hover }: OverlayPageProps
       {windows.map((w, i) => (
         <WindowOutline key={`${w.app}-${i}`} frame={localRect(w.frame, display)} level={w.level} app={w.app} viewing={viewing} color={fc} />
       ))}
-      {held && <HeldRing at={{ x: held.at.x - display.bounds.x, y: held.at.y - display.bounds.y }} label={held.label} />}
+      {held && <HeldMarker at={{ x: held.at.x - display.bounds.x, y: held.at.y - display.bounds.y }} label={held.label} width={display.bounds.w} />}
 
       {/* The border is the signal (the owner: it "already gives me a notice"): unchanged by the compact overlay. */}
       <div
@@ -102,7 +104,7 @@ function Tab({ top, view }: { top: number; view: OverlayView }) {
         </span>
       ) : (
         <span className="truncate">
-          {model.phase === 'paused' ? 'Paused — you’re using your Mac' : model.phase === 'reconnecting' ? 'Reconnecting to the helper…' : 'Claude is controlling your Mac'}
+          {model.phase === 'paused' ? 'Paused — you’re using the Mac' : model.phase === 'reconnecting' ? 'Reconnecting to the helper…' : 'Claude is controlling your Mac'}
         </span>
       )}
     </div>
@@ -161,16 +163,38 @@ function WindowOutline({ frame, level, app, viewing, color }: {
   );
 }
 
-function HeldRing({ at, label }: { at: { x: number; y: number }; label: string }) {
+/** The held target's ring: 20 px across (the owner's limit for anything drawn at the target is 24). */
+export const HELD_RING = 20;
+/** The held label's height and widest extent: one small line beside the ring, never over it. */
+export const HELD_LABEL = { h: 20, maxW: 240, gap: 6 } as const;
+
+/**
+ * Where a held action will land, while it waits for the owner (paused): a 20 px dashed amber ring with a dot at the exact point, and a
+ * one-line label beside it ("Held: click “Continue”"), to the right — or to the left near the display's right edge — so nothing covers
+ * the point itself. All of it is click-through (the page is `pointer-events-none`; nothing here opts back in): the owner is using the
+ * Mac, so the marker must never catch a click.
+ */
+function HeldMarker({ at, label, width }: { at: { x: number; y: number }; label: string; width: number }) {
+  const left = at.x + HELD_RING / 2 + HELD_LABEL.gap + HELD_LABEL.maxW > width;
   return (
-    <div data-testid="overlay-held" aria-hidden>
-      <div className="absolute size-11 rounded-full border-2 border-dashed border-warning" style={{ left: at.x - 22, top: at.y - 22 }} />
-      <span
-        className="absolute inline-flex h-6 -translate-x-1/2 items-center gap-1.5 rounded-[7px] bg-elevated px-[9px] text-[11.5px] font-[650] whitespace-nowrap text-text shadow-[inset_0_0_0_1px_var(--mux-warning-border)]"
-        style={{ left: at.x, top: at.y + 34 }}
+    <div data-testid="overlay-held" aria-hidden className="pointer-events-none">
+      <div
+        data-testid="overlay-held-ring"
+        className="absolute flex items-center justify-center rounded-full border-2 border-dashed border-warning bg-[color-mix(in_srgb,var(--mux-warning)_14%,transparent)]"
+        style={{ left: at.x - HELD_RING / 2, top: at.y - HELD_RING / 2, width: HELD_RING, height: HELD_RING }}
       >
-        <Clock size={13} aria-hidden className="text-warning" />
-        {label}
+        <span className="size-1 rounded-full bg-warning" />
+      </div>
+      <span
+        data-testid="overlay-held-label"
+        className="absolute inline-flex items-center gap-1 truncate rounded-[6px] bg-elevated px-1.5 text-[11px] leading-none font-semibold whitespace-nowrap text-text shadow-[inset_0_0_0_1px_var(--mux-warning-border)]"
+        style={{
+          top: at.y - HELD_LABEL.h / 2, height: HELD_LABEL.h, maxWidth: HELD_LABEL.maxW,
+          ...(left ? { right: width - (at.x - HELD_RING / 2 - HELD_LABEL.gap) } : { left: at.x + HELD_RING / 2 + HELD_LABEL.gap }),
+        }}
+      >
+        <Clock size={11} aria-hidden className="shrink-0 text-warning" />
+        <span className="min-w-0 truncate">{label}</span>
       </span>
     </div>
   );
@@ -183,7 +207,7 @@ export function pillWhat(model: OverlayView['model']): string {
       const see = model.scope.see.map((a) => a.name);
       return see.length ? `Viewing ${appList(see)}` : 'Taking screenshots';
     }
-    case 'paused': return `Paused: you’re using ${model.pausedFront ?? 'your Mac'}`;
+    case 'paused': return `Paused: you’re using ${model.pausedFront ?? 'the Mac'}`;
     case 'reconnecting': return 'Reconnecting to the helper…';
     default: return model.action ?? 'Claude is controlling your Mac';
   }
@@ -203,7 +227,9 @@ function StopPill({ rect, view, onStop, onPointer, hover }: {
   const { model } = view;
   const [pointerOn, setPointerOn] = useState(false);
   const open = pointerOn || hover === true;
-  const mark = <Asterisk size={15} strokeWidth={2.6} aria-hidden className="shrink-0" style={{ color: 'var(--bft)' }} />;
+  // Paused, the pill's mark is a pause sign: Claude is waiting for the owner, not acting.
+  const Mark = model.phase === 'paused' ? Pause : Asterisk;
+  const mark = <Mark size={15} strokeWidth={2.6} aria-hidden data-testid="overlay-stop-mark" data-mark={Mark === Pause ? 'pause' : 'asterisk'} className="shrink-0" style={{ color: 'var(--bft)' }} />;
   return (
     <div data-testid="overlay-stop-bar" className="absolute" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
       <button
