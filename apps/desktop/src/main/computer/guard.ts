@@ -9,8 +9,8 @@
 //   2. mode      plan mode allows looking only
 //   3. lock      click and type need the one-session lock (viewing never holds it, owner decision 5)
 //   4. target    an input tool's point(s): read against the latest screenshot, the picture still standing, and what the helper finds on
-//                top there now — the target app is whoever owns that window, which must be one the screenshot showed, and never the
-//                menu bar strip (judgePoint); the menu tool's path: never the Apple menu, Services or Quick Actions (menuPathRefusal,
+//                top there now — the target app is whoever owns that window, which must be the one the screenshot showed in front
+//                at that point, and never the menu bar strip (judgePoint); the menu tool's path: never the Apple menu, Services or Quick Actions (menuPathRefusal,
 //                main's belt beside the helper's MenuRules, which also knows the Apple menu by its place)
 //   5. never     a never-listed app — or one inside a never-listed app's bundle — is refused at every mode, rule and grant, and no
 //                card is ever shown for it; so is an app with no Dock presence (a menu bar extra, an agent, a prompt host:
@@ -32,7 +32,7 @@ import type { PermissionMode } from '@shared/models';
 import { sameFrame, shotWindowAt, type ShotGeometry } from './geometry';
 import {
   APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
-  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever,
+  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from './messages';
 import type { HelperHit, Pt } from './wire';
@@ -158,9 +158,11 @@ export interface InputTarget { pid: number; bundleId: string; windowId: number }
 
 /**
  * Step 4 for one point: what the helper's hit test finds on top there NOW, read against the latest screenshot. The target app is whoever
- * owns that window — the tool's arguments never name an app — and the window must be one the picture showed, where it showed it. The
- * menu bar strip (MENU_BAR: an app's menus are the menu tool's), notifications and any other window without an app (the hit test counts
- * them, failing closed) are never a target.
+ * owns that window — the tool's arguments never name an app — and the window must be the one the picture showed in front at that point,
+ * where it showed it: a window of the picture that was behind another there and has been raised since (by Claude's own click, or the
+ * owner's) keeps its frame, but what the model saw at that pixel was the other one (STALE_ORDER; the picture's windows are front to
+ * back, the helper's capture orders them by CGWindowList). The menu bar strip (MENU_BAR: an app's menus are the menu tool's),
+ * notifications and any other window without an app (the hit test counts them, failing closed) are never a target.
  * `nameOf` names an app by bundle id for the model (the grants' names); the hit's own name is used for what covers the point.
  */
 export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, at: Pt, nameOf: (bundleId: string) => string | undefined):
@@ -186,6 +188,8 @@ export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, 
   const shown = shot.windows.find((s) => s.id === w.id);
   if (shown && same(shown.bundleId)) {
     if (!sameFrame(shown.frame, w.frame)) return notDone('STALE_SHOT', STALE_SHOT);
+    // Another of the picture's windows was in front here when it was taken: this one has been raised over it since.
+    if (seen && seen.id !== w.id) return notDone('STALE_SHOT', STALE_ORDER);
     return { ok: true, target: { pid: w.pid, bundleId, windowId: w.id } };
   }
   // A window the picture didn't show, of an app it did (a new window, a sheet, a menu): the picture is old.
@@ -210,13 +214,19 @@ export function menuPathRefusal(path: readonly string[]): GuardRefusal | undefin
   return undefined;
 }
 
-/** Step 4 for every point of a tool (a drag's two ends): each must pass, and all must be the same app's (the helper refuses the rest). */
+/**
+ * Step 4 for every point of a tool (a drag's two ends): each must pass, and all must be the same app's (the helper refuses the rest).
+ * `front`: the window the picture showed in front at each point, in order — the helper is told (`Expect.front`) and refuses the action
+ * when another window is in front there by the time it posts (`stale`).
+ */
 export function judgePoints(hits: readonly HelperHit[], shot: Pick<ShotGeometry, 'windows'>, at: readonly Pt[],
-  nameOf: (bundleId: string) => string | undefined): { ok: true; target: InputTarget } | GuardRefusal {
+  nameOf: (bundleId: string) => string | undefined): { ok: true; target: InputTarget; front: number[] } | GuardRefusal {
   let first: InputTarget | undefined;
+  const front: number[] = [];
   for (const [i, hit] of hits.entries()) {
     const judged = judgePoint(hit, shot, at[i]!, nameOf);
     if (!judged.ok) return judged;
+    front.push(judged.target.windowId);
     if (!first) first = judged.target;
     else if (judged.target.pid !== first.pid) {
       const name = (t: InputTarget) => nameOf(t.bundleId) ?? t.bundleId;
@@ -224,7 +234,7 @@ export function judgePoints(hits: readonly HelperHit[], shot: Pick<ShotGeometry,
     }
   }
   if (!first) return notDone('NOTHING_THERE', NOTHING_THERE);
-  return { ok: true, target: first };
+  return { ok: true, target: first, front };
 }
 
 // ---------------------------------------------------------------------------------------------- 5–7: an app

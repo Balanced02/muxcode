@@ -143,6 +143,7 @@ final class ClickMethodsTests: XCTestCase {
     XCTAssertEqual(d.count, 2)
     XCTAssertEqual(d.flags, [.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn])
     XCTAssertEqual(d.expect.windows, [ExpectedWindow(id: 201, frame: CGRect(x: 0, y: 0, width: 10, height: 10))])
+    XCTAssertNil(d.expect.front)
     for bad: [String: Any] in [
       ["y": 2, "expect": expect], ["x": "1", "y": 2, "expect": expect], ["x": 1, "y": 2], ["x": 1, "y": 2, "expect": ["pid": 7]],
       ["x": 1, "y": 2, "expect": ["pid": 0, "bundleId": "a.b"]], ["x": 1, "y": 2, "expect": ["pid": 1.5, "bundleId": "a.b"]],
@@ -153,6 +154,22 @@ final class ClickMethodsTests: XCTestCase {
       ["x": 1, "y": 2, "mods": "cmd", "expect": expect], ["x": true, "y": 2, "expect": expect],
     ] {
       XCTAssertEqual(code(ClickParams.parse(bad)), .badRequest, "\(bad)")
+    }
+  }
+
+  /// `expect.front`: the window the shot showed in front at each point, one per point; its length is held to the action's points.
+  func testTheWindowInFrontAtEachPointIsRead() throws {
+    let drag = try DragParams.parse(["from": ["x": 1, "y": 2], "to": ["x": 3, "y": 4],
+                                     "expect": ["pid": 4102, "bundleId": "com.apple.Preview", "front": [201, 210]]]).get()
+    XCTAssertEqual(drag.expect.front, [201, 210])
+    XCTAssertEqual(try Targeting.frontWindows(expect: drag.expect, points: 2).get(), [201, 210])
+    XCTAssertEqual(try Targeting.frontWindows(expect: ExpectedTarget(pid: 1, bundleId: "a.b"), points: 2).get(), [nil, nil])
+    if case .failure(let f) = Targeting.frontWindows(expect: drag.expect, points: 1) { XCTAssertEqual(f.code, .badRequest) } else { XCTFail("a front per point") }
+    if case .failure(let f) = Targeting.frontWindows(expect: ExpectedTarget(pid: 1, bundleId: "a.b", front: []), points: 1) {
+      XCTAssertEqual(f.code, .badRequest)
+    } else { XCTFail("an empty front leaves a point unchecked") }
+    for bad: Any in ["201", [-1], [1.5], ["201"], Array(repeating: 1, count: 9)] {
+      XCTAssertEqual(code(ClickParams.parse(["x": 1, "y": 2, "expect": ["pid": 7, "bundleId": "a.b", "front": bad]])), .badRequest, "\(bad)")
     }
   }
 
@@ -356,9 +373,27 @@ final class ClickMethodsTests: XCTestCase {
   let previewOwner = OwnerInfo(bundleId: "com.apple.Preview", never: nil)
   let notesOwner = OwnerInfo(bundleId: "com.apple.Notes", never: nil)
 
-  func refusal(_ point: CGPoint, _ windows: [WindowEntry], owner: (WindowEntry) -> OwnerInfo?, expect: ExpectedTarget? = nil) -> HelperFailure? {
+  func refusal(_ point: CGPoint, _ windows: [WindowEntry], owner: (WindowEntry) -> OwnerInfo?, expect: ExpectedTarget? = nil,
+               front: UInt32? = nil) -> HelperFailure? {
     let hit = Targeting.hit(point, windows: windows, context: context)
-    return Targeting.refusal(at: point, hit: hit, owner: hit.window.flatMap(owner), expect: expect ?? previewExpect, context: context)
+    return Targeting.refusal(at: point, hit: hit, owner: hit.window.flatMap(owner), expect: expect ?? previewExpect, context: context, front: front)
+  }
+
+  /// Two windows the shot showed, one in front of the other at the point; the one behind is raised since (by Claude's own click, or the
+  /// owner's): same frames, same app, but at that point Claude saw the other one. `stale`, before a single event exists.
+  func testAWindowRaisedOverTheOneTheShotShowedInFrontIsStale() {
+    let report = WindowEntry(id: 210, pid: 4102, layer: 0, frame: CGRect(x: 400, y: 150, width: 700, height: 500))
+    let expect = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview",
+                                windows: [preview, report].map { ExpectedWindow(id: $0.id, frame: $0.frame) })
+    let point = CGPoint(x: 500, y: 300)   // inside both
+    // As the shot showed it (Preview's 201 in front): the click goes.
+    XCTAssertNil(refusal(point, [preview, report], owner: owners, expect: expect, front: 201))
+    // 210 raised over it: refused, though both are the shot's windows where it saw them.
+    let raised = refusal(point, [report, preview], owner: owners, expect: expect, front: 201)
+    XCTAssertEqual(raised?.code, .stale)
+    XCTAssertEqual(raised?.message, "At (500, 300) another window is in front of the one Claude's screenshot showed there.")
+    // Without `front` (an older main) only membership and frames are checked, as before.
+    XCTAssertNil(refusal(point, [report, preview], owner: owners, expect: expect))
   }
 
   func owners(_ w: WindowEntry) -> OwnerInfo? {

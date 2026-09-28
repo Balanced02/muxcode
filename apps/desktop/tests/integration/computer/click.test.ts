@@ -16,7 +16,7 @@ import { ComputerService, type ComputerServiceOptions } from '../../../src/main/
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
   ACCESSIBILITY_PENDING_NOTE, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT,
-  OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
+  OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
   levelTooLow, outOfShot, scrolled, stopped,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
@@ -106,7 +106,8 @@ function ctx(o: { id?: string; account?: string; mode?: PermissionMode; answer?:
 }
 const textOf = (r: { content: { type: string; text?: string }[] }) => r.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
 const posted = (): LogLine[] => h.log().filter((l) => l.event === 'posted');
-const PREVIEW_EXPECT = { pid: 4102, bundleId: 'com.apple.Preview', windows: [{ id: 201, frame: PREVIEW_FRAME }] };
+/** What the helper is told to expect at a click on Preview: the app, the picture's windows of it, and the window in front at the point. */
+const PREVIEW_EXPECT = { pid: 4102, bundleId: 'com.apple.Preview', windows: [{ id: 201, frame: PREVIEW_FRAME }], front: [201] };
 
 /** Preview allowed to click, and a screenshot of it: what every click below is read against. */
 async function readyToClick(s: ComputerService, c: ComputerCallContext) {
@@ -176,7 +177,8 @@ describe('clicking, end to end', () => {
       { m: 'scroll', at: { x: 570, y: 409.81 }, dx: -3, dy: 0 },
       { m: 'drag', from: globalOf(150, 150), to: globalOf(1200, 900) },
     ]);
-    expect(posted().every((l) => JSON.stringify(l.expect) === JSON.stringify(PREVIEW_EXPECT))).toBe(true);
+    // Every action names the app and the picture's windows of it; the drag names the window in front at both of its ends.
+    expect(posted().map((l) => l.expect)).toEqual([PREVIEW_EXPECT, PREVIEW_EXPECT, PREVIEW_EXPECT, PREVIEW_EXPECT, { ...PREVIEW_EXPECT, front: [201, 201] }]);
     expect(s.sessionState('c1').actions).toBeGreaterThanOrEqual(7);
   });
 });
@@ -247,6 +249,44 @@ describe('refused before anything is sent', () => {
     expect(posted()).toEqual([]);
     h.setWorld(WORLD);
     expect(textOf(await s.call(c, 'click', px))).toMatch(/^Clicked in Preview\./);
+  });
+
+  it('a window of the picture raised since over the one it showed in front at the point: not a target there, nothing posted', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    await s.call(c, 'request_access', { app: 'Notes', level: 'click', reason: 'r' });
+    await s.call(c, 'screenshot', {});
+    // The shot of both: Preview in front of Notes where they overlap. (900, 300) is in both; the picture showed Preview there.
+    const both = { origin: { x: 112, y: 82 }, scale: 1372 / 1196 };
+    const px = { x: Math.round((900 - 112) * both.scale), y: Math.round((300 - 82) * both.scale) };
+    // Notes raised (the owner clicked it, or Claude did where only Notes was): no frame changed, and both apps may be clicked.
+    h.setWorld({ ...WORLD, windows: [WINDOWS[1]!, WINDOWS[0]!, ...WINDOWS.slice(2)] });
+    const r = await s.call(c, 'click', px);
+    expect([textOf(r), r.isError]).toEqual([STALE_ORDER, undefined]);
+    expect(h.requests('hitTest')).toHaveLength(1);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'refused', detail: `STALE_SHOT · click (${px.x}, ${px.y})` });
+    // Where the picture showed Notes alone, Notes is still the target.
+    const notesOnly = { x: Math.round((1200 - 112) * both.scale), y: Math.round((300 - 82) * both.scale) };
+    expect(textOf(await s.call(c, 'click', notesOnly))).toMatch(/^Clicked in Notes\./);
+    expect(posted().map((l) => l.expect?.front)).toEqual([[202]]);
+  });
+
+  it('two windows of one app swap places after main looked and before the helper posts: the helper refuses (expect.front)', async () => {
+    const second = { id: 210, bundleId: 'com.apple.Preview', frame: { x: 400, y: 150, w: 500, h: 400 }, displayId: 1, title: 'Notes.pdf' };
+    const world: FakeWorld = { ...WORLD, windows: [WINDOWS[0]!, second, ...WINDOWS.slice(1)], delay: { activity: 400 } };
+    h.setWorld(world);
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    const pending = s.call(c, 'click', { x: 686, y: 491 });   // (570, 409.81): in both of Preview's windows; the picture showed 201
+    await waitFor(() => h.requests('activity').length === 1, 'the owner rail to ask the helper');
+    h.setWorld({ ...world, windows: [second, WINDOWS[0]!, ...WINDOWS.slice(1)] });   // 210 raised: one grant covers both
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([STALE_SHOT, undefined]);
+    expect(h.requests('click').map((l) => (l.p?.expect as { front?: number[] }).front)).toEqual([[201]]);
+    expect(posted()).toEqual([]);
   });
 
   it("the Stop pill in the corner: never clicked, whatever is under it", async () => {

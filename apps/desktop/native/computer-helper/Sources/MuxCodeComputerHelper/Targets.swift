@@ -52,11 +52,16 @@ enum Targets {
                       menu menuItem: (CGPoint, pid_t) -> MenuRefusal?) -> (HelperFailure, [String: Any]?)? {
     let expectNever = policy.neverReason(bundleId: expect.bundleId) ?? policy.enclosingReason(Apps.enclosing(pid: expect.pid))
     if let failure = Targeting.refusal(expect: expect, context: context, never: expectNever) { return (failure, nil) }
+    let fronts: [UInt32?]
+    switch Targeting.frontWindows(expect: expect, points: points.count) {
+    case .failure(let failure): return (failure, nil)
+    case .success(let list): fronts = list
+    }
     let windows = Windows.entries()
-    for point in points {
+    for (point, front) in zip(points, fronts) {
       let hit = Targeting.hit(point, windows: windows, context: context)
       let (owner, name) = hit.window.map { owner(pid: $0.pid, policy: policy) } ?? (nil, nil)
-      if let failure = Targeting.refusal(at: point, hit: hit, owner: owner, expect: expect, context: context) {
+      if let failure = Targeting.refusal(at: point, hit: hit, owner: owner, expect: expect, context: context, front: front) {
         return (failure, ["hit": Targeting.json(hit, owner: owner, name: name, context: context)])
       }
       if let window = hit.window, Targeting.isPopUpMenu(window), let refusal = menuItem(point, window.pid) {

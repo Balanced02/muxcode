@@ -1145,10 +1145,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   /**
    * click, double_click, drag, scroll. In order, the first failure the answer, every outcome audited with the tool, the app and the
    * coordinates (never any text): at most INPUTS_PER_SECOND a second; the latest screenshot, the point(s) in it, and the picture still
-   * standing (every window it showed where it showed it); what the helper finds on top at each point now — the app that owns it is the
-   * target, and it must hold `click` (a grant, a rule, bypass mode); the one-session lock; the owner's rail (hold.ts: held while the owner
-   * uses the Mac, checked again before it goes); then the helper, told exactly which app and which of the shot's windows to expect, checks
-   * every point once more right before it posts. A restart of the helper while an action waited ends it: nothing is replayed.
+   * standing (every window it showed where it showed it); what the helper finds on top at each point now — the window the picture showed
+   * in front there (not one raised over it since), whose app is the target, and it must hold `click` (a grant, a rule, bypass mode); the
+   * one-session lock; the owner's rail (hold.ts: held while the owner uses the Mac, checked again before it goes); then the helper, told
+   * exactly which app, which of the shot's windows and which window in front at each point to expect, checks every point once more right
+   * before it posts. A restart of the helper while an action waited ends it: nothing is replayed.
    */
   private async input(ctx: ComputerCallContext, rec: SessionRec, p: InputArgs, signal: AbortSignal): Promise<McpToolResult> {
     const tool = p.tool;
@@ -1190,10 +1191,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (d.by === 'rule' || d.by === 'bypass') this.recordGrant(ctx, rec, app, d.level, d.by);
     if (!this.takeLock(rec, shot.displayId)) return refused({ code: 'LOCK_HELD', text: LOCK_HELD, isError: true }, app);
 
-    // The helper checks the point(s) again right before it posts: this app, and the windows of it the picture showed, where it saw them.
+    // The helper checks the point(s) again right before it posts: this app, the windows of it the picture showed, where it saw them, and
+    // at each point the very window the picture showed in front there (a window raised over it since is `stale`).
     const expect: Expect = {
       pid: owner.pid, bundleId: owner.bundleId,
       windows: shot.windows.filter((w) => lower(w.bundleId) === lower(owner.bundleId)).map((w) => ({ id: w.id, frame: { ...w.frame } })),
+      front: [...judged.front],
     };
     const verb = INPUT_VERB[tool];
     const epoch = this.helperEpoch;

@@ -111,6 +111,19 @@ public enum Geometry {
     return CapturePlan(rect: rect, sourceRect: source, fit: fit(sizePt: rect.size, displayScale: pointPixelScale, maxEdge: maxEdge))
   }
 
+  /// `items` front to back, in the order `frontToBack` (CGWindowList's own window numbers, which it lists front to back) lists their
+  /// windows. A screenshot's windows come from ScreenCaptureKit, whose order Apple does not document, and main reads the first of them
+  /// holding a point as what Claude saw there (a window raised over it since is refused): the order must be the screen's. An item whose
+  /// window the list doesn't have goes last, in the order it came (it is not on screen now, so the picture is already stale for main).
+  public static func frontToBack<T>(_ items: [T], id: (T) -> UInt32, order frontToBack: [UInt32]) -> [T] {
+    var rank: [UInt32: Int] = [:]
+    for (i, number) in frontToBack.enumerated() where rank[number] == nil { rank[number] = i }
+    return items.enumerated().sorted { a, b in
+      let ra = rank[id(a.element)] ?? Int.max, rb = rank[id(b.element)] ?? Int.max
+      return ra != rb ? ra < rb : a.offset < b.offset
+    }.map(\.element)
+  }
+
   /// {x, y, w, h}, the wire's Rect.
   public static func json(_ r: CGRect) -> [String: Any] {
     ["x": Double(r.origin.x), "y": Double(r.origin.y), "w": Double(r.width), "h": Double(r.height)]

@@ -28,9 +28,11 @@ export type Mod = 'cmd' | 'shift' | 'option' | 'ctrl' | 'fn';
 /**
  * The app main's guard resolved for an action; the helper checks it again against what is really under the point or focus, right
  * before it posts anything (Targeting.swift): the window on top must be this pid's, with this bundle id, and — when `windows` is given
- * (the latest screenshot's windows of this app) — one of them, where the shot saw it (±0.5 pt), else `stale`.
+ * (the latest screenshot's windows of this app) — one of them, where the shot saw it (±0.5 pt), else `stale`; and — when `front` is
+ * given: one window id per point of the action, in order (a click's or a scroll's one, a drag's from and to) — the very window the
+ * shot showed in front at that point, else `stale` (a window raised over it since). A `front` of another length is `bad_request`.
  */
-export type Expect = { pid: number; bundleId: string; windows?: { id: number; frame: Rect }[] };
+export type Expect = { pid: number; bundleId: string; windows?: { id: number; frame: Rect }[]; front?: number[] };
 /**
  * An app as a grant names it (@shared/computer AppRef): its bundle id AND its signer — Apple (`platform`), a team, or, for code that is
  * neither, its cdhash. `windows`, `watch` and `screenshot` take a list of these, and the helper counts a process only when its bundle
@@ -44,7 +46,8 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * `stop_bar` (on MuxCode's Stop pill or within 4 pt of it), `no_window` (only the desktop there), `muxcode` (MuxCode's or the helper's
  * own window, or MuxCode as the expected app), `menu_bar` (the menu bar strip: the menu bar, or anyone's status item on it — an app's
  * menus are chosen with `menuChoose`), `covered` (another app's window on top: `e.data.hit` names it), `never_app` (the expected app is
- * never-listed), `stale` (a window the shot didn't show, or one that moved), `apple_menu` / `services` / `menu_unreadable` (a point
+ * never-listed), `stale` (a window the shot didn't show, one that moved, or one other than `expect.front` names in front at the
+ * point), `apple_menu` / `services` / `menu_unreadable` (a point
  * inside a menu the target has open: the Apple menu, Services or Quick Actions, or an item the helper can't read), `owner_active` (the
  * owner is holding a mouse button), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a
  * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed.

@@ -727,6 +727,9 @@ export function computerNotice(resultText: string): string | undefined {
   const m = (re: RegExp) => re.exec(t);
   let x: RegExpExecArray | null;
   if (m(/^Not done: a window in your latest screenshot moved, resized or closed\./)) return 'Not done: a window moved or closed after Claude’s screenshot';
+  if (m(/^Not done: at that point another window has come in front of the one your latest screenshot showed there\./)) {
+    return 'Not done: another window came in front after Claude’s screenshot';
+  }
   if (m(/^Not done: at that point a notification or another system window is on top/)) return 'Not done: a notification or a system window was on top';
   // Before the owner's decision of 2026-09-28 the menu bar was refused with this answer too (older transcripts).
   if (m(/^Not done: at that point the menu bar or another system window is on top/)) return 'Not done: the menu bar or a system window was on top';

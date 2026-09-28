@@ -1244,7 +1244,7 @@ describe('ARCHITECTURE §5.21 computer control (Phases A, B and C: the helper, t
     expectTypeOf<HelperWire.HelperResponse>().toEqualTypeOf<
       { id: number; ok: true; r?: unknown } | { id: number; ok: false; e: { code: string; message: string; data?: Record<string, unknown> } }>();
     // Phase C: the input methods' target check and what a point holds.
-    expectTypeOf<HelperWire.Expect>().toEqualTypeOf<{ pid: number; bundleId: string; windows?: { id: number; frame: HelperWire.Rect }[] }>();
+    expectTypeOf<HelperWire.Expect>().toEqualTypeOf<{ pid: number; bundleId: string; windows?: { id: number; frame: HelperWire.Rect }[]; front?: number[] }>();
     expectTypeOf<HelperWire.HelperHit>().toEqualTypeOf<{ kind: 'window' | 'none' | 'stopBar' | 'offDisplay'; displayId: number | null;
       window: { id: number; pid: number; bundleId: string | null; name: string | null; frame: HelperWire.Rect; layer: number } | null;
       muxcode: boolean; never: string | null }>();

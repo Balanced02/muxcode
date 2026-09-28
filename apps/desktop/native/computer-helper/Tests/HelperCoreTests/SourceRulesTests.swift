@@ -230,6 +230,16 @@ final class SourceRulesTests: XCTestCase {
 
   /// Every listing and every capture leaves out a process inside a never-listed app's bundle (security review CC-SEC-1), and `apps`
   /// and `resolveApp` name the apps around each app for main.
+  /// A screenshot's windows go to main front to back as the screen stacks them (CGWindowList), never in ScreenCaptureKit's own order:
+  /// main refuses a click where the picture showed another window in front (the review's z-order finding).
+  func testAShotListsItsWindowsInTheScreensOrder() throws {
+    let text = try file("MuxCodeComputerHelper/Capture.swift")
+    XCTAssertTrue(text.contains("let windows = Geometry.frontToBack(listed, id: \\.id, order: Windows.entries().map(\\.id))"))
+    XCTAssertTrue(text.contains("reply(encode(image, p, plan: plan, windows: windows))"))
+    XCTAssertTrue(try file("MuxCodeComputerHelper/Targets.swift").contains(
+      "Targeting.refusal(at: point, hit: hit, owner: owner, expect: expect, context: context, front: front)"))
+  }
+
   func testListingsAndCapturesLeaveOutAppsInsideNeverListedApps() throws {
     XCTAssertTrue(try file("MuxCodeComputerHelper/Capture.swift").contains("&& policy.enclosingReason(Apps.enclosing(pid: app.processID)) == nil"))
     XCTAssertTrue(try file("MuxCodeComputerHelper/Windows.swift").contains("scope.policy?.enclosingReason(Apps.enclosing(pid: pid)) != nil"))

@@ -2,7 +2,7 @@
 // tools and their tests share one wording; the tests pin it. HelperClient uses HELPER_UNAVAILABLE and HELPER_RESTARTED; the guard and
 // the tools use the rest: looking (Phase B), clicking and an app's own menus (Phase C); the typing wording waits for Phase D.
 //
-// Errors are `isError: true`, except the "Not done:" family (HELD_CHANGED, STALE_SHOT, COVERED, OVER_STOP_BAR, OWNER_STILL_ACTIVE,
+// Errors are `isError: true`, except the "Not done:" family (HELD_CHANGED, STALE_SHOT, STALE_ORDER, COVERED, OVER_STOP_BAR, OWNER_STILL_ACTIVE,
 // NOT_FRONT, FOCUS_OTHER, and Phase C's OFF_DISPLAY, NOTHING_THERE, OWNER_PRESSING, DRAG_ACROSS, ACTION_CUT_SHORT, MENU_BAR, and the
 // menu tool's missing, disabled and submenu answers), which are normal results, as with the agent browser: the model was right to try,
 // and the screen changed under it. The Apple menu and Services are errors: they are never available, whatever changes.
@@ -26,6 +26,9 @@ export const LOCK_HELD = 'Another MuxCode session is using the computer right no
 export const PLAN_MODE = 'The session is in plan mode: screenshots are allowed, computer actions are not.';
 export const NO_SCREENSHOT = 'Take a screenshot first: coordinates are read against your latest screenshot.';
 export const STALE_SHOT = 'Not done: a window in your latest screenshot moved, resized or closed. Take a new screenshot and use its coordinates.';
+/** Phase C (STALE_SHOT's code): at the point, a window of the picture that was behind another there has been raised over it since. */
+export const STALE_ORDER =
+  'Not done: at that point another window has come in front of the one your latest screenshot showed there. Take a new screenshot and use its coordinates.';
 /** The Stop pill in the corner of the screen (and 4 pt around it): the one thing on screen Claude never clicks. */
 export const OVER_STOP_BAR = "Not done: that point is under MuxCode's Stop button in the corner of the screen. Scroll or pick another point, then take a new screenshot.";
 export const OWNER_STILL_ACTIVE = "Not done: the user has been using the Mac for 30 seconds. Try again later; don't retry in a tight loop.";

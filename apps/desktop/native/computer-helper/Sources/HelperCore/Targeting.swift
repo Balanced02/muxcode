@@ -6,7 +6,8 @@
 //   off every display (`off_display`), inside MuxCode's Stop pill or a few points around it (`stop_bar`), on nothing but the desktop
 //   (`no_window`), on a window of MuxCode or of this helper (`muxcode`), on another app's window (`covered`: the owner pid or its
 //   bundle id is not the expected app's), on a never-listed app's window (`never_app`), or on a window of the expected app that is not
-//   one of the shot's windows, or has moved or been resized since the shot (`stale`).
+//   one of the shot's windows, or has moved or been resized since the shot, or is not the window the shot showed in front at that point
+//   (`expect.front`: one of the shot's windows raised over another since, whose content Claude never saw there) (`stale`).
 // The overlay windows main names with setOverlays are click-through and skipped; so is the pointer itself, which CGWindowList lists as
 // a Window Server window at the cursor level, exactly where a click goes (measured on macOS 27.0, 2026-09-27). Every other window
 // counts, whatever its layer or transparency: a notification, an invisible window of another app cover the point (failing closed: a
@@ -90,11 +91,15 @@ public struct ExpectedTarget: Equatable, Sendable {
   public let bundleId: String
   /// The shot's windows of this app; nil when main named none (then only the owner is checked).
   public let windows: [ExpectedWindow]?
+  /// The window the shot showed in front at each point of the action, in order (a click's or a scroll's one, a drag's from and to);
+  /// nil when main named none.
+  public let front: [UInt32]?
 
-  public init(pid: Int32, bundleId: String, windows: [ExpectedWindow]? = nil) {
+  public init(pid: Int32, bundleId: String, windows: [ExpectedWindow]? = nil, front: [UInt32]? = nil) {
     self.pid = pid
     self.bundleId = bundleId
     self.windows = windows
+    self.front = front
   }
 }
 
@@ -185,9 +190,18 @@ public enum Targeting {
     return nil
   }
 
+  /// The window the shot showed in front at each of `points` points (`expect.front`), one per point; all nil when main named none. A
+  /// list of another length is a malformed request: a point with no window named would go unchecked.
+  public static func frontWindows(expect: ExpectedTarget, points: Int) -> Result<[UInt32?], HelperFailure> {
+    guard let front = expect.front else { return .success(Array(repeating: nil, count: points)) }
+    guard front.count == points else { return .failure(HelperFailure(.badRequest, "expect.front names one window per point of the action.")) }
+    return .success(front.map { Optional($0) })
+  }
+
   /// Why the helper won't send an event to `point`, from what is there now; nil when the expected app's window, as the shot showed it,
-  /// takes it. `owner` describes `hit.window`'s process.
-  public static func refusal(at point: CGPoint, hit: Hit, owner: OwnerInfo?, expect: ExpectedTarget, context: TargetContext) -> HelperFailure? {
+  /// takes it — with `front`, the very window the shot showed in front there. `owner` describes `hit.window`'s process.
+  public static func refusal(at point: CGPoint, hit: Hit, owner: OwnerInfo?, expect: ExpectedTarget, context: TargetContext,
+                             front: UInt32? = nil) -> HelperFailure? {
     let at = "(\(format(point.x)), \(format(point.y)))"
     switch hit.kind {
     case .offDisplay:
@@ -221,6 +235,10 @@ public enum Targeting {
       if !sameFrame(seen.frame, window.frame) {
         return HelperFailure(.stale, "The window at \(at) moved or changed size since the screenshot.")
       }
+    }
+    // One of the shot's windows raised over the one it showed in front here: its frame is the same, its content at this point is not.
+    if let front, window.id != front {
+      return HelperFailure(.stale, "At \(at) another window is in front of the one Claude's screenshot showed there.")
     }
     return nil
   }

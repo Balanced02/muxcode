@@ -357,13 +357,15 @@ public struct PointParams: Equatable, Sendable {
   }
 }
 
-/// wire.ts Expect: `{pid, bundleId, windows?: [{id, frame}]}` — the app main's guard resolved, checked again by the helper against what is
-/// really under the point right before it posts (Targeting).
+/// wire.ts Expect: `{pid, bundleId, windows?: [{id, frame}], front?: [id]}` — the app main's guard resolved, checked again by the helper
+/// against what is really under the point right before it posts (Targeting). `front`: the window the shot showed in front at each
+/// point of the action (Targeting.frontWindows holds its length to the action's points).
 public enum ExpectParams {
   public static let maxWindows = 64
+  public static let maxFront = 8
 
   public static func parse(_ value: Any?, method: String) -> Result<ExpectedTarget, HelperFailure> {
-    let message = "\(method) needs expect: {pid, bundleId, windows?: [{id, frame}]}."
+    let message = "\(method) needs expect: {pid, bundleId, windows?: [{id, frame}], front?: [id]}."
     guard let o = value as? [String: Any], let pid = jsonPid(o["pid"]), let bundleId = o["bundleId"] as? String, !bundleId.isEmpty,
           bundleId.count <= 255 else { return .failure(bad(message)) }
     var windows: [ExpectedWindow]?
@@ -376,7 +378,17 @@ public enum ExpectParams {
       }
       windows = out
     }
-    return .success(ExpectedTarget(pid: pid, bundleId: bundleId, windows: windows))
+    var front: [UInt32]?
+    if let raw = o["front"], !(raw is NSNull) {
+      guard let list = raw as? [Any], list.count <= maxFront else { return .failure(bad(message)) }
+      var out: [UInt32] = []
+      for item in list {
+        guard let id = jsonUInt32(item) else { return .failure(bad(message)) }
+        out.append(id)
+      }
+      front = out
+    }
+    return .success(ExpectedTarget(pid: pid, bundleId: bundleId, windows: windows, front: front))
   }
 }
 

@@ -6,7 +6,7 @@ import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, FUSES_OPEN, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, NOTHING_THERE,
-  NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_SHOT, SYSTEM_ON_TOP, clicked,
+  NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound,
@@ -18,6 +18,7 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(NO_SCREENSHOT).toBe('Take a screenshot first: coordinates are read against your latest screenshot.');
     expect(outOfShot(1400, 20, 1372, 983)).toBe('(1400, 20) is outside your latest screenshot (1372 × 983).');
     expect(STALE_SHOT).toBe('Not done: a window in your latest screenshot moved, resized or closed. Take a new screenshot and use its coordinates.');
+    expect(STALE_ORDER).toBe('Not done: at that point another window has come in front of the one your latest screenshot showed there. Take a new screenshot and use its coordinates.');
     expect(covered('TextEdit', 'Preview')).toBe('Not done: at that point TextEdit is on top of Preview. Pick a point you can see, or ask the user to bring Preview forward.');
     expect(covered('TextEdit')).toBe('Not done: at that point TextEdit is on top. Pick a point you can see, or ask the user to bring the app forward.');
     expect(SYSTEM_ON_TOP).toBe("Not done: at that point a notification or another system window is on top, which Claude can't click. Pick a point inside the app's window, or ask the user to do this part.");
@@ -91,6 +92,7 @@ describe('every answer a click can get reads in the owner’s words under its to
   it('each refusal, hold and stop maps to plain second-person words, never the words written for Claude', () => {
     const cases: [string, string][] = [
       [STALE_SHOT, 'Not done: a window moved or closed after Claude’s screenshot'],
+      [STALE_ORDER, 'Not done: another window came in front after Claude’s screenshot'],
       [covered('TextEdit', 'Preview'), 'Not done: TextEdit was on top of Preview'],
       [covered('MuxCode', 'Preview'), 'Not done: MuxCode was on top of Preview'],
       [covered('TextEdit'), 'Not done: TextEdit was on top'],

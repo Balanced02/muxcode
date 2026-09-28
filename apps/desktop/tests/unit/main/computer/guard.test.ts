@@ -11,7 +11,7 @@ import {
 } from '../../../../src/main/computer/guard';
 import {
   APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
-  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever,
+  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from '../../../../src/main/computer/messages';
 import type { HelperHit } from '../../../../src/main/computer/wire';
@@ -308,6 +308,12 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
       { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 }],
     ['a point the picture showed black (no allowed app there), another app on top', hit({ window: win(320, 'com.apple.TextEdit', 'TextEdit', { x: 0, y: 800, w: 400, h: 150 }, 4200) }),
       { x: 50, y: 900 }, { code: 'COVERED', text: covered('TextEdit'), isError: false }],
+    // Z-order (the review): where the picture showed Notes in front of Preview, Preview has been raised since — by Claude's own click on
+    // a part only it covered, or the owner's. No frame changed, both apps may be clicked, but the model never saw Preview at this pixel.
+    ['a window of the picture raised over the one it showed in front at the point', hit({ window: win(201, 'com.apple.Preview', 'Preview') }),
+      { x: 900, y: 300 }, { code: 'STALE_SHOT', text: STALE_ORDER, isError: false }],
+    ['where the picture showed it in front, that window takes it', hit({ window: win(202, 'com.apple.Notes', 'Notes', { x: 700, y: 200, w: 600, h: 500 }, 4103) }),
+      { x: 900, y: 300 }, { pid: 4103, bundleId: 'com.apple.Notes', windowId: 202 }],
   ];
   for (const [what, h, at, want] of rows) {
     it(what, () => {
@@ -316,6 +322,19 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
       else expect(got).toEqual({ ok: false, ...want });
     });
   }
+
+  it('two windows of one app swap places: one grant covers both, and the one behind in the picture is still not a target there', () => {
+    const report = { id: 210, bundleId: 'com.apple.Preview', frame: { x: 400, y: 150, w: 700, h: 500 } };
+    const shot = { windows: [SHOT.windows[1]!, report] };   // Preview's 201 in front of its 210
+    const at = { x: 500, y: 300 };                         // inside both
+    expect(judgePoint(hit({ window: win(201, 'com.apple.Preview', 'Preview') }), shot, at, nameOf))
+      .toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 } });
+    expect(judgePoint(hit({ window: win(210, 'com.apple.Preview', 'Preview', report.frame) }), shot, at, nameOf))
+      .toEqual({ ok: false, code: 'STALE_SHOT', text: STALE_ORDER, isError: false });
+    // Where only 210 was (the picture showed it in front there), it is the target.
+    expect(judgePoint(hit({ window: win(210, 'com.apple.Preview', 'Preview', report.frame) }), shot, { x: 1050, y: 600 }, nameOf))
+      .toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 210 } });
+  });
 
   it('a menu the target has open (the pop-up menu layer) is its window like any other, once the picture shows it', () => {
     const menu = { ...win(260, 'com.apple.Preview', 'Preview', { x: 250, y: 150, w: 220, h: 180 }), layer: 101 };
@@ -329,7 +348,9 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
   it('a drag starts and ends in one app; both ends are judged', () => {
     const preview = hit({ window: win(201, 'com.apple.Preview', 'Preview') });
     const notes = hit({ window: win(202, 'com.apple.Notes', 'Notes', { x: 700, y: 200, w: 600, h: 500 }, 4103) });
-    expect(judgePoints([preview, preview], SHOT, [AT, { x: 500, y: 600 }], nameOf)).toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 } });
+    // `front`: the window the picture showed in front at each point, for the helper's own check (Expect.front).
+    expect(judgePoints([preview, preview], SHOT, [AT, { x: 500, y: 600 }], nameOf))
+      .toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 }, front: [201, 201] });
     expect(judgePoints([preview, notes], SHOT, [AT, { x: 900, y: 300 }], nameOf))
       .toEqual({ ok: false, code: 'DRAG_ACROSS', text: dragAcross('Preview', 'Notes'), isError: false });
     expect(judgePoints([preview, hit({ kind: 'stopBar' })], SHOT, [AT, { x: 1400, y: 900 }], nameOf)).toMatchObject({ ok: false, code: 'OVER_STOP_BAR' });

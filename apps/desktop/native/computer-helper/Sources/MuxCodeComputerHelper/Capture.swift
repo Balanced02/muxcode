@@ -118,11 +118,14 @@ enum Capture {
     }
     let apps = admitted(content, p.scope, policy: policy, peerPid: peerPid)
     let pids = Set(apps.map(\.processID))
-    let windows: [ShotWindow] = content.windows.compactMap { window in
+    let listed: [ShotWindow] = content.windows.compactMap { window in
       guard let owner = window.owningApplication, pids.contains(owner.processID), window.isOnScreen,
             Geometry.isAppContentLayer(window.windowLayer), Geometry.intersection(window.frame, display.frame) != nil else { return nil }
       return ShotWindow(id: window.windowID, bundleId: owner.bundleIdentifier, frame: window.frame)
     }
+    // Front to back as the screen stacks them (CGWindowList's order; ScreenCaptureKit's is undocumented): main reads the first window
+    // holding a point as what Claude saw there, and refuses a click where another has been raised since.
+    let windows = Geometry.frontToBack(listed, id: \.id, order: Windows.entries().map(\.id))
     let filter = SCContentFilter(display: display, including: apps, exceptingWindows: [])
     filter.includeMenuBar = false
     let pointPixelScale = filter.pointPixelScale > 0 ? Double(filter.pointPixelScale) : Displays.nativeScale(display.displayID)

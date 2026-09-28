@@ -451,7 +451,7 @@ describe('pointer clicks and menus', () => {
     expect(textOf(await s.call(c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot 2 of Preview/);
     expect(textOf(await s.call(c, 'click', copy.px))).toBe(clicked('Preview', {}));
     expect(posted()).toEqual([expect.objectContaining({ m: 'click', at: copy.global,
-      expect: { ...PREVIEW, windows: [{ id: 260, frame: menu.frame }, { id: 201, frame: PREVIEW_FRAME }] } })]);
+      expect: { ...PREVIEW, windows: [{ id: 260, frame: menu.frame }, { id: 201, frame: PREVIEW_FRAME }], front: [260] } })]);
     const svc = await s.call(c, 'click', service.px);
     expect([textOf(svc), svc.isError]).toEqual([SERVICES_MENU, true]);
     const apple = pixelAt({ x: 450, y: 380 });

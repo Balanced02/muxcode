@@ -108,6 +108,19 @@ final class GeometryTests: XCTestCase {
     XCTAssertEqual([plan.fit.width, plan.fit.height], [1372, 772])
   }
 
+  /// A screenshot's windows are listed as the screen stacks them (CGWindowList, front to back), whatever order ScreenCaptureKit gave:
+  /// main reads the first one holding a point as what Claude saw there.
+  func testAShotsWindowsGoFrontToBackAsTheScreenStacksThem() {
+    struct W: Equatable { let id: UInt32; let name: String }
+    let fromCapture = [W(id: 201, name: "Preview"), W(id: 202, name: "Notes"), W(id: 210, name: "Preview 2"), W(id: 999, name: "gone")]
+    // The screen: Notes in front, then Preview's second window, then its first (other apps' windows between them don't matter).
+    let screen: [UInt32] = [5, 202, 77, 210, 201, 3]
+    XCTAssertEqual(Geometry.frontToBack(fromCapture, id: \.id, order: screen).map(\.id), [202, 210, 201, 999])
+    // A window the screen no longer lists goes last, in the order it came; nothing is dropped.
+    XCTAssertEqual(Geometry.frontToBack([W(id: 8, name: "a"), W(id: 9, name: "b"), W(id: 201, name: "c")], id: \.id, order: [201]).map(\.id), [201, 8, 9])
+    XCTAssertEqual(Geometry.frontToBack([W](), id: \.id, order: screen), [])
+  }
+
   func testRectJSON() {
     let json = Geometry.json(r(1, 2, 3, 4))
     XCTAssertEqual(json["x"] as? Double, 1)

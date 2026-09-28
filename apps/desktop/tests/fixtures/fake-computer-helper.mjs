@@ -41,7 +41,8 @@
 //   focused, click, drag and scroll then answer `no_accessibility` before anything else, and nothing is posted
 //   `windows` is front to back: the first on-screen window containing a point (overlays main named skipped) takes a click
 //   covered true | {bundleId, name?, pid?} (another app's window is on top at every point: `covered`, and e.data.hit names it)
-//   stale true (the window at every point moved 10 pt since the shot: `stale` when main sent expect.windows)
+//   stale true (the window at every point moved 10 pt since the shot: `stale` when main sent expect.windows); `expect.front` (one window
+//   id per point, as main sends it) must name the window on top at each point, else `stale` (a window raised over it since the shot)
 //   owner {active, mouseIdleMs?, keyIdleMs?, front?} (activity, and `owner` events while `watch {owner: true}` runs: the first reading
 //   and each change of active, polled every 100 ms)   ownerButton true (the owner holds a mouse button: input is `owner_active`)
 //   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)
@@ -279,7 +280,12 @@ function inputRefusal(w, points, expect) {
   const expectNever = neverOf(w, expect.bundleId);
   if (expectNever === 'muxcode') return ['muxcode', 'The helper never acts on MuxCode or on itself.'];
   if (expectNever) return ['never_app', `${expect.bundleId} is on MuxCode's never list (${expectNever}), so the helper won't act in it.`];
-  for (const pt of points) {
+  // expect.front: the window the shot showed in front at each point, one per point (Targeting.frontWindows).
+  const front = expect.front === undefined || expect.front === null ? null : expect.front;
+  if (front !== null && (!Array.isArray(front) || front.length !== points.length || !front.every((id) => Number.isInteger(id) && id >= 0))) {
+    return ['bad_request', 'expect.front names one window per point of the action.'];
+  }
+  for (const [i, pt] of points.entries()) {
     const hit = hitAt(w, pt);
     const at = `(${pt.x}, ${pt.y})`;
     const refuse = (code, message) => [code, message, { hit }];
@@ -298,6 +304,9 @@ function inputRefusal(w, points, expect) {
       const seen = expect.windows.find((x) => x.id === hit.window.id);
       if (!seen) return refuse('stale', `A window Claude's screenshot didn't show is at ${at}.`);
       if (!sameFrame(seen.frame, hit.window.frame)) return refuse('stale', `The window at ${at} moved or changed size since the screenshot.`);
+    }
+    if (front !== null && hit.window.id !== front[i]) {
+      return refuse('stale', `At ${at} another window is in front of the one Claude's screenshot showed there.`);
     }
     // A menu the target has open: the item there, as AX would read it (MenuRules.pointRefusal).
     if (hit.window.layer === 101) {
