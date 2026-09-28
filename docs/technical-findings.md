@@ -2219,22 +2219,28 @@ dev helper flags it and lends it none of its grants). ARCHITECTURE §5.21 "The h
 | C-c | `hitTest`, `activity` and the owner watch with no grant (the probe). | `hitTest` at a point on no display: `offDisplay`; inside a Stop pill set with `setOverlays`: `stopBar` [E]. At nine points inside the frontmost window of the apps the helper may list: in one run all nine hits were a never-listed app's window lying over it (System Settings), which the read-only stack listing confirmed; in a later run, with nothing over it, all nine were that very window [E]. `activity` read the HID state (`source: 'hid'`: a flagged peer's owner watch makes no tap), and `watch {owner: true}` sent its first `owner` reading [E]. |
 | C-d | Events constructed in `swift test` (never posted). | A `.privateState` source's `CGEvent(mouseEventSource:…)` and `CGEvent(scrollWheelEvent2Source: units: .line…)` read back what was set on them: `eventSourceUserData` 0x4D55584343, `mouseEventClickState` 1 and 2, button number 2 for the middle button, the modifier flags, line deltas (wheel 1 = −dy, wheel 2 = −dx) and `scrollWheelEventIsContinuous` 0 [E: ClickMethodsTests]. |
 
-**Phase C, to verify live** (each needs the owner to grant Accessibility to the dev helper — the only grant it asks for — and to take it
-away afterwards; plan §8.4 C1–C3):
+**Phase C, to verify live** (each needs the owner to grant Accessibility to the helper — the only grant it asks for, from MuxCode's own
+button — and, for the dev helper, to take it away afterwards; plan §8.4 C1–C3, written out for the standalone helper and the compact
+overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; everything below is covered against the fake helper by
+`click.test.ts` and journey 27, which post nothing):
 - whether the tag set on a posted event still reaches the helper's own listen-only tap, so its clicks are not counted as the owner's
   (C1) [I: `eventSourceUserData` survives within a process; across the HID tap is unmeasured];
 - whether `CGPreflightPostEventAccess` reads granted once Accessibility is (the helper requires both before it posts; `status.postEvents`
   shows it) [I];
 - whether events posted at the HID level reset the HID state's idle times and its button state — why the owner's mouse is timed by the
   tap, not the HID state, once the helper can post [I];
-- that the Accessibility prompt names the helper, and only the helper is listed under Accessibility (as B1 for Screen Recording);
+- that the Accessibility prompt names the helper, and only the helper is listed under Accessibility (as B1 for Screen Recording) — raised
+  from MuxCode's own "Grant Accessibility to the helper" (the card, Settings, setup), the one path that asks (C1);
+- that the paused overlay's held target (a 20 px ring and a one-line label, click-through) sits over the exact point on a Retina display,
+  and a click of the owner's on it reaches the app beneath, not the overlay (C1);
 - a click, a double click, a right click, a drag and a scroll in a scratch TextEdit document land where the hit test said, the pointer
   moved there; the scroll's direction (positive `dy` down) with natural scrolling on and off [I: wheel 1 positive is up];
 - refusals: a point under another app, on MuxCode's own window, on the Stop pill; `stale` after the window moved (C2);
 - `elementAt`'s label for a button, none for a password field; an unresponsive app held to the 0.5 s messaging timeout;
 - the listen-only tap with its gesture types (18, 29–31) created with Accessibility and no prompt; trackpad gestures counted as the owner's;
 - the patch's hash stable on an unchanged screen and changed by a moved window — whether ScreenCaptureKit's pixels repeat bit for bit [I];
-- `kill -9` of the helper during a held click or a drag: no button left down, main's `HELPER_RESTARTED`, nothing replayed (C3);
+- `kill -9` of the helper during a held click or a drag: no button left down, main's `HELPER_RESTARTED`, nothing replayed, and the row
+  reads "Not done: the computer helper restarted" (C3);
 - the release helper with the packaged, fuse-closed MuxCode: `status.fuses` `closed`, input accepted (and refused with the dev Electron).
 
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is

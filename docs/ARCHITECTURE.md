@@ -4983,7 +4983,7 @@ headless phone the owner can run — as the device, on an injectable clock where
 
 ---
 
-### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phases A, B (view only) and C (click; main's core and the helper)
+### 5.21 Computer control (`computer/*`, `@shared/computer`, the helper app) — Phases A, B (view only) and C (click: the helper, main and the renderer)
 
 **Phase A is the foundation** (the separate signed helper app that holds the macOS grants, the channel to it with mutual code-signature
 checks, the contracts, the build and signing, a fake helper). **Phase B is view only**: a session with computer control on may ask to
@@ -5504,6 +5504,23 @@ helper that clicks (an older one: `HELPER_CANT_CLICK`), audited, and main follow
 events — a change of Accessibility re-reads `postEvents` and asks for the Esc watch again (the double Esc needs it). No model call ever
 asks for a permission, and no phone reaches the channel. Setup never needs Accessibility; Settings keeps "MuxCode holds neither".
 
+**Clicking: the renderer's side (Phase C;** DESIGN §6.19). `lib/computer.ts` `AVAILABLE_LEVELS` is `['see', 'click']`, so a card offers
+Click whenever main put it in `options`, preselected when Claude asked for it ("Allow clicking"). **"Grant Accessibility to the helper"**
+(`components/computer/AccessibilityAction.tsx`) is the one button that sends `computer.requestPermission('accessibility')`, only on the
+owner's click: in the card (under the matrix, while Click is the level shown and `ComputerState.click` is `accessibility`), in the chip's
+popover (a session that may click), in Settings (the Accessibility cell — "Granted to the helper", "Not granted: Claude can look but not
+click", an older helper's sentence — and a full-width action row under it) and in setup's step 2 (an **optional** card: setup is done
+without it). `clickBlocker(state)` reads `ComputerState.click`; `helper` and `fuses` get their sentence and no button. The tool rows
+(`@shared/computer` `computerTarget` / `computerMeta` / `computerNotice`, through `@shared/transcript/tools`, so the phone says the same):
+a click row's target is the answer's own first words ("Clicked “Continue” in Preview", "Double-clicked in Finder", "Scrolled in Preview",
+"Dragged in Finder"), its meta where it acted (the pixel, "(x1, y1) → (x2, y2)", "down 3 lines"); an answer that was not done keeps
+what was tried, the meta "not done", and `toolErrorLine` gives why in the owner's words ("Not done: Notes was on top of Preview", "Not
+done: you were using the Mac, and the screen changed while the click waited", "Stopped by you (Esc)") — in the warning tone for a normal
+"Not done" result, the error tone for an error; `messages.test.ts` pins that every answer a click can get has such words. The overlay
+page's **paused** state (`OverlayPage.tsx`): the tab "Paused — you're using the Mac", the border, outlines and pill in `--warning`, the
+pill's mark a pause sign, and the held target a 20 px ring at the exact point with a 20-tall one-line label beside it ("Held: click
+“Continue”"), click-through like everything but the pill; the menu-bar item reads "⏸ Paused" (`overlay.ts` `TRAY_TITLE`).
+
 **Screenshots.** The apps this session may see (or the one named, which crops to it), on the display of the named app's frontmost window,
 else the display of the session's last shot, else the main display; `crop: 'apps'`, 1372 px, JPEG q80 stepping down to stay under 400 KB
 (the CLI's 512 KB cap, TF 5.14), at most two a second per session (`SCREENSHOT_RATE`). The caption reads "Screenshot N of <apps> on
@@ -5648,8 +5665,13 @@ host and end to end with the fake CLI's `computer` scenario), `tests/integration
 blob ref, what a phone may and may not do), and the protocol's policy/guard/projection tests. E2E (fake helper, hidden overlays):
 journeys 25 (setup, with the install step into the world's own ~/Applications: something squatting the path refused and left alone, the
 install, the helper's refusal, Screen Recording recorded by main as setup done with computer control still off, the optional test
-screenshot, then Remove — tccutil recorded for the helper's id, every service, then the stubbed Trash) and 26 (looking, the card, the
-overlay's DOM and window options, the never list, bypass, two accounts at once, Stop),
+screenshot, then Remove — tccutil recorded for the helper's id, every service, then the stubbed Trash), 26 (looking, the card, the
+overlay's DOM and window options, the never list, bypass, two accounts at once, Stop) and 27 (clicking: "Grant Accessibility to the helper"
+in Settings, setup — never required — and the card, asking for the helper only; click, double_click, scroll and drag at the exact global
+points of the screenshot's pixels in the fake's `posted` log; the rows; the controlling overlay; covered, MuxCode's window, a moved window
+and the Stop pill, each with nothing posted; a click held while the owner uses the Mac — the paused overlay and its ≤ 24 px target — going
+when they stop, and not done with a new screenshot when the screen changed; Esc twice and the overlay's Stop pill ending a hold;
+`MUXCODE_E2E_SAMPLES=<dir>` copies its named shots there),
 and journey 22's second case, which shows the overlays for real (`MUXCODE_COMPUTER_OVERLAY=show`) and checks `lsappinfo front` never
 names MuxCode through viewing and a click on the Stop pill — and that the pill really sits in the bottom-right corner of its display's
 work area, 16 pt in, 32 tall, inside the rect main sent the helper (`setOverlays`). `npm run helper:probe [-- --negative]` runs main's HelperClient as the dev Electron against the real dev helper,
@@ -6167,8 +6189,12 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
 - **Computer control (renderer-session / renderer-home; `state/computerStore`, `lib/computer`; §5.21 · DESIGN §6.19).**
   - `state/computerStore.ts`: `state` (`computer.getState()` at bootstrap, then each `computer.state` event, which wins over an older answer), `busy`,
     `startHelper` / `restartHelper` / `requestPermission` / `stop(conversationId?)` / `revokeApp` (a failure is an error notice), and the app-icon
-    cache (`computer.icons`, batched per tick; `useAppIcon`). `lib/computer.ts` (pure): `AVAILABLE_LEVELS` (`['see']` in Phase B), level names,
-    `cardTitle`, `computerCardModel`, `chipPhase` / `chipAriaLabel`, `NEVER_LABEL` / `NEVER_ROWS`, `WARNING_TEXT`, `RULE_LABEL`, `OUTCOME_WORD`.
+    cache (`computer.icons`, batched per tick; `useAppIcon`). `lib/computer.ts` (pure): `AVAILABLE_LEVELS` (`['see', 'click']`: Phase C), level names,
+    `cardTitle`, `computerCardModel`, `chipPhase` / `chipAriaLabel`, `clickBlocker` / `CLICK_BLOCKER_TEXT` (main's `ComputerState.click` in the
+    owner's words), `GRANT_ACCESSIBILITY`, `NEVER_LABEL` / `NEVER_ROWS`, `WARNING_TEXT`, `RULE_LABEL`, `OUTCOME_WORD`.
+  - `computer/AccessibilityAction`: `GrantAccessibilityButton` ("Grant Accessibility to the helper": `computer.requestPermission('accessibility')`,
+    the owner's click only) and `ClickBlockerNote` (the card's and the chip popover's note when a click is being given and something stands in
+    its way); Settings' Accessibility cell and action row and setup's optional Accessibility card use the button.
   - `session/ComputerIndicator` (the chip, popover and `ComputerBanner`; hidden until `included`), `session/ComputerAccessCard` (via `PermissionCard`
     for `request.computer`; answered with one grant suggestion, `computerAllowDecision`), `settings/ComputerControlSection` (after Browser;
     `#/settings/computer-control`), `computer/ComputerSetup` (`#/computer/setup`), `computer/AppTile` + `AppIcon`; `toolIcon` → Monitor.
@@ -7545,3 +7571,27 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   click, the contract test (`ComputerState.click`, `postEvents`). Every new rule was broken on purpose and a test failed. The renderer's
   side (the held marker, the card's Click option, "Grant Accessibility to the helper") and journey 27 come next; the owner's live checks
   are TF 5.17's "to verify live" list and the plan's §8.4 C1–C3.
+
+### 9.30 Computer control, Phase C, the renderer's side: Click on the card, "Grant Accessibility to the helper", the paused overlay, rows that say what a click did
+
+- **Plan:** `designs/exports/computer-control-plan.md` §6.1–§6.4 and §9 Phase C ("UI", "Tests": journey 27), with the changes since: the
+  overlay is compact (the owner: "much smaller… the border already gives me a notice"), so the held target is at most 24 px and
+  click-through, and paused must fit one line; Accessibility is not a setup requirement, and a click without it asks the owner to grant it
+  to "MuxCode Computer Helper", never MuxCode.
+- **Built (§5.21 "Clicking: the renderer's side", DESIGN §6.19):** the card's Click option (`AVAILABLE_LEVELS`); the Accessibility note
+  and button in the card and the chip's popover, the Settings cell and action row, setup's optional Accessibility card; the paused overlay
+  (tab, pause mark, 20 px held ring and a one-line label); click rows with what was done and where, and refusals in the owner's words
+  (`@shared/computer` `computerMeta` / `computerNotice`, `toolErrorLine`; the phone's rows share them, and a "not done" line is in the
+  warning tone on both); Settings' Rule menu (Click takes effect; Full clicks only until this version can type); the chip's and Settings'
+  copy no longer say view only; the dev:web mock follows main (`options` see and click, `click`, the Accessibility grant); journey 27.
+- **Changed from the plan, and why:**
+  - **The held target is a 20 px ring with its label beside it**, not a 44 px ring with a label under it: the compact overlay; the label
+    flips to the ring's left near the display's right edge.
+  - **A click row's meta is where it acted** (the plan's "(884, 790)"), but there is no "allowed · click" or "refused" meta: a refusal is
+    the "not done" meta and a line under the row, in the owner's words — the answer itself is written for Claude ("the user was using the Mac").
+  - **"Scrolled in Preview"** names no direction in the target: the direction and lines are the meta.
+  - **The Accessibility button is also in the chip's popover** (a session that may click), besides the card, Settings and setup.
+- **Tests:** `tests/unit/shared/computer.test.ts` (click rows), `tests/unit/main/computer/messages.test.ts` (every click answer's owner
+  words), `overlayPage.test.tsx` (paused: the tab, ≤ 24 px ring and label, click-through, the pause mark, the label's side),
+  `overlay.test.ts` (the menu-bar titles), `computerCard`, `computerChip`, `computerSettings`, `computerSetup`, `computerModel`,
+  `computerInbox`, `computerMockAndRoutes`, `computerToolRows`; E2E journey 27. Every new rule was broken on purpose and a test failed.
