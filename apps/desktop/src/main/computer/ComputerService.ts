@@ -38,7 +38,7 @@ import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helpe
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_FROM_CONTROL, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
   itemUnreadable, HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT, opensItem,
   PAGE_UNREADABLE, PASSWORD_MANAGER,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, DISPLAY_CORNER, DRAG_PATH_CORNER, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
@@ -1779,6 +1779,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         if (e.data?.at === 'start') return notDone('FINDER_UNREADABLE', dragStartUnreadable(app.ref.name));
         return e.data?.item === 'unreadable' ? notDone('FINDER_UNREADABLE', itemUnreadable(app.ref.name))
           : { code: 'OPENS_ITEM', text: opensItem(app.ref.name), isError: true };
+      // A drag whose start is on a button or another control that tracks the mouse (the final review's re-check): letting go there, as a
+      // take-back or a stop does, would press it.
+      case 'control': return notDone('DRAG_FROM_CONTROL', DRAG_FROM_CONTROL);
       case 'covered':
       case 'never_app': {
         const w = hit?.window;

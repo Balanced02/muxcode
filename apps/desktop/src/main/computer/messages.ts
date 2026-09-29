@@ -129,6 +129,13 @@ export const dragLetGoOverItem = (app: string): string =>
  */
 export const dragStartUnreadable = (app: string): string =>
   `Not done: MuxCode couldn't read the item the drag starts on in ${app}, so it didn't drag it (in a file manager a drag starts on a file, a folder or an empty spot of a window's list, not on a toolbar, a tab or the sidebar). Take a new screenshot and try again, or ask the user.`;
+/**
+ * Phase C (the final review's re-check; DRAG_FROM_CONTROL's code): a drag whose start is on a control that tracks the mouse — a button, a
+ * checkbox, a pop-up… (`control`, `e.data.role`, `e.data.at: 'start'`). A take-back or a stop lets a drag go where it started, and a
+ * release inside the control it pressed there clicks it: nothing was done.
+ */
+export const DRAG_FROM_CONTROL =
+  "Not done: the drag would start on a button or another control (a checkbox, a pop-up menu…), and letting go there, as the helper does when a drag is taken back or stopped, would press it. Start the drag on what you mean to move; to press the control, click it.";
 /** Phase C: a packaged MuxCode whose own Electron fuses don't read closed never clicks or types (owner decision 3's belt and braces). */
 export const FUSES_OPEN =
   "This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.";

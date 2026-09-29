@@ -271,8 +271,9 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertFalse(text.contains("underMenuBar = true"), "the walk lives in MenuRules.readPoint")
     XCTAssertTrue(text.contains("if pid == peerPid || pid == getpid() { return .success(nil) }"))
     XCTAssertTrue(text.contains("if Targets.owner(pid: pid, policy: policy).0.never != nil { return .success(nil) }"))
-    // Every read checks the preflight first: elementAt, focused, the menu item under a point, the page under a point, Finder's item.
-    XCTAssertEqual(text.components(separatedBy: "guard AXIsProcessTrusted() else").count - 1, 5)
+    // Every read checks the preflight first: elementAt, focused, the menu item under a point, the page under a point, Finder's item, the
+    // control a drag's start is on.
+    XCTAssertEqual(text.components(separatedBy: "guard AXIsProcessTrusted() else").count - 1, 6)
     // The page under a point in a browser (the review's finding 15): HelperCore's walk and rules, the same reads that tell a failed read
     // from nothing there, and another process's element there never-listed is a password manager's.
     XCTAssertTrue(text.contains("let walked = PageRules.readPoint("))
@@ -300,7 +301,7 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(ax.contains("return FinderRules.refusal(read, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })"))
     XCTAssertTrue(ax.contains("guard let read else { return .unreadable }"))   // nothing read is refused
     XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return .unreadable }").count - 1, 1)   // the menu's
-    XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return nil }").count - 1, 1)           // Finder's
+    XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return nil }").count - 1, 2)           // Finder's, a drag's start's
     let input = try file("MuxCodeComputerHelper/Input.swift")
     let targets = try XCTUnwrap(input.range(of: "if let (failure, data) = Targets.refusal("))
     let finder = try XCTUnwrap(input.range(of: "if let at = opensAt, FinderRules.applies(expect.bundleId) {"))
@@ -338,6 +339,13 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertLessThan(finder.lowerBound, owner.lowerBound)
     XCTAssertLessThan(start.lowerBound, owner.lowerBound)
     XCTAssertLessThan(owner.lowerBound, post.lowerBound)
+    // The final review's re-check: in any app, a drag's start on a control that tracks the mouse is refused before the owner and any
+    // event (HelperCore ControlRules walks and decides; the expected app's element only).
+    let control = try XCTUnwrap(input.range(of: "if let at = startsAt, let control = AX.startControl(at: at, pid: expect.pid) {"))
+    XCTAssertTrue(input.contains("return reply(.failure(ControlRules.failure(role: control)), [\"role\": control, \"at\": \"start\"])"))
+    XCTAssertLessThan(start.lowerBound, control.lowerBound)
+    XCTAssertLessThan(control.lowerBound, owner.lowerBound)
+    XCTAssertTrue(ax.contains("return ControlRules.startControl("))
     XCTAssertTrue(input.contains("return reply(.failure(refused.failure), [\"item\": refused.rawValue])"))
     let server = try file("MuxCodeComputerHelper/Server.swift")
     XCTAssertTrue(server.contains("$0.count == 2 ? $0.point : nil"))

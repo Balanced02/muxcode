@@ -73,6 +73,9 @@
 //   changesMidAction) or a stop cutting it short (`delay`) answers e.data {dropCovered: true, dragReturned: false, droppedOnItem}
 //   instead of dragReturned, and is logged {event: 'posted', partial: true}: HelperCore InputRun.letGo held to the item it started on,
 //   FinderRules.lookAgainRefusal at letGo; the final review's re-check)
+//   controlsAt {"x,y": 'AXButton' | 'AXCheckBox' | …} (in any app, the control that tracks the mouse under that exact global point, as
+//   HelperCore ControlRules reads it: a drag starting there is `control` with e.data {role, at: 'start'}, nothing posted — a take-back
+//   or a stop, letting go there, would press it; the final review's re-check. A click there goes as ever)
 //   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)   patchChangesAt [{x, y}] (only a
 //   patch whose square holds one of these global points hashes differently each time: the content there changed, as a scrolled list)
 //   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
@@ -845,6 +848,12 @@ function answer(socket, state, frame) {
       if (m === 'drag' && isFileManager(p.expect.bundleId) && w.finderItemsAt?.[`${p.from.x},${p.from.y}`] === 'unreadable') {
         const message = 'What is at that point in the file manager could not be read, so the helper won\'t open it.';
         return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item: 'unreadable', at: 'start' } } }));
+      }
+      // HelperCore ControlRules (the final review's re-check): in any app, a drag whose start is on a control that tracks the mouse.
+      const control = m === 'drag' && w.controlsAt && typeof w.controlsAt === 'object' ? w.controlsAt[`${p.from.x},${p.from.y}`] : undefined;
+      if (typeof control === 'string') {
+        const message = `The drag starts on a control (${control}): let go there, as a take-back or a stop does, it would be pressed.`;
+        return socket.write(encode({ id, ok: false, e: { code: 'control', message, data: { role: control, at: 'start' } } }));
       }
       // Where a drag is let go if it is taken back: in Finder, another item under its start is said (InputRun.letGo).
       const startItem = m === 'drag' ? finderStartChanged(w, p) : undefined;

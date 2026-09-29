@@ -77,7 +77,10 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * start as well and was still there after the helper's half-second wait (by the clock) — it let go there all the same, never leaving a
  * button down — or, in Finder, `{dropCovered: true, dragReturned: false, droppedOnItem: 'app' | 'program' | 'never' | 'unreadable' |
  * 'other'}` when another item lay under the start (the drag scrolled the view or spring-loaded a folder; the final review's re-check).
- * A drag in Finder whose start can't be read is refused before anything moves: `opens_item` with `{item: 'unreadable', at: 'start'}`.
+ * A drag in Finder whose start can't be read — an item or a control with no address among it — is refused before anything moves:
+ * `opens_item` with `{item: 'unreadable', at: 'start'}`; in any app, a drag whose start is on a control that tracks the mouse (a button,
+ * a checkbox, a pop-up…: a take-back or a stop, letting go there, would press it; the final review's re-check) is `control` with
+ * `{role, at: 'start'}`.
  * The menu methods' refusals: `apple_menu` (the menu bar's first menu, whatever its title, or one called "Apple"), `services` (the
  * Services submenu or anything in it, or Quick Actions), `not_found` (no such item, an item that opens no submenu, a choice of one that
  * only opens a submenu, or a pid that isn't the app: `e.data.items` lists the titles there), `disabled` (greyed out: `e.data.items`),
@@ -87,7 +90,7 @@ export type HelperErrorCode = 'bad_request' | 'unknown_method' | 'version' | 'bu
   | 'no_accessibility' | 'never_app' | 'not_found' | 'no_window' | 'covered' | 'secure_input' | 'password_field'
   | 'system_combo' | 'not_front' | 'stopped' | 'timeout' | 'internal'
   | 'stop_bar' | 'off_display' | 'stale' | 'muxcode' | 'owner_active'
-  | 'apple_menu' | 'services' | 'disabled' | 'menu_bar' | 'menu_unreadable' | 'password_manager' | 'opens_item' | 'corner';
+  | 'apple_menu' | 'services' | 'disabled' | 'menu_bar' | 'menu_unreadable' | 'password_manager' | 'opens_item' | 'corner' | 'control';
 
 export interface HelloResult {
   protocol: number;

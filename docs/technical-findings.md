@@ -2512,6 +2512,16 @@ against the fake helper — nothing posted, no file read):
   again, up to 300 ms, then the window list — used to let that event go, asked about only before the look; now `InputRun` asks again
   once the look has passed, so the drop is let go where the drag started and the second press never goes [E: InputRunTests]. Hard to
   time by hand: a Stop pressed as the pointer reaches the drop point in C8.1 leaves the file where it was [I];
+- **a drag never starts on a control that tracks the mouse** (the final review's re-check; HelperCore `ControlRules`, `AX.startControl`):
+  a take-back or a Stop lets a drag go where it started, and a button, a checkbox, a pop-up… there takes the press, the move out and
+  back and that release as a click — AppKit's cell tracking sends the action on a mouse-up inside the control [I: documented AppKit
+  behaviour, not posted here], and a page element given both the mousedown and the mouseup gets a `click` [I] —, so a Stop meant to
+  prevent an action pressed it, answered "taken back". Now the element under the start and its parents' roles and subroles, up to six
+  steps short of the window or the web page, are read before the first event, and a drag starting on such a control is refused
+  `control` → `DRAG_FROM_CONTROL`, nothing posted [E: ControlRulesTests, SourceRulesTests, fake: click.test.ts]. To verify live
+  (checklist C8.13): a drag from a scratch Reminders item's completion circle, or from TextEdit's toolbar button, is refused and
+  nothing is pressed [I]; a browser tab still drags (its role AXRadioButton, subrole AXTabButton — record them) [I]; a web page's drag
+  handle that is a button is refused, and that is left as it is [I];
 - **a display's corners are never reached** (`Targeting.cornerMargin`, 8 pt along both edges; `Targeting.pathRefusal`): every action
   begins with a move to its point, and the Dock sets off a hot corner (Quick Note, Mission Control, the screen saver, the lock screen)
   on the move alone, before any press is looked at again. With a harmless hot corner set (bottom-left → Mission Control) and a zoomed

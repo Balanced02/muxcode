@@ -19,8 +19,10 @@
 //      review's re-check), the item a double-click or a drag's drop would open (AX.finderRead and
 //      AX.finderRefusal, HelperCore FinderRules: never an app, a program — an internet location file among them —, a document a
 //      never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14), and the item a drag
-//      starts on, where a take-back or a stop lets it go (only one it can't read is refused: `opens_item`, `e.data` {item:
-//      'unreadable', at: 'start'}; the final review's re-check);
+//      starts on, where a take-back or a stop lets it go (only one it can't read is refused — an item or a control with no address
+//      among it —: `opens_item`, `e.data` {item: 'unreadable', at: 'start'}; the final review's re-check); and, in any app, a drag
+//      that starts on a control that tracks the mouse — a button, a checkbox, a pop-up… — which a take-back or a stop, letting go
+//      there, would press (AX.startControl, HelperCore ControlRules: `control`, `e.data` {role, at: 'start'}; the re-check);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
 //      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
 //      Activity.swift): `owner_active`, with `e.data.owner` "pressing" or "active";
@@ -30,10 +32,12 @@
 //      shot showed there, whatever its frame (or the dragged window, moved there), no menu read; and in Finder, right before the press
 //      or release that opens (a double click's second press, a drag's drop), the item there read again first, twice a moment apart,
 //      within 300 ms (AX.finderLookAgain: a second press only on the very item, holding still; a drop taken back when another item is
-//      plainly there or the view under it is still moving; the final review and its re-check): refused there, the action stops with
+//      plainly there, no item is where one was, or the view under it is still moving; the final review and its re-check): refused
+//      there, the action stops with
 //      that refusal and what is there, `partial` when a press or a scroll already
 //      went; a drop refused is taken back — dragged back to where the drag started and released there once that point is looked at
-//      again (InputPlan.dragBack, InputRun.letGo; in Finder only on the very item it started on, or on none), never released onto what
+//      again (InputPlan.dragBack, InputRun.letGo; in Finder only on the very item it started on, or, where it started on none, on none
+//      still), never released onto what
 //      came over the drop point — and answers its refusal with `partial` and `dragReturned` (`dropCovered` and `droppedOn` when a window
 //      lay over the start too and outlasted the wait; `dropCovered` and `droppedOnItem` when another item in Finder did).
 // `cancel` (the `stop` method, the controller's disconnect, the dead-man switch) stops an action between two events and releases any
@@ -115,6 +119,11 @@ final class InputPoster: @unchecked Sendable {
           return reply(.failure(refused.failure), ["item": refused.rawValue, "at": "start"])
         }
         start = first.map { (at, $0) }
+      }
+      // 3d. A drag's start on a control that tracks the mouse, in any app (the final review's re-check): a take-back or a stop lets the
+      //     drag go there, and a release inside the button it pressed clicks it (HelperCore ControlRules).
+      if let at = startsAt, let control = AX.startControl(at: at, pid: expect.pid) {
+        return reply(.failure(ControlRules.failure(role: control)), ["role": control, "at": "start"])
       }
       // 4. The owner's own press, and their use of the Mac since main last looked.
       let buttons: [CGMouseButton] = [.left, .right, .center]

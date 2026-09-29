@@ -5296,12 +5296,13 @@ the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper a
 gone and `dragReturned: true` for a drag taken back — or `dropCovered: true` and `droppedOn` (a HelperHit) when a window lay over the
 drag's start as well and it was let go there all the same, or `droppedOnItem` when in Finder or another file manager another item lay
 under it (the final review's re-check) —, a stopped drag's `{dragReturned}` or `{dropCovered, droppedOn | droppedOnItem}`, a drag
-whose start in a file manager can't be read `opens_item` with `{item: 'unreadable', at: 'start'}`, and `owner_active`'s `{owner}`; HelperClient keeps it as `HelperRequestError.data`,
+whose start in a file manager can't be read `opens_item` with `{item: 'unreadable', at: 'start'}`, a drag whose start is on a control
+`control` with `{role, at: 'start'}`, and `owner_active`'s `{owner}`; HelperClient keeps it as `HelperRequestError.data`,
 and keeps a `null` result as `null`). The protocol stays 1: each addition is a method a helper lists in `features`, or a field an older reader
 ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`, `menuList`, `menuChoose`) are the ones a helper
 without Accessibility answers `no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`, and
 `corner` (the re-review of the review's fixes: a point within 8 pt of a display's corner; with `e.data.path: true`, a point on a drag's
-way there or back).
+way there or back), and `control` (the final review's re-check: a drag whose start is on a control that tracks the mouse).
 **The menus add `MENU_FEATURES`** (the owner's decision of 2026-09-28): `menuList {path, expect: {pid, bundleId}}` → `{path, items:
 [{title, enabled, hasSubmenu, checked}]}` and `menuChoose {path, expect}` → `{path, confirmed}` ("Menus", below), both at the input
 budget (5 s; the helper's own watchdog is 3 s), and the codes `apple_menu`, `services`, `disabled`, `menu_bar` (a pointer click on the
@@ -5470,8 +5471,7 @@ nothing here runs until main asks.
   refused, `opens_item` with `e.data {item: 'unreadable', at: 'start'}` — dragging an app or a script moves it and opens nothing —, an
   item or a control with no address among it: a toolbar, the window's title, a tab, a sidebar row with no address, which a second read
   answers `unknown` every time, so a take-back or a stop of it waited half a second and said it may have dropped; the final review's
-  re-check — `dragStartUnreadable` says where a drag in a file manager starts), and
-  the release there goes only on the very item the drag started on, holding still (the two reads a moment apart agree), or — where the
+  re-check — `dragStartUnreadable` says where a drag in a file manager starts), and the release there goes only on the very item the drag started on, holding still (the two reads a moment apart agree), or — where the
   drag started on no item (a view's own empty area) — on no item still; anything else, another item, no item where the drag started on
   one (a folder that spring-loaded while the helper waited over it shows its own empty area there, and a release on it moves the file
   into it: 'other'; the final review's re-check), one still moving or what the read can't tell (at the start, too, Accessibility may
@@ -5482,7 +5482,15 @@ nothing here runs until main asks.
   review: it counted looks, and six slow ones could outlast the exit's drain), and if it is still there the button is released there
   all the same — the helper never leaves a button down, and knows no other point of that window it has read — and the answer says
   so: `dropCovered: true` with what was there (`droppedOn`, a window; `droppedOnItem` — 'app', 'program', 'never', 'unreadable' or
-  'other' —, another item in Finder), never `dragReturned`.
+  'other' —, another item in Finder), never `dragReturned`. **A drag never starts on a control that tracks the mouse**, in any app
+  (the final review's re-check: a take-back or a stop lets the drag go at its start, and a press, a move out and back and a release
+  inside such a control is a click — AppKit's cell tracking, a SwiftUI button, an HTML element given both the mousedown and the mouseup
+  —, so a Stop pressed the button the drag started on, answered "taken back"): before the first event, after the file manager's reads,
+  the element under `from` and its parents' roles and subroles are read, up to six steps short of the window, the application or a web
+  page (HelperCore `ControlRules`, `AX.startControl`), and a drag starting on `AXButton`, `AXCheckBox`, `AXRadioButton` (but a tab,
+  subrole `AXTabButton`: chosen on its press, and dragged to reorder it), `AXPopUpButton`, `AXMenuButton`, `AXDisclosureTriangle`,
+  `AXIncrementor`, `AXMenuItem` or `AXMenuBarItem` is refused, nothing posted (`control`, `e.data {role, at: 'start'}`); what can't be
+  read goes as before, since an app that answers nothing through Accessibility would otherwise take no drag at all.
 - **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
   holds, with the helper's own tagged events. `InputRun` asks about a stop before each step **and again once a step's look has passed,
   right before it goes** (a look can take up to 300 ms — in Finder the item read again, then the window list —, and a stop that came
@@ -5716,7 +5724,9 @@ this order — the first failure is the answer, every outcome audited with the t
    `menu_unreadable` → `MENU_UNREADABLE`; `password_manager` → `PASSWORD_MANAGER` (an error: never used), with `e.data.page:
    'unreadable'` → `PAGE_UNREADABLE` (not done); in Finder or another file manager `opens_item` → `OPENS_ITEM` (an error: never
    done; `opensItem(app)`, naming it), with `e.data.item: 'unreadable'` → `FINDER_UNREADABLE` (not done; `itemUnreadable(app)`), and with `e.data.at: 'start'` (the item a drag starts on can't be read; the final
-   review's re-check) → `FINDER_UNREADABLE` in words of its own, `dragStartUnreadable(app)`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
+   review's re-check) → `FINDER_UNREADABLE` in words of its own, `dragStartUnreadable(app)`; `control` (a drag whose start is on a
+   button or another control that tracks the mouse; the final review's re-check) → `DRAG_FROM_CONTROL` (not done: letting go there, as
+   a take-back or a stop does, would press it — start on what is moved, or click the control); `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
    'active'` (they moved the mouse or typed between the hold's last look and the helper's first event) → `OWNER_ACTIVE`, nothing sent;
    `stopped` (a `stop`, the
    dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; any refusal
@@ -5745,7 +5755,7 @@ this order — the first failure is the answer, every outcome audited with the t
    “Continue” in Figma"), the action count, the activity entry's "Figma (click)"; the audit `done` with `click (686, 491) · global (570,
    409.81) · “Continue”` (the element's label, ≤ 60 characters, never a value).
 
-The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `MENU_BAR`, `MENU_UNREADABLE`, `OVER_STOP_BAR`, `OFF_DISPLAY`, `DISPLAY_CORNER`,
+The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `MENU_BAR`, `MENU_UNREADABLE`, `OVER_STOP_BAR`, `OFF_DISPLAY`, `DISPLAY_CORNER`, `DRAG_FROM_CONTROL`,
 `NOTHING_THERE`, `DRAG_ACROSS`, `HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `OWNER_ACTIVE`, `ACTION_CUT_SHORT`) are normal results, and so is
 `DONE_BEFORE_CANCEL`; the rest are errors (`APPLE_MENU` and `SERVICES_MENU` included: never available, whatever changes; and
 `ACCESS_TAKEN_BACK`, as a denial is). **Accessibility is

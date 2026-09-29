@@ -21,6 +21,9 @@
 //              finding 14) —; and again, within 300 ms, right before the press or release that opens it (a double click's second
 //              press, a drag's drop: FinderRules.lookAgain; the final review), as two reads 20 ms apart, so a view still moving
 //              under the point is told from a settled one (the final review's re-check).
+//   the control a drag's start is on (Input.swift, before the first event): the element there and its parents' roles and subroles,
+//              a few steps up — ControlRules refuses a drag that starts on a button, a checkbox, a pop-up…, which a take-back or a stop,
+//              letting go there, would press (the final review's re-check).
 // They need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
 // unresponsive app is given half a second (the messaging timeout), and the reads run on their own queue, never the server's.
 
@@ -201,6 +204,24 @@ enum AX {
     usleep(useconds_t(FinderRules.settleMs * 1000))
     let after = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))
     return FinderRules.lookAgain(first: first, now: now, after: after, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
+  }
+
+  /// The control a drag's start is on, if any (Input.swift, before the first event; the final review's re-check): the element under the
+  /// point, the expected app's only, and its parents a few steps up — their roles and subroles alone; HelperCore ControlRules walks and
+  /// decides. Nothing read, another process's element, or a read that failed: nil (what can't be read goes as before: ControlRules).
+  static func startControl(at point: CGPoint, pid: pid_t) -> String? {
+    guard AXIsProcessTrusted() else { return nil }
+    var found: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(systemWide(), Float(point.x), Float(point.y), &found) == .success, let start = found,
+          self.pid(of: start) == pid else { return nil }
+    return ControlRules.startControl(
+      from: start,
+      role: { element in
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
+        return readString(element, kAXRoleAttribute)
+      },
+      subrole: { readString($0, kAXSubroleAttribute) },
+      parent: { readElement($0, kAXParentAttribute) })
   }
 
   /// `elementAt`: `{pid, role, subrole?, label?}`, or nil.

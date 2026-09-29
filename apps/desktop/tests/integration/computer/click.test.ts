@@ -15,7 +15,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, WARNING_SENTENCE, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, opensItem, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_FROM_CONTROL, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, opensItem, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
   levelTooLow, notAllowed, outOfShot, scrolled, stopped,
@@ -983,6 +983,24 @@ describe('the helper looks again before every press, a drop and each scroll even
     h.setWorld(world({ finderItemsAt: { [`${start.x},${start.y}`]: 'app' } }));
     expect(textOf(await s.call(c, 'drag', drag))).toMatch(/^Dragged in Finder/);
     expect(posted().map((l) => [l.m, l.partial ?? false])).toEqual([['drag', true], ['drag', true], ['drag', true], ['drag', false]]);
+  });
+
+  it('a drag never starts on a button or another control that tracks the mouse (the final review’s re-check): letting go there, as a take-back or a stop does, would press it', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    const button = globalOf(300, 300);
+    h.setWorld({ ...WORLD, controlsAt: { [`${button.x},${button.y}`]: 'AXCheckBox' } });
+    const r = await s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 });
+    expect([textOf(r), r.isError]).toEqual([DRAG_FROM_CONTROL, undefined]);
+    expect(posted()).toEqual([]);
+    expect(h.requests('drag')).toHaveLength(1);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'refused', detail: 'DRAG_FROM_CONTROL · drag (300, 300) → (686, 491)' });
+    expect(computerNotice(textOf(r))).toBe('Not done: the drag would have started on a button or another control');
+    // Clicking the control goes as ever, and so does a drag from anywhere else, onto it included.
+    expect(textOf(await s.call(c, 'click', { x: 300, y: 300 }))).toMatch(/^Clicked/);
+    expect(textOf(await s.call(c, 'drag', { from_x: 686, from_y: 491, to_x: 300, to_y: 300 }))).toMatch(/^Dragged/);
+    expect(posted().map((l) => l.m)).toEqual(['click', 'drag']);
   });
 
   it('a helper that reads the action otherwise (bad_request) is said in plain words, nothing posted', async () => {

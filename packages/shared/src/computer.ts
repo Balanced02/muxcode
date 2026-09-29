@@ -818,6 +818,7 @@ export function computerNotice(resultText: string): string | undefined {
   if ((x = m(/^Not done: in (.+?) that would open an app, run a program/))) return `Not done: in ${x[1]} that would have opened an app or run a program`;
   if ((x = m(/^Not done: MuxCode couldn't read the item at that point in (.+?), so/))) return `Not done: MuxCode couldn’t read that item in ${x[1]}`;
   if ((x = m(/^Not done: MuxCode couldn't read the item the drag starts on in (.+?), so/))) return `Not done: MuxCode couldn’t read the item the drag starts on in ${x[1]}`;
+  if (m(/^Not done: the drag would start on a button or another control/)) return 'Not done: the drag would have started on a button or another control';
   if ((x = m(/^Not done: (.+?) has no “(.+?)”\./))) return `Not done: ${x[1]} has no “${x[2]}”`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) is disabled/))) return `Not done: “${x[1]}” in ${x[2]} was greyed out`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) opens no submenu/))) return `Not done: “${x[1]}” in ${x[2]} opens no submenu`;
