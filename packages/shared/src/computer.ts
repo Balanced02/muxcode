@@ -780,6 +780,7 @@ export function computerNotice(resultText: string): string | undefined {
   }
   if (m(/^Not done: the computer helper restarted/)) return 'Not done: the computer helper restarted';
   if (m(/^Not done: the computer helper's screenshot was larger than Claude can see/)) return 'Not done: the computer helper may be out of date (its screenshot was too large)';
+  if (m(/^Not done: the computer helper didn't accept the action as MuxCode sent it/)) return 'Not done: the computer helper didn’t accept the action (it may be out of date)';
   // An app's own menus (Phase C, the owner's decision of 2026-09-28).
   if (m(/^Not done: that point is on the menu bar, which Claude never clicks/)) return 'Not done: that point is on the menu bar';
   if (m(/^Not done: the Apple menu is never available/)) return 'Not done: the Apple menu is never available to Claude';

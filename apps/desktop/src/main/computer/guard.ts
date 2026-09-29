@@ -36,7 +36,7 @@ import {
   appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from './messages';
-import type { HelperHit, Pt } from './wire';
+import { EXPECT_MAX_WINDOWS, type Expect, type HelperHit, type Pt } from './wire';
 
 /**
  * The most any grant reaches in this version: click (Phase C). Typing and keys (Phase D) come next. A packaged MuxCode clicks only while
@@ -238,6 +238,20 @@ export function judgePoints(hits: readonly HelperHit[], shot: Pick<ShotGeometry,
   }
   if (!first) return notDone('NOTHING_THERE', NOTHING_THERE);
   return { ok: true, target: first, front };
+}
+
+/**
+ * `expect.windows` for an action on `bundleId` (wire.ts Expect): the latest shot's windows of that app, where it saw them — the windows
+ * it showed in front at the action's points (`front`, judgePoints) first, then the rest front to back, at most EXPECT_MAX_WINDOWS. The
+ * helper refuses a longer list as a bad request, and looks up only the window on top at each point, which must be that point's `front`:
+ * an app with more windows on screen than that still clicks, checked exactly as before (the review's finding 25). Pure.
+ */
+export function expectedWindows(shot: Pick<ShotGeometry, 'windows'>, bundleId: string, front: readonly number[]): NonNullable<Expect['windows']> {
+  const id = bundleId.toLowerCase();
+  const mine = shot.windows.filter((w) => w.bundleId.toLowerCase() === id);
+  const first = new Set(front);
+  const ordered = [...mine.filter((w) => first.has(w.id)), ...mine.filter((w) => !first.has(w.id))];
+  return ordered.slice(0, EXPECT_MAX_WINDOWS).map((w) => ({ id: w.id, frame: { ...w.frame } }));
 }
 
 // ---------------------------------------------------------------------------------------------- 5–7: an app

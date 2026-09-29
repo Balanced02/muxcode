@@ -87,6 +87,12 @@ export const FUSES_OPEN =
   "This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.";
 /** Phase C: the helper refused to act for this MuxCode (`not_authorized`: e.g. a release helper that doesn't read MuxCode's fuses as closed). */
 export const HELPER_REFUSED_INPUT = 'Not done: the computer helper refused to act for this MuxCode. Tell the user; Settings › Computer control says why.';
+/**
+ * Phase C: the helper didn't take an action as main sent it (`bad_request`: main and the helper disagree on the wire — an older or newer
+ * helper). Nothing was posted; retrying the same action gets the same answer (the review's finding 25).
+ */
+export const HELPER_BAD_REQUEST =
+  "Not done: the computer helper didn't accept the action as MuxCode sent it, so nothing was done. The helper may be out of date: tell the user, and don't retry the same action.";
 /** Phase C: said after a click-level grant while the helper has no Accessibility yet, so the model isn't surprised by NO_ACCESSIBILITY. */
 export const ACCESSIBILITY_PENDING_NOTE =
   "The helper doesn't have Accessibility yet, so clicks are refused until the user grants it to “MuxCode Computer Helper”.";

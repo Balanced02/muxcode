@@ -15,7 +15,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
   levelTooLow, outOfShot, scrolled, stopped,
@@ -758,6 +758,33 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
 });
 
 describe('the helper looks again before every press, a drop and each scroll event (the review\'s finding 8)', () => {
+  it('an app with more windows in the picture than the helper takes still clicks: 64 at most, the one at the point first (the review\'s finding 25)', async () => {
+    // 70 small Preview windows in front of its main one, away from the point, all inside its frame (the picture is the same size).
+    const small = Array.from({ length: 70 }, (_, i) => ({
+      id: 300 + i, bundleId: 'com.apple.Preview', frame: { x: 130 + (i % 10) * 5, y: 100 + Math.floor(i / 10) * 5, w: 50, h: 50 }, displayId: 1,
+    }));
+    h.setWorld({ ...WORLD, windows: [...small, ...WINDOWS] });
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(clicked('Preview', { label: 'Continue' }));
+    const sent = posted()[0]!.expect as { windows: { id: number }[]; front: number[] };
+    expect(sent.windows).toHaveLength(64);
+    expect(sent.windows[0]!.id).toBe(201);
+    expect(sent.front).toEqual([201]);
+  });
+
+  it('a helper that reads the action otherwise (bad_request) is said in plain words, nothing posted', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, expectRejected: true });
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([HELPER_BAD_REQUEST, true]);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'refused', detail: 'HELPER_BAD_REQUEST · click (686, 491)' });
+  });
+
   it('a double click whose second press finds another window there: cut short, audited stopped, in words of its own', async () => {
     const s = await make();
     const { c } = ctx();

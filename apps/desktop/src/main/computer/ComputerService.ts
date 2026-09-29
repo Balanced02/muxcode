@@ -28,7 +28,7 @@ import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type
 import { combineFuses } from './fuses';
 import { shotStale, shotToGlobal, visualTokens } from './geometry';
 import {
-  MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, grantStands, isInputTool, judgePoints, menuPathRefusal,
+  MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, expectedWindows, fusesAllowInput, grantStands, isInputTool, judgePoints, menuPathRefusal,
   withinRate, type FeatureFacts, type GuardRefusal, type TargetApp,
 } from './guard';
 import { PATCH_PT, abortableSleep, holdForOwner, type HoldOutcome, type HoldTiming } from './hold';
@@ -38,7 +38,7 @@ import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helpe
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_CANT_CLICK,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
   HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT,
   PAGE_UNREADABLE, PASSWORD_MANAGER,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
@@ -1263,9 +1263,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
     // The helper checks the point(s) again right before it posts: this app, the windows of it the picture showed, where it saw them, and
     // at each point the very window the picture showed in front there (a window raised over it since is `stale`).
+    // At most EXPECT_MAX_WINDOWS of them, the ones in front at the points first (guard.ts expectedWindows: the review's finding 25).
     const expect: Expect = {
       pid: owner.pid, bundleId: owner.bundleId,
-      windows: shot.windows.filter((w) => lower(w.bundleId) === lower(owner.bundleId)).map((w) => ({ id: w.id, frame: { ...w.frame } })),
+      windows: expectedWindows(shot, owner.bundleId, judged.front),
       front: [...judged.front],
     };
     const verb = INPUT_VERB[tool];
@@ -1713,6 +1714,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'restarted':
       case 'unavailable':
         return { code: 'HELPER_RESTARTED', text: HELPER_RESTARTED, isError: true };
+      // Main and the helper disagree on the wire (e.g. more windows than it takes, before main capped them: the review's finding 25).
+      case 'bad_request': return { code: 'HELPER_BAD_REQUEST', text: HELPER_BAD_REQUEST, isError: true };
       default:
         return undefined;
     }

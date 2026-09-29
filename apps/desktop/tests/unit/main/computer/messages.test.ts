@@ -5,7 +5,7 @@ import { computerNotice } from '@shared/computer';
 import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, NOTHING_THERE,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
@@ -38,6 +38,7 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(RATE).toBe('Slow down: at most 8 actions a second.');
     expect(FUSES_OPEN).toBe("This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.");
     expect(HELPER_REFUSED_INPUT).toBe('Not done: the computer helper refused to act for this MuxCode. Tell the user; Settings › Computer control says why.');
+    expect(HELPER_BAD_REQUEST).toBe("Not done: the computer helper didn't accept the action as MuxCode sent it, so nothing was done. The helper may be out of date: tell the user, and don't retry the same action.");
     expect(levelNotAvailable('type')).toBe("This version of MuxCode lets Claude see and click apps; typing and keys aren't available yet. Ask for 'click' or 'see', or ask the user to do this part.");
     expect(ACCESSIBILITY_PENDING_NOTE).toBe("The helper doesn't have Accessibility yet, so clicks are refused until the user grants it to “MuxCode Computer Helper”.");
     expect(HELPER_CANT_CLICK).toBe("This computer helper can't click: it is older than MuxCode. Rebuild the dev helper (npm run helper:dev), or set up computer control again.");
@@ -125,6 +126,7 @@ describe('every answer a click can get reads in the owner’s words under its to
       [HELPER_RESTARTED, 'Not done: the computer helper restarted'],
       [SHOT_TOO_LARGE, 'Not done: the computer helper may be out of date (its screenshot was too large)'],
       [HELPER_REFUSED_INPUT, 'Not done: the helper refused to act for this MuxCode'],
+      [HELPER_BAD_REQUEST, 'Not done: the computer helper didn’t accept the action (it may be out of date)'],
       [HELPER_REFUSED_NEVER, 'Not done: the helper refused an app Claude may never use'],
       [CANCELLED, 'Not done: cancelled'],
       [accessTakenBack('Preview'), 'Not done: you took back access to Preview'],

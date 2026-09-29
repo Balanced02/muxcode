@@ -45,7 +45,9 @@
 //   while it is MuxCode's own (its bundle id never-listed as `muxcode`), as the real helper skips only the peer's (Targeting.isOverlay)
 //   covered true | {bundleId, name?, pid?} (another app's window is on top at every point: `covered`, and e.data.hit names it)
 //   stale true (the window at every point moved 10 pt since the shot: `stale` when main sent expect.windows); `expect.front` (one window
-//   id per point, as main sends it) must name the window on top at each point, else `stale` (a window raised over it since the shot)
+//   id per point, as main sends it) must name the window on top at each point, else `stale` (a window raised over it since the shot);
+//   an `expect` with more than 64 windows or 8 front ids is `bad_request`, as HelperCore ExpectParams parses it; expectRejected true (a
+//   helper that reads the wire otherwise — older or newer: click, drag and scroll answer `bad_request`, nothing posted)
 //   owner {active, mouseIdleMs?, keyIdleMs?, front?} (activity, and `owner` events while `watch {owner: true}` runs: the first reading
 //   and each change of active, polled every 100 ms)   ownerButton true (the owner holds a mouse button: input is `owner_active`,
 //   e.data.owner 'pressing')   ownerActiveAtPost true (the owner moved the mouse or typed after main's hold last read `activity`, which
@@ -317,10 +319,17 @@ function hitAt(w, pt) {
   };
 }
 const sameFrame = (a, b) => ['x', 'y', 'w', 'h'].every((k) => Math.abs(a[k] - b[k]) <= 0.5);
+/** HelperCore ExpectParams.parse: a pid and a bundle id, at most 64 `windows` and 8 `front` (a longer list is a bad request). */
+function expectShapeOk(expect) {
+  if (!expect || !Number.isInteger(expect.pid) || expect.pid < 1 || typeof expect.bundleId !== 'string' || !expect.bundleId) return false;
+  if (expect.windows !== undefined && expect.windows !== null && (!Array.isArray(expect.windows) || expect.windows.length > 64)) return false;
+  if (expect.front !== undefined && expect.front !== null && (!Array.isArray(expect.front) || expect.front.length > 8)) return false;
+  return true;
+}
 /** Why the helper wouldn't act at these points for `expect`: [code, message, data?], or null. */
 function inputRefusal(w, points, expect) {
-  if (!expect || !Number.isInteger(expect.pid) || expect.pid < 1 || typeof expect.bundleId !== 'string' || !expect.bundleId) {
-    return ['bad_request', 'The input methods need expect: {pid, bundleId, windows?}.'];
+  if (!expectShapeOk(expect) || w.expectRejected === true) {
+    return ['bad_request', 'The input methods need expect: {pid, bundleId, windows?: [{id, frame}], front?: [id]}.'];
   }
   const expectNever = neverOf(w, expect.bundleId);
   if (expectNever === 'muxcode') return ['muxcode', 'The helper never acts on MuxCode or on itself.'];
@@ -713,6 +722,7 @@ function answer(socket, state, frame) {
       return ok(activityOf(w));
     case 'elementAt': {
       if (!isPoint(p)) return fail('bad_request', 'elementAt needs x and y, numbers in global points.');
+      if (p.expect !== undefined && p.expect !== null && !expectShapeOk(p.expect)) return fail('bad_request', 'elementAt needs expect: {pid, bundleId, windows?: [{id, frame}], front?: [id]}.');
       const hit = hitAt(w, p);
       const label = labelAt(w, p);
       if (hit.kind !== 'window' || hit.muxcode || hit.never || (p.expect && p.expect.pid !== hit.window.pid)) return ok(null);

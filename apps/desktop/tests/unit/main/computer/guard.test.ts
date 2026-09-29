@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { appKey, type AppRef, type ComputerGrant, type ComputerLevel, type ComputerRule, type FuseState } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import {
-  INPUTS_PER_SECOND, MAX_LEVEL, MENU_BAR_LAYERS, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, isInputTool, judgePoint,
+  INPUTS_PER_SECOND, MAX_LEVEL, MENU_BAR_LAYERS, checkCall, clickReadiness, decideAccess, decideUse, expectedWindows, fusesAllowInput, isInputTool, judgePoint,
   judgePoints, menuPathRefusal, needsLock, offeredLevels, withinRate, type AppFacts, type FeatureFacts, type TargetApp,
 } from '../../../../src/main/computer/guard';
 import {
@@ -15,7 +15,7 @@ import {
   appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from '../../../../src/main/computer/messages';
-import type { HelperHit } from '../../../../src/main/computer/wire';
+import { EXPECT_MAX_WINDOWS, type HelperHit } from '../../../../src/main/computer/wire';
 
 const FEATURES: FeatureFacts = {
   enabled: true, setupDone: true, helperReady: true, helperCurrent: true, screenRecording: 'granted', mode: 'default', conversationId: 'c1',
@@ -355,6 +355,27 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     expect(judgePoints([preview, notes], SHOT, [AT, { x: 900, y: 300 }], nameOf))
       .toEqual({ ok: false, code: 'DRAG_ACROSS', text: dragAcross('Preview', 'Notes'), isError: false });
     expect(judgePoints([preview, hit({ kind: 'stopBar' })], SHOT, [AT, { x: 1400, y: 900 }], nameOf)).toMatchObject({ ok: false, code: 'OVER_STOP_BAR' });
+  });
+
+  it(`expect.windows: the app's windows of the picture, those in front at the points first, at most ${EXPECT_MAX_WINDOWS} (the review's finding 25)`, () => {
+    const frame = (i: number) => ({ x: 10 + i, y: 20 + i, w: 100, h: 80 });
+    // Front to back: 70 small Preview windows, one of Notes, then the two Preview windows the drag goes from and to.
+    const windows = [
+      ...Array.from({ length: 70 }, (_, i) => ({ id: 300 + i, bundleId: 'com.apple.Preview', frame: frame(i) })),
+      { id: 202, bundleId: 'com.apple.Notes', frame: frame(0) },
+      { id: 201, bundleId: 'com.apple.preview', frame: frame(1) },
+      { id: 203, bundleId: 'com.apple.Preview', frame: frame(2) },
+    ];
+    const sent = expectedWindows({ windows }, 'com.apple.Preview', [203, 201]);
+    expect(sent).toHaveLength(EXPECT_MAX_WINDOWS);
+    expect(sent.slice(0, 3)).toEqual([{ id: 201, frame: frame(1) }, { id: 203, frame: frame(2) }, { id: 300, frame: frame(0) }]);
+    expect(sent.some((w) => w.id === 202)).toBe(false);
+    expect(sent.at(-1)).toEqual({ id: 361, frame: frame(61) });
+    // A copy: the picture's frames are never handed out to be changed.
+    sent[0]!.frame.x = -1;
+    expect(windows.at(-2)!.frame.x).toBe(11);
+    // Under the cap: every one of them, the one in front at the point first, then the rest front to back.
+    expect(expectedWindows({ windows: windows.slice(68) }, 'com.apple.Preview', [203]).map((w) => w.id)).toEqual([203, 368, 369, 201]);
   });
 });
 

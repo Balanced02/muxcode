@@ -30,9 +30,15 @@ export type Mod = 'cmd' | 'shift' | 'option' | 'ctrl' | 'fn';
  * before it posts anything (Targeting.swift): the window on top must be this pid's, with this bundle id, and — when `windows` is given
  * (the latest screenshot's windows of this app) — one of them, where the shot saw it (±0.5 pt), else `stale`; and — when `front` is
  * given: one window id per point of the action, in order (a click's or a scroll's one, a drag's from and to) — the very window the
- * shot showed in front at that point, else `stale` (a window raised over it since). A `front` of another length is `bad_request`.
+ * shot showed in front at that point, else `stale` (a window raised over it since). A `front` of another length is `bad_request`, and so
+ * is more than EXPECT_MAX_WINDOWS `windows` or EXPECT_MAX_FRONT `front` (HelperCore ExpectParams): main sends the windows in front at
+ * the points first, then the shot's others front to back, at most EXPECT_MAX_WINDOWS (guard.ts expectedWindows; the review's finding 25).
  */
 export type Expect = { pid: number; bundleId: string; windows?: { id: number; frame: Rect }[]; front?: number[] };
+/** The most `expect.windows` the helper takes (HelperCore ExpectParams.maxWindows). */
+export const EXPECT_MAX_WINDOWS = 64;
+/** The most `expect.front` the helper takes (HelperCore ExpectParams.maxFront). */
+export const EXPECT_MAX_FRONT = 8;
 /**
  * An app as a grant names it (@shared/computer AppRef): its bundle id AND its signer — Apple (`platform`), a team, or, for code that is
  * neither, its cdhash. `windows`, `watch` and `screenshot` take a list of these, and the helper counts a process only when its bundle

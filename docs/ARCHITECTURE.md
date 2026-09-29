@@ -5348,7 +5348,7 @@ nothing here runs until main asks.
   dev helper does not ask).
 - **An input action** (`click` — left, right or middle, count 1 or 2, modifiers; `drag` — left, `from` → `to`; `scroll` — whole lines, ±15
   each, positive `dy` down and `dx` right) names the app main's guard resolved, `expect {pid, bundleId, windows?, front?}` (`windows`: the latest
-  shot's windows of that app). It runs on the helper's input queue, one at a time (Input.swift): (1) the Accessibility **and**
+  shot's windows of that app, at most 64 — `front`, at most 8; a longer list is `bad_request`, HelperCore ExpectParams). It runs on the helper's input queue, one at a time (Input.swift): (1) the Accessibility **and**
   post-event preflights again; (2) for a click, the label under the point (AX.swift); (3) **the targets looked at again, now**
   (Targets.swift over CGWindowList at this moment; the decision is Targeting.swift): the expected app itself must not be MuxCode, the
   helper or never-listed (`muxcode` / `never_app`); then each point — a click's or a scroll's one, both ends of a drag — must be on a
@@ -5576,7 +5576,9 @@ this order — the first failure is the answer, every outcome audited with the t
 7. **Do it**: the helper's `click` (`count` 1 or 2, the button, the modifiers), `drag` or `scroll` (`scrollDelta`: whole lines, positive
    `dy` down), always with `expect {pid, bundleId, windows, front}` — the target, the picture's windows of it, and the window the picture
    showed in front at each point (`judgePoints`' `front`), so the helper refuses a stale target at the moment it posts — a window raised
-   over that one between main's look and the helper's included. Its refusals map one to one (`inputError`): `no_accessibility` → `NO_ACCESSIBILITY`; `off_display`,
+   over that one between main's look and the helper's included. `windows` is `expectedWindows` (guard.ts): the ones in front at the
+   points first, then the picture's others front to back, at most `EXPECT_MAX_WINDOWS` (64, the helper's own limit) — the helper looks up
+   only the window on top at each point, which must be that point's `front`, so an app with more windows on screen still clicks. Its refusals map one to one (`inputError`): `no_accessibility` → `NO_ACCESSIBILITY`; `off_display`,
    `stop_bar`, `no_window`, `muxcode`, `covered` / `never_app` (named from `e.data.hit`; a window with no app → `SYSTEM_ON_TOP`), `stale`
    → the messages above; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
    `menu_unreadable` → `MENU_UNREADABLE`; `password_manager` → `PASSWORD_MANAGER` (an error: never used), with `e.data.page:
@@ -5587,7 +5589,8 @@ this order — the first failure is the answer, every outcome audited with the t
    with `e.data.partial` (the helper looked again partway through the action and stopped it there) → `ACTION_CUT_SHORT` too, audited
    `stopped`, in words of its own: `CHANGED_MIDWAY` ("what was at that point changed partway through the action…"), or
    `DRAG_TAKEN_BACK` with `dragReturned` ("…dragged back to where it started and let go there…"); `not_authorized`
-   (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`.
+   (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`;
+   `bad_request` (main and the helper read the wire differently) → `HELPER_BAD_REQUEST`, an error, never the helper's raw sentence.
    **The action is sent with `act`, never given up on** (the review: an abort used to answer "cancelled" at once while the helper still
    posted, unaudited, with the lock already free): an abort while the helper has it — Stop, a release, the CLI's cancellation, the app
    taken back, plan mode — or main's own 5 s timeout sends the helper `stop` (it stops the action between two events and releases its buttons; its
