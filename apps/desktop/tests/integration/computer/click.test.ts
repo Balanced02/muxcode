@@ -238,6 +238,25 @@ describe('refused before anything is sent', () => {
     expect(textOf(await s.call(c, 'click', { x: 1, y: 1, text: 'hi' }))).toBe('click doesn\'t take "text".');
     expect(h.requests('hitTest')).toEqual([]);
     expect(posted()).toEqual([]);
+    // Every malformed call is audited, refused, by its tool alone — none of its arguments is copied (the review's finding 23).
+    const before = s.auditLog(100).length;
+    expect(textOf(await s.call(c, 'drag', { from_x: 1, from_y: 1, to_x: 2 }))).toMatch(/to_y/);
+    expect(textOf(await s.call(c, 'menu', { app: 'Preview', action: 'choose', path: ['File'] }))).toMatch(/"path" is the menu, then the item/);
+    expect(textOf(await s.call(c, 'list_windows', { app: 5 }))).toMatch(/"app"/);
+    const bad = s.auditLog(100).filter((e) => e.detail.startsWith('BAD_ARGS'));
+    expect(s.auditLog(100).length - before).toBe(3);
+    expect(bad.map((e) => [e.tool, e.outcome, e.level, e.detail])).toEqual([
+      ['list_windows', 'refused', undefined, 'BAD_ARGS · list_windows'],
+      ['menu', 'refused', 'click', 'BAD_ARGS · menu'],
+      ['drag', 'refused', 'click', 'BAD_ARGS · drag'],
+      ['click', 'refused', 'click', 'BAD_ARGS · click'],
+      ['scroll', 'refused', 'click', 'BAD_ARGS · scroll'],
+      ['click', 'refused', 'click', 'BAD_ARGS · click'],
+      ['click', 'refused', 'click', 'BAD_ARGS · click'],
+      ['click', 'refused', 'click', 'BAD_ARGS · click'],
+      ['click', 'refused', 'click', 'BAD_ARGS · click'],
+    ]);
+    for (const e of bad) expect(Object.keys(e).filter((k) => !['ts', 'conversationId', 'accountId', 'tool', 'outcome', 'level', 'detail'].includes(k))).toEqual([]);
   });
 
   it('a stale picture, another app on top, the menu bar, MuxCode itself, the desktop: each said, nothing posted', async () => {

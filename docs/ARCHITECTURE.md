@@ -5485,7 +5485,8 @@ closed or is covered, how to use an app's own menus with `menu` (list, then choo
 be clicked after a new screenshot, that the Apple menu, Services and Quick Actions, the menu bar itself and its status items, the Dock
 and MuxCode's Stop button are never used, that its action waits while the owner uses the Mac, and how the owner stops it.
 
-**The guard** (`guard.ts`, pure; the first failure is the answer, every outcome audited): (1) off → `COMPUTER_OFF`, not set up →
+**The guard** (`guard.ts`, pure; the first failure is the answer, every outcome audited — before it, a call whose arguments don't parse
+is answered with the parser's sentence and audited `refused` `BAD_ARGS · <tool>`, none of its arguments copied): (1) off → `COMPUTER_OFF`, not set up →
 `NOT_SET_UP`, helper not ready → `HELPER_UNAVAILABLE`, helper without VIEW_FEATURES → `HELPER_TOO_OLD`, a screen tool without Screen
 Recording → `NO_SCREEN_RECORDING`; (2) plan mode: looking only (`PLAN_MODE`); (3) the lock: click and type only — **viewing never holds
 it** (owner decision 5), so several sessions may look at once; another holder → `LOCK_HELD`; (4) the never list, at every mode, rule and

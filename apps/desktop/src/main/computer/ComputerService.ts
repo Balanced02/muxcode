@@ -740,7 +740,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.lock.touch(rec.conversationId);
     try {
       const parsed = parseArgs(tool, args);
-      if ('error' in parsed) return text(parsed.error, true);
+      if ('error' in parsed) {
+        // Audited like every other outcome (plan §5.3), by the tool alone: none of the arguments is copied (a stray "text" never reaches
+        // the log) — the model reads the parser's sentence (the review's finding 23).
+        this.audit(ctx, { tool, outcome: 'refused', detail: `BAD_ARGS · ${tool}`, ...(isInputTool(tool) ? { level: 'click' as const } : {}) });
+        return text(parsed.error, true);
+      }
       const result = await this.run(ctx, rec, parsed, controller.signal);
       if (controller.signal.aborted) return this.abortedResult(controller.signal);
       return result;
