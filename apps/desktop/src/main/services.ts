@@ -767,10 +767,13 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     send(e);
   });
   terminals.on('dropped', (terminalId: string) => forgetTerminal(terminalId));
+  /** §5.19a, §5.10: the windows whose browser.watch of a session still stands (a released window's scope is gone from `scopes`). */
+  const browserWatchers = (conversationId: string): string[] =>
+    [...scopes.values()].filter((scope) => scope.browserWatches.has(conversationId)).map((scope) => scope.owner);
   const handlerDeps: HandlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
     sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
-    parking, windowsList,
+    parking, windowsList, browserWatchers,
   };
 
   const scopeFor = (owner: string): HandlerScope => {
@@ -803,12 +806,13 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     for (const [conversationId, count] of scope.agentWatches) for (let i = 0; i < count; i++) agentActivity.unwatch(conversationId);
     scope.agentWatches.clear();
     // §5.19a: the window's browser surfaces go (their sizes stop deciding the tabs' layout), then its watches, unless another window
-    // still watches that session: the screencast stops and every tab goes back to its own size (AgentBrowser.unwatch).
+    // still watches that session: the screencast stops and every tab goes back to its own size (AgentBrowser.unwatch). Another
+    // window's surfaces keep their sizes (§5.10: a session window's surface may say its size before its watch arrives).
     for (const [conversationId, surfaceIds] of scope.browserSurfaces) for (const id of surfaceIds) agentBrowser.setViewport(conversationId, id, null);
     scope.browserSurfaces.clear();
-    const browserWatches = [...scope.browserWatches].filter((id) => ![...scopes.values()].some((other) => other.browserWatches.has(id)));
+    const browserWatches = [...scope.browserWatches].filter((id) => browserWatchers(id).length === 0);
     scope.browserWatches.clear();
-    await Promise.allSettled(browserWatches.map((id) => agentBrowser.unwatch(id)));
+    await Promise.allSettled(browserWatches.map((id) => agentBrowser.unwatch(id, { keepSurfaces: true })));
     // Parked, only the terminals whose close had started are left here, and they finish on their own.
     if (parked) return;
     const ids = [...scope.terminals];

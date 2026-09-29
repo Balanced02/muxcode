@@ -71,6 +71,8 @@ export interface HandlerDeps {
   parking: TerminalParking;
   /** windows.list: the binding's popped sessions, and the sessions whose parked terminals or carry wait. */
   windowsList: () => WindowsList;
+  /** §5.19a, §5.10: the owners (windows) whose browser.watch of this session still stands, the caller's included. */
+  browserWatchers: (conversationId: string) => string[];
 }
 
 /** What one owner (window) holds. `released` is set when the owner went away; late results of its calls are undone. */
@@ -580,8 +582,15 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         return agentBrowser.watch(id);
       },
       async unwatch(conversationId) {
-        if (typeof conversationId === 'string') scope.browserWatches.delete(conversationId);
-        await agentBrowser.unwatch(conversationId);
+        if (typeof conversationId !== 'string') return;
+        scope.browserWatches.delete(conversationId);
+        // This window's surfaces stop deciding the tabs' size; another window's stay, whether it watches yet or not (§5.10).
+        const mine = scope.browserSurfaces.get(conversationId);
+        scope.browserSurfaces.delete(conversationId);
+        for (const surfaceId of mine ?? []) agentBrowser.setViewport(conversationId, surfaceId, null);
+        // Another window still showing this session's browser keeps its screencast (releaseOwner makes the same check).
+        if (d.browserWatchers(conversationId).length > 0) return;
+        await agentBrowser.unwatch(conversationId, { keepSurfaces: true });
       },
       // §5.19a, the in-app browser. Each validates with the @shared guards first, then the session, then acts. None of them is ever
       // reachable from a phone (policy.ts `never`).

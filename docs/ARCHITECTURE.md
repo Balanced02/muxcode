@@ -1230,7 +1230,7 @@ export interface MuxApi {
     setWindowVisible(id: string, visible: boolean): Promise<void>;     // minimises or restores the running Chrome's window; a stopped or headless profile has none and this is a no-op
     // §5.19a, the in-app browser. Every method below is `never` for a paired device (REMOTE.md §1.4); what each rejects: §5.19a **Errors**.
     watch(conversationId: string): Promise<BrowserView>;               // start showing the session's browser (a driver per tab, the viewed tab's screencast); repeating it re-primes a frame
-    unwatch(conversationId: string): Promise<void>;                    // stop: the screencast really stops and every tab's layout size is cleared, so a hidden surface costs nothing (lenient: no session check)
+    unwatch(conversationId: string): Promise<void>;                    // stop, for this window: its surfaces' sizes go; unless another window still watches, the screencast really stops and every tab's layout size is cleared, so a hidden surface costs nothing (lenient: no session check)
     setViewport(conversationId: string, surfaceId: string, size: BrowserSurfaceSize | null): Promise<void>;   // a surface's size (null: it unmounted); kept whether or not the session is watched; the largest decides. null always resolves, even for an unknown session
     input(conversationId: string, tabId: string, event: BrowserInputEvent): Promise<void>;                   // resolves once queued (synchronously, in order), never waits for Chrome; dropped for a closed tab or one showing a dialog
     clipboard(conversationId: string, tabId: string, action: BrowserClipboardAction): Promise<void>;          // ⌘C / ⌘X write the page's selection to the Mac's clipboard; ⌘V pastes it. Resolves for a stale tab or an empty selection
@@ -3654,7 +3654,7 @@ walks `IPC_CHANNELS`):
 | `browser.removeProfile` | unknown → "Unknown browser profile"; `agentBrowser.beginRemove(id)`; then `await agentBrowser.stop(id)` (agent and sign-in Chrome); a folder still in use (`profileInUse`) → "Quit the Chrome that has “<name>” open, then delete the profile." with nothing changed; `sessions.setBrowserProfile(c, null)` for every conversation using it, archived included, started together (each stores the change at once; their restarts are not awaited before the delete); clear `settings.defaultBrowserProfileId` when it is this one; `await browserProfiles.remove(id)`; finally `endRemove(id)`; then wait for the detaches |
 | `browser.openProfile/stopProfile` | AgentBrowser `openForSignIn(id, a string url)` / `stop(id)` |
 | `browser.setWindowVisible` | `agentBrowser.setWindowVisible(id, visible === true)` |
-| `browser.watch/unwatch` | `agentBrowser.watch(conversationOrThrow(id).id)` / `agentBrowser.unwatch(id)` (lenient: an unknown session resolves) |
+| `browser.watch/unwatch` | `agentBrowser.watch(conversationOrThrow(id).id)` / `unwatch` (lenient: an unknown session resolves, a non-string does nothing): the caller's watch and its own surfaces' sizes go (`setViewport(id, surface, null)`), then `agentBrowser.unwatch(id, { keepSurfaces: true })` only when no other window still watches the session (`HandlerDeps.browserWatchers`, the check `releaseOwner` makes) |
 | `browser.setViewport/input/clipboard/navigate/openTab/closeTab/selectTab/setFollow/answer` | §5.19a. Each validates with the pure `@shared/browser` guards FIRST (`isBrowserSurfaceSize` → "Bad browser viewport"; `isBrowserInputEvent`, `isBrowserClipboardAction`, `isBrowserNavAction`, `isBrowserPromptAnswer`, a tab / surface / prompt id 1–128 chars, an `openTab` input ≤ `BROWSER_ADDRESS_MAX` → "Bad browser input"), then `conversationOrThrow(id).id`, then the AgentBrowser method (`setViewport`, `input`, `clipboard`, `navigate`, `openUserTab`, `closeUserTab`, `selectViewedTab`, `setFollow(id, follow === true)`, `answer`). `setViewport(…, null)` skips both checks and always resolves (a surface of a session deleted meanwhile unmounting). `input` has no `await` before the enqueue, so two calls can never overtake each other |
 | `browser.activities` | `agentBrowser.activities()` (never rejects) |
 | `terminal.open/write/resize/close` | TerminalManager (per-window terminal ids); `write`, `resize` and `close` only from the scope that holds the terminal, a silent no-op from anyone else (Per window) |
@@ -4404,7 +4404,8 @@ export class AgentBrowser extends EventEmitter {
   releaseConversation(conversationId: string): Promise<void>;          // closes its tabs (each tab's size cleared first); a still-mounted surface keeps watching
   dispose(): Promise<void>;
   // §5.19a, the in-app browser (handlers call these after conversationOrThrow, except setViewport(null) and activities):
-  watch(conversationId: string): Promise<BrowserView>; unwatch(conversationId: string): Promise<void>;
+  watch(conversationId: string): Promise<BrowserView>;
+  unwatch(conversationId: string, o?: { keepSurfaces?: boolean }): Promise<void>;   // keepSurfaces: the caller forgot its own surfaces; other windows' stay
   setViewport(conversationId: string, surfaceId: string, size: BrowserSurfaceSize | null): void;
   input(conversationId: string, tabId: string, ev: BrowserInputEvent): void;           // SYNCHRONOUS enqueue
   clipboard(conversationId: string, tabId: string, action: BrowserClipboardAction): Promise<void>;
@@ -4834,14 +4835,17 @@ the new effect. `watch` attaches a driver to every tab, applies the stored sizes
 mounted again), since `unwatch` cleared the sizes and put every tab back at Chrome's own size, and the surface says its size only once
 main's view is in. Cast at once, its first frame was the page at Chrome's own size drawn scaled down with bands (the "screenshot look")
 until the size landed a frame later; now the size is laid out first and the first frame is at it. `unwatch` clears the size on every tab, stops the screencast, detaches the drivers and forgets
-the surfaces; follow, the viewed tab and `seq` are kept for the next watch. A tab showing a JS dialog answers almost no DevTools command
+the surfaces (a window's `browser.unwatch` and `releaseOwner` forget that window's own and pass `keepSurfaces`, so another window's
+surface that said its size before its watch arrived keeps it); follow, the viewed tab and `seq` are kept for the next watch. A tab showing a JS dialog answers almost no DevTools command
 until the dialog closes, and detaching its session waits for it too (measured, Chrome 153), so every step is bounded: a driver's attach
 waits at most 1 s (`ATTACH_WAIT_MS`; the rest lands when the dialog closes) and each detach step 500 ms (`DETACH_STEP_MS`), so `unwatch`,
 `releaseConversation` and a re-watch never hang on a dialog, and a dialog on one tab never holds up resizing the viewed one. A `watch`
 arriving while the previous viewer of its conversation is still letting go waits for it (at most 2 s, `UNWATCH_WAIT_MS`), so the old
 viewer's size clear cannot land after the new one's set; an `unwatch` arriving during that wait wins (nothing starts). Each window's
 watches and surface sizes are recorded in its handler scope, and `releaseOwner` (a reload, a crash, a closed window) drops its surfaces'
-sizes and unwatches its sessions unless another window still watches them. `releaseConversation` detaches the drivers (each tab's size
+sizes and unwatches its sessions unless another window still watches them. `browser.unwatch` is counted across windows the same way
+(§5.10 session windows): a session moving between the main window and its own window is briefly watched by both, and the window letting
+go drops only its own surfaces' sizes, never the other window's screencast. `releaseConversation` detaches the drivers (each tab's size
 cleared first), closes the tabs, resets follow and the viewed tab, and sends the view (a surface still mounted says there is no page) and,
 when the last activity it sent was not idle, an idle one. A profile's Chrome stopping (`stop`, or the owner quitting it) drops its viewers' drivers without sending anything (the
 tabs are gone), resets their follow and viewed tab, and re-sends their views. `conversationChanged(id)` (the store's `conversation` event)

@@ -702,7 +702,7 @@ describe('handlers', () => {
 
     await s.releaseOwner('window-1');   // it never sent unwatch or setViewport(null) itself
     expect(setViewport.mock.calls).toEqual([[conv.id, 'surface-a', null]]);
-    expect(unwatch.mock.calls).toEqual([[second.id]]);   // window-2 still watches conv
+    expect(unwatch.mock.calls).toEqual([[second.id, { keepSurfaces: true }]]);   // window-2 still watches conv
     await s.releaseOwner('window-1');   // idempotent
     expect(unwatch).toHaveBeenCalledTimes(1);
 
@@ -713,7 +713,44 @@ describe('handlers', () => {
     expect(setViewport).toHaveBeenCalledTimes(1);
 
     await s.releaseOwner('window-2');
-    expect(unwatch.mock.calls).toEqual([[second.id], [conv.id]]);
+    expect(unwatch.mock.calls).toEqual([[second.id, { keepSurfaces: true }], [conv.id, { keepSurfaces: true }]]);
+  });
+
+  it('browser.unwatch (§5.10): one window letting go of a session\'s browser keeps another window\'s screencast and its surfaces\' sizes', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    const size = { width: 1000, height: 700, zoom: 1, dpr: 2 };
+    const unwatch = vi.spyOn(s.agentBrowser, 'unwatch');
+    const setViewport = vi.spyOn(s.agentBrowser, 'setViewport');
+    const other = s.handlersFor('window-2');
+    // The main window and a session window both show it for a moment (the session moving between them).
+    await api.browser.setViewport(conv.id, 'surface-main', size);
+    await api.browser.watch(conv.id);
+    await other.browser.setViewport(conv.id, 'surface-popout', { ...size, width: 1200 });
+    await other.browser.watch(conv.id);
+    setViewport.mockClear();
+
+    await api.browser.unwatch(conv.id);
+    expect(unwatch).not.toHaveBeenCalled();                                   // window-2's Viewer runs on
+    expect(setViewport.mock.calls).toEqual([[conv.id, 'surface-main', null]]);   // only the caller's own surface goes
+    await api.browser.unwatch(conv.id);                                       // again: nothing of its own is left
+    expect(unwatch).not.toHaveBeenCalled();
+    expect(setViewport).toHaveBeenCalledTimes(1);
+
+    // The last window to let go stops it, and a surface of a window whose watch has not arrived yet keeps its size.
+    await api.browser.setViewport(conv.id, 'surface-main', size);
+    setViewport.mockClear();
+    await other.browser.unwatch(conv.id);
+    expect(setViewport.mock.calls).toEqual([[conv.id, 'surface-popout', null]]);
+    expect(unwatch.mock.calls).toEqual([[conv.id, { keepSurfaces: true }]]);
+    // A window that never watched has nothing to stop, and never stops another's.
+    await api.browser.watch(conv.id);
+    unwatch.mockClear();
+    await s.handlersFor('window-3').browser.unwatch(conv.id);
+    expect(unwatch).not.toHaveBeenCalled();
+    await expect(api.browser.unwatch(42 as unknown as string)).resolves.toBeUndefined();   // never guarded, never thrown
+    expect(unwatch).not.toHaveBeenCalled();
   });
 
   it('browser.removeProfile: a Chrome still on the folder refuses the delete and leaves sessions, settings and the folder alone', async () => {

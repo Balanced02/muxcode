@@ -1084,6 +1084,22 @@ describe('the in-app browser: a watch whose surface has not said its size yet', 
     const again = r.cdpOf(page);
     expect(again.of('Page.startScreencast')).toEqual([{ format: 'jpeg', quality: 80, maxWidth: 2000, maxHeight: 1400, everyNthFrame: 1 }]);
   });
+
+  it('an unwatch that keeps the surfaces leaves another window\'s size in place: the next watch casts at it at once (§5.10)', async () => {
+    // A session moving to a window of its own: the new window's surface says its size before its watch arrives, and the old window's
+    // unwatch (its own surfaces already forgotten by the handler) lands in between. Forgetting every surface there cast at Chrome's size.
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'main', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    r.browser.setViewport(r.conv, 'main', null);
+    r.browser.setViewport(r.conv, 'popout', { width: 1200, height: 800, zoom: 1, dpr: 2 });
+    await r.browser.unwatch(r.conv, { keepSurfaces: true });
+    const view = await r.browser.watch(r.conv);
+    expect(r.cdpOf(page).of('Page.startScreencast')).toEqual([{ format: 'jpeg', quality: 80, maxWidth: 2400, maxHeight: 1600, everyNthFrame: 1 }]);
+    expect(view.viewport).toEqual({ width: 1200, height: 800 });
+  });
 });
 
 describe('the in-app browser: a size change while a screenshot of the tab is in flight', () => {

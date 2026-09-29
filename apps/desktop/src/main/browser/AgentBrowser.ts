@@ -462,15 +462,19 @@ export class AgentBrowser extends EventEmitter {
     return this.view(conversationId);
   }
 
-  /** Stops showing: the screencast really stops and every tab goes back to its own size (cleared before detaching, TF 5.14). */
-  async unwatch(conversationId: string): Promise<void> {
+  /**
+   * Stops showing: the screencast really stops and every tab goes back to its own size (cleared before detaching, TF 5.14). The surfaces'
+   * sizes are forgotten too, unless `keepSurfaces`: a window's unwatch forgets its own surfaces itself (handlers.ts), and a surface of
+   * another window that said its size before that window's watch arrived keeps it (§5.10 session windows).
+   */
+  async unwatch(conversationId: string, o: { keepSurfaces?: boolean } = {}): Promise<void> {
     this.unwatches.set(conversationId, (this.unwatches.get(conversationId) ?? 0) + 1);
     const viewer = this.viewers.get(conversationId);
     this.viewers.delete(conversationId);
     const timer = this.viewTimers.get(conversationId);
     if (timer) clearTimeout(timer);
     this.viewTimers.delete(conversationId);
-    this.viewerStates.get(conversationId)?.surfaces.clear();
+    if (o.keepSurfaces !== true) this.viewerStates.get(conversationId)?.surfaces.clear();
     this.viewedProfiles.delete(conversationId);
     if (!viewer) {
       await this.disposing.get(conversationId);
