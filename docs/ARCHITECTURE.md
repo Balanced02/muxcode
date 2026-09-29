@@ -5440,8 +5440,9 @@ nothing here runs until main asks.
   be allowed on its own), and what the read can't tell `opens_item` 'unreadable', each with `partial` (main: `CHANGED_MIDWAY`) —; a
   drop is taken back when another item is plainly there (an address other than the first read's), and what the read can't tell
   there goes on the first read and the window check (at a drop Accessibility may answer through the drag's own image; TF 5.17 "to
-  verify live"). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press. Refused there, the action stops with that refusal and its `e.data.hit`, plus `partial: true` when a
-  press or a scroll event had already gone (a double click's first click, part of a scroll); **a drop refused is taken back**:
+  verify live"). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press.
+  Refused there, the action stops with that refusal and its `e.data.hit`, plus `partial: true` when a press or a scroll event had
+  already gone (a double click's first click, part of a scroll); **a drop refused is taken back**:
   dragged back along the same even steps to `from` — the last point found to be the target's, right before the press — and released
   there, which apps take as no drop (a file back on its own place, a window back where it was), never released onto whatever came over
   `to`; it answers the refusal with `partial` and `dragReturned`. **A drag is let go only at its checked drop or where it started**
@@ -8336,7 +8337,7 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   target is to verify live (TF 5.17, checklist C8.11), and the instructions now say an alias or a link opens what it points to,
   whatever its name, and never to double-click one or drop onto one. Left as it is.
 - Tests: `click.test.ts` and `menu.test.ts` (a mode switch while a call is placed, Finder's second read as main answers it),
-  `overlay.test.ts` (the zoom steps), `messages.test.ts` (the instructions), Swift `FinderRulesTests` (location files, the second read),
-  `InputRunTests` (the drop's window, what opens, the clock) and `SourceRulesTests` (the wiring), the fake helper mirroring the second
-  read (`finderChangesAt`); each fix broken on purpose, a test failed. `npm run test:helper`: 187 tests; the rebuilt dev helper
-  answered the negative probe as before.
+  `overlay.test.ts` (the zoom steps), `messages.test.ts` (the instructions: location files, aliases and links), Swift
+  `FinderRulesTests` (location files, the second read), `InputRunTests` (the drop's window, what opens, the clock) and
+  `SourceRulesTests` (the wiring), the fake helper mirroring the second read (`finderChangesAt`); each fix broken on purpose, a test
+  failed. `npm run test:helper`: 187 tests; the rebuilt dev helper answered the negative probe as before; journeys 20–27 pass.
