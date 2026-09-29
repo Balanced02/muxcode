@@ -108,6 +108,49 @@ public struct MenuStop: Error, Equatable, Sendable {
   }
 }
 
+/// One Accessibility read as a walk sees it (the review's finding 12): its value; nothing there (the element has no such attribute, or
+/// it is empty); or a read that FAILED — a timeout, an app that can't answer now, an element gone —, which is never "nothing there".
+public enum AXRead<Value> {
+  case value(Value)
+  case absent
+  case failed
+
+  /// AXError's raw values that mean nothing is there: kAXErrorNoValue (-25212) and kAXErrorAttributeUnsupported (-25205). Every other
+  /// error — kAXErrorCannotComplete (a timeout), kAXErrorInvalidUIElement, kAXErrorFailure, kAXErrorAPIDisabled, … — is a failed read.
+  public static var absentErrors: Set<Int32> { [-25212, -25205] }
+
+  /// A read from an attribute read's AXError (its raw value; 0 is success) and what it returned, as `convert` reads it: a
+  /// value `convert` can't read (another type) is a failed read, a success with no value is nothing there.
+  public init<Raw>(error: Int32, _ value: Raw?, _ convert: (Raw) -> Value?) {
+    if error == 0 {
+      guard let value else { self = .absent; return }
+      guard let converted = convert(value) else { self = .failed; return }
+      self = .value(converted)
+    } else {
+      self = Self.absentErrors.contains(error) ? .absent : .failed
+    }
+  }
+}
+
+/// What the walk up from the element under a point inside an open menu found (MenuRules.readPoint).
+public struct MenuPointRead: Equatable, Sendable {
+  /// The titles from the item under the point up through the submenus holding it, and last the menu bar item it hangs from, if any.
+  public var chain: [String] = []
+  /// That menu bar item's place in the menu bar, when it could be read.
+  public var menuBarIndex: Int?
+  /// The walk reached a menu bar item.
+  public var underMenuBar = false
+  /// The walk reached a top it can name: a menu bar item, the application, or a context menu's root. false: it stopped short.
+  public var reachedTop = false
+
+  public init(chain: [String] = [], menuBarIndex: Int? = nil, underMenuBar: Bool = false, reachedTop: Bool = false) {
+    self.chain = chain
+    self.menuBarIndex = menuBarIndex
+    self.underMenuBar = underMenuBar
+    self.reachedTop = reachedTop
+  }
+}
+
 /// What a walk found: the index into each level for each path element, the app's own titles for them, and (list) the items shown.
 public struct MenuWalk: Equatable, Sendable {
   public let indices: [Int]
@@ -274,16 +317,80 @@ public enum MenuRules {
 
   /// A pointer click inside a menu the target has open: `chain` is the titles from the item under the point up through the submenus
   /// that hold it (empty when nothing readable is there) — and, last, the menu bar item it hangs from when `underMenuBar` (the walk up
-  /// reached one) —, `menuBarIndex` that item's index in the menu bar, when it could be read. Refused: the Apple menu (by its place, and
-  /// by its name), a menu bar menu whose place could not be read (it could be the Apple menu: failing closed), anything in Services or
-  /// Quick Actions, and an item that could not be read (failing closed).
-  public static func pointRefusal(chain: [String], menuBarIndex: Int?, underMenuBar: Bool, refused: Set<String> = refusedKeys) -> MenuRefusal? {
+  /// reached one) —, `menuBarIndex` that item's index in the menu bar, when it could be read, and `reachedTop` whether the walk up got
+  /// to the top it can name (`readPoint`). Refused: the Apple menu (by its place, and by its name), a walk that stopped short of the top
+  /// (a read that failed on the way: the item could be in the Apple menu or in Services, above where it stopped — failing closed, the
+  /// review's finding 12), a menu bar menu whose place could not be read (it could be the Apple menu: failing closed), anything in
+  /// Services or Quick Actions, and an item that could not be read (failing closed).
+  public static func pointRefusal(chain: [String], menuBarIndex: Int?, underMenuBar: Bool, reachedTop: Bool,
+                                  refused: Set<String> = refusedKeys) -> MenuRefusal? {
     if menuBarIndex == 0 { return .appleMenu }
     if underMenuBar, let top = chain.last, key(top) == "apple" { return .appleMenu }
+    if !reachedTop { return .unreadable }
     if underMenuBar && menuBarIndex == nil { return .unreadable }
     guard let item = chain.first, label(item) != nil else { return .unreadable }
     if let title = chain.first(where: { isRefused($0, refused: refused) }) { return .services(fold(title)) }
     return nil
+  }
+
+  /// `pointRefusal` over what `readPoint` found.
+  public static func pointRefusal(_ read: MenuPointRead, refused: Set<String> = refusedKeys) -> MenuRefusal? {
+    pointRefusal(chain: read.chain, menuBarIndex: read.menuBarIndex, underMenuBar: read.underMenuBar, reachedTop: read.reachedTop,
+                 refused: refused)
+  }
+
+  /// The Accessibility roles the walk up from a menu item knows (kAXMenuItemRole and its kin).
+  public static let menuItemRole = "AXMenuItem"
+  public static let menuBarItemRole = "AXMenuBarItem"
+  public static let menuBarRole = "AXMenuBar"
+  public static let menuRole = "AXMenu"
+  public static let applicationRole = "AXApplication"
+
+  /// The walk up from the element under a point inside an open menu (AX.menuItemRefusal hands it the live reads; MenuRulesTests a
+  /// tree): each element's role, then — for a menu item or a menu bar item — its title, then its parent, at most `maxSteps` elements.
+  /// It REACHES THE TOP only at a menu bar item (the menu bar menu the item hangs from: its place in the menu bar is read, and decides),
+  /// at the application element, or at a menu whose parent reads as nothing there (a context menu's own root). Anything else ends it
+  /// short of the top — a role, a title or a parent whose read failed (a timeout, an app that can't answer now, an element gone: never
+  /// "nothing there"), an element other than a menu with nothing above it, the menu bar reached without its item, or the steps run
+  /// out —, and `pointRefusal` refuses it (the review's finding 12: a walk cut short read like a context menu's item, so an item of an
+  /// Apple menu or a Services submenu the owner had open passed when one read failed partway up).
+  public static func readPoint<Element>(from start: Element, maxSteps: Int, role: (Element) -> AXRead<String>,
+                                        title: (Element) -> AXRead<String>, parent: (Element) -> AXRead<Element>,
+                                        placeInMenuBar: (Element) -> Int?) -> MenuPointRead {
+    var read = MenuPointRead()
+    var here = start
+    for _ in 0..<maxSteps {
+      guard case .value(let role) = role(here) else { return read }
+      if role == menuItemRole || role == menuBarItemRole {
+        switch title(here) {
+        case .value(let t): read.chain.append(t)
+        case .absent: read.chain.append("")
+        case .failed: return read
+        }
+      }
+      if role == menuBarItemRole {
+        // A menu bar menu: its place decides (the first is the Apple menu); a place that can't be read is refused (pointRefusal).
+        read.underMenuBar = true
+        read.menuBarIndex = placeInMenuBar(here)
+        read.reachedTop = true
+        return read
+      }
+      if role == applicationRole {
+        read.reachedTop = true
+        return read
+      }
+      if role == menuBarRole { return read }   // the menu bar without the item the menu hangs from: its place is unknown
+      switch parent(here) {
+      case .value(let up):
+        here = up
+      case .absent:
+        read.reachedTop = role == menuRole   // a context menu's root; any other element with nothing above it is not a top
+        return read
+      case .failed:
+        return read
+      }
+    }
+    return read
   }
 
   /// `menuList`'s answer: {path, items: [{title, enabled, hasSubmenu, checked}]}.

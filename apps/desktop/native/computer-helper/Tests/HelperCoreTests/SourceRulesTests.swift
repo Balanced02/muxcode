@@ -235,12 +235,15 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertFalse(text.contains("Action"), "AX.swift reads; only Menu.swift acts")
     // The menu item under a point is the expected app's, or nothing (failing closed), and MenuRules decides.
     XCTAssertTrue(text.contains("self.pid(of: start) == pid else { return .unreadable }"))
-    XCTAssertTrue(text.contains("return MenuRules.pointRefusal(chain: chain, menuBarIndex: menuBarIndex, underMenuBar: underMenuBar, refused: Menus.refusedKeys)"))
-    // A menu bar menu is known as one (its place then decides; one it can't place is refused).
-    let branch = try XCTUnwrap(text.range(of: "if role == kAXMenuBarItemRole {"))
-    let known = try XCTUnwrap(text.range(of: "underMenuBar = true"))
-    XCTAssertLessThan(branch.lowerBound, known.lowerBound)
-    XCTAssertEqual(text.components(separatedBy: "underMenuBar = true").count - 1, 1)
+    XCTAssertTrue(text.contains("return MenuRules.pointRefusal(read, refused: Menus.refusedKeys)"))
+    // The walk up is HelperCore's (MenuRules.readPoint, which MenuRulesTests drive), fed reads that tell a failed read from nothing
+    // there (AXRead: the review's finding 12) — never a read that turns every error into nil.
+    XCTAssertTrue(text.contains("let read = MenuRules.readPoint("))
+    XCTAssertTrue(text.contains("return AXRead(error: error.rawValue, value, convert)"))
+    XCTAssertTrue(text.contains("parent: { readElement($0, kAXParentAttribute) },"))
+    XCTAssertTrue(text.contains("title: { readString($0, kAXTitleAttribute) },"))
+    XCTAssertTrue(text.contains("return readString(element, kAXRoleAttribute)"))
+    XCTAssertFalse(text.contains("underMenuBar = true"), "the walk lives in MenuRules.readPoint")
     XCTAssertTrue(text.contains("if pid == peerPid || pid == getpid() { return .success(nil) }"))
     XCTAssertTrue(text.contains("if Targets.owner(pid: pid, policy: policy).0.never != nil { return .success(nil) }"))
     // Every read checks the preflight first: elementAt, focused, the menu item under a point.

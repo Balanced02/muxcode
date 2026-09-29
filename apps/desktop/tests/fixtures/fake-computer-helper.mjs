@@ -63,8 +63,9 @@
 //   lateAnswer {"<method>": ms}: the action is done at once (posted, or pressed) but answered ms later — an action the helper finished
 //   before a `stop` reached it; the stop changes nothing then.
 //   A window at layer 24 or 25 is the menu bar strip (`menu_bar`); one at layer 101 is a menu its app has open, and a click there asks
-//   menuItemsAt {"x,y": {chain: [item, …submenus, menu bar item?], menuBar?, menuBarIndex?} | null} about the item (null: unreadable;
-//   absent: an ordinary item; menuBar true: it hangs from a menu bar menu, whose index must then be known)
+//   menuItemsAt {"x,y": {chain: [item, …submenus, menu bar item?], menuBar?, menuBarIndex?, reachedTop?} | null} about the item (null:
+//   unreadable; absent: an ordinary item; menuBar true: it hangs from a menu bar menu, whose index must then be known; reachedTop false:
+//   a read failed on the way up, so the walk stopped short of the top — refused as unreadable unless it already read the Apple menu)
 //   exactly as HelperCore MenuRules.pointRefusal does. `windows`, `watch` and `screenshot` list only app content layers (0-19, 101).
 //   Menus (the owner's decision of 2026-09-28; HelperCore MenuRules, mirrored): menus {"<bundleId>": [{title, enabled?, checked?, items?}]}
 //   — the menu bar's menus, the Apple menu first (a default tree otherwise: Apple, the app's menu with Services, File, Edit, Window,
@@ -453,6 +454,7 @@ function menuPointRefusal(item) {
   const underMenuBar = item.menuBar === true || Number.isInteger(item.menuBarIndex);
   if (item.menuBarIndex === 0) return ['apple_menu', MENU_MESSAGES.apple_menu()];
   if (underMenuBar && item.chain.length && key(item.chain.at(-1)) === 'apple') return ['apple_menu', MENU_MESSAGES.apple_menu()];
+  if (item.reachedTop === false) return unreadable;   // the review's finding 12: a walk a failed read cut short
   if (underMenuBar && !Number.isInteger(item.menuBarIndex)) return unreadable;
   if (!label(item.chain[0])) return unreadable;
   const refused = item.chain.find(refusedTitle);

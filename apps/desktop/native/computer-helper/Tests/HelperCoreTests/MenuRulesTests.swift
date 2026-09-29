@@ -316,26 +316,144 @@ final class MenuRulesTests: XCTestCase {
   // MARK: a pointer click inside an open menu
 
   func testAPointInsideAnOpenMenu() {
-    XCTAssertNil(MenuRules.pointRefusal(chain: ["Copy"], menuBarIndex: nil, underMenuBar: false))                    // a context menu's item
-    XCTAssertNil(MenuRules.pointRefusal(chain: ["Mail", "Share"], menuBarIndex: nil, underMenuBar: false))
-    XCTAssertNil(MenuRules.pointRefusal(chain: ["Save", "File"], menuBarIndex: 2, underMenuBar: true))              // a menu bar menu the app has open
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Get Result of AppleScript", "Services"], menuBarIndex: nil, underMenuBar: false), .services("Services"))
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Services"], menuBarIndex: nil, underMenuBar: false), .services("Services"))
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Neue Notiz", "Dienste", "Bearbeiten"], menuBarIndex: 3, underMenuBar: true), .services("Dienste"))
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Create PDF", "Quick Actions"], menuBarIndex: nil, underMenuBar: false), .services("Quick Actions"))
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Shut Down…", "Apple"], menuBarIndex: 0, underMenuBar: true), .appleMenu)
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Éteindre…", "Pomme"], menuBarIndex: 0, underMenuBar: true), .appleMenu)
+    XCTAssertNil(MenuRules.pointRefusal(chain: ["Copy"], menuBarIndex: nil, underMenuBar: false, reachedTop: true))                    // a context menu's item
+    XCTAssertNil(MenuRules.pointRefusal(chain: ["Mail", "Share"], menuBarIndex: nil, underMenuBar: false, reachedTop: true))
+    XCTAssertNil(MenuRules.pointRefusal(chain: ["Save", "File"], menuBarIndex: 2, underMenuBar: true, reachedTop: true))              // a menu bar menu the app has open
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Get Result of AppleScript", "Services"], menuBarIndex: nil, underMenuBar: false, reachedTop: true), .services("Services"))
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Services"], menuBarIndex: nil, underMenuBar: false, reachedTop: true), .services("Services"))
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Neue Notiz", "Dienste", "Bearbeiten"], menuBarIndex: 3, underMenuBar: true, reachedTop: true), .services("Dienste"))
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Create PDF", "Quick Actions"], menuBarIndex: nil, underMenuBar: false, reachedTop: true), .services("Quick Actions"))
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Shut Down…", "Apple"], menuBarIndex: 0, underMenuBar: true, reachedTop: true), .appleMenu)
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Éteindre…", "Pomme"], menuBarIndex: 0, underMenuBar: true, reachedTop: true), .appleMenu)
     // A menu bar menu whose place in the menu bar could not be read: it could be the Apple menu — by name it is; else failing closed.
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Shut Down…", "Apple"], menuBarIndex: nil, underMenuBar: true), .appleMenu)
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Restart…", " apple "], menuBarIndex: 4, underMenuBar: true), .appleMenu)
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Éteindre…", "Pomme"], menuBarIndex: nil, underMenuBar: true), .unreadable)
-    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Save", "File"], menuBarIndex: nil, underMenuBar: true), .unreadable)
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Shut Down…", "Apple"], menuBarIndex: nil, underMenuBar: true, reachedTop: true), .appleMenu)
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Restart…", " apple "], menuBarIndex: 4, underMenuBar: true, reachedTop: true), .appleMenu)
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Éteindre…", "Pomme"], menuBarIndex: nil, underMenuBar: true, reachedTop: true), .unreadable)
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Save", "File"], menuBarIndex: nil, underMenuBar: true, reachedTop: true), .unreadable)
     // "Apple" deeper in a context menu is only an item's name.
-    XCTAssertNil(MenuRules.pointRefusal(chain: ["Copy", "Apple"], menuBarIndex: nil, underMenuBar: false))
+    XCTAssertNil(MenuRules.pointRefusal(chain: ["Copy", "Apple"], menuBarIndex: nil, underMenuBar: false, reachedTop: true))
     // Nothing readable there (the menu's own padding, a separator, another process's element): failing closed.
-    XCTAssertEqual(MenuRules.pointRefusal(chain: [], menuBarIndex: nil, underMenuBar: false), .unreadable)
-    XCTAssertEqual(MenuRules.pointRefusal(chain: [""], menuBarIndex: nil, underMenuBar: false), .unreadable)
+    XCTAssertEqual(MenuRules.pointRefusal(chain: [], menuBarIndex: nil, underMenuBar: false, reachedTop: true), .unreadable)
+    XCTAssertEqual(MenuRules.pointRefusal(chain: [""], menuBarIndex: nil, underMenuBar: false, reachedTop: true), .unreadable)
     XCTAssertEqual(MenuRefusal.unreadable.failure.code, .menuUnreadable)
+    // A walk that stopped short of the top: whatever it read, the item could be in the Apple menu or in Services above it.
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Shut Down…"], menuBarIndex: nil, underMenuBar: false, reachedTop: false), .unreadable)
+    XCTAssertEqual(MenuRules.pointRefusal(chain: ["Copy"], menuBarIndex: nil, underMenuBar: false, reachedTop: false), .unreadable)
+  }
+
+  /// An element of a menu as Accessibility would answer about it, each read on its own: the value, nothing there, or a failed read.
+  struct AXNode {
+    var role: AXRead<String>
+    var title: AXRead<String> = .absent
+    var parent: AXRead<Int> = .absent
+    var place: Int? = nil
+  }
+
+  func readPoint(_ nodes: [AXNode], from start: Int = 0, maxSteps: Int = 24) -> MenuPointRead {
+    MenuRules.readPoint(from: start, maxSteps: maxSteps, role: { nodes[$0].role }, title: { nodes[$0].title },
+                        parent: { nodes[$0].parent }, placeInMenuBar: { nodes[$0].place })
+  }
+
+  /// The review's finding 12: the walk up from the item under a point inside an open menu reaches a top it can name, or the click is
+  /// refused. A read that failed partway up (a timeout, an app that can't answer now) read like a context menu's own root, so an item of
+  /// the Apple menu or a Services submenu the owner had open passed as a context menu's item.
+  func testAWalkUpThatAFailedReadCutShortIsRefused() {
+    let menuItem = AXRead<String>.value(MenuRules.menuItemRole)
+    let menu = AXRead<String>.value(MenuRules.menuRole)
+    let barItem = AXRead<String>.value(MenuRules.menuBarItemRole)
+    // The Apple menu the owner has open: Shut Down… › its menu › the Apple menu bar item, first in the menu bar.
+    let apple = [
+      AXNode(role: menuItem, title: .value("Shut Down…"), parent: .value(1)),
+      AXNode(role: menu, parent: .value(2)),
+      AXNode(role: barItem, title: .value("Apple"), parent: .value(3), place: 0),
+      AXNode(role: .value(MenuRules.menuBarRole)),
+    ]
+    XCTAssertEqual(readPoint(apple), MenuPointRead(chain: ["Shut Down…", "Apple"], menuBarIndex: 0, underMenuBar: true, reachedTop: true))
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(apple)), .appleMenu)
+    // Each read that can fail on the way up, failing: refused, never read as a context menu's item.
+    var cut = apple
+    cut[0].parent = .failed                            // the item's parent
+    XCTAssertEqual(readPoint(cut), MenuPointRead(chain: ["Shut Down…"]))
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(cut)), .unreadable)
+    cut = apple
+    cut[1].parent = .failed                            // the menu's parent
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(cut)), .unreadable)
+    cut = apple
+    cut[2].role = .failed                              // the menu bar item's role: the walk would step past it to the menu bar
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(cut)), .unreadable)
+    cut = apple
+    cut[1].role = .failed                              // the menu's role
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(cut)), .unreadable)
+    cut = apple
+    cut[0].title = .failed                             // the item's own title
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(cut)), .unreadable)
+    cut = apple
+    cut[2].title = .failed                             // the menu bar item's title
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(cut)), .unreadable)
+    cut = apple
+    cut[2].place = nil                                 // its place in the menu bar: called "Apple", it is the Apple menu by name
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(cut)), .appleMenu)
+    cut[2].title = .value("Pomme")                     // and by any other name, its place unknown: it could be the Apple menu
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(cut)), .unreadable)
+    // A service in the Services submenu of a context menu: refused by the submenu's title, and refused when the read stops below it.
+    let services = [
+      AXNode(role: menuItem, title: .value("Get Result of AppleScript"), parent: .value(1)),
+      AXNode(role: menu, parent: .value(2)),
+      AXNode(role: menuItem, title: .value("Services"), parent: .value(3)),
+      AXNode(role: menu),                              // the context menu's own root: nothing above it
+    ]
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(services)), .services("Services"))
+    var below = services
+    below[0].parent = .failed
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(below)), .unreadable)
+    below = services
+    below[2].title = .failed                           // the submenu's title: it could be Services
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(below)), .unreadable)
+    // A context menu's item: its menu has nothing above it, or the application is above it — the top, and the click may go.
+    let context = [AXNode(role: menuItem, title: .value("Copy"), parent: .value(1)), AXNode(role: menu)]
+    XCTAssertEqual(readPoint(context), MenuPointRead(chain: ["Copy"], reachedTop: true))
+    XCTAssertNil(MenuRules.pointRefusal(readPoint(context)))
+    var inApp = context
+    inApp[1].parent = .value(2)
+    inApp.append(AXNode(role: .value(MenuRules.applicationRole)))
+    XCTAssertNil(MenuRules.pointRefusal(readPoint(inApp)))
+    // An untitled submenu on the way is only untitled (nothing there), not unread.
+    let untitled = [
+      AXNode(role: menuItem, title: .value("Copy"), parent: .value(1)), AXNode(role: menu, parent: .value(2)),
+      AXNode(role: menuItem, title: .absent, parent: .value(3)), AXNode(role: menu),
+    ]
+    XCTAssertEqual(readPoint(untitled).chain, ["Copy", ""])
+    XCTAssertNil(MenuRules.pointRefusal(readPoint(untitled)))
+    // Tops that aren't: an item with nothing above it, the menu bar reached without the item a menu hangs from, a role nobody could
+    // read, and a walk that runs out of steps (a parent chain that loops).
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint([AXNode(role: menuItem, title: .value("Copy"))])), .unreadable)
+    let barWithoutItem = [AXNode(role: menuItem, title: .value("Copy"), parent: .value(1)), AXNode(role: .value(MenuRules.menuBarRole))]
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(barWithoutItem)), .unreadable)
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint([AXNode(role: .absent, parent: .value(0))])), .unreadable)
+    let loop = [AXNode(role: menuItem, title: .value("Copy"), parent: .value(1)), AXNode(role: menu, parent: .value(0))]
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(loop)), .unreadable)
+    XCTAssertEqual(MenuRules.pointRefusal(readPoint(context, maxSteps: 1)), .unreadable)
+    XCTAssertNil(MenuRules.pointRefusal(readPoint(context, maxSteps: 2)))
+  }
+
+  /// A read's error as the walk sees it: only "no value" and "unsupported attribute" are nothing there; every other error failed.
+  func testAFailedReadIsNeverNothingThere() {
+    func kind(_ r: AXRead<String>) -> String {
+      switch r {
+      case .value(let v): return "value \(v)"
+      case .absent: return "absent"
+      case .failed: return "failed"
+      }
+    }
+    let asString = { (raw: Any) in raw as? String }
+    XCTAssertEqual(kind(AXRead(error: 0, "Copy" as Any, asString)), "value Copy")
+    XCTAssertEqual(kind(AXRead(error: 0, nil as Any?, asString)), "absent")
+    XCTAssertEqual(kind(AXRead(error: 0, 42 as Any, asString)), "failed")       // a value of another type
+    XCTAssertEqual(kind(AXRead(error: -25212, nil as Any?, asString)), "absent")  // kAXErrorNoValue
+    XCTAssertEqual(kind(AXRead(error: -25205, nil as Any?, asString)), "absent")  // kAXErrorAttributeUnsupported
+    for error: Int32 in [-25204, -25202, -25200, -25201, -25208, -25211] {       // cannot complete (a timeout), invalid element, failure, …
+      XCTAssertEqual(kind(AXRead(error: error, nil as Any?, asString)), "failed", "\(error)")
+    }
   }
 
   // MARK: the hit test: the menu bar strip, and a menu the target has open

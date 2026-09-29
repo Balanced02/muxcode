@@ -2279,7 +2279,11 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
   "Copy" lands; a click on an item of its Services submenu, or on the Apple menu the owner opened, is refused; `AXUIElementCopyElementAtPosition`
   over an open menu returns the item (not the menu) [I]; a context menu's root AXMenu has no menu item or menu bar item above it, and an
   open menu bar menu's items reach their AXMenuBarItem through AXParent (a menu bar menu whose place can't be read is refused,
-  `menu_unreadable`, since it could be the Apple menu) [I]; who owns the window of a menu bar menu the owner opened (checklist C4.7);
+  `menu_unreadable`, since it could be the Apple menu) [I]; **how a context menu's root answers AXParent** — kAXErrorNoValue or
+  kAXErrorAttributeUnsupported, or the application element, are the top the walk accepts (`MenuRules.readPoint`, the review's finding
+  12); any other answer (an error, another element with nothing above it) refuses every click in a context menu, `menu_unreadable`, and
+  would need the rule widened [I]; and that a read which times out partway up (an app busy while its menu is open) is refused, not taken
+  for a context menu's item (checklist C4.8); who owns the window of a menu bar menu the owner opened (checklist C4.7);
 - inline service items at the top of a text context menu (e.g. "Search With Google") — not identifiable through Accessibility today, so
   not refused: whether any attribute marks them [I];
 - a pointer click on the menu bar and on a status item: `menu_bar`, nothing posted.

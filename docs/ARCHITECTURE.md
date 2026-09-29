@@ -5646,6 +5646,11 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   to the menu bar item it hangs from and that item's place) and `MenuRules.pointRefusal` refuses the Apple menu (`apple_menu`: the menu
   bar's first menu, or a menu bar menu called "Apple"), Services and Quick Actions (`services`), a menu bar menu whose place in the menu
   bar can't be read (it could be the Apple menu), and an item it can't read, or another process's (`menu_unreadable`, failing closed).
+  **The walk up must reach a top it can name** (`MenuRules.readPoint`, the review's finding 12): a menu bar item (its place then
+  decides), the application element, or a menu whose parent reads as nothing there (a context menu's own root). A read that FAILED on
+  the way — a timeout, an app that can't answer now, an element gone (`AXRead`: only kAXErrorNoValue and kAXErrorAttributeUnsupported
+  are "nothing there") —, an element other than a menu with nothing above it, the menu bar reached without its item, or 24 steps run out
+  end it short of the top, and the click is `menu_unreadable`: the item could be in the Apple menu or in Services above where it stopped.
 - **Answers** (`messages.ts`): "Chose File › Export as PDF… in Preview. Take a screenshot to see the result." (unconfirmed: "…; it hasn't
   answered yet (it may be showing a dialog)."), the lists above, `menuNotFound` ("Not done: the File menu of Preview has no “Exportt”. Its
   items: …"), `menuDisabled`, `menuNoSubmenu`, `menuIsSubmenu`, `menuNoAnswer`, `menuAppGone` — normal results —, and `APPLE_MENU`,
@@ -5657,7 +5662,8 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   never available to Claude", "Not done: the File menu of Preview has no “Exportt”", "Not done: “Print…” in the File menu of Preview was
   greyed out", "Not done: that point is on the menu bar").
 - **The fake helper** mirrors it: a `menus {"<bundleId>": [{title, enabled?, checked?, items?}]}` world knob (a default tree with an Apple
-  menu and a Services submenu otherwise), `menuItemsAt {"x,y": {chain, menuBarIndex?} | null}` for a click inside a layer-101 window,
+  menu and a Services submenu otherwise), `menuItemsAt {"x,y": {chain, menuBarIndex?, reachedTop?} | null}` for a click inside a
+  layer-101 window (`reachedTop: false`: a walk a failed read cut short),
   `menuHang`, `menu_bar` for layers 24 and 25, only app content layers in `windows` and `screenshot`, and one FAKE_HELPER_LOG line
   `{event: 'pressed', m: 'menuChoose', path, expect}` per choice that went through.
 
@@ -7902,3 +7908,18 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   refused before its press, a stop on the way out and on the way back, a drop past the drag's own image), `SourceRulesTests`;
   `click.test.ts` (the fake: the answers, the audit, the owner's words), `messages.test.ts`; each rule broken on purpose, a test
   failed. What needs the owner's Mac is in TF 5.17 "to verify live".
+
+
+### 9.35 Computer control, Phase C: the review's findings on the helper's Accessibility reads, menus, services, password managers and its lifecycle
+
+- **A walk up a menu that a failed read cut short is refused** (the review's finding 12): the walk from the item under a point inside
+  an open menu turned every failed read into "nothing there", so a parent or a role that timed out ended it as if it had reached a
+  context menu's own root — and an item of the Apple menu or of a Services submenu the owner had left open, read no further than the
+  item, passed as a context menu's item. Now the walk is pure (`MenuRules.readPoint`, fed the live reads by AX.swift, which tell a
+  failed read from nothing there: `AXRead`, only kAXErrorNoValue and kAXErrorAttributeUnsupported are nothing there) and reaches the
+  top only at a menu bar item, the application, or a menu whose parent reads as nothing there; anything else is `menu_unreadable`
+  (`MenuRules.pointRefusal(reachedTop:)`). The fake helper's `menuItemsAt` takes `reachedTop: false`. Tests: Swift `MenuRulesTests`
+  (every read on the way failing, a context menu's root with nothing or the application above it, an untitled submenu, an item with
+  nothing above it, the menu bar without its item, a loop, the steps running out; the read errors), `SourceRulesTests`;
+  `menu.test.ts`; each rule broken on purpose, a test failed. How a real context menu's root answers AXParent is TF 5.17 C-e's "to
+  verify live" (checklist C4.8).

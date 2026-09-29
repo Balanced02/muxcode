@@ -544,6 +544,13 @@ describe('pointer clicks and menus', () => {
     });
     expect(textOf(await s.call(c, 'click', named.px))).toBe(APPLE_MENU);
     expect(textOf(await s.call(c, 'click', unplaced.px))).toBe(MENU_UNREADABLE);
+    // The review's finding 12: a read that failed on the way up (the owner's Apple menu or Services, read no further than the item) is
+    // never taken for a context menu's own item.
+    h.setWorld({
+      ...WORLD, windows: [menu, ...WINDOWS],
+      menuItemsAt: { [`${copy.global.x},${copy.global.y}`]: { chain: ['Shut Down…'], reachedTop: false } },
+    });
+    expect(textOf(await s.call(c, 'click', copy.px))).toBe(MENU_UNREADABLE);
     expect(posted()).toHaveLength(1);
   });
 });
