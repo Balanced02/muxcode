@@ -40,6 +40,7 @@ class FakeWin implements ManagedWindow {
   getBounds() { return { ...this.bounds }; }
   getNormalBounds() { return { ...this.bounds }; }
   setDocumentEdited(edited: boolean) { this.calls.push(`edited:${edited}`); }
+  reload() { this.calls.push('reload'); }
   send(e: MuxEvent) { this.sent.push(e); }
   /** The red button: close, then the page's beforeunload, then (unless it refuses) the window goes. */
   close() {
@@ -316,6 +317,155 @@ describe("a session window's page going", () => {
     // Main's frame is saved on every change, into main's part.
     main.hooks.frameChanged();
     expect(w.saved.main).toEqual([{ bounds: { x: 60, y: 80, width: 1360, height: 860 }, maximized: false, fullScreen: false }]);
+  });
+});
+
+describe('how the session comes back', () => {
+  it('"Move back to main window": the window closes and main comes forward at the session', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    main.calls.length = 0;
+    main.sent.length = 0;
+    await w.m.binding.dock('conv-1', { show: true });
+    expect(win.destroyed).toBe(true);
+    expect(main.calls).toEqual(['focus']);
+    expect(main.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
+  });
+
+  it('a move back the page refuses (unsaved edits) moves nothing, and a later plain close stays quiet', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.refuse = true;
+    main.calls.length = 0;
+    await w.m.binding.dock('conv-1', { show: true });
+    expect(win.destroyed).toBe(false);
+    expect(w.m.registry.popped()).toEqual(['conv-1']);
+    win.refuse = false;
+    win.close();
+    expect(main.calls).toEqual([]);
+    expect(main.sent.filter((e) => e.type === 'session.open')).toEqual([]);
+  });
+
+  it("a crashed session window: parked first, its frame saved, destroyed, and main says so without coming forward", async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.bounds = { x: 300, y: 200, width: 900, height: 640 };
+    main.calls.length = 0;
+    w.log.length = 0;
+    win.page('crash');
+    expect(w.log).toEqual([`release ${win.owner} park (registry: session)`, 'record conv-1', 'registry changed']);
+    expect(w.saved.sessions.at(-1)).toMatchObject({ bounds: { x: 300, y: 200, width: 900, height: 640 } });
+    expect(win.calls).toContain('destroy');
+    expect(w.m.registry.hostOwner('conv-1')).toBe(main.owner);
+    expect(main.sent).toContainEqual({
+      type: 'notice', level: 'warn', message: 'The window for “Fix flaky login test” stopped. The session is back in the main window.',
+    });
+    expect(main.calls).toEqual([]);
+    // Its destroyed webContents afterwards changes nothing more.
+    expect(w.log.filter((l) => l.startsWith('release'))).toHaveLength(1);
+  });
+
+  it('with the main window closed: a closed session window makes one here, showing the session; a crash makes one without the focus', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    main.close();
+    expect(w.m.main()).toBeNull();
+    w.session('conv-1').close();
+    const again = w.m.main() as FakeWin;
+    expect(again.spec).toEqual({ kind: 'main', show: 'active' });
+    expect(again.sent).toEqual([]);
+    again.load();
+    expect(again.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
+    again.close();
+    w.session('conv-2').page('crash');
+    const third = w.m.main() as FakeWin;
+    expect(third.spec).toEqual({ kind: 'main', show: 'inactive' });
+    expect(third.calls).toEqual(['showInactive']);
+    third.load();
+    expect(third.sent.filter((e) => e.type !== 'windows.changed')).toEqual([
+      { type: 'session.open', conversationId: 'conv-2' },
+      { type: 'notice', level: 'warn', message: 'The window for “Berth booking” stopped. The session is back in the main window.' },
+    ]);
+  });
+
+  it('an archived or deleted session: its window closes, its carry goes, and nothing comes back to main', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1', carry: carry('never delivered') });
+    const win = w.session('conv-1');
+    win.load();
+    main.close();
+    w.m.binding.closeFor('conv-1');
+    expect(win.destroyed).toBe(true);
+    expect(w.m.registry.popped()).toEqual([]);
+    expect(w.m.main()).toBeNull();                       // no main window made for a session that is gone
+    expect(w.m.binding.list().handover).toEqual([]);
+    expect(w.log.filter((l) => l.startsWith('release'))).toEqual([`release ${main.owner} (registry: main)`, `release ${win.owner} park (registry: session)`]);
+  });
+
+  it('an archived session whose window keeps its unsaved edits stays out, and gives nothing back when it finally closes', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.refuse = true;
+    w.m.binding.closeFor('conv-1');
+    expect(win.destroyed).toBe(false);
+    win.refuse = false;
+    main.sent.length = 0;
+    main.calls.length = 0;
+    win.close();
+    expect(main.sent.filter((e) => e.type !== 'windows.changed')).toEqual([]);
+    expect(main.calls).toEqual([]);
+    // closeFor for a session that is not out drops its carry and does nothing else.
+    w.m.binding.closeFor('conv-2');
+  });
+
+  it('a crashed main window reloads after 500 ms and says so, at most three times a minute; then it is closed', () => {
+    const w = world();
+    const main = w.main();
+    for (let i = 0; i < 3; i++) {
+      main.page('crash');
+      expect(main.calls.filter((c) => c === 'reload')).toHaveLength(i);
+      w.advance(499);
+      expect(main.calls.filter((c) => c === 'reload')).toHaveLength(i);
+      w.advance(1);
+      expect(main.calls.filter((c) => c === 'reload')).toHaveLength(i + 1);
+      main.load();
+      expect(main.sent.at(-1)).toEqual({ type: 'notice', level: 'warn', message: 'The main window stopped and was reloaded.' });
+      w.advance(10_000);
+    }
+    main.page('crash');
+    expect(main.destroyed).toBe(true);
+    expect(w.m.main()).toBeNull();
+    // A new main window after a minute has its own budget again.
+    const again = w.m.showMainWindow() as FakeWin;
+    again.load();
+    w.advance(60_000);
+    again.page('crash');
+    w.advance(500);
+    expect(again.calls).toContain('reload');
+  });
+
+  it('a main window that crashes while a quit is under way is not reloaded', () => {
+    const w = world();
+    const main = w.main();
+    w.setPhase('asking');
+    main.page('crash');
+    w.advance(1_000);
+    expect(main.calls).not.toContain('reload');
   });
 });
 

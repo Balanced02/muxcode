@@ -1740,9 +1740,19 @@ carries a line of explanation. This section grows as each part is built; what is
   window, never on every desktop, never merged into tabs by macOS "Prefer tabs", so it can go to any desktop, any display, or full screen.
 - **One window per session.** Asking again for a session that is already out raises its window instead of opening a second.
 - **Closing it gives the session back, quietly.** The red button, ⌘W with no open file and ⌘⇧W close the window; its session is back in
-  the main window with its terminals, and the main window does **not** come forward: you stay on the desktop you are on.
+  the main window with its terminals, and the main window does **not** come forward: you stay on the desktop you are on. If the main
+  window had been closed, it opens again here, on this desktop, showing the session.
+- **Move back to main window** closes it the same way, then brings the main window forward at the session (an explicit act: if the main
+  window is on another desktop, macOS goes there). A window with unsaved Files edits asks first ("Save your changes before closing?");
+  Cancel keeps it open and moves nothing.
 - **When it cannot open.** A window whose page has not loaded after 15 seconds, or fails its first load, is closed, the session stays in
   the main window, and the main window says so in an error toast: "Couldn’t open “Fix flaky login test” in its own window."
+- **When it stops.** A session window whose page crashes closes, and the main window says so in a warning toast: "The window for “Fix
+  flaky login test” stopped. The session is back in the main window." It does not come forward; if it was closed, it opens again without
+  taking the focus. **The main window stopping** reloads it, with "The main window stopped and was reloaded."; one that stops three times
+  in a minute closes instead, and a click on the Dock icon opens a new one.
+- **Archived or deleted while out** (from any window, or from the phone): its window closes and nothing comes back to the main window. A
+  window with unsaved edits stays open instead, and still gives nothing back when it is closed.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

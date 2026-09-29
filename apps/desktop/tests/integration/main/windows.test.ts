@@ -36,6 +36,7 @@ function recordingWindows() {
     },
     setEdited: (...a) => record('setEdited', ...a),
     hostOwner: (id) => hosts.get(id) ?? 'window-main',
+    closeFor: (...a) => record('closeFor', ...a),
   };
   return { binding, calls, hosts, carries };
 }
@@ -158,6 +159,29 @@ describe('with a windows binding', () => {
     await api.app.updateSettings({ onboardingComplete: false });
     await expect(api.windows.popOut(id)).rejects.toThrow('Finish setting up MuxCode first');
     expect(w.calls.length).toBe(before);
+  });
+
+  it('archiving, deleting or removing the project closes a session window of it, from a window or a phone (§5.10)', async () => {
+    await start(true);
+    const api = s.handlersFor('window-main');
+    const id = await session(api);
+    const w = windows!;
+    const closed = () => w.calls.filter((c) => c.method === 'closeFor').map((c) => c.args[0]);
+
+    await api.conversations.archive(id);
+    expect(closed()).toEqual([id]);
+    await api.conversations.unarchive(id);
+    // A phone's archive is `allow` (REMOTE_POLICY); the handler is the same.
+    await s.handlersFor('remote:device-1').conversations.archive(id);
+    expect(closed()).toEqual([id, id]);
+    await api.conversations.unarchive(id);
+
+    const project = s.store.getConversation(id)!.projectId;
+    const second = (await api.conversations.create(project, { accountId: s.store.currentAccountId(id)! })).id;
+    await api.conversations.remove(second, { transcripts: false });
+    expect(closed()).toEqual([id, id, second]);
+    await api.projects.remove(project);
+    expect(closed()).toEqual([id, id, second, id]);
   });
 
   it('dock, focus and showMain pass only clean arguments', async () => {

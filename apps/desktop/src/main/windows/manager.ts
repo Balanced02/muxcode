@@ -10,8 +10,15 @@
 //
 // A session window's page going: a reload keeps the window and its session (its terminals are parked, and it takes them back at boot);
 // the window being destroyed gives the session back to the main window: its terminals are parked first, synchronously, then the registry
-// drops it, its frame is saved and every window hears windows.changed. The main window takes over what waits for it; it never comes
-// forward for a plain close.
+// drops it and every window hears windows.changed. The main window takes over what waits for it. How the owner hears of it depends on
+// why the window went:
+//   closed        quietly: main never comes forward (you stay on your desktop), unless it was "Move back to main window" (dock with
+//                 `show`), which brings main forward at the session; with no main window open, one is made here showing the session;
+//   crashed       the window is destroyed, and main says so ("The window for “X” stopped…"), made (inactive) if it was closed;
+//   given up      its page never loaded: main says "Couldn’t open “X” in its own window.";
+//   gone          its session was archived or deleted (closeFor): nothing goes back and main is left alone.
+// A crashed main window's page is reloaded after MAIN_RELOAD_DELAY_MS, at most MAIN_RELOADS_MAX times in MAIN_RELOAD_WINDOW_MS; one that
+// keeps crashing is closed (a Dock click makes a new one). Its fresh page takes over whatever waits for it, like any page at boot.
 
 import type { MuxEvent } from '@shared/ipc';
 import type { WindowsList } from '@shared/sessionWindows';
@@ -29,6 +36,11 @@ import { createWindowRegistry, type WindowRegistry } from './registry';
 export const LOAD_WATCHDOG_MS = 15_000;
 /** A session window's frame is saved this long after it last moved or was resized (as the main window's is, on every change). */
 export const RECORD_SAVE_DEBOUNCE_MS = 500;
+/** A crashed main window's page is reloaded this long after the crash… */
+export const MAIN_RELOAD_DELAY_MS = 500;
+/** …at most this many times within MAIN_RELOAD_WINDOW_MS; a main window that crashes more often is closed instead. */
+export const MAIN_RELOADS_MAX = 3;
+export const MAIN_RELOAD_WINDOW_MS = 60_000;
 
 /** The part of a BrowserWindow the manager uses (index.ts adapts Electron's). `owner` is String(webContents.id), HandlerScope's key. */
 export interface ManagedWindow {
@@ -47,6 +59,8 @@ export interface ManagedWindow {
   getBounds(): Rect;
   getNormalBounds(): Rect;
   setDocumentEdited(edited: boolean): void;
+  /** webContents.reload(): a crashed page comes back. */
+  reload(): void;
   /** One MuxEvent to its page (the manager only calls it once the page has loaded). */
   send(e: MuxEvent): void;
 }
@@ -142,8 +156,14 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const recordSaves = new Map<string, unknown>();
   /** Session windows whose page has loaded once (a later failed load is a reload's, not the window failing to open). */
   const everLoaded = new Set<string>();
-  /** Session windows given up (their load failed or timed out): their session goes back with a notice. */
-  const failed = new Set<string>();
+  /** Why a session window went, when it did not simply close: given up (its load failed or timed out), or its renderer crashed. */
+  const endings = new Map<string, 'failed' | 'crashed'>();
+  /** Sessions whose window is closing for "Move back to main window": main comes forward at them. */
+  const showOnClose = new Set<string>();
+  /** Sessions archived or deleted while out (closeFor): their window goes, and nothing comes back. */
+  const gone = new Set<string>();
+  /** When the main window's page was last reloaded after a crash (the newest last). */
+  const mainReloads: number[] = [];
 
   const alive = (w: ManagedWindow | null | undefined): w is ManagedWindow => !!w && !w.isDestroyed();
 
@@ -220,10 +240,11 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
         deps.mainLoaded?.(win);
         flush(win);
       },
-      pageGone: () => {
+      pageGone: (reason: PageGoneReason) => {
         loaded.delete(owner());
         // Main's own terminals close with its page, as they always have; a session's parked terminals are not main's.
         void deps.services()?.releaseOwner(owner());
+        if (reason === 'crash') mainCrashed(win);
       },
       destroyed: () => void pending.delete(owner()),
       closing: () => saveMain(win),
@@ -239,6 +260,27 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     mainWin = win;
     registry.setMain(win.owner);
     return win;
+  };
+
+  /**
+   * The main window's renderer died. A dead page would stay on screen and never flush an event queued for it, so it is reloaded (the
+   * fresh page takes over what waits for it at boot), at most MAIN_RELOADS_MAX times a minute; after that the window is closed.
+   */
+  const mainCrashed = (win: ManagedWindow): void => {
+    if (deps.quitPhase() !== 'idle' || mainWin !== win || !alive(win)) return;
+    const t = now();
+    while (mainReloads.length > 0 && t - mainReloads[0]! >= MAIN_RELOAD_WINDOW_MS) mainReloads.shift();
+    if (mainReloads.length >= MAIN_RELOADS_MAX) {
+      log('[muxcode] the main window keeps crashing: it is closed (a Dock click opens a new one)');
+      win.destroy();
+      return;
+    }
+    mainReloads.push(t);
+    timers.set(() => {
+      if (!alive(win) || mainWin !== win) return;
+      win.reload();
+      deliver(win, { type: 'notice', level: 'warn', message: 'The main window stopped and was reloaded.' });
+    }, MAIN_RELOAD_DELAY_MS);
   };
 
   const showMainWindow = (): ManagedWindow | undefined => {
@@ -264,11 +306,25 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
 
   // ---- session windows ----
 
-  /** A session goes back to the main window: its window was destroyed (closed, or given up). Runs once per window. */
+  /** The main window, made (and showing the session) when it was closed: a session that comes back must have somewhere to be. */
+  const mainFor = (conversationId: string, show: ShowMode): ManagedWindow | undefined => {
+    if (alive(mainWin)) return mainWin;
+    if (deps.quitPhase() !== 'idle') return undefined;
+    const main = makeMain(show);
+    deliver(main, { type: 'session.open', conversationId });
+    return main;
+  };
+
+  /**
+   * A session goes back to the main window: its window was destroyed (closed, crashed, given up). Runs once per window, whatever the
+   * order of Electron's events.
+   */
   const returnSession = (win: ManagedWindow): void => {
     const owner = win.owner;
     // First, and synchronously: the terminals wait parked for the session's next window (§5.10 Parking), before anything else moves.
     void deps.services()?.releaseOwner(owner, { parkTerminals: true });
+    const role = registry.roleOf(owner);
+    if (role?.kind === 'session') saveSession(win, role.conversationId);   // a crashed window is still there to read; a closed one saved at close
     const watchdog = watchdogs.get(owner);
     if (watchdog !== undefined) timers.clear(watchdog);
     watchdogs.delete(owner);
@@ -278,14 +334,26 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     loaded.delete(owner);
     sessionWins.delete(owner);
     everLoaded.delete(owner);
-    const gaveUp = failed.delete(owner);
-    const role = registry.remove(owner);   // windows.changed: the main window takes over what waits
+    const ending = endings.get(owner);
+    endings.delete(owner);
+    registry.remove(owner);   // windows.changed: the main window takes over what waits
     if (role?.kind !== 'session') return;
+    const id = role.conversationId;
+    const show = showOnClose.delete(id);
+    if (gone.delete(id)) return;   // archived or deleted: nothing comes back, and main is left alone
     if (deps.quitPhase() !== 'idle') return;
-    if (gaveUp) {
-      const main = mainWin;
-      if (alive(main)) deliver(main, { type: 'notice', level: 'error', message: `Couldn’t open “${titleOf(role.conversationId)}” in its own window.` });
+    if (ending === 'failed' || ending === 'crashed') {
+      const main = mainFor(id, 'inactive');
+      if (main) {
+        deliver(main, ending === 'failed'
+          ? { type: 'notice', level: 'error', message: `Couldn’t open “${titleOf(id)}” in its own window.` }
+          : { type: 'notice', level: 'warn', message: `The window for “${titleOf(id)}” stopped. The session is back in the main window.` });
+      }
+      return;
     }
+    // Closed: quietly, unless the owner asked to move it back (then main comes forward at it); with no main window, one is made here.
+    if (show) focusHost(id);
+    else mainFor(id, 'active');
   };
 
   /** The session's name in a notice: its title, else "the session". */
@@ -301,7 +369,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   /** Gives up a session window that did not load: it is destroyed, and its session goes back with a notice. */
   const giveUp = (win: ManagedWindow): void => {
     if (!sessionWins.has(win.owner) || !alive(win)) return;
-    failed.add(win.owner);
+    endings.set(win.owner, 'failed');
     win.destroy();
   };
 
@@ -327,6 +395,16 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           }
           return;
         }
+        if (reason === 'crash') {
+          // Its renderer died: the session goes back now, and the dead window goes.
+          if (!returned) {
+            returned = true;
+            if (!endings.has(owner())) endings.set(owner(), 'crashed');
+            returnSession(win);
+          }
+          if (alive(win)) win.destroy();
+          return;
+        }
         if (reason === 'failLoad' && !everLoaded.has(owner())) {
           giveUp(win);   // its first load failed: the session never left
           return;
@@ -340,7 +418,11 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
         if (role?.kind === 'session') saveSession(win, role.conversationId);
       },
       closed: () => {},
-      refused: () => {},
+      refused: () => {
+        // Its page kept it open (unsaved edits): a "Move back" is called off. An archived session's window stays gone.
+        const role = registry.roleOf(owner());
+        if (role?.kind === 'session') showOnClose.delete(role.conversationId);
+      },
       focused: () => registry.noteFocus(owner()),
       frameChanged: () => {
         const role = registry.roleOf(owner());
@@ -409,10 +491,24 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const binding: WindowsBinding = {
     popOut,
-    async dock(conversationId) {
+    async dock(conversationId, o) {
       const host = registry.hostOf(conversationId);
       const win = host !== undefined ? sessionWins.get(host) : undefined;
-      if (alive(win)) win.close();   // the same guarded path as the red button: the page may still refuse (unsaved edits)
+      if (!alive(win)) return;
+      if (o.show) showOnClose.add(conversationId);
+      win.close();   // the same guarded path as the red button: the page may still refuse (unsaved edits)
+    },
+    closeFor(conversationId) {
+      // Archived or deleted (from any window or a phone): its carry goes, and its window closes without giving anything back. Its page
+      // may still refuse (unsaved edits): then the window stays, and says the session is gone.
+      const listed = waiting(conversationId);
+      carries.drop(conversationId);
+      if (listed) announce();
+      const host = registry.hostOf(conversationId);
+      const win = host !== undefined ? sessionWins.get(host) : undefined;
+      if (!alive(win)) return;
+      gone.add(conversationId);
+      win.close();
     },
     async focus(conversationId, o) {
       return focusHost(conversationId, o.hash);

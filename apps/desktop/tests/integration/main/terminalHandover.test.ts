@@ -36,6 +36,7 @@ function fakeWindows() {
     },
     setEdited: () => {},
     hostOwner: (id) => hosts.get(id) ?? main,
+    closeFor: () => {},
   };
   return {
     binding, hosts, carries,

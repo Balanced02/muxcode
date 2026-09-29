@@ -173,6 +173,7 @@ function managed(win: BrowserWindow): ManagedWindow {
     getBounds: () => win.getBounds(),
     getNormalBounds: () => win.getNormalBounds(),
     setDocumentEdited: (edited) => win.setDocumentEdited(edited),
+    reload: () => win.webContents.reload(),
     send: (e) => sendEvent(win, e),
   };
 }

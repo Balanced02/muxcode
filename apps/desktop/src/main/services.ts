@@ -141,6 +141,11 @@ export interface WindowsBinding {
   setEdited(owner: string, edited: boolean): void;
   /** The owner key of the window that holds the session: its own window, else the main window; null when neither exists. */
   hostOwner(conversationId: string): string | null;
+  /**
+   * The session was archived or deleted (its terminals are closed already): its carry goes, and its window, if it is out, closes without
+   * giving anything back to the main window. Its page may refuse (unsaved edits); then the window stays and says the session is gone.
+   */
+  closeFor(conversationId: string): void;
 }
 
 export interface CreateServicesOptions {

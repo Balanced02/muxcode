@@ -3453,7 +3453,8 @@ export interface WindowsBinding {                                   // `owner`: 
   stash(conversationId: string, carry: SessionCarry): void;
   takeCarry(conversationId: string): SessionCarry | null;           // once
   setEdited(owner: string, edited: boolean): void;
-  hostOwner(conversationId: string): string | null }                // the window that holds the session: its own, else main; null when neither exists
+  hostOwner(conversationId: string): string | null;                 // the window that holds the session: its own, else main; null when neither exists
+  closeFor(conversationId: string): void }                          // archived or deleted: its carry goes; its window closes giving nothing back
 export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf'>;   // index.ts's part of an event's audience
 export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
@@ -3650,18 +3651,18 @@ walks `IPC_CHANNELS`):
 | `usage.rankFor(id)` | `rankAccounts({ accounts, states: usage.getAll(), currentAccountId: store.currentAccountId(id) ?? '', sessionModel: sessions.liveState(id)?.model ?? conversation.model, now, allowedAccountIds: project.allowedAccountIds })` |
 | `projects.list/update` | ConversationStore |
 | `projects.add` | `store.addProject`; when the project count grew, activity `workspace_created` "Added project <name>" |
-| `projects.remove` | close the terminals, `sessions.stop` and `sessions.releaseBrowser` of each of its conversations (archived included), then `store.removeProject` |
+| `projects.remove` | close the terminals, `sessions.stop`, `sessions.releaseBrowser` and `windows.closeFor` (§5.10: a session window of it closes, giving nothing back) of each of its conversations (archived included), then `store.removeProject` |
 | `projects.sessions` | `{ conversations: store.listConversations(id), discovered }`: `index.scanProject` of the project path and of every app worktree path of its conversations, deduped by `transcriptPath`, newest first, `linkedConversationId` from `store.findBySessionId` |
 | `projects.recentRepos` / `projects.summaries` | `repos.list()` / `sessions.summaries()` |
 | `projects.clone` | `store.addProject(await git.clone(url, parent))` + activity `workspace_created` "Cloned project <name>" |
 | `conversations.create` | `sessions.create(projectId, opts)` — two arguments, never `internal`: a session made over IPC (the renderer or a phone) can't be tagged as a routine's run, and a `routineId` inside `opts` is ignored (§5.17) |
-| `conversations.archive` | close its terminals, `await sessions.stop(id)`, `await sessions.dequeue(id)`, `sessions.releaseBrowser(id)`, `notifications.forget(id)`, `store.archiveConversation(id)` |
+| `conversations.archive` | close its terminals, `await sessions.stop(id)`, `await sessions.dequeue(id)`, `sessions.releaseBrowser(id)`, `electron.windows?.closeFor(id)` (§5.10: its session window, if it is out, closes and gives nothing back; from a phone too), `notifications.forget(id)`, `store.archiveConversation(id)` |
 | `conversations.clearContext` | `sessions.clearContext(id)` — §5.8d: stop the process, assert no holders, spawn a new session id with no `--resume`, append a `cleared` segment, end the old one `manual`, write the seam, send nothing |
 | `conversations.unarchive` | `store.unarchiveConversation(id)` and nothing else: nothing was deleted, so nothing has to be rebuilt, and nothing is restarted (§5.8c) |
 | `storage.archived` | `sessions.archivedSessions()`: the records, their project names and one `stat` per segment transcript (§5.8c) |
 | `storage.scan` / `storage.remove` | `stale.scan()` / `stale.remove(reviewed)` — a filesystem sweep lives behind a service, never inline in a handler (§5.8c) |
 | `conversations.previewRemove` | `sessions.previewRemove(id)` (unknown id → "Unknown session: <id>") |
-| `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`; with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content — and `attachments.removeConversation(id)`, the files dropped or pasted into it (§5.12b; a failure is logged, never thrown: the removal already happened). Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), a routine's runs are the routine's record, and the tool-image cache is content-addressed and shared (§5.8) |
+| `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`, `electron.windows?.closeFor(id)` (as archive); with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content — and `attachments.removeConversation(id)`, the files dropped or pasted into it (§5.12b; a failure is logged, never thrown: the removal already happened). Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), a routine's runs are the routine's record, and the tool-image cache is content-addressed and shared (§5.8) |
 | `conversations.setBrowserProfile` | `sessions.setBrowserProfile(id, a string profile id or null)` |
 | `conversations.saveAttachment` | `conversationOrThrow(id)` (unknown → "Unknown session: <id>"), then `attachments.save(conversation.id, file)` (§5.12b) |
 | `conversations.continueOn` | `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` + activity `account_switched`; other modes → `sessions.assertCanContinueOn` first (a refused handoff closes nothing), then close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
@@ -3933,8 +3934,10 @@ export function pageSearch(spec, previewMock?: string): string;   // popout=<id>
 // pageLifecycle.ts (additive): onPageGone(reason), reason: 'navigate' | 'failLoad' | 'crash' | 'destroyed'
 // windows/manager.ts
 export const LOAD_WATCHDOG_MS = 15_000; export const RECORD_SAVE_DEBOUNCE_MS = 500;
+export const MAIN_RELOAD_DELAY_MS = 500; export const MAIN_RELOADS_MAX = 3; export const MAIN_RELOAD_WINDOW_MS = 60_000;
 export interface ManagedWindow { owner: string /* String(webContents.id) */; isDestroyed; isVisible; isMinimized; isMaximized; isFullScreen;
-  show; showInactive; focus; restore; close; destroy; getBounds; getNormalBounds; setDocumentEdited(edited); send(e: MuxEvent) }
+  show; showInactive; focus; restore; close; destroy; getBounds; getNormalBounds; setDocumentEdited(edited); reload() /* webContents */;
+  send(e: MuxEvent) }
 export type WindowSpec = { kind: 'main'; show: ShowMode } | { kind: 'session'; conversationId; hash; bounds; maximized; title; show };
 export interface WindowManagerDeps { createWindow(spec: WindowSpec, hooks: AppWindowHooks): ManagedWindow; neverActivate: boolean;
   quitPhase(): QuitPhase; services(): { releaseOwner; parkTerminals; windowsList } | undefined;
@@ -3977,10 +3980,28 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   carry waits for main again. A failed load after the first is a reload's and keeps the window.
 - **A session window's page going.** A reload or navigation (`navigate`, `failLoad` after the first load): its terminals are parked
   (`releaseOwner(owner, { parkTerminals: true })`) and the window keeps its session (same webContents id); it takes them back at boot.
-  The window destroyed (closed): the session goes back, once per window — **first, synchronously, its terminals are parked**, then its
-  watchdog and pending frame save are dropped, the registry drops it (`windows.changed`: main takes over what waits for it) — and main
-  does not come forward: a close is quiet. Its record was saved at `close` (before the window is gone), and 500 ms after each move or
-  resize (`RECORD_SAVE_DEBOUNCE_MS`); main's frame is saved on every change, as always, and only ever into main's part.
+  The window destroyed (closed, crashed, given up): the session goes back, once per window whatever the order of Electron's events —
+  **first, synchronously, its terminals are parked**, then its frame is saved while it can still be read, its watchdog and pending
+  frame save are dropped, and the registry drops it (`windows.changed`: main takes over what waits for it, its terminals and its
+  carry, as every page does, §5.10 Parking). Its record was saved at `close` too (before the window is gone), and 500 ms after each move
+  or resize (`RECORD_SAVE_DEBOUNCE_MS`); main's frame is saved on every change, as always, and only ever into main's part. Then, by how
+  it went (nothing of this while a quit is under way):
+  - **closed** (the red button, ⌘W or ⌘⇧W, `window.close()`): **quietly** — main does not come forward and you stay on the desktop you
+    are on (owner decision). **Move back** (`windows.dock(id, { show: true })`) closes it the same guarded way and then brings main
+    forward at the session (`focusHost`); a move back its page refuses (unsaved edits: `refused`) is called off, and its later plain
+    close stays quiet. With **no main window open**, one is made here (`show: 'active'`) and shown at the session (`session.open`,
+    held until it loads): the session is never left with no window (owner decision 3).
+  - **crashed** (`render-process-gone`): the session goes back at once and the dead window is destroyed; main says so, "The window for
+    “<title>” stopped. The session is back in the main window." (warn), and is made **inactive** at the session if it was closed.
+  - **given up** (the load watchdog): as crashed, with "Couldn’t open “<title>” in its own window." (error).
+  - **gone** (`closeFor`: the session was archived or deleted — from any window or a phone — after the handler closed its terminals,
+    parked ones included): its carry is dropped and its window closes giving nothing back; main is neither made nor moved. Its page may
+    refuse (unsaved edits): the window then stays, and still gives nothing back when it finally closes.
+- **A crashed main window reloads.** A dead page would stay on screen and never flush an event queued for it, so main's renderer, gone
+  by a crash while no quit is under way, releases as before (its own terminals close, a non-goal) and its page is reloaded
+  `MAIN_RELOAD_DELAY_MS` later (`webContents.reload()`), with a warn notice once it loads: "The main window stopped and was reloaded."
+  The fresh page takes over whatever waits for it at boot. At most `MAIN_RELOADS_MAX` (3) reloads in `MAIN_RELOAD_WINDOW_MS` (60 s): a
+  main window that crashes more often is closed instead, and a Dock click makes a new one.
 - **Events for one window** (`deliver`) wait until its page has loaded (a window made a moment ago is empty) and are flushed in order
   on its `did-finish-load`; a page that goes stops receiving until it loads again, and a window's queue dies with it. The main window's
   loads, and only its, call `mainLoaded` (the startup notices).

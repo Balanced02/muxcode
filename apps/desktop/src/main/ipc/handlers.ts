@@ -313,6 +313,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
           await closeTerminalsOf(c.id);
           await sessions.stop(c.id);
           await sessions.releaseBrowser(c.id);   // after the stop: a tool call of the running process can't open a tab again (§5.19)
+          d.electron.windows?.closeFor(c.id);    // §5.10: a session window of it closes, giving nothing back
         }));
         store.removeProject(id);
         prompts.forgetProject(id);
@@ -362,6 +363,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         // flush them on the first prompt after a restore — a turn nobody asked for, from a context that has moved on.
         await sessions.dequeue(id);
         await sessions.releaseBrowser(id);   // after the stop: a tool call of a still-running process could open a tab again (§5.19)
+        d.electron.windows?.closeFor(id);    // §5.10: its session window, if it is out, closes, giving nothing back
         d.notifications?.forget(id);         // the badge, which archive has always been documented to clear (sessions/notifier.ts)
         store.archiveConversation(id);
       },
@@ -382,6 +384,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         await closeTerminalsOf(id);
         const result = await sessions.remove(id, opts);
         await sessions.releaseBrowser(id);   // once the process has stopped, like archive
+        d.electron.windows?.closeFor(id);    // §5.10: like archive, its session window closes, giving nothing back
         // The messages sent from this session's composer are its content too, so they go with its transcripts, and so do the files
         // dropped or pasted into it (saveAttachment: the transcripts' @-mentions are all that pointed at them). Nothing else the app
         // holds is the session's alone: an agent browser profile is the owner's and is shared between sessions (§5.19), a routine's
