@@ -9,7 +9,10 @@
 // `opens_item`, `e.data.item`:
 //   - `app`        an application, by its extension or its type (an applet and an Automator app are applications too);
 //   - `program`    what runs code or installs something when it is opened: an executable, a script, an AppleScript, an Automator
-//                  workflow, a Terminal file, an installer package, a Java archive, a configuration profile, a Shortcut; a file with no
+//                  workflow, a Terminal file, an installer package, a Java archive, a configuration profile, a Shortcut; an internet
+//                  location or bookmark file (.inetloc, .webloc, .url, .fileloc and their kin: Finder opens the address inside with
+//                  whatever app that address's scheme names — ssh:// in Terminal, System Settings' own scheme, a
+//                  shortcuts:// run —, and the helper never reads the file to know which; the final review); a file with no
 //                  extension (an executable usually has none, and Terminal runs one); a document a terminal or a script runner opens;
 //   - `never`      a document whose default app the never list names (Script Editor, Installer, System Settings, a password manager);
 //   - `unreadable` a read that failed on the way up, an address that isn't a file's, or — with no address anywhere up to the window —
@@ -114,12 +117,16 @@ public enum FinderRules {
     "com.apple.automator-workflow", "com.apple.automator-action", "com.apple.terminal.shell-script",
     "com.apple.installer-package-archive", "com.apple.installer-meta-package", "com.apple.installer-package",
     "com.sun.java-archive", "com.apple.systempreference.prefpane", "com.apple.mobileconfig", "com.apple.shortcut",
+    // An address stored in a file, opened with whatever its scheme names (the final review): every internet location (.inetloc,
+    // .webloc, .afploc, .ftploc, .mailloc, .newsloc, .fileloc), Windows' internet shortcut (.url), a Safari bookmark file.
+    "com.apple.internet-location", "public.stored-url", "public.url", "com.microsoft.internet-shortcut", "com.apple.safari.bookmark",
   ]
   /// The same by extension, for a type Launch Services doesn't know on this Mac.
   public static let programExtensions: Set<String> = [
     "command", "tool", "sh", "bash", "zsh", "csh", "tcsh", "ksh", "fish", "py", "pyw", "pyc", "pl", "rb", "php", "lua", "tcl",
     "scpt", "scptd", "applescript", "workflow", "action", "terminal", "pkg", "mpkg", "jar", "prefpane", "mobileconfig",
     "shortcut", "fileloc", "osax", "kext", "saver", "qlgenerator", "definition", "service",
+    "inetloc", "webloc", "url", "afploc", "ftploc", "mailloc", "newsloc", "webbookmark",
   ]
   /// Apps that run what they open: terminals and script runners (a document one of them opens by default is a program).
   public static let runners: Set<String> = [

@@ -91,6 +91,9 @@ describe('the input tools and their arguments', () => {
     // Finder opens what it shows (the review's finding 14): the helper refuses a double-click or a drop on an app or a program, and the
     // model is told plainly not to open one any other way (File › Open, Open With) — the helper can't tell those apart.
     expect(COMPUTER_INSTRUCTIONS).toContain('Never open an app, a script, an installer or another program from Finder — by double-clicking it, by dropping a file onto an app, or with File › Open or Open With —, and never open a file in an app you may not use: ask the user.');
+    // The final review: an internet location file opens the address inside with whatever app its scheme names; the helper refuses one
+    // as a program, and the model is told what it is.
+    expect(COMPUTER_INSTRUCTIONS).toContain('An internet location or bookmark file (.webloc, .inetloc, .url) counts as a program: it opens whatever address it holds, in whatever app that address names.');
     expect(OPENS_ITEM).toBe("Not done: in Finder that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
     expect(FINDER_UNREADABLE).toBe("Not done: MuxCode couldn't read the item at that point in Finder, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.");
   });

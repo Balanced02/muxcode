@@ -27,6 +27,16 @@ final class FinderRulesTests: XCTestCase {
     "vault": FinderOpening(types: ["com.example.vault", "public.data", "public.item"], opener: "com.1password.1password"),
     "ipynb": FinderOpening(types: ["org.jupyter.ipynb", "public.data"], opener: "org.python.PythonLauncher"),
     "ps": FinderOpening(types: ["com.example.ps", "public.shell-script", "public.script", "public.executable"], opener: nil),
+    // Internet location files, as Launch Services on macOS 27 types them (UTType lookups only; the final review).
+    "inetloc": FinderOpening(types: ["com.apple.generic-internet-location", "com.apple.internet-location", "public.data", "public.item", "public.stored-url"], opener: nil),
+    "webloc": FinderOpening(types: ["com.apple.web-internet-location", "com.apple.internet-location", "public.data", "public.item", "public.stored-url"], opener: "com.apple.Safari"),
+    "url": FinderOpening(types: ["com.microsoft.internet-shortcut", "public.data", "public.item", "public.stored-url"], opener: "com.apple.Safari"),
+    "afploc": FinderOpening(types: ["com.apple.afp-internet-location", "com.apple.internet-location", "public.data", "public.item", "public.stored-url"], opener: nil),
+    "ftploc": FinderOpening(types: ["com.apple.ftp-internet-location", "com.apple.internet-location", "public.data", "public.item", "public.stored-url"], opener: nil),
+    "mailloc": FinderOpening(types: ["com.apple.mail-internet-location", "com.apple.internet-location", "public.data", "public.item", "public.stored-url"], opener: nil),
+    "newsloc": FinderOpening(types: ["com.apple.news-internet-location", "com.apple.internet-location", "public.data", "public.item", "public.stored-url"], opener: nil),
+    "webbookmark": FinderOpening(types: ["com.apple.safari.bookmark", "public.data", "public.item"], opener: "com.apple.Safari"),
+    "sitelink": FinderOpening(types: ["com.example.site-link", "com.apple.internet-location", "public.data", "public.item", "public.stored-url"], opener: "com.example.Linker"),
   ]
 
   func describe(_ address: FinderAddress) -> FinderOpening? {
@@ -76,6 +86,26 @@ final class FinderRulesTests: XCTestCase {
     XCTAssertEqual(refusal(icon("file:///Users/alex/bin/tidy.ps")), .program)
     // A document a script runner opens by default.
     XCTAssertEqual(refusal(icon("file:///Users/alex/Notes/plan.ipynb")), .program)
+  }
+
+  /// The final review: an internet location file (.inetloc, .webloc, .url, …; Finder hides the extension) opens the address inside it
+  /// with whatever app that address's scheme names — ssh:// in Terminal, x-apple.systempreferences: in System Settings, shortcuts://run-
+  /// shortcut… — which the helper can't know without reading the file. Refused as a program, by its extension or by its type.
+  func testAnInternetLocationIsNeverOpened() {
+    for ext in ["inetloc", "webloc", "url", "afploc", "ftploc", "mailloc", "newsloc", "fileloc", "webbookmark", "WEBLOC"] {
+      let url = "file:///Users/alex/Downloads/Invoice.\(ext)"
+      XCTAssertEqual(refusal(icon(url)), .program, url)
+      // Refused by the extension alone, on a Mac whose Launch Services doesn't know the type.
+      XCTAssertEqual(refusal(icon(url), describe: { _ in FinderOpening(types: ["dyn.x", "public.data"], opener: nil) }), .program, url)
+    }
+    // By its type, whatever its extension: anything that is an internet location or a stored address.
+    XCTAssertEqual(refusal(icon("file:///Users/alex/Downloads/Invoice.sitelink")), .program)
+    XCTAssertEqual(refusal(icon("file:///Users/alex/Downloads/Invoice.x"), describe: { _ in
+      FinderOpening(types: ["com.example.x", "public.stored-url", "public.data"], opener: "com.apple.Preview")
+    }), .program)
+    XCTAssertEqual(refusal(icon("file:///Users/alex/Downloads/Invoice.x"), describe: { _ in
+      FinderOpening(types: ["com.example.x", "com.microsoft.internet-shortcut", "public.data"], opener: nil)
+    }), .program)
   }
 
   func testADocumentANeverListedAppOpensIsNotOpened() {

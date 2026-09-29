@@ -2396,6 +2396,13 @@ against the fake helper — nothing posted, no file read):
   for a possible executable and refuses it (`program`) [I];
 - a double-click on a scratch `.command` file or on an app in /Applications, and a drop of a scratch file onto an app's icon, are
   refused `OPENS_ITEM` with nothing launched; a scratch PDF opens in Preview [E: FinderRulesTests, fake; I: live];
+- **an internet location file is a program** (the final review): on this Mac `UTType(filenameExtension:)` types .inetloc, .afploc,
+  .ftploc, .mailloc, .newsloc and .fileloc `com.apple.*-internet-location` → `com.apple.internet-location` → `public.stored-url`, .webloc
+  the same (Safari its default app), .url `com.microsoft.internet-shortcut` → `public.stored-url` (Safari), .webbookmark
+  `com.apple.safari.bookmark` [E: type lookups only, no file made or opened]; Finder opens such a file by handing the address inside to
+  its scheme's handler, so FinderRules refuses them all as `program`, by extension and by type [E: FinderRulesTests]; a double-click on
+  a scratch `.webloc` (a web address dragged from Safari's address bar into the scratch folder) is refused `OPENS_ITEM` and nothing
+  opens [I: live, checklist C7.3];
 - no prompt: the helper decides from the address alone — the extension, `UTType(filenameExtension:)` and its supertypes, and
   `NSWorkspace.urlForApplication(toOpen:)` for that type (Opening.swift, which `SourceRulesTests` holds to touching no file) — so items
   in ~/Desktop, ~/Documents or ~/Downloads raise no "access files" prompt for the helper [E: source scan; I: live]; the default app's

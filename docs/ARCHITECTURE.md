@@ -5398,7 +5398,11 @@ nothing here runs until main asks.
   standard places `Apps.readable` allows — an app kept in Downloads, on another volume… is never read, and the item is `unreadable`
   (the re-review) —, so no folder a privacy prompt guards is touched) — and refused `opens_item`, `e.data.item`:
   `app` (an application, an applet, an Automator app), `program` (an executable, a script, an AppleScript, a workflow, a Terminal file,
-  an installer package, a Java archive, a profile, a Shortcut, a file with no extension, a document a terminal or a script runner opens),
+  an installer package, a Java archive, a profile, a Shortcut, **an internet location or bookmark file** — .inetloc, .webloc, .url,
+  .fileloc, .afploc, .ftploc, .mailloc, .newsloc, .webbookmark, or any type conforming to `com.apple.internet-location` or
+  `public.stored-url`: Finder opens the address inside with whatever app its scheme names (ssh:// in Terminal, System Settings, a
+  Shortcuts run), and the helper never reads the file to know which (the final review) —, a file with no extension, a document a
+  terminal or a script runner opens),
   `never` (a document a never-listed app opens by default), `unreadable` (a failed read, an address that isn't a file's, or — with no
   address anywhere up to the window — anything but a view's own empty area and the layout around it: an icon, a row, a cell, a group
   inside a view, a toolbar's button (an app the owner put in the toolbar opens what is dropped on it), a tab, a role the helper doesn't
@@ -5552,7 +5556,8 @@ checked again against the offered levels, and a phone's against `see`. Denied �
 `NO_ANSWER`; Stop → `STOPPED`; the CLI's cancellation → "Not done: the call was cancelled." A click-level grant while the helper has no
 Accessibility yet says so in its answer (`ACCESSIBILITY_PENDING_NOTE`), so the model is not surprised by its first refusal.
 Warnings on the card: Finder "Can read, write or open any file, apps included." (its clicks open what it shows: Phase C refuses a
-double-click or a drop that would open an app or run a program — the review's finding 14 — but not File › Open or Open With, so the
+double-click or a drop that would open an app or run a program, an internet location file among them — the review's finding 14 and
+the final review — but not File › Open or Open With, so the
 warning says what a Finder grant can do), terminals/IDEs "Clicking in a terminal can run commands.", finance
 `FINANCE_WARNING` (also in `GRANTED` and on every audit entry, `warning: 'finance'`), an unsigned app "This app isn't signed by a
 developer…". The owner-activity pause and the click rails are Phase C's (next); the keyboard rails are Phase D's.
@@ -8278,3 +8283,10 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   scale drew the Stop pill off screen "at 125 %", the raw zoom factor TF 5.17's script set; the UI scale moves only in `ZOOM_STEPS`
   (90 % to 150 % in tens), so the owner's checklist step "125 % (⌘+)" could not be followed. They now say 110 % and above (and 90 %),
   keeping 1.25 as the measurement's raw factor; `overlay.test.ts` holds the header to real steps.
+- **In Finder an internet location file is a program** (the final review): FinderRules refused `.fileloc` by its extension and no other
+  location file, so `Invoice.inetloc` (Finder hides the extension; no default app) or `Invoice.webloc` (Safari) passed, and Finder
+  hands the address inside to whatever its scheme names — ssh:// makes Terminal run ssh, x-apple.systempreferences: opens System
+  Settings, shortcuts://run-shortcut… runs one of the owner's shortcuts, smb:// mounts a share. Now `programTypes` holds
+  `com.apple.internet-location`, `public.stored-url`, `public.url`, `com.microsoft.internet-shortcut` and `com.apple.safari.bookmark`,
+  and `programExtensions` .inetloc, .webloc, .url, .afploc, .ftploc, .mailloc, .newsloc and .webbookmark (a Mac whose Launch Services
+  doesn't know the type); the instructions say such a file counts as a program. `FinderRulesTests` holds each, by extension and by type.
