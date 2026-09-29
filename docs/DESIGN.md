@@ -1705,7 +1705,9 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   opens up and to the left only into a small card (≤ 360 × 64, radius 16): the ✱ and what Claude is doing now 12/600 ("Clicking
   “Continue” in Figma" / "Viewing Preview and Calendar" / "Paused: you're using Notes" (else "… the Mac") / "Reconnecting to the helper…"; never
   "controlling" for a look) over the session's title 11 `text-3`, the Stop segment exactly where it was — its bottom-right corner never
-  moves, so it stays under the pointer; it closes when the pointer leaves. (`dev:web`: `overlay.html?state=…&theme=light&esc=0&hover=1`.)
+  moves, so it stays under the pointer; it closes when the pointer leaves. While the pointer is on it, Claude waits (its next action is
+  held, as while the owner uses the Mac, and the pill reads "Paused: …"), and the open card is never Claude's to click.
+  (`dev:web`: `overlay.html?state=…&theme=light&esc=0&hover=1`.)
   **The menu-bar item** says the same in its title: "✱ Claude" while Claude clicks, "⏸ Paused" while an action waits for the owner, "👁 Claude"
   while it looks; its menu is "Stop Claude" and "Show session…".
 - **Where the code departs from the plan (§6):** the card's title follows the asked level (the plan always said "control"); "esc stops" is "esc

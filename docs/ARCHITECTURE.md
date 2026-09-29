@@ -5734,8 +5734,14 @@ area**, `STOP_PILL.inset` (16 pt) in from its right and bottom edges, so never o
 the esc esc cap, 176 with it (the page draws the pill no wider than its content, right-aligned in the rect). With the pointer on it the
 page opens it up and to the left only (≤ `STOP_PILL.maxW` × `maxH`, 360 × 64) to say what Claude is doing; its bottom-right corner never
 moves, so it stays under the pointer. Only the pill takes clicks: the page reports the pointer entering and leaving it (`mux:overlay
-{type: 'pointer'}`) and only the pill's window stops ignoring the mouse, so the click-taking region is the pill's own box and the rest of
-every display passes clicks through. Main sends the helper `setOverlays {windowIds, stopBar}` (window numbers from
+{type: 'pointer'}`) and only the pill's window stops ignoring the mouse — but `setIgnoreMouseEvents` is per window, so while the pointer
+is on the pill ALL of that display's overlay takes clicks, and the pill is its open card. So, while it is (`OverlayManager.pointerOnPill`):
+**every action of Claude's is held**, as while the owner uses the Mac (the hold reads it as `active`; an action then would press Stop,
+land on the overlay instead of the app, or pull the pointer off Stop as the owner reaches for it), and **the helper is told the open
+card's rect** (`stopPillOpenRect`: `maxW` × `maxH` from the pill's bottom-right corner) instead of the collapsed pill's, so a point of the
+card is `OVER_STOP_BAR`; the collapsed rect again once the pointer left. When the pill moves to another display under the pointer (its
+page drops it with no "left"), that window goes back to click-through (the review's finding 7). Other displays pass clicks through
+throughout. Main sends the helper `setOverlays {windowIds, stopBar}` (window numbers from
 `getMediaSourceId()`); the helper's `overlayCheck` warns once if an overlay is not hidden from capture. The "👁 Claude" menu-bar item
 (`Tray` with a title; "Stop Claude", "Show session…" — the one explicit way computer control brings MuxCode forward) shows with it.
 `MUXCODE_COMPUTER_OVERLAY=hidden` (unpackaged only; E2E) keeps the windows off screen with their pages painting.
@@ -8055,3 +8061,13 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `click.test.ts` (a viewer's Stop: no helper stop, the clicking session's click goes through and its watch stays; the lock holder's
   Stop: the helper stops and the viewer's watch is asked for after it; a Stop of the one whose click is at the helper cuts it short),
   `viewOnly.test.ts`, `sessions/computer.test.ts`; the rule broken on purpose, tests failed.
+- **The owner's pointer on the Stop pill holds Claude, and the open card is Stop's** (the review's finding 7): with the pointer on the
+  pill its card opens (up to 360 × 64) and its display's overlay window stops ignoring the mouse — all of it, `setIgnoreMouseEvents` being
+  per window — but the helper still refused only the collapsed pill (+ 4 pt) and skipped the overlays: a click of Claude's on the open
+  card pressed Stop itself, and one elsewhere on that display could land on the overlay (swallowed, reported done) if main was slower
+  than the helper's 30 ms settle. And a pill that moved to another display under the pointer left the old display's window taking the
+  owner's clicks. Now, while the pointer is on the pill, the hold reads the owner as using the Mac (nothing goes, and the pointer is
+  not pulled off Stop), the helper is told the open card's rect (`stopPillOpenRect`), and a pill that moved puts the old window back to
+  click-through (`OverlayManager.pointerOnPill`, `overBarOn`). Tests: `overlay.test.ts` (the rects sent, another display's "left", the
+  pill moved), `click.test.ts` (a point of the open card `OVER_STOP_BAR`, another held until the pointer left, then it goes); each
+  rule broken on purpose, a test failed. How fast the real overlay's pointer reports come is TF 5.17's "to verify live".

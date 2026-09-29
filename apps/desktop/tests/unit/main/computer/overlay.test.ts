@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { stopPillRect, type ComputerRect, type OverlayDisplay, type OverlayView } from '@shared/computer';
+import { stopPillOpenRect, stopPillRect, type ComputerRect, type OverlayDisplay, type OverlayView } from '@shared/computer';
 import { isOverlayUrl, overlayUrl, overlayWindowOptions, windowNumberOf } from '../../../../src/main/computer/electronOverlay';
 import {
   OFF_INPUT, OverlayManager, STOP_PILL, TRAY_TITLE, stopBarRect, type ComputerUiBindings, type OverlayInput, type OverlayWindowHandle,
@@ -166,6 +166,53 @@ describe('OverlayManager', () => {
     expect(main!.clickThrough.at(-1)).toBe(true);
     expect(m.owns(main!.contentsId())).toBe(true);
     expect(m.owns(4242)).toBe(false);
+  });
+
+  it('the pointer on the pill: the helper is told the open card’s rect, and ComputerService reads it; the collapsed rect once it left (the review’s finding 7)', () => {
+    const b = bindings([MAIN, SIDE]);
+    const layouts: { stopBar: ComputerRect | null }[] = [];
+    const m = new OverlayManager({ ui: b.ui, onStop: vi.fn(), onLayout: (l) => layouts.push(l) });
+    m.update({ ...VIEWING, esc: true });
+    const [main, side] = b.windows;
+    const pill = stopBarRect(MAIN, true);
+    const open = stopPillOpenRect(pill);
+    // The card grows up and to the left from the pill's bottom-right corner, to its most.
+    expect(open).toEqual({ x: pill.x + pill.w - STOP_PILL.maxW, y: pill.y + pill.h - STOP_PILL.maxH, w: STOP_PILL.maxW, h: STOP_PILL.maxH });
+    expect(m.pointerOnPill()).toBe(false);
+    m.request(main!.contentsId(), { type: 'pointer', overBar: true });
+    expect(m.pointerOnPill()).toBe(true);
+    expect(layouts.at(-1)!.stopBar).toEqual(open);
+    // Another display's page saying the pointer left changes nothing for the pill's window.
+    m.request(side!.contentsId(), { type: 'pointer', overBar: false });
+    expect([m.pointerOnPill(), main!.clickThrough.at(-1)]).toEqual([true, false]);
+    m.request(main!.contentsId(), { type: 'pointer', overBar: false });
+    expect(m.pointerOnPill()).toBe(false);
+    expect(layouts.at(-1)!.stopBar).toEqual(pill);
+    // Off: nothing is on the pill.
+    m.request(main!.contentsId(), { type: 'pointer', overBar: true });
+    m.update(OFF_INPUT);
+    expect(m.pointerOnPill()).toBe(false);
+  });
+
+  it('the pill moves to another display under the pointer: the window that took clicks for it goes back to click-through', () => {
+    vi.useFakeTimers();
+    try {
+      const b = bindings([MAIN, SIDE]);
+      const layouts: { stopBar: ComputerRect | null }[] = [];
+      const m = new OverlayManager({ ui: b.ui, onStop: vi.fn(), onLayout: (l) => layouts.push(l) });
+      m.update(VIEWING);
+      const [main] = b.windows;
+      m.request(main!.contentsId(), { type: 'pointer', overBar: true });
+      expect(main!.clickThrough.at(-1)).toBe(false);
+      // The next screenshot is of the side display: the pill goes there, and its page on the main display drops it with no "left".
+      m.update({ ...VIEWING, targetDisplayId: 2 });
+      vi.advanceTimersByTime(100);
+      expect(main!.clickThrough.at(-1)).toBe(true);
+      expect(m.pointerOnPill()).toBe(false);
+      expect(layouts.at(-1)!.stopBar).toEqual(stopBarRect(SIDE, false));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Stop from the pill and from the tray; "Show session…" names the session', () => {

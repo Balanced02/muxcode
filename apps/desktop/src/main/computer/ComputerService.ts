@@ -1563,7 +1563,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         ...(this.o.holdTiming ? { timing: this.o.holdTiming } : {}),
         now: () => this.now(),
         sleep: abortableSleep,
-        activity: () => this.ask(signal, 'activity', {}),
+        // The owner's pointer on the Stop pill counts as using the Mac: its card is open and its display's overlay takes every click, so
+        // an action now would press Stop or land on the overlay — and would pull the pointer off Stop as the owner reaches for it
+        // (overlay.ts; the review's finding 7).
+        activity: async () => {
+          const a = await this.ask(signal, 'activity', {});
+          return this.overlay?.pointerOnPill() ? { ...a, active: true } : a;
+        },
         // A menu choice has no point and no picture: only the front app is checked again (a pointer action checks all three).
         patch: async () => (t.at ? (await this.ask(signal, 'patch', { apps: [identity], at: t.at, size: PATCH_PT })).sha256 : ''),
         framesStand: () => (t.shot ? this.shotStands(t.shot, signal) : Promise.resolve(true)),

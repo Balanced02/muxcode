@@ -7,14 +7,18 @@
 //   - the windows are created on first use, rebuilt when displays change, shown without ever taking focus (the binding uses
 //     showInactive on a non-activating panel) and hidden, not destroyed, when Claude stops;
 //   - they are click-through except over the Stop pill: the page reports the pointer entering and leaving the pill, and only the pill's
-//     window stops ignoring the mouse while it is over it;
+//     window stops ignoring the mouse while it is over it — ALL of that window then takes clicks (setIgnoreMouseEvents is per window),
+//     and the pill opens into its card: so while the pointer is on the pill main holds every action of Claude's (`pointerOnPill`, read
+//     by ComputerService's hold as the owner using the Mac), and the helper is told the open card's rect (`stopPillOpenRect`) — a click
+//     of Claude's never presses Stop, nor lands on the overlay instead of the app (the review's finding 7). When the pill moves to another
+//     display under the pointer (its page drops it, with no "left"), that window goes back to click-through;
 //   - the Stop pill (the owner asked for "so much smaller", 2026-09-27: the border is the signal) is small — ✱ and Stop, 32 tall, the
 //     esc esc caps only when double Esc works — in the bottom-right corner of the WORK AREA of the latest target's display, else the main
 //     display's, 16 pt in from its right and bottom edges, so it never covers the Dock or the menu bar (`stopPillRect`, @shared/computer);
 //     main tells the helper its rect and the overlays' window numbers (they are excluded from hit tests, and the helper checks they are
 //     hidden from screen capture).
 
-import { stopPillRect, type ComputerRect, type OverlayDisplay, type OverlayModel, type OverlayView } from '@shared/computer';
+import { stopPillOpenRect, stopPillRect, type ComputerRect, type OverlayDisplay, type OverlayModel, type OverlayView } from '@shared/computer';
 
 export { STOP_PILL } from '@shared/computer';
 export const OVERLAY_PUSH_MS = 50;
@@ -79,7 +83,8 @@ export class OverlayManager {
   private pushTimer: unknown;
   private lastPush = 0;
   private shown = false;
-  private overBar = false;
+  /** The display whose window takes clicks because the owner's pointer is on the Stop pill there; undefined while none does. */
+  private overBarOn: number | undefined;
   private stopDisplays: (() => void) | undefined;
   private disposed = false;
   private lastLayoutKey = '';
@@ -111,15 +116,26 @@ export class OverlayManager {
       return;
     }
     if (r.type === 'pointer' && typeof r.overBar === 'boolean') {
-      const bar = this.model().barDisplayId;
+      const model = this.model();
       for (const [id, w] of this.windows) {
         if (w.handle.contentsId() !== contentsId) continue;
         // Only the pill's window ever takes clicks, and only while the pointer is over the pill.
-        const over = r.overBar && id === bar && this.input.phase !== 'off';
-        this.overBar = over;
+        const over = r.overBar && id === model.barDisplayId && this.input.phase !== 'off';
         w.handle.setClickThrough(!over);
+        if (over) this.overBarOn = id;
+        else if (this.overBarOn === id) this.overBarOn = undefined;
       }
+      // The helper follows the pill: the open card's rect while the pointer is on it, the collapsed one again once it left.
+      if (this.shown) this.layout(this.helperStopBar(model));
     }
+  }
+
+  /**
+   * Whether the owner's pointer is on the Stop pill now: its card is open and its display's window takes every click. ComputerService
+   * holds Claude's actions meanwhile, as while the owner uses the Mac.
+   */
+  pointerOnPill(): boolean {
+    return this.overBarOn !== undefined && this.input.phase !== 'off';
   }
 
   /** Whether a webContents is one of the overlay windows (isOverlaySender's first half). */
@@ -172,13 +188,19 @@ export class OverlayManager {
           w.handle.hide();
         }
         this.shown = false;
-        this.overBar = false;
+        this.overBarOn = undefined;
         this.o.ui.hideTray();
         this.layout(null);
       }
       return;
     }
     this.ensureWindows();
+    // The pill moved to another display while the pointer was on it: its page drops it without a "left", so the window that took clicks
+    // for it goes back to click-through here (else it would eat the owner's own clicks on that display until Claude stopped).
+    if (this.overBarOn !== undefined && this.overBarOn !== model.barDisplayId) {
+      this.windows.get(this.overBarOn)?.handle.setClickThrough(true);
+      this.overBarOn = undefined;
+    }
     const theme = this.o.ui.theme();
     for (const w of this.windows.values()) w.handle.send({ model, display: w.display, theme });
     if (!this.shown) {
@@ -189,7 +211,12 @@ export class OverlayManager {
       stop: () => this.o.onStop(),
       ...(model.conversationId ? { showSession: () => this.o.ui.showSession(model.conversationId!) } : {}),
     });
-    this.layout(model.stopBar);
+    this.layout(this.helperStopBar(model));
+  }
+
+  /** The rect the helper refuses as the Stop pill: the open card's while the pointer is on it, else the collapsed pill's. */
+  private helperStopBar(model: OverlayModel): ComputerRect {
+    return this.overBarOn === model.barDisplayId ? stopPillOpenRect(model.stopBar) : model.stopBar;
   }
 
   private layout(stopBar: ComputerRect | null): void {

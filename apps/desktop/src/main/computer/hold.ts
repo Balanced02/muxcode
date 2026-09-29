@@ -1,6 +1,7 @@
 // The owner-activity rail (docs/ARCHITECTURE.md §5.21, plan §5.3 step 8, the owner's numbers of 2026-09-26): Claude never clicks while
-// the owner is using the Mac. When the owner was active in the last 2 s the action is HELD — the session shows paused, with the held
-// target — and waits, at most 30 s, for 2 s of the owner's idle. Then it is checked again before anything is sent: the latest
+// the owner is using the Mac — nor while the owner's pointer rests on the Stop pill (ComputerService reads that as active: overlay.ts).
+// When the owner was active in the last 2 s the action is HELD — the session shows paused, with the held target — and waits, at most
+// 30 s, for 2 s of the owner's idle. Then it is checked again before anything is sent: the latest
 // screenshot's windows where it saw them, the same app in front as when the hold began, and the same pixels around the target (the
 // helper's patch hash, taken when the hold began and again now). All three hold: the action goes. Anything changed: it is not done, and
 // the model gets a new screenshot (HELD_CHANGED). The owner still active after 30 s: not done (OWNER_STILL_ACTIVE).

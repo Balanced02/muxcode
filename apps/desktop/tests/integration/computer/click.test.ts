@@ -534,6 +534,35 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
       expect.stringMatching(/^click \(686, 491\): went after .* s, nothing changed$/)]));
   });
 
+  it('the owner’s pointer on the Stop pill holds every action, and the helper refuses all of the open card (the review’s finding 7)', async () => {
+    const ui = fakeUi();
+    h.setWorld({ ...WORLD, windows: [{ id: 201, bundleId: 'com.apple.Preview', frame: { x: 0, y: 0, w: 1512, h: 982 }, displayId: 1 }] });
+    const s = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    const pill = { x: 1320, y: 875, w: 176, h: 32 };
+    const open = { x: 1136, y: 843, w: 360, h: 64 };
+    const stopBar = () => h.requests('setOverlays').at(-1)?.p?.stopBar;
+    await waitFor(() => JSON.stringify(stopBar()) === JSON.stringify(pill), 'the pill sent to the helper');
+    // The owner rests the pointer on the pill: its card opens, and the overlay's window on that display takes every click.
+    s.overlayRequest(9001, { type: 'pointer', overBar: true });
+    await waitFor(() => JSON.stringify(stopBar()) === JSON.stringify(open), 'the open card sent to the helper');
+    const scale = 1372 / 1512;
+    // A point of the open card, well left of the collapsed pill: Stop's, never Claude's.
+    const r = await s.call(c, 'click', { x: Math.round(1200 * scale), y: Math.round(870 * scale) });
+    expect([textOf(r), r.isError]).toEqual([OVER_STOP_BAR, undefined]);
+    // Anywhere else: held while the pointer is there, as while the owner uses the Mac.
+    const pending = s.call(c, 'click', { x: Math.round(700 * scale), y: Math.round(500 * scale) });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    await new Promise((r2) => setTimeout(r2, 300));
+    expect(posted()).toEqual([]);
+    s.overlayRequest(9001, { type: 'pointer', overBar: false });
+    expect(textOf(await pending)).toMatch(/^Clicked/);
+    expect(posted()).toHaveLength(1);
+    await waitFor(() => JSON.stringify(stopBar()) === JSON.stringify(pill), 'the collapsed pill sent again');
+  });
+
   it('the screen changed while it waited: not done, and a new screenshot comes with the answer', async () => {
     const s = await make();
     const { c } = ctx();

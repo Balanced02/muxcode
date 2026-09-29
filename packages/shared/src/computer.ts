@@ -529,7 +529,8 @@ export interface OverlayModel {
   windows: { frame: ComputerRect; level: ComputerLevel; app: string }[];
   /**
    * Which display carries the Stop pill, and the most room the collapsed pill takes there (global points; `stopPillRect`). Main sends
-   * this rect to the helper too (its hit test: Claude never clicks where the pill is).
+   * this rect to the helper too (its hit test: Claude never clicks where the pill is) — and, while the owner's pointer is on the pill,
+   * the open card's (`stopPillOpenRect`).
    */
   barDisplayId: number;
   stopBar: ComputerRect;
@@ -562,6 +563,17 @@ export function stopPillRect(workArea: ComputerRect, esc: boolean): ComputerRect
   const w = Math.min(esc ? STOP_PILL.wEsc : STOP_PILL.w, Math.max(0, workArea.w - 2 * STOP_PILL.inset));
   const h = Math.min(STOP_PILL.h, Math.max(0, workArea.h - 2 * STOP_PILL.inset));
   return { x: Math.round(workArea.x + workArea.w - STOP_PILL.inset - w), y: Math.round(workArea.y + workArea.h - STOP_PILL.inset - h), w, h };
+}
+
+/**
+ * The most room the Stop pill takes with the pointer on it: its hover card, at most `maxW` × `maxH`, grown up and to the left from the
+ * collapsed pill's bottom-right corner, which never moves (`pill`: `stopPillRect`'s). While the owner's pointer is on the pill main tells
+ * the helper this rect instead of the collapsed one, so Claude never clicks the open card — which is all Stop (the review's finding 7).
+ */
+export function stopPillOpenRect(pill: ComputerRect): ComputerRect {
+  const w = Math.max(pill.w, STOP_PILL.maxW);
+  const h = Math.max(pill.h, STOP_PILL.maxH);
+  return { x: pill.x + pill.w - w, y: pill.y + pill.h - h, w, h };
 }
 
 /** An overlay window → main, over `ipcRenderer.invoke('mux:overlay', request)`. Main accepts it only from its own overlay windows. */
