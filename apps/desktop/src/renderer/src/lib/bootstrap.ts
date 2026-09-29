@@ -65,6 +65,9 @@ export function applyEventToStores(e: MuxEvent): void {
       return useComputerStore.getState().apply(e.state);
     case 'conversation.updated':
       return useProjectsStore.getState().applyConversation(e.conversation);
+    case 'settings.changed':
+      // Changed in another window, by a phone or by main (§5.10): the theme, notifications and everything else read here follow at once.
+      return useAppStore.getState().applySettings(e.settings);
     case 'notice':
       void useAppStore.getState().pushNotice({ level: e.level, message: noticeMessage(e, useUiStore.getState().route, useProjectsStore.getState().summaries) });
       return;

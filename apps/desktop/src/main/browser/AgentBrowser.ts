@@ -48,7 +48,7 @@ export interface AgentBrowserOptions {
   /** The Mac's clipboard (services: Electron's). Default: an empty one that keeps nothing. */
   clipboard?: ClipboardAccess;
   /** MuxCode's open panel for a page's file chooser (services: Electron's dialog). Default: cancelled. */
-  pickFiles?: (o: { multiple: boolean }) => Promise<string[] | null>;
+  pickFiles?: (o: { multiple: boolean; conversationId: string }) => Promise<string[] | null>;
   /** A tab icon as a data: URL (default: favicons.ts, fetched without cookies; `allowLocal` only for a page on the local network). */
   fetchIcon?: (url: string, o?: IconFetchOptions) => Promise<string | undefined>;
   /** The Mac's display scale, for a headless Chrome's --force-device-scale-factor (services: Electron's screen). Default 1. */
@@ -654,7 +654,7 @@ export class AgentBrowser extends EventEmitter {
       entry.picking = true;
       try {
         // The owner's own pick, from anywhere on the Mac: the project-folder rule is the agent's (upload_file), not the owner's.
-        const paths = answer.pick ? await (this.o.pickFiles ?? (async () => null))({ multiple: entry.chooser.isMultiple() }) : null;
+        const paths = answer.pick ? await (this.o.pickFiles ?? (async () => null))({ multiple: entry.chooser.isMultiple(), conversationId }) : null;
         if (paths?.length && !page.isClosed()) await entry.chooser.setFiles(paths).catch(() => undefined);
       } finally {
         session.clearChooser(page);

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen,
-  session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type OpenDialogOptions,
+  session, shell, systemPreferences, Tray, webContents, type IpcMainInvokeEvent, type OpenDialogOptions, type OpenDialogReturnValue,
 } from 'electron';
 import { OVERLAY_REQUEST_CHANNEL } from '@shared/computer';
 import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel, type MenuAction, type MuxEvent, type MuxHandlers } from '@shared/ipc';
@@ -167,6 +167,22 @@ function ownerOf(win: BrowserWindow): string {
   return String(win.webContents.id);
 }
 
+/** The app window an owner key names; null for a phone's (`remote:…`), a window that has gone, an overlay or a snapshot window. */
+function appWindowOf(owner: string | null): BrowserWindow | null {
+  if (owner === null || !/^\d+$/.test(owner)) return null;
+  const contents = webContents.fromId(Number(owner));
+  const win = contents && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
+  return win && appWindows().includes(win) ? win : null;
+}
+
+/**
+ * An open panel as a sheet on `win` (§5.10: the window that asked, or the one holding the session), never on whichever window has the
+ * focus, which with session windows may be on another desktop. With no such window (it closed meanwhile) it stands on its own.
+ */
+function showOpenPanel(win: BrowserWindow | null, options: OpenDialogOptions): Promise<OpenDialogReturnValue> {
+  return win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options);
+}
+
 /**
  * §5.10 Who hears what: what index.ts knows about its windows (who is main, who has the focus, which window a session is out in). The
  * services add what the scopes know (Services.eventAudience). Getters: the focus is read only for an event that asks for it.
@@ -307,9 +323,8 @@ async function startServices(): Promise<Services> {
       appVersion: app.getVersion(),
       platform: process.platform,
       openExternal: (url) => shell.openExternal(url),
-      async pickDirectory() {
-        const win = focusedAppWindow() ?? mainWindow;
-        const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, pickOptions) : await dialog.showOpenDialog(pickOptions);
+      async pickDirectory(owner) {
+        const r = await showOpenPanel(appWindowOf(owner), pickOptions);
         return r.canceled ? null : r.filePaths[0] ?? null;
       },
       revealPath: (p) => shell.showItemInFolder(p),
@@ -332,9 +347,8 @@ async function startServices(): Promise<Services> {
       },
       writeClipboard: (c) => clipboard.write([new ClipboardItem(c.html ? { 'text/plain': c.text, 'text/html': c.html } : { 'text/plain': c.text })]),
       async pickFiles(o) {
-        const win = focusedAppWindow() ?? mainWindow;
         const options: OpenDialogOptions = { properties: o.multiple ? ['openFile', 'multiSelections'] : ['openFile'] };
-        const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+        const r = await showOpenPanel(appWindowOf(windowRegistry.hostOwner(o.conversationId)), options);
         return r.canceled || r.filePaths.length === 0 ? null : r.filePaths;
       },
       displayScale: () => Math.min(2, Math.max(1, Math.round(Math.max(1, ...screen.getAllDisplays().map((d) => d.scaleFactor))))),

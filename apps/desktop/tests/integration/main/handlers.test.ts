@@ -42,7 +42,7 @@ let pty: ChildPtyFactory;
 let s: Services;
 let api: MuxHandlers;
 let events: MuxEvent[];
-let calls: { openExternal: string[]; revealed: string[]; copied: string[]; trashed: string[] };
+let calls: { openExternal: string[]; revealed: string[]; copied: string[]; trashed: string[]; picked: string[] };
 /** What the notification host would have shown, and what the dock badge would say (§5.8b). */
 let notified: ShownNotification[];
 let badge: { text: string; bounces: number };
@@ -54,7 +54,10 @@ function electron(): ElectronBindings {
   return {
     appVersion: '0.1.0-test', platform: 'darwin',
     openExternal: async (url) => void calls.openExternal.push(url),
-    pickDirectory: async () => repo,
+    pickDirectory: async (owner) => {
+      calls.picked.push(owner);
+      return repo;
+    },
     revealPath: (p) => void calls.revealed.push(p),
     copyText: (t) => void calls.copied.push(t),
     trashItem: async (p) => {
@@ -129,7 +132,7 @@ beforeEach(async () => {
   repo = gitFx.initRepo('harbor', { 'README.md': '# Harbor\n', 'src/app.ts': 'export const app = 1;\n' });
   pty = childPtyFactory();
   events = [];
-  calls = { openExternal: [], revealed: [], copied: [], trashed: [] };
+  calls = { openExternal: [], revealed: [], copied: [], trashed: [], picked: [] };
   notified = [];
   badge = { text: '', bounces: 0 };
 
@@ -200,6 +203,24 @@ describe('handlers', () => {
     expect(next.worktreesRoot).toBe(`${h.home}/.muxcode/worktrees`);   // a relative path falls back to the default
     await s.dispose();
     expect(JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8')).idlePollMinutes).toBe(15);
+  });
+
+  it('app: settings changed from any window reach every window, and a folder picker opens on the window that asked (§5.10)', async () => {
+    const changed = () => events.filter((e): e is Extract<MuxEvent, { type: 'settings.changed' }> => e.type === 'settings.changed');
+    const lighter = await api.app.updateSettings({ theme: 'light' });
+    expect(changed().map((e) => e.settings)).toEqual([lighter]);
+    // Another window's change, and one main makes itself (onboarding done), each once, with every setting as main now holds them.
+    const other = s.handlersFor('window-2');
+    const bigger = await other.app.updateSettings({ uiScale: 1.3 });
+    expect(bigger).toMatchObject({ theme: 'light', uiScale: 1.3 });
+    await api.setup.completeOnboarding();
+    expect(changed().map((e) => e.settings)).toEqual([lighter, bigger, s.settings()]);
+    expect(changed().at(-1)!.settings).toMatchObject({ theme: 'light', uiScale: 1.3, onboardingComplete: true });
+
+    // The open panel is a sheet on the window whose page asked, never on the focused one (it may be on another desktop).
+    expect(await other.app.pickDirectory()).toBe(repo);
+    expect(await api.app.pickDirectory()).toBe(repo);
+    expect(calls.picked).toEqual(['window-2', 'window-1']);
   });
 
   it('app: a Notifications patch flips one switch without resetting the group, and Test fires the real path (§5.8b)', async () => {

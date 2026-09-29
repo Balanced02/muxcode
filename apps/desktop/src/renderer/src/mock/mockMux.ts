@@ -54,6 +54,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
         // `uiScale` round-trips here like any other setting, but nothing actually zooms in the browser build: the scale is a
         // Chromium page-zoom factor that only the Electron main process can set (ARCHITECTURE §5.10).
         data.settings = { ...data.settings, ...patch };
+        ctx.emit({ type: 'settings.changed', settings: data.settings });   // as main does (ARCHITECTURE §5.10)
         return ctx.reply(data.settings);
       },
       openExternal: (url) => {
@@ -115,6 +116,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
       setDefault: (accountId) => {
         if (accountId !== null) ctx.findAccount(accountId);
         data.settings = { ...data.settings, defaultAccountId: accountId ?? undefined };
+        ctx.emit({ type: 'settings.changed', settings: data.settings });
         return ctx.reply(data.settings);
       },
       mcpServers: (accountId, cwd) => {

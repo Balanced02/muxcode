@@ -96,6 +96,18 @@ describe('mock MuxApi', () => {
     expect(opened.items.filter((i) => i.kind === 'user' && i.segmentIndex === segment.index)).toHaveLength(0);
   });
 
+  it('tells every page about a settings change, as main does (settings.changed, ARCHITECTURE §5.10)', async () => {
+    const mux = createMockMux();
+    const events: MuxEvent[] = [];
+    mux.onEvent((e) => events.push(e));
+    const light = await mux.app.updateSettings({ theme: 'light' });
+    const withDefault = await mux.accounts.setDefault('acc-claude-work');
+    expect(events.filter((e) => e.type === 'settings.changed')).toEqual([
+      { type: 'settings.changed', settings: light }, { type: 'settings.changed', settings: withDefault },
+    ]);
+    expect(withDefault).toMatchObject({ theme: 'light', defaultAccountId: 'acc-claude-work' });
+  });
+
   it('creates a session in a worktree and previews a shell alias', async () => {
     const mux = createMockMux();
     const c = await mux.conversations.create('proj-harbor', { accountId: 'acc-claude', title: 'Availability calendar sync', worktree: { branch: 'session/availability-calendar' } });

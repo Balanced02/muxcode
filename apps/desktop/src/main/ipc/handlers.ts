@@ -240,7 +240,8 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       async openExternal(url) {
         await d.electron.openExternal(assertExternalUrl(url));
       },
-      pickDirectory: () => d.electron.pickDirectory(),
+      // A sheet on the window that asked (§5.10): with session windows the focused one may be another, on another desktop.
+      pickDirectory: () => d.electron.pickDirectory(scope.owner),
       async revealPath(p) {
         d.electron.revealPath(assertAbsolutePath(p));
       },

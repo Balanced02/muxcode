@@ -1,0 +1,44 @@
+// index.ts is Electron glue with no unit seam, so these read its source to hold the session-window rules it wires (ARCHITECTURE §5.10),
+// as windowState.test.ts does for the window-state file: every event goes to its audience, the startup notices to main only, and an
+// open panel is a sheet on the window that asked or the one holding the session, never on whichever window has the focus.
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const source = fs.readFileSync(path.join(__dirname, '../../../../src/main/index.ts'), 'utf8');
+
+/** From the line that opens `header` to the first line after it that closes at the same indent. */
+function block(header: string): string {
+  const start = source.indexOf(header);
+  expect(start, header).toBeGreaterThanOrEqual(0);
+  const lineStart = source.lastIndexOf('\n', start) + 1;
+  const indent = source.slice(lineStart, start).match(/^ */)![0];
+  const end = source.indexOf(`\n${indent}}`, start);
+  expect(end, header).toBeGreaterThan(start);
+  return source.slice(start, end);
+}
+
+describe('index.ts wires the session windows (§5.10)', () => {
+  it('opens the folder picker on the window that asked, and a page’s file chooser on the window holding its session', () => {
+    const directory = block('async pickDirectory(owner) {');
+    expect(directory).toMatch(/showOpenPanel\(appWindowOf\(owner\), /);
+    const files = block('async pickFiles(o) {');
+    expect(files).toMatch(/showOpenPanel\(appWindowOf\(windowRegistry\.hostOwner\(o\.conversationId\)\), /);
+    for (const picker of [directory, files]) expect(picker).not.toMatch(/focusedAppWindow|mainWindow|dialog\./);
+    // The panel itself: a sheet on that window, standing on its own only when there is none; nothing else opens one.
+    const panel = block('function showOpenPanel(');
+    expect(panel).toMatch(/win \? dialog\.showOpenDialog\(win, options\) : dialog\.showOpenDialog\(options\)/);
+    expect(source.match(/dialog\.showOpenDialog\(/g)).toHaveLength(2);
+    expect(block('function appWindowOf(')).toMatch(/appWindows\(\)\.includes\(win\)/);
+  });
+
+  it('sends every event to its audience, and the startup notices to the main window only', () => {
+    const senders = [...source.matchAll(/createEventSender\(([^\n]*)/g)].map((m) => m[1]!);
+    expect(senders).toHaveLength(1);
+    expect(senders[0]).toMatch(/\(e\) => s\.eventAudience\(e, windowsAudience\)\)/);
+    const startups = source.split('\n').filter((line) => /sendStartupNotices\(win, /.test(line));
+    expect(startups).toHaveLength(2);
+    for (const line of startups) expect(line).toMatch(/hears\(startup, ownerOf\(win\)\)|windowRegistry\.roleOf\(owner\)\?\.kind === 'main'/);
+    expect(source).toMatch(/const startup = startupAudience\(\{ main: windowRegistry\.mainOwner\(\) \}\);/);
+  });
+});

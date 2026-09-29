@@ -1098,9 +1098,9 @@ export interface OpenConversationResult { conversation: Conversation; items: Cha
 export interface MuxApi {
   app: {
     getInfo(): Promise<AppInfo>;
-    updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+    updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;   // then settings.changed to every window (§5.10)
     openExternal(url: string): Promise<void>;
-    pickDirectory(): Promise<string | null>;
+    pickDirectory(): Promise<string | null>;  // a sheet on the calling window (§5.10), never the focused one
     revealPath(path: string): Promise<void>;
     copyText(text: string): Promise<void>;
     testNotification(): Promise<void>;        // Settings › Notifications "Test": one sample notification down the real path (§5.8b)
@@ -1512,7 +1512,9 @@ migrate: (raw) => migrateSettings(raw, defaultSettings(home, existsSync)) })`. P
 not merely range-checked but **snapped**: `migrateSettings` runs it through `nearestZoomStep` (`shared/zoom.ts`), so a hand-edited `3`
 becomes `1.5` and `"big"`/`NaN` fall back to 1 — a hand-edited settings.json can never launch the app at a size nothing was designed for.
 `app.updateSettings(patch)` stores `migrateSettings({ ...current, ...patch }, defaults)`, so a patch is validated the same way and a
-key set to `undefined` clears an optional setting. **`notifications` is the one exception:** `updateSettings` merges the patch's
+key set to `undefined` clears an optional setting. Every change, whoever made it (a window, a phone turning remote control on or off, main
+forgetting a default account), is then announced as `settings.changed` with the whole settings, and every window applies it (§5.10, §6
+`appStore.applySettings`); the coalescer drops it for a phone, which reads settings with `app:getInfo`. **`notifications` is the one exception:** `updateSettings` merges the patch's
 group over the current one first (`{ ...current.notifications, ...patch.notifications }`), so the renderer can flip one switch
 without restating the other five. Inside the group each switch must be a boolean and each sound must be `null` (silent) or one of
 `SYSTEM_SOUNDS`; anything else falls back to the default, never to silence. `agentsView` keeps only `'graph'`, `'office'` or `'list'`;
@@ -3426,7 +3428,8 @@ export function createEventSender(targets: () => readonly AudienceTarget[], audi
 
 // services.ts (no electron import: index.ts passes the Electron pieces; tests build the whole graph in node)
 export interface ElectronBindings { appVersion: string; platform: string; openExternal(url: string): Promise<void>;
-  pickDirectory(): Promise<string | null>; revealPath(path: string): void; copyText(text: string): void;
+  pickDirectory(owner: string): Promise<string | null>;   // a sheet on the window whose page asked (owner = its webContents id), never the focused one
+  revealPath(path: string): void; copyText(text: string): void;
   trashItem(path: string): Promise<void> /* shell.trashItem: files.remove */;
   // safeStorage, base64. The only way remote control puts a secret on disk (§5.20, docs/REMOTE.md §4.4); nothing else may call them,
   // and neither ever touches a Claude keychain item (§0 rule 4 stays attribute-only).
@@ -3437,7 +3440,7 @@ export interface ElectronBindings { appVersion: string; platform: string; openEx
   // These and dialog.showOpenDialog are the only Electron calls the in-app browser makes, which is exactly what the E2E harness stubs.
   readClipboard(): Promise<{ text: string; html: string }>;
   writeClipboard(c: { text: string; html?: string }): Promise<void>;
-  pickFiles(o: { multiple: boolean }): Promise<string[] | null>;   // a page's file chooser: showOpenDialog as a sheet on the focused window ('openFile', + 'multiSelections'); cancel → null
+  pickFiles(o: { multiple: boolean; conversationId: string }): Promise<string[] | null>;   // a page's file chooser: showOpenDialog as a sheet on the window holding the session (registry.hostOwner) ('openFile', + 'multiSelections'); cancel → null
   displayScale(): number;                                           // max screen.getAllDisplays() scaleFactor, rounded, clamped [1, 2]: the headless Chrome's --force-device-scale-factor (TF 5.14)
   windows?: WindowsBinding }                                        // session windows (§4 `windows`): only index.ts has one; absent, the acts refuse "Not available"
 export interface WindowsBinding {                                   // `owner`: the calling window's owner key (HandlerScope.owner). The handlers check the session, the arguments and the caller first (§4)
@@ -3570,7 +3573,8 @@ to a session window). RoutineService `'changed'` →
 `'view'` / `'frame'` / `'cursor'` / `'favicon'` → `browser.view` / `browser.frame` / `browser.cursor` / `browser.favicon` (only while a
 surface watches; `browser.frame` only to the windows watching that session) and `'activity'` → `browser.activity` (B9, watched or not).
 RemoteService → `remote.state`
-on every change of the listener, the pairing window or a device (§4c). `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a
+on every change of the listener, the pairing window or a device (§4c). `updateSettings` → `settings.changed` after every change (every
+window applies it; §5.1c). `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a
 slot missed while asleep runs once); `powerMonitor 'suspend'`/`'resume'` also stop and restart the remote listener, each phone told which it was.
 Native menu → `menu` (§4).
 
@@ -3637,8 +3641,8 @@ walks `IPC_CHANNELS`):
 | IPC | served by |
 |---|---|
 | `app.getInfo` | `{ name: 'MuxCode', version: app.getVersion(), platform, home, userDataDir, binary (incl. warning, systemPath/systemVersion), settings, git: await git.info() }` |
-| `app.updateSettings(patch)` | `migrateSettings({ ...current, ...patch }, defaults)` → store; re-resolve the binary when `claudeBinary`/`customBinaryPath` changed; `usage.syncAccounts()` |
-| `app.openExternal/pickDirectory/revealPath/copyText` | Electron `shell.openExternal` (scheme-checked) / `dialog.showOpenDialog(focused window, openDirectory + createDirectory)` → first path or null / `shell.showItemInFolder` (absolute) / `clipboard.writeText` |
+| `app.updateSettings(patch)` | `migrateSettings({ ...current, ...patch }, defaults)` → store; re-resolve the binary when `claudeBinary`/`customBinaryPath` changed; `usage.syncAccounts()`; then `settings.changed { settings }` to every window |
+| `app.openExternal/pickDirectory/revealPath/copyText` | Electron `shell.openExternal` (scheme-checked) / `dialog.showOpenDialog(the calling window, openDirectory + createDirectory)` → first path or null (`electron.pickDirectory(scope.owner)`: a sheet on the window whose page asked, standing alone only if that window has gone) / `shell.showItemInFolder` (absolute) / `clipboard.writeText` |
 | `setup.scan/importCandidates`, `accounts.*` (13) | AccountService (scan gets `gitInfo` = GitService.info, `discoverRepos` = RecentRepos.discover); `mcpServers` cwd-guarded |
 | `setup.completeOnboarding` | `updateSettings({ onboardingComplete: true })` |
 | `usage.getAll/refresh` | UsageMonitor |
@@ -3694,7 +3698,8 @@ walks `IPC_CHANNELS`):
   `cwdFor` and `approvalPending` (`sessions.permissionPending`); a `session.state` event re-emits a conversation whose web call waits for
   an approval; `dispose()` disposes it (the windows and the proxy close). Every window enumeration in index.ts — the event targets, the UI
   scale, `nativeTheme` 'updated', the startup notices, the window-state save before quit, the notification host's `getAllWindows` /
-  `getFocusedWindow`, the menu's and the pickers' focused window — goes through `appWindows()` / `focusedAppWindow()`, which leave the
+  `getFocusedWindow`, the menu's focused window, the pickers' window (`appWindowOf(owner)`: the calling window for `pickDirectory`, the
+  session's host for `pickFiles`, never the focused one, §5.10) — goes through `appWindows()` / `focusedAppWindow()`, which leave the
   capturer's off-screen windows out, and computer control's overlay windows (§5.21: `services.computer.ownsOverlay(webContents.id)`).
   Their own IPC is `ipcMain.handle('mux:overlay')`, accepted only from the main frame of an overlay window showing `overlay.html`
   (`isOverlaySender`, beside `isTrustedSender`, which refuses the overlay page); main sends them `mux:computer-overlay`, never a MuxEvent.
@@ -3825,8 +3830,10 @@ existing `app.updateSettings`, and main reacts to it like any other settings cha
 **Session windows: the pure core** (`windows/registry.ts`, `windows/geometry.ts`, `windows/audience.ts`, `windows/carry.ts`; DESIGN
 §6.20). A session can leave the main window for a macOS window of its own. These four modules are the parts of that with no Electron in
 them, unit-tested on their own; `index.ts` wires them to the BrowserWindows (`ElectronBindings.windows`, §4). Wired so far: the registry
-names the main window (`setMain` at its creation, `remove` when it closes), and every event goes through `eventAudience`; the rest comes
-with the windows themselves.
+names the main window (`setMain` at its creation, `remove` when it closes), every event goes through `eventAudience`, a settings change
+reaches every window (`settings.changed`), and the open panels are sheets on the window that asked or the one holding the session
+(`pickDirectory(owner)`, `pickFiles({ conversationId })` through `appWindowOf`, never the focused window: with session windows it may be on
+another desktop; a unit test reads index.ts to hold both wirings); the rest comes with the windows themselves.
 ```ts
 // windows/registry.ts: which window hosts which session. Owners are String(webContents.id), HandlerScope's key.
 export type WindowRole = { kind: 'main' } | { kind: 'session'; conversationId: string };
@@ -4413,7 +4420,7 @@ export class AgentBrowser extends EventEmitter {
     // §5.19a:
     profileFor?(conversationId: string): string | undefined;          // services: the conversation's browserProfileId while it exists; default: the profile it last used
     clipboard?: { read(): Promise<{ text: string; html: string }>; write(c: { text: string; html?: string }): Promise<void> };   // default: an empty one
-    pickFiles?(o: { multiple: boolean }): Promise<string[] | null>;   // default: cancelled
+    pickFiles?(o: { multiple: boolean; conversationId: string }): Promise<string[] | null>;   // default: cancelled; services: electron.pickFiles (a sheet on the session's window)
     fetchIcon?(url: string): Promise<string | undefined>;             // default: favicons.ts cachedIconFetcher (pinnedIconFetch, no cookies)
     deviceScale?(): number;                                            // default 1; services: electron.displayScale
     openCdp?(context: BrowserContext, page: Page): Promise<CdpLike>;  // test seam; default context.newCDPSession(page)
@@ -5117,8 +5124,8 @@ the Mac's clipboard on ⌘V or answer ⌘C with text of its choosing (measured o
   on the tab as `prompt: {kind: 'dialog', …}`. The owner may answer any of them; a prompt accepted with no text keeps its default.
   "No dialog is showing" / "already handled" are swallowed (Chrome closes a dialog itself when its page goes; the agent may have answered
   first).
-- **The owner's file chooser:** `{kind: 'files', multiple}`; "Choose file…" opens MuxCode's own panel (`pickFiles`, a sheet on its
-  window) and sets the files; a second answer while that panel is open is ignored (one panel per prompt). The owner's pick may come from
+- **The owner's file chooser:** `{kind: 'files', multiple}`; "Choose file…" opens MuxCode's own panel (`pickFiles`, a sheet on the
+  window holding the session, §5.10) and sets the files; a second answer while that panel is open is ignored (one panel per prompt). The owner's pick may come from
   anywhere on the Mac: the project-folder rule is the agent's (`upload_file`), not the owner's. Cancel drops the prompt.
 - **`<select>`** (single, size ≤ 1, enabled): its popup never reaches the screencast, and neither ↓ + ↵ nor a click where an option would be
   changes it blind (TF 5.14 [E]). So a left press on one (probed at the point) — or Space, ↵, ↑, ↓ with no modifier, or ⌥↓, on a focused
@@ -6570,11 +6577,11 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id: settings, newSession, newProject → newWorkspace, toggleRightPanel → rightPanel, toggleTerminal → terminal, missionControl → mission, commandPalette → palette, switchAccount → switcher, and `zoomIn` / `zoomOut` / `zoomReset` → the shortcut ids of the same name), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, `toggleSidebar`, `toggleTheme`, `interruptSession` (session/handoff route), `renameSession` → `uiStore.requestRename`, `closeTab` → with the keyboard in an in-app browser (`activeBrowserSurface()`), its viewed tab — never the window — unless ⌘W already ran there within 500 ms (§5.19a, the native menu's backstop); else the Files tab's active file (`editorStore.requestClose`, which asks about unsaved edits) or `window.close()`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
 | `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else family + `[1m]` suffix, else family), `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), `DEFAULT_MODEL_VALUE` |
 | `lib/back.ts` | R3: `goBack()` = `uiStore.back(routeUsable)`; `routeUsable(route)` (false for a session no longer in `summaries` or a removed project, once those lists loaded); `backTarget()` (the route goBack opens, undefined = home) |
-| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)`. `browser.frame` and `browser.cursor` go past the stores to `lib/browserFrames.ts`; `browser.view`, `browser.favicon` and `browser.activity` to `browserStore` (`applyView` / `applyFavicon` / `applyActivity`). A `notice` becomes a toast through `noticeMessage(e, route, summaries)`: one with a `conversationId` starts with that session's title, “Fix flaky login test”: …, unless the route is that session's (a tab or its handoff); an unknown id, or none, leaves the message as it is |
+| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)`. `browser.frame` and `browser.cursor` go past the stores to `lib/browserFrames.ts`; `browser.view`, `browser.favicon` and `browser.activity` to `browserStore` (`applyView` / `applyFavicon` / `applyActivity`). `settings.changed` → `appStore.applySettings` (the theme re-resolves at once). A `notice` becomes a toast through `noticeMessage(e, route, summaries)`: one with a `conversationId` starts with that session's title, “Fix flaky login test”: …, unless the route is that session's (a tab or its handoff); an unknown id, or none, leaves the message as it is |
 | `lib/browserFrames.ts` | The in-app browser's frames and page cursor (§5.19a), deliberately NOT a store (up to 60 frames a second through zustand would re-render the session on each): `onBrowserFrame(conversationId, cb)` / `pushBrowserFrame`, `onBrowserCursor(conversationId, cb)` / `pushBrowserCursor`; the surface paints the canvas and sets its cursor itself |
 | `lib/browserSurfaces.ts` | The mounted browser surfaces (§5.19a): `registerBrowserSurface(el, run)` → `{ handle, unregister }` (`handle.run(command)`, `noteRan(action)`, `ranRecently(action, ms)`), `activeBrowserSurface()` (the one containing `document.activeElement`), `BrowserCommand` (`focusAddress` · `reload` · `hardReload` · `newTab` · `closeTab` · `back` · `forward`). The native menu's Close Tab and the sink's Edit-menu clipboard events use it to act once, never twice within 500 ms of the key |
 | `lib/format.ts`, `lib/diff.ts`, `lib/highlight.ts`, `lib/accountColor.ts`, `lib/cn.ts` | display formatters (`timeAgo`, `formatLineStats`, …; `formatResetTime` / `formatDuration` / `formatPct` delegate to `shared/usage/format`, `windowPct(w, now)` = `effectiveUsedPct`), patch/string diff rows (hunks read by their declared line counts; the patch parser itself is `@shared/diff`, only `diffStrings` needs the `diff` package), lazy shiki tokens (CodeBlock skips > `MAX_HIGHLIGHT_CHARS`), account tints, `cn` |
-| `state/appStore.ts` | `appInfo`, `settings`, `updateSettings`, resolved `theme`, `toggleTheme`, `setUiScale(scale)` / `stepUiScale(±1)` (both snap through `nearestZoomStep`; a step at either end of the ladder writes nothing), `notices` / `pushNotice` / `dismissNotice` |
+| `state/appStore.ts` | `appInfo`, `settings`, `updateSettings`, `applySettings(settings)` (`settings.changed`: this window's patches main has not answered yet stay on top, so an event from before one landed never undoes it; a `load()` whose `getInfo` was under way when one came keeps the event's; the mock's `app.updateSettings` and `accounts.setDefault` emit it as main does), resolved `theme`, `toggleTheme`, `setUiScale(scale)` / `stepUiScale(±1)` (both snap through `nearestZoomStep`; a step at either end of the ladder writes nothing), `notices` / `pushNotice` / `dismissNotice` |
 | `state/accountsStore.ts` | `accounts`, `loginAttempts` (login.changed), `refresh(id?)`, `setDefault(id \| null)`, `update`; `useAccount(id)` |
 | `state/usageStore.ts` | `states` by account id (usage.changed), `refresh(id?)`, `rankFor(conversationId, { force? })` (30 s cache, cleared on usage.changed); `useUsage(id)` |
 | `state/setupStore.ts` (renderer-onboarding) | `useSetupStore` (step `discover → import → connect`, `startScan({ force? })`, per-candidate `drafts {alias, import}` (a rescan keeps only the fields the user `edited`), `importSelected`, `importOne` (both no-ops while `importing`), `finish` → `setup.completeOnboarding` + settings), `useSignInStore` (SignInDialog flow `intro → waiting → naming → success`, `error`; subscribes to `login.changed` itself and applies only the current attempt's events, never moving it backwards or dropping a known URL; one `beginLogin` at a time; the dialog cancels a running attempt when closed, re-targeted or unmounted; an alias line is installed only when the checkbox is on, `offerShellAliases` is set and a preview of the alias being saved says it is not defined yet), **resume** (additive; nothing in either store advances or closes a step by itself: only user actions and the dialog's `open`/`reloginAccountId`/`namingAccountId` props change it): `useSetupStore` mirrors `step`, `scan`, `scanRevealed` (DiscoveryStep's checkmarks were shown once; `markScanRevealed`), `drafts`, `edited` and `advancedOpen` into sessionStorage `ONBOARDING_STORAGE_KEY` (`muxcode.onboarding`, try/catch; removed at the start of the flow and after `finish`) and starts from it, so a renderer reload resumes at the same step without a rescan or a second reveal (`parseOnboardingSnapshot` / `readOnboardingSnapshot` / `writeOnboardingSnapshot`: lenient, `import` without a scan falls back to `discover`, drafts only for that scan's candidates); `useSignInStore.reset({ namingAccountId })` opens straight at Name this account for a connected account, `saveName` calls `accounts.confirmNaming` when the alias stayed the same, `skipNaming()` (Skip, or closing on that step) keeps the proposal through `accounts.confirmNaming` (optimistic, never throws); `pendingNamingAccount(accounts)` is the first `needsNaming` account the step was not shown for in this page load (`resetNamingPrompts()` for tests), which OnboardingView opens with `openSignIn({ namingAccountId })` whenever no sign-in dialog is open, pure `validateAlias(alias, taken)`, `emailHintError(hint)` (mirrors main's `isValidEmailHint`), `defaultImport` / `importDefaults`, `draftErrors`, `originLabel`, `candidateStatus`, `stepForLogin`, `tildify` |

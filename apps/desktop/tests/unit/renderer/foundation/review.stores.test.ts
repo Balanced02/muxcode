@@ -137,6 +137,52 @@ describe('appStore.updateSettings ordering', () => {
     expect(useAppStore.getState().settings).toMatchObject({ rightPanelOpen: false, theme: 'dark' });   // back to the state before the newest call
   });
 
+  it('settings changed in another window apply at once, the theme included (settings.changed, ARCHITECTURE §5.10)', () => {
+    useAppStore.setState({ appInfo: { settings: base } as never });
+    applyEventToStores({ type: 'settings.changed', settings: { ...base, theme: 'light', uiScale: 1.2 } });
+    expect(useAppStore.getState().settings).toMatchObject({ theme: 'light', uiScale: 1.2 });
+    expect(useAppStore.getState().appInfo?.settings).toMatchObject({ theme: 'light', uiScale: 1.2 });
+    expect(useAppStore.getState().theme).toBe('light');
+  });
+
+  it("an event from before this window's patch landed never undoes the patch on screen, and the answer then settles it", async () => {
+    const first = deferred<AppSettings>();
+    const second = deferred<AppSettings>();
+    vi.spyOn(api.app, 'updateSettings').mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const store = useAppStore.getState();
+    // ⌘+ held: two steps in flight. Main's event for the first arrives while the second is still unanswered, with another window's
+    // theme change in it.
+    const a = store.updateSettings({ uiScale: 1.1 });
+    const b = store.updateSettings({ uiScale: 1.2 });
+    applyEventToStores({ type: 'settings.changed', settings: { ...base, theme: 'light', uiScale: 1.1 } });
+    expect(useAppStore.getState().settings).toMatchObject({ theme: 'light', uiScale: 1.2 });
+    expect(useAppStore.getState().theme).toBe('light');
+    first.resolve({ ...base, theme: 'light', uiScale: 1.1 });
+    await a;
+    applyEventToStores({ type: 'settings.changed', settings: { ...base, theme: 'light', uiScale: 1.1 } });   // a late copy
+    expect(useAppStore.getState().settings?.uiScale).toBe(1.2);
+    second.resolve({ ...base, theme: 'light', uiScale: 1.2 });
+    await b;
+    // Nothing of ours is in flight any more: an event is taken as it is.
+    applyEventToStores({ type: 'settings.changed', settings: { ...base, theme: 'dark', uiScale: 1.2 } });
+    expect(useAppStore.getState().settings).toMatchObject({ theme: 'dark', uiScale: 1.2 });
+  });
+
+  it('a page that loads while another window changes a setting keeps the change', async () => {
+    const info = deferred<Awaited<ReturnType<typeof api.app.getInfo>>>();
+    vi.spyOn(api.app, 'getInfo').mockReturnValueOnce(info.promise);
+    useAppStore.setState({ settings: undefined });
+    const loading = useAppStore.getState().load();
+    applyEventToStores({ type: 'settings.changed', settings: { ...base, theme: 'light' } });
+    info.resolve({ settings: base } as never);   // read before the change
+    await loading;
+    expect(useAppStore.getState()).toMatchObject({ status: 'ready', theme: 'light', settings: { theme: 'light' }, appInfo: { settings: { theme: 'light' } } });
+    // With no event on the way, the page takes what getInfo read.
+    vi.spyOn(api.app, 'getInfo').mockResolvedValueOnce({ settings: { ...base, theme: 'dark' } } as never);
+    await useAppStore.getState().load();
+    expect(useAppStore.getState().settings?.theme).toBe('dark');
+  });
+
   it('?theme= override beats settings; system preference applies only for "system"', () => {
     const s = useAppStore.getState();
     s.setThemeOverride('light');

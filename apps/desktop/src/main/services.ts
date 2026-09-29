@@ -71,8 +71,12 @@ export interface ElectronBindings {
   appVersion: string;
   platform: string;
   openExternal(url: string): Promise<void>;
-  /** dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] }) → the first path, or null when cancelled. */
-  pickDirectory(): Promise<string | null>;
+  /**
+   * dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] }) → the first path, or null when cancelled. A sheet on the
+   * window that asked (`owner`, its webContents id as HandlerScope names it), never on whichever window has the focus: with session
+   * windows that may be on another desktop (§5.10).
+   */
+  pickDirectory(owner: string): Promise<string | null>;
   revealPath(path: string): void;
   copyText(text: string): void;
   /** shell.trashItem: moves a file or folder to the Trash (files.remove). */
@@ -91,8 +95,11 @@ export interface ElectronBindings {
    */
   readClipboard(): Promise<{ text: string; html: string }>;
   writeClipboard(c: { text: string; html?: string }): Promise<void>;
-  /** The owner's file chooser in a page: MuxCode's own open panel, a sheet on its window. Cancel → null. */
-  pickFiles(o: { multiple: boolean }): Promise<string[] | null>;
+  /**
+   * The owner's file chooser in a page: MuxCode's own open panel, a sheet on the window that holds the session (`conversationId`: its own
+   * window, else main; §5.10), never on whichever window has the focus. Cancel → null.
+   */
+  pickFiles(o: { multiple: boolean; conversationId: string }): Promise<string[] | null>;
   /** The largest display's scale factor, rounded and clamped to [1, 2]: the headless Chrome renders at it (TF 5.14). */
   displayScale(): number;
   /**
@@ -464,6 +471,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     } catch (err) {
       console.error('[muxcode] settings listener failed', err);
     }
+    // Every window applies them (§5.10): a change made in one window, by a phone (remote control on or off) or by main itself (a default
+    // account forgotten) reaches the others' theme, notifications and every other setting they read. The coalescer drops it for a phone.
+    send({ type: 'settings.changed', settings: settingsStore.get() });
     return settingsStore.get();
   };
 

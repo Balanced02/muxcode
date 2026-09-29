@@ -7,7 +7,7 @@
 export interface FakeBrowserBindings {
   readClipboard(): Promise<{ text: string; html: string }>;
   writeClipboard(c: { text: string; html?: string }): Promise<void>;
-  pickFiles(o: { multiple: boolean }): Promise<string[] | null>;
+  pickFiles(o: { multiple: boolean; conversationId: string }): Promise<string[] | null>;
   displayScale(): number;
   /** What was written, oldest first. */
   readonly written: { text: string; html?: string }[];

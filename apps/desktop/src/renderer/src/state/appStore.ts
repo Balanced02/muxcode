@@ -43,6 +43,11 @@ export interface AppState {
 
   load(): Promise<void>;
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings | undefined>;
+  /**
+   * `settings.changed` (ARCHITECTURE §5.10): the settings main holds now, changed in this window, another one, by a phone or by main. A
+   * patch of this window's that main has not answered yet stays on top, so an event from before it never undoes it on screen.
+   */
+  applySettings(settings: AppSettings): void;
   setThemePreference(pref: ThemePreference): Promise<void>;
   /** App-wide UI scale. Only the setting is written here; main turns it into the window's page-zoom factor (§5.10). */
   setUiScale(scale: number): Promise<void>;
@@ -66,6 +71,16 @@ export function resolveTheme(pref: ThemePreference | undefined, system: Resolved
 let noticeSeq = 0;
 /** Latest updateSettings call; an older answer (or failure) never overwrites a newer optimistic patch. */
 let settingsSeq = 0;
+/** This window's patches main has not answered yet, by call: each stays on top of any settings.changed until its answer comes. */
+const pendingPatches = new Map<number, Partial<AppSettings>>();
+/** One more for every settings.changed: a getInfo under way when one came read older settings than it carried. */
+let settingsHeard = 0;
+
+const withPendingPatches = (settings: AppSettings): AppSettings => {
+  let merged = settings;
+  for (const patch of pendingPatches.values()) merged = { ...merged, ...patch };
+  return merged;
+};
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 export const useAppStore = create<AppState>()((set, get) => {
@@ -82,9 +97,12 @@ export const useAppStore = create<AppState>()((set, get) => {
 
     async load() {
       set({ status: 'loading', error: undefined });
+      const heard = settingsHeard;
       try {
         const appInfo = await api.app.getInfo();
-        set(withTheme({ status: 'ready', appInfo, settings: appInfo.settings }));
+        // A settings.changed that came while getInfo was under way is newer than what it read (another window changed something).
+        const settings = settingsHeard !== heard && get().settings ? get().settings! : appInfo.settings;
+        set(withTheme({ status: 'ready', appInfo: { ...appInfo, settings }, settings }));
       } catch (err) {
         set({ status: 'error', error: errorMessage(err) });
       }
@@ -93,16 +111,26 @@ export const useAppStore = create<AppState>()((set, get) => {
     async updateSettings(patch) {
       const seq = ++settingsSeq;
       const prev = get().settings;
+      pendingPatches.set(seq, patch);
       if (prev) set(withTheme({ settings: { ...prev, ...patch } }));   // optimistic
       try {
         const settings = await api.app.updateSettings(patch);
+        pendingPatches.delete(seq);
         if (seq === settingsSeq) set(withTheme({ settings, appInfo: get().appInfo ? { ...get().appInfo!, settings } : undefined }));
         return settings;
       } catch (err) {
+        pendingPatches.delete(seq);
         if (prev && seq === settingsSeq) set(withTheme({ settings: prev }));
         get().pushNotice({ level: 'error', message: "Couldn't save settings", detail: errorMessage(err) });
         return undefined;
       }
+    },
+
+    applySettings(next) {
+      settingsHeard++;
+      const settings = withPendingPatches(next);
+      const appInfo = get().appInfo;
+      set(withTheme({ settings, ...(appInfo ? { appInfo: { ...appInfo, settings } } : {}) }));
     },
 
     async setThemePreference(pref) {

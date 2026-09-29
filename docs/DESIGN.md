@@ -1268,7 +1268,7 @@ profile opens pages already signed in, in its own tabs, and asks once per site. 
       the owner was already in the page — one that Claude's action opens never pulls the keys out of the composer.
     - **File chooser** (the owner's; Claude uploads with its own tool): the same card, a 28 px `surface-2` tile with a file-up icon 14,
       "<host> wants a file" (or "files") 13/600, "Choose a file from your Mac to give this page." 12 `text-2`, **Cancel** (secondary sm) and
-      **Choose file…** (primary sm, spinning while the panel is open): macOS's open panel, as a sheet on MuxCode's window. Any file on the
+      **Choose file…** (primary sm, spinning while the panel is open): macOS's open panel, as a sheet on the window showing the session. Any file on the
       Mac may be chosen (the project-folder rule is Claude's, not the owner's).
     - **Select menu:** a click on a page's single `<select>` (or Space, ↵, ↑ / ↓, ⌥↓ on a focused one) opens MuxCode's own menu under it,
       at least as wide as it (min 120), up to 360 tall then scrolling: 28-tall rows 12.5, group headers 11 `text-3` with their options

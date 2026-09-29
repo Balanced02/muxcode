@@ -809,7 +809,7 @@ async function inApp(o: { profileFor?: () => string | undefined; showWindow?: bo
   const context = new FakeContext();
   const cdps = new Map<FakePage, FakeCdp>();
   const written: { text: string; html?: string }[] = [];
-  const state = { clip: { text: '', html: '' }, picks: [] as (string[] | null)[] };
+  const state = { clip: { text: '', html: '' }, picks: [] as (string[] | null)[], asked: [] as { multiple: boolean; conversationId: string }[] };
   const { browser, launches } = setup({
     context,
     profileFor: o.profileFor ?? (() => profile.id),
@@ -821,7 +821,10 @@ async function inApp(o: { profileFor?: () => string | undefined; showWindow?: bo
       return cdp as unknown as CdpLike;
     },
     clipboard: { read: async () => ({ ...state.clip }), write: async (c) => void written.push(c) },
-    pickFiles: async () => state.picks.shift() ?? null,
+    pickFiles: async (o) => {
+      state.asked.push(o);
+      return state.picks.shift() ?? null;
+    },
     fetchIcon: async (url) => `data:image/png;base64,${Buffer.from(url).toString('base64')}`,
     ...(o.reattach ? { reattach: o.reattach } : {}),
   });
@@ -1912,6 +1915,8 @@ describe('the in-app browser: prompts (D11, TF 5.14)', () => {
     ]);
     expect(chooser.setFiles).toHaveBeenCalledTimes(1);
     expect(chooser.setFiles).toHaveBeenCalledWith(['/Users/alex/Documents/crew.txt', '/Users/alex/Documents/tides.csv']);
+    // The panel names its session, so main puts it on the window that holds it (ARCHITECTURE §5.10), not the focused one.
+    expect(r.state.asked).toEqual([{ multiple: true, conversationId: r.conv }]);
     expect(r.view().tabs[0]!.prompt).toBeUndefined();
   });
 
