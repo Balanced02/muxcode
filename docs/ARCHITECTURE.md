@@ -3388,6 +3388,7 @@ export function backfillRoutineRuns(store: Pick<ConversationStore, 'tagRoutineRu
 export function createHandlers(deps: HandlerDeps, scope: HandlerScope, terminalOwners: TerminalOwners): MuxHandlers;   // `satisfies MuxHandlers`
 export const EXTERNAL_URL_PROTOCOLS: readonly string[];      // ['https:', 'http:', 'mailto:']
 export function assertExternalUrl(url: unknown): string; export function assertAbsolutePath(p: unknown, what?: string): string;
+export function assertAppRoute(hash: unknown): string;          // windows.showMain: a `#/…` hash, one line, ≤ ROUTE_HASH_MAX_CHARS ("Bad route")
 
 // git/gitBinary.ts, menu.ts, windowState.ts, claude/keychain.ts (additive)
 export async function resolveGitBinary(pathValue: string | undefined, deps?: GitBinaryDeps): Promise<{ path: string; notice?: string }>;
@@ -3667,6 +3668,76 @@ y: (40 * scale − 14) / 2 })` (`setTrafficLightPosition` no longer exists in El
 scaled: at 1.5 a minimum-size window is still 1002 / 1.5 = 668 CSS px wide, which the layout already handles by shedding the sidebar
 and the right panel exactly as it does when dragged narrow. **No new IPC channel:** the renderer writes the setting through the
 existing `app.updateSettings`, and main reacts to it like any other settings change.
+
+**Session windows: the pure core** (`windows/registry.ts`, `windows/geometry.ts`, `windows/audience.ts`, `windows/carry.ts`; DESIGN
+§6.20). A session can leave the main window for a macOS window of its own. These four modules are the parts of that with no Electron in
+them, unit-tested on their own; `index.ts` wires them to the BrowserWindows (`ElectronBindings.windows`, §4). None of them is wired yet.
+```ts
+// windows/registry.ts: which window hosts which session. Owners are String(webContents.id), HandlerScope's key.
+export type WindowRole = { kind: 'main' } | { kind: 'session'; conversationId: string };
+export function createWindowRegistry(): WindowRegistry;
+export interface WindowRegistry {
+  setMain(owner: string): void;                        // throws for a session window's owner
+  addSession(owner: string, conversationId: string): void;   // throws when the session is out already or the owner has a role
+  roleOf(owner: string): WindowRole | undefined;
+  hostOf(conversationId: string): string | undefined;  // its own window; undefined: main hosts it
+  hostOwner(conversationId: string): string | null;    // its own window, else main, else null (main closed, session not out)
+  mainOwner(): string | null;
+  popped(): string[];                                  // in the order they went out
+  remove(owner: string): WindowRole | undefined;       // the session goes back to main
+  noteFocus(owner: string): void; lastFocused(): string | null;   // the last focused window still open (a second launch raises it)
+  onChange(cb: () => void): () => void;                // once per change of the windows or their sessions; never for focus
+}
+// windows/geometry.ts: where a session window opens, in DIP (negative origins for displays left of or above the primary)
+export const TITLE_BAR_HEIGHT = 40; export const CASCADE_STEP = 28;
+export function workAreaAt(p: Point, workAreas: readonly Rect[]): Rect | undefined;   // the one under p, else the nearest
+export function clampInto(r: Rect, area: Rect, min?: Size): Rect;                     // ≥ min (MIN_SESSION_WINDOW_SIZE), ≤ the area, top-left on it
+export function placeAtCursor(cursor: Point, size: Size, workAreas: readonly Rect[]): Rect;   // a tear-off: title bar centred under the pointer
+export function cascadeFrom(from: Rect, size: Size, workAreas: readonly Rect[]): Rect;       // +28/+28 from the window that asked, on its display
+export function pointerOutside(cursor: Point, source: Rect): boolean;                 // a drag let go outside the window it started in
+export function sessionWindowBounds(o: { record?: SessionWindowRecord; lastSize?: Size; at?: 'cursor'; cursor?: Point; from?: Rect;
+  workAreas: readonly Rect[] }): { bounds: Partial<Rect> & Size; maximized: boolean };
+// windows/audience.ts: which windows hear an event
+export type Audience = 'all' | ReadonlySet<string>;
+export interface AudienceContext { main: string | null; focused: string | null; sessionWindowOf(id: string): string | undefined;
+  terminalOwner(terminalId: string): string | null | undefined;   // null: parked (no window holds it); undefined: nobody knows the id
+  browserWatchers(id: string): readonly string[]; agentWatchers(id: string): readonly string[] }
+export function eventAudience(e: MuxEvent, ctx: AudienceContext): Audience;
+export function startupAudience(ctx: Pick<AudienceContext, 'main'>): ReadonlySet<string>;   // main only
+export function hostOwnerIn(ctx: AudienceContext, conversationId: string): string | null;
+export function hears(audience: Audience, owner: string): boolean;
+// windows/carry.ts: the carries waiting between windows, in memory only
+export const CARRY_STORE_MAX = 64;
+export function createCarryStore(max?: number): CarryStore;
+export interface CarryStore { set(conversationId: string, carry: unknown): boolean;   // parseSessionCarry first; false keeps the one that waited
+  take(conversationId: string): SessionCarry | null;   // once
+  has(conversationId: string): boolean; ids(): string[]; drop(conversationId: string): void }
+```
+- **One host per session.** At most one main window and one window per session. A session with no window of its own is hosted by
+  main, so `hostOwner` is the single answer to "which window may take this session's terminals and carry" (§4: `terminal.adopt`,
+  `windows.stash` / `takeCarry`) and "which window hears about it".
+- **Placement** (DESIGN §6.20). The size is the session's own last size (its `SessionWindowRecord`), else the size of the session window
+  saved last, else 1100×760, never below 560×480. A tear-off (`at: 'cursor'`) opens with its title bar centred under the pointer, on
+  the pointer's display and inside its work area, never zoomed. A session that was out before opens at its last frame while that
+  frame's title bar is still on a display (else its size, placed as new). Anything else cascades 28 right and down from the window that
+  asked, clamped to its display; with no window to cascade from, only the size (Electron centres it). `pointerOutside` tests the
+  pointer against the **source** window only: another window may be on another desktop or minimised and still report its bounds, so
+  counting it would silently refuse drops on this desktop. It backs `PopOutOptions.outside` (§2d).
+- **Who hears what.** Every window heard every event. With session windows that would clone every session's streaming transcript,
+  every terminal's bytes and every 60 fps browser frame into every window, and toast every notice everywhere, so `eventAudience`
+  decides per event: `terminal.data` / `exit` / `limit` go to the window holding the terminal, to nobody while it is parked (the
+  terminal keeps its screen and exit for the window that takes it over), and to every window for an id nobody knows; `session.items`
+  and `session.background` to main (Mission Control and the Inbox show many sessions) and to the session's own window, never to another
+  session window; `browser.frame` and `session.agentActivity` to the windows watching that session, every window when none is; a
+  `notice` with a `conversationId` to the window that holds the session, else the focused window, and any other notice to the focused
+  window, else main (and every window when there is none, so a notice is never lost); `session.open` to the session's host,
+  `routines.open` to main, `menu` to the focused window else main, and `window.navigate` to nobody, since it is only ever sent to one
+  window by name. Everything else (small, and the "2 need you" pill reads `session.state` and the summaries) goes to every window. The
+  startup notices go to main only (`startupAudience`). The switch lists every event type, so a new one fails the typecheck until
+  someone decides who hears it.
+- **The carry** (§2d) is held in main's memory only, never on disk (a unit test reads `carry.ts` to hold that it imports nothing but
+  `@shared/sessionWindows`), goes through `parseSessionCarry` on the way in, is read once, and at most `CARRY_STORE_MAX` sessions' worth
+  is held (setting one more drops the one that waited longest).
 
 **Git binary** (`git/gitBinary.ts`): candidates are the captured login-shell `PATH` entries in order, then `/opt/homebrew/bin`,
 `/usr/local/bin`, `/usr/bin`; the first executable `git` that is not Apple's `/usr/bin/git` stub (also through a symlink) wins. With only

@@ -1536,7 +1536,16 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     // integration (§5.10): the service graph, the handlers and the menu load without electron
     expect(fnNames(await import('../../src/main/services'), ['createServices', 'backfillRoutineRuns'])).toEqual([]);
     const handlers = await import('../../src/main/ipc/handlers');
-    expect(fnNames(handlers, ['createHandlers', 'assertExternalUrl', 'assertAbsolutePath'])).toEqual([]);
+    expect(fnNames(handlers, ['createHandlers', 'assertExternalUrl', 'assertAbsolutePath', 'assertAppRoute'])).toEqual([]);
+    // §5.10 session windows: the pure core
+    expect(fnNames(await import('../../src/main/windows/registry'), ['createWindowRegistry'])).toEqual([]);
+    const geometry = await import('../../src/main/windows/geometry');
+    expect(fnNames(geometry, ['workAreaAt', 'clampInto', 'placeAtCursor', 'cascadeFrom', 'pointerOutside', 'sessionWindowBounds'])).toEqual([]);
+    expect([geometry.TITLE_BAR_HEIGHT, geometry.CASCADE_STEP]).toEqual([40, 28]);
+    expect(fnNames(await import('../../src/main/windows/audience'), ['eventAudience', 'startupAudience', 'hostOwnerIn', 'hears'])).toEqual([]);
+    const carry = await import('../../src/main/windows/carry');
+    expect(fnNames(carry, ['createCarryStore'])).toEqual([]);
+    expect(carry.CARRY_STORE_MAX).toBe(64);
     expect(handlers.EXTERNAL_URL_PROTOCOLS).toEqual(['https:', 'http:', 'mailto:']);
     expect(fnNames(await import('../../src/main/menu'), ['buildAppMenuTemplate'])).toEqual([]);
     expect(fnNames(await import('../../src/main/git/gitBinary'), ['resolveGitBinary', 'xcodeSelectOk', 'gitSearchDirs'])).toEqual([]);
