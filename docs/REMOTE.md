@@ -472,7 +472,9 @@ discriminate by argument:
   `npm run typecheck` until a new field is put in one of them, and an unlisted field is refused at runtime as well.
 - **`terminalOwned`** (`terminal:write`, `resize`, `close`) — the id must be in this device's scope. This closes a real gap: only
   `terminal:open` and `close` touch `scope.terminals` today. Ids are `term-<uuid>` so it is not practically exploitable from the
-  renderer, but the remote path makes the check explicit.
+  renderer, but the remote path makes the check explicit. The handlers now make the same check for every caller (ARCHITECTURE §5.10
+  Per window: only the scope that holds a terminal types into it, sizes it or closes it, and anyone else gets a silent no-op), so a
+  window cannot type into a phone's shell either; for a phone the guard still answers first, with `NOT_OWNER`.
 - **`pageLimit`** (`conversations:open`, `loadEarlier`, `agentTranscript`) — clamp `limit` to 300 for remote callers.
 - **`removeOptions`** (`conversations:remove`) — the call is dispatched with the session id and nothing else; **any** second argument is
   refused, an empty object included. `conversations:remove` once meant one thing, "drop the app's record", and that is the button a

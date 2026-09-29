@@ -916,6 +916,7 @@ describe('ARCHITECTURE §5.9 terminal / §5.10 IPC glue', () => {
     expectTypeOf<T['tombstones']>().toEqualTypeOf<(conversationId: string) => Terminal.TerminalTombstone[]>();
     expectTypeOf<T['dropTombstones']>().toEqualTypeOf<(conversationId: string) => void>();
     expectTypeOf<T['pruneTombstones']>().toEqualTypeOf<() => void>();
+    expectTypeOf<T['isClosing']>().toEqualTypeOf<(terminalId: string) => boolean>();
     expectTypeOf<Terminal.TerminalInfo['limit']>().toEqualTypeOf<LimitBlock | undefined>();
     expectTypeOf<Mirror.TerminalSnapshot>().toEqualTypeOf<{ snapshot: string; offset: number; cols: number; rows: number }>();
     expectTypeOf<Mirror.TerminalMirror>().toEqualTypeOf<{

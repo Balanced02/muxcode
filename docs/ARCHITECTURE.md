@@ -3253,7 +3253,7 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
   switchAccount(terminalId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }): Promise<{ terminalId: string }>;  // kind 'claude': kill pty -> new pty with --resume <abs> --fork-session --session-id
   dispose(): Promise<void>;                                                                  // kill every pty
   // additive: info(terminalId): TerminalInfo | undefined (TerminalInfo.limit: the last terminal.limit, until a switch succeeds);
-  // claudeTerminalFor(conversationId): string | undefined
+  // claudeTerminalFor(conversationId): string | undefined; isClosing(terminalId): boolean (its close has started)
 }
 // terminal/ptyFactory.ts: nodePtySpawn (node-pty required on first spawn only, wrapped by withGroupKill(pty): kill('SIGKILL') kills the
 // pty's process group, other signals go to the pty). terminal/transcriptTail.ts: TranscriptTail.
@@ -3540,7 +3540,12 @@ by `releaseOwner` when the page really went away (`pageLifecycle.ts`): `did-navi
 `did-fail-load` for the main frame other than ERR_ABORTED (an error page), `render-process-gone` and `destroyed`. Never on
 `did-start-navigation`: Electron also emits it, before `will-navigate`, for a navigation `will-navigate` cancels (a file dropped outside a
 drop zone), and the page stays. The renderer also cancels unhandled drops (`lib/dropGuard.ts`). A `terminal.open` that resolves after its
-window went away closes the new pty. `terminal.exit` forgets the id, unless the terminal left a tombstone (§5.9): then the window still
+window went away closes the new pty. **Only the holder drives a terminal:** `terminal.write`, `resize` and `close` act only when the
+calling scope is the one `terminalOwners` names for that id (the window, or phone, that opened it or took it over); from any other
+window or phone, and for an id nobody holds, they are silent no-ops. A window that has just given a session away may still have an xterm
+that answers a query or reports its size, and none of that may reach a pty that is now another window's (the phone's `terminalOwned`
+guard answers first for a phone, REMOTE.md §3.3). `TerminalManager.isClosing(id)` is true from the moment a close starts (before its
+SIGHUP), so a tab the owner has just closed is never handed to another window. `terminal.exit` forgets the id, unless the terminal left a tombstone (§5.9): then the window still
 holds it as the exited tab it shows, until the tab is closed, the window goes (its release closes it, which lets the tombstone go) or the
 tombstone ages out (TerminalManager's `'dropped'` forgets it). Archive, remove and project removal close every terminal of the
 conversation, whichever window opened it, and let its tombstones go; a non-`full_history` `continueOn` closes only its Claude terminal,
@@ -3591,7 +3596,7 @@ walks `IPC_CHANNELS`):
 | `browser.watch/unwatch` | `agentBrowser.watch(conversationOrThrow(id).id)` / `agentBrowser.unwatch(id)` (lenient: an unknown session resolves) |
 | `browser.setViewport/input/clipboard/navigate/openTab/closeTab/selectTab/setFollow/answer` | §5.19a. Each validates with the pure `@shared/browser` guards FIRST (`isBrowserSurfaceSize` → "Bad browser viewport"; `isBrowserInputEvent`, `isBrowserClipboardAction`, `isBrowserNavAction`, `isBrowserPromptAnswer`, a tab / surface / prompt id 1–128 chars, an `openTab` input ≤ `BROWSER_ADDRESS_MAX` → "Bad browser input"), then `conversationOrThrow(id).id`, then the AgentBrowser method (`setViewport`, `input`, `clipboard`, `navigate`, `openUserTab`, `closeUserTab`, `selectViewedTab`, `setFollow(id, follow === true)`, `answer`). `setViewport(…, null)` skips both checks and always resolves (a surface of a session deleted meanwhile unmounting). `input` has no `await` before the enqueue, so two calls can never overtake each other |
 | `browser.activities` | `agentBrowser.activities()` (never rejects) |
-| `terminal.open/write/resize/close` | TerminalManager (per-window terminal ids) |
+| `terminal.open/write/resize/close` | TerminalManager (per-window terminal ids); `write`, `resize` and `close` only from the scope that holds the terminal, a silent no-op from anyone else (Per window) |
 
 **Bootstrap and lifecycle** (`index.ts`):
 - `app.setName('MuxCode')`, `app.setPath('userData', MUXCODE_USER_DATA)` and the single-instance lock stay first; a second instance

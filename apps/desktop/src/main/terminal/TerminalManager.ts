@@ -515,6 +515,15 @@ export class TerminalManager extends EventEmitter {
     for (const id of [...this.graves.keys()]) this.dropTombstone(id);
   }
 
+  /**
+   * Whether the terminal's close has started (set synchronously by close(), before its SIGHUP): such a terminal is never handed to
+   * another window (§5.10), so a tab the owner has just closed never comes back.
+   */
+  isClosing(terminalId: string): boolean {
+    const t = this.terms.get(terminalId);
+    return t !== undefined && (t.closeRequested || t.state === 'closing');
+  }
+
   /** Snapshot of one terminal (undefined once it has exited). */
   info(terminalId: string): TerminalInfo | undefined {
     const t = this.terms.get(terminalId);

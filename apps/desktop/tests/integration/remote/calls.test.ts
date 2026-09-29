@@ -183,16 +183,17 @@ describe('what a capability stops mid-connection', () => {
     const before = dataFor(terminalId).length;
     const write = await probe.api.terminal.write(terminalId, 'echo disarmed\n').then(() => undefined, (e: unknown) => e as { code?: string });
     expect(write?.code).toBe('NEEDS_CAP');
-    // Something the pty prints of its own accord: the harness writes it through the desktop's own handler, not the phone's.
-    await h.api.terminal.write(terminalId, 'echo after\n');
+    // Something the pty prints of its own accord: the harness writes it straight into the pty, not through the phone (and not through
+    // a window's handler either: a window never types into a terminal it does not hold, ARCHITECTURE §5.10 Per window).
+    h.services.terminals.write(terminalId, 'echo after\n');
     await new Promise((r) => setTimeout(r, 300));
     expect(dataFor(terminalId).length).toBe(before);
     expect(dataFor(terminalId)).not.toContain('after');
 
     // Armed again, the stream resumes on the same socket.
     await h.arm(deviceId, { shell: true });
-    await h.api.terminal.write(terminalId, 'echo back\n');
+    h.services.terminals.write(terminalId, 'echo back\n');
     await waitFor(() => dataFor(terminalId).includes('back') || undefined, 'the terminal to resume once it is armed again');
-    await h.api.terminal.close(terminalId);
+    await h.services.terminals.close(terminalId);
   });
 });

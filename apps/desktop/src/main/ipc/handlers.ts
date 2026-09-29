@@ -178,6 +178,14 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     return c;
   };
 
+  /**
+   * §5.10 Per window: only the scope that holds a terminal (the window, or the phone, that opened or took it over) types into it, sizes
+   * it or closes it. From anyone else those calls are silent no-ops: a window that has just given a session away may still have an xterm
+   * that answers a query or reports a size, and it must never reach a pty that is now another window's.
+   */
+  const holds = (terminalId: unknown): terminalId is string =>
+    typeof terminalId === 'string' && terminalOwners.get(terminalId)?.scope === scope;
+
   /** Session windows (§5.10): the Electron half, or "Not available" in a graph without one (tests, the preview mock). */
   const windowsOrThrow = () => {
     const w = d.electron.windows;
@@ -642,9 +650,14 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         terminalOwners.set(result.terminalId, { scope, conversationId });
         return result;
       },
-      write: async (terminalId, data) => terminals.write(terminalId, data),
-      resize: async (terminalId, cols, rows) => terminals.resize(terminalId, cols, rows),
+      async write(terminalId, data) {
+        if (holds(terminalId)) terminals.write(terminalId, data);
+      },
+      async resize(terminalId, cols, rows) {
+        if (holds(terminalId)) terminals.resize(terminalId, cols, rows);
+      },
       async close(terminalId) {
+        if (!holds(terminalId)) return;
         await terminals.close(terminalId);
         const owner = terminalOwners.get(terminalId);
         owner?.scope.terminals.delete(terminalId);

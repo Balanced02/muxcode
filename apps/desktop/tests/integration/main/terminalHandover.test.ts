@@ -153,3 +153,46 @@ describe('tombstones (§5.9): a terminal that ended by itself stays its window\'
     expect(s.terminals.tombstones(id)).toEqual([]);
   });
 });
+
+describe('owners (§5.10 Per window): only the window that holds a terminal types into it, sizes it or closes it', () => {
+  it('another window, or a phone, gets silent no-ops; the holder is obeyed', async () => {
+    await start();
+    const main = s.handlersFor(MAIN);
+    const id = await session(main);
+    const other = s.handlersFor('window-7');
+    const phone = s.handlersFor('remote:device-1');
+    const { terminalId } = await main.terminal.open(id, { cols: 80, rows: 24 });
+    const child = pty.calls.at(-1)!.pty;
+
+    for (const api of [other, phone]) {
+      await api.terminal.write(terminalId, 'echo intruder-was-here\n');
+      await api.terminal.resize(terminalId, 33, 11);
+      await api.terminal.close(terminalId);
+    }
+    await main.terminal.write(terminalId, 'echo holder-was-here\n');
+    await waitFor(() => output(terminalId).includes('holder-was-here'), 'the holder\'s command');
+    expect(output(terminalId)).not.toContain('intruder-was-here');
+    expect(child.writes).toEqual(['echo holder-was-here\n']);
+    expect(child.resizes).toEqual([]);
+    expect(exited(terminalId)).toBe(false);
+    await main.terminal.resize(terminalId, 120, 40);
+    expect(child.resizes).toEqual([[120, 40]]);
+    await main.terminal.close(terminalId);
+    expect(exited(terminalId)).toBe(true);
+    // An id nobody holds is a no-op for everyone.
+    await main.terminal.write('term-nope', 'x');
+    await main.terminal.close('term-nope');
+  });
+
+  it('the closing mark is set the moment a close starts', async () => {
+    await start();
+    const main = s.handlersFor(MAIN);
+    const id = await session(main);
+    const { terminalId } = await main.terminal.open(id, { cols: 80, rows: 24 });
+    expect(s.terminals.isClosing(terminalId)).toBe(false);
+    const closing = main.terminal.close(terminalId);
+    expect(s.terminals.isClosing(terminalId)).toBe(true);
+    await closing;
+    expect(s.terminals.isClosing(terminalId)).toBe(false);   // gone
+  });
+});
