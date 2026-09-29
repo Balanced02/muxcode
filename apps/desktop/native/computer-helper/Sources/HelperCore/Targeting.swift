@@ -3,7 +3,9 @@
 // Main's guard picks the point from Claude's latest screenshot and names the app it expects there (`expect`: its pid, its bundle id,
 // and the shot's windows of that app). Right before the helper posts anything, it looks again, here, from CGWindowList as it is at
 // that moment (no grant needed, TF 5.17 P3d), and refuses — before a single event exists — when the point is:
-//   off every display (`off_display`), inside MuxCode's Stop pill or a few points around it (`stop_bar`), on nothing but the desktop
+//   off every display (`off_display`), within a few points of a display's corner (`corner`: moving the pointer there sets off the owner's
+//   hot corner — Quick Note, Mission Control, the screen saver, locking the screen — before any press is looked at again; the
+//   re-review), inside MuxCode's Stop pill or a few points around it (`stop_bar`), on nothing but the desktop
 //   (`no_window`), on a window of MuxCode or of this helper (`muxcode`), on another app's window (`covered`: the owner pid or its
 //   bundle id is not the expected app's), on a never-listed app's window (`never_app`), or on a window of the expected app that is not
 //   one of the shot's windows, or has moved or been resized since the shot, or is not the window the shot showed in front at that point
@@ -55,6 +57,8 @@ public enum HitKind: String, Sendable {
   case none
   case stopBar
   case offDisplay
+  /// Within `Targeting.cornerMargin` of a display's corner.
+  case corner
 }
 
 /// What is at a point.
@@ -163,6 +167,35 @@ public enum Targeting {
   public static let maxPointerSide: CGFloat = 256
   /// Points around the Stop pill that are refused too: a click on its edge must never be read as Claude pressing Stop, nor land on it.
   public static let stopBarMargin: CGFloat = 4
+  /// How close to a display's corner, in points along both edges, a point is refused (`corner`): every action begins with a move to its
+  /// point, and a pointer at a corner sets off the hot corner there (the Dock watches every display's four) before the press is looked
+  /// at again. Wider than a point's rounding (model pixels map to within 1/scale pt of the edge) and than a hot corner's own few pixels.
+  public static let cornerMargin: CGFloat = 8
+
+  /// Whether `point` is within `cornerMargin` of one of `frame`'s corners (both edges).
+  public static func isCorner(_ point: CGPoint, of frame: CGRect) -> Bool {
+    let dx = min(point.x - frame.minX, frame.maxX - point.x)
+    let dy = min(point.y - frame.minY, frame.maxY - point.y)
+    return dx < cornerMargin && dy < cornerMargin
+  }
+
+  /// Every point an action puts the pointer on (InputPlan.pointerPath: a drag's moves and the way back of a take-back, not only the
+  /// points `hit` looks at), each on a display and out of its corners, before anything is posted: the pointer only ever lands on the
+  /// points the helper posts, and a drag's straight line between two ends clear of a corner can still cut through it — from (10, 980)
+  /// to (0, 970) on a 1512 x 982 display passes (5, 975) — or, between two displays, leave them both (the re-review). The failure is
+  /// the point's (`corner`, `off_display`) with what is there; nil when the whole path is clear.
+  public static func pathRefusal(_ path: [CGPoint], context: TargetContext) -> (HelperFailure, Hit)? {
+    for point in path {
+      guard let display = context.displays.first(where: { $0.frame.contains(point) }) else {
+        return (HelperFailure(.offDisplay, "The drag's path passes \(format(point)), on no display."), Hit(kind: .offDisplay, displayId: nil, window: nil))
+      }
+      if isCorner(point, of: display.frame) {
+        return (HelperFailure(.corner, "The drag's path passes \(format(point)), in a corner of the display, where moving the pointer sets off a hot corner."),
+                Hit(kind: .corner, displayId: display.id, window: nil))
+      }
+    }
+    return nil
+  }
   /// How far a window may have moved or grown since the shot, in points, and still be the one Claude saw (rounding only).
   public static let frameTolerance: CGFloat = 0.5
   /// kCGDraggingWindowLevel: a drag's image, under the pointer while a drag is on its way (a drop's check skips the target's and the
@@ -206,14 +239,16 @@ public enum Targeting {
     return true
   }
 
-  /// What a click at `point` would reach: off every display; inside the Stop pill (with its margin); else the frontmost on-screen window
-  /// whose frame contains the point — skipping MuxCode's click-through overlays and the pointer's own window —; else nothing.
+  /// What a click at `point` would reach: off every display; in a display's corner (`cornerMargin`); inside the Stop pill (with its
+  /// margin); else the frontmost on-screen window whose frame contains the point — skipping MuxCode's click-through overlays and the
+  /// pointer's own window —; else nothing.
   /// `dragImagesOf`: a drop's check (StepCheck.drop) — the drag's own image, a window at the dragging layer of that pid's (the drag's
   /// source, the target) or the Window Server's, is not what takes the drop, and is skipped too.
   public static func hit(_ point: CGPoint, windows: [WindowEntry], context: TargetContext, dragImagesOf: Int32? = nil) -> Hit {
     guard let display = context.displays.first(where: { $0.frame.contains(point) }) else {
       return Hit(kind: .offDisplay, displayId: nil, window: nil)
     }
+    if isCorner(point, of: display.frame) { return Hit(kind: .corner, displayId: display.id, window: nil) }
     if let bar = context.stopBar, !bar.isNull, bar.insetBy(dx: -stopBarMargin, dy: -stopBarMargin).contains(point) {
       return Hit(kind: .stopBar, displayId: display.id, window: nil)
     }
@@ -334,6 +369,8 @@ public enum Targeting {
     switch hit.kind {
     case .offDisplay:
       return HelperFailure(.offDisplay, "\(at) is on no display.")
+    case .corner:
+      return HelperFailure(.corner, "\(at) is in a corner of the display, where moving the pointer sets off a hot corner.")
     case .stopBar:
       return HelperFailure(.stopBar, "\(at) is on MuxCode's Stop button.")
     case .none:

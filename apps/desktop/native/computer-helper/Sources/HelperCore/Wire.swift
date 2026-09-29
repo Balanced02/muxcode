@@ -58,6 +58,9 @@ public enum HelperErrorCode: String, Sendable, CaseIterable {
   // Phase C (the review's finding 14): a double-click or a drop in Finder that would open an app, run a program or open a document in a
   // never-listed app, or on an item the helper couldn't read (FinderRules.swift; `e.data.item`).
   case opensItem = "opens_item"
+  // Phase C (the re-review of the review's fixes): a point in a display's corner, where the move there sets off the owner's hot corner
+  // (Targeting.cornerMargin).
+  case corner
 }
 
 /// A refusal on its way to becoming an error response.

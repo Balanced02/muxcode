@@ -7,13 +7,15 @@
 //      the owner's click);
 //   2. the label under the point, for main's action line (click only; AX.swift, the expected app's element only);
 //   3. the targets, looked at again NOW (Targets.refusal over CGWindowList as it is at this moment): the expected app itself, then each
-//      point — off every display, on the Stop pill, on the desktop, on MuxCode's or the helper's own window, on the menu bar strip,
+//      point — off every display, in a display's corner (the move there would set off a hot corner; the re-review of the review's
+//      fixes), on the Stop pill, on the desktop, on MuxCode's or the helper's own window, on the menu bar strip,
 //      under another app, in a never-listed app, on a window Claude's screenshot didn't show or that moved since: refused, with what is
 //      there; a point inside a menu the target has open, on the Apple menu, Services or an item it can't read (AX.swift); and, in a
 //      browser, a point on a password manager — an extension's own page, a page of saved passwords, a password manager's control, or
 //      what couldn't be read there (AX.pageRefusal, HelperCore PageRules; the review's finding 15) — at a drag's drop, checked by
 //      owner only, no page is read (the press looked at both ends' pages; Accessibility there could answer through the drag's image);
-//      then, in Finder, the item a double-click or a drag's drop would open (AX.finderRefusal, HelperCore FinderRules: never an app,
+//      every other point the pointer will be put on — a drag's moves and the way back of a take-back — on a display and out of its
+//      corners too (Targeting.pathRefusal: `e.data.path`); then, in Finder, the item a double-click or a drag's drop would open (AX.finderRefusal, HelperCore FinderRules: never an app,
 //      a program, a document a never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
 //      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
@@ -74,6 +76,10 @@ final class InputPoster: @unchecked Sendable {
       if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal,
                                                page: page) {
         return reply(.failure(failure), data)
+      }
+      // 3a. The points between: a drag's straight line can cut through a display's corner (a hot corner) though neither end is in one.
+      if let (failure, hit) = Targeting.pathRefusal(InputPlan.pointerPath(steps, points: points), context: context) {
+        return reply(.failure(failure), ["hit": Targeting.json(hit, owner: nil, name: nil, context: context), "path": true])
       }
       // 3b. In Finder, what a double-click or a drag's drop would open there: never an app, a program, a document a never-listed app
       //     opens, nor an item it can't read (AX.finderRefusal, HelperCore FinderRules; the review's finding 14). The window list is

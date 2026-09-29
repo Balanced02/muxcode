@@ -151,6 +151,16 @@ public enum InputPlan {
       }
     }
   }
+
+  /// Every point an action may put the pointer on: its own steps' and, for a drag (`points` its from and to), the way back of a
+  /// take-back (`dragBack` from the drop point) — a stop's move straight back to the start lands on the start alone. What
+  /// Targeting.pathRefusal looks at before anything is posted (the re-review: a hot corner on the way).
+  public static func pointerPath(_ steps: [InputStep], points: [CGPoint]) -> [CGPoint] {
+    var path = self.points(steps)
+    let drags = steps.contains { if case .dragged = $0 { return true } else { return false } }
+    if drags, points.count == 2 { path += self.points(dragBack(from: points[1], to: points[0])) }
+    return path
+  }
 }
 
 /// What the helper looks at again right before one step of an action goes (the review's finding 8).

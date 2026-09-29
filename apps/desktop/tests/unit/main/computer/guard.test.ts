@@ -11,7 +11,7 @@ import {
 } from '../../../../src/main/computer/guard';
 import {
   APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
-  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP,
+  DISPLAY_CORNER, NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP,
   appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from '../../../../src/main/computer/messages';
@@ -277,6 +277,7 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     ['the window the picture showed, where it showed it: its owner is the target', hit({ window: win(201, 'com.apple.Preview', 'Preview') }), AT,
       { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 }],
     ['on no display now', hit({ kind: 'offDisplay', displayId: null }), AT, { code: 'OFF_DISPLAY', text: OFF_DISPLAY, isError: false }],
+    ['in a display’s corner (a hot corner; the re-review)', hit({ kind: 'corner', displayId: 1 }), AT, { code: 'DISPLAY_CORNER', text: DISPLAY_CORNER, isError: false }],
     ["on MuxCode's Stop pill", hit({ kind: 'stopBar' }), AT, { code: 'OVER_STOP_BAR', text: OVER_STOP_BAR, isError: false }],
     ['only the desktop where the picture showed a window: it is old', hit({ kind: 'none' }), AT, { code: 'STALE_SHOT', text: STALE_SHOT, isError: false }],
     ['only the desktop where the picture showed nothing either', hit({ kind: 'none' }), { x: 50, y: 900 }, { code: 'NOTHING_THERE', text: NOTHING_THERE, isError: false }],

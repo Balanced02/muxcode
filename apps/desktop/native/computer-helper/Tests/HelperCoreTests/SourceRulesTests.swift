@@ -167,7 +167,13 @@ final class SourceRulesTests: XCTestCase {
     let buttonCheck = try XCTUnwrap(text.range(of: "Targeting.ownerRefusal(buttonsDown:"))
     let owner = try XCTUnwrap(text.range(of: "Targeting.ownerActivityRefusal(mouseIdleMs: idle.mouseIdleMs, keyIdleMs: idle.keyIdleMs)"))
     let source = try XCTUnwrap(text.range(of: "CGEventSource(stateID: .privateState)"))
+    // The re-review: every point the pointer will be put on between them (a drag's way, a take-back's) is looked at too, after the
+    // targets and before the owner and any event.
+    let path = try XCTUnwrap(text.range(of: "if let (failure, hit) = Targeting.pathRefusal(InputPlan.pointerPath(steps, points: points), context: context) {"))
+    XCTAssertTrue(text.contains("return reply(.failure(failure), [\"hit\": Targeting.json(hit, owner: nil, name: nil, context: context), \"path\": true])"))
     XCTAssertLessThan(preflight.lowerBound, targets.lowerBound)
+    XCTAssertLessThan(targets.lowerBound, path.lowerBound)
+    XCTAssertLessThan(path.lowerBound, buttonCheck.lowerBound)
     XCTAssertLessThan(targets.lowerBound, buttonCheck.lowerBound)
     XCTAssertLessThan(buttonCheck.lowerBound, owner.lowerBound)
     XCTAssertLessThan(owner.lowerBound, source.lowerBound)

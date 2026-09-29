@@ -765,6 +765,8 @@ export function computerNotice(resultText: string): string | undefined {
   if ((x = m(/^Not done: at that point (.+?) is on top(?: of (.+?))?\. /))) return `Not done: ${x[1]} was on top${x[2] ? ` of ${x[2]}` : ''}`;
   if (m(/^Not done: that point is under MuxCode's Stop button/)) return 'Not done: that point is under the Stop button';
   if (m(/^Not done: that point is on no display now/)) return 'Not done: that point is on no display now';
+  if (m(/^Not done: that point is in a corner of the screen/)) return 'Not done: that point is in a corner of the screen (a hot corner)';
+  if (m(/^Not done: the drag's straight line from start to end passes through a corner of the screen/)) return 'Not done: the drag passed a corner of the screen (a hot corner)';
   if (m(/^Not done: there is no window at that point/)) return 'Not done: there was no window there, only the desktop';
   if (m(/^Not done: the user was pressing the mouse button/)) return 'Not done: you were pressing the mouse button';
   if (m(/^Not done: the user started using the Mac just before the action went/)) return 'Not done: you started using the Mac just before it went';

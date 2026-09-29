@@ -38,7 +38,9 @@
 //   `screenshot` fits the crop into `maxEdge` and, when asked, `maxTokens` visual tokens (⌈w / 28⌉ · ⌈h / 28⌉), as HelperCore
 //   Geometry.fit does (the review's finding 6); ignoreMaxTokens true: an older helper that fits the edge only
 //   emitNow [{id, ev, d}] (polled every 100 ms; each id is sent once — escape presses, tcc changes, windows)
-//   Phase C (click; the real helper's decisions are HelperCore Targeting.swift, mirrored here in order):
+//   Phase C (click; the real helper's decisions are HelperCore Targeting.swift, mirrored here in order — a point within 8 pt of a
+//   display's corner is `corner`, as Targeting.isCorner has it, and so is a drag whose way there or back passes one, with
+//   e.data.path, as Targeting.pathRefusal has it):
 //   untrusted true (the helper lacks Accessibility, whatever tcc says; default: tcc.accessibility isn't 'granted') — elementAt,
 //   focused, click, drag and scroll then answer `no_accessibility` before anything else, and nothing is posted
 //   `windows` is front to back: the first on-screen window containing a point takes a click — an overlay main named is skipped only
@@ -299,11 +301,20 @@ const clampTo = (r, d) => {
 const inRect = (p, r) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
 const isPoint = (p) => p && Number.isFinite(p.x) && Number.isFinite(p.y);
 const untrustedIn = (w) => w.untrusted === true || w.tcc?.accessibility !== 'granted';
+/** Targeting.isCorner: within 8 pt of a display's corner, along both edges (a hot corner; the re-review). */
+const isCorner = (pt, f) => Math.min(pt.x - f.x, f.x + f.w - pt.x) < 8 && Math.min(pt.y - f.y, f.y + f.h - pt.y) < 8;
+/** HelperCore InputPlan.dragPath: the points a drag moves through after `from`, at most 24 pt apart, 4-24 of them, the last `to`. */
+function dragPath(from, to) {
+  const count = Math.min(Math.max(Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 24), 4), 24);
+  return Array.from({ length: count }, (_, k) => (k + 1 === count ? to
+    : { x: from.x + (to.x - from.x) * ((k + 1) / count), y: from.y + (to.y - from.y) * ((k + 1) / count) }));
+}
 /** wire.ts HelperHit for a point. */
 function hitAt(w, pt) {
   const display = displaysOf(w).find((d) => inRect(pt, d.frame));
   const none = { window: null, muxcode: false, never: null };
   if (!display) return { kind: 'offDisplay', displayId: null, ...none };
+  if (isCorner(pt, display.frame)) return { kind: 'corner', displayId: display.id, ...none };
   const bar = view.stopBar;
   if (bar && inRect(pt, { x: bar.x - 4, y: bar.y - 4, w: bar.w + 8, h: bar.h + 8 })) return { kind: 'stopBar', displayId: display.id, ...none };
   const apps = appsOf(w);
@@ -353,6 +364,7 @@ function inputRefusal(w, points, expect) {
     const at = `(${pt.x}, ${pt.y})`;
     const refuse = (code, message) => [code, message, { hit }];
     if (hit.kind === 'offDisplay') return refuse('off_display', `${at} is on no display.`);
+    if (hit.kind === 'corner') return refuse('corner', `${at} is in a corner of the display, where moving the pointer sets off a hot corner.`);
     if (hit.kind === 'stopBar') return refuse('stop_bar', `${at} is on MuxCode's Stop button.`);
     if (hit.kind === 'none') return refuse('no_window', `Nothing but the desktop is at ${at}.`);
     if (hit.muxcode) return refuse('muxcode', `MuxCode's own window is at ${at}.`);
@@ -382,6 +394,21 @@ function inputRefusal(w, points, expect) {
       // Any other point of a browser: what is there, as AX would read it (PageRules; the review's finding 15).
       const page = w.pagesAt && typeof w.pagesAt === 'object' ? w.pagesAt[`${pt.x},${pt.y}`] : undefined;
       if (typeof page === 'string' && PAGE_MESSAGES[page]) return ['password_manager', PAGE_MESSAGES[page], { hit, page }];
+    }
+  }
+  // Targeting.pathRefusal over InputPlan.pointerPath (Input.swift step 3a): a drag's way there and the take-back's way home, every
+  // point on a display and out of its corners, e.data {hit, path: true} (the re-review: a straight line can cut a corner).
+  if (points.length === 2) {
+    const [from, to] = points;
+    for (const pt of [...dragPath(from, to), ...dragPath(to, from)]) {
+      const display = displaysOf(w).find((d) => inRect(pt, d.frame));
+      const none = { window: null, muxcode: false, never: null };
+      const at = `(${pt.x}, ${pt.y})`;
+      if (!display) return ['off_display', `The drag's path passes ${at}, on no display.`, { hit: { kind: 'offDisplay', displayId: null, ...none }, path: true }];
+      if (isCorner(pt, display.frame)) {
+        return ['corner', `The drag's path passes ${at}, in a corner of the display, where moving the pointer sets off a hot corner.`,
+          { hit: { kind: 'corner', displayId: display.id, ...none }, path: true }];
+      }
     }
   }
   if (w.ownerButton === true) return ['owner_active', 'The user is holding a mouse button down.', { owner: 'pressing' }];

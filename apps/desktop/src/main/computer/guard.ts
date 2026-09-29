@@ -32,7 +32,7 @@ import type { PermissionMode } from '@shared/models';
 import { sameFrame, shotWindowAt, type ShotGeometry } from './geometry';
 import {
   APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
-  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP,
+  DISPLAY_CORNER, NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP,
   appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from './messages';
@@ -71,7 +71,7 @@ export type GuardRefusal = { ok: false; code: GuardCode; text: string; isError: 
 export type GuardCode = 'COMPUTER_OFF' | 'NOT_SET_UP' | 'HELPER_UNAVAILABLE' | 'HELPER_TOO_OLD' | 'NO_SCREEN_RECORDING' | 'PLAN_MODE'
   | 'LOCK_HELD' | 'APP_NEVER' | 'APP_BACKGROUND' | 'CEILING' | 'LEVEL_NOT_AVAILABLE' | 'NOT_ALLOWED' | 'LEVEL_TOO_LOW'
   // Phase C
-  | 'NO_ACCESSIBILITY' | 'FUSES_OPEN' | 'OFF_DISPLAY' | 'OVER_STOP_BAR' | 'NOTHING_THERE' | 'COVERED' | 'STALE_SHOT' | 'DRAG_ACROSS'
+  | 'NO_ACCESSIBILITY' | 'FUSES_OPEN' | 'OFF_DISPLAY' | 'DISPLAY_CORNER' | 'OVER_STOP_BAR' | 'NOTHING_THERE' | 'COVERED' | 'STALE_SHOT' | 'DRAG_ACROSS'
   // Phase C, an app's own menus
   | 'MENU_BAR' | 'APPLE_MENU' | 'SERVICES_MENU' | 'PASSWORD_MANAGER';
 
@@ -171,6 +171,8 @@ export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, 
   const seen = shotWindowAt(shot, at);
   const seenApp = seen ? nameOf(seen.bundleId) ?? seen.bundleId : undefined;
   if (hit.kind === 'offDisplay') return notDone('OFF_DISPLAY', OFF_DISPLAY);
+  // A display's corner: the move there would set off the owner's hot corner (the re-review; the helper refuses it too, `corner`).
+  if (hit.kind === 'corner') return notDone('DISPLAY_CORNER', DISPLAY_CORNER);
   if (hit.kind === 'stopBar') return notDone('OVER_STOP_BAR', OVER_STOP_BAR);
   const w = hit.window;
   // Only the desktop there: the picture showed a window at the point (it moved or closed), or the model aimed at nothing.

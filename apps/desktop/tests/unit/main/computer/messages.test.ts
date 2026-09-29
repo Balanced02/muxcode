@@ -5,7 +5,7 @@ import { computerNotice } from '@shared/computer';
 import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DRAG_TAKEN_BACK, dragLetGoCovered, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, OPENS_ITEM, NOTHING_THERE,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DISPLAY_CORNER, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, OPENS_ITEM, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, heldUsedApp, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
@@ -38,6 +38,8 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(ACTION_CUT_SHORT).toBe('Not done: the action was cut short before it finished (part of it may have happened). Take a new screenshot before acting again.');
     expect(CHANGED_MIDWAY).toBe('Not done: what was at that point changed partway through the action, so the helper stopped there (part of it may have happened). Take a new screenshot before acting again.');
     expect(DRAG_TAKEN_BACK).toBe('Not done: where the drag was to end changed before the drop, so the helper dragged back to where it started and let go there (usually nothing is dropped then). Take a new screenshot before acting again.');
+    expect(DISPLAY_CORNER).toBe('Not done: that point is in a corner of the screen, where moving the pointer can set off a hot corner (Mission Control, Quick Note, the screen saver, locking the screen). Pick a point a little further in.');
+    expect(DRAG_PATH_CORNER).toBe("Not done: the drag's straight line from start to end passes through a corner of the screen, where moving the pointer can set off a hot corner. Pick points that keep the line further from the corner.");
     expect(dragLetGoCovered('Safari')).toBe('Not done: the drag was taken back to where it started, but Safari had come over that point too, so the helper let go over it: what was dragged may have been dropped there. Take a new screenshot to see what happened, and tell the user.');
     expect(RATE).toBe('Slow down: at most 8 actions a second.');
     expect(FUSES_OPEN).toBe("This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.");
@@ -120,6 +122,8 @@ describe('every answer a click can get reads in the owner’s words under its to
       [SYSTEM_ON_TOP, 'Not done: a notification or a system window was on top'],
       [OVER_STOP_BAR, 'Not done: that point is under the Stop button'],
       [OFF_DISPLAY, 'Not done: that point is on no display now'],
+      [DISPLAY_CORNER, 'Not done: that point is in a corner of the screen (a hot corner)'],
+      [DRAG_PATH_CORNER, 'Not done: the drag passed a corner of the screen (a hot corner)'],
       [NOTHING_THERE, 'Not done: there was no window there, only the desktop'],
       [dragAcross('Finder', 'Preview'), 'Not done: the drag went from Finder to Preview'],
       [OWNER_PRESSING, 'Not done: you were pressing the mouse button'],

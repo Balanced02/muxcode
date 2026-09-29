@@ -2416,13 +2416,28 @@ against the fake helper — nothing posted, no file read):
   event]; and, with another app's window raised over both ends while Claude drags (C2b.4 with a window big enough to cover the start
   too), that the button stays down for at most half a second and the row reads "…what was dragged may have been dropped there" — and
   whether that window took the drop [I]. Left as it is: a window over the start that outlasts the half-second wait gets the release (the
-  helper never leaves a button down; a posted Esc to cancel the drag session would be a key event, Phase D's) [E: code].
+  helper never leaves a button down; a posted Esc to cancel the drag session would be a key event, Phase D's) [E: code];
+- **a display's corners are never reached** (`Targeting.cornerMargin`, 8 pt along both edges; `Targeting.pathRefusal`): every action
+  begins with a move to its point, and the Dock sets off a hot corner (Quick Note, Mission Control, the screen saver, the lock screen)
+  on the move alone, before any press is looked at again. With a harmless hot corner set (bottom-left → Mission Control) and a zoomed
+  scratch TextEdit window reaching it, a click Claude aims at that corner is refused "Not done: that point is in a corner of the
+  screen…", the pointer not moved, and nothing opens; a drag between two points near it whose straight line cuts it is refused "…the
+  drag's straight line … passes through a corner…" [E: ClickMethodsTests, fake]; whether the region the Dock watches lies within 8 pt
+  of the corner — a click 9 pt in from both edges sets off nothing — and whether a hot corner fires on a posted move at all (the
+  pointer jumps there; nothing moves along the way) [I] (checklist C8.6).
 
 **The review's finding 14, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 176 tests; `npm run helper:dev`;
 `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — reading, in Finder, the item a double click or a drop would open —
 answered the negative probe as before: hello with the same features, `hitTest` (the Stop pill still `stopBar`), `activity` from the HID
 state, a stranger refused, a helper started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList`
 and `menuChoose` all `no_accessibility` [E]: the Finder read comes after the Accessibility preflight, so without the grant it never runs.
+
+**The re-review's corner finding, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 182 tests; `npm run
+helper:dev`; `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — refusing a point within 8 pt of a display's corner
+and a drag whose way there or back passes one — answered the negative probe as before: hello with the same features, `hitTest` (a
+point on no display still `offDisplay`, the Stop pill still `stopBar`), `activity` from the HID state, a stranger refused, a helper
+started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList` and `menuChoose` all
+`no_accessibility` [E]: the path's check comes after the Accessibility preflight, so without the grant it never runs.
 
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether

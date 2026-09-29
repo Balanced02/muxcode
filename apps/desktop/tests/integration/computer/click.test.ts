@@ -15,7 +15,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, dragLetGoCovered, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
   levelTooLow, outOfShot, scrolled, stopped,
@@ -123,7 +123,7 @@ describe('the tools the model is offered', () => {
     expect(COMPUTER_INSTRUCTIONS).not.toMatch(/view only/i);
     expect(COMPUTER_INSTRUCTIONS).toMatch(/"click" \(click, double-click, scroll and drag too\)/);
     expect(COMPUTER_INSTRUCTIONS).toMatch(/pixels of your latest screenshot/);
-    expect(COMPUTER_INSTRUCTIONS).toMatch(/the menu bar itself and its status items, the Dock and MuxCode's Stop button are never used/);
+    expect(COMPUTER_INSTRUCTIONS).toMatch(/the menu bar itself and its status items, the Dock, the screen's corners \(hot corners\) and MuxCode's Stop button are never used/);
     expect(COMPUTER_INSTRUCTIONS).toMatch(/Typing and keys are not available/);
   });
 });
@@ -286,6 +286,40 @@ describe('refused before anything is sent', () => {
     expect(posted()).toEqual([]);
     const refusals = s.auditLog(20).filter((e) => e.outcome === 'refused' && e.tool === 'click').map((e) => e.detail);
     expect(refusals).toEqual(expect.arrayContaining(['STALE_SHOT · click (686, 491)', 'COVERED · click (686, 491)', 'NOTHING_THERE · click (2, 2)']));
+  });
+
+  it('a display’s corner (the re-review): refused before anything moves there, the owner’s hot corner never set off', async () => {
+    // Preview full screen: its window reaches every corner of the display, and so does the picture.
+    const full = { x: 0, y: 0, w: 1512, h: 982 };
+    h.setWorld({ ...WORLD, windows: [{ id: 201, bundleId: 'com.apple.Preview', frame: full, displayId: 1, title: 'Report.pdf' }] });
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'To press Continue.' });
+    const shot = textOf(await s.call(c, 'screenshot', { app: 'Preview' }));
+    const [, w, hgt] = /· (\d+) × (\d+) px/.exec(shot)!.map(Number);
+    for (const [x, y] of [[0, 0], [w! - 1, 0], [0, hgt! - 1], [w! - 1, hgt! - 1], [5, 5]]) {
+      const r = await s.call(c, 'click', { x, y });
+      expect([textOf(r), r.isError], `(${x}, ${y})`).toEqual([DISPLAY_CORNER, undefined]);
+    }
+    const drag = await s.call(c, 'drag', { from_x: 400, from_y: 300, to_x: w! - 2, to_y: hgt! - 2 });
+    expect(textOf(drag)).toBe(DISPLAY_CORNER);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'refused', detail: `DISPLAY_CORNER · drag (400, 300) → (${w! - 2}, ${hgt! - 2})` });
+    expect(computerNotice(DISPLAY_CORNER)).toBe('Not done: that point is in a corner of the screen (a hot corner)');
+    // Neither end in a corner, but the straight line between them cuts the bottom-left one (the pointer is moved along it, and back
+    // along it on a take-back): the helper looks at every point of the way before anything is posted, `corner` with e.data.path.
+    await new Promise((r) => setTimeout(r, 1_000));   // at most 8 actions a second
+    const cut = await s.call(c, 'drag', { from_x: 9, from_y: hgt! - 2, to_x: 0, to_y: hgt! - 12 });
+    expect([textOf(cut), cut.isError]).toEqual([DRAG_PATH_CORNER, undefined]);
+    expect(h.requests('drag')).toHaveLength(1);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'refused', detail: `DISPLAY_CORNER · drag (9, ${hgt! - 2}) → (0, ${hgt! - 12})` });
+    expect(computerNotice(DRAG_PATH_CORNER)).toBe('Not done: the drag passed a corner of the screen (a hot corner)');
+    expect(posted()).toEqual([]);
+    // Along the edge, clear of the corner, the same drag goes.
+    expect(textOf(await s.call(c, 'drag', { from_x: 9, from_y: hgt! - 2, to_x: 60, to_y: hgt! - 2 }))).toMatch(/^Dragged/);
+    // A little further in, it goes.
+    expect(textOf(await s.call(c, 'click', { x: 40, y: 40 }))).toMatch(/^Clicked/);
+    expect(posted()).toHaveLength(2);
   });
 
   it('the picture is old once ANY window in it moved or closed, even with the target’s own window where it was', async () => {
