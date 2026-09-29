@@ -2332,6 +2332,30 @@ was taken, and MuxCode sizes every shot so (`SHOT_MAX_TOKENS`, the helper's `Geo
 short). To verify live: with Haiku 4.5 on a window about 900 × 650 pt, a click on a named button near the window's right edge lands
 on it (checklist C6.1) [I].
 
+**Main's rails, to verify live** (the review's findings 5, 6, 7, 11 and 16; the same grant; checklist C6; everything below is covered
+against the fake helper by `click.test.ts`, `viewOnly.test.ts` and `overlay.test.ts`, which post nothing):
+- the owner's pointer resting on the Stop pill while Claude works (the review's finding 7): the next action waits, the chip and the pill
+  read Paused, the card stays open under the pointer, and nothing is clicked until the pointer leaves; a click Claude aims at the open
+  card's area (up to 360 × 64 pt left of and above the pill's corner) is refused "under the Stop button" [E: fake]; how long the overlay
+  page's pointer report takes to reach main — the helper refuses the open card only once main has told it, and an owner who moved onto
+  the pill in that time is read by the helper's own look right before the first event [I] (checklist C6.2); with two displays, the pill
+  moving to the other display while the pointer is on it leaves the first display's apps taking the owner's clicks (C6.3) [I: the page
+  drops the pill without a mouseleave];
+- the double Esc armed on the first turn that clicks after "Grant Accessibility to the helper" was pressed mid-session (the review's
+  finding 16: main's status read and the helper's `tcc` event race, a second apart) — Esc Esc stops that turn (C6.4) [E: fake, either
+  order];
+- the image budget: a click with Haiku 4.5 on a window about 900 × 650 pt (C6.1, above) [I];
+- two sessions at once (the review's findings 5 and 11): one clicking and then polling with screenshots and waits for over a minute
+  keeps the Mac (the other gets "Another MuxCode session is using the computer right now"); Stop on the viewing one's chip while the
+  other drags a scratch file: the drag completes (C6.5) [E: fake].
+
+**The review's main-side findings 5, 6, 7, 11 and 16, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 166 tests;
+`npm run helper:dev`; `npm run helper:probe -- --negative`): only finding 6 touched the helper — `screenshot` takes `maxTokens`
+(HelperCore `Geometry.fit`) — and the rebuilt, signed dev helper answered the negative probe as before: hello with the same features,
+`hitTest` (the Stop pill set with `setOverlays` still `stopBar`), `activity` from the HID state, a stranger refused, a helper started the
+wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList` and `menuChoose` all `no_accessibility` [E]. The
+probe never asks for a screenshot (no grant), so a budget-fitted capture is the checklist's (C6.1).
+
 **The review's helper-side findings 12, 13, 15, 21 and 22, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 164
 tests; `npm run helper:dev`; `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — its menu walk now refusing a walk a
 failed read cut short, its services known by name, its browser pages read before a click, its exit draining the input, its owner tap
