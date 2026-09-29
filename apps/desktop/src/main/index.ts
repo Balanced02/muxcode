@@ -33,7 +33,7 @@ import { electronNotificationHost, launchNotificationTarget, type NotificationTa
 import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
 import { JsonStore } from './store/jsonStore';
 import { applyUiScale, holdUiScale, trafficLightPosition } from './uiScale';
-import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, type WindowStateFile } from './windowState';
+import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, withMainFrame, type WindowStateFile } from './windowState';
 
 app.setName('MuxCode');
 
@@ -396,10 +396,8 @@ function saveWindowState(win: BrowserWindow): void {
   if (!windowState || win.isDestroyed()) return;
   const maximized = win.isMaximized();
   const fullScreen = win.isFullScreen();
-  windowState.set({
-    version: 1, bounds: maximized || fullScreen ? win.getNormalBounds() : win.getBounds(),
-    ...(maximized ? { maximized: true } : {}), ...(fullScreen ? { fullScreen: true } : {}),
-  });
+  // Main's frame only: the session window records beside it stay as they are (windowState.ts).
+  windowState.update((file) => withMainFrame(file, { bounds: maximized || fullScreen ? win.getNormalBounds() : win.getBounds(), maximized, fullScreen }));
 }
 
 function createMainWindow(): BrowserWindow {

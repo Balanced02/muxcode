@@ -3392,7 +3392,18 @@ export function assertExternalUrl(url: unknown): string; export function assertA
 // git/gitBinary.ts, menu.ts, windowState.ts, claude/keychain.ts (additive)
 export async function resolveGitBinary(pathValue: string | undefined, deps?: GitBinaryDeps): Promise<{ path: string; notice?: string }>;
 export function buildAppMenuTemplate(o: { appName: string; dev: boolean; send(action: MenuAction): void; openExternal(url: string): void; sessionWindows?: boolean }): MenuItemConstructorOptions[];
-export function restoreBounds(saved: Rect | undefined, workAreas: Rect[]): Partial<Rect> & { width: number; height: number };
+export function restoreBounds(saved: Rect | undefined, workAreas: Rect[], o?: { min?: Size; fallback?: Size }): Partial<Rect> & { width: number; height: number };   // min / fallback: main's MIN_WINDOW_SIZE / DEFAULT_WINDOW_SIZE unless told
+// windowState.ts, the file's two parts (see "Window" below): main's frame and the session window records
+export interface WindowStateFile { version: 1; bounds?: Rect; maximized?: boolean; fullScreen?: boolean; sessions?: SessionWindowRecord[] }
+export interface SessionWindowRecord { conversationId: string; bounds: Rect; maximized?: true; at: number }   // normal bounds; `at` epoch ms
+export const MIN_SESSION_WINDOW_SIZE = { width: 560, height: 480 };     // DESIGN §6.20: two tile side by side on a 13-inch display
+export const DEFAULT_SESSION_WINDOW_SIZE = { width: 1100, height: 760 };
+export const SESSION_WINDOW_RECORDS_MAX = 24;                          // the newest kept, one per session
+export function migrateWindowState(raw: unknown): WindowStateFile;     // keeps the valid records (one per session, newest first, capped); drops junk and unknown fields
+export function withMainFrame(file: WindowStateFile, frame: { bounds: Rect; maximized?: boolean; fullScreen?: boolean }): WindowStateFile;   // main's part replaced, the records kept
+export function withSessionRecord(file: WindowStateFile, record: SessionWindowRecord): WindowStateFile;   // one record replaced; main's frame untouched
+export function sessionWindowRecord(file: WindowStateFile, conversationId: string): SessionWindowRecord | undefined;
+export function lastSessionWindowSize(file: WindowStateFile): Size | undefined;   // the record saved last: what a session with none of its own opens at
 export function createJsonFileKeychain(file: string): KeychainProbe;   // { items: [{ service, account }] }, re-read per call (test seam)
 ```
 
@@ -3541,7 +3552,11 @@ walks `IPC_CHANNELS`):
   loaded windows and `usage.start()` runs.
 - Window: 1360×860 default, `minWidth` 1002 / `minHeight` 640, `titleBarStyle: 'hiddenInset'`, `trafficLightPosition { x: 14, y: 13 }`,
   sandboxed preload. Bounds (normal bounds when maximized or full screen, plus the maximized flag) are saved on move/resize/close and
-  restored only when the title bar is visible on a connected display (else just the size); links open externally through the same scheme
+  restored only when the title bar is visible on a connected display (else just the size). `window-state.json` has two parts, and each
+  kind of window writes only its own: main's frame at the top level (`withMainFrame`, the only way `index.ts` saves it — a unit test
+  reads `index.ts` to hold that), and `sessions`, one `SessionWindowRecord` per session window (`withSessionRecord`), where that
+  session's own window last was, so its next pop-out opens there. A record never reopens a window: there is no restore at launch, and
+  after a relaunch every session is in the main window (the owner's decision). Links open externally through the same scheme
   check; the page never navigates away. Renderer permission requests and checks are denied (`session.defaultSession`
   permission handlers) except `clipboard-sanitized-write`; notifications and the clipboard go through main.
 - `window-all-closed` keeps the app running on macOS; `activate` (Dock click) shows the main window or re-creates it after it was closed.

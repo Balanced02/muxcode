@@ -1540,7 +1540,10 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(handlers.EXTERNAL_URL_PROTOCOLS).toEqual(['https:', 'http:', 'mailto:']);
     expect(fnNames(await import('../../src/main/menu'), ['buildAppMenuTemplate'])).toEqual([]);
     expect(fnNames(await import('../../src/main/git/gitBinary'), ['resolveGitBinary', 'xcodeSelectOk', 'gitSearchDirs'])).toEqual([]);
-    expect(fnNames(await import('../../src/main/windowState'), ['restoreBounds', 'migrateWindowState'])).toEqual([]);
+    const windowState = await import('../../src/main/windowState');
+    expect(fnNames(windowState, ['restoreBounds', 'migrateWindowState', 'withMainFrame', 'withSessionRecord', 'sessionWindowRecord', 'lastSessionWindowSize'])).toEqual([]);
+    expect([windowState.MIN_SESSION_WINDOW_SIZE, windowState.DEFAULT_SESSION_WINDOW_SIZE, windowState.SESSION_WINDOW_RECORDS_MAX])
+      .toEqual([{ width: 560, height: 480 }, { width: 1100, height: 760 }, 24]);
     expect(fnNames(await import('../../src/main/claude/keychain'), ['createJsonFileKeychain'])).toEqual([]);
     const naming = await import('../../src/main/accounts/naming');
     expect(naming.ACCOUNT_PALETTE).toEqual(['#D97757', '#8C7AE6', '#4E9F72', '#5B8DEF', '#C99A45', '#D66BA0']);
