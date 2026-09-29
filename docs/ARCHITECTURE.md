@@ -5413,7 +5413,11 @@ nothing here runs until main asks.
   opens it** (step 5; the final review: a double click's first click can bring another item under the point — a column view opening
   the folder's column and scrolling left, a gallery's strip —, and a drag can scroll the view under its drop point). Left as it is: a single click on an app the owner put in Finder's
   sidebar or toolbar, File › Open and Open With (the menu tool, a context menu) — the instructions tell the model never to open an app or
-  a program from Finder any way —, and whether each of Finder's views names its items' addresses (TF 5.17 "to verify live");
+  a program from Finder any way —, whether each of Finder's views names its items' addresses (TF 5.17 "to verify live"), and **an
+  alias or a symbolic link, judged by its own name**: Finder opens what it points to, and telling a link from its target would mean
+  reading the item itself, which a folder's privacy prompt guards, so unless Finder's AXURL names the target (to verify live) a link
+  renamed `Report.pdf` to an app or a script goes as a PDF — the instructions tell the model an alias or a link (Finder's small arrow
+  on its icon) opens what it points to, and never to double-click one or drop onto one (the final review);
   (4) a mouse button already down is the owner's (`owner_active`, `e.data.owner: 'pressing'`: the helper releases whatever it presses
   before an action ends), and **the owner's rail is read once more**: a mouse or keyboard event of theirs in the last 2 s — the owner
   watch's own reading, the one main's hold takes through `activity` — means they started using the Mac since main last looked
@@ -8324,6 +8328,13 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   could read a menu the target opened over the start (0.5 s a read) — so it could outlast the exit's 1.5 s drain and exit with the
   button down. Now it runs 0.5 s from the first look and one look past it (`clock`, `coveredPause`), and a drop's or a start's look is
   the window list alone: a menu there is not read (a drop onto one is refused).
+- **An alias or a symbolic link in Finder is written down, and said to the model** (the final review): FinderRules decides from the
+  address alone, and a link is an item with its own name — a symlink or a Finder alias renamed `Report.pdf` pointing to an app or a
+  `.command` reads as a PDF Preview opens, while Finder opens what it points to. Nothing tells a link from its target without reading
+  the item (an `lstat`, Launch Services on the URL, Spotlight), and in Downloads, Desktop or Documents that could raise the helper's
+  files-and-folders prompt mid-click, so the helper still doesn't look; whether Finder's AXURL for such an item names the link or its
+  target is to verify live (TF 5.17, checklist C8.11), and the instructions now say an alias or a link opens what it points to,
+  whatever its name, and never to double-click one or drop onto one. Left as it is.
 - Tests: `click.test.ts` and `menu.test.ts` (a mode switch while a call is placed, Finder's second read as main answers it),
   `overlay.test.ts` (the zoom steps), `messages.test.ts` (the instructions), Swift `FinderRulesTests` (location files, the second read),
   `InputRunTests` (the drop's window, what opens, the clock) and `SourceRulesTests` (the wiring), the fake helper mirroring the second

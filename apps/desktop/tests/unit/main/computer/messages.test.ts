@@ -94,6 +94,9 @@ describe('the input tools and their arguments', () => {
     // The final review: an internet location file opens the address inside with whatever app its scheme names; the helper refuses one
     // as a program, and the model is told what it is.
     expect(COMPUTER_INSTRUCTIONS).toContain('An internet location or bookmark file (.webloc, .inetloc, .url) counts as a program: it opens whatever address it holds, in whatever app that address names.');
+    // The final review: the helper judges an item by its own name and can't tell a link from what it points to without reading the
+    // file (which a folder's privacy prompt guards); the model is told what an alias or a link is.
+    expect(COMPUTER_INSTRUCTIONS).toContain('An alias or a symbolic link (Finder draws a small arrow on its icon) opens what it points to, whatever its name says: never double-click one or drop anything onto one.');
     expect(OPENS_ITEM).toBe("Not done: in Finder that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
     expect(FINDER_UNREADABLE).toBe("Not done: MuxCode couldn't read the item at that point in Finder, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.");
   });

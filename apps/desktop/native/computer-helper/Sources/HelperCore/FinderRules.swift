@@ -31,7 +31,10 @@
 // drop Accessibility may answer through the drag's own image; TF 5.17 "to verify live").
 // Left as it is (TF 5.17 "to verify live", the instructions say it to the model): a single click on an app the owner put in Finder's
 // sidebar or toolbar; File › Open and Open With (the menu tool, a context menu); ⌘O and ⌘↓ once keys exist; whether Finder names every
-// item's address in each of its views, and whether each view's empty area is the view itself. Pure: AX.swift reads, Opening.swift asks
+// item's address in each of its views, and whether each view's empty area is the view itself; an alias or a symbolic link, judged by
+// its own name — Finder opens what it points to, and telling a link from its target would mean reading the item itself, which a
+// folder's privacy prompt guards (Downloads, Desktop, Documents): unless Finder's AXURL names the target, a link renamed `Report.pdf`
+// to an app or a script goes as a PDF (the final review; to verify live which address Finder names). Pure: AX.swift reads, Opening.swift asks
 // Launch Services, Input.swift asks only in Finder.
 
 import Foundation

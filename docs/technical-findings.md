@@ -2417,6 +2417,15 @@ against the fake helper — nothing posted, no file read):
   between the two presses at all (a double-click on the rightmost column's folder: opened, or cut short "the screen changed partway
   through") [I]; the second read takes at most 300 ms, so the presses stay within the double-click interval (a very fast "Double-click
   speed" could part them: two single clicks, nothing opened) [I];
+- **an alias or a symbolic link** (the final review): FinderRules decides from the address Finder names, and a link is an item with
+  its own name — whether Finder's AXURL for a symlink or a Finder alias names the link itself or what it points to is not known [I:
+  needs the grant]. A symlink named `Notes.pdf` in a scratch folder pointing to `/System/Applications/Calculator.app`, and a Finder
+  alias of Calculator renamed `Report.pdf`: a double-click refused `OPENS_ITEM` means Finder names the target; Calculator opening
+  means it names the link (checklist C8.11). Launch Services asked about such a URL (`urlForApplication(toOpen:)`) resolves the link
+  and names the target's app [E: a symlink `Report.pdf` in /tmp to Calculator.app — its extension still `pdf` — got Calculator.app;
+  a query only, nothing opened], but it reads the item to do so, as `lstat` or
+  Spotlight would, and in Downloads, Desktop or Documents that could raise the helper's files-and-folders prompt, so the helper never
+  asks; left as it is, and said to the model (an alias or a link — Finder's small arrow on its icon — opens what it points to) [E: code];
 - left as it is, and said to the model in the instructions ("never open an app, a script, an installer or another program from
   Finder…"): a single click on an app the owner put in Finder's sidebar or toolbar; File › Open and Open With, through the menu tool or
   a context menu; ⌘O and ⌘↓ once keys exist; a document whose type Launch Services would tell from its contents rather than its
