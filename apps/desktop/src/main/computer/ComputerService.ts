@@ -1890,6 +1890,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       ? [this.sessions.get(conversationId)].filter((r): r is SessionRec => !!r)
       : [...this.sessions.values()].filter((r) => r.phase !== 'idle' || r.inflight.size > 0 || r.grants.size > 0
         || this.lock.holder()?.conversationId === r.conversationId);
+    // The helper's `stop` is helper-wide: it cuts short WHATEVER action it has and ends its watches. A Stop for one session sends it only
+    // when that session has an action at the helper or holds the lock (then no other session's can be there: one writer) — another
+    // session's click or drag is never cut short by it, and a session still clicking keeps its owner watch and outlines (the review's
+    // finding 11). A viewer has nothing at the helper that main does not take back itself. Read before the aborts and releases below.
+    const holder = this.lock.holder()?.conversationId;
+    const cutHelper = conversationId === undefined
+      || targets.some((r) => this.acting.has(r.conversationId) || r.conversationId === holder);
     for (const rec of targets) {
       this.abortCalls(rec, { by });
       this.o.audit?.append({ conversationId: rec.conversationId, accountId: rec.accountId, outcome: 'stopped', detail: `stopped by ${by}` });
@@ -1904,8 +1911,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const settle = (work: () => Promise<unknown> | undefined): Promise<unknown> => Promise.resolve().then(work);
     // The helper's `stop` also ends its window and owner watches: cutShort asks for them again for a session still using the Mac (a
     // Stop for one session left another one clicking without its owner watch — its own clicks then read as the owner's — and outlines).
+    // A stopped session's action at the helper is cut short by its own call too (`act`, on the abort above); this is the Stop's own.
     const pending = Promise.allSettled([
-      settle(() => this.cutShort()),
+      settle(() => (cutHelper ? this.cutShort() : undefined)),
       ...targets.map((rec) => settle(() => this.o.interrupt?.(rec.conversationId))),
     ]);
     let timer: NodeJS.Timeout | undefined;

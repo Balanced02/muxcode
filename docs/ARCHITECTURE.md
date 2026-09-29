@@ -5748,9 +5748,13 @@ is false and the tab says to use the button. `stop(id?, by)`, **first and before
 session is aborted and answers `STOPPED`; its grants go (standing rules stay); a waiting card goes with its call; the lock and the overlay
 go; audited `stopped by <by>`; **then** the helper's `stop` and the turns' interrupts (the queue stays) go out together
 (`Promise.allSettled`) and are waited for at most `STOP_SETTLE_MS` (2 s), so a slow, hung or throwing helper or CLI holds up neither
-another session nor the Stop's caller. The helper's `stop` ends its window and owner watches too, so once it answers they are asked
-for again for a session still using the Mac (`cutShort`; the re-review: a Stop for one viewing session left another one clicking with
-no owner watch — its own clicks then read as the owner's — and frozen outlines). A tool call reaches the helper only through `ask`, which sends nothing once the call is aborted and
+another session nor the Stop's caller. **The helper's `stop` is helper-wide** — it cuts short whatever action the helper has, whoever's
+— so a Stop for one session sends it only when that session has an action at the helper (`acting`) or holds the lock (then no other
+session's action can be there); a Stop for everyone always does. A viewer's Stop sends none: main takes back everything a viewer has
+there itself (the review's finding 11: a Stop for a viewing session cut short another session's drag). The helper's `stop` ends its
+window and owner watches too, so once it answers they are asked for again for a session still using the Mac (`cutShort`; the re-review:
+a Stop for one viewing session left another one clicking with no owner watch — its own clicks then read as the owner's — and frozen
+outlines). A tool call reaches the helper only through `ask`, which sends nothing once the call is aborted and
 gives up the moment it is (the security review: a call waiting on `apps` or `displays` used to record a bypass grant after the Stop took
 the grants back, or ask for a screenshot after the helper's `stop`) — except an action the helper already has (`act`: a click, a drag, a
 scroll, a menu choice), which is cut short and answers once the helper does, with what it did audited (Clicking, step 7). Without an id it stops every session using the computer **or holding
@@ -8043,3 +8047,11 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   the rest of the turn. Now `setTcc`, which every reading goes through, does it on any change. Tests: `click.test.ts` (the click's own
   status read first: the watch asked for again, the overlay's `esc` on, the event after it asks for nothing, two Esc stop); broken on
   purpose, the test failed.
+- **A Stop for one session never cuts short another session's action** (the review's finding 11): `stop(id)` sent the helper's `stop`,
+  which is helper-wide — it cancels whatever action the helper has and ends its watches — so stopping a session that was only viewing
+  cut short the drag or click of the session holding the lock (answered `ACTION_CUT_SHORT`, a drag dropped partway), and ended its
+  owner watch. 9dc10f2 had the watches asked for again after the helper's stop; now the stop goes only when a stopped session has an
+  action at the helper or holds the lock (no other session's action can be there then), or for a Stop of everyone. Tests:
+  `click.test.ts` (a viewer's Stop: no helper stop, the clicking session's click goes through and its watch stays; the lock holder's
+  Stop: the helper stops and the viewer's watch is asked for after it; a Stop of the one whose click is at the helper cuts it short),
+  `viewOnly.test.ts`, `sessions/computer.test.ts`; the rule broken on purpose, tests failed.

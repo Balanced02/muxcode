@@ -371,6 +371,7 @@ describe('computer control end to end (ComputerService over the fake helper)', (
     // Even in bypass mode a screenshot of "whatever this session may see" shows nothing now: bypass grants a NAMED app on use.
     await H.sendAndWait(conv.id, 'Look again');
     expect(ofKind(H.items(conv.id), 'tool_use').at(-1)!.result!.text).toBe(NOTHING_ALLOWED);
-    expect(ch.requests('stop').length).toBeGreaterThanOrEqual(1);
+    // It only looked: nothing of its was at the helper, so no helper-wide `stop` went (it would cut short another session's action).
+    expect(ch.requests('stop')).toEqual([]);
   });
 });

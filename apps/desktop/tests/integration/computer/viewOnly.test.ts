@@ -530,7 +530,7 @@ describe('Stop reaches the calls already in flight (security review)', () => {
     expect(textOf(await s.call(ctx().c, 'screenshot', {}))).toBe(NOTHING_ALLOWED);
   });
 
-  it('a screenshot waiting on the helper asks for no picture after the helper was told to stop, and the overlay stays off', async () => {
+  it('a screenshot waiting on the helper asks for no picture after the Stop, and the overlay stays off', async () => {
     const ui = fakeUi();
     const { s } = await make({ ui: ui.ui });
     const { c } = ctx();
@@ -538,13 +538,13 @@ describe('Stop reaches the calls already in flight (security review)', () => {
     h.setWorld({ ...WORLD, delay: { displays: 300 } });
     const pending = s.call(c, 'screenshot', { app: 'Preview' });
     await waitFor(() => h.requests('displays').length > 0, 'the displays asked for');
+    const asked = requestsInOrder().filter((m) => m === 'windows' || m === 'screenshot').length;
     await s.stop('c1', 'bar');
     expect(textOf(await pending)).toBe(stopped('the Stop button'));
     await sleep(400);
-    const order = requestsInOrder();
-    const stopAt = order.indexOf('stop');
-    expect(stopAt).toBeGreaterThan(-1);
-    expect(order.slice(stopAt).filter((m) => m === 'windows' || m === 'screenshot')).toEqual([]);
+    // A viewer has nothing at the helper to cut short: its Stop sends no helper-wide `stop` (the review's finding 11), and asks for nothing.
+    expect(requestsInOrder().filter((m) => m === 'windows' || m === 'screenshot')).toHaveLength(asked);
+    expect(h.requests('stop')).toEqual([]);
     expect(s.sessionState('c1')).toMatchObject({ phase: 'idle', grants: [] });
     expect(s.auditLog(20).some((e) => e.outcome === 'screenshot')).toBe(false);
     expect(ui.last()?.phase ?? 'off').toBe('off');
@@ -623,7 +623,7 @@ describe('Stop reaches the calls already in flight (security review)', () => {
     const { c } = ctx();
     await s.call(c, 'request_access', { app: 'Preview', level: 'see', reason: 'r' });
     h.setWorld({ ...WORLD, delay: { stop: 400 } });
-    const stopping = s.stop('c1', 'chip');
+    const stopping = s.stop(undefined, 'bar');
     expect(s.sessionState('c1').grants).toEqual([]);
     await stopping;
     expect(h.requests('stop')).toHaveLength(1);

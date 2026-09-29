@@ -1033,7 +1033,7 @@ describe('the lock stays with a session that only looks after its click (the rev
 });
 
 describe('a Stop for one session leaves another one clicking as it was (the re-review)', () => {
-  it('the session still holding the lock gets its owner and window watch back after the helper’s stop', async () => {
+  it('the session still holding the lock keeps its owner and window watch: no helper-wide stop goes for a viewer', async () => {
     const ui = fakeUi();
     const s = await make({ ui: ui.ui });
     const a = ctx({ id: 'c1' });
@@ -1042,15 +1042,75 @@ describe('a Stop for one session leaves another one clicking as it was (the re-r
     expect(textOf(await s.call(a.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
     await s.call(b.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
     await s.call(b.c, 'screenshot', { app: 'Notes' });
+    const watches = h.requests('watch').length;
     await s.stop('c2', 'chip');
-    // The helper's stop ends every watch; the one for c1 — which still holds the lock — is asked for again after it.
+    await new Promise((r) => setTimeout(r, 200));
+    // c2 had nothing at the helper: no helper-wide `stop` goes, so c1 — which still holds the lock — keeps its owner and window watch.
+    expect(h.requests('stop')).toEqual([]);
+    expect(h.requests('watch')).toHaveLength(watches);
+    expect(h.requests('watch').at(-1)?.p).toEqual({ apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], maxHz: 10, owner: true });
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+  });
+
+  it('another session’s click at the helper is never cut short by it (the review’s finding 11)', async () => {
+    const s = await make();
+    const a = ctx({ id: 'c1' });
+    const b = ctx({ id: 'c2', account: 'acc-work' });
+    await readyToClick(s, a.c);
+    await s.call(b.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await s.call(b.c, 'screenshot', { app: 'Notes' });
+    h.setWorld({ ...WORLD, delay: { click: 400 } });
+    const pending = s.call(a.c, 'click', { x: 686, y: 491 });
+    await waitFor(() => h.requests('click').length === 1, 'the click to reach the helper');
+    await s.stop('c2', 'chip');
+    expect(textOf(await pending)).toMatch(/^Clicked/);
+    expect(h.requests('stop')).toEqual([]);
+    expect(h.log().filter((l) => l.event === 'cut')).toEqual([]);
+    expect(posted()).toHaveLength(1);
+    expect(s.sessionState('c2')).toMatchObject({ phase: 'idle', grants: [] });
+  });
+
+  it('a Stop for the one holding the lock stops the helper, and the other session’s watch is asked for again after it', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui });
+    const a = ctx({ id: 'c1' });
+    const b = ctx({ id: 'c2', account: 'acc-work' });
+    await readyToClick(s, a.c);
+    expect(textOf(await s.call(a.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    await s.call(b.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await s.call(b.c, 'screenshot', { app: 'Notes' });
+    await s.stop('c1', 'chip');
+    // c2 is the overlay's session now: its watch (no owner: it holds no lock) is the last word, after the helper's stop — not before it,
+    // where the stop would end it.
+    await waitFor(() => {
+      const last = h.log().filter((l) => l.event === undefined && (l.m === 'watch' || l.m === 'unwatch' || l.m === 'stop')).map((l) => l.m);
+      return last.includes('stop') && last.at(-1) === 'watch';
+    }, 'the watch asked for after the stop');
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(h.requests('watch').at(-1)?.p).toEqual({ apps: [{ bundleId: 'com.apple.Notes', teamId: null, platform: true }], maxHz: 10, owner: false });
+  });
+
+  it('a Stop for the one whose click is at the helper cuts it short, and the other session’s watch is asked for again after', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui });
+    const a = ctx({ id: 'c1' });
+    const b = ctx({ id: 'c2', account: 'acc-work' });
+    await readyToClick(s, a.c);
+    await s.call(b.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await s.call(b.c, 'screenshot', { app: 'Notes' });
+    h.setWorld({ ...WORLD, delay: { click: 400 } });
+    const pending = s.call(a.c, 'click', { x: 686, y: 491 });
+    await waitFor(() => h.requests('click').length === 1, 'the click to reach the helper');
+    await s.stop('c1', 'chip');
+    expect(textOf(await pending)).toBe(stopped('the Stop button'));
+    expect(h.log().filter((l) => l.event === 'cut').map((l) => l.m)).toEqual(['click']);
+    expect(posted()).toEqual([]);
     await waitFor(() => {
       const order = h.log().filter((l) => l.event === undefined && (l.m === 'stop' || l.m === 'watch'));
       const stopAt = order.findIndex((l) => l.m === 'stop');
       return stopAt > -1 && order.slice(stopAt).some((l) => l.m === 'watch');
     }, 'the watch asked for again after the stop');
-    expect(h.requests('watch').at(-1)?.p).toEqual({ apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], maxHz: 10, owner: true });
-    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+    expect(h.requests('watch').at(-1)?.p).toEqual({ apps: [{ bundleId: 'com.apple.Notes', teamId: null, platform: true }], maxHz: 10, owner: false });
   });
 
   it('a Stop for everyone asks for no watch again', async () => {
