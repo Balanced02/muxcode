@@ -5293,7 +5293,9 @@ the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper a
 `CLICK_FEATURES`**: `hitTest`, `elementAt`, `focused`, `patch`, `activity`, `click`, `drag`, `scroll` (below), `watch {owner: true}`
 (`owner` events), `requestPermission {kind: 'accessibility'}`, `status.postEvents` (CGPreflightPostEventAccess), and an optional
 `e.data` on an error (an input refusal's `{hit}`, what is at the point, with `partial: true` when a press or a scroll event had already
-gone and `dragReturned: true` for a drag taken back, and `owner_active`'s `{owner}`; HelperClient keeps it as `HelperRequestError.data`,
+gone and `dragReturned: true` for a drag taken back — or `dropCovered: true` and `droppedOn` (a HelperHit) when a window lay over the
+drag's start as well and it was let go there all the same —, a stopped drag's `{dragReturned}` or `{dropCovered, droppedOn}`, and
+`owner_active`'s `{owner}`; HelperClient keeps it as `HelperRequestError.data`,
 and keeps a `null` result as `null`). The protocol stays 1: each addition is a method a helper lists in `features`, or a field an older reader
 ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`, `menuList`, `menuChoose`) are the ones a helper
 without Accessibility answers `no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`.
@@ -5408,12 +5410,21 @@ nothing here runs until main asks.
   press or a scroll event had already gone (a double click's first click, part of a scroll); **a drop refused is taken back**:
   dragged back along the same even steps to `from` — the last point found to be the target's, right before the press — and released
   there, which apps take as no drop (a file back on its own place, a window back where it was), never released onto whatever came over
-  `to`; it answers the refusal with `partial` and `dragReturned` (still stoppable on the way back: a stop releases where it is).
+  `to`; it answers the refusal with `partial` and `dragReturned`. **A drag is let go only at its checked drop or where it started**
+  (HelperCore `InputRun.letGo`; the re-review of the review's fixes): before that release `from` is looked at again as a drop is (by
+  owner only, past the drag's own image); a window of another app over it too (one raised over both ends) is waited out with the
+  button still down, looked at again every 100 ms for at most 0.5 s (`InputPlan.coveredRecheckMs`, `coveredWaitMs`), and if it is
+  still there the button is released there all the same — the helper never leaves a button down — and the answer says so:
+  `dropCovered: true` with what was there (`droppedOn`), never `dragReturned`.
 - **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
-  holds, with a tagged release; the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
+  holds, with the helper's own tagged events: a click's press where it pressed; **a drag's where the drag started** — straight back to
+  `from` (one move, no pause), looked at again and released as above (`{dragReturned}` or `{dropCovered, droppedOn}` on the `stopped`
+  answer), never on the straight path between the two ends, which nothing checks and another app's window may lie across, nor one step
+  short of a drop point just refused (the re-review); the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
   pings every 2 s). **The helper's exit** — `quit`, SIGTERM (main's restart of an unhealthy helper) and the idle exit — cancels the input
-  and a menu choice the same way and waits for them to let go, at most 0.6 s (`Server.exitDrainSeconds`: a drag's button is released
-  within one pause, 80 ms at most), before the process ends (HelperCore `ActionLane`, the review's finding 21); only a SIGKILL can still
+  and a menu choice the same way and waits for them to let go, at most 1.5 s (`Server.exitDrainSeconds`: a drag's button is released
+  within one pause, 80 ms at most, plus the move back and a look at `from` — up to 0.5 s more while a window lies over it), before the
+  process ends (HelperCore `ActionLane`, the review's finding 21); only a SIGKILL can still
   end it with a button down (a helper launched after one reads the button state before it acts: `owner_active` while one reads down,
   if a posted press shows there — TF 5.17 "to verify live").
 - **`hitTest {x, y}`** (no grant) answers `HelperHit` (`kind: 'window' | 'none' | 'stopBar' | 'offDisplay'`, the window's id, pid, bundle id,
@@ -5610,7 +5621,10 @@ this order — the first failure is the answer, every outcome audited with the t
    dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; any refusal
    with `e.data.partial` (the helper looked again partway through the action and stopped it there) → `ACTION_CUT_SHORT` too, audited
    `stopped`, in words of its own: `CHANGED_MIDWAY` ("what was at that point changed partway through the action…"), or
-   `DRAG_TAKEN_BACK` with `dragReturned` ("…dragged back to where it started and let go there…"); `not_authorized`
+   `DRAG_TAKEN_BACK` with `dragReturned` ("…dragged back to where it started and let go there…"); a drag let go where it started
+   with another window over that point too (`e.data.dropCovered`, on a refusal or a `stopped`) → `ACTION_CUT_SHORT`, audited `stopped`
+   with "· let go where it started, over <app>", in words of its own: `dragLetGoCovered(app)` ("…what was dragged may have been dropped
+   there… tell the user"; a call aborted meanwhile answers it too, unless a Stop's STOPPED says more); `not_authorized`
    (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`;
    `bad_request` (main and the helper read the wire differently) → `HELPER_BAD_REQUEST`, an error, never the helper's raw sentence.
    **The action is sent with `act`, never given up on** (the review: an abort used to answer "cancelled" at once while the helper still
@@ -8018,7 +8032,7 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   straight away, while a drag or a click posted on the input's own queue — so a quit landing inside one (MuxCode quitting, Settings'
   Restart or Remove, the relaunch of an unhealthy helper, even main's `stop` then `quit`, since `stop` answers before the release is
   posted) ended the process with the left button down, and the owner's next move became a drag. Now the input and the menu choices run
-  on HelperCore's `ActionLane`, and the exit cancels both and waits for them, at most 0.6 s, before it removes the socket and exits;
+  on HelperCore's `ActionLane`, and the exit cancels both and waits for them, at most 0.6 s (1.5 s since §9.38), before it removes the socket and exits;
   main needs no change (every orderly way out goes through the helper's exit). Tests: Swift `ActionLaneTests` (a drag cut short by the
   drain releases its button before the drain returns — `InputRun` over the real drag plan, its real pauses, nothing posted; a queued
   action cancelled before it starts; the wait bounded), `SourceRulesTests` (the exit drains before `exit(0)`, every way out goes through
@@ -8154,3 +8168,15 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `uiScale.test.ts`, Swift `FinderRulesTests` and `SourceRulesTests`, the fake helper mirroring each (`patchChangesAt`, `finderItemsAt`,
   `expectRejected`, the 64-window cap); each rule broken on purpose, a test failed. `npm run test:helper`: 176 tests; the rebuilt dev
   helper answered the negative probe as before.
+
+### 9.38 Computer control, Phase C: the re-review of the review's fixes
+
+- **A drag is let go only at its checked drop or where it started** (the re-review's two drag findings): a stop mid-drag — the owner's
+  Stop, a take-back or plan mode through `cutShort`, the CLI's cancellation, main's 5 s timeout, the dead-man switch, the helper's exit
+  — released the button wherever the pointer was on the straight path between the two ends, which nothing checks: a browser tab's
+  upload area lying between two Finder windows, or one step short of a drop point just refused, got the file. And the take-back of a
+  refused drop released at `from` without looking there again, so a window raised over both ends got the drop, answered "dragged back".
+  Now `InputRun.letGo` moves straight back to `from` (one event, no pause), looks at it as a drop is looked at, waits out a window over
+  it for at most 0.5 s with the button down, and releases there; still covered, it releases there all the same and says so
+  (`dropCovered`, `droppedOn`), which main answers `dragLetGoCovered` and audits "· let go where it started, over <app>". The exit's
+  drain is 1.5 s. Left as it is (TF 5.17): a window that outlasts the wait gets the release.

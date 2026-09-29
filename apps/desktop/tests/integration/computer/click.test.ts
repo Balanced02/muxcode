@@ -15,7 +15,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, dragLetGoCovered, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
   levelTooLow, outOfShot, scrolled, stopped,
@@ -880,6 +880,19 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(computerNotice(textOf(r))).toBe('Not done: where the drag was to end changed, so it was taken back');
   });
 
+  it('a drag taken back whose start was covered too (the re-review): let go there all the same, and the model and the owner are told it may have dropped', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, changesMidAction: { bundleId: 'com.apple.Notes', name: 'Notes', pid: 4103, overStart: true } });
+    const r = await s.call(c, 'drag', { from_x: 686, from_y: 491, to_x: 700, to_y: 500 });
+    expect([textOf(r), r.isError]).toEqual([dragLetGoCovered('Notes'), undefined]);
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'drag', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · drag (686, 491) → (700, 500) · let go where it started, over Notes',
+    });
+    expect(computerNotice(textOf(r))).toBe('Not done: the drag was let go over Notes, which had come over where it started');
+  });
+
   it('a press refused after the move, or a one-event scroll: nothing went, so it is the plain refusal', async () => {
     const s = await make();
     const { c } = ctx();
@@ -1111,6 +1124,29 @@ describe('a call aborted while the helper has its click (the review): the helper
     expect(cut().map((l) => l.m)).toEqual(['click']);
     expect(posted()).toEqual([]);
     expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', app: { bundleId: 'com.apple.Preview' }, outcome: 'stopped', detail: 'ACTION_CUT_SHORT · click (686, 491)' });
+  });
+
+  it('a drag cut short on its way and let go where it started over another window (the re-review): the answer and the audit say it may have dropped', async () => {
+    const s = await make();
+    const { c, cancel } = cancellable();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, delay: { drag: 400 }, stopLetsGoOver: { bundleId: 'com.apple.Safari', name: 'Safari', pid: 4106 } });
+    const pending = s.call(c, 'drag', { from_x: 686, from_y: 491, to_x: 700, to_y: 500 });
+    await waitFor(() => h.requests('drag').length === 1, 'the drag to reach the helper');
+    cancel.abort();
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([dragLetGoCovered('Safari'), undefined]);
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'drag', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · drag (686, 491) → (700, 500) · let go where it started, over Safari',
+    });
+    // An owner's Stop answers STOPPED; its log still says where the drag was let go.
+    h.setWorld({ ...WORLD, delay: { drag: 400 }, stopLetsGoOver: { bundleId: 'com.apple.Safari', name: 'Safari', pid: 4106 } });
+    const next = s.call(ctx().c, 'drag', { from_x: 686, from_y: 491, to_x: 700, to_y: 500 });
+    await waitFor(() => h.requests('drag').length === 2, 'the second drag to reach the helper');
+    await s.stop('c1', 'chip');
+    expect(textOf(await next)).toBe(stopped('the Stop button'));
+    expect(s.auditLog(5).map((e) => e.detail)).toContain('ACTION_CUT_SHORT · drag (686, 491) → (700, 500) · let go where it started, over Safari');
   });
 
   it('the helper had already done it when the cancel came: the answer and the audit say it was done', async () => {

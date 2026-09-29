@@ -21,11 +21,14 @@
 //   5. then the events, from a private event source, each tagged "MUXCC" (InputEvents.tag), posted at the HID level with short pauses —
 //      and every press, a drag's drop and each scroll event looked at again right before it goes (HelperCore InputRun over
 //      InputChecks, through Targets.refusal again; the review's finding 8): refused there, the action stops with that refusal and what is there, `partial` when a press or a scroll already
-//      went; a drop refused is taken back — dragged back to where the drag started and released there (InputPlan.dragBack), never
-//      released onto what came over the drop point — and answers its refusal with `partial` and `dragReturned`.
+//      went; a drop refused is taken back — dragged back to where the drag started and released there once that point is looked at
+//      again (InputPlan.dragBack, InputRun.letGo), never released onto what came over the drop point — and answers its refusal with
+//      `partial` and `dragReturned` (`dropCovered` and `droppedOn` when a window lay over the start too and outlasted the wait).
 // `cancel` (the `stop` method, the controller's disconnect, the dead-man switch) stops an action between two events and releases any
-// button it holds, with a tagged release where the pointer is; the action answers `stopped`. `cancelAndDrain` (the helper's exit:
-// `quit`, SIGTERM, the idle exit) also waits, bounded, until it has let go (HelperCore ActionLane; the review's finding 21).
+// button it holds with the helper's own tagged events: a click's where it pressed, a drag's where the drag started (straight there,
+// looked at again, as above — never on its unchecked path; the re-review of the review's fixes); the action answers `stopped`, a
+// drag's with `dragReturned` or `dropCovered`. `cancelAndDrain` (the helper's exit: `quit`, SIGTERM, the idle exit) also waits,
+// bounded, until it has let go (HelperCore ActionLane; the review's finding 21).
 
 import ApplicationServices
 import CoreGraphics
@@ -102,9 +105,10 @@ final class InputPoster: @unchecked Sendable {
       switch run.kind {
       case .stopped:
         log.info("an action was stopped between two events")
-        reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil)
+        reply(.failure(HelperFailure(.stopped, stoppedMessage)), run.data)
       case .refused(let failure):
         if run.data?["partial"] as? Bool == true { log.info("an action was stopped partway: what is at its point changed") }
+        if run.data?["dropCovered"] as? Bool == true { log.notice("a drag was let go where it started with another window over it") }
         reply(.failure(failure), run.data)
       case .done:
         var result: [String: Any] = [:]

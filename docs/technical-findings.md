@@ -2247,7 +2247,7 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
   reads "Not done: the computer helper restarted" (C3);
 - an orderly exit during a drag (the review's finding 21): Settings' Restart of the helper, or quitting MuxCode, while Claude drags a
   scratch file — the helper's exit stops the drag and posts its tagged release before it ends (`ActionLane.cancelAndDrain`, at most
-  0.6 s) [E: ActionLaneTests, no event posted]; that the release reaches the target (no file left following the pointer), and whether
+  0.6 s; 1.5 s since the re-review, which lets a drag go where it started — see below) [E: ActionLaneTests, no event posted]; that the release reaches the target (no file left following the pointer), and whether
   the relaunched helper then reads the button up [I] (checklist C3.3);
 - the release helper with the packaged, fuse-closed MuxCode: `status.fuses` `closed`, input accepted (and refused with the dev Electron);
 - the pointer's window (C-a) at Accessibility's largest pointer size and while "shake to locate" enlarges it: whether it stays within
@@ -2396,6 +2396,17 @@ against the fake helper — nothing posted, no file read):
   Finder…"): a single click on an app the owner put in Finder's sidebar or toolbar; File › Open and Open With, through the menu tool or
   a context menu; ⌘O and ⌘↓ once keys exist; a document whose type Launch Services would tell from its contents rather than its
   extension [I].
+
+**The re-review of the review's fixes, to verify live** (the same grant; checklist C8; the rules are covered by HelperCore
+`InputRunTests` and `ActionLaneTests` with fakes, main's answers by `click.test.ts` against the fake helper — nothing posted):
+- **a drag is let go only at its checked drop or where it started** (`InputRun.letGo`): a Stop (double Esc, the pill), a take-back or the
+  helper's exit mid-drag moves the pointer straight back to the drag's start in one event and releases there once that point is looked
+  at again — never on the unchecked path between the two ends. Whether Finder (and a browser, a text view) takes one `leftMouseDragged`
+  jump back to the start plus a release there as no drop, the file where it was [I: AppKit's drag session follows the last dragged
+  event]; and, with another app's window raised over both ends while Claude drags (C2b.4 with a window big enough to cover the start
+  too), that the button stays down for at most half a second and the row reads "…what was dragged may have been dropped there" — and
+  whether that window took the drop [I]. Left as it is: a window over the start that outlasts the half-second wait gets the release (the
+  helper never leaves a button down; a posted Esc to cancel the drag session would be a key event, Phase D's) [E: code].
 
 **The review's finding 14, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 176 tests; `npm run helper:dev`;
 `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — reading, in Finder, the item a double click or a drop would open —

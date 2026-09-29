@@ -1,6 +1,7 @@
 // The review's finding 8 (docs/ARCHITECTURE.md §5.21): every press, a drag's drop and each scroll event is looked at again right before
-// it goes, and a drop refused is taken back to where the drag started. HelperCore's InputRun and InputChecks, driven with fakes: the
-// steps are only recorded here, NEVER posted (no event is even constructed).
+// it goes, and a drop refused is taken back to where the drag started; the re-review: a drag is let go only there or at its drop, its
+// start looked at again first, whatever stops it. HelperCore's InputRun and InputChecks, driven with fakes: the steps are only recorded
+// here, NEVER posted (no event is even constructed).
 import CoreGraphics
 import XCTest
 @testable import HelperCore
@@ -116,17 +117,49 @@ final class InputRunTests: XCTestCase {
   }
 
   func testADragWhoseDropPointChangedIsTakenBackAndReleasedWhereItStarted() {
-    let (result, trace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.drop })
+    let (result, trace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.drop && check.points == [1] })
     XCTAssertEqual(result.kind, .refused(covered))
     XCTAssertEqual(result.data?["partial"] as? Bool, true)
     XCTAssertEqual(result.data?["dragReturned"] as? Bool, true)
+    XCTAssertNil(result.data?["dropCovered"])
     // Out to the drop point, then back along the same even steps, and let go where it started — never where it was refused.
     let out = InputPlan.dragPath(from: from, to: to).map { InputStep.dragged(.left, $0) }
     let back = InputPlan.dragPath(from: to, to: from).map { InputStep.dragged(.left, $0) }
     XCTAssertEqual(trace.sent, [.move(from), .down(.left, from, clickState: 1)] + out + back + [.up(.left, from, clickState: 1)])
     XCTAssertFalse(trace.sent.contains(.up(.left, to, clickState: 1)))
-    XCTAssertEqual(trace.checks.count, 2, "the way back is not looked at again: it only ever lets go")
-    XCTAssertEqual(InputPlan.dragBack(from: to, to: from).last, .up(.left, from, clickState: 1))
+    XCTAssertEqual(trace.released, [.up(.left, from, clickState: 1)], "the helper's own release: no modifiers")
+    // The way back is not looked at again, but where it lets go is: the press, the drop, then the start (as a drop is: owner only).
+    XCTAssertEqual(trace.checks, [StepCheck(points: [0, 1]), StepCheck(points: [1], ownerOnly: true, drop: true), InputRun.startCheck])
+    XCTAssertEqual(InputRun.startCheck, StepCheck(points: [0], ownerOnly: true, drop: true))
+    XCTAssertFalse(InputPlan.dragBack(from: to, to: from).contains { if case .up = $0 { return true } else { return false } })
+  }
+
+  /// The re-review: a window raised over both ends (the owner Cmd-Tabs a browser over the Finder window mid-drag). The drop is refused,
+  /// the drag is carried back, and its start is covered too: the button stays down while the start is looked at again, and once the
+  /// wait is up it is released there all the same — and said: `dropCovered` with what is there, never "taken back".
+  func testATakeBackWhoseStartIsCoveredTooWaitsAndThenSaysWhereItWasLetGo() {
+    let (result, trace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.drop })
+    XCTAssertEqual(result.kind, .refused(covered))
+    XCTAssertEqual(result.data?["partial"] as? Bool, true)
+    XCTAssertEqual(result.data?["dragReturned"] as? Bool, false)
+    XCTAssertEqual(result.data?["dropCovered"] as? Bool, true)
+    XCTAssertNotNil(result.data?["droppedOn"])
+    let looks = 1 + InputPlan.coveredWaitMs / InputPlan.coveredRecheckMs
+    XCTAssertEqual(trace.checks.filter { $0 == InputRun.startCheck }.count, looks)
+    XCTAssertEqual(trace.released, [.up(.left, from, clickState: 1)])
+    XCTAssertEqual(trace.sent.last, .up(.left, from, clickState: 1))
+    XCTAssertEqual(trace.sent.filter { if case .up = $0 { return true } else { return false } }.count, 1, "released once, never left down")
+    // A window only passing over the start (a banner): the next look finds it the target's again, and it is released as taken back.
+    var startLooks = 0
+    let (passing, passingTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in
+      guard check == InputRun.startCheck else { return check.drop }
+      startLooks += 1
+      return startLooks == 1
+    })
+    XCTAssertEqual(passing.data?["dragReturned"] as? Bool, true)
+    XCTAssertNil(passing.data?["dropCovered"])
+    XCTAssertEqual(passingTrace.checks.filter { $0 == InputRun.startCheck }.count, 2)
+    XCTAssertEqual(passingTrace.released, [.up(.left, from, clickState: 1)])
   }
 
   func testADragRefusedBeforeItsPressPressesNothing() {
@@ -138,17 +171,45 @@ final class InputRunTests: XCTestCase {
 
   // MARK: a stop
 
-  func testAStopLetsGoOfTheButtonWhereItIsHeldEvenOnTheWayBack() {
-    // Mid-drag: released where the pointer is, as the helper's own release (no modifiers).
+  /// The re-review: a stop mid-drag (a Stop, a revoke, plan mode, main's timeout, the dead-man switch, the helper's exit) lets go where
+  /// the drag started, straight there, once it is looked at again — never on the straight path between the two ends, which nothing
+  /// checks and another app's window may lie across.
+  func testAStopMidDragLetsGoWhereTheDragStartedNeverOnItsPath() {
+    let path = InputPlan.dragPath(from: from, to: to)
     let (stopped, trace) = run(InputPlan.drag(from: from, to: to), points: [from, to], stopAfterSent: 4)
     XCTAssertEqual(stopped.kind, .stopped)
-    XCTAssertEqual(trace.released, [.up(.left, InputPlan.dragPath(from: from, to: to)[1], clickState: 1)])
-    // On the way back from a refused drop: released too, and the answer is the stop.
-    let outSteps = InputPlan.dragPath(from: from, to: to).count
-    let (back, backTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.drop },
-                                stopAfterSent: 2 + outSteps + 2)
+    XCTAssertEqual(trace.sent, [.move(from), .down(.left, from, clickState: 1), .dragged(.left, path[0]), .dragged(.left, path[1]),
+                                .dragged(.left, from), .up(.left, from, clickState: 1)])
+    XCTAssertEqual(trace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)], "the helper's own events: no modifiers")
+    XCTAssertEqual(trace.checks.last, InputRun.startCheck)
+    XCTAssertEqual(stopped.data?["dragReturned"] as? Bool, true)
+    XCTAssertEqual(trace.paused, InputPlan.settleMs + 2 * InputPlan.pressMs + InputPlan.dragStepMs, "no pause of its own on the way")
+    // Stopped once every move went, right before the drop is looked at: one step short of `to` is never where it lets go either.
+    let (atDrop, atDropTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], stopAfterSent: 2 + path.count)
+    XCTAssertEqual(atDrop.kind, .stopped)
+    XCTAssertEqual(atDropTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
+    XCTAssertFalse(atDropTrace.sent.contains(.up(.left, to, clickState: 1)))
+    // Stopped on the way back from a refused drop: the same, and the answer is the stop.
+    let (back, backTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.drop && check.points == [1] },
+                                stopAfterSent: 2 + path.count + 2)
     XCTAssertEqual(back.kind, .stopped)
-    XCTAssertEqual(backTrace.released, [.up(.left, InputPlan.dragPath(from: to, to: from)[1], clickState: 1)])
+    XCTAssertEqual(backTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
+    XCTAssertEqual(backTrace.sent.filter { if case .up = $0 { return true } else { return false } }, [.up(.left, from, clickState: 1)])
+    // Stopped with the start covered too: the bounded wait, then released there, and said.
+    let (covered, coveredTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check == InputRun.startCheck },
+                                      stopAfterSent: 4)
+    XCTAssertEqual(covered.kind, .stopped)
+    XCTAssertEqual(covered.data?["dropCovered"] as? Bool, true)
+    XCTAssertEqual(coveredTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
+    // Pressed but not yet moved: the pointer is where it pressed (checked then), and a release there is only a click.
+    let (pressed, pressedTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], stopAfterSent: 2)
+    XCTAssertEqual(pressed.kind, .stopped)
+    XCTAssertEqual(pressedTrace.released, [.up(.left, from, clickState: 1)])
+    XCTAssertNil(pressed.data)
+    // A click's press: let go where it is, the point its press was checked at.
+    let (click, clickTrace) = run(InputPlan.click(at: p, button: .right, count: 1), points: [p], stopAfterSent: 2)
+    XCTAssertEqual(click.kind, .stopped)
+    XCTAssertEqual(clickTrace.released, [.up(.right, p, clickState: 1)])
     // Between two clicks nothing is held: nothing to release.
     let (between, betweenTrace) = run(InputPlan.click(at: p, button: .left, count: 2), points: [p], stopAfterSent: 3)
     XCTAssertEqual(between.kind, .stopped)

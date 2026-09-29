@@ -13,8 +13,9 @@
 // checked right before it is posted (InputChecks), not only the whole action before its first event — a double click's second press
 // comes 100 ms after its first, a drag's drop up to half a second after its press, and a banner, a dialog, a window the first press
 // opened or the Dock the move revealed would otherwise get the rest. A drag whose drop point is no longer the target's is taken back:
-// dragged back to where it started — the last point found to be the target's, right before the press — and released there, which
-// apps take as no drop (InputPlan.dragBack); releasing where it is would drop onto whatever came over the point.
+// dragged back to where it started — the last point found to be the target's, right before the press — and released there once that
+// point is looked at again, which apps take as no drop (InputPlan.dragBack, InputRun.letGo); releasing where it is would drop onto
+// whatever came over the point. A stop mid-drag lets go there too, never on the unchecked path between the two ends.
 
 import CoreGraphics
 import Foundation
@@ -81,6 +82,10 @@ public enum InputPlan {
   public static let dragStepPoints: CGFloat = 24
   public static let minDragSteps = 4
   public static let maxDragSteps = 24
+  /// A drag let go where it started (InputRun.letGo) while a window of another app lies over that point too: looked at again this
+  /// often, for at most this long, the button still down, before it is released there all the same.
+  public static let coveredRecheckMs = 100
+  public static let coveredWaitMs = 500
 
   public static func click(at point: CGPoint, button: MouseButton, count: Int) -> [InputStep] {
     var steps: [InputStep] = [.move(point), .pause(ms: settleMs), .down(button, point, clickState: 1), .pause(ms: pressMs),
@@ -126,13 +131,14 @@ public enum InputPlan {
   }
 
   /// A drag taken back (InputChecks): from where the pointer is (`at`, the drop point that was refused) back to where the drag started,
-  /// through the same even steps, and released there — never where it is. The button stays down until that release.
+  /// through the same even steps — never released where it is. The button stays down: InputRun lets go at `start` once it has looked
+  /// at it again (InputRun.letGo).
   public static func dragBack(from at: CGPoint, to start: CGPoint) -> [InputStep] {
     var steps: [InputStep] = []
     for point in dragPath(from: at, to: start) {
       steps += [.dragged(.left, point), .pause(ms: dragStepMs)]
     }
-    steps += [.pause(ms: pressMs), .up(.left, start, clickState: 1)]
+    steps += [.pause(ms: pressMs)]
     return steps
   }
 

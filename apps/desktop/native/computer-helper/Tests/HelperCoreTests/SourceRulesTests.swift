@@ -428,7 +428,11 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(input.contains("lane.run({ [self] stopped in"))
     XCTAssertTrue(try file("MuxCodeComputerHelper/Menu.swift").contains("let (result, data) = run(p, context: context, policy: policy, stopped: stopped)"))
     XCTAssertTrue(input.contains("send: { step, release in post(step, flags: release ? [] : flags, source: source) },"))
-    XCTAssertTrue(try file("HelperCore/InputRun.swift").contains("if let held { send(.up(held.button, held.at, clickState: 1), true) }"))
+    let run = try file("HelperCore/InputRun.swift")
+    XCTAssertTrue(run.contains("if let held { send(.up(held.button, held.at, clickState: 1), true) }"))
+    // A drag stopped is let go where it started, looked at again first (the re-review), and its answer says how.
+    XCTAssertTrue(run.contains("return InputRunResult(kind: .stopped, data: letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause))"))
+    XCTAssertTrue(input.contains("reply(.failure(HelperFailure(.stopped, stoppedMessage)), run.data)"))
   }
 
   /// The review's finding 13: the services' names come from pbs's services cache and the two Services folders — nothing else, and never
@@ -459,7 +463,7 @@ final class SourceRulesTests: XCTestCase {
     let exitCall = try XCTUnwrap(body.range(of: "exit(0)"))
     XCTAssertLessThan(drainInput.lowerBound, exitCall.lowerBound)
     XCTAssertLessThan(drainMenus.lowerBound, exitCall.lowerBound)
-    XCTAssertTrue(server.contains("static let exitDrainSeconds = 0.6"))
+    XCTAssertTrue(server.contains("static let exitDrainSeconds = 1.5"))
     // Every way out goes through it: quit, the idle exit, SIGTERM; nothing else in the helper exits.
     XCTAssertTrue(server.contains("case \"quit\":\n        connection.send(okResponse(id: request.id))\n        self.exitCleanly()"))
     XCTAssertTrue(server.contains("func exitFromSignal() {\n    queue.async { self.exitCleanly() }"))

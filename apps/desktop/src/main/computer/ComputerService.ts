@@ -38,7 +38,7 @@ import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helpe
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, dragLetGoCovered, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
   FINDER_UNREADABLE, HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT, OPENS_ITEM,
   PAGE_UNREADABLE, PASSWORD_MANAGER,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
@@ -235,7 +235,8 @@ export function identityOf(r: AppRef): HelperAppIdentity {
  * call was aborted, with what the helper says it did (`action`: done in full, or cut short between two of its events).
  */
 class CallAborted extends Error {
-  constructor(readonly action?: 'done' | 'cut') {
+  /** `said`: what a cut-short action answers when it has more to say than ACTION_CUT_SHORT (a drag let go over another window). */
+  constructor(readonly action?: 'done' | 'cut', readonly said?: string) {
     super('The call was stopped.');
     this.name = 'CallAborted';
   }
@@ -750,7 +751,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       if (controller.signal.aborted) return this.abortedResult(controller.signal);
       return result;
     } catch (e) {
-      if (controller.signal.aborted) return this.abortedResult(controller.signal, e instanceof CallAborted ? e.action : undefined);
+      if (controller.signal.aborted) return this.abortedResult(controller.signal, e instanceof CallAborted ? e.action : undefined, e instanceof CallAborted ? e.said : undefined);
       return text(this.helperErrorText(e), true);
     } finally {
       ctx.signal.removeEventListener('abort', onAbort);
@@ -1219,11 +1220,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const tool = p.tool;
     const points: Pt[] = p.tool === 'drag' ? [p.from, p.to] : [{ x: p.x, y: p.y }];
     const where = points.map((pt) => `(${pt.x}, ${pt.y})`).join(' → ');
-    // A cut-short action (the helper stopped it between two events: part of it may have happened) is audited `stopped`, not refused.
-    const refused = (r: { code: string; text: string; isError: boolean }, app?: TargetApp): McpToolResult => {
+    // A cut-short action (the helper stopped it between two events: part of it may have happened) is audited `stopped`, not refused;
+    // `note` says more for the owner's log (a drag let go over another window).
+    const refused = (r: { code: string; text: string; isError: boolean; note?: string }, app?: TargetApp): McpToolResult => {
       this.audit(ctx, {
         tool, ...(app ? { app: app.ref, ...this.warn(app) } : {}), level: 'click', outcome: r.code === 'ACTION_CUT_SHORT' ? 'stopped' : 'refused',
-        detail: `${r.code} · ${tool} ${where}`,
+        detail: `${r.code} · ${tool} ${where}${r.note ? ` · ${r.note}` : ''}`,
       });
       return text(r.text, r.isError);
     };
@@ -1298,7 +1300,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       }
       const r = failed(acted.error);
       refused(r, app);
-      throw new CallAborted(r.code === 'ACTION_CUT_SHORT' ? 'cut' : undefined);
+      throw new CallAborted(r.code === 'ACTION_CUT_SHORT' ? 'cut' : undefined, r.note ? r.text : undefined);
     }
     if (!acted.ok) return refused(failed(acted.error), app);
 
@@ -1691,10 +1693,20 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
   }
 
-  /** A helper's refusal of an input action, as the model reads it (wire.ts error codes; `e.data.hit` names what is at the point). */
-  private inputError(e: unknown, app: TargetApp): { code: string; text: string; isError: boolean } | undefined {
+  /**
+   * A helper's refusal of an input action, as the model reads it (wire.ts error codes; `e.data.hit` names what is at the point). `note`:
+   * what the owner's log adds to the code.
+   */
+  private inputError(e: unknown, app: TargetApp): { code: string; text: string; isError: boolean; note?: string } | undefined {
     if (!(e instanceof HelperRequestError)) return undefined;
     const notDone = (code: string, t: string) => ({ code, text: t, isError: false });
+    // A drag let go where it started with another window over that point too (taken back, or stopped; the re-review): whatever else
+    // the helper says, what was dragged may have been dropped into that window — the model and the owner's log say so.
+    if (e.data?.dropCovered === true) {
+      const w = hitOf({ hit: e.data.droppedOn })?.window;
+      const over = w ? (w.bundleId ? w.name ?? w.bundleId : 'a system window') : undefined;
+      return { ...notDone('ACTION_CUT_SHORT', dragLetGoCovered(over)), note: `let go where it started, over ${over ?? 'another window'}` };
+    }
     const hit = hitOf(e.data);
     // Refused after part of the action went (the helper looks again before every press, drop and scroll event: the review's finding
     // 8): cut short, audited `stopped` — a drop point that changed was taken back to where the drag started.
@@ -1906,13 +1918,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * ACCESS_TAKEN_BACK; the session switched to plan mode → PLAN_MODE; a release or the CLI's cancellation → CANCELLED. An action the helper already had says what the helper did instead
    * (`action`, after a Stop too it is STOPPED): done in full → DONE_BEFORE_CANCEL, cut short between two events → ACTION_CUT_SHORT.
    */
-  private abortedResult(signal: AbortSignal, action?: 'done' | 'cut'): McpToolResult {
+  private abortedResult(signal: AbortSignal, action?: 'done' | 'cut', said?: string): McpToolResult {
     const why = abortWhy(signal.reason);
     if (why && why.by !== 'release' && why.by !== 'revoke' && why.by !== 'plan') {
       return text(stopped(why.by.startsWith('phone:') ? 'their phone' : STOP_WORDS[why.by] ?? 'the Stop button'), true);
     }
     if (action === 'done') return text(DONE_BEFORE_CANCEL);
-    if (action === 'cut') return text(ACTION_CUT_SHORT);
+    if (action === 'cut') return text(said ?? ACTION_CUT_SHORT);
     if (why?.by === 'revoke') return text(accessTakenBack(why.app), true);
     if (why?.by === 'plan') return text(PLAN_MODE, true);
     return text(CANCELLED, true);

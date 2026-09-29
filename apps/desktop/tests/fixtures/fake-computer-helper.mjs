@@ -64,7 +64,10 @@
 //   looks again before every press, a drag's drop and each scroll event — HelperCore InputRun. A click's press is refused after the
 //   move: `covered`, nothing pressed; a double click's second press, or a scroll's second event: `covered` with e.data.partial, and a
 //   drag's drop: taken back to where it started, `covered` with e.data.partial and dragReturned — each logged {event: 'posted',
-//   partial: true, …} since part of it went)
+//   partial: true, …} since part of it went); with `overStart: true` that window lies over the drag's start as well, and the drag is let
+//   go there all the same: e.data {dropCovered: true, dragReturned: false, droppedOn} (HelperCore InputRun.letGo; the re-review)
+//   stopLetsGoOver {bundleId, name?, pid?}: a drag a `stop` cuts short had begun (logged {event: 'posted', partial: true}) and another
+//   app's window lay over its start: `stopped` with e.data {dropCovered: true, dragReturned: false, droppedOn} (InputRun.letGo)
 //   Like InputPoster.cancel: a `stop` (or a disconnect) cuts short every input action or menu choice still waiting on `delay` — it
 //   answers `stopped`, posts and presses nothing, and logs {event: 'cut', m} — as the real helper stops one between two of its events.
 //   lateAnswer {"<method>": ms}: the action is done at once (posted, or pressed) but answered ms later — an action the helper finished
@@ -322,6 +325,9 @@ function hitAt(w, pt) {
   };
 }
 const sameFrame = (a, b) => ['x', 'y', 'w', 'h'].every((k) => Math.abs(a[k] - b[k]) <= 0.5);
+/** wire.ts HelperHit of another app's window `c` ({bundleId, name?, pid?}) lying over `at`. */
+const coveringHit = (c, at) => ({ kind: 'window', displayId: 1, window: { id: 9998, pid: c.pid ?? 4999, bundleId: c.bundleId, name: c.name ?? null,
+  frame: { x: at.x - 50, y: at.y - 50, w: 100, h: 100 }, layer: 0 }, muxcode: false, never: null });
 /** HelperCore ExpectParams.parse: a pid and a bundle id, at most 64 `windows` and 8 `front` (a longer list is a bad request). */
 function expectShapeOk(expect) {
   if (!expect || !Number.isInteger(expect.pid) || expect.pid < 1 || typeof expect.bundleId !== 'string' || !expect.bundleId) return false;
@@ -599,6 +605,13 @@ function answer(socket, state, frame) {
   // An action still waiting when a `stop` came (InputPoster.cancel, MenuActor.cancel): cut short, nothing posted or pressed.
   if (frame.delayed && INPUT.has(m) && frame.inputGen !== view.inputGen) {
     log({ event: 'cut', m });
+    const over = m === 'drag' && w.stopLetsGoOver && typeof w.stopLetsGoOver === 'object' ? w.stopLetsGoOver : undefined;
+    if (over && isPoint(p.from)) {
+      // A drag cut short on its way, let go where it started with another app's window there (HelperCore InputRun.letGo).
+      log({ event: 'posted', m, from: p.from, to: p.to, expect: p.expect, partial: true });
+      const data = { dropCovered: true, dragReturned: false, droppedOn: coveringHit(over, p.from) };
+      return socket.write(encode({ id, ok: false, e: { code: 'stopped', message: 'Stopped: MuxCode told the helper to stop.', data } }));
+    }
     return fail('stopped', 'Stopped: MuxCode told the helper to stop.');
   }
   /** The answer of an action already done: at once, or world.lateAnswer[m] ms later (a `stop` meanwhile changes nothing). */
@@ -775,11 +788,13 @@ function answer(socket, state, frame) {
         // event had already gone; a drop refused is taken back.
         const c = typeof w.changesMidAction === 'object' ? w.changesMidAction : { bundleId: 'com.apple.Notes', name: 'Notes', pid: 4999 };
         const at = m === 'drag' ? p.to : p;
-        const hit = { kind: 'window', displayId: 1, window: { id: 9998, pid: c.pid ?? 4999, bundleId: c.bundleId, name: c.name ?? null,
-          frame: { x: at.x - 50, y: at.y - 50, w: 100, h: 100 }, layer: 0 }, muxcode: false, never: null };
+        const hit = coveringHit(c, at);
         const scrollEvents = Math.ceil(Math.max(Math.abs(Number(p.dx) || 0), Math.abs(Number(p.dy) || 0)) / 5);
         const partial = m === 'drag' || (m === 'click' && (p.count ?? 1) >= 2) || (m === 'scroll' && scrollEvents > 1);
-        const data = { hit, ...(partial ? { partial: true } : {}), ...(m === 'drag' ? { dragReturned: true } : {}) };
+        // A drag taken back is let go where it started, looked at again first (InputRun.letGo): over the start too, it says so.
+        const letGo = m !== 'drag' ? {} : c.overStart === true
+          ? { dragReturned: false, dropCovered: true, droppedOn: coveringHit(c, p.from) } : { dragReturned: true };
+        const data = { hit, ...(partial ? { partial: true } : {}), ...letGo };
         if (partial) log({ event: 'posted', m, ...posted, expect: p.expect, partial: true });
         const message = `${c.bundleId} is on top at (${at.x}, ${at.y}), not ${p.expect.bundleId}.`;
         return socket.write(encode({ id, ok: false, e: { code: 'covered', message, data } }));

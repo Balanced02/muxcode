@@ -27,15 +27,19 @@ final class SentSteps: @unchecked Sendable {
 final class ActionLaneTests: XCTestCase {
   let from = CGPoint(x: 100, y: 100), to = CGPoint(x: 300, y: 100)
 
-  /// A drag on a lane, as Input.swift runs one: `pressed` is signalled once its button is down.
-  func startDrag(on lane: ActionLane, sent: SentSteps, pressed: DispatchSemaphore, done: DispatchSemaphore) {
+  /// A drag on a lane, as Input.swift runs one: `pressed` is signalled once its button is down (`moved`: once it has made its first
+  /// move with it).
+  func startDrag(on lane: ActionLane, sent: SentSteps, pressed: DispatchSemaphore, done: DispatchSemaphore, moved: Bool = false) {
     let plan = InputPlan.drag(from: from, to: to)
     let points = [from, to]
     lane.run({ stopped in
       let result = InputRun.run(steps: plan, points: points, stopped: stopped, check: { _ in nil },
                                 send: { step, release in
                                   sent.append(step, release: release)
-                                  if case .down = step { pressed.signal() }
+                                  if case .down = step, !moved { pressed.signal() }
+                                  if case .dragged = step, moved, !release, sent.all.filter({ if case .dragged = $0.step { return true } else { return false } }).count == 1 {
+                                    pressed.signal()
+                                  }
                                 },
                                 pause: { usleep(useconds_t(max($0, 0) * 1000)) })
       XCTAssertEqual(result.kind, .stopped)
@@ -57,6 +61,23 @@ final class ActionLaneTests: XCTestCase {
     let atReturn = sent.all
     guard case .up(.left, _, clickState: 1)? = atReturn.last?.step else { return XCTFail("the button was still down: \(atReturn.map(\.step))") }
     XCTAssertEqual(atReturn.last?.release, true)   // the helper's own release: no modifiers
+    XCTAssertEqual(atReturn.filter { if case .up = $0.step { return true } else { return false } }.count, 1)
+    XCTAssertEqual(done.wait(timeout: .now() + 1), .success)
+  }
+
+  /// The re-review: an exit mid-drag — the button down and the pointer on its way — lets go where the drag started, not on the path,
+  /// and still before cancelAndDrain returns.
+  func testTheExitMidDragLetsGoWhereTheDragStarted() {
+    let lane = ActionLane(label: "test.input.moving")
+    let sent = SentSteps()
+    let moving = DispatchSemaphore(value: 0)
+    let done = DispatchSemaphore(value: 0)
+    startDrag(on: lane, sent: sent, pressed: moving, done: done, moved: true)
+    XCTAssertEqual(moving.wait(timeout: .now() + 5), .success)
+    XCTAssertTrue(lane.cancelAndDrain(timeout: 2))
+    let atReturn = sent.all
+    XCTAssertEqual(atReturn.suffix(2).map(\.step), [.dragged(.left, from), .up(.left, from, clickState: 1)])
+    XCTAssertEqual(atReturn.suffix(2).map(\.release), [true, true])
     XCTAssertEqual(atReturn.filter { if case .up = $0.step { return true } else { return false } }.count, 1)
     XCTAssertEqual(done.wait(timeout: .now() + 1), .success)
   }

@@ -582,8 +582,10 @@ final class Server: @unchecked Sendable {
   }
 
   /// How long the exit waits for an action it stopped to let go of what it holds — a drag's button: the rest of one pause (at most
-  /// 80 ms), then the tagged release — and for a menu choice to close what it opened (one read: at most the 0.5 s messaging timeout).
-  static let exitDrainSeconds = 0.6
+  /// 80 ms), the move back to where the drag started, a look there, and the tagged release; with a window over the start as well, the
+  /// look again every 100 ms for at most 0.5 s first (InputRun.letGo) — and for a menu choice to close what it opened (one read: at
+  /// most the 0.5 s messaging timeout).
+  static let exitDrainSeconds = 1.5
 
   /// Stops an action or a menu choice in flight and waits, bounded, until it has let go (a drag cut short by `quit`, SIGTERM or the
   /// idle exit still releases its button: the review's finding 21), then removes the socket if it is still ours, and exits. Called on

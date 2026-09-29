@@ -91,6 +91,13 @@ export const CHANGED_MIDWAY =
 /** Phase C (finding 8; ACTION_CUT_SHORT's code): a drag's drop point was no longer the app's, so the helper took it back (`e.data.dragReturned`). */
 export const DRAG_TAKEN_BACK =
   'Not done: where the drag was to end changed before the drop, so the helper dragged back to where it started and let go there (usually nothing is dropped then). Take a new screenshot before acting again.';
+/**
+ * Phase C (the re-review of the review's fixes; ACTION_CUT_SHORT's code): a drag the helper let go where it started — taken back from a
+ * drop point that changed, or cut short by a stop — while another window lay over that point too (`e.data.dropCovered`, what was there
+ * `e.data.droppedOn`): it waited half a second for it to go, then let go there, since it never leaves a button down. `over` names it.
+ */
+export const dragLetGoCovered = (over?: string): string =>
+  `Not done: the drag was taken back to where it started, but ${over ?? 'another window'} had come over that point too, so the helper let go over it: what was dragged may have been dropped there. Take a new screenshot to see what happened, and tell the user.`;
 /** Phase C: a packaged MuxCode whose own Electron fuses don't read closed never clicks or types (owner decision 3's belt and braces). */
 export const FUSES_OPEN =
   "This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.";

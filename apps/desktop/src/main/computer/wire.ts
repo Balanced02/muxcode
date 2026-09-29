@@ -65,7 +65,10 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed. An input refusal's `e.data` is
  * `{hit}` (what is at the point), plus `partial: true` when the helper refused partway through the action — it looks again before each
  * press, a drag's drop and each scroll event, and a press or a scroll event had already gone — and `dragReturned: true` when a drop
- * point that changed made it take the drag back to where it started and let go there; `owner_active`'s is `{owner}`.
+ * point that changed made it take the drag back to where it started and let go there; `owner_active`'s is `{owner}`. A drag is let go
+ * only at its drop or where it started, looked at again first (the re-review): a stopped drag's `stopped` carries `{dragReturned: true}`
+ * too, and either answer carries `{dropCovered: true, dragReturned: false, droppedOn: HelperHit}` instead when a window lay over the
+ * start as well and was still there after the helper's half-second wait — it let go there all the same, never leaving a button down.
  * The menu methods' refusals: `apple_menu` (the menu bar's first menu, whatever its title, or one called "Apple"), `services` (the
  * Services submenu or anything in it, or Quick Actions), `not_found` (no such item, an item that opens no submenu, a choice of one that
  * only opens a submenu, or a pid that isn't the app: `e.data.items` lists the titles there), `disabled` (greyed out: `e.data.items`),
