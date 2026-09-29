@@ -9,6 +9,7 @@ import {
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
+  PAGE_UNREADABLE, PASSWORD_MANAGER,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, accessTakenBack, DONE_BEFORE_CANCEL,
 } from '../../../../src/main/computer/messages';
 
@@ -43,6 +44,10 @@ describe('the Phase C wording (tests pin it)', () => {
     // The review: access taken back while an action waited, and a call cancelled after the helper had done the action.
     expect(accessTakenBack('Preview')).toBe("Not done: the user took back access to Preview. Don't use it again unless they allow it.");
     expect(DONE_BEFORE_CANCEL).toBe('The call was cancelled, but the action had already been done. Take a screenshot to see the result.');
+    // The review's finding 15: a password manager in a browser.
+    expect(PASSWORD_MANAGER).toBe("Not done: that is a password manager's, a browser extension's own page or a page of saved passwords, which Claude never uses (the browser's password managers live there). Ask the user to do this part.");
+    expect(PAGE_UNREADABLE).toBe("Not done: MuxCode couldn't read what is at that point in the browser, so it didn't act there (it checks first for password managers and extensions' pages). Take a new screenshot and try again, or ask the user.");
+    expect(COMPUTER_INSTRUCTIONS).toContain("password managers — in a browser too: its extensions' own pages and pop-ups and its saved-password pages —");
   });
 
   it('what was done (the tool rows read the label from it)', () => {
@@ -115,6 +120,8 @@ describe('every answer a click can get reads in the owner’s words under its to
       [ACTION_CUT_SHORT, 'Not done: it was cut short before it finished'],
       [CHANGED_MIDWAY, 'Not done: the screen changed partway through, so it was stopped'],
       [DRAG_TAKEN_BACK, 'Not done: where the drag was to end changed, so it was taken back'],
+      [PASSWORD_MANAGER, 'Not done: that was a password manager or a browser extension’s page, which Claude never uses'],
+      [PAGE_UNREADABLE, 'Not done: MuxCode couldn’t read that part of the browser'],
       [HELPER_RESTARTED, 'Not done: the computer helper restarted'],
       [HELPER_REFUSED_INPUT, 'Not done: the helper refused to act for this MuxCode'],
       [HELPER_REFUSED_NEVER, 'Not done: the helper refused an app Claude may never use'],
@@ -177,7 +184,7 @@ describe('an app’s own menus (the owner’s decision of 2026-09-28): the wordi
   });
 
   it('every answer the menu tool can get reads in the owner’s words under its row', () => {
-    const answers = [MENU_BAR, APPLE_MENU, SERVICES_MENU, MENU_UNREADABLE, menuNotFound('Preview', ['File'], 'X', ['Open…']), menuNotFound('Preview', [], 'X', []),
+    const answers = [MENU_BAR, APPLE_MENU, SERVICES_MENU, MENU_UNREADABLE, PASSWORD_MANAGER, menuNotFound('Preview', ['File'], 'X', ['Open…']), menuNotFound('Preview', [], 'X', []),
       menuDisabled('Preview', ['File'], 'Print…'), menuNoSubmenu('Preview', ['File'], 'Open…'), menuIsSubmenu('Preview', ['File'], 'Share', ['Mail']),
       menuNoAnswer('Preview'), menuAppGone('Preview'), heldChangedMenu('Preview')];
     for (const answer of answers) {

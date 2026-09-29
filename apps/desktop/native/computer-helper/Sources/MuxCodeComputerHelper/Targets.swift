@@ -49,11 +49,14 @@ enum Targets {
   /// Why the helper won't act at these points for the expected app, looking now: the app itself first (MuxCode, the helper, a
   /// never-listed app), then each point in order against the window list as it is at this moment — and, for a point inside a menu the
   /// target has open, `menuItem`'s verdict on the item there (AX.menuItemRefusal: never the Apple menu, never Services, never an item
-  /// it can't read), after which the list is read again (Targeting.pointsRefusal decides). With the refusal, what was found at the
-  /// point (`{hit}`, for main's message); nil when every point is the expected app's, as Claude's screenshot showed it.
+  /// it can't read), for any other point of a browser `page`'s (AX.pageRefusal: never a password manager's pop-up, an extension's page,
+  /// a page of passwords; the review's finding 15), after which the list is read again (Targeting.pointsRefusal decides). With the
+  /// refusal, what was found at the point (`{hit}`, for main's message, and `page` for a password manager's); nil when every point is
+  /// the expected app's, as Claude's screenshot showed it.
   /// `dragImagesOf`: a drop's check (Input.swift) — the drag's own image is not what takes it (Targeting.isDragImage).
   static func refusal(points: [CGPoint], expect: ExpectedTarget, context: TargetContext, policy: Policy,
-                      menu menuItem: (CGPoint, pid_t) -> MenuRefusal?, dragImagesOf: pid_t? = nil) -> (HelperFailure, [String: Any]?)? {
+                      menu menuItem: (CGPoint, pid_t) -> MenuRefusal?, page: (CGPoint, pid_t) -> PageRefusal?,
+                      dragImagesOf: pid_t? = nil) -> (HelperFailure, [String: Any]?)? {
     let expectNever = policy.neverReason(bundleId: expect.bundleId) ?? policy.enclosingReason(Apps.enclosing(pid: expect.pid))
     if let failure = Targeting.refusal(expect: expect, context: context, never: expectNever) { return (failure, nil) }
     let fronts: [UInt32?]
@@ -62,10 +65,12 @@ enum Targets {
     case .success(let list): fronts = list
     }
     guard let found = Targeting.pointsRefusal(points: points, fronts: fronts, expect: expect, context: context, windows: Windows.entries,
-                                              owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem,
+                                              owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem, page: page,
                                               clock: { ProcessInfo.processInfo.systemUptime }, dragImagesOf: dragImagesOf) else { return nil }
     let name = found.hit.window.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.localizedName }
-    return (found.failure, ["hit": Targeting.json(found.hit, owner: found.owner, name: name, context: context)])
+    var data: [String: Any] = ["hit": Targeting.json(found.hit, owner: found.owner, name: name, context: context)]
+    if let kind = found.page { data["page"] = kind.rawValue }
+    return (found.failure, data)
   }
 
   /// A menu method's app (Menu.swift), as it runs now: Targeting.menuTargetRefusal over the process's own bundle id.

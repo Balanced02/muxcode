@@ -8,13 +8,17 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { computerPolicyDocument, MENU_QUICK_ACTIONS_TITLES, MENU_SERVICES_TITLES, type ComputerAccessRequest, type FuseState, type OverlayView } from '@shared/computer';
+import {
+  BROWSER_PREFIXES, BROWSERS, computerPolicyDocument, MENU_QUICK_ACTIONS_TITLES, MENU_SERVICES_TITLES, PASSWORD_MANAGER_NAMES, type ComputerAccessRequest,
+  type FuseState, type OverlayView,
+} from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
   ACTION_CUT_SHORT, APPLE_MENU, DONE_BEFORE_CANCEL, FUSES_OPEN, HELPER_REFUSED_INPUT, accessTakenBack, HELPER_TOO_OLD, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NO_ACCESSIBILITY, OWNER_STILL_ACTIVE,
+  PASSWORD_MANAGER,
   PLAN_MODE, RATE, SERVICES_MENU, STALE_SHOT, appNever, chose, clicked, heldChangedMenu, levelTooLow, menuDisabled, menuIsSubmenu,
   menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, notAllowed, stopped,
 } from '../../../src/main/computer/messages';
@@ -134,8 +138,15 @@ describe('the tool the model is offered', () => {
 
   it("the fake helper refuses exactly @shared/computer's titles (the helper's MenuRules pins the same lists)", () => {
     const fake = readFileSync(FAKE_HELPER, 'utf8');
-    const list = fake.slice(fake.indexOf('const SERVICES = ['), fake.indexOf('];', fake.indexOf('const SERVICES = [')));
-    expect([...list.matchAll(/'([^']+)'/g)].map((m) => m[1])).toEqual([...MENU_SERVICES_TITLES, ...MENU_QUICK_ACTIONS_TITLES]);
+    const copy = (name: string) => {
+      const list = fake.slice(fake.indexOf(`const ${name} = [`), fake.indexOf('];', fake.indexOf(`const ${name} = [`)));
+      return [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    };
+    expect(copy('SERVICES')).toEqual([...MENU_SERVICES_TITLES, ...MENU_QUICK_ACTIONS_TITLES]);
+    // The review's finding 15: the password managers' names and the browsers (the helper's PageRules pins the same lists).
+    expect(copy('PASSWORD_MANAGER_NAMES')).toEqual(PASSWORD_MANAGER_NAMES);
+    expect(copy('BROWSERS')).toEqual(BROWSERS);
+    expect(copy('BROWSER_PREFIXES')).toEqual(BROWSER_PREFIXES);
   });
 
   it('reads its arguments strictly: a choice names a menu and an item at least', async () => {
@@ -498,6 +509,41 @@ describe('pointer clicks and menus', () => {
     h.setWorld({ ...WORLD, owner: { active: false, front: null }, windows: [{ ...MENU_BAR_WINDOW, frame: { x: g.x - 20, y: g.y - 10, w: 40, h: 20 } }, ...WINDOWS] });
     expect(textOf(await pending)).toBe(MENU_BAR);
     expect(posted()).toEqual([]);
+  });
+
+  it("an item named after a password manager is never chosen, listed or clicked (the review's finding 15)", async () => {
+    const menus: FakeMenu[] = [
+      PREVIEW_MENUS[0]!, { title: 'Preview', items: [{ title: 'About Preview' }, { title: 'Google Password Manager' }, { title: 'Quit Preview' }] },
+      ...PREVIEW_MENUS.slice(2),
+    ];
+    h.setWorld({ ...WORLD, menus: { 'com.apple.Preview': menus } });
+    const s = await make();
+    const { c } = ctx();
+    await allowClick(s, c);
+    // Main's belt, before the helper is asked.
+    const r = await s.call(c, 'menu', { app: 'Preview', action: 'choose', path: ['Preview', 'Google Password Manager'] });
+    expect([textOf(r), r.isError]).toEqual([PASSWORD_MANAGER, true]);
+    expect(h.requests('menuChoose')).toEqual([]);
+    // The helper leaves it out of a list.
+    const listed = textOf(await s.call(c, 'menu', { app: 'Preview', action: 'list', path: ['Preview'] }));
+    expect(listed).toMatch(/^The Preview menu of Preview: 2 items\./);
+    expect(listed).not.toMatch(/Password Manager/);
+    // A context menu's item under a password manager's own submenu (a browser extension's "Copy password").
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    const menu = { id: 260, bundleId: 'com.apple.Preview', pid: 4102, frame: { x: 400, y: 300, w: 220, h: 180 }, displayId: 1, layer: 101 };
+    const item = pixelAt({ x: 450, y: 320 });
+    h.setWorld({
+      ...WORLD, menus: { 'com.apple.Preview': menus }, windows: [menu, ...WINDOWS],
+      menuItemsAt: { [`${item.global.x},${item.global.y}`]: { chain: ['Copy password', 'Bitwarden'] } },
+    });
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    const click = await s.call(c, 'click', item.px);
+    expect([textOf(click), click.isError]).toEqual([PASSWORD_MANAGER, true]);
+    expect(posted()).toEqual([]);
+    expect(pressed()).toEqual([]);
+    expect(s.auditLog(20).filter((e) => e.outcome === 'refused').map((e) => e.detail)).toEqual(expect.arrayContaining([
+      'PASSWORD_MANAGER · menu choose Preview › Google Password Manager',
+    ]));
   });
 
   it('a menu the app opened is clicked only from a screenshot that shows it; never its Services, the Apple menu or an item nobody can read', async () => {

@@ -64,6 +64,23 @@ const REFUSED_MENU_KEYS: ReadonlySet<string> = new Set([...MENU_SERVICES_TITLES,
 export function isRefusedMenuTitle(title: string): boolean {
   return REFUSED_MENU_KEYS.has(menuTitleKey(title));
 }
+/**
+ * Names of password managers (the review's finding 15): an item of an app's menus named after one — a browser's "Google Password
+ * Manager", an extension's own submenu in a browser's context menu — is never chosen, listed or clicked, and in a browser neither is its
+ * toolbar button (the helper reads it). Whole words, any case: "Timekeeper" names none. The helper's HelperCore PageRules holds the same
+ * list; its PageRulesTests pins it to this one.
+ */
+export const PASSWORD_MANAGER_NAMES: readonly string[] = [
+  'password manager', 'passwords manager', '1password', 'bitwarden', 'lastpass', 'dashlane', 'nordpass', 'proton pass', 'roboform',
+  'enpass', 'keepassxc', 'keepass', 'strongbox', 'passbolt', 'psono', 'icloud passwords', 'zoho vault', 'sticky password', 'true key',
+];
+const nameWords = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const PASSWORD_MANAGER_WORDS: readonly (readonly string[])[] = PASSWORD_MANAGER_NAMES.map(nameWords);
+/** Whether a title names a password manager (as HelperCore PageRules.namesPasswordManager). */
+export function namesPasswordManager(title: string): boolean {
+  const have = nameWords(title);
+  return PASSWORD_MANAGER_WORDS.some((want) => want.length > 0 && have.some((_, i) => want.every((w, j) => have[i + j] === w)));
+}
 /** A menu path as the rows and the answers write it: "File › Export as PDF…". */
 export const menuPathLabel = (path: readonly string[]): string => path.map((t) => t.split(/\s+/u).filter(Boolean).join(' ')).join(' › ');
 
@@ -755,6 +772,11 @@ export function computerNotice(resultText: string): string | undefined {
   if (m(/^Not done: the Apple menu is never available/)) return 'Not done: the Apple menu is never available to Claude';
   if (m(/^Not done: the Services menu and Quick Actions/)) return 'Not done: Services and Quick Actions are never available to Claude';
   if (m(/^Not done: MuxCode couldn't read the menu item at that point/)) return 'Not done: MuxCode couldn’t read that menu item';
+  // A password manager in a browser (the review's finding 15).
+  if (m(/^Not done: that is a password manager's, a browser extension's own page or a page of saved passwords/)) {
+    return 'Not done: that was a password manager or a browser extension’s page, which Claude never uses';
+  }
+  if (m(/^Not done: MuxCode couldn't read what is at that point in the browser/)) return 'Not done: MuxCode couldn’t read that part of the browser';
   if ((x = m(/^Not done: (.+?) has no “(.+?)”\./))) return `Not done: ${x[1]} has no “${x[2]}”`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) is disabled/))) return `Not done: “${x[1]}” in ${x[2]} was greyed out`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) opens no submenu/))) return `Not done: “${x[1]}” in ${x[2]} opens no submenu`;

@@ -10,6 +10,10 @@
 //              those of the submenus holding it, up to the menu bar item it hangs from and that item's place — MenuRules refuses the
 //              Apple menu, Services and Quick Actions, an item it can't read, and a walk up that a failed read cut short of the top
 //              (a failed read is never "nothing there": HelperCore AXRead).
+//   what is under a point in a browser, before a click, a drag or a scroll there (Input.swift, through Targets.refusal): the element,
+//              its parents up to its window, each web area's address (AXURL: the page's, never what is typed in it) and, outside any
+//              web area, the first few elements' titles and descriptions — PageRules refuses a browser extension's own page, a page of
+//              saved passwords, a password manager's control, and what it can't read (the review's finding 15).
 // They need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
 // unresponsive app is given half a second (the messaging timeout), and the reads run on their own queue, never the server's.
 
@@ -87,6 +91,29 @@ enum AX {
         return children(bar).firstIndex { CFEqual($0, item) }
       })
     return MenuRules.pointRefusal(read, refused: Menus.refusedKeys)
+  }
+
+  /// A point in a browser (Targeting.pointsRefusal asks only for one; the review's finding 15): the element under it, then its parents
+  /// up to its window (PageRules.readPoint), each web area's address, and — outside any web area — the first few elements' titles and
+  /// descriptions; PageRules.refusal decides. An element there of another process that the never list names is a password manager's
+  /// (a Safari app extension's own pop-up). Nothing readable there, or a read that failed on the way up, is refused (failing closed).
+  static func pageRefusal(at point: CGPoint, pid: pid_t, policy: Policy) -> PageRefusal? {
+    guard AXIsProcessTrusted() else { return .unreadable }
+    var found: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(systemWide(), Float(point.x), Float(point.y), &found) == .success, let start = found,
+          let owner = self.pid(of: start) else { return .unreadable }
+    if owner != pid, Targets.owner(pid: owner, policy: policy).0.never != nil { return .manager }
+    let walked = PageRules.readPoint(
+      from: start,
+      role: { element in
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
+        return readString(element, kAXRoleAttribute)
+      },
+      url: { read($0, kAXURLAttribute) { ($0 as? URL)?.absoluteString ?? ($0 as? String) } },
+      title: { readString($0, kAXTitleAttribute) },
+      description: { readString($0, kAXDescriptionAttribute) },
+      parent: { readElement($0, kAXParentAttribute) })
+    return PageRules.refusal(walked)
   }
 
   /// `elementAt`: `{pid, role, subrole?, label?}`, or nil.

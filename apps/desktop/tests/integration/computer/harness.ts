@@ -56,7 +56,10 @@ export interface FakeWorld {
   ownerButton?: boolean; ownerActiveAtPost?: boolean; changesMidAction?: boolean | { bundleId: string; name?: string; pid?: number }; patchChanges?: boolean; elementLabels?: Record<string, string>;
   focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
   // Phase C, menus
-  menus?: Record<string, FakeMenu[]>; menuItemsAt?: Record<string, { chain: string[]; menuBar?: boolean; menuBarIndex?: number } | null>; menuHang?: boolean;
+  menus?: Record<string, FakeMenu[]>;
+  menuItemsAt?: Record<string, { chain: string[]; menuBar?: boolean; menuBarIndex?: number; reachedTop?: boolean } | null>; menuHang?: boolean;
+  /** The review's finding 15: what a point of a browser's window is (PageRules), "x,y" of its global point. */
+  pagesAt?: Record<string, 'extension' | 'passwords' | 'manager' | 'unreadable'>;
 }
 export interface FakeMenu { title: string; enabled?: boolean; checked?: boolean; items?: FakeMenu[] }
 type Rect = { x: number; y: number; w: number; h: number };

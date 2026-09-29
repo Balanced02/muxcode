@@ -9,7 +9,9 @@
 //   3. the targets, looked at again NOW (Targets.refusal over CGWindowList as it is at this moment): the expected app itself, then each
 //      point — off every display, on the Stop pill, on the desktop, on MuxCode's or the helper's own window, on the menu bar strip,
 //      under another app, in a never-listed app, on a window Claude's screenshot didn't show or that moved since: refused, with what is
-//      there; and a point inside a menu the target has open, on the Apple menu, Services or an item it can't read (AX.swift);
+//      there; a point inside a menu the target has open, on the Apple menu, Services or an item it can't read (AX.swift); and, in a
+//      browser, a point on a password manager — an extension's own page, a page of saved passwords, a password manager's control, or
+//      what couldn't be read there (AX.pageRefusal, HelperCore PageRules; the review's finding 15);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
 //      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
 //      Activity.swift): `owner_active`, with `e.data.owner` "pressing" or "active";
@@ -61,7 +63,9 @@ final class InputPoster: @unchecked Sendable {
         label = element["label"] as? String
       }
       // 3. What is at every point now.
-      if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal) {
+      let page = { (point: CGPoint, pid: pid_t) in AX.pageRefusal(at: point, pid: pid, policy: policy) }
+      if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal,
+                                               page: page) {
         return reply(.failure(failure), data)
       }
       // 4. The owner's own press, and their use of the Mac since main last looked.
@@ -80,7 +84,7 @@ final class InputPoster: @unchecked Sendable {
         steps: steps, points: points, stopped: stopped,
         check: { check in
           Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
-                          policy: policy, menu: AX.menuItemRefusal, dragImagesOf: check.drop ? expect.pid : nil)
+                          policy: policy, menu: AX.menuItemRefusal, page: page, dragImagesOf: check.drop ? expect.pid : nil)
         },
         send: { step, release in post(step, flags: release ? [] : flags, source: source) },
         pause: { usleep(useconds_t(max($0, 0) * 1000)) })

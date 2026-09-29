@@ -40,6 +40,7 @@ import { ComputerLock } from './lock';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_CANT_CLICK,
   HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT,
+  PAGE_UNREADABLE, PASSWORD_MANAGER,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
   OWNER_STILL_ACTIVE, PLAN_MODE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
   appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, menuAppGone,
@@ -1399,6 +1400,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         return { code: 'NO_ACCESSIBILITY', text: NO_ACCESSIBILITY, isError: true };
       case 'apple_menu': return { code: 'APPLE_MENU', text: APPLE_MENU, isError: true };
       case 'services': return { code: 'SERVICES_MENU', text: SERVICES_MENU, isError: true };
+      // An item named after a password manager (a browser's "Google Password Manager": the review's finding 15).
+      case 'password_manager': return { code: 'PASSWORD_MANAGER', text: PASSWORD_MANAGER, isError: true };
       case 'disabled': return notDone('MENU_DISABLED', menuDisabled(name, d.at, d.name || path.at(-1) || ''));
       case 'not_found':
         switch (d.why) {
@@ -1656,6 +1659,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'apple_menu': return { code: 'APPLE_MENU', text: APPLE_MENU, isError: true };
       case 'services': return { code: 'SERVICES_MENU', text: SERVICES_MENU, isError: true };
       case 'menu_unreadable': return notDone('MENU_UNREADABLE', MENU_UNREADABLE);
+      // In a browser, a password manager's pop-up, an extension's page, a page of saved passwords (the review's finding 15).
+      case 'password_manager':
+        return e.data?.page === 'unreadable' ? notDone('PAGE_UNREADABLE', PAGE_UNREADABLE)
+          : { code: 'PASSWORD_MANAGER', text: PASSWORD_MANAGER, isError: true };
       case 'covered':
       case 'never_app': {
         const w = hit?.window;

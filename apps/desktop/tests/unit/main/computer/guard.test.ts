@@ -11,7 +11,8 @@ import {
 } from '../../../../src/main/computer/guard';
 import {
   APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
-  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever,
+  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP,
+  appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from '../../../../src/main/computer/messages';
 import type { HelperHit } from '../../../../src/main/computer/wire';
@@ -373,6 +374,10 @@ describe("the menu tool's path (main's belt; the helper's MenuRules are the brac
       [['File', 'Azioni rapide', 'x'], SERVICES_MENU],
       [['Services'], SERVICES_MENU],
       [['File', 'Service Pack'], undefined],
+      // The review's finding 15: an item named after a password manager (a browser's own, an extension's).
+      [['Chrome', 'Google Password Manager'], PASSWORD_MANAGER],
+      [['Window', '1Password – Password Manager'], PASSWORD_MANAGER],
+      [['Tools', 'Timekeeper'], undefined],
     ];
     for (const [path, want] of rows) {
       const r = menuPathRefusal(path);

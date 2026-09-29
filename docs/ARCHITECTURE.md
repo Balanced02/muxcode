@@ -5298,7 +5298,10 @@ without Accessibility answers `no_accessibility`. The new error codes: `stop_bar
 budget (5 s; the helper's own watchdog is 3 s), and the codes `apple_menu`, `services`, `disabled`, `menu_bar` (a pointer click on the
 menu bar strip) and `menu_unreadable` (a pointer click inside an open menu on an item the helper can't read); a menu refusal's `e.data`
 is `{why: 'missing' | 'disabled' | 'noSubmenu' | 'isSubmenu', name, items, at}` (`at`: the app's titles before the refused step).
-A helper without them still clicks; only the `menu` tool is `HELPER_TOO_OLD` on it.
+A helper without them still clicks; only the `menu` tool is `HELPER_TOO_OLD` on it. **`password_manager`** (the review's finding 15): an
+input action's point in a browser on a browser extension's own page, a page of saved passwords, a password manager's control, or what
+the helper couldn't read there, and an item named after a password manager in an open menu or a menu method's path — `e.data.page`:
+`'extension' | 'passwords' | 'manager' | 'unreadable'` (with `{hit}` for a point; a menu method's with `at`).
 
 **The helper's second line (Phase B).** Every capture passes one door that checks the Screen Recording **preflight** first: without the
 grant the answer is `no_screen_recording` and ScreenCaptureKit is never touched (it could raise the prompt itself). A request naming a
@@ -5359,9 +5362,17 @@ nothing here runs until main asks.
   kernel — `WindowServerProcess`; not found, no cursor-level window is skipped); every other
   window counts, notifications and another app's cursor-level window included (failing closed), the **menu bar strip** — the menu bar (layer 24) and anyone's status items on
   it (layer 25), the target's own too — is `menu_bar` (right after MuxCode's own, before `covered`: an app's menus are the menu methods'),
-  a menu the target has open (layer 101) is its own window like any other and its item is asked about through Accessibility ("Menus")
-  — **and after such a read the window list is read again**, every point still on the very window it was on (a menu that closed while
-  its item was read, and whatever it uncovered, is `stale`: `Targeting.pointsRefusal`), and no check's verdict is older than 300 ms from
+  a menu the target has open (layer 101) is its own window like any other and its item is asked about through Accessibility ("Menus"),
+  **any other point of a browser's** (HelperCore `PageRules.isBrowser`: @shared/computer's `BROWSERS`, pinned by `PageRulesTests`) is
+  read through Accessibility too (`AX.pageRefusal`: the element under the point, its parents up to its window, each web area's AXURL
+  and — outside any web area — the first four elements' titles and descriptions) and refused `password_manager` when it is a browser
+  extension's own page (`chrome-extension://`, `safari-web-extension://`, `moz-extension://`, …: its pop-up, its options, a frame it
+  put in a page), a page of saved passwords, passkeys, cards or addresses (the browser's own — `chrome://password-manager`,
+  `…/settings/autofill`, `edge://wallet`, `about:logins`, … — and the best-known password managers' web vaults), a control of the
+  browser's own named after a password manager (its toolbar button, its row in the extensions menu: whole words, `PASSWORD_MANAGER_NAMES`),
+  an element there of another, never-listed process, or what it couldn't read (a failed read, `e.data.page: 'unreadable'`, failing
+  closed; the review's finding 15) — **and after such a read the window list is read again**, every point still on the very window it was on (a menu that closed while
+  its item or page was read, and whatever it uncovered, is `stale`: `Targeting.pointsRefusal`), and no check's verdict is older than 300 ms from
   the list it rests on (`maxCheckMs`, `stale`) —, and a window on another Space is not on screen at all;
   (4) a mouse button already down is the owner's (`owner_active`, `e.data.owner: 'pressing'`: the helper releases whatever it presses
   before an action ends), and **the owner's rail is read once more**: a mouse or keyboard event of theirs in the last 2 s — the owner
@@ -5557,7 +5568,8 @@ this order — the first failure is the answer, every outcome audited with the t
    over that one between main's look and the helper's included. Its refusals map one to one (`inputError`): `no_accessibility` → `NO_ACCESSIBILITY`; `off_display`,
    `stop_bar`, `no_window`, `muxcode`, `covered` / `never_app` (named from `e.data.hit`; a window with no app → `SYSTEM_ON_TOP`), `stale`
    → the messages above; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
-   `menu_unreadable` → `MENU_UNREADABLE`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
+   `menu_unreadable` → `MENU_UNREADABLE`; `password_manager` → `PASSWORD_MANAGER` (an error: never used), with `e.data.page:
+   'unreadable'` → `PAGE_UNREADABLE` (not done); `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
    'active'` (they moved the mouse or typed between the hold's last look and the helper's first event) → `OWNER_ACTIVE`, nothing sent;
    `stopped` (a `stop`, the
    dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; any refusal
@@ -5640,7 +5652,8 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   that pid —, and the pid running with exactly that bundle id, else `not_found`); **only that pid's own menu bar**
   (`kAXMenuBarAttribute` of `AXUIElementCreateApplication(pid)`); `MenuRules.walk` level by level — the Apple menu by its place (index 0,
   whatever its title) and by the name "Apple"; Services and Quick Actions by title, the built-in lists plus whatever AppKit's own
-  Services.loctable holds on the running macOS (`Menus.refusedKeys`); separators skipped; refused items left out of a list; a missing
+  Services.loctable holds on the running macOS (`Menus.refusedKeys`); an item named after a password manager (a browser's "Google
+  Password Manager": `password_manager`, the review's finding 15; main's belt refuses it by name too); separators skipped; refused items left out of a list; a missing
   item `not_found` with the titles there, a disabled one (or a disabled submenu on the way) `disabled`, a step into an item that opens no
   submenu or a choice of one that only opens a submenu `not_found` — each with `e.data {why, name, items, at}`; then **the press**:
   `AXPress` on the item. Nothing is opened to list a menu (a menu an app fills only when it opens lists empty); a choice whose path
@@ -7954,3 +7967,26 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   (the reading from the tap's start, an owner event before it still counting, keeping the tap), `SourceRulesTests` (the start stamped
   once the tap is on; a watch asked again stops no tap); each rule broken on purpose, a test failed. Whether posted events reach the
   HID state's idle times at all is TF 5.17's "to verify live".
+- **A password manager inside a browser is never clicked** (the review's finding 15): the never list names apps by bundle id, and a
+  browser's extension pop-ups, the frames an extension puts in a page and the browser's own saved-password pages are the browser's
+  windows — so once a rule or bypass mode lifted a browser to click (the owner's standing rule for one is at "type"), a click could open
+  an unlocked password manager's pop-up from its toolbar button and another reveal or copy a password, into the next screenshot. Now,
+  before any press, drop or scroll event at a point of a browser's window, the helper reads what is there through Accessibility and
+  refuses `password_manager` (HelperCore `PageRules`; `AX.pageRefusal`; `Targeting.pointsRefusal` asks only for a browser, and reads the
+  window list again after): a browser extension's own page by its address (any extension: a wallet is no better), a page of saved
+  passwords, passkeys, cards or addresses (the browser's own and the best-known web vaults), a control of the browser's own named after
+  a password manager, an element there of a never-listed process, and what it couldn't read (failing closed). An item named after a
+  password manager in an open menu or in the menu tool's path is refused too, and left out of a list (`MenuRefusal.passwordManager`;
+  main's belt by name, `@shared/computer namesPasswordManager`). Main answers `PASSWORD_MANAGER` (an error) or `PAGE_UNREADABLE` (not
+  done); the owner reads "Not done: that was a password manager or a browser extension’s page, which Claude never uses"; the
+  instructions and Settings' never row ("Password managers and Keychain Access, in a browser too") say so. The fake helper's
+  `pagesAt` and name rule mirror it. **Left as it is** (decided while fixing, for the owner to confirm; TF 5.17 "to verify live"): a
+  screenshot still shows a pop-up the owner opened (nothing in a picture is read through Accessibility, and a browser at See needs no
+  Accessibility); a browser outside `BROWSERS`; a frame of a password manager's inside a page when the browser exposes only the page's
+  own web area; a self-hosted vault; and every such check needs the helper's Accessibility, so its reads in a real browser are
+  unmeasured — if Chrome answers the element under a point only after its accessibility is turned on, every click in it is
+  `PAGE_UNREADABLE` until then. Tests: Swift `PageRulesTests` (the addresses, the names in whole words, the walk and every failed read,
+  only a browser read and the list read again, menu items), `MenuRulesTests`, `SourceRulesTests` (the AXURL read, the page asked at
+  every look); `click.test.ts` (each kind refused, nothing posted, audited; a non-browser not read), `menu.test.ts` (the belt, a list, a
+  context menu's item; the fake's copies pinned), `guard.test.ts`, `messages.test.ts`, `computer.test.ts`, `computerSettings.test.tsx`;
+  each rule broken on purpose, a test failed.

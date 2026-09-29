@@ -337,7 +337,7 @@ describe('never', () => {
     await renderSection();
     const never = screen.getByTestId('computer-never-list');
     for (const text of [
-      'MuxCode and its helper', 'Password managers and Keychain Access', 'Security, Touch ID and sign-in prompts', 'System Settings',
+      'MuxCode and its helper', 'Password managers and Keychain Access, in a browser too', 'Security, Touch ID and sign-in prompts', 'System Settings',
       'The Dock, Control Center, Notification Center, Spotlight, the screenshot tools', 'Installers and the App Store',
       'Script Editor, Automator, Shortcuts', 'Menu bar and background apps (no Dock icon)', 'Password fields, in any app',
       'System shortcuts: ⌘Q ⌘Tab ⌘Space ⌥⌘Esc',

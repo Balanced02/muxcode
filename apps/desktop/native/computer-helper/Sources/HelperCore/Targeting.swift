@@ -21,8 +21,10 @@
 // the target's own included — is `menu_bar`: an app's menus are chosen by name through Accessibility (Menu.swift), never clicked there.
 // A menu the target has open (a context menu, at the pop-up menu layer) is the target's own window like any other, and Input.swift asks
 // MenuRules about the item under the point (never the Apple menu, never Services).
-// Reading that item through Accessibility takes time the window list doesn't (up to the messaging timeout per read), so a check that
-// read one reads the window list again after it, and every point must still be on the very window it was on — a menu that closed
+// In a browser, any other point is read through Accessibility too (PageRules: never a password manager's pop-up, a browser extension's
+// own page, a page of saved passwords; the review's finding 15).
+// Reading that item or page through Accessibility takes time the window list doesn't (up to the messaging timeout per read), so a
+// check that read one reads the window list again after it, and every point must still be on the very window it was on — a menu that closed
 // while it was read, and whatever it uncovered, never gets the click on the strength of the list from before (the review's finding
 // 9); and no check's verdict is older than `maxCheckMs` when it is given (`pointsRefusal`).
 //
@@ -70,16 +72,19 @@ public struct Hit: Equatable, Sendable {
   }
 }
 
-/// A refusal at one of an action's points, with what the helper found there (main names it in its message: `e.data.hit`).
+/// A refusal at one of an action's points, with what the helper found there (main names it in its message: `e.data.hit`) and, for a
+/// point in a browser, which kind of password-manager page it is (`e.data.page`).
 public struct PointRefusal: Equatable, Sendable {
   public let failure: HelperFailure
   public let hit: Hit
   public let owner: OwnerInfo?
+  public let page: PageRefusal?
 
-  public init(failure: HelperFailure, hit: Hit, owner: OwnerInfo?) {
+  public init(failure: HelperFailure, hit: Hit, owner: OwnerInfo?, page: PageRefusal? = nil) {
     self.failure = failure
     self.hit = hit
     self.owner = owner
+    self.page = page
   }
 }
 
@@ -269,18 +274,22 @@ public enum Targeting {
   public static let maxCheckMs: Double = 300
 
   /// Why the helper won't act at `points` (one `fronts` entry each: Targeting.frontWindows), looking now: the window list
-  /// (`windows`), each point's hit and its owner's process (`owner`) against `refusal(at:)`, and for a point inside a menu the target
-  /// has open the item there (`menuItem`: AX.menuItemRefusal, slow). When a menu item was read, the list is read again after it and
-  /// every point must still be on the very window it was on (`stale` otherwise: the menu closed, or something came or went, while it
-  /// was read); and the whole check must end within `maxCheckMs` of the list its verdict rests on (`clock`: seconds). nil: every point
-  /// is the expected app's, as Claude's screenshot showed it, now.
+  /// (`windows`), each point's hit and its owner's process (`owner`) against `refusal(at:)`, for a point inside a menu the target
+  /// has open the item there (`menuItem`: AX.menuItemRefusal, slow), and for any other point of a BROWSER's (PageRules.isBrowser) what
+  /// is there (`page`: AX.pageRefusal, slow — an extension's page, a page of passwords, a password manager's control: the review's
+  /// finding 15). When either was read, the list is read again after it and every point must still be on the very window it was on
+  /// (`stale` otherwise: the menu closed, or something came or went, while it was read); and the whole check must end within
+  /// `maxCheckMs` of the list its verdict rests on (`clock`: seconds). nil: every point is the expected app's, as Claude's screenshot
+  /// showed it, now.
   public static func pointsRefusal(points: [CGPoint], fronts: [UInt32?], expect: ExpectedTarget, context: TargetContext,
                                    windows: () -> [WindowEntry], owner: (Int32) -> OwnerInfo,
-                                   menuItem: (CGPoint, Int32) -> MenuRefusal?, clock: () -> Double, dragImagesOf: Int32? = nil) -> PointRefusal? {
+                                   menuItem: (CGPoint, Int32) -> MenuRefusal?, page: (CGPoint, Int32) -> PageRefusal? = { _, _ in nil },
+                                   clock: () -> Double, dragImagesOf: Int32? = nil) -> PointRefusal? {
     let started = clock()
     let list = windows()
     var hits: [Hit] = []
-    var readAMenu = false
+    var readThrough: String?
+    let browser = PageRules.isBrowser(expect.bundleId)
     let look = { (point: CGPoint, list: [WindowEntry]) in hit(point, windows: list, context: context, dragImagesOf: dragImagesOf) }
     for (point, front) in zip(points, fronts) {
       let hit = look(point, list)
@@ -289,17 +298,23 @@ public enum Targeting {
         return PointRefusal(failure: failure, hit: hit, owner: who)
       }
       if let window = hit.window, isPopUpMenu(window) {
-        readAMenu = true
-        if let refused = menuItem(point, window.pid) { return PointRefusal(failure: refused.failure, hit: hit, owner: who) }
+        readThrough = "the menu"
+        if let refused = menuItem(point, window.pid) {
+          let page: PageRefusal? = if case .passwordManager = refused { .manager } else { nil }
+          return PointRefusal(failure: refused.failure, hit: hit, owner: who, page: page)
+        }
+      } else if browser, let window = hit.window {
+        readThrough = readThrough ?? "the page"
+        if let refused = page(point, window.pid) { return PointRefusal(failure: refused.failure, hit: hit, owner: who, page: refused) }
       }
       hits.append(hit)
     }
-    if readAMenu {
+    if let readThrough {
       let again = windows()
       for (point, before) in zip(points, hits) {
         let now = look(point, again)
         if now != before {
-          return PointRefusal(failure: HelperFailure(.stale, "What is at \(format(point)) changed while the helper read the menu there."),
+          return PointRefusal(failure: HelperFailure(.stale, "What is at \(format(point)) changed while the helper read \(readThrough) there."),
                               hit: now, owner: now.window.map { owner($0.pid) })
         }
       }

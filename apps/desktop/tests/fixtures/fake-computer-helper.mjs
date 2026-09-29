@@ -67,6 +67,10 @@
 //   unreadable; absent: an ordinary item; menuBar true: it hangs from a menu bar menu, whose index must then be known; reachedTop false:
 //   a read failed on the way up, so the walk stopped short of the top — refused as unreadable unless it already read the Apple menu)
 //   exactly as HelperCore MenuRules.pointRefusal does. `windows`, `watch` and `screenshot` list only app content layers (0-19, 101).
+//   pagesAt {"x,y": 'extension' | 'passwords' | 'manager' | 'unreadable'} (the review's finding 15; HelperCore PageRules): a point of a
+//   browser's window (BROWSERS below, as @shared/computer's) that is a browser extension's own page, a page of saved passwords, a
+//   password manager's control, or what couldn't be read there — `password_manager` with e.data {hit, page}; a menu item named after a
+//   password manager (PASSWORD_MANAGER_NAMES, whole words) is `password_manager` too, in an open menu and in menuList / menuChoose.
 //   Menus (the owner's decision of 2026-09-28; HelperCore MenuRules, mirrored): menus {"<bundleId>": [{title, enabled?, checked?, items?}]}
 //   — the menu bar's menus, the Apple menu first (a default tree otherwise: Apple, the app's menu with Services, File, Edit, Window,
 //   Help). menuList / menuChoose read and press the expected pid's tree; FAKE_HELPER_LOG gets one {event: 'pressed', m: 'menuChoose',
@@ -328,8 +332,12 @@ function inputRefusal(w, points, expect) {
       const item = w.menuItemsAt && typeof w.menuItemsAt === 'object' ? w.menuItemsAt[`${pt.x},${pt.y}`] : undefined;
       if (item !== undefined) {
         const refusal = menuPointRefusal(item);
-        if (refusal) return refuse(refusal[0], refusal[1]);
+        if (refusal) return refusal[0] === 'password_manager' ? [...refusal, { hit, page: 'manager' }] : refuse(refusal[0], refusal[1]);
       }
+    } else if (isBrowser(expect.bundleId)) {
+      // Any other point of a browser: what is there, as AX would read it (PageRules; the review's finding 15).
+      const page = w.pagesAt && typeof w.pagesAt === 'object' ? w.pagesAt[`${pt.x},${pt.y}`] : undefined;
+      if (typeof page === 'string' && PAGE_MESSAGES[page]) return ['password_manager', PAGE_MESSAGES[page], { hit, page }];
     }
   }
   if (w.ownerButton === true) return ['owner_active', 'The user is holding a mouse button down.', { owner: 'pressing' }];
@@ -366,6 +374,31 @@ const SERVICES = [
   'Szybkie czynności', 'Tindakan Cepat', 'Tác vụ nhanh', 'Γρήγορες ενέργειες', 'Быстрые действия', 'Швидкі дії', 'פעולות מהירות',
   'الإجراءات السريعة', 'त्वरित क्रिया मेन्यू', 'การทำงานด่วน', 'クイックアクション', '快速動作', '快速操作', '빠른 동작',
 ];
+// @shared/computer PASSWORD_MANAGER_NAMES (= HelperCore PageRules; menu.test.ts pins the copy): whole words, any case.
+const PASSWORD_MANAGER_NAMES = [
+  'password manager', 'passwords manager', '1password', 'bitwarden', 'lastpass', 'dashlane', 'nordpass', 'proton pass', 'roboform',
+  'enpass', 'keepassxc', 'keepass', 'strongbox', 'passbolt', 'psono', 'icloud passwords', 'zoho vault', 'sticky password', 'true key',
+];
+const nameWords = (t) => String(t ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+const namesPasswordManager = (t) => {
+  const have = nameWords(t);
+  return PASSWORD_MANAGER_NAMES.map(nameWords).some((want) => want.length > 0 && have.some((_, i) => want.every((x, j) => have[i + j] === x)));
+};
+// @shared/computer BROWSERS and BROWSER_PREFIXES (= HelperCore PageRules; click.test.ts pins the copy).
+const BROWSERS = [
+  'com.apple.safari', 'com.google.chrome', 'org.mozilla.firefox', 'company.thebrowser.browser', 'com.brave.browser',
+  'com.microsoft.edgemac', 'com.operasoftware.opera', 'com.vivaldi.vivaldi', 'com.kagi.kagimacos', 'org.chromium.chromium',
+  'com.duckduckgo.macos.browser', 'app.zen-browser.zen',
+];
+const BROWSER_PREFIXES = ['com.google.chrome.'];
+const isBrowser = (id) => BROWSERS.includes(lower(id)) || BROWSER_PREFIXES.some((p) => lower(id).startsWith(p));
+/** HelperCore PageRefusal's messages. */
+const PAGE_MESSAGES = {
+  extension: "That point is on a browser extension's own page (a password manager's pop-up, say): never used.",
+  passwords: 'That point is on a page of saved passwords, cards or passkeys: never used.',
+  manager: "That point is on a password manager's control in the browser: never used.",
+  unreadable: "What is at that point in the browser could not be read, so the helper won't act there.",
+};
 const fold = (t) => String(t ?? '').split(/\s+/u).filter(Boolean).join(' ');
 const key = (t) => fold(t).replace(/\.\.\./g, '…').toLowerCase();
 const bare = (k) => k.replace(/…+$/u, '').trim();
@@ -387,13 +420,15 @@ const defaultMenus = (name) => [
 ];
 const entryOf = (n, menuBar) => ({ title: String(n.title ?? ''), enabled: n.enabled !== false, checked: n.checked === true,
   hasSubmenu: menuBar || Array.isArray(n.items) });
-const visible = (level, menuBar) => level.flatMap((n, i) => ((menuBar && i === 0) || !label(n.title) || refusedTitle(n.title) ? [] : [{ n, i }]));
+const visible = (level, menuBar) => level.flatMap((n, i) => ((menuBar && i === 0) || !label(n.title) || refusedTitle(n.title)
+  || namesPasswordManager(n.title) ? [] : [{ n, i }]));
 const available = (level, menuBar) => visible(level, menuBar).slice(0, 100).map(({ n }) => label(n.title));
 /** [refusal, why?] or the index `name` names at a level. */
 function resolveMenu(name, level, menuBar) {
   const want = key(name);
   if (menuBar && want === 'apple') return { refuse: ['apple_menu'] };
   if (refusedTitle(name)) return { refuse: ['services', fold(name)] };
+  if (namesPasswordManager(name)) return { refuse: ['password_manager', fold(name)] };
   const titled = level.map((n, i) => ({ n, i })).filter(({ n }) => label(n.title));
   let found = titled.find(({ n }) => key(n.title) === want)
     ?? (bare(want) ? titled.find(({ n }) => bare(key(n.title)) === bare(want)) : undefined);
@@ -404,11 +439,13 @@ function resolveMenu(name, level, menuBar) {
   if (!found) return { refuse: ['not_found', 'missing', fold(name), available(level, menuBar)] };
   if (menuBar && found.i === 0) return { refuse: ['apple_menu'] };
   if (refusedTitle(found.n.title)) return { refuse: ['services', fold(found.n.title)] };
+  if (namesPasswordManager(found.n.title)) return { refuse: ['password_manager', fold(found.n.title)] };
   return { index: found.i };
 }
 const MENU_MESSAGES = {
   apple_menu: () => 'The Apple menu is never used: it holds Shut Down, Restart, Log Out, Lock Screen, Force Quit and System Settings.',
   services: (t) => `“${t}” is the Services menu or a service, which hands the selection to another app: never used.`,
+  password_manager: (t) => `“${t}” is a password manager's: never used.`,
   missing: (t) => `No menu item is called “${t}” there.`,
   disabled: (t) => `“${t}” is disabled.`,
   noSubmenu: (t) => `“${t}” opens no submenu.`,
@@ -419,8 +456,8 @@ function walkMenus(tree, path, action) {
   let level = tree;
   const at = [];
   const stop = (code, why, name, items) => ({
-    code, message: code === 'apple_menu' ? MENU_MESSAGES.apple_menu() : MENU_MESSAGES[code === 'services' ? 'services' : why](name),
-    ...(why ? { data: { why, name, items, at: at.map(label) } } : {}),
+    code, message: code === 'apple_menu' ? MENU_MESSAGES.apple_menu() : MENU_MESSAGES[code === 'services' || code === 'password_manager' ? code : why](name),
+    ...(why ? { data: { why, name, items, at: at.map(label) } } : code === 'password_manager' ? { data: { page: 'manager', at: at.map(label) } } : {}),
   });
   for (const [depth, name] of path.entries()) {
     const menuBar = depth === 0;
@@ -458,7 +495,9 @@ function menuPointRefusal(item) {
   if (underMenuBar && !Number.isInteger(item.menuBarIndex)) return unreadable;
   if (!label(item.chain[0])) return unreadable;
   const refused = item.chain.find(refusedTitle);
-  return refused ? ['services', MENU_MESSAGES.services(fold(refused))] : null;
+  if (refused) return ['services', MENU_MESSAGES.services(fold(refused))];
+  const manager = item.chain.find(namesPasswordManager);
+  return manager ? ['password_manager', MENU_MESSAGES.password_manager(fold(manager))] : null;
 }
 
 const cleanupAndExit = (code) => {

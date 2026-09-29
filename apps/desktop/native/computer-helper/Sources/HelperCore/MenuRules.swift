@@ -10,7 +10,9 @@
 //   - the Services submenu and what is in it (a service hands the selection to another app — Script Editor's "Get Result of
 //     AppleScript" runs it), matched by AppKit's own "Services" in every language it ships (Services.loctable, and whatever the running
 //     macOS adds: Menu.swift reads it again), and Finder's Quick Actions (services from Automator workflows and shortcuts, which are
-//     script hosts), matched the same way (FinderKit's own string). Such items are left out of a list too.
+//     script hosts), matched the same way (FinderKit's own string). Such items are left out of a list too;
+//   - an item named after a password manager (PageRules.namesPasswordManager: a browser's "Google Password Manager", an extension's
+//     own submenu in a context menu — the review's finding 15), left out of a list too.
 // Status items and menu extras are not in an app's AXMenuBar at all (they are its extras menu bar, which Menu.swift never reads), and a
 // pointer click on the menu bar strip is refused by the hit test (Targeting: `menu_bar`).
 //
@@ -57,6 +59,9 @@ public enum MenuRefusal: Error, Equatable, Sendable {
   case isSubmenu(String, available: [String])
   /// The item under a point inside an open menu could not be read (failing closed).
   case unreadable
+  /// An item named after a password manager (a browser's "Password Manager", an extension's own submenu: PageRules; the review's
+  /// finding 15): the title.
+  case passwordManager(String)
 
   public var failure: HelperFailure {
     switch self {
@@ -74,6 +79,8 @@ public enum MenuRefusal: Error, Equatable, Sendable {
       return HelperFailure(.notFound, "“\(name)” only opens a submenu: choose one of its items.")
     case .unreadable:
       return HelperFailure(.menuUnreadable, "The menu item under the point could not be read, so the helper won't click it.")
+    case .passwordManager(let title):
+      return HelperFailure(.passwordManager, "“\(title)” is a password manager's: never used.")
     }
   }
 
@@ -84,6 +91,7 @@ public enum MenuRefusal: Error, Equatable, Sendable {
     case .disabled(let name, let items): return ["why": "disabled", "name": name, "items": items]
     case .noSubmenu(let name, let items): return ["why": "noSubmenu", "name": name, "items": items]
     case .isSubmenu(let name, let items): return ["why": "isSubmenu", "name": name, "items": items]
+    case .passwordManager: return ["page": PageRefusal.manager.rawValue]
     case .appleMenu, .services, .unreadable: return nil
     }
   }
@@ -232,11 +240,12 @@ public enum MenuRules {
     refused.contains(key(title))
   }
 
-  /// The items a level shows Claude, with their index: no separator, no refused item, and never the menu bar's first (the Apple menu).
+  /// The items a level shows Claude, with their index: no separator, no refused item, no password manager's (PageRules), and never
+  /// the menu bar's first (the Apple menu).
   public static func visible(_ level: [MenuEntry], menuBar: Bool, refused: Set<String> = refusedKeys) -> [(index: Int, entry: MenuEntry)] {
     level.enumerated().compactMap { i, e in
       if menuBar && i == 0 { return nil }
-      if label(e.title) == nil || isRefused(e.title, refused: refused) { return nil }
+      if label(e.title) == nil || isRefused(e.title, refused: refused) || PageRules.namesPasswordManager(e.title) { return nil }
       return (i, e)
     }
   }
@@ -252,6 +261,7 @@ public enum MenuRules {
     let want = key(name)
     if menuBar && want == "apple" { return .failure(.appleMenu) }
     if isRefused(name, refused: refused) { return .failure(.services(fold(name))) }
+    if PageRules.namesPasswordManager(name) { return .failure(.passwordManager(fold(name))) }
     let titled = level.enumerated().filter { label($0.element.title) != nil }
     let exact = titled.first { key($0.element.title) == want }
     let loose = exact ?? titled.first { withoutEllipsis(key($0.element.title)) == withoutEllipsis(want) && !withoutEllipsis(want).isEmpty }
@@ -266,6 +276,7 @@ public enum MenuRules {
     }
     if menuBar && index == 0 { return .failure(.appleMenu) }
     if isRefused(entry.title, refused: refused) { return .failure(.services(fold(entry.title))) }
+    if PageRules.namesPasswordManager(entry.title) { return .failure(.passwordManager(fold(entry.title))) }
     return .success(index)
   }
 
@@ -330,6 +341,7 @@ public enum MenuRules {
     if underMenuBar && menuBarIndex == nil { return .unreadable }
     guard let item = chain.first, label(item) != nil else { return .unreadable }
     if let title = chain.first(where: { isRefused($0, refused: refused) }) { return .services(fold(title)) }
+    if let title = chain.first(where: PageRules.namesPasswordManager) { return .passwordManager(fold(title)) }
     return nil
   }
 

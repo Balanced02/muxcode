@@ -14,8 +14,9 @@ import type { McpTool } from '../browser/mcpServer';
 export const COMPUTER_INSTRUCTIONS = [
   "MuxCode's computer control: see and click apps on the user's Mac, only as the user allows. Call list_apps, then request_access for one",
   'app with the level you need — "see" (screenshots) or "click" (click, double-click, scroll and drag too) — and explain why in reason;',
-  'the user answers in MuxCode. Typing and keys are not available in this version. Some apps are never available (password managers,',
-  'MuxCode itself, System Settings, security prompts, installers, script editors and system controls), and a browser stops at see and a',
+  'the user answers in MuxCode. Typing and keys are not available in this version. Some apps are never available (password managers —',
+  "in a browser too: its extensions' own pages and pop-ups and its saved-password pages —, MuxCode itself, System Settings, security",
+  'prompts, installers, script editors and system controls), and a browser stops at see and a',
   'terminal or IDE at click unless the user allows more. Take a screenshot before acting: x and y are pixels of your latest screenshot,',
   'and an action is refused when a window in it moved, closed or is covered since. To use an app\'s own menus, call menu (it needs click):',
   'action "list" with a path of titles ([] for its menus, ["File"] for one menu), then "choose" with an item\'s whole path, e.g. ["File",',

@@ -177,7 +177,8 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(text.contains("source?.userData = InputEvents.tag"))
     // Each check answers, and returns, before the next one; a point inside an open menu is asked about the item there.
     XCTAssertTrue(text.contains("""
-            if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal) {
+            if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal,
+                                                     page: page) {
               return reply(.failure(failure), data)
             }
       """))
@@ -198,7 +199,7 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertLessThan(source.lowerBound, run.lowerBound)
     XCTAssertTrue(text.contains("""
                 Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
-                                policy: policy, menu: AX.menuItemRefusal, dragImagesOf: check.drop ? expect.pid : nil)
+                                policy: policy, menu: AX.menuItemRefusal, page: page, dragImagesOf: check.drop ? expect.pid : nil)
       """))
     XCTAssertFalse(try file("HelperCore/InputRun.swift").contains(".post("))
     // One `.post(`, in the one function that posts, and every call of that function after the checks.
@@ -239,9 +240,10 @@ final class SourceRulesTests: XCTestCase {
   func testAXReadsOnlyWhatALabelNeeds() throws {
     let text = try file("MuxCodeComputerHelper/AX.swift")
     let attributes = Set(text.matches(of: /kAX[A-Za-z]+Attribute/).map { String($0.output) })
-    // A label: role, subrole, title, description; the focus; and, for a click inside an open menu, the parents and the menu bar's items.
+    // A label: role, subrole, title, description; the focus; for a click inside an open menu, the parents and the menu bar's items;
+    // and, in a browser, a web area's address (the review's finding 15: the page's, never a value typed in it).
     XCTAssertEqual(attributes, ["kAXRoleAttribute", "kAXSubroleAttribute", "kAXTitleAttribute", "kAXDescriptionAttribute",
-                                "kAXFocusedUIElementAttribute", "kAXParentAttribute", "kAXChildrenAttribute"])
+                                "kAXFocusedUIElementAttribute", "kAXParentAttribute", "kAXChildrenAttribute", "kAXURLAttribute"])
     XCTAssertFalse(text.contains("Action"), "AX.swift reads; only Menu.swift acts")
     // The menu item under a point is the expected app's, or nothing (failing closed), and MenuRules decides.
     XCTAssertTrue(text.contains("self.pid(of: start) == pid else { return .unreadable }"))
@@ -256,8 +258,22 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertFalse(text.contains("underMenuBar = true"), "the walk lives in MenuRules.readPoint")
     XCTAssertTrue(text.contains("if pid == peerPid || pid == getpid() { return .success(nil) }"))
     XCTAssertTrue(text.contains("if Targets.owner(pid: pid, policy: policy).0.never != nil { return .success(nil) }"))
-    // Every read checks the preflight first: elementAt, focused, the menu item under a point.
-    XCTAssertEqual(text.components(separatedBy: "guard AXIsProcessTrusted() else").count - 1, 3)
+    // Every read checks the preflight first: elementAt, focused, the menu item under a point, the page under a point.
+    XCTAssertEqual(text.components(separatedBy: "guard AXIsProcessTrusted() else").count - 1, 4)
+    // The page under a point in a browser (the review's finding 15): HelperCore's walk and rules, the same reads that tell a failed read
+    // from nothing there, and another process's element there never-listed is a password manager's.
+    XCTAssertTrue(text.contains("let walked = PageRules.readPoint("))
+    XCTAssertTrue(text.contains("return PageRules.refusal(walked)"))
+    XCTAssertTrue(text.contains("if owner != pid, Targets.owner(pid: owner, policy: policy).0.never != nil { return .manager }"))
+    XCTAssertTrue(text.contains("let owner = self.pid(of: start) else { return .unreadable }"))
+    // Input.swift asks about the page at every look — the first and each press, drop and scroll event's — and Targets hands it on.
+    let input = try file("MuxCodeComputerHelper/Input.swift")
+    XCTAssertTrue(input.contains("let page = { (point: CGPoint, pid: pid_t) in AX.pageRefusal(at: point, pid: pid, policy: policy) }"))
+    XCTAssertEqual(input.components(separatedBy: "menu: AX.menuItemRefusal,").count - 1, 2)
+    XCTAssertEqual(input.components(separatedBy: "page: page").count - 1, 2)
+    let targets = try file("MuxCodeComputerHelper/Targets.swift")
+    XCTAssertTrue(targets.contains("owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem, page: page,"))
+    XCTAssertTrue(targets.contains("if let kind = found.page { data[\"page\"] = kind.rawValue }"))
   }
 
   /// Every listing and every capture leaves out a process inside a never-listed app's bundle (security review CC-SEC-1), and `apps`

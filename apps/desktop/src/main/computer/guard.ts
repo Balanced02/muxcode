@@ -24,7 +24,7 @@
 // second go (withinRate). The keyboard rails (password fields, secure input, system combos) are Phase D's.
 
 import {
-  COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, appKey, appPolicy, isRefusedMenuTitle, levelAtLeast, menuTitleKey,
+  COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, appKey, appPolicy, isRefusedMenuTitle, levelAtLeast, menuTitleKey, namesPasswordManager,
   type AppPolicy, type AppRef, type ComputerClickReadiness, type ComputerGrant, type ComputerLevel, type ComputerRule, type ComputerToolName,
   type FuseState, type NeverReason, type TccState,
 } from '@shared/computer';
@@ -32,7 +32,8 @@ import type { PermissionMode } from '@shared/models';
 import { sameFrame, shotWindowAt, type ShotGeometry } from './geometry';
 import {
   APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
-  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, appBackground, appNever,
+  NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP,
+  appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from './messages';
 import type { HelperHit, Pt } from './wire';
@@ -72,7 +73,7 @@ export type GuardCode = 'COMPUTER_OFF' | 'NOT_SET_UP' | 'HELPER_UNAVAILABLE' | '
   // Phase C
   | 'NO_ACCESSIBILITY' | 'FUSES_OPEN' | 'OFF_DISPLAY' | 'OVER_STOP_BAR' | 'NOTHING_THERE' | 'COVERED' | 'STALE_SHOT' | 'DRAG_ACROSS'
   // Phase C, an app's own menus
-  | 'MENU_BAR' | 'APPLE_MENU' | 'SERVICES_MENU';
+  | 'MENU_BAR' | 'APPLE_MENU' | 'SERVICES_MENU' | 'PASSWORD_MANAGER';
 
 const refuse = (code: GuardCode, text: string, extra: Partial<GuardRefusal> = {}): GuardRefusal => ({ ok: false, code, text, isError: true, ...extra });
 /** The "Not done:" family: a normal result, not an error (the model was right to try; the screen changed under it). */
@@ -205,12 +206,14 @@ export const MENU_BAR_LAYERS: ReadonlySet<number> = new Set([24, 25]);
 
 /**
  * The menu tool's path, before the helper is asked (main's belt; the helper's MenuRules are the braces and also know the Apple menu by
- * its place, the menu bar's first menu): a first title "Apple", or any title that is the Services submenu or Quick Actions in any
- * language AppKit or Finder ships (@shared/computer isRefusedMenuTitle), is refused — never available, so an error.
+ * its place, the menu bar's first menu): a first title "Apple", any title that is the Services submenu or Quick Actions in any
+ * language AppKit or Finder ships (@shared/computer isRefusedMenuTitle), or one named after a password manager (namesPasswordManager:
+ * a browser's "Google Password Manager"; the review's finding 15), is refused — never available, so an error.
  */
 export function menuPathRefusal(path: readonly string[]): GuardRefusal | undefined {
   if (path.length && menuTitleKey(path[0]!) === 'apple') return refuse('APPLE_MENU', APPLE_MENU);
   if (path.some(isRefusedMenuTitle)) return refuse('SERVICES_MENU', SERVICES_MENU);
+  if (path.some(namesPasswordManager)) return refuse('PASSWORD_MANAGER', PASSWORD_MANAGER);
   return undefined;
 }
 

@@ -16,7 +16,7 @@ import { ComputerService, type ComputerServiceOptions } from '../../../src/main/
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
-  NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PLAN_MODE, accessTakenBack,
+  NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
   levelTooLow, outOfShot, scrolled, stopped,
 } from '../../../src/main/computer/messages';
@@ -346,6 +346,51 @@ describe('refused before anything is sent', () => {
     expect(bypass.cards).toEqual([]);
     expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ level: 'click', by: 'bypass' })]);
     expect(s.auditLog(5).some((e) => e.outcome === 'granted' && e.level === 'click' && e.detail === 'auto-granted (bypass mode)')).toBe(true);
+  });
+});
+
+describe("a password manager in a browser (the review's finding 15)", () => {
+  // Safari where Preview's window was (so the picture's geometry is PREVIEW_SHOT's), Preview elsewhere.
+  const SAFARI_WORLD: FakeWorld = {
+    ...WORLD,
+    windows: [
+      { id: 206, bundleId: 'com.apple.Safari', frame: PREVIEW_FRAME, displayId: 1, title: 'Example' },
+      { id: 201, bundleId: 'com.apple.Preview', frame: { x: 1100, y: 90, w: 300, h: 300 }, displayId: 1, title: 'Report.pdf' },
+    ],
+  };
+
+  it("a browser lifted to click never clicks an extension's page, a page of saved passwords or a password manager's control, nor what it can't read there", async () => {
+    h.setWorld(SAFARI_WORLD);
+    const s = await make();
+    const { c } = ctx({ mode: 'bypassPermissions' });
+    await s.call(c, 'request_access', { app: 'Safari', level: 'see', reason: 'r' });
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Safari' }))).toMatch(/^Screenshot 1 of Safari/);
+    const g = globalOf(686, 491);
+    for (const page of ['extension', 'passwords', 'manager'] as const) {
+      h.setWorld({ ...SAFARI_WORLD, pagesAt: { [`${g.x},${g.y}`]: page } });
+      const r = await s.call(c, 'click', { x: 686, y: 491 });
+      expect([textOf(r), r.isError], page).toEqual([PASSWORD_MANAGER, true]);
+    }
+    h.setWorld({ ...SAFARI_WORLD, pagesAt: { [`${g.x},${g.y}`]: 'unreadable' } });
+    const unreadable = await s.call(c, 'scroll', { x: 686, y: 491, direction: 'down', amount: 3 });
+    expect([textOf(unreadable), unreadable.isError]).toEqual([PAGE_UNREADABLE, undefined]);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(2).map((e) => [e.outcome, e.detail])).toEqual([
+      ['refused', 'PAGE_UNREADABLE · scroll (686, 491)'], ['refused', 'PASSWORD_MANAGER · click (686, 491)'],
+    ]);
+    expect(computerNotice(PASSWORD_MANAGER)).toBe('Not done: that was a password manager or a browser extension’s page, which Claude never uses');
+    // An ordinary page there: the click goes.
+    h.setWorld(SAFARI_WORLD);
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked “Continue” in Safari\./);
+    expect(posted()).toHaveLength(1);
+  });
+
+  it('only a browser is read for pages (the fake mirrors the helper: PageRules.isBrowser)', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, pagesAt: { '570,409.81': 'extension' } });
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked “Continue” in Preview\./);
   });
 });
 

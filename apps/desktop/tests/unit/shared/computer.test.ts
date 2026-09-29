@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   appKey, appPolicy, appSignerLabel, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerMeta, computerNotice, computerPolicyDocument,
   computerTarget, computerToolName, isRefusedMenuTitle, MENU_QUICK_ACTIONS_TITLES, MENU_SERVICES_TITLES, menuPathLabel, menuTitleKey,
+  namesPasswordManager, PASSWORD_MANAGER_NAMES,
   enclosingNeverReason, isComputerTool, levelAtLeast, neverReason, parseKeys, systemCombo, type KeyCombo, type NeverReason,
 } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
@@ -383,5 +384,16 @@ describe('an app’s own menus (Phase C, the owner’s decision of 2026-09-28): 
     for (const t of ['Service', 'Services Settings…', 'Export as PDF…', 'Apple', '']) expect(isRefusedMenuTitle(t), t).toBe(false);
     expect(menuTitleKey('  Export  as PDF... ')).toBe('export as pdf…');
     expect(menuPathLabel(['File', ' Export  as PDF… '])).toBe('File › Export as PDF…');
+  });
+
+  it("names a password manager in whole words, as the helper's PageRules does (the review's finding 15)", () => {
+    for (const t of PASSWORD_MANAGER_NAMES) expect(namesPasswordManager(t), t).toBe(true);
+    for (const t of ['1Password – Password Manager', 'Bitwarden Password Manager', 'KeePassXC-Browser', 'Google Password Manager',
+      'NordPass® Password Manager & Digital Vault', 'iCloud Passwords', 'BITWARDEN']) {
+      expect(namesPasswordManager(t), t).toBe(true);
+    }
+    for (const t of ['Timekeeper', 'Passwords', 'Password', 'Manager', 'Proton Mail', 'Pass the salt', 'Bookmarks', '']) {
+      expect(namesPasswordManager(t), t).toBe(false);
+    }
   });
 });

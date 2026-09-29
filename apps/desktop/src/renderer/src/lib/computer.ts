@@ -323,7 +323,9 @@ export function ruleInput(choice: RuleChoice): ComputerRuleInput {
 export const NEVER_ROWS: Readonly<Record<Exclude<NeverReason, 'owner'>, string>> = {
   muxcode: 'MuxCode and its helper',
   anthropic: 'Claude and Anthropic’s other apps',
-  passwords: 'Password managers and Keychain Access',
+  // In a browser too: its extensions' pages and pop-ups, its saved-password pages and a password manager's button are never clicked
+  // (the helper's PageRules; the review's finding 15).
+  passwords: 'Password managers and Keychain Access, in a browser too',
   security: 'Security, Touch ID and sign-in prompts',
   systemSettings: 'System Settings',
   systemUi: 'The Dock, Control Center, Notification Center, Spotlight, the screenshot tools',

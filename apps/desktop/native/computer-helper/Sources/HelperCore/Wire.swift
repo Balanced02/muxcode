@@ -52,6 +52,9 @@ public enum HelperErrorCode: String, Sendable, CaseIterable {
   case disabled
   case menuBar = "menu_bar"
   case menuUnreadable = "menu_unreadable"
+  // Phase C (the review's finding 15): a point in a browser on a password manager — an extension's own page, a page of saved
+  // passwords, a password manager's control, or what couldn't be read there (PageRules.swift; `e.data.page`).
+  case passwordManager = "password_manager"
 }
 
 /// A refusal on its way to becoming an error response.

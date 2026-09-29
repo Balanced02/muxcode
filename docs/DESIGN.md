@@ -1647,7 +1647,8 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     the border and the Stop button while Claude acts."
   - **Claude can never touch these** (the label `error-text`, a 30 % `error` border on a 5 % wash): "Refused at every setting, by rules and bypass
     mode too, and nothing is asked. 🔒 Built in: these can't be removed." Two columns of locked rows: MuxCode and its helper · Claude and
-    Anthropic's other apps · Password managers and Keychain Access · Security, Touch ID and sign-in prompts · System Settings · The Dock, Control
+    Anthropic's other apps · Password managers and Keychain Access, in a browser too (its extensions' pages and pop-ups, its saved-password pages,
+    a password manager's button or menu item: never clicked, ARCHITECTURE §5.21) · Security, Touch ID and sign-in prompts · System Settings · The Dock, Control
     Center, Notification Center, Spotlight, the screenshot tools · Installers and the App Store · Script Editor, Automator, Shortcuts · Menu bar
     and background apps (no Dock icon) · Password fields, in any app · System shortcuts: ⌘Q ⌘Tab ⌘Space ⌥⌘Esc; then the owner's "Notes · added
     by you" with **Remove**.

@@ -2295,6 +2295,22 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
   not refused: whether any attribute marks them [I];
 - a pointer click on the menu bar and on a status item: `menu_bar`, nothing posted.
 
+**Password managers inside a browser, to verify live** (the review's finding 15; the same grant; checklist C5; everything below is covered
+against the fake helper by `click.test.ts` and `menu.test.ts`, which post nothing, and the rules by `PageRulesTests` [E]):
+- that `AXUIElementCopyElementAtPosition` over a page in Chrome, Safari and Firefox answers an element whose parents reach an AXWebArea
+  and the window, with the helper holding only Accessibility — Chrome builds its web content's accessibility only once an assistive
+  app asks, so the first read may answer less: a click refused "MuxCode couldn't read that part of the browser" on every page means the
+  walk never reaches a top (record which browser) [I];
+- that a web area's AXURL is the page's address (a CFURL) in each browser, and an extension's pop-up's is `chrome-extension://…`,
+  `safari-web-extension://…`, `moz-extension://…` [I: WebKit and Chromium expose AXURL on AXWebArea]; that a password manager's frame
+  inside a page (an inline autofill menu) is a web area of its own with the extension's address, or only part of the page's [I];
+- how long the walk takes on a deep page (a web mail, a large spreadsheet): a check that reads one must end within `Targeting.maxCheckMs`
+  (300 ms) of its window list, else `stale` [I: a few hundred reads of an answering app take milliseconds];
+- the toolbar button of an installed password manager (1Password, Bitwarden): its AXTitle or AXDescription names it, so a click on it is
+  refused [I]; and which process owns a Safari app extension's pop-up (the extension's own, which the never list may name) [I];
+- that the browser's own password pages (chrome://password-manager, about:logins) are refused, and that other pages and the browser's
+  own settings still click.
+
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
 the Screen Recording prompt names the helper and only the helper is listed (B1 — **failed on 2026-09-27 with the nested helper, N1; to run
