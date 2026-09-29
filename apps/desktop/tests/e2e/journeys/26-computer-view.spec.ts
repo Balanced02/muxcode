@@ -106,6 +106,16 @@ test('the card asks in MuxCode\'s own words; Allow viewing; the overlay and the 
     .map((win) => ({ protected: win.isContentProtected(), focusable: win.isFocusable(), visible: win.isVisible(), onTop: win.isAlwaysOnTop(), spaces: win.isVisibleOnAllWorkspaces() })));
   expect(windows.length).toBeGreaterThanOrEqual(1);
   for (const win of windows) expect(win).toEqual({ protected: true, focusable: false, visible: false, onTop: true, spaces: true });
+  // The overlays have a session of their own, so the main window's UI scale never zooms them (the re-review: Chromium keeps page zoom
+  // per host within a session, and in dev the overlay page shares the main window's host).
+  await mux(page, 'app.updateSettings', { uiScale: 1.2 });
+  const zooms = await app.evaluate(({ BrowserWindow, session }) => BrowserWindow.getAllWindows()
+    .filter((win) => /\/(overlay|index)\.html/.test(win.webContents.getURL()))
+    .map((win) => ({ overlay: win.webContents.getURL().includes('/overlay.html'), own: win.webContents.session !== session.defaultSession, zoom: win.webContents.getZoomFactor() })));
+  await mux(page, 'app.updateSettings', { uiScale: 1 });
+  expect(zooms.filter((z) => z.overlay).length).toBe(windows.length);
+  expect(zooms.filter((z) => !z.overlay)).toEqual([{ overlay: false, own: false, zoom: 1.2 }]);
+  for (const z of zooms.filter((x) => x.overlay)) expect(z).toEqual({ overlay: true, own: true, zoom: 1 });
   await shoot(page, w, '02-viewing');
 
   await waitIdle(page, 30_000);

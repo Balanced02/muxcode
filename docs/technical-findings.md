@@ -2439,6 +2439,16 @@ point on no display still `offDisplay`, the Stop pill still `stopBar`), `activit
 started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList` and `menuChoose` all
 `no_accessibility` [E]: the path's check comes after the Accessibility preflight, so without the grant it never runs.
 
+**The overlay's zoom** (the re-review of the review's fixes, 2026-09-29; the dev Electron 44.4.1, a throwaway script with hidden,
+unfocusable windows, the accessory activation policy and its own userData in /tmp, loading only a loopback page; nothing posted, no
+grant): Chromium keeps page zoom **per host within a session** (Electron's same-origin zoom policy). Two windows of the default session
+on `http://localhost:<port>/` and `/overlay.html`: `setZoomFactor(1.25)` on the first gave the second 1.25 too (`innerWidth` 320 of
+400), a window opened on that host afterwards as well, and `setZoomFactor(0.9)` 0.9 (444) [E]. The same page in a window with its own
+partition (`webPreferences.partition: 'muxcode-overlay'`) stayed at 1 (400) through all three [E]. Two `file://` pages at different
+paths did not share it (1, 400: Chromium keys a file address whole) [E]. So only dev was hit — its overlay page is on the dev server's
+host, the main window's own — and the overlay windows now have a partition of their own (`OVERLAY_PARTITION`; ARCHITECTURE §5.21);
+journey 26 reads the overlays at zoom 1 in their own session while the main window is at 120 % [E].
+
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
 the Screen Recording prompt names the helper and only the helper is listed (B1 — **failed on 2026-09-27 with the nested helper, N1; to run

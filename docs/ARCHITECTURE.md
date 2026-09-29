@@ -5793,7 +5793,10 @@ actions, since, `holdsLock`, refused apps; no pixels) rides on `LiveSessionState
 `computer_used` activity entry: "Claude used your Mac in <session> · Preview (see) · 2 actions". The overlay (`overlay.ts`) shows while any
 session is viewing or controlling and is about one session (the lock holder, else the one that looked last): one window per display
 (`electronOverlay.ts`: `type: 'panel'`, transparent, frameless, `focusable: false`, `paintWhenInitiallyHidden`, sandboxed preload
-`preload/overlay.js`; then `setAlwaysOnTop(true, 'screen-saver', 1)`, `setVisibleOnAllWorkspaces(true, {visibleOnFullScreen: true,
+`preload/overlay.js`, **a session of its own** — `OVERLAY_PARTITION`, in memory, every permission request refused: Chromium keeps page
+zoom per host within a session, and in dev the overlay page is on the main window's host, so the UI scale zoomed the overlays too and
+drew the Stop pill off screen at 125 %, or away from the rect the helper refuses at 90 % (the re-review of the review's fixes; TF 5.17
+"The overlay's zoom") —; then `setAlwaysOnTop(true, 'screen-saver', 1)`, `setVisibleOnAllWorkspaces(true, {visibleOnFullScreen: true,
 skipTransformProcessType: true})`, `setHiddenInMissionControl(true)`, `setContentProtection(true)`, `setIgnoreMouseEvents(true, {forward:
 true})`, and only ever `showInactive()`), rebuilt on display changes, hidden (not destroyed) when Claude stops, each sent
 `OverlayView {model, display, theme}` on `mux:computer-overlay` at most 20 a second. The model (`OverlayModel`, `@shared/computer`) carries
@@ -8217,3 +8220,8 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   still cut through it — is looked at before anything is posted (`Targeting.pathRefusal` over `InputPlan.pointerPath`: `corner` with
   `e.data.path` → `DRAG_PATH_CORNER`). The instructions name the screen's corners. Left as it is (TF 5.17): whether the region the Dock
   watches lies within 8 pt.
+- **The overlay is drawn at 100 % whatever the UI scale** (the re-review): Chromium keeps page zoom per host within a session, and in dev
+  the overlay page comes from the main window's own host, so since the saved scale is applied at every launch (§9.37) a scale other
+  than 100 % zoomed every overlay too — the Stop pill, placed in CSS px at global points, drawn off screen at 125 % and about 10 % towards
+  the top-left at 90 %, where the helper doesn't refuse Claude's clicks. Now the overlay windows have a session of their own
+  (`OVERLAY_PARTITION`, in memory, every permission refused). A packaged build's file:// pages were never shared (TF 5.17).

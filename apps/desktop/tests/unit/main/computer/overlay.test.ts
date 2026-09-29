@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { stopPillOpenRect, stopPillRect, type ComputerRect, type OverlayDisplay, type OverlayView } from '@shared/computer';
-import { isOverlayUrl, overlayUrl, overlayWindowOptions, windowNumberOf } from '../../../../src/main/computer/electronOverlay';
+import { OVERLAY_PARTITION, isOverlayUrl, overlayUrl, overlayWindowOptions, windowNumberOf } from '../../../../src/main/computer/electronOverlay';
 import {
   OFF_INPUT, OverlayManager, STOP_PILL, TRAY_TITLE, stopBarRect, type ComputerUiBindings, type OverlayInput, type OverlayWindowHandle,
 } from '../../../../src/main/computer/overlay';
@@ -251,6 +251,21 @@ describe('the overlay windows (electronOverlay.ts)', () => {
       resizable: false, movable: false, minimizable: false, fullscreenable: false, hasShadow: false, backgroundColor: '#00000000',
       webPreferences: { preload: '/app/out/preload/overlay.js', sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
+  });
+
+  it('have a session of their own, so the main window’s UI scale never zooms them (the re-review; TF 5.17)', () => {
+    // Chromium keeps page zoom per host within a session: in dev the overlay page shares the main window's host, so without its own
+    // partition a 125 % UI scale drew the Stop pill off screen, and 90 % drew it away from where the helper refuses.
+    const o = overlayWindowOptions('/app/out/preload/overlay.js', { x: 0, y: 0, w: 1512, h: 982 });
+    expect(OVERLAY_PARTITION).toBe('muxcode-overlay');
+    expect(o.webPreferences?.partition).toBe(OVERLAY_PARTITION);
+    expect(OVERLAY_PARTITION.startsWith('persist:')).toBe(false);   // in memory: nothing written to disk
+    // The zoom is the main window's alone (uiScale.ts): nothing in computer control sets one on an overlay.
+    const src = fs.readFileSync(path.resolve(__dirname, '../../../../src/main/computer/electronOverlay.ts'), 'utf8');
+    expect(src).not.toMatch(/setZoom(Factor|Level)\(/);
+    // A new session grants a page's permission requests by default: the overlay's refuses them all.
+    expect(src).toContain('win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));');
+    expect(src).toContain('win.webContents.session.setPermissionCheckHandler(() => false);');
   });
 
   it('are set up on every Space, above full-screen apps, out of Mission Control, content-protected and click-through', () => {

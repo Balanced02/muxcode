@@ -8,6 +8,13 @@
 //
 // MUXCODE_COMPUTER_OVERLAY=hidden (unpackaged builds only, the E2E harness) keeps the windows off screen with their pages still
 // painting, so journeys read their DOM without covering the owner's screen.
+//
+// The pages are drawn at 100 % whatever the UI scale: the windows have a session of their own (OVERLAY_PARTITION). Chromium keeps page
+// zoom per host within a session (Electron's same-origin zoom policy), and in dev the overlay page comes from the main window's own host,
+// so the main window's zoom (uiScale.ts) zoomed the overlays too — the Stop pill and the outlines, placed in CSS px at global points,
+// were drawn off screen at 125 % and about 10 % towards the top-left at 90 %, away from the rect the helper refuses (the re-review of
+// the review's fixes; TF 5.17 "The overlay's zoom"). A packaged build's file:// pages were never shared (Chromium keys them by the
+// whole address), but the partition holds for both.
 
 import path from 'node:path';
 import type { BrowserWindow as BrowserWindowT, Menu as MenuT, NativeImage, Tray as TrayT } from 'electron';
@@ -67,6 +74,12 @@ export function windowNumberOf(mediaSourceId: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
+/**
+ * The overlay windows' own session: in memory (no `persist:`), shared with no other window, so no page zoom set elsewhere reaches them
+ * (see the header). Its permission requests are all refused (createOverlay): a new session starts with Electron's defaults.
+ */
+export const OVERLAY_PARTITION = 'muxcode-overlay';
+
 /** The BrowserWindow options every overlay is created with (overlay.test.ts pins them). */
 export function overlayWindowOptions(preload: string, bounds: ComputerRect): Electron.BrowserWindowConstructorOptions {
   return {
@@ -74,7 +87,10 @@ export function overlayWindowOptions(preload: string, bounds: ComputerRect): Ele
     resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, show: false, paintWhenInitiallyHidden: true,
     enableLargerThanScreen: true, acceptFirstMouse: true, backgroundColor: '#00000000',
     x: bounds.x, y: bounds.y, width: bounds.w, height: bounds.h,
-    webPreferences: { preload, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false },
+    webPreferences: {
+      preload, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false,
+      partition: OVERLAY_PARTITION,
+    },
   };
 }
 
@@ -97,6 +113,9 @@ export function createElectronOverlay(o: ElectronOverlayOptions): ComputerUiBind
     theme: () => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
     createOverlay(display: OverlayDisplay): OverlayWindowHandle {
       const win = new BrowserWindow(overlayWindowOptions(o.preload, display.bounds));
+      // Its own session (OVERLAY_PARTITION) grants what a page asks for unless told otherwise: the overlay page asks for nothing.
+      win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+      win.webContents.session.setPermissionCheckHandler(() => false);
       win.setBounds({ x: display.bounds.x, y: display.bounds.y, width: display.bounds.w, height: display.bounds.h });
       win.setAlwaysOnTop(true, 'screen-saver', 1);
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
