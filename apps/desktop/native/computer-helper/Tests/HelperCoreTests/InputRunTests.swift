@@ -352,6 +352,48 @@ final class InputRunTests: XCTestCase {
     XCTAssertEqual(stoppedTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
   }
 
+  /// The final review's re-check, the whole way through with Finder's own rules: Claude drags A.txt to a drop point near a list's edge,
+  /// the list autoscrolls, the drop is taken back, and at the start the scrolled list shows folder G. The helper waits over G with the
+  /// button down; G spring-loads, and the next look reads G's empty area — no item where the drag started on one. That look let the
+  /// release go and answered `dragReturned` ("usually nothing is dropped then") while A.txt went into G. Now only the very item lets it
+  /// go: the wait runs out, and the answer names the item read last (`dropCovered`, `droppedOnItem` 'other'). The same for Finder's own
+  /// window or application answering at the start (the drag's image, maybe): what it can't tell, 'unreadable'.
+  func testWhereADragLetsGoInFinderOnlyTheVeryItemLetsItGoAsTheRulesRead() {
+    let file = FinderRead(url: "file:///Users/alex/Harbor/A.txt", frame: CGRect(x: 40, y: 90, width: 400, height: 20), complete: true)
+    let folder = FinderRead(url: "file:///Users/alex/Harbor/G/", frame: CGRect(x: 40, y: 90, width: 400, height: 20), complete: true)
+    let gEmpty = FinderRead(complete: true)                            // G's own list, spring-loaded in the same window: its empty area
+    let finderItself = FinderRead(windowItself: true, complete: true)  // Finder's window or application itself under the point
+    let describe = { (_: FinderAddress) in FinderOpening(types: ["public.plain-text", "public.data"], opener: "com.apple.TextEdit") }
+    /// A drag taken back (its drop refused), whose start reads `atStart` look by look (the last one from then on).
+    func takeBack(_ atStart: [FinderRead]) -> InputRunResult {
+      var looks = 0
+      return InputRun.run(
+        steps: InputPlan.drag(from: from, to: to), points: [from, to], stopped: { false },
+        check: { check in
+          guard check.start else {
+            return check.drop ? (HelperFailure(.stale, "Another item in Finder came under the drop point during the drag."), nil) : nil
+          }
+          let now = atStart[min(looks, atStart.count - 1)]
+          looks += 1
+          let look = FinderRules.lookAgain(first: file, now: now, after: now, describe: describe, never: { _ in nil })
+          guard let (failure, item) = FinderRules.lookAgainRefusal(look, at: .letGo) else { return nil }
+          return (failure, item.map { ["item": $0] })
+        },
+        send: { _, _ in }, pause: { _ in }, clock: { Double(looks) * 100 })
+    }
+    let spring = takeBack([folder, gEmpty])
+    XCTAssertEqual(spring.data?["dragReturned"] as? Bool, false)
+    XCTAssertEqual(spring.data?["dropCovered"] as? Bool, true)
+    XCTAssertEqual(spring.data?["droppedOnItem"] as? String, FinderRules.otherItem)
+    let image = takeBack([finderItself])
+    XCTAssertEqual(image.data?["dropCovered"] as? Bool, true)
+    XCTAssertEqual(image.data?["droppedOnItem"] as? String, FinderRefusal.unreadable.rawValue)
+    // The very item back under the start, holding still: taken back as before.
+    let settled = takeBack([folder, file])
+    XCTAssertEqual(settled.data?["dragReturned"] as? Bool, true)
+    XCTAssertNil(settled.data?["droppedOnItem"])
+  }
+
   /// The re-review's wait over a covered start counted its looks, not time: six looks, each of which may read the window list — and a
   /// menu the target opened there — could outlast the helper's exit drain. Now it is bounded by the clock: at most `coveredWaitMs` from
   /// the first look, plus one look, whatever each look takes.

@@ -5450,9 +5450,12 @@ nothing here runs until main asks.
   whose place can't be read is refused `unreadable` before the first event. A second press goes only on the very item the first read
   found, holding still — another item is refused `opens_item` with its `e.data.item` (or `stale` when it would be allowed on its
   own), a view still moving `stale`, and what the read can't tell `opens_item` 'unreadable', each with `partial` (main:
-  `CHANGED_MIDWAY`) —; a drop is taken back when another item is plainly there (an address other than the first read's) or the view
-  under it is still moving, and what the read can't tell there goes on the first read and the window check (at a drop Accessibility
-  may answer through the drag's own image; TF 5.17 "to verify live"). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press.
+  `CHANGED_MIDWAY`) —; a drop is taken back when another item is plainly there (an address other than the first read's), when no item
+  is where the first read found one (a view's own empty area or layout: the view scrolled, or a folder spring-loaded, and the drop would
+  move the file into the folder shown — `stale`; the final review's re-check), or when the view under it is still moving, and what the
+  read can't tell there goes on the first read and the window check (at a drop Accessibility may answer through the drag's own image:
+  another process's element, or Finder's own window or application element as the very element under the point — `windowItself`, read
+  as what can't be told, never as a view's empty area; TF 5.17 "to verify live"). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press.
   Refused there, the action stops with that refusal and its `e.data.hit`, plus `partial: true` when a press or a scroll event had
   already gone (a double click's first click, part of a scroll); **a drop refused is taken back**:
   dragged back along the same even steps to `from` — the last point found to be the target's, right before the press — and released
@@ -5465,10 +5468,12 @@ nothing here runs until main asks.
   as well, and a release on it moves the file into that folder or opens it with that app, where it used to be answered "taken back").
   The item a drag starts on is read before the first event, after the drop's (`FinderRules.startRefusal`: only what can't be read is
   refused, `opens_item` with `e.data {item: 'unreadable', at: 'start'}` — dragging an app or a script moves it and opens nothing), and
-  the release there goes only on the very item the drag started on, holding still (the two reads a moment apart agree), or on no item
-  (a view's own empty area: a move into the folder shown) — anything else, another item, one still moving or what the read can't tell
-  (at the start, too, Accessibility may answer through the drag's own image; TF 5.17 "to verify live"), is refused
-  (`FinderRules.lookAgainRefusal` at `letGo`). Another window over it too (another app's raised over both ends, or another of the
+  the release there goes only on the very item the drag started on, holding still (the two reads a moment apart agree), or — where the
+  drag started on no item (a view's own empty area) — on no item still; anything else, another item, no item where the drag started on
+  one (a folder that spring-loaded while the helper waited over it shows its own empty area there, and a release on it moves the file
+  into it: 'other'; the final review's re-check), one still moving or what the read can't tell (at the start, too, Accessibility may
+  answer through the drag's own image — Finder's own window or application element included —; TF 5.17 "to verify live"), is refused
+  (`FinderRules.lookAgainRefusal` at `letGo`), and once the wait is up the answer names the item read last. Another window over it too (another app's raised over both ends, or another of the
   target's), or another item there, is waited out with the button still down, looked at again every 100 ms for at most 0.5 s **by the
   clock** from the first look, and one look past it (`InputPlan.coveredRecheckMs`, `coveredWaitMs`, `InputRun.coveredPause`; the final
   review: it counted looks, and six slow ones could outlast the exit's drain), and if it is still there the button is released there

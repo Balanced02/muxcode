@@ -282,7 +282,40 @@ final class FinderRulesTests: XCTestCase {
     XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.app), at: .drop)?.item, "app")
     XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), at: .drop)?.failure.code, .stale)
     XCTAssertNil(FinderRules.lookAgainRefusal(.unknown, at: .drop))
-    XCTAssertNil(FinderRules.lookAgainRefusal(.noItem, at: .drop))   // the view's empty area: a move into the folder shown
+    // The final review's re-check: no item where the first read found one — the view scrolled, or a folder spring-loaded, and the drop
+    // would move the file into the folder shown, not the one Claude aimed at — is another target: taken back.
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.noItem, at: .drop)?.failure.code, .stale)
+    XCTAssertNil(FinderRules.lookAgainRefusal(.noItem, at: .drop)?.item)
+    XCTAssertNil(FinderRules.lookAgainRefusal(again(empty, empty), at: .drop))   // aimed at the view's empty area, still there: it goes
+  }
+
+  /// The final review's re-check: the window or the application itself as the very element under the point is not a view's empty area.
+  /// Before the first event it is the window's own frame, and goes as before; at a second read it may be the drag's own image —
+  /// Finder's, the drag's source — answering with Finder's window or application, which says nothing of what lies under it: `unknown`
+  /// (a drop goes on the first read and the window check, a second press and where a drag lets go are refused), never `noItem`, which
+  /// a drop now takes back and a let-go waits out.
+  func testTheWindowItselfUnderThePointIsNeverTakenForNoItemOnASecondRead() {
+    let describe = self.describe, never = self.never
+    let app = AXRead<String>.value(FinderRules.applicationRole)
+    let bareWindow = [AXNode(role: window)], bareApp = [AXNode(role: app)]
+    XCTAssertEqual(read(bareWindow), FinderRead(windowItself: true, complete: true))
+    XCTAssertEqual(read(bareApp), FinderRead(windowItself: true, complete: true))
+    XCTAssertFalse(read([AXNode(role: scroll, parent: .value(1)), AXNode(role: window)]).windowItself)   // reached from inside: layout
+    XCTAssertFalse(read(icon("file:///Users/alex/Tools/")).windowItself)
+    XCTAssertNil(refusal(bareWindow))   // before the first event: the window's own frame, as before
+    func again(_ first: [AXNode], _ now: [AXNode], _ after: [AXNode]) -> FinderLookAgain {
+      FinderRules.lookAgain(first: read(first), now: read(now), after: read(after), describe: describe, never: never)
+    }
+    let report = icon("file:///Users/alex/Tools/Report.pdf")
+    let empty = [AXNode(role: .value("AXList"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    XCTAssertEqual(again(report, bareApp, bareApp), .unknown)      // an item there first, now only Finder itself: maybe the drag's image
+    XCTAssertEqual(again(report, bareWindow, bareWindow), .unknown)
+    XCTAssertEqual(again(empty, bareWindow, bareWindow), .unknown)    // a view's empty area first
+    XCTAssertEqual(again(bareWindow, bareWindow, bareWindow), .same)  // the window's own frame both times (a window dragged by it)
+    XCTAssertEqual(again(report, bareWindow, empty), .moved)          // the two reads disagree
+    XCTAssertEqual(again(report, empty, empty), .noItem)
+    XCTAssertNil(FinderRules.lookAgainRefusal(.unknown, at: .drop))
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, at: .letGo)?.item, "unreadable")
   }
 
   /// The final review's re-check: a drag taken back or stopped is let go where it started, and the drag can bring another item under
@@ -302,9 +335,12 @@ final class FinderRulesTests: XCTestCase {
     var placeless = icon("file:///Users/alex/Downloads/setup.command")
     placeless[1].frame = .absent
     XCTAssertEqual(FinderRules.startRefusal(read(placeless)), .unreadable)
-    // Where it lets go: the very item, holding still, or no item (the view's own empty area) — nothing else.
+    // Where it lets go: the very item, holding still (or, where it started on no item, no item still) — nothing else.
     XCTAssertNil(FinderRules.lookAgainRefusal(.same, at: .letGo))
-    XCTAssertNil(FinderRules.lookAgainRefusal(.noItem, at: .letGo))
+    // No item where the drag started on one (the final review's re-check: a folder that spring-loaded while the helper waited over it
+    // shows its own contents there, and a release on their empty area moves the file into it): refused, named as another item.
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.noItem, at: .letGo)?.failure.code, .stale)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.noItem, at: .letGo)?.item, FinderRules.otherItem)
     XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.app), at: .letGo)?.item, "app")
     XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.program), at: .letGo)?.item, "program")
     // A folder there would take the file: refused too, and named.

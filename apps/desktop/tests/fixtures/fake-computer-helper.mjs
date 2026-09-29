@@ -61,11 +61,14 @@
 //   finderChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'} (in Finder, the item there changes once the
 //   action has begun — the first click opened a column, the drag scrolled the view — and the helper reads it again right before the
 //   press or release that opens it, HelperCore FinderRules.lookAgain: a double click's second press is refused, `opens_item` with
-//   e.data.item ('other', and 'moving' — the view still moving between its two reads a moment apart, the final review's re-check —:
-//   `stale`) and partial; a drag's drop is taken back the same way with dragReturned — except 'unreadable', which at a drop goes on
-//   the first read — each logged {event: 'posted', partial: true}; the final review)
-//   finderStartChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other'} (in Finder, another item has come under a drag's
-//   start — the drag scrolled the view, a folder spring-loaded — when the helper lets the drag go there: a take-back (finderChangesAt,
+//   e.data.item ('other' — another item, or at a drop no item where the first read found one, FinderLookAgain.noItem —, and 'moving' —
+//   the view still moving between its two reads a moment apart, the final review's re-check —: `stale`) and partial; a drag's drop is
+//   taken back the same way with dragReturned — except 'unreadable', which at a drop goes on the first read — each logged
+//   {event: 'posted', partial: true}; the final review)
+//   finderStartChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other'} (in Finder, another item — or no item where the
+//   drag started on one: 'other' — has come under a drag's start — the drag scrolled the view, a folder spring-loaded — or what is there
+//   can't be told ('unreadable': Finder's own window or application answering there, maybe the drag's image), when the helper lets the
+//   drag go there: a take-back (finderChangesAt,
 //   changesMidAction) or a stop cutting it short (`delay`) answers e.data {dropCovered: true, dragReturned: false, droppedOnItem}
 //   instead of dragReturned, and is logged {event: 'posted', partial: true}: HelperCore InputRun.letGo held to the item it started on,
 //   FinderRules.lookAgainRefusal at letGo; the final review's re-check)
