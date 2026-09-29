@@ -39,7 +39,7 @@ import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
-  HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT,
+  FINDER_UNREADABLE, HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT, OPENS_ITEM,
   PAGE_UNREADABLE, PASSWORD_MANAGER,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
   OWNER_STILL_ACTIVE, PLAN_MODE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
@@ -92,7 +92,7 @@ export type StopBy = 'esc' | 'bar' | 'chip' | 'tray' | 'settings' | `phone:${str
 
 export const WARNING_SENTENCE: Readonly<Record<NonNullable<AppPolicy['warning']>, string>> = {
   finance: FINANCE_WARNING,
-  files: 'Can read or write any file.',
+  files: 'Can read, write or open any file, apps included.',
   shell: 'Clicking in a terminal can run commands.',
 };
 export const UNSIGNED_WARNING = "This app isn't signed by a developer: MuxCode can't tell it from an impostor.";
@@ -1719,6 +1719,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'password_manager':
         return e.data?.page === 'unreadable' ? notDone('PAGE_UNREADABLE', PAGE_UNREADABLE)
           : { code: 'PASSWORD_MANAGER', text: PASSWORD_MANAGER, isError: true };
+      // In Finder, what a double-click or a drop would open there (the review's finding 14): an app, a program, a document a never-listed
+      // app opens — or an item the helper couldn't read.
+      case 'opens_item':
+        return e.data?.item === 'unreadable' ? notDone('FINDER_UNREADABLE', FINDER_UNREADABLE) : { code: 'OPENS_ITEM', text: OPENS_ITEM, isError: true };
       case 'covered':
       case 'never_app': {
         const w = hit?.window;

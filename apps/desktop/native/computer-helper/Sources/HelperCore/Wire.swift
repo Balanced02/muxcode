@@ -55,6 +55,9 @@ public enum HelperErrorCode: String, Sendable, CaseIterable {
   // Phase C (the review's finding 15): a point in a browser on a password manager — an extension's own page, a page of saved
   // passwords, a password manager's control, or what couldn't be read there (PageRules.swift; `e.data.page`).
   case passwordManager = "password_manager"
+  // Phase C (the review's finding 14): a double-click or a drop in Finder that would open an app, run a program or open a document in a
+  // never-listed app, or on an item the helper couldn't read (FinderRules.swift; `e.data.item`).
+  case opensItem = "opens_item"
 }
 
 /// A refusal on its way to becoming an error response.

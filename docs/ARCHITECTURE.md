@@ -5378,7 +5378,19 @@ nothing here runs until main asks.
   closed; the review's finding 15; a drag's drop, checked by owner only, reads no page: its press read both ends') — **and after such a
   read the window list is read again**, every point still on the very window it was on (a menu that closed while
   its item or page was read, and whatever it uncovered, is `stale`: `Targeting.pointsRefusal`), and no check's verdict is older than 300 ms from
-  the list it rests on (`maxCheckMs`, `stale`) —, and a window on another Space is not on screen at all;
+  the list it rests on (`maxCheckMs`, `stale`) —, and a window on another Space is not on screen at all; then, **in Finder, the item a
+  double click or a drag's drop would open** (the review's finding 14; HelperCore `FinderRules`, `AX.finderRefusal`: every Finder window
+  is Finder's, so the window checks can't tell a folder from an app's icon): the element under that point (a double click's, a drop's)
+  and its parents up to its window, for the first address (AXURL), decided from the address ALONE — its extension, the type Launch
+  Services gives that extension and every type it conforms to, and the app that opens it by default (`Opening.describe`: the file is
+  never opened, listed or even stat'ed, so no folder a privacy prompt guards is touched) — and refused `opens_item`, `e.data.item`:
+  `app` (an application, an applet, an Automator app), `program` (an executable, a script, an AppleScript, a workflow, a Terminal file,
+  an installer package, a Java archive, a profile, a Shortcut, a file with no extension, a document a terminal or a script runner opens),
+  `never` (a document a never-listed app opens by default), `unreadable` (a failed read, an address that isn't a file's, an icon, row,
+  cell or list with no address: failing closed); a folder, a document an app Claude may use opens, and a point on no item go. The window
+  list is looked at again right before the first press (step 5). Left as it is: a single click on an app the owner put in Finder's
+  sidebar or toolbar, File › Open and Open With (the menu tool, a context menu) — the instructions tell the model never to open an app or
+  a program from Finder any way —, and whether each of Finder's views names its items' addresses (TF 5.17 "to verify live");
   (4) a mouse button already down is the owner's (`owner_active`, `e.data.owner: 'pressing'`: the helper releases whatever it presses
   before an action ends), and **the owner's rail is read once more**: a mouse or keyboard event of theirs in the last 2 s — the owner
   watch's own reading, the one main's hold takes through `activity` — means they started using the Mac since main last looked
@@ -5483,7 +5495,10 @@ activation method yet) and typing (Phase D) are not offered. The instructions (`
 (`see`, `click`; not typing), that x and y are pixels of its latest screenshot, that an action is refused when a window in it moved,
 closed or is covered, how to use an app's own menus with `menu` (list, then choose by the whole path) and that an open menu's items may
 be clicked after a new screenshot, that the Apple menu, Services and Quick Actions, the menu bar itself and its status items, the Dock
-and MuxCode's Stop button are never used, that its action waits while the owner uses the Mac, and how the owner stops it.
+and MuxCode's Stop button are never used, that it never opens an app, a script, an installer or another program from Finder — by
+double-clicking it, by dropping a file onto an app, or with File › Open or Open With — nor a file in an app it may not use (the helper
+refuses the double-click and the drop; the menus it can't tell apart, so the model is told plainly: the review's finding 14), that its
+action waits while the owner uses the Mac, and how the owner stops it.
 
 **The guard** (`guard.ts`, pure; the first failure is the answer, every outcome audited — before it, a call whose arguments don't parse
 is answered with the parser's sentence and audited `refused` `BAD_ARGS · <tool>`, none of its arguments copied): (1) off → `COMPUTER_OFF`, not set up →
@@ -5509,7 +5524,9 @@ and `MAX_LEVEL` (see and click for an app with no default ceiling or a terminal/
 checked again against the offered levels, and a phone's against `see`. Denied → `DENIED` (with the owner's note); no answer in 590 s →
 `NO_ANSWER`; Stop → `STOPPED`; the CLI's cancellation → "Not done: the call was cancelled." A click-level grant while the helper has no
 Accessibility yet says so in its answer (`ACCESSIBILITY_PENDING_NOTE`), so the model is not surprised by its first refusal.
-Warnings on the card: Finder "Can read or write any file.", terminals/IDEs "Clicking in a terminal can run commands.", finance
+Warnings on the card: Finder "Can read, write or open any file, apps included." (its clicks open what it shows: Phase C refuses a
+double-click or a drop that would open an app or run a program — the review's finding 14 — but not File › Open or Open With, so the
+warning says what a Finder grant can do), terminals/IDEs "Clicking in a terminal can run commands.", finance
 `FINANCE_WARNING` (also in `GRANTED` and on every audit entry, `warning: 'finance'`), an unsigned app "This app isn't signed by a
 developer…". The owner-activity pause and the click rails are Phase C's (next); the keyboard rails are Phase D's.
 
@@ -5586,7 +5603,8 @@ this order — the first failure is the answer, every outcome audited with the t
    `stop_bar`, `no_window`, `muxcode`, `covered` / `never_app` (named from `e.data.hit`; a window with no app → `SYSTEM_ON_TOP`), `stale`
    → the messages above; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
    `menu_unreadable` → `MENU_UNREADABLE`; `password_manager` → `PASSWORD_MANAGER` (an error: never used), with `e.data.page:
-   'unreadable'` → `PAGE_UNREADABLE` (not done); `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
+   'unreadable'` → `PAGE_UNREADABLE` (not done); in Finder `opens_item` → `OPENS_ITEM` (an error: never done), with `e.data.item:
+   'unreadable'` → `FINDER_UNREADABLE` (not done); `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
    'active'` (they moved the mouse or typed between the hold's last look and the helper's first event) → `OWNER_ACTIVE`, nothing sent;
    `stopped` (a `stop`, the
    dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; any refusal

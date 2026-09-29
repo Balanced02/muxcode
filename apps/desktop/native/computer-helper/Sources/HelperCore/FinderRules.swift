@@ -1,0 +1,188 @@
+// What a double-click or a drop in Finder would open (docs/ARCHITECTURE.md §5.21, Phase C; the review's finding 14). The never list
+// names apps by who owns the window under a point, and every Finder window is Finder's: once Finder may be clicked (the owner's standing
+// rule), a double-click on an item opens it through Launch Services — an app, an AppleScript applet, an Automator app, a script or a
+// .command file Terminal runs, an installer package, a document in an app Claude may never use — and so does a drop onto an app's icon.
+// So, before a double-click or a drag's drop in Finder, the helper reads the item under the point through Accessibility (AX.finderRefusal:
+// the element there, then its parents up to its window, for the first address, AXURL) and decides from that address ALONE — the file
+// itself is never opened, listed or even looked at (a folder a privacy prompt guards would raise one for the helper): its extension, the
+// type Launch Services gives it and every type that type conforms to, and the app it opens with by default (Opening.swift). Refused,
+// `opens_item`, `e.data.item`:
+//   - `app`        an application, by its extension or its type (an applet and an Automator app are applications too);
+//   - `program`    what runs code or installs something when it is opened: an executable, a script, an AppleScript, an Automator
+//                  workflow, a Terminal file, an installer package, a Java archive, a configuration profile, a Shortcut; a file with no
+//                  extension (an executable usually has none, and Terminal runs one); a document a terminal or a script runner opens;
+//   - `never`      a document whose default app the never list names (Script Editor, Installer, System Settings, a password manager);
+//   - `unreadable` a read that failed on the way up, an address that isn't a file's, or an item — an icon, a row, a cell, the list they
+//                  are in — with no address the helper could read (failing closed).
+// A folder (an address that ends in "/" and isn't a package) goes, and so does a document an app Claude may use opens by default, and a
+// point on no item at all (the toolbar, the path bar, the window's own background).
+// Left as it is (TF 5.17 "to verify live", the instructions say it to the model): a single click on an app the owner put in Finder's
+// sidebar or toolbar; File › Open and Open With (the menu tool, a context menu); ⌘O and ⌘↓ once keys exist; whether Finder names every
+// item's address in each of its views. Pure: AX.swift reads, Opening.swift asks Launch Services, Input.swift asks only in Finder.
+
+import Foundation
+
+/// Why a double-click or a drop at a point in Finder is refused (`e.data.item`).
+public enum FinderRefusal: String, Equatable, Sendable {
+  case app
+  case program
+  case never
+  case unreadable
+
+  public var failure: HelperFailure {
+    switch self {
+    case .app: return HelperFailure(.opensItem, "That would open an application from Finder: never done.")
+    case .program: return HelperFailure(.opensItem, "That would run a program, a script or an installer from Finder: never done.")
+    case .never: return HelperFailure(.opensItem, "That would open the item in an app Claude may never use: never done.")
+    case .unreadable: return HelperFailure(.opensItem, "What is at that point in Finder could not be read, so the helper won't open it.")
+    }
+  }
+}
+
+/// What the walk up from the element under a point in Finder found.
+public struct FinderRead: Equatable, Sendable {
+  /// The first address on the way up (the item's), if any.
+  public var url: String?
+  /// An item element — an icon, a row, a cell, the list they are in — was passed with no address.
+  public var itemWithoutAddress = false
+  /// It found an address, or reached the window, the application or an element with nothing above it, every read on the way answered.
+  public var complete = false
+
+  public init(url: String? = nil, itemWithoutAddress: Bool = false, complete: Bool = false) {
+    self.url = url
+    self.itemWithoutAddress = itemWithoutAddress
+    self.complete = complete
+  }
+}
+
+/// An item's address, as the helper takes it apart (never the file itself).
+public struct FinderAddress: Equatable, Sendable {
+  /// The last part's extension, lowercased; "" when it has none.
+  public let ext: String
+  /// The address ends in "/": Finder names a folder (or a package) so.
+  public let directory: Bool
+
+  public init(ext: String, directory: Bool) {
+    self.ext = ext
+    self.directory = directory
+  }
+}
+
+/// What Launch Services says about an address's type, without the file: the type its extension gives and every type that one conforms
+/// to (lowercased; [] when none is known), and the bundle id of the app that opens it by default (nil: none).
+public struct FinderOpening: Equatable, Sendable {
+  public let types: [String]
+  public let opener: String?
+
+  public init(types: [String], opener: String?) {
+    self.types = types.map { $0.lowercased() }
+    self.opener = opener?.lowercased()
+  }
+}
+
+public enum FinderRules {
+  public static let finder = "com.apple.finder"
+
+  public static func applies(_ bundleId: String) -> Bool { bundleId.lowercased() == finder }
+
+  /// The walk goes at most this far up (an icon's image, its item, the list, the scroll area, the split view, the window).
+  public static let maxSteps = 16
+
+  public static let windowRole = "AXWindow"
+  public static let applicationRole = "AXApplication"
+  /// What an item is, or holds items, in Finder's views (icon, list, column, gallery; the sidebar is an outline): passing one of these
+  /// without an address is an item the helper couldn't read.
+  public static let itemRoles: Set<String> = ["AXImage", "AXRow", "AXCell", "AXOutline", "AXList", "AXBrowser", "AXTable", "AXGrid"]
+
+  /// The types (and every type conforming to one) that are an application.
+  public static let appTypes: Set<String> = ["com.apple.application", "com.apple.application-bundle", "com.apple.application-file"]
+  /// The types (and every type conforming to one) that run code or install something when opened.
+  public static let programTypes: Set<String> = [
+    "public.executable", "public.unix-executable", "public.script", "public.shell-script", "com.apple.mach-o-binary",
+    "com.apple.applescript.script", "com.apple.applescript.script-bundle", "com.apple.applescript.text",
+    "com.apple.automator-workflow", "com.apple.automator-action", "com.apple.terminal.shell-script",
+    "com.apple.installer-package-archive", "com.apple.installer-meta-package", "com.apple.installer-package",
+    "com.sun.java-archive", "com.apple.systempreference.prefpane", "com.apple.mobileconfig", "com.apple.shortcut",
+  ]
+  /// The same by extension, for a type Launch Services doesn't know on this Mac.
+  public static let programExtensions: Set<String> = [
+    "command", "tool", "sh", "bash", "zsh", "csh", "tcsh", "ksh", "fish", "py", "pyw", "pyc", "pl", "rb", "php", "lua", "tcl",
+    "scpt", "scptd", "applescript", "workflow", "action", "terminal", "pkg", "mpkg", "jar", "prefpane", "mobileconfig",
+    "shortcut", "fileloc", "osax", "kext", "saver", "qlgenerator", "definition", "service",
+  ]
+  /// Apps that run what they open: terminals and script runners (a document one of them opens by default is a program).
+  public static let runners: Set<String> = [
+    "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
+    "org.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "org.python.pythonlauncher", "com.apple.scripteditor2",
+    "com.apple.automator", "com.apple.installer", "com.apple.shortcuts", "com.apple.shortcuts.droplet",
+  ]
+
+  /// An address taken apart: a file's only (nil for any other scheme, or one that doesn't parse).
+  public static func address(_ url: String) -> FinderAddress? {
+    guard let parsed = URL(string: url.trimmingCharacters(in: .whitespacesAndNewlines)), parsed.isFileURL, !parsed.path.isEmpty else { return nil }
+    return FinderAddress(ext: parsed.pathExtension.lowercased(), directory: parsed.hasDirectoryPath)
+  }
+
+  /// The walk up from the element under a point in Finder (AX.finderRefusal hands it the live reads; FinderRulesTests a tree): each
+  /// element's role and address, then its parent, until an address — to its window, the application, or an element with nothing
+  /// above it (`complete`); a failed read, or `maxSteps` run out, ends it incomplete.
+  public static func readPoint<Element>(from start: Element, maxSteps: Int = maxSteps, role: (Element) -> AXRead<String>,
+                                        url: (Element) -> AXRead<String>, parent: (Element) -> AXRead<Element>) -> FinderRead {
+    var read = FinderRead()
+    var here = start
+    for _ in 0..<maxSteps {
+      let r: String
+      switch role(here) {
+      case .value(let v): r = v
+      case .absent: r = ""
+      case .failed: return read
+      }
+      if r == windowRole || r == applicationRole {
+        read.complete = true
+        return read
+      }
+      switch url(here) {
+      case .value(let v) where !v.isEmpty:
+        read.url = v
+        read.complete = true
+        return read
+      case .value, .absent: break
+      case .failed: return read
+      }
+      if itemRoles.contains(r) { read.itemWithoutAddress = true }
+      switch parent(here) {
+      case .value(let up): here = up
+      case .absent:
+        read.complete = true
+        return read
+      case .failed: return read
+      }
+    }
+    return read
+  }
+
+  /// Why a double-click or a drop at the point is refused, from what the walk read and what `describe` (Launch Services, by the address
+  /// alone) says of the item there; `never` is the sealed policy's never list. Nil: no item there, a folder, or a document an app Claude
+  /// may use opens.
+  public static func refusal(_ read: FinderRead, describe: (FinderAddress) -> FinderOpening?, never: (String) -> String?) -> FinderRefusal? {
+    guard read.complete else { return .unreadable }
+    guard let url = read.url else { return read.itemWithoutAddress ? .unreadable : nil }
+    guard let address = address(url) else { return .unreadable }
+    // The extension alone first: it needs nothing from Launch Services.
+    if address.ext == "app" { return .app }
+    if programExtensions.contains(address.ext) { return .program }
+    // A folder with no extension is a folder: nothing to ask. One with an extension may be a package (an app, a script bundle).
+    if address.directory && address.ext.isEmpty { return nil }
+    guard let opening = describe(address) else { return .unreadable }
+    if opening.types.contains(where: appTypes.contains) { return .app }
+    if opening.types.contains(where: programTypes.contains) { return .program }
+    if address.directory && !opening.types.contains("com.apple.package") { return nil }   // "v1.2/": a folder with a dot in its name
+    // A file with no extension: an executable usually has none, and Terminal runs one.
+    if !address.directory && address.ext.isEmpty { return .program }
+    if let opener = opening.opener {
+      if runners.contains(opener) { return .program }
+      if never(opener) != nil { return .never }
+    }
+    return nil
+  }
+}

@@ -13,6 +13,8 @@
 //      browser, a point on a password manager — an extension's own page, a page of saved passwords, a password manager's control, or
 //      what couldn't be read there (AX.pageRefusal, HelperCore PageRules; the review's finding 15) — at a drag's drop, checked by
 //      owner only, no page is read (the press looked at both ends' pages; Accessibility there could answer through the drag's image);
+//      then, in Finder, the item a double-click or a drag's drop would open (AX.finderRefusal, HelperCore FinderRules: never an app,
+//      a program, a document a never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
 //      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
 //      Activity.swift): `owner_active`, with `e.data.owner` "pressing" or "active";
@@ -49,9 +51,10 @@ final class InputPoster: @unchecked Sendable {
   }
 
   /// Runs one action: `steps` (InputPlan), `points` the ones that must be the expected app's, `flags` the modifiers on presses.
-  /// `labelAt`: read the label under this point first (click). `context` and `policy` are what the server knew when it was asked.
+  /// `labelAt`: read the label under this point first (click). `opensAt`: the point where the action opens what is there — a double
+  /// click's, a drag's drop — checked in Finder (AX.finderRefusal). `context` and `policy` are what the server knew when it was asked.
   /// `owner`: the owner watch's monitor (the reading main's hold takes through `activity`).
-  func perform(steps: [InputStep], points: [CGPoint], flags: CGEventFlags, expect: ExpectedTarget, labelAt: CGPoint?,
+  func perform(steps: [InputStep], points: [CGPoint], flags: CGEventFlags, expect: ExpectedTarget, labelAt: CGPoint?, opensAt: CGPoint?,
                context: TargetContext, policy: Policy, owner: ActivityMonitor, reply: @escaping Reply) {
     lane.run({ [self] stopped in
       // 1. No grant, no event: nothing below runs.
@@ -68,6 +71,12 @@ final class InputPoster: @unchecked Sendable {
       if let (failure, data) = Targets.refusal(points: points, expect: expect, context: context, policy: policy, menu: AX.menuItemRefusal,
                                                page: page) {
         return reply(.failure(failure), data)
+      }
+      // 3b. In Finder, what a double-click or a drag's drop would open there: never an app, a program, a document a never-listed app
+      //     opens, nor an item it can't read (AX.finderRefusal, HelperCore FinderRules; the review's finding 14). The window list is
+      //     looked at again right before the first press (step 5).
+      if let at = opensAt, FinderRules.applies(expect.bundleId), let refused = AX.finderRefusal(at: at, pid: expect.pid, policy: policy) {
+        return reply(.failure(refused.failure), ["item": refused.rawValue])
       }
       // 4. The owner's own press, and their use of the Mac since main last looked.
       let buttons: [CGMouseButton] = [.left, .right, .center]

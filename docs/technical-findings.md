@@ -2379,6 +2379,30 @@ against the fake helper by `hold.test.ts`, `click.test.ts` and `menu.test.ts`, w
   that was never held — the owner idle for 2 s before the call — is not checked against what the owner did earlier, by design (plan
   §5.3 step 8) [E: code].
 
+**Finder opening what it shows, to verify live** (the review's finding 14; the same grant; checklist C7.3–C7.4; the rules are covered by
+HelperCore `FinderRulesTests` on fixture element trees and addresses, the wiring by `SourceRulesTests`, main's answers by `click.test.ts`
+against the fake helper — nothing posted, no file read):
+- whether Finder names each item's address (AXURL) on the item or an element above the one under the point, in its icon, list, column
+  and gallery views and its sidebar, as `FinderRules.readPoint` expects: a double-click on a scratch folder opens it in every view; a
+  view that names none refuses its double-clicks `FINDER_UNREADABLE` (failing closed) [I];
+- whether a folder's address ends in "/" (NSURL's directory form): FinderRules takes a file address with no extension that doesn't
+  for a possible executable and refuses it (`program`) [I];
+- a double-click on a scratch `.command` file or on an app in /Applications, and a drop of a scratch file onto an app's icon, are
+  refused `OPENS_ITEM` with nothing launched; a scratch PDF opens in Preview [E: FinderRulesTests, fake; I: live];
+- no prompt: the helper decides from the address alone — the extension, `UTType(filenameExtension:)` and its supertypes, and
+  `NSWorkspace.urlForApplication(toOpen:)` for that type (Opening.swift, which `SourceRulesTests` holds to touching no file) — so items
+  in ~/Desktop, ~/Documents or ~/Downloads raise no "access files" prompt for the helper [E: source scan; I: live];
+- left as it is, and said to the model in the instructions ("never open an app, a script, an installer or another program from
+  Finder…"): a single click on an app the owner put in Finder's sidebar or toolbar; File › Open and Open With, through the menu tool or
+  a context menu; ⌘O and ⌘↓ once keys exist; a document whose type Launch Services would tell from its contents rather than its
+  extension [I].
+
+**The review's finding 14, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 176 tests; `npm run helper:dev`;
+`npm run helper:probe -- --negative`): the rebuilt, signed dev helper — reading, in Finder, the item a double click or a drop would open —
+answered the negative probe as before: hello with the same features, `hitTest` (the Stop pill still `stopBar`), `activity` from the HID
+state, a stranger refused, a helper started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList`
+and `menuChoose` all `no_accessibility` [E]: the Finder read comes after the Accessibility preflight, so without the grant it never runs.
+
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
 the Screen Recording prompt names the helper and only the helper is listed (B1 — **failed on 2026-09-27 with the nested helper, N1; to run

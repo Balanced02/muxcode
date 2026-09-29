@@ -57,7 +57,9 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * inside a menu the target has open: the Apple menu, Services or Quick Actions, or an item the helper can't read), `password_manager`
  * (the review's finding 15: a point in a browser on a browser extension's own page, a page of saved passwords, a password manager's
  * control, or what the helper couldn't read there — `e.data.page` 'extension' | 'passwords' | 'manager' | 'unreadable'; also an item
- * named after a password manager in an open menu or the menu tool's path, 'manager'), `owner_active` (the
+ * named after a password manager in an open menu or the menu tool's path, 'manager'), `opens_item` (the review's finding 14: in Finder,
+ * a double-click or a drag's drop on an item that would open an app, run a program or open a document a never-listed app opens, or on an
+ * item the helper couldn't read — `e.data.item` 'app' | 'program' | 'never' | 'unreadable'; HelperCore FinderRules), `owner_active` (the
  * owner is holding a mouse button: `e.data.owner` 'pressing'; or moved the mouse or typed in the last 2 s, read right before the first
  * event: 'active'), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a
  * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed. An input refusal's `e.data` is
@@ -73,7 +75,7 @@ export type HelperErrorCode = 'bad_request' | 'unknown_method' | 'version' | 'bu
   | 'no_accessibility' | 'never_app' | 'not_found' | 'no_window' | 'covered' | 'secure_input' | 'password_field'
   | 'system_combo' | 'not_front' | 'stopped' | 'timeout' | 'internal'
   | 'stop_bar' | 'off_display' | 'stale' | 'muxcode' | 'owner_active'
-  | 'apple_menu' | 'services' | 'disabled' | 'menu_bar' | 'menu_unreadable' | 'password_manager';
+  | 'apple_menu' | 'services' | 'disabled' | 'menu_bar' | 'menu_unreadable' | 'password_manager' | 'opens_item';
 
 export interface HelloResult {
   protocol: number;

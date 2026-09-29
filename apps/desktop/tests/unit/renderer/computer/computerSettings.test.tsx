@@ -300,7 +300,7 @@ describe('app by app', () => {
     expect(row('com.apple.Terminal').textContent).not.toContain('Never');
     expect(row('com.apple.Safari').textContent).toContain('Stops at See by default · a rule or bypass can allow more');
     expect(within(row('com.apple.Safari')).getAllByLabelText('Only with a rule or bypass mode')).toHaveLength(2);
-    expect(row('com.apple.finder').textContent).toContain('Can read or write any file');
+    expect(row('com.apple.finder').textContent).toContain('Can read, write or open any file, apps included');
   });
 
   it('the Rule menu: Click takes effect now; Full acts as Click until this version can type; an unsigned app may only ask or be never', () => {

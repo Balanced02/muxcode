@@ -15,7 +15,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
   levelTooLow, outOfShot, scrolled, stopped,
@@ -813,6 +813,37 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(sent.windows).toHaveLength(64);
     expect(sent.windows[0]!.id).toBe(201);
     expect(sent.front).toEqual([201]);
+  });
+
+  it('in Finder a double-click or a drop that would open an app or run a program is refused, and so is one on an item the helper can’t read (the review’s finding 14)', async () => {
+    const FINDER = { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4110, category: null, signed: true, platform: true };
+    const world = (items: NonNullable<FakeWorld['finderItemsAt']>): FakeWorld => ({
+      ...WORLD, apps: [...APPS, FINDER], windows: [{ id: 210, bundleId: 'com.apple.finder', frame: PREVIEW_FRAME, displayId: 1, title: 'Applications' }, ...WINDOWS],
+      finderItemsAt: items,
+    });
+    const icon = globalOf(686, 491);
+    h.setWorld(world({ [`${icon.x},${icon.y}`]: 'app' }));
+    const s = await make();
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Finder', level: 'click', reason: 'To file the report.' }))).toMatch(/^Allowed: Finder/);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Finder' }))).toMatch(/^Screenshot \d+ of Finder/);
+    // A double click on an app's icon, a drop onto it: never, and nothing posted.
+    const opened = await s.call(c, 'double_click', { x: 686, y: 491 });
+    expect([textOf(opened), opened.isError]).toEqual([OPENS_ITEM, true]);
+    const dropped = await s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 });
+    expect([textOf(dropped), dropped.isError]).toEqual([OPENS_ITEM, true]);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(2).map((e) => e.detail)).toEqual(['OPENS_ITEM · drag (300, 300) → (686, 491)', 'OPENS_ITEM · double_click (686, 491)']);
+    // A single click only selects it: it goes.
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked (“Continue” )?in Finder/);
+    // An item the helper couldn't read: not done, in words of its own.
+    h.setWorld(world({ [`${icon.x},${icon.y}`]: 'unreadable' }));
+    const unread = await s.call(c, 'double_click', { x: 686, y: 491 });
+    expect([textOf(unread), unread.isError]).toEqual([FINDER_UNREADABLE, undefined]);
+    // A folder or a document there: it goes.
+    h.setWorld(world({}));
+    expect(textOf(await s.call(c, 'double_click', { x: 686, y: 491 }))).toMatch(/^Double-clicked (“Continue” )?in Finder/);
+    expect(posted().map((l) => l.m)).toEqual(['click', 'click']);
   });
 
   it('a helper that reads the action otherwise (bad_request) is said in plain words, nothing posted', async () => {

@@ -56,6 +56,7 @@ export interface FakeWorld {
   untrusted?: boolean; covered?: true | { bundleId: string; name?: string; pid?: number }; stale?: boolean;
   owner?: { active: boolean; mouseIdleMs?: number; keyIdleMs?: number; front?: { bundleId: string; name: string } | null };
   ownerButton?: boolean; ownerActiveAtPost?: boolean; changesMidAction?: boolean | { bundleId: string; name?: string; pid?: number }; patchChanges?: boolean; patchChangesAt?: { x: number; y: number }[]; elementLabels?: Record<string, string>; expectRejected?: boolean;
+  finderItemsAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable'>;
   focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
   // Phase C, menus
   menus?: Record<string, FakeMenu[]>;

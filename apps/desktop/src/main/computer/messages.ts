@@ -58,6 +58,15 @@ export const MENU_UNREADABLE =
  */
 export const PASSWORD_MANAGER =
   "Not done: that is a password manager's, a browser extension's own page or a page of saved passwords, which Claude never uses (the browser's password managers live there). Ask the user to do this part.";
+/**
+ * Phase C (the review's finding 14): in Finder, a double-click or a drop that would open an app, run a program (a script, an installer,
+ * a file with no extension) or open a document in an app Claude may never use (`opens_item`): never done, whatever lifted Finder to click.
+ */
+export const OPENS_ITEM =
+  "Not done: in Finder that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.";
+/** Phase C (finding 14): in Finder, what is at that point couldn't be read, so the helper couldn't tell what a double-click or a drop would open. */
+export const FINDER_UNREADABLE =
+  "Not done: MuxCode couldn't read the item at that point in Finder, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.";
 /** Phase C (finding 15): in a browser, what is at that point couldn't be read, so the helper couldn't rule out a password manager. */
 export const PAGE_UNREADABLE =
   "Not done: MuxCode couldn't read what is at that point in the browser, so it didn't act there (it checks first for password managers and extensions' pages). Take a new screenshot and try again, or ask the user.";

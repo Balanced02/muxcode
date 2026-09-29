@@ -259,8 +259,8 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertFalse(text.contains("underMenuBar = true"), "the walk lives in MenuRules.readPoint")
     XCTAssertTrue(text.contains("if pid == peerPid || pid == getpid() { return .success(nil) }"))
     XCTAssertTrue(text.contains("if Targets.owner(pid: pid, policy: policy).0.never != nil { return .success(nil) }"))
-    // Every read checks the preflight first: elementAt, focused, the menu item under a point, the page under a point.
-    XCTAssertEqual(text.components(separatedBy: "guard AXIsProcessTrusted() else").count - 1, 4)
+    // Every read checks the preflight first: elementAt, focused, the menu item under a point, the page under a point, Finder's item.
+    XCTAssertEqual(text.components(separatedBy: "guard AXIsProcessTrusted() else").count - 1, 5)
     // The page under a point in a browser (the review's finding 15): HelperCore's walk and rules, the same reads that tell a failed read
     // from nothing there, and another process's element there never-listed is a password manager's.
     XCTAssertTrue(text.contains("let walked = PageRules.readPoint("))
@@ -276,6 +276,34 @@ final class SourceRulesTests: XCTestCase {
     let targets = try file("MuxCodeComputerHelper/Targets.swift")
     XCTAssertTrue(targets.contains("owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem, page: page,"))
     XCTAssertTrue(targets.contains("if let kind = found.page { data[\"page\"] = kind.rawValue }"))
+  }
+
+  /// The review's finding 14: in Finder, the item a double-click or a drag's drop would open is read first (HelperCore's walk and
+  /// rules, the reads that tell a failed read from nothing there, only the expected app's element), after the targets and before the
+  /// owner and the events; Launch Services is asked about the address alone, and the file itself is never touched.
+  func testFinderItemsAreReadBeforeADoubleClickOrADrop() throws {
+    let ax = try file("MuxCodeComputerHelper/AX.swift")
+    XCTAssertTrue(ax.contains("let walked = FinderRules.readPoint("))
+    XCTAssertTrue(ax.contains("return FinderRules.refusal(walked, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })"))
+    XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return .unreadable }").count - 1, 2)
+    let input = try file("MuxCodeComputerHelper/Input.swift")
+    let targets = try XCTUnwrap(input.range(of: "if let (failure, data) = Targets.refusal("))
+    let finder = try XCTUnwrap(input.range(of: "if let at = opensAt, FinderRules.applies(expect.bundleId), let refused = AX.finderRefusal(at: at, pid: expect.pid, policy: policy) {"))
+    let owner = try XCTUnwrap(input.range(of: "let idle = owner.snapshot()"))
+    let post = try XCTUnwrap(input.range(of: "send: { step, release in post("))
+    XCTAssertLessThan(targets.lowerBound, finder.lowerBound)
+    XCTAssertLessThan(finder.lowerBound, owner.lowerBound)
+    XCTAssertLessThan(owner.lowerBound, post.lowerBound)
+    XCTAssertTrue(input.contains("return reply(.failure(refused.failure), [\"item\": refused.rawValue])"))
+    let server = try file("MuxCodeComputerHelper/Server.swift")
+    XCTAssertTrue(server.contains("$0.count == 2 ? $0.point : nil"))
+    XCTAssertTrue(server.contains("CGEventFlags(), $0.expect, nil, Optional($0.to))"))
+    let opening = try file("MuxCodeComputerHelper/Opening.swift")
+    for token in ["FileManager", "resourceValues", "contentsOf", "fileExists", "attributesOfItem", "Data(", "open(", "stat(", "fopen"] {
+      XCTAssertFalse(opening.contains(token), "Opening.swift reads the file itself: \(token)")
+    }
+    XCTAssertTrue(opening.contains("UTType(filenameExtension: address.ext"))
+    XCTAssertTrue(opening.contains("NSWorkspace.shared.urlForApplication(toOpen: type)"))
   }
 
   /// Every listing and every capture leaves out a process inside a never-listed app's bundle (security review CC-SEC-1), and `apps`

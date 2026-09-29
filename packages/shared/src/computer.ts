@@ -214,7 +214,7 @@ export const IDES: readonly string[] = [
   'com.sublimetext.4', 'com.panic.nova', 'com.google.android.studio',
 ];
 export const IDE_PREFIXES: readonly string[] = ['com.jetbrains.'];
-/** Finder: allowed, with "Can read or write any file". */
+/** Finder: allowed, with "Can read, write or open any file, apps included" (a double-click or a drop that opens an app or runs a program is refused: the review's finding 14). */
 export const FILES_WARNING_APPS: readonly string[] = ['com.apple.finder'];
 
 /**
@@ -791,6 +791,9 @@ export function computerNotice(resultText: string): string | undefined {
     return 'Not done: that was a password manager or a browser extension’s page, which Claude never uses';
   }
   if (m(/^Not done: MuxCode couldn't read what is at that point in the browser/)) return 'Not done: MuxCode couldn’t read that part of the browser';
+  // Finder opening what it shows (the review's finding 14).
+  if (m(/^Not done: in Finder that would open an app, run a program/)) return 'Not done: in Finder that would have opened an app or run a program';
+  if (m(/^Not done: MuxCode couldn't read the item at that point in Finder/)) return 'Not done: MuxCode couldn’t read that item in Finder';
   if ((x = m(/^Not done: (.+?) has no “(.+?)”\./))) return `Not done: ${x[1]} has no “${x[2]}”`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) is disabled/))) return `Not done: “${x[1]}” in ${x[2]} was greyed out`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) opens no submenu/))) return `Not done: “${x[1]}” in ${x[2]} opens no submenu`;

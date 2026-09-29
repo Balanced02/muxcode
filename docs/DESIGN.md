@@ -1573,7 +1573,7 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     helper "This computer helper can't click: it is older than MuxCode. Rebuild the dev helper, or run setup again."; open fuses "This MuxCode
     can't click: its Electron fuses aren't closed. A packaged MuxCode closes them." (no button for those two). View only shows none.
   - **Warnings**, one `warning-soft` box each, in main's words: "This is a finance/trading app: Claude could place trades or move money",
-    "Clicking in a terminal can run commands", "Can read or write any file", and "This app isn't signed by a developer: MuxCode can't tell it
+    "Clicking in a terminal can run commands", "Can read, write or open any file, apps included" (Finder), and "This app isn't signed by a developer: MuxCode can't tell it
     from an impostor." On `inset`, a lock and "**Blocked whatever you choose:** other apps · password fields · ⌘Q ⌘Tab ⌘Space · MuxCode itself".
   - **Allow viewing ↵** (primary; the label follows the level: Allow clicking / Allow full control) and **Deny esc** (inbox `a` / `d`); no ⇧A
     "always": an allow is exactly one of the request's grant suggestions. Right, `text-3`: "Screenshots of Preview go to Claude. While Claude
@@ -1640,7 +1640,7 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     Esc twice to stop needs Accessibility, which the helper doesn't have yet." With it: "Pressing Esc twice anywhere stops it too; a single Esc
     still reaches your app."
   - **App by app** ("An app not listed asks each session"): **App · See · Click · Type & keys · Rule**, 46-tall rows with a note ("Stops at Click
-    by default · a rule or bypass can allow more", "Can read or write any file", or the finance sentence in `warning-text`); cells a check where a
+    by default · a rule or bypass can allow more", "Can read, write or open any file, apps included", or the finance sentence in `warning-text`); cells a check where a
     rule allows without asking, a `text-4` lock above a default ceiling, else "asks"; a pill Select **Asks each session · View only · without
     asking · Click · without asking · Full · without asking · Never** (Click takes effect now; Full: "Clicks only, until this version can
     type"; an unsigned app may only ask or be never). Rows are the allow rules plus information rows for the apps a card treats differently (a browser,

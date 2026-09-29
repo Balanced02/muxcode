@@ -1,0 +1,145 @@
+// The review's finding 14 (docs/ARCHITECTURE.md §5.21): a double-click or a drop in Finder never opens an app, runs a program or opens a
+// document in a never-listed app, and an item the helper can't read there is not opened either. HelperCore's FinderRules on fixture
+// element trees and addresses, with Launch Services' answers given as fixtures. Pure: nothing here reads another app or a file.
+import XCTest
+@testable import HelperCore
+
+final class FinderRulesTests: XCTestCase {
+  /// An element of Finder as Accessibility would answer about it, each read on its own.
+  struct AXNode {
+    var role: AXRead<String>
+    var url: AXRead<String> = .absent
+    var parent: AXRead<Int> = .absent
+  }
+
+  let image = AXRead<String>.value("AXImage"), group = AXRead<String>.value("AXGroup"), row = AXRead<String>.value("AXRow")
+  let cell = AXRead<String>.value("AXCell"), outline = AXRead<String>.value("AXOutline"), scroll = AXRead<String>.value("AXScrollArea")
+  let button = AXRead<String>.value("AXButton"), toolbar = AXRead<String>.value("AXToolbar"), text = AXRead<String>.value("AXTextField")
+  let window = AXRead<String>.value(FinderRules.windowRole)
+
+  /// Launch Services as a fixture: by extension (a directory's and a file's the same), and the default app of each.
+  let registry: [String: FinderOpening] = [
+    "pdf": FinderOpening(types: ["com.adobe.pdf", "public.data", "public.item", "public.composite-content", "public.content"], opener: "com.apple.Preview"),
+    "txt": FinderOpening(types: ["public.plain-text", "public.text", "public.data", "public.item", "public.content"], opener: "com.apple.TextEdit"),
+    "rtfd": FinderOpening(types: ["com.apple.rtfd", "com.apple.package", "public.directory", "public.item"], opener: "com.apple.TextEdit"),
+    "2": FinderOpening(types: ["dyn.ah62d4rv4ge80s2", "public.directory", "public.item"], opener: nil),
+    "wflow": FinderOpening(types: ["com.example.flow", "com.apple.application-bundle", "com.apple.application", "public.item"], opener: nil),
+    "vault": FinderOpening(types: ["com.example.vault", "public.data", "public.item"], opener: "com.1password.1password"),
+    "ipynb": FinderOpening(types: ["org.jupyter.ipynb", "public.data"], opener: "org.python.PythonLauncher"),
+    "ps": FinderOpening(types: ["com.example.ps", "public.shell-script", "public.script", "public.executable"], opener: nil),
+  ]
+
+  func describe(_ address: FinderAddress) -> FinderOpening? {
+    address.ext.isEmpty ? FinderOpening(types: [], opener: nil) : registry[address.ext] ?? FinderOpening(types: ["dyn.x", "public.data"], opener: nil)
+  }
+
+  func never(_ bundleId: String) -> String? {
+    ["com.1password.1password": "passwordManager", "com.apple.scripteditor2": "scriptEditor"][bundleId.lowercased()]
+  }
+
+  func refusal(_ nodes: [AXNode], maxSteps: Int = FinderRules.maxSteps, describe: ((FinderAddress) -> FinderOpening?)? = nil) -> FinderRefusal? {
+    let read = FinderRules.readPoint(from: 0, maxSteps: maxSteps, role: { nodes[$0].role }, url: { nodes[$0].url }, parent: { nodes[$0].parent })
+    return FinderRules.refusal(read, describe: describe ?? self.describe, never: never)
+  }
+
+  /// An icon in icon view: its image, inside the item that names its address, inside the list, the scroll area, the window.
+  func icon(_ url: String) -> [AXNode] {
+    [AXNode(role: image, parent: .value(1)), AXNode(role: group, url: .value(url), parent: .value(2)),
+     AXNode(role: .value("AXList"), parent: .value(3)), AXNode(role: scroll, parent: .value(4)), AXNode(role: window)]
+  }
+
+  func testOnlyFinder() {
+    XCTAssertTrue(FinderRules.applies("com.apple.finder"))
+    XCTAssertTrue(FinderRules.applies("com.apple.Finder"))
+    XCTAssertFalse(FinderRules.applies("com.apple.Preview"))
+    XCTAssertFalse(FinderRules.applies("com.apple.finder.Open-iCloudDrive"))
+  }
+
+  func testAnAppIsNeverOpened() {
+    for url in ["file:///Applications/Tempo.app/", "file:///Users/alex/Desktop/Harbor%20Tool.app/", "file:///Applications/Utilities/Terminal.APP/",
+                "file:///Users/alex/Downloads/Sync.app"] {
+      XCTAssertEqual(refusal(icon(url)), .app, url)
+    }
+    // An applet or an Automator app by its type, whatever its extension.
+    XCTAssertEqual(refusal(icon("file:///Users/alex/Tools/Flow.wflow/")), .app)
+  }
+
+  func testAProgramIsNeverRun() {
+    for url in ["file:///Users/alex/bin/deploy.command", "file:///Users/alex/Harbor/run.sh", "file:///Users/alex/Harbor/build.py",
+                "file:///Users/alex/Library/Scripts/Tidy.scpt", "file:///Users/alex/Library/Scripts/Tidy.scptd/", "file:///Users/alex/Flows/Rename.workflow/",
+                "file:///Users/alex/Downloads/Setup.pkg", "file:///Users/alex/Downloads/Profile.mobileconfig", "file:///Users/alex/Home.terminal",
+                "file:///Users/alex/Downloads/tool.jar", "file:///Users/alex/Desktop/Where.fileloc"] {
+      XCTAssertEqual(refusal(icon(url)), .program, url)
+    }
+    // A file with no extension may be an executable (Terminal runs one); a type that is a script, whatever its extension.
+    XCTAssertEqual(refusal(icon("file:///Users/alex/bin/deploy")), .program)
+    XCTAssertEqual(refusal(icon("file:///Users/alex/bin/tidy.ps")), .program)
+    // A document a script runner opens by default.
+    XCTAssertEqual(refusal(icon("file:///Users/alex/Notes/plan.ipynb")), .program)
+  }
+
+  func testADocumentANeverListedAppOpensIsNotOpened() {
+    XCTAssertEqual(refusal(icon("file:///Users/alex/Documents/Logins.vault")), .never)
+  }
+
+  func testFoldersAndDocumentsGo() {
+    for url in ["file:///Users/alex/Documents/Harbor/", "file:///Users/alex/Documents/v1.2/", "file:///", "file:///Volumes/Scratch/",
+                "file:///Users/alex/Documents/Report.pdf", "file:///Users/alex/Documents/notes.txt", "file:///Users/alex/Documents/Letter.rtfd/",
+                "file:///Users/alex/Documents/data.unknownext"] {
+      XCTAssertNil(refusal(icon(url)), url)
+    }
+    // A list view's row names the address on the row; the cell and its text under it have none.
+    let listRow = [AXNode(role: text, parent: .value(1)), AXNode(role: cell, parent: .value(2)),
+                   AXNode(role: row, url: .value("file:///Users/alex/Documents/Harbor/"), parent: .value(3)), AXNode(role: outline, parent: .value(4)),
+                   AXNode(role: window)]
+    XCTAssertNil(refusal(listRow))
+    var appRow = listRow
+    appRow[2].url = .value("file:///Applications/Tempo.app/")
+    XCTAssertEqual(refusal(appRow), .app)
+  }
+
+  func testNoItemThereGoes() {
+    // The toolbar, the window's own background: nothing is opened there.
+    XCTAssertNil(refusal([AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]))
+    XCTAssertNil(refusal([AXNode(role: scroll, parent: .value(1)), AXNode(role: window)]))
+    XCTAssertNil(refusal([AXNode(role: group)]))   // nothing above it, no item on the way
+  }
+
+  func testWhatCantBeReadIsNotOpened() {
+    // An icon, a row, the list they are in, with no address anywhere up to the window.
+    XCTAssertEqual(refusal([AXNode(role: image, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: window)]), .unreadable)
+    XCTAssertEqual(refusal([AXNode(role: text, parent: .value(1)), AXNode(role: cell, parent: .value(2)), AXNode(role: row, parent: .value(3)),
+                            AXNode(role: outline, parent: .value(4)), AXNode(role: window)]), .unreadable)
+    // A read that failed on the way up is never "nothing there".
+    var failedRole = icon("file:///Users/alex/Documents/Harbor/")
+    failedRole[0].role = .failed
+    XCTAssertEqual(refusal(failedRole), .unreadable)
+    var failedURL = icon("file:///Users/alex/Documents/Harbor/")
+    failedURL[1].url = .failed
+    XCTAssertEqual(refusal(failedURL), .unreadable)
+    var failedParent = [AXNode(role: button, parent: .failed)]
+    XCTAssertEqual(refusal(failedParent), .unreadable)
+    failedParent[0].parent = .value(0)   // a loop runs out of steps
+    XCTAssertEqual(refusal(failedParent, maxSteps: 4), .unreadable)
+    // An address that isn't a file's; Launch Services with no answer.
+    XCTAssertEqual(refusal(icon("smb://nas.local/Harbor/")), .unreadable)
+    XCTAssertEqual(refusal(icon("not a url")), .unreadable)
+    XCTAssertEqual(refusal(icon("file:///Users/alex/Documents/Report.pdf"), describe: { _ in nil }), .unreadable)
+  }
+
+  func testAddresses() {
+    XCTAssertEqual(FinderRules.address("file:///Users/alex/Documents/Harbor/"), FinderAddress(ext: "", directory: true))
+    XCTAssertEqual(FinderRules.address("file:///Users/alex/Tempo.APP/"), FinderAddress(ext: "app", directory: true))
+    XCTAssertEqual(FinderRules.address("file:///Users/alex/My%20Report.PDF"), FinderAddress(ext: "pdf", directory: false))
+    XCTAssertEqual(FinderRules.address("file:///Users/alex/bin/deploy"), FinderAddress(ext: "", directory: false))
+    XCTAssertNil(FinderRules.address("https://example.com/Tempo.app"))
+    XCTAssertNil(FinderRules.address(""))
+  }
+
+  /// The wire's code and each refusal's `e.data.item` (wire.ts; main answers OPENS_ITEM or FINDER_UNREADABLE).
+  func testTheRefusals() {
+    XCTAssertEqual(HelperErrorCode.opensItem.rawValue, "opens_item")
+    XCTAssertEqual([FinderRefusal.app, .program, .never, .unreadable].map(\.rawValue), ["app", "program", "never", "unreadable"])
+    for refusal in [FinderRefusal.app, .program, .never, .unreadable] { XCTAssertEqual(refusal.failure.code, .opensItem) }
+  }
+}

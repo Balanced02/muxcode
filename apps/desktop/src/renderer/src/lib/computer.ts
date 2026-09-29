@@ -81,7 +81,7 @@ export const NEVER_LABEL: Readonly<Record<NeverReason, string>> = {
 export const WARNING_TEXT: Readonly<Record<AppWarning, string>> = {
   finance: 'This is a finance/trading app: Claude could place trades or move money',
   shell: 'Clicking in a terminal can run commands',
-  files: 'Can read or write any file',
+  files: 'Can read, write or open any file, apps included',
 };
 
 export const UNSIGNED_TEXT = 'This app isn’t signed by a developer: MuxCode can’t tell it from an impostor.';

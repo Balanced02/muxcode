@@ -52,6 +52,8 @@
 //   and each change of active, polled every 100 ms)   ownerButton true (the owner holds a mouse button: input is `owner_active`,
 //   e.data.owner 'pressing')   ownerActiveAtPost true (the owner moved the mouse or typed after main's hold last read `activity`, which
 //   still reads idle: input is `owner_active`, e.data.owner 'active' — the helper's own reading right before its first event)
+//   finderItemsAt {"x,y": 'app' | 'program' | 'never' | 'unreadable'} (in Finder, the item a double click or a drag's drop at that exact
+//   global point would open: `opens_item` with e.data.item, nothing posted — HelperCore FinderRules, the review's finding 14)
 //   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)   patchChangesAt [{x, y}] (only a
 //   patch whose square holds one of these global points hashes differently each time: the content there changed, as a scrolled list)
 //   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
@@ -756,6 +758,14 @@ function answer(socket, state, frame) {
       if (refusal) {
         const [code, message, data] = refusal;
         return socket.write(encode({ id, ok: false, e: { code, message, ...(data ? { data } : {}) } }));
+      }
+      // HelperCore FinderRules (the review's finding 14): in Finder, the item a double click or a drag's drop would open.
+      const opensAt = m === 'drag' ? p.to : m === 'click' && Number(p.count ?? 1) === 2 ? p : null;
+      const item = opensAt && lower(p.expect.bundleId) === 'com.apple.finder' && w.finderItemsAt ? w.finderItemsAt[`${opensAt.x},${opensAt.y}`] : undefined;
+      if (item) {
+        const message = item === 'unreadable' ? 'What is at that point in Finder could not be read, so the helper won\'t open it.'
+          : `That would open ${item === 'app' ? 'an application' : item === 'program' ? 'a program' : 'the item in a never-listed app'} from Finder: never done.`;
+        return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item } } }));
       }
       const posted = m === 'drag' ? { from: p.from, to: p.to }
         : m === 'scroll' ? { at: { x: p.x, y: p.y }, dx: Number(p.dx) || 0, dy: Number(p.dy) || 0 }

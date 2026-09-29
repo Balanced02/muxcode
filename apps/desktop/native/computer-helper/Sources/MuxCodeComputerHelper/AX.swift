@@ -14,6 +14,9 @@
 //              its parents up to its window, each web area's address (AXURL: the page's, never what is typed in it) and, outside any
 //              web area, the first few elements' titles and descriptions — PageRules refuses a browser extension's own page, a page of
 //              saved passwords, a password manager's control, and what it can't read (the review's finding 15).
+//   the item under a point in Finder, before a double-click or a drag's drop there (Input.swift): the element, its parents up to its
+//              window, and the first address among them (AXURL: the item's file) — FinderRules refuses an app, a program, a document a
+//              never-listed app opens, and an item it can't read (the review's finding 14).
 // They need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
 // unresponsive app is given half a second (the messaging timeout), and the reads run on their own queue, never the server's.
 
@@ -114,6 +117,26 @@ enum AX {
       description: { readString($0, kAXDescriptionAttribute) },
       parent: { readElement($0, kAXParentAttribute) })
     return PageRules.refusal(walked)
+  }
+
+  /// A double-click or a drag's drop in Finder (Input.swift; the review's finding 14): the element under the point, then its parents up
+  /// to its window, for the first address (AXURL: the item's); FinderRules.readPoint walks, FinderRules.refusal decides, with Launch
+  /// Services' word on that address alone (Opening.describe: never the file). Another process's element there, nothing readable, or a
+  /// read that failed on the way up is refused (failing closed).
+  static func finderRefusal(at point: CGPoint, pid: pid_t, policy: Policy) -> FinderRefusal? {
+    guard AXIsProcessTrusted() else { return .unreadable }
+    var found: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(systemWide(), Float(point.x), Float(point.y), &found) == .success, let start = found,
+          self.pid(of: start) == pid else { return .unreadable }
+    let walked = FinderRules.readPoint(
+      from: start,
+      role: { element in
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
+        return readString(element, kAXRoleAttribute)
+      },
+      url: { read($0, kAXURLAttribute) { ($0 as? URL)?.absoluteString ?? ($0 as? String) } },
+      parent: { readElement($0, kAXParentAttribute) })
+    return FinderRules.refusal(walked, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
   }
 
   /// `elementAt`: `{pid, role, subrole?, label?}`, or nil.
