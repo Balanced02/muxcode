@@ -5163,7 +5163,8 @@ Security › Screen & System Audio Recording, Accessibility or Input Monitoring,
 - `.accessory` activation policy, no windows. One controller: a second verified connection's first request is answered `busy`, then
   closed. Thirty seconds with no controller and the helper removes its socket and exits. Every 2 s it checks that its socket path is
   still its own socket and binds it again if not (a removed file, a squatter). On a controller's disconnect it releases what it holds —
-  nothing in Phase A (the dead-man switch later phases fill in). SIGTERM removes the socket and exits.
+  nothing in Phase A (the dead-man switch later phases fill in). SIGTERM removes the socket and exits (from Phase C, once an action in
+  flight has let go of what it holds).
 
 **The channel and mutual authentication.** The per-user temp dir is the user's own and 0700; the helper makes its subdirectory 0700
 and the socket 0600, replacing a stale socket file. Both sides identify the other by **audit token, not pid**.
@@ -5382,7 +5383,11 @@ nothing here runs until main asks.
   `to`; it answers the refusal with `partial` and `dragReturned` (still stoppable on the way back: a stop releases where it is).
 - **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
   holds, with a tagged release; the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
-  pings every 2 s).
+  pings every 2 s). **The helper's exit** — `quit`, SIGTERM (main's restart of an unhealthy helper) and the idle exit — cancels the input
+  and a menu choice the same way and waits for them to let go, at most 0.6 s (`Server.exitDrainSeconds`: a drag's button is released
+  within one pause, 80 ms at most), before the process ends (HelperCore `ActionLane`, the review's finding 21); only a SIGKILL can still
+  end it with a button down (a helper launched after one reads the button state before it acts: `owner_active` while one reads down,
+  if a posted press shows there — TF 5.17 "to verify live").
 - **`hitTest {x, y}`** (no grant) answers `HelperHit` (`kind: 'window' | 'none' | 'stopBar' | 'offDisplay'`, the window's id, pid, bundle id,
   name, frame and layer, `muxcode`, `never`) by the same rules. **`elementAt {x, y, expect?}`** and **`focused`** read Accessibility
   (AX.swift, the only file that does; its own queue, a 0.5 s messaging timeout): role, subrole and a label — title, else description,
@@ -7923,3 +7928,13 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   nothing above it, the menu bar without its item, a loop, the steps running out; the read errors), `SourceRulesTests`;
   `menu.test.ts`; each rule broken on purpose, a test failed. How a real context menu's root answers AXParent is TF 5.17 C-e's "to
   verify live" (checklist C4.8).
+- **The helper's exit lets go of a held button first** (the review's finding 21): `quit`, SIGTERM and the idle exit called `exit(0)`
+  straight away, while a drag or a click posted on the input's own queue — so a quit landing inside one (MuxCode quitting, Settings'
+  Restart or Remove, the relaunch of an unhealthy helper, even main's `stop` then `quit`, since `stop` answers before the release is
+  posted) ended the process with the left button down, and the owner's next move became a drag. Now the input and the menu choices run
+  on HelperCore's `ActionLane`, and the exit cancels both and waits for them, at most 0.6 s, before it removes the socket and exits;
+  main needs no change (every orderly way out goes through the helper's exit). Tests: Swift `ActionLaneTests` (a drag cut short by the
+  drain releases its button before the drain returns — `InputRun` over the real drag plan, its real pauses, nothing posted; a queued
+  action cancelled before it starts; the wait bounded), `SourceRulesTests` (the exit drains before `exit(0)`, every way out goes through
+  it, the lanes are HelperCore's); each rule broken on purpose, a test failed. A SIGKILL still can't be answered from inside: TF 5.17's
+  `kill -9` check (checklist C3).

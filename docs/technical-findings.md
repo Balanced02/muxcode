@@ -2242,6 +2242,10 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
 - the patch's hash stable on an unchanged screen and changed by a moved window — whether ScreenCaptureKit's pixels repeat bit for bit [I];
 - `kill -9` of the helper during a held click or a drag: no button left down, main's `HELPER_RESTARTED`, nothing replayed, and the row
   reads "Not done: the computer helper restarted" (C3);
+- an orderly exit during a drag (the review's finding 21): Settings' Restart of the helper, or quitting MuxCode, while Claude drags a
+  scratch file — the helper's exit stops the drag and posts its tagged release before it ends (`ActionLane.cancelAndDrain`, at most
+  0.6 s) [E: ActionLaneTests, no event posted]; that the release reaches the target (no file left following the pointer), and whether
+  the relaunched helper then reads the button up [I] (checklist C3.3);
 - the release helper with the packaged, fuse-closed MuxCode: `status.fuses` `closed`, input accepted (and refused with the dev Electron);
 - the pointer's window (C-a) at Accessibility's largest pointer size and while "shake to locate" enlarges it: whether it stays within
   `Targeting.maxPointerSide` (256 pt a side) — a bigger one covers the point, and a click there is refused until it shrinks — and that

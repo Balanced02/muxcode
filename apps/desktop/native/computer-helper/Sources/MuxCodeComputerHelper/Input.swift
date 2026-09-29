@@ -19,7 +19,8 @@
 //      went; a drop refused is taken back — dragged back to where the drag started and released there (InputPlan.dragBack), never
 //      released onto what came over the drop point — and answers its refusal with `partial` and `dragReturned`.
 // `cancel` (the `stop` method, the controller's disconnect, the dead-man switch) stops an action between two events and releases any
-// button it holds, with a tagged release where the pointer is; the action answers `stopped`.
+// button it holds, with a tagged release where the pointer is; the action answers `stopped`. `cancelAndDrain` (the helper's exit:
+// `quit`, SIGTERM, the idle exit) also waits, bounded, until it has let go (HelperCore ActionLane; the review's finding 21).
 
 import ApplicationServices
 import CoreGraphics
@@ -30,22 +31,18 @@ import os
 final class InputPoster: @unchecked Sendable {
   typealias Reply = @Sendable (Result<[String: Any], HelperFailure>, [String: Any]?) -> Void
 
-  private let queue = DispatchQueue(label: "app.muxcode.computer.input")
-  private let lock = NSLock()
-  private var generation = 0
+  private let lane = ActionLane(label: "app.muxcode.computer.input")
   private let log = Logger(subsystem: "app.muxcode.computer", category: "input")
-
-  private var currentGeneration: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return generation
-  }
 
   /// Stops the action in flight (between two events) and any queued behind it; each answers `stopped`.
   func cancel() {
-    lock.lock()
-    generation += 1
-    lock.unlock()
+    lane.cancel()
+  }
+
+  /// Stops them, and waits at most `timeout` seconds for the action in flight to let go of what it holds (the helper's exit).
+  @discardableResult
+  func cancelAndDrain(timeout: Double) -> Bool {
+    lane.cancelAndDrain(timeout: timeout)
   }
 
   /// Runs one action: `steps` (InputPlan), `points` the ones that must be the expected app's, `flags` the modifiers on presses.
@@ -53,9 +50,7 @@ final class InputPoster: @unchecked Sendable {
   /// `owner`: the owner watch's monitor (the reading main's hold takes through `activity`).
   func perform(steps: [InputStep], points: [CGPoint], flags: CGEventFlags, expect: ExpectedTarget, labelAt: CGPoint?,
                context: TargetContext, policy: Policy, owner: ActivityMonitor, reply: @escaping Reply) {
-    let asked = currentGeneration
-    queue.async { [self] in
-      guard currentGeneration == asked else { return reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil) }
+    lane.run({ [self] stopped in
       // 1. No grant, no event: nothing below runs.
       guard AXIsProcessTrusted() && CGPreflightPostEventAccess() else {
         return reply(.failure(HelperFailure(.noAccessibility, noAccessibilityMessage)), nil)
@@ -82,7 +77,7 @@ final class InputPoster: @unchecked Sendable {
       let source = CGEventSource(stateID: .privateState)
       source?.userData = InputEvents.tag
       let run = InputRun.run(
-        steps: steps, points: points, stopped: { currentGeneration != asked },
+        steps: steps, points: points, stopped: stopped,
         check: { check in
           Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
                           policy: policy, menu: AX.menuItemRefusal, dragImagesOf: check.drop ? expect.pid : nil)
@@ -101,7 +96,7 @@ final class InputPoster: @unchecked Sendable {
         if let label { result["label"] = label }
         reply(.success(result), nil)
       }
-    }
+    }, cancelled: { reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil) })
   }
 
   private func post(_ step: InputStep, flags: CGEventFlags, source: CGEventSource?) {

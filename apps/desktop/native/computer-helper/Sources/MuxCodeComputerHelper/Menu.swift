@@ -126,31 +126,25 @@ private final class MenuReader {
 final class MenuActor: @unchecked Sendable {
   typealias Reply = @Sendable (Result<[String: Any], HelperFailure>, [String: Any]?) -> Void
 
-  private let queue = DispatchQueue(label: "app.muxcode.computer.menu")
-  private let lock = NSLock()
-  private var generation = 0
+  private let lane = ActionLane(label: "app.muxcode.computer.menu")
   private let log = Logger(subsystem: "app.muxcode.computer", category: "menu")
-
-  private var currentGeneration: Int {
-    lock.lock()
-    defer { lock.unlock() }
-    return generation
-  }
 
   /// Stops the method in flight (between two steps) and any queued behind it; each answers `stopped`.
   func cancel() {
-    lock.lock()
-    generation += 1
-    lock.unlock()
+    lane.cancel()
+  }
+
+  /// Stops them, and waits at most `timeout` seconds for the method in flight to end (closing what it opened): the helper's exit.
+  @discardableResult
+  func cancelAndDrain(timeout: Double) -> Bool {
+    lane.cancelAndDrain(timeout: timeout)
   }
 
   func perform(_ p: MenuParams, context: TargetContext, policy: Policy, reply: @escaping Reply) {
-    let asked = currentGeneration
-    queue.async { [self] in
-      guard currentGeneration == asked else { return reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil) }
-      let (result, data) = run(p, context: context, policy: policy, stopped: { [self] in currentGeneration != asked })
+    lane.run({ [self] stopped in
+      let (result, data) = run(p, context: context, policy: policy, stopped: stopped)
       reply(result, data)
-    }
+    }, cancelled: { reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil) })
   }
 
   private func run(_ p: MenuParams, context: TargetContext, policy: Policy, stopped: @escaping () -> Bool)

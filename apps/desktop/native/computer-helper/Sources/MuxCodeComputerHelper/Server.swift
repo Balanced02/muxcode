@@ -8,7 +8,8 @@
 // action in flight is stopped between two events and any button it holds is released, a menu choice between two of its steps; the
 // owner watch and its mouse tap, the window watch, the Esc watch, the tcc poll and the overlay list go. The same happens to the input
 // and the owner watch when the controller sends nothing for 6 s (main pings every 2 s): a MuxCode that hangs never leaves a button held
-// down.
+// down. The helper's exit — `quit`, SIGTERM, the idle exit — stops an action in flight the same way and waits, bounded, until it has let
+// go before the process ends.
 //
 // Every method passes the gate first (Handshake.swift: hello first; a helper that is not its own responsible process, or that sits
 // inside another app's bundle, refuses all but hello and quit; an Accessibility method is `no_accessibility` without the grant; a dev
@@ -579,8 +580,19 @@ final class Server: @unchecked Sendable {
     idleTimer = timer
   }
 
-  /// Removes the socket if it is still ours, then exits. Called on `queue`.
+  /// How long the exit waits for an action it stopped to let go of what it holds — a drag's button: the rest of one pause (at most
+  /// 80 ms), then the tagged release — and for a menu choice to close what it opened (one read: at most the 0.5 s messaging timeout).
+  static let exitDrainSeconds = 0.6
+
+  /// Stops an action or a menu choice in flight and waits, bounded, until it has let go (a drag cut short by `quit`, SIGTERM or the
+  /// idle exit still releases its button: the review's finding 21), then removes the socket if it is still ours, and exits. Called on
+  /// `queue`, never on an action's own.
   func exitCleanly() -> Never {
+    input.cancel()
+    menus.cancel()
+    let deadline = ProcessInfo.processInfo.systemUptime + Self.exitDrainSeconds
+    input.cancelAndDrain(timeout: deadline - ProcessInfo.processInfo.systemUptime)
+    menus.cancelAndDrain(timeout: deadline - ProcessInfo.processInfo.systemUptime)
     var st = stat()
     if stat(socketPath, &st) == 0 && st.st_ino == listenInode { unlink(socketPath) }
     exit(0)

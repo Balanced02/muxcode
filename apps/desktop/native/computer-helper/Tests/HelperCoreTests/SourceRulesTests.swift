@@ -332,10 +332,10 @@ final class SourceRulesTests: XCTestCase {
     let targets = try file("MuxCodeComputerHelper/Targets.swift")
     XCTAssertTrue(targets.contains("owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem,"))
     XCTAssertTrue(targets.contains("clock: { ProcessInfo.processInfo.systemUptime }, dragImagesOf: dragImagesOf) else { return nil }"))
-    // The server hands it the two methods, and a stop, a disconnect and the dead-man switch cancel it.
+    // The server hands it the two methods, and a stop, a disconnect, the dead-man switch and the exit cancel it.
     let server = try file("MuxCodeComputerHelper/Server.swift")
     XCTAssertTrue(server.contains("menus.perform(menu, context: targetContext(connection), policy: policy) { result, data in"))
-    XCTAssertEqual(server.components(separatedBy: "menus.cancel()").count - 1, 3)
+    XCTAssertEqual(server.components(separatedBy: "menus.cancel()").count - 1, 4)
   }
 
   /// The dead-man switch: a disconnect, a `stop`, or 6 s without a request stop the input and the owner watch.
@@ -360,8 +360,39 @@ final class SourceRulesTests: XCTestCase {
     // A stopped action lets go of the button it holds (HelperCore InputRun, which InputRunTests drive), as the helper's own release:
     // no modifiers.
     let input = try file("MuxCodeComputerHelper/Input.swift")
-    XCTAssertTrue(input.contains("steps: steps, points: points, stopped: { currentGeneration != asked },"))
+    XCTAssertTrue(input.contains("steps: steps, points: points, stopped: stopped,"))
+    XCTAssertTrue(input.contains("lane.run({ [self] stopped in"))
+    XCTAssertTrue(try file("MuxCodeComputerHelper/Menu.swift").contains("let (result, data) = run(p, context: context, policy: policy, stopped: stopped)"))
     XCTAssertTrue(input.contains("send: { step, release in post(step, flags: release ? [] : flags, source: source) },"))
     XCTAssertTrue(try file("HelperCore/InputRun.swift").contains("if let held { send(.up(held.button, held.at, clickState: 1), true) }"))
+  }
+
+  /// The review's finding 21: the helper's exit — `quit`, SIGTERM (through the server's queue), the idle exit — stops the input and a
+  /// menu choice and waits, bounded, for them to let go (HelperCore ActionLane, which ActionLaneTests drive) before `exit(0)`.
+  func testTheExitLetsGoOfAHeldButtonFirst() throws {
+    let server = try file("MuxCodeComputerHelper/Server.swift")
+    let exitFunction = try XCTUnwrap(server.range(of: "func exitCleanly() -> Never {"))
+    let body = String(server[exitFunction.lowerBound...].prefix(700))
+    let drainInput = try XCTUnwrap(body.range(of: "input.cancelAndDrain(timeout: deadline - ProcessInfo.processInfo.systemUptime)"))
+    let drainMenus = try XCTUnwrap(body.range(of: "menus.cancelAndDrain(timeout: deadline - ProcessInfo.processInfo.systemUptime)"))
+    let exitCall = try XCTUnwrap(body.range(of: "exit(0)"))
+    XCTAssertLessThan(drainInput.lowerBound, exitCall.lowerBound)
+    XCTAssertLessThan(drainMenus.lowerBound, exitCall.lowerBound)
+    XCTAssertTrue(server.contains("static let exitDrainSeconds = 0.6"))
+    // Every way out goes through it: quit, the idle exit, SIGTERM; nothing else in the helper exits.
+    XCTAssertTrue(server.contains("case \"quit\":\n        connection.send(okResponse(id: request.id))\n        self.exitCleanly()"))
+    XCTAssertTrue(server.contains("func exitFromSignal() {\n    queue.async { self.exitCleanly() }"))
+    XCTAssertTrue(try file("MuxCodeComputerHelper/main.swift").contains("terminate.setEventHandler { server.exitFromSignal() }"))
+    for (path, text) in try sources() where path.hasPrefix("MuxCodeComputerHelper/") {
+      let exits = code(text).components(separatedBy: "exit(0)").count - 1
+      XCTAssertEqual(exits, path == "MuxCodeComputerHelper/Server.swift" ? 1 : 0, path)
+    }
+    // The lanes are HelperCore's: the input and the menus keep no queue or generation of their own.
+    for path in ["MuxCodeComputerHelper/Input.swift", "MuxCodeComputerHelper/Menu.swift"] {
+      let text = try file(path)
+      XCTAssertTrue(text.contains("private let lane = ActionLane(label: "), path)
+      XCTAssertFalse(text.contains("generation"), path)
+      XCTAssertTrue(text.contains("func cancelAndDrain(timeout: Double) -> Bool {\n    lane.cancelAndDrain(timeout: timeout)"), path)
+    }
   }
 }
