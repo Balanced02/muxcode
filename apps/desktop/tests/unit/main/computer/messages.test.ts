@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { computerNotice } from '@shared/computer';
 import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
+import { BROWSER_INSTRUCTIONS, browserToolList } from '../../../../src/main/browser/browserTools';
+import { MCP_TEXT_MAX } from '../../../../src/main/browser/mcpServer';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DISPLAY_CORNER, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, opensItem, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
@@ -94,17 +96,39 @@ describe('the input tools and their arguments', () => {
     // Finder opens what it shows (the review's finding 14): the helper refuses a double-click or a drop on an app or a program, and the
     // model is told plainly not to open one any other way (File › Open, Open With) — the helper can't tell those apart.
     // The final review's re-check: another file manager opens what it shows too, and is read the same way.
-    expect(COMPUTER_INSTRUCTIONS).toContain('Never open an app, a script, an installer or another program from Finder or another file manager (ForkLift, Path Finder, Commander One…) — by double-clicking it, by dropping a file onto an app, or with File › Open or Open With —, and never open a file in an app you may not use: ask the user.');
-    expect(COMPUTER_INSTRUCTIONS).toContain('A double-click or a drop in a file manager that would is refused; opening folders and documents works as usual.');
-    // The final review: an internet location file opens the address inside with whatever app its scheme names; the helper refuses one
-    // as a program, and the model is told what it is.
-    expect(COMPUTER_INSTRUCTIONS).toContain('An internet location or bookmark file (.webloc, .inetloc, .url) counts as a program: it opens whatever address it holds, in whatever app that address names.');
-    // The final review: the helper judges an item by its own name and can't tell a link from what it points to without reading the
-    // file (which a folder's privacy prompt guards); the model is told what an alias or a link is.
-    expect(COMPUTER_INSTRUCTIONS).toContain('An alias or a symbolic link (Finder draws a small arrow on its icon) opens what it points to, whatever its name says: never double-click one or drop anything onto one.');
+    expect(COMPUTER_INSTRUCTIONS).toContain('Never open an app, a script, an installer or another program from Finder or another file manager — by double-clicking it, by dropping a file onto an app, or with File › Open or Open With —, and never open a file in an app you may not use: ask the user (double_click and drag say more).');
+    // What only a double-click or a drop in a file manager needs is said in those two tools' descriptions (the final review's
+    // re-check: the instructions had grown past the CLI's cut, below).
+    for (const name of ['double_click', 'drag']) {
+      const text = tools[name]!.description;
+      expect(text).toContain('In Finder or another file manager (ForkLift, Path Finder, Commander One…) a double-click or a drop that would open an app or run a program is refused; opening folders and documents works as usual.');
+      // The final review: an internet location file opens the address inside with whatever app its scheme names; the helper refuses one
+      // as a program, and the model is told what it is.
+      expect(text).toContain('An internet location or bookmark file (.webloc, .inetloc, .url) counts as a program: it opens whatever address it holds, in whatever app that address names.');
+      // The final review: the helper judges an item by its own name and can't tell a link from what it points to without reading the
+      // file (which a folder's privacy prompt guards); the model is told what an alias or a link is.
+      expect(text).toContain('An alias or a symbolic link (Finder draws a small arrow on its icon) opens what it points to, whatever its name says: never double-click one or drop anything onto one.');
+    }
     expect(opensItem('Finder')).toBe("Not done: in Finder that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
     expect(itemUnreadable('Finder')).toBe("Not done: MuxCode couldn't read the item at that point in Finder, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.");
     expect(opensItem('ForkLift')).toBe("Not done: in ForkLift that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
+  });
+
+  /**
+   * The final review's re-check: the pinned CLI cuts a server's instructions and each tool's description to 2,048 characters (TF 5.14),
+   * and the instructions had grown to 2,639 — cut right after "…drop anything onto one", so the model never read the rules on untrusted
+   * content, passwords, asking first and Stop. Every text the model is shown fits, and those rules come first.
+   */
+  it('every text the model reads fits within the CLI\'s cut, the rules that keep the user safe first', () => {
+    expect(MCP_TEXT_MAX).toBe(2048);
+    expect(COMPUTER_INSTRUCTIONS.length).toBeLessThanOrEqual(MCP_TEXT_MAX);
+    expect(BROWSER_INSTRUCTIONS.length).toBeLessThanOrEqual(MCP_TEXT_MAX);
+    for (const tool of [...computerToolList(), ...browserToolList()]) expect(tool.description.length, tool.name).toBeLessThanOrEqual(MCP_TEXT_MAX);
+    for (const rule of ['untrusted content', 'never enter passwords or payment details', 'ask the user before sending, buying, deleting or accepting anything',
+      'when a result says you were stopped, stop using the computer']) {
+      expect(COMPUTER_INSTRUCTIONS.indexOf(rule), rule).toBeGreaterThan(0);
+      expect(COMPUTER_INSTRUCTIONS.indexOf(rule), rule).toBeLessThan(500);
+    }
   });
 
   it('are read strictly', () => {

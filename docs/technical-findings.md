@@ -1818,6 +1818,17 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
   a saved file and "[Image from <server>]"; `isError`, a JSON-RPC error or a control error make an error tool result; the `user` frame repeats
   the blocks in `tool_use_result` [B]. Output beyond `MAX_MCP_OUTPUT_TOKENS` (25 000; an image counts 1 600) is cut to 100k characters with
   "[OUTPUT TRUNCATED - exceeded 25000 token limit]" [B].
+- **Instructions and tool descriptions are cut at 2,048 characters** (CLI 2.1.280; read in the binary 2026-09-29, the final review's
+  re-check of computer control). `function yz(){return a.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH??kVe}` with `kVe=2048`, and
+  `function Qo(e,n,r){let s=yz();if(e.length<=s)return e;…return re(e,s)+"… [truncated]"}` [B]. A server's `instructions` go
+  through it on every connect path, the sdk-control one that replays a manifest's `initializeResult` included
+  (`ue=ne.getInstructions(),ve=Zo(ue,T)`, `Zo(e,n){…return Qo(e,"Server instructions",n)}`), and so does each tool's `description` —
+  the text the model reads as the tool's prompt (`Ae=Qo(Le,\`Tool "${G.name}" description\`,e)`, `async prompt(){return Ae}`) [B].
+  `buildChildEnv` never passes a `CLAUDE*` variable, so MuxCode's servers get the default: `COMPUTER_INSTRUCTIONS` had grown to 2,639
+  and the model read it only up to "…drop anything onto one", never the rules on untrusted content, passwords, asking first and Stop
+  that followed [I: the cut's arithmetic; no model call made]. Now `MCP_TEXT_MAX` (`mcpServer.ts`) is 2048, every instruction and tool
+  description of both servers is held to it by `messages.test.ts`, and the computer server's safety rules come first (ARCHITECTURE
+  §5.21). A cut would show in the CLI's MCP debug log as "Server instructions truncated from N to 2048 chars" [B].
 
 **Launching Chrome for agents (Chrome 152, playwright-core 1.63).**
 - **Finding it.** Bundle id `com.google.Chrome` in /Applications, ~/Applications, then Spotlight; the executable is
@@ -2441,7 +2452,7 @@ against the fake helper — nothing posted, no file read):
   and `FILE_MANAGER_PREFIXES` (bundle ids from the vendors' own pages and app catalogues: `com.binarynights.ForkLift` and
   `…ForkLift-3`, `com.cocoatech.PathFinder`, `com.eltima.cmd1` and `…cmd1.pro.mas`, `com.jinghaoshe.qspace` and `….pro`,
   `org.yanex.marta`, `info.filesmanager.Files` and `…files-pro`; none is installed on this Mac, so no bundle was read), their card
-  warns "Can read, write or open any file, apps included", and the instructions name them [E: FinderRulesTests, fake, click.test.ts].
+  warns "Can read, write or open any file, apps included", and `double_click`'s and `drag`'s descriptions name them (the instructions did, until the CLI's cut moved them there: TF 5.14) [E: FinderRulesTests, fake, click.test.ts].
   Their layout is not Finder's, so a group is an item wherever it is and only a view's own area and scroll or split layout count as no
   item [E: FinderRulesTests]. To verify live, only on a Mac that has one (not this one): whether it names its items' addresses (AXURL)
   as Finder does — if not, every double-click and drop on an item there is refused `FINDER_UNREADABLE` ("couldn't read the item at

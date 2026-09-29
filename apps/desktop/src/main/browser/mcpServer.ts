@@ -30,6 +30,14 @@ export interface McpServerOptions {
  */
 export interface McpCallMeta { toolUseId?: string; signal: AbortSignal }
 
+/**
+ * The most characters of a server's `instructions`, and of each tool's `description`, the model reads: the pinned CLI cuts either to
+ * `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`, default 2048, and adds "… [truncated]" — for sdk servers too, on the connect path that
+ * replays a manifest (TF 5.14). `buildChildEnv` never passes a CLAUDE* variable, so the default holds; the servers' tests keep every
+ * text within it (a rule past the cut is a rule the model never reads).
+ */
+export const MCP_TEXT_MAX = 2048;
+
 /** Protocol versions MuxCode's servers speak; the client's is echoed when known (2.1.273 asks for 2025-11-25). */
 export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
 
