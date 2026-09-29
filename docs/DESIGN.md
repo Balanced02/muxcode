@@ -1755,6 +1755,11 @@ carries a line of explanation. This section grows as each part is built; what is
   in a minute closes instead, and a click on the Dock icon opens a new one.
 - **Archived or deleted while out** (from any window, or from the phone): its window closes and nothing comes back to the main window. A
   window with unsaved edits stays open instead, and still gives nothing back when it is closed.
+- **Quitting.** A quit closes every session window with the rest, and **nothing reopens at the next launch**: every session is in the
+  main window then (the owner's decision). Each session's window opens next time where it last was. **A quit you call off** (a window
+  asks to save unsaved edits, and you Cancel) puts back what it had closed: the sessions whose windows closed are in the main window with
+  their terminals, and if the main window had closed too it opens again, without taking the focus, showing the last of them. The window
+  that asked stays open.
 - **Nothing switches your desktop for nothing.** Only an act of yours raises a window on another desktop: a notification you click (it
   raises the window that holds that session — its own, or the main window — and never opens the session a second time in the main
   window), the menu-bar item's "Show session…", "Show window", Move back. **A click on the Dock icon** opens the main window only when

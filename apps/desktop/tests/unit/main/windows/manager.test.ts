@@ -674,6 +674,181 @@ describe('the native menu knows which window it is in (plan §4.7)', () => {
   });
 });
 
+describe('a quit (§5.10: nothing reopens at launch; a quit called off puts back what it closed)', () => {
+  const opened = (x: FakeWin) => x.sent.filter((e) => e.type === 'session.open');
+
+  it('called off with main open: the sessions whose windows it closed are in main, which neither moves nor comes forward', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    const one = w.session('conv-1');
+    const two = w.session('conv-2');
+    main.calls.length = 0;
+    w.saved.main.length = 0;
+    w.saved.sessions.length = 0;
+    w.log.length = 0;
+    w.m.quitAsked();
+    // Every window's frame, each kind into its own part.
+    expect(w.saved.main).toHaveLength(1);
+    expect(w.saved.sessions.map((r) => r.conversationId)).toEqual(['conv-1', 'conv-2']);
+    w.setPhase('asking');
+    one.close();                 // agreed: its session goes back without a word, its terminals parked first
+    expect(w.log).toContain(`release ${one.owner} park (registry: session)`);
+    two.refuse = true;
+    two.close();                 // unsaved edits: the quit is called off
+    main.refuse = true;
+    main.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    expect(w.m.registry.popped()).toEqual(['conv-2']);
+    expect(w.m.registry.hostOwner('conv-1')).toBe(main.owner);
+    expect(w.made.filter((x) => x.spec.kind === 'main')).toEqual([main]);
+    expect(main.calls.filter((c) => c !== 'close')).toEqual([]);   // not shown, not focused
+    expect(opened(main)).toEqual([]);
+    // The pages that said no are the owner's again: a later close is an ordinary one (quiet, main left alone; main gone for good).
+    two.refuse = false;
+    two.close();
+    expect(main.calls.filter((c) => c !== 'close')).toEqual([]);
+    main.refuse = false;
+    main.close();
+    expect(w.m.main()).toBeNull();
+  });
+
+  it('called off after it closed main too: main opens again without the focus, showing the last session it closed', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    const one = w.session('conv-1');
+    const two = w.session('conv-2');
+    w.m.quitAsked();
+    w.setPhase('asking');
+    one.close();
+    main.close();
+    expect(w.m.main()).toBeNull();          // nothing is made while the quit asks
+    two.refuse = true;
+    two.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    const again = w.m.main() as FakeWin;
+    expect(again).not.toBe(main);
+    expect(again.spec).toEqual({ kind: 'main', show: 'inactive' });
+    expect(again.calls).toEqual(['showInactive']);
+    again.load();
+    expect(opened(again)).toEqual([{ type: 'session.open', conversationId: 'conv-1' }]);
+    expect(w.m.registry.hostOwner('conv-1')).toBe(again.owner);
+    expect(w.m.registry.popped()).toEqual(['conv-2']);
+    // A second call-off with nothing closed puts nothing back.
+    w.m.quitAsked();
+    w.setPhase('asking');
+    two.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    expect(w.made.filter((x) => x.spec.kind === 'main')).toHaveLength(2);
+  });
+
+  it('a window the quit asked that goes after the call-off (it agreed later than the refusal) is put back the same way, never with the focus', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    const one = w.session('conv-1');
+    const two = w.session('conv-2');
+    w.m.quitAsked();
+    w.setPhase('asking');
+    main.hooks.closing();        // asked; their pages answer later
+    one.hooks.closing();
+    two.refuse = true;
+    two.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();         // nothing had closed yet
+    expect(w.m.main()).toBe(main);
+    main.destroy();              // main agrees now: made again, inactive
+    const again = w.m.main() as FakeWin;
+    expect(again).not.toBe(main);
+    expect(again.spec).toEqual({ kind: 'main', show: 'inactive' });
+    one.destroy();               // and the session window: back in the new main, which does not move
+    expect(w.m.registry.hostOwner('conv-1')).toBe(again.owner);
+    expect(again.calls).toEqual(['showInactive']);
+    expect(w.made.filter((x) => x.spec.kind === 'main')).toHaveLength(2);
+
+    // With no main at all when a late session window goes: one is made for it, inactive, showing it.
+    const v = world();
+    const vMain = v.main();
+    await v.m.binding.popOut(vMain.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await v.m.binding.popOut(vMain.owner, 'conv-2', { hash: '#/s/conv-2' });
+    vMain.close();               // the owner closed main before quitting
+    v.m.quitAsked();
+    v.setPhase('asking');
+    v.session('conv-1').hooks.closing();
+    const vTwo = v.session('conv-2');
+    vTwo.refuse = true;
+    vTwo.close();
+    v.setPhase('idle');
+    v.m.quitCalledOff();
+    expect(v.m.main()).toBeNull();   // nothing the quit closed needs one yet
+    v.session('conv-1').destroy();
+    const made = v.m.main() as FakeWin;
+    expect(made.spec).toEqual({ kind: 'main', show: 'inactive' });
+    made.load();
+    expect(opened(made)).toEqual([{ type: 'session.open', conversationId: 'conv-1' }]);
+  });
+
+  it('called off after it closed only main (a session window said no): main opens again without the focus, at no session', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const one = w.session('conv-1');
+    w.m.quitAsked();
+    w.setPhase('asking');
+    main.close();
+    one.refuse = true;
+    one.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    const again = w.m.main() as FakeWin;
+    expect(again).not.toBe(main);
+    expect(again.spec).toEqual({ kind: 'main', show: 'inactive' });
+    again.load();
+    expect(opened(again)).toEqual([]);
+    expect(w.m.registry.popped()).toEqual(['conv-1']);
+  });
+
+  it('the window that said no is the owner’s again: closing it later is an ordinary close (main made active, at the session)', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const one = w.session('conv-1');
+    main.close();                // the owner closed main before quitting
+    w.m.quitAsked();
+    w.setPhase('asking');
+    one.refuse = true;
+    one.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    expect(w.m.main()).toBeNull();   // the quit closed nothing
+    one.refuse = false;
+    one.close();
+    const made = w.m.main() as FakeWin;
+    expect(made.spec).toEqual({ kind: 'main', show: 'active' });
+  });
+
+  it('a quit that goes on puts nothing back and makes no window', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    w.m.quitAsked();
+    w.setPhase('asking');
+    w.session('conv-1').close();
+    main.close();
+    w.setPhase('stopping');
+    expect(w.m.main()).toBeNull();
+    expect(w.made.filter((x) => x.spec.kind === 'main')).toHaveLength(1);
+    expect(w.m.registry.popped()).toEqual([]);
+  });
+});
+
 describe('carries', () => {
   it("a session window's own stash waits for nobody until its window goes; then main takes it", async () => {
     const w = world();

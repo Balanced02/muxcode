@@ -104,7 +104,7 @@ interface Rig {
   window(name: string, answer: Answer): FakeWindow;
 }
 
-function rig(o: { stop?: () => Promise<unknown> } = {}): Rig {
+function rig(o: { stop?: () => Promise<unknown>; onCalledOff?: () => void } = {}): Rig {
   const electron = new FakeElectron();
   const stop = vi.fn(async () => {
     electron.log.push('stop');
@@ -116,6 +116,7 @@ function rig(o: { stop?: () => Promise<unknown> } = {}): Rig {
     quit: () => electron.quit(),
     windows: () => electron.windows,
     onAsk: () => electron.log.push('window state saved'),
+    ...(o.onCalledOff ? { onCalledOff: o.onCalledOff } : {}),
     stop,
     onExit,
     answerTimeoutMs: ANSWER_MS,
@@ -333,6 +334,53 @@ describe('createQuitSequence', () => {
     expect(r.electron.log.slice(-6)).toEqual(['before-quit', 'late asked', 'late closed', 'will-quit', 'watchdog armed', 'quit']);
     expect(r.electron.exited).toBe(true);
     expect(r.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('onCalledOff runs once when a refusal stands, with the quit already off, and never for an overridden refusal or outside a quit (§5.10)', async () => {
+    const phases: string[] = [];
+    const r = rig({ onCalledOff: () => phases.push(r.seq.phase()) });
+    r.window('clean', 'agree');
+    const dirty = r.window('dirty', 'refuse');
+    r.electron.quit();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(phases).toEqual(['idle']);                            // the session windows the quit closed can go back now
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(phases).toHaveLength(1);
+    // Overridden by a later listener: the quit goes on, nothing is called off.
+    const forced = rig({ onCalledOff: () => phases.push('forced') });
+    forced.window('main', 'refuse').on('will-prevent-unload', (e: FakeEvent) => e.preventDefault());
+    forced.electron.quit();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(phases).toEqual(['idle']);
+    expect(forced.electron.exited).toBe(true);
+    // Outside a quit, and past asking: never.
+    const outside = rig({ onCalledOff: () => phases.push('outside') });
+    outside.seq.pageRefused(new FakeEvent());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(phases).toEqual(['idle']);
+    // Asked again and refused again: once more.
+    r.electron.quit();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(phases).toEqual(['idle', 'idle']);
+    dirty.answer = 'agree';
+    r.electron.quit();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(phases).toHaveLength(2);
+    expect(r.electron.exited).toBe(true);
+  });
+
+  it('an onCalledOff that throws is logged, and the quit is still off', async () => {
+    const r = rig({
+      onCalledOff: () => {
+        throw new Error('boom');
+      },
+    });
+    r.window('dirty', 'refuse');
+    r.electron.quit();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.seq.phase()).toBe('idle');
+    expect(r.electron.log.at(-1)).toBe('stop failed');           // the rig's log()
+    expect(r.stop).not.toHaveBeenCalled();
   });
 
   it('outside a quit, a refusal (a window closed by hand, a reload) is none of its business', async () => {

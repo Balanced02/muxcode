@@ -2,13 +2,15 @@
 // the way index.ts wires them — the manager is ElectronBindings.windows, the services are the manager's — with fake windows standing in
 // for the BrowserWindows. The shell and the fake Claude TUI run on a child-process pty (never node-pty), with the fake CLI and a temp
 // HOME. What this pins: a session's terminals follow it out and back through a close, a crash, and a close while the main window was
-// closed, with the one-live-writer lock never moving; and an archived session's window gives nothing back.
+// closed, with the one-live-writer lock never moving; a quit called off after it closed a session window and the main window puts both
+// back; and an archived session's window gives nothing back.
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import type { PageGoneReason } from '../../../src/main/pageLifecycle';
+import type { QuitPhase } from '../../../src/main/quitSequence';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import type { Rect } from '../../../src/main/windowState';
 import type { AppWindowHooks } from '../../../src/main/windows/appWindow';
@@ -68,9 +70,11 @@ let s: Services | undefined;
 let m: WindowManager;
 let made: FakeWin[];
 let events: MuxEvent[];
+let phase: QuitPhase;
 
 async function start(): Promise<void> {
   made = [];
+  phase = 'idle';
   m = createWindowManager({
     createWindow: (spec, hooks) => {
       const win = new FakeWin(spec, hooks);
@@ -78,7 +82,7 @@ async function start(): Promise<void> {
       return win;
     },
     neverActivate: true,
-    quitPhase: () => 'idle',
+    quitPhase: () => phase,
     services: () => s,
     describe: (id) => {
       const c = s?.store.getConversation(id);
@@ -226,6 +230,51 @@ describe('a session in a window of its own, through the real service graph', () 
     expect(pty.calls).toHaveLength(2);
     await mainApi.terminal.close(tui);
     expect(s!.sessions.lock.holder(sid)).toBeUndefined();
+  });
+
+  it('a quit called off after it closed a session window and main: main opens again inactive and takes the same shell and TUI', async () => {
+    await start();
+    m.createMain();
+    const main = mainWindow();
+    const mainApi = s!.handlersFor(main.owner);
+    const id = await session(mainApi);
+    const shell = (await mainApi.terminal.open(id, { cols: 80, rows: 24 })).terminalId;
+    const tui = (await mainApi.terminal.open(id, { cols: 80, rows: 24, kind: 'claude' })).terminalId;
+    const sid = s!.terminals.info(tui)!.sessionId!;
+    const locked = () => expect(s!.sessions.lock.holder(sid)).toBe(`terminal:${tui}`);
+    await mainApi.windows.popOut(id);
+    const win = sessionWindow();
+    expect((await s!.handlersFor(win.owner).terminal.adopt(id)).length).toBe(2);
+    // A second session out, whose page will say no (unsaved edits).
+    const c = s!.store.getConversation(id)!;
+    const other = (await mainApi.conversations.create(c.projectId, { accountId: c.initialAccountId! })).id;
+    await mainApi.windows.popOut(other);
+    const dirty = sessionWindow();
+
+    m.quitAsked();
+    phase = 'asking';
+    win.close();
+    main.close();
+    expect(m.main()).toBeNull();                 // nothing is made while the quit asks
+    expect(s!.terminals.info(shell)).toBeDefined();
+    locked();                                     // parked, still holding the session
+    dirty.hooks.closing();
+    dirty.hooks.refused();
+    phase = 'idle';
+    m.quitCalledOff();
+
+    const again = mainWindow();
+    expect(again).not.toBe(main);
+    expect(again.spec).toEqual({ kind: 'main', show: 'inactive' });
+    expect(again.calls).not.toContain('focus');
+    expect(again.sent).toContainEqual({ type: 'session.open', conversationId: id });
+    expect(m.registry.popped()).toEqual([other]);
+    const api = s!.handlersFor(again.owner);
+    expect((await api.terminal.adopt(id)).map((a) => a.terminalId).sort()).toEqual([shell, tui].sort());
+    locked();
+    await api.terminal.write(shell, 'echo after-called-off\n');
+    await waitFor(() => output(shell).includes('after-called-off'), 'the same shell');
+    expect(pty.calls).toHaveLength(2);
   });
 
   it('an archived session: its terminals close, its window closes, and the main window is left where it is', async () => {

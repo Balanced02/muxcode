@@ -8,8 +8,12 @@
 //   the last window closed → will-quit → quit.
 // A page that refuses (UnsavedChangesGuard: "Save your changes before closing?") makes its webContents emit `will-prevent-unload`, and
 // Electron calls the whole quit off there: no will-quit, and the next app.quit() starts again at before-quit. A window whose page already
-// agreed has closed by then (Electron's own order; MuxCode has one window). An app.quit() made while a quit is under way does nothing at
-// all, not even before-quit. With no window open, before-quit is followed at once by will-quit.
+// agreed has closed by then, and one that agrees later still closes: every window was asked at once. An app.quit() made while a quit is
+// under way does nothing at all, not even before-quit. With no window open, before-quit is followed at once by will-quit.
+//
+// MuxCode has more than one window (the main window and a window per session taken out of it, §5.10), so a quit called off can leave some
+// of them closed: the main window, or session windows whose sessions went back to it. onCalledOff lets the window manager put that back
+// (windows/manager.ts quitCalledOff); a window the quit asked that closes after it was called off is the manager's to handle too.
 //
 // So the veto lands after before-quit and before will-quit, and before-quit is the wrong place to stop anything: stopped there, a refused
 // quit left the app open with its sessions, terminals, agent browser and remote listener gone. The services stop on the first will-quit,
@@ -42,6 +46,11 @@ export interface QuitSequenceOptions {
   windows(): readonly QuitWindow[];
   /** A quit was asked for, before any window is: save the window state. Runs again for each new ask. */
   onAsk?(): void;
+  /**
+   * A page's refusal stood: the quit is called off (the phase is `idle` again) and nothing was stopped. Windows that agreed have closed,
+   * or will as they answer. Runs once per ask that ends this way.
+   */
+  onCalledOff?(): void;
   /** Stop everything (the services' dispose, the window-state flush). Runs once, only when the quit can no longer be called off. */
   stop(): Promise<unknown>;
   /** The final will-quit, after stop(): nothing of ours runs after it (the DOM storage flush and the exit watchdog). Runs once. */
@@ -50,7 +59,7 @@ export interface QuitSequenceOptions {
   answerTimeoutMs: number;
   /** How long stop() gets before the quit goes on anyway. */
   stopTimeoutMs: number;
-  /** Logs a stop() that failed (the quit goes on). */
+  /** Logs a stop() that failed (the quit goes on), or an onCalledOff that threw. */
   log?(message: string, err: unknown): void;
 }
 
@@ -148,6 +157,11 @@ export function createQuitSequence(o: QuitSequenceOptions): QuitSequence {
         if (e.defaultPrevented || phase !== 'asking') return;
         clearAnswerTimer();
         phase = 'idle';
+        try {
+          o.onCalledOff?.();
+        } catch (err) {
+          o.log?.('[muxcode] putting the windows back after a quit was called off failed', err);
+        }
       });
     },
   };

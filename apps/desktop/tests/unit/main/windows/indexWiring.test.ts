@@ -72,6 +72,12 @@ describe('index.ts wires the session windows (§5.10)', () => {
     expect(source).toMatch(/app\.dock\?\.setMenu\(Menu\.buildFromTemplate\(buildDockMenuTemplate\(\{ showMainWindow: \(\) => void windows\.showMainWindow\(\) \}\)\)\);/);
   });
 
+  it('a quit tells the window manager when it asks and when it is called off', () => {
+    const quit = block('const quitSequence = createQuitSequence({');
+    expect(quit).toMatch(/onAsk: \(\) => windows\.quitAsked\(\),/);
+    expect(quit).toMatch(/onCalledOff: \(\) => windows\.quitCalledOff\(\),/);
+  });
+
   it('sends every event to its audience, and the startup notices to the main window only', () => {
     const senders = [...source.matchAll(/createEventSender\(([^\n]*)/g)].map((m) => m[1]!);
     expect(senders).toHaveLength(1);

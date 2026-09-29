@@ -106,8 +106,11 @@ let windowState: JsonStore<WindowStateFile> | undefined;
 const quitSequence = createQuitSequence({
   quit: () => app.quit(),
   windows: () => BrowserWindow.getAllWindows(),   // all of them, snapshot windows too: a window that never answers is destroyed
-  // Every app window's frame, each kind into its own part of the file (never the off-screen page-snapshot windows, §5.8f).
-  onAsk: () => windows.saveFrames(),
+  // Every app window's frame, each kind into its own part of the file (never the off-screen page-snapshot windows, §5.8f), and from now
+  // on what the quit closes is noted.
+  onAsk: () => windows.quitAsked(),
+  // A page said no: what the quit closed is put back (the sessions in the main window, a main window it closed made again inactive).
+  onCalledOff: () => windows.quitCalledOff(),
   async stop() {
     const s = services ?? (servicesReady ? await Promise.race([servicesReady.catch(() => undefined), delay(QUIT_TIMEOUT_MS / 2)]) : undefined);
     await Promise.allSettled([s?.dispose(), windowState?.flush()]);

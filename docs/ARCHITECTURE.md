@@ -3750,11 +3750,14 @@ walks `IPC_CHANNELS`):
   while a quit is under way does nothing at all, not even `before-quit`; with no window open, `will-quit` follows `before-quit` at once. The off-screen page-snapshot windows (§5.8f) close with the rest (and are destroyed with any window that never answers) but are never saved as window state: `onAsk` goes through `appWindows()`, which leaves them out.
   So the veto lands after `before-quit` and before `will-quit`. (Stopping the services at `before-quit`, as the app once did, left a
   called-off quit with a window open on sessions, terminals, the agent browser and the remote listener that were all gone.) Phases:
-  - `before-quit` (`asking`): save the window state; arm the answer bound, `QUIT_ANSWER_TIMEOUT_MS` = 5 s. A `will-prevent-unload` while
+  - `before-quit` (`asking`): save the window state (`onAsk`: `windows.quitAsked()`, every window's frame by kind); arm the answer bound, `QUIT_ANSWER_TIMEOUT_MS` = 5 s. A `will-prevent-unload` while
     asking calls the quit off: back to `idle`, the bound cleared. Nothing was stopped, nothing armed, no timer is left, and the next quit
     asks again. It is read in a microtask, after every listener: a later listener that overrides the refusal (`preventDefault`, as
     journey 11's `afterAll` does) lets the quit go on. A window whose page agreed has closed by then, as for any window closed by hand
-    (its terminals and watches released); a session window that closed then has given its session back to the main window (§5.10 session windows). **A renderer that never answers:** Chromium goes on
+    (its terminals and watches released), and one that agrees later still closes (every window was asked at once). A standing refusal
+    then runs `onCalledOff` (once per ask, after the phase is `idle`; a throw is logged): `windows.quitCalledOff()` puts back what the
+    quit closed — the sessions of session windows it closed are in the main window with their terminals, and a main window it closed
+    opens again without the focus (§5.10 session windows, A quit). **A renderer that never answers:** Chromium goes on
     with the close after about a second by itself, but waits forever while a debugger is attached (DevTools, Playwright), and Electron
     only emits `unresponsive` 5 s in. When the bound runs out, the windows still open are destroyed (no `beforeunload`), which lets the
     quit go on: a Mac shutting down never waits on a hung renderer.
@@ -3984,7 +3987,9 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   deliver(win, e: MuxEvent): void;               // held until the window's page has loaded; dropped with the window
   isLoaded(win): boolean;
   focusHost(conversationId, hash?): boolean;     // an explicit act: raise the session's host at `hash`
-  saveFrames(): void;                            // before a quit asks: every window's frame, each kind into its own part
+  saveFrames(): void;                            // every window's frame, each kind into its own part
+  quitAsked(): void;                             // quitSequence onAsk: saveFrames, and what the quit closes from now on is noted
+  quitCalledOff(): void;                         // quitSequence onCalledOff: a main window the quit closed (or its sessions need) made again, inactive
   openTarget(target: OpenTarget): void;          // a notification click, a launch click: the session's host raised, or Runs in main
   activate(): void;                              // a Dock click (dockClickShowsMain)
   secondInstance(): void;                        // the window focused last, raised; else the main window
@@ -4036,6 +4041,17 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   - **gone** (`closeFor`: the session was archived or deleted — from any window or a phone — after the handler closed its terminals,
     parked ones included): its carry is dropped and its window closes giving nothing back; main is neither made nor moved. Its page may
     refuse (unsaved edits): the window then stays, and still gives nothing back when it finally closes.
+- **A quit** (`quitAsked` at `onAsk`, `quitCalledOff` at `onCalledOff`, §5.10 the quit sequence). Every window is asked at once; a
+  window whose `close` comes while the quit asks is the quit's (`closedByQuit`), whenever it goes. A session window the quit closes gives
+  its session back like any close (its terminals parked first, its frame saved) but without a word and without making a main window:
+  if the quit goes on, `dispose` kills its parked terminals with the rest. **Nothing reopens at the next launch** (owner decision 4): a
+  quit only saves each window's frame, where that session's window opens next time. **If a page refuses and the quit is called off**,
+  what it closed is put back: the sessions it took out of their windows are in the main window already (the registry's `windows.changed`:
+  main takes over their terminals and carries), and a main window it closed, or none when a session came back and main had been closed
+  before the quit, is made again **inactive** (`showInactive`: the owner is looking at the window whose page said no), showing the last of
+  those sessions (`session.open`). A window the quit asked that goes after the call-off (Electron asks every window at once, so one may
+  agree after another refused) is put back the same way, never with the focus. The window whose page said no is the owner's again: its
+  later close is an ordinary one.
 - **A crashed main window reloads.** A dead page would stay on screen and never flush an event queued for it, so main's renderer, gone
   by a crash while no quit is under way, releases as before (its own terminals close, a non-goal) and its page is reloaded
   `MAIN_RELOAD_DELAY_MS` later (`webContents.reload()`), with a warn notice once it loads: "The main window stopped and was reloaded."

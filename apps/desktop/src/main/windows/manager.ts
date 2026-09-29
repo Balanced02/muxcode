@@ -20,6 +20,13 @@
 // A crashed main window's page is reloaded after MAIN_RELOAD_DELAY_MS, at most MAIN_RELOADS_MAX times in MAIN_RELOAD_WINDOW_MS; one that
 // keeps crashing is closed (a Dock click makes a new one). Its fresh page takes over whatever waits for it, like any page at boot.
 //
+// A quit asks every window at once (quitSequence.ts). A session window it closes gives its session back without a word and makes no main
+// window: if the quit goes on, its parked terminals are killed with the rest. If a page refuses and the quit is called off
+// (quitCalledOff), what the quit closed is put back: the sessions it took out of their windows are in the main window, and a main window
+// it closed opens again without the focus (showing the last of those sessions). Nothing reopens at the next launch (the owner's decision):
+// a quit only saves each window's frame, where that session's window opens next time. A window the quit asked may still close after the
+// quit was called off (it agreed later than the refusal): it is put back the same way, never with the focus.
+//
 // Raising a window can switch desktops, so only an act of the owner does it (focusHost: a notification click, the tray's "Show
 // session…", "Show window", Move back). A Dock click makes or shows the main window only when no MuxCode window is on screen at all
 // (activate), and a second launch raises the window the owner used last (secondInstance): neither pulls anyone to another desktop for
@@ -189,6 +196,13 @@ export interface WindowManager {
   focusHost(conversationId: string, hash?: string): boolean;
   /** Before a quit asks the windows: every window's frame, each kind into its own part of window-state.json. */
   saveFrames(): void;
+  /** A quit is asking the windows (quitSequence onAsk): their frames are saved, and what it closes from now on can be put back. */
+  quitAsked(): void;
+  /**
+   * The quit was called off (quitSequence onCalledOff): the sessions whose windows it closed are in the main window already, and a main
+   * window it closed opens again without the focus, showing the last of them. Nothing else moves, and nothing takes the focus.
+   */
+  quitCalledOff(): void;
   /** A clicked notification (or the tray's "Show session…"): its session's window, raised; a routine's: Routines › Runs in main. */
   openTarget(target: OpenTarget): void;
   /** A Dock click (dockClickShowsMain). */
@@ -236,6 +250,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const mainReloads: number[] = [];
   /** keepDesktopOnClose: the windows kept from taking the focus while a session window closes, by the closing window. */
   const heldFocus = new Map<string, ManagedWindow[]>();
+  /** Windows a quit asked to close (their `close` came while it was asking): whenever they go, it was the quit that closed them. */
+  const closedByQuit = new Set<string>();
+  /** Sessions whose window closed while a quit was asking, in order: back in main if the quit is called off. */
+  let returnedInAsk: string[] = [];
+  /** The main window closed while a quit was asking. */
+  let mainClosedInAsk = false;
 
   const alive = (w: ManagedWindow | null | undefined): w is ManagedWindow => !!w && !w.isDestroyed();
 
@@ -319,12 +339,20 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
         if (reason === 'crash') mainCrashed(win);
       },
       destroyed: () => void pending.delete(owner()),
-      closing: () => saveMain(win),
-      closed: () => {
-        if (mainWin === win) mainWin = null;
-        registry.remove(owner());   // a no-op once a newer main window has taken its place
+      closing: () => {
+        saveMain(win);
+        if (deps.quitPhase() === 'asking') closedByQuit.add(owner());
       },
-      refused: () => {},
+      closed: () => {
+        const current = mainWin === win;
+        if (current) mainWin = null;
+        registry.remove(owner());   // a no-op once a newer main window has taken its place
+        if (!closedByQuit.delete(owner()) || !current) return;
+        // The quit closed it: while it asks, a call-off makes it again; once called off (it agreed after the refusal), now.
+        if (deps.quitPhase() === 'asking') mainClosedInAsk = true;
+        else if (deps.quitPhase() === 'idle') makeMain('inactive');
+      },
+      refused: () => void closedByQuit.delete(owner()),
       focused: () => registry.noteFocus(owner()),
       frameChanged: () => saveMain(win),
     };
@@ -408,13 +436,23 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     everLoaded.delete(owner);
     const ending = endings.get(owner);
     endings.delete(owner);
+    const byQuit = closedByQuit.delete(owner);
     if (heldFocus.has(owner)) timers.set(() => giveBackFocus(owner), CLOSE_REFOCUS_DELAY_MS);
     registry.remove(owner);   // windows.changed: the main window takes over what waits
     if (role?.kind !== 'session') return;
     const id = role.conversationId;
     const show = showOnClose.delete(id);
     if (gone.delete(id)) return;   // archived or deleted: nothing comes back, and main is left alone
+    if (deps.quitPhase() === 'asking') {
+      returnedInAsk.push(id);   // a call-off puts it in the main window (quitCalledOff); a quit that goes on kills its terminals
+      return;
+    }
     if (deps.quitPhase() !== 'idle') return;
+    // Asked by a quit that was called off before it went: back quietly, and a main window made for it never takes the focus.
+    if (byQuit) {
+      mainFor(id, 'inactive');
+      return;
+    }
     if (ending === 'failed' || ending === 'crashed') {
       const main = mainFor(id, 'inactive');
       if (main) {
@@ -502,6 +540,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       closing: () => {
         const role = registry.roleOf(owner());
         if (role?.kind === 'session') saveSession(win, role.conversationId);
+        if (deps.quitPhase() === 'asking') closedByQuit.add(owner());
         holdFocus(win);
       },
       closed: () => {},
@@ -509,6 +548,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
         // Its page kept it open (unsaved edits): a "Move back" is called off. An archived session's window stays gone.
         const role = registry.roleOf(owner());
         if (role?.kind === 'session') showOnClose.delete(role.conversationId);
+        closedByQuit.delete(owner());   // it stays: a later close is the owner's own
         giveBackFocus(owner());
       },
       focused: () => registry.noteFocus(owner()),
@@ -646,6 +686,18 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     if (role?.kind === 'session') void binding.dock(role.conversationId, { show: true });
   };
 
+  const saveFrames = (): void => {
+    try {
+      if (alive(mainWin)) saveMain(mainWin);
+      for (const [owner, win] of sessionWins) {
+        const role = registry.roleOf(owner);
+        if (role?.kind === 'session') saveSession(win, role.conversationId);
+      }
+    } catch (err) {
+      log('[muxcode] saving the window frames failed', err);
+    }
+  };
+
   return {
     registry,
     binding,
@@ -690,16 +742,23 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     deliver,
     isLoaded: (win) => alive(win) && loaded.has(win.owner),
     focusHost,
-    saveFrames() {
-      try {
-        if (alive(mainWin)) saveMain(mainWin);
-        for (const [owner, win] of sessionWins) {
-          const role = registry.roleOf(owner);
-          if (role?.kind === 'session') saveSession(win, role.conversationId);
-        }
-      } catch (err) {
-        log('[muxcode] saving the window frames failed', err);
-      }
+    quitAsked() {
+      returnedInAsk = [];
+      mainClosedInAsk = false;
+      saveFrames();
     },
+    quitCalledOff() {
+      const returned = returnedInAsk;
+      const mainClosed = mainClosedInAsk;
+      returnedInAsk = [];
+      mainClosedInAsk = false;
+      // The sessions that came back went to the registry's main already (windows.changed); only a main window the quit closed, or one
+      // they need, is missing. Made inactive: the owner is looking at the window whose page said no.
+      if (alive(mainWin) || (!mainClosed && returned.length === 0)) return;
+      const main = makeMain('inactive');
+      const last = [...returned].reverse().find((id) => registry.hostOf(id) === undefined);
+      if (last !== undefined) deliver(main, { type: 'session.open', conversationId: last });
+    },
+    saveFrames,
   };
 }
