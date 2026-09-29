@@ -2,26 +2,31 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import { describe, expect, it } from 'vitest';
 import { MENU_ACCELERATORS, MENU_ACTIONS, MENU_ALT_ACCELERATORS, MENU_DISPLAY_ONLY, type MenuAction } from '@shared/ipc';
-import { buildAppMenuTemplate, HELP_URL } from '../../../src/main/menu';
+import { buildAppMenuTemplate, buildDockMenuTemplate, HELP_URL, type MenuWindowKind } from '../../../src/main/menu';
 
 type Item = MenuItemConstructorOptions;
 const submenu = (item: Item | undefined) => (item?.submenu ?? []) as Item[];
 
-function build(dev = false, sessionWindows?: boolean) {
+function build(dev = false, sessionWindows?: boolean, window?: MenuWindowKind) {
   const sent: MenuAction[] = [];
   const opened: string[] = [];
+  const asked: string[] = [];   // Window › Main Window and Move Back, which main does itself
   const template = buildAppMenuTemplate({
     appName: 'MuxCode', dev, send: (a) => sent.push(a), openExternal: (u) => opened.push(u), ...(sessionWindows !== undefined ? { sessionWindows } : {}),
+    ...(window ? { window } : {}), showMainWindow: () => asked.push('mainWindow'), moveBack: () => asked.push('moveBack'),
   });
   const top = (label: string) => template.find((t) => t.label === label || t.role === label);
   const click = (item: Item) => (item.click as unknown as () => void)();
-  return { template, top, sent, opened, click };
+  const all: Item[] = [];
+  const walk = (items: Item[]) => items.forEach((i) => { all.push(i); walk(submenu(i)); });
+  walk(template);
+  return { template, top, sent, opened, asked, click, all };
 }
 
 describe('application menu', () => {
   it('has the macOS menus in order', () => {
     const { template } = build();
-    expect(template.map((t) => t.label ?? t.role)).toEqual(['MuxCode', 'File', 'Edit', 'View', 'Session', 'windowMenu', 'help']);
+    expect(template.map((t) => t.label ?? t.role)).toEqual(['MuxCode', 'File', 'Edit', 'View', 'Session', 'window', 'help']);
   });
 
   it('App menu: About, Settings ⌘, (a menu action), Hide, Quit', () => {
@@ -45,7 +50,7 @@ describe('application menu', () => {
     const all: Item[] = [];
     const walk = (items: Item[]) => items.forEach((i) => { all.push(i); walk(submenu(i)); });
     walk(template);
-    const actionItems = all.filter((i) => i.click && !i.role && i.visible !== false && i.label !== 'Claude Code Documentation');
+    const actionItems = all.filter((i) => i.click && !i.role && i.visible !== false && i.label !== 'Claude Code Documentation' && !String(i.id).startsWith('window:'));
     for (const i of actionItems) click(i);
     expect(new Set(sent)).toEqual(new Set(MENU_ACTIONS));
     expect(sent).toHaveLength(MENU_ACTIONS.length);
@@ -87,6 +92,50 @@ describe('application menu', () => {
     expect(item().enabled).toBe(false);
     expect(item(false).enabled).toBe(false);
     expect(item(true).enabled).toBe(true);
+  });
+
+  it('in a session window: Move Back to Main Window instead of Open in New Window, and no sidebar to toggle (§5.10)', () => {
+    for (const sessionWindows of [undefined, false, true]) {
+      const { top, sent, click, all } = build(false, sessionWindows, 'session');
+      const first = submenu(top('Session'))[0]!;
+      expect([first.id, first.label, first.accelerator, first.registerAccelerator, first.enabled]).toEqual(
+        ['toggleSessionWindow', 'Move Back to Main Window', 'CmdOrCtrl+Shift+O', false, undefined]);   // main can always move one back
+      click(first);
+      expect(sent).toEqual(['toggleSessionWindow']);   // the manager routes it to the move back (menuRoute)
+      expect(all.find((i) => i.id === 'toggleSidebar')?.enabled).toBe(false);
+    }
+    // The main window's menu keeps Open in New Window and a sidebar to toggle.
+    const main = build(false, true, 'main');
+    expect(submenu(main.top('Session'))[0]!.label).toBe('Open in New Window');
+    expect(main.all.find((i) => i.id === 'toggleSidebar')?.enabled).toBe(true);
+    expect(build(false, true).all.find((i) => i.id === 'toggleSidebar')?.enabled).toBe(true);   // main is the default
+  });
+
+  it('the Window menu is macOS’s (role window): Minimize, Zoom, Main Window, Move Back in a session window, Bring All to Front', () => {
+    const main = build();
+    const items = submenu(main.top('window'));
+    expect(items.map((i) => i.role ?? i.id ?? i.type)).toEqual(['minimize', 'zoom', 'separator', 'window:main', 'separator', 'front']);
+    main.click(items.find((i) => i.id === 'window:main')!);
+    expect(main.asked).toEqual(['mainWindow']);
+    expect(main.sent).toEqual([]);
+
+    const session = build(false, false, 'session');
+    const inSession = submenu(session.top('window'));
+    expect(inSession.map((i) => i.role ?? i.id ?? i.type)).toEqual(
+      ['minimize', 'zoom', 'separator', 'window:main', 'window:moveBack', 'separator', 'front']);
+    const back = inSession.find((i) => i.id === 'window:moveBack')!;
+    expect([back.label, back.accelerator, back.registerAccelerator]).toEqual(['Move Back to Main Window', 'CmdOrCtrl+Shift+O', false]);
+    session.click(back);
+    session.click(inSession.find((i) => i.id === 'window:main')!);
+    expect(session.asked).toEqual(['moveBack', 'mainWindow']);
+  });
+
+  it('the Dock menu: Main Window (macOS lists the windows above it)', () => {
+    const asked: string[] = [];
+    const dock = buildDockMenuTemplate({ showMainWindow: () => asked.push('mainWindow') });
+    expect(dock.map((i) => [i.id, i.label])).toEqual([['dock:main', 'Main Window']]);
+    (dock[0]!.click as unknown as () => void)();
+    expect(asked).toEqual(['mainWindow']);
   });
 
   it('alternate zoom accelerators ride on hidden companion items and send the same action', () => {

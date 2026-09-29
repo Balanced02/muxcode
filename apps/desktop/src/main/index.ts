@@ -25,7 +25,7 @@ import { selectHelper } from './computer/helperPaths';
 import { armExitWatchdog } from './exitWatchdog';
 import { assertExternalUrl } from './ipc/handlers';
 import { createEventSender, registerIpc } from './ipc/register';
-import { buildAppMenuTemplate } from './menu';
+import { buildAppMenuTemplate, buildDockMenuTemplate, type MenuWindowKind } from './menu';
 import { homeDir, userDataDir } from './paths';
 import { createQuitSequence } from './quitSequence';
 import { createServices, type Services, type WindowsAudience } from './services';
@@ -249,6 +249,12 @@ function focusedAppWindow(): BrowserWindow | null {
   return focused && !focused.isDestroyed() && !pageCapturer?.owns(focused.webContents) && !isOverlayWindow(focused) ? focused : null;
 }
 
+/** The focused app window's owner key; null when none of MuxCode's windows has the focus (always, under NEVER_ACTIVATE). */
+function focusedOwner(): string | null {
+  const win = focusedAppWindow();
+  return win ? ownerOf(win) : null;
+}
+
 /** A window's owner key: its webContents id, as HandlerScope and the window registry name it. */
 function ownerOf(win: BrowserWindow): string {
   return String(win.webContents.id);
@@ -279,8 +285,7 @@ const windowsAudience: WindowsAudience = {
     return windowRegistry.mainOwner();
   },
   get focused() {
-    const win = focusedAppWindow();
-    return win ? ownerOf(win) : null;
+    return focusedOwner();
   },
   sessionWindowOf: (conversationId) => windowRegistry.hostOf(conversationId),
 };
@@ -310,6 +315,11 @@ function applyUiScaleEverywhere(raw: number | undefined): void {
   // AppSettings disagreeing about what the scale is.
   const scale = nearestZoomStep(raw ?? DEFAULT_UI_SCALE);
   for (const win of appWindows()) applyUiScale(win, scale);
+  greyZoomItems(scale);
+}
+
+/** Zoom In / Zoom Out greyed at the ends of the ladder, on the application menu as it is now (installMenu rebuilds it). */
+function greyZoomItems(scale: number): void {
   const menu = Menu.getApplicationMenu();
   const zoomIn = menu?.getMenuItemById('zoomIn');
   if (zoomIn) zoomIn.enabled = scale < MAX_UI_SCALE;
@@ -519,22 +529,37 @@ function sendEvent(win: BrowserWindow, e: MuxEvent): void {
   if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(EVENT_CHANNEL, e);
 }
 
-/** One `menu` event to the focused window (or the main window, re-created when needed); delivered once the page has loaded. */
-function sendMenuAction(action: MenuAction): void {
-  // The focused app window, never an off-screen snapshot window (§5.8f); none once a quit is past asking (showMainWindow).
-  const focused = focusedAppWindow();
-  const win = (focused ? windows.windowOf(ownerOf(focused)) : undefined) ?? windows.showMainWindow();
-  if (win) windows.deliver(win, { type: 'menu', action });
-}
+/** The kind of window the application menu was built for (§5.10): the focused window's, main's when none has the focus. */
+let menuKind: MenuWindowKind = 'main';
 
+/**
+ * The application menu, for the focused window's kind. Each action is routed by the window manager (menuRoute): to the focused window,
+ * the app's own pages to the main window, and in a session window Open in New Window is Move Back to Main Window. The focused window is
+ * read when the item is chosen, never an off-screen snapshot window (§5.8f).
+ */
 function installMenu(): void {
   const template = buildAppMenuTemplate({
     appName: 'MuxCode',
     dev: DEV,
-    send: sendMenuAction,
+    window: menuKind,
+    send: (action: MenuAction) => windows.runMenuAction(action, focusedOwner()),
+    showMainWindow: () => void windows.showMainWindow(),
+    moveBack: () => windows.moveBack(focusedOwner()),
     openExternal: (url) => void shell.openExternal(url),
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  greyZoomItems(nearestZoomStep(currentUiScale()));
+}
+
+/**
+ * Rebuilds the application menu when the focused window's kind changes: a menu item's label cannot change once it is built, and the
+ * Session item reads Open in New Window in the main window and Move Back to Main Window in a session window.
+ */
+function syncMenuKind(): void {
+  const kind = windows.menuKind(focusedOwner());
+  if (kind === menuKind) return;
+  menuKind = kind;
+  installMenu();
 }
 
 nativeTheme.on('updated', () => {
@@ -584,6 +609,13 @@ if (!app.requestSingleInstanceLock()) {
     });
     await windowState.load().catch(() => undefined);
     installMenu();
+    // The menu follows the window with the focus; with none (the last one closed, or another app came forward) it is main's again. A
+    // switch between two windows blurs one and focuses the other: the check waits a turn, so it sees where the focus went.
+    app.on('browser-window-focus', () => syncMenuKind());
+    app.on('browser-window-blur', () => void setImmediate(syncMenuKind));
+    // The Dock icon's menu: macOS lists every MuxCode window by title, then Main Window (made when it was closed). Invisible until the
+    // icon is right-clicked, so unlike the badge and the bounce an isolated instance (E2E) needs no stub for it.
+    app.dock?.setMenu(Menu.buildFromTemplate(buildDockMenuTemplate({ showMainWindow: () => void windows.showMainWindow() })));
 
     if (previewMock) {
       servicesReady = Promise.resolve(undefined);

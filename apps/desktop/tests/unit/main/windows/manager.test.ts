@@ -2,15 +2,15 @@
 // clock: what a pop-out does and in which order, where the window opens, the load watchdog, a session window's page going (a reload keeps
 // it, a close gives the session back), the carries, events for one window, and raising a window only for an act of the owner.
 import { describe, expect, it } from 'vitest';
-import type { MuxEvent } from '@shared/ipc';
+import { MENU_ACTIONS, type MuxEvent } from '@shared/ipc';
 import type { SessionCarry } from '@shared/sessionWindows';
 import type { PageGoneReason } from '../../../../src/main/pageLifecycle';
 import type { QuitPhase } from '../../../../src/main/quitSequence';
 import type { MainWindowFrame, Rect, SessionWindowRecord } from '../../../../src/main/windowState';
 import type { AppWindowHooks } from '../../../../src/main/windows/appWindow';
 import {
-  CLOSE_REFOCUS_DELAY_MS, createWindowManager, dockClickShowsMain, LOAD_WATCHDOG_MS, RECORD_SAVE_DEBOUNCE_MS, type ManagedWindow, type WindowManager,
-  type WindowSpec,
+  CLOSE_REFOCUS_DELAY_MS, createWindowManager, dockClickShowsMain, LOAD_WATCHDOG_MS, MAIN_WINDOW_ACTIONS, menuRoute, RECORD_SAVE_DEBOUNCE_MS,
+  type ManagedWindow, type WindowManager, type WindowSpec,
 } from '../../../../src/main/windows/manager';
 
 const DISPLAY: Rect = { x: 0, y: 25, width: 1728, height: 1080 };
@@ -571,6 +571,106 @@ describe('the Dock, a second launch and a notification click (never pulling you 
     two.refuse = false;
     two.close();
     expect(main.calls.filter((c) => c.startsWith('focusable'))).toHaveLength(4);
+  });
+});
+
+describe('the native menu knows which window it is in (plan §4.7)', () => {
+  it('menuRoute: the focused window runs an action, except the app’s own pages from a session window, which go to main', () => {
+    expect([...MAIN_WINDOW_ACTIONS].sort()).toEqual(['addProject', 'missionControl', 'newProject', 'settings']);
+    for (const action of MENU_ACTIONS) {
+      expect(menuRoute(action, null)).toBe('main');         // nothing of MuxCode's focused (always so under NEVER_ACTIVATE)
+      expect(menuRoute(action, 'main')).toBe('focused');
+      const inSession = menuRoute(action, 'session');
+      if (MAIN_WINDOW_ACTIONS.has(action)) expect(inSession).toBe('main');
+      else if (action === 'toggleSidebar') expect(inSession).toBe('none');
+      else if (action === 'toggleSessionWindow') expect(inSession).toBe('moveBack');
+      else expect(inSession).toBe('focused');
+    }
+    // A new session, the palette, zoom, closing a tab and the session's own actions stay in the session window.
+    for (const action of ['newSession', 'commandPalette', 'zoomIn', 'closeTab', 'interruptSession', 'renameSession', 'switchAccount'] as const) {
+      expect(menuRoute(action, 'session')).toBe('focused');
+    }
+  });
+
+  it('runs an action in the focused window; a session window hands Settings to main, brought forward', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    main.calls.length = 0;
+    const menus = (x: FakeWin) => x.sent.filter((e) => e.type === 'menu');
+
+    w.m.runMenuAction('toggleTerminal', win.owner);
+    expect(menus(win)).toEqual([{ type: 'menu', action: 'toggleTerminal' }]);
+    expect(menus(main)).toEqual([]);
+    expect(main.calls).toEqual([]);
+
+    w.m.runMenuAction('settings', win.owner);
+    expect(menus(main)).toEqual([{ type: 'menu', action: 'settings' }]);
+    expect(main.calls).toEqual(['focus']);
+    expect(menus(win)).toHaveLength(1);
+
+    w.m.runMenuAction('toggleSidebar', win.owner);
+    expect([...menus(main), ...menus(win)]).toHaveLength(2);   // nothing: a session window has no sidebar
+
+    // The main window focused: its own page, not raised again. Nothing focused: main, shown.
+    main.calls.length = 0;
+    w.m.runMenuAction('toggleSidebar', main.owner);
+    expect(menus(main).at(-1)).toEqual({ type: 'menu', action: 'toggleSidebar' });
+    expect(main.calls).toEqual([]);
+    w.m.runMenuAction('commandPalette', null);
+    expect(menus(main).at(-1)).toEqual({ type: 'menu', action: 'commandPalette' });
+    expect(main.calls).toEqual(['focus']);
+    // An owner that is not one of the windows (a snapshot window, a window gone) counts as nothing focused.
+    w.m.runMenuAction('toggleTheme', '9999');
+    expect(menus(main).at(-1)).toEqual({ type: 'menu', action: 'toggleTheme' });
+  });
+
+  it('Move Back to Main Window (Session’s item in a session window, or Window’s): the window closes and main comes forward at it', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    const one = w.session('conv-1');
+    const two = w.session('conv-2');
+    main.calls.length = 0;
+    main.sent.length = 0;
+    w.m.runMenuAction('toggleSessionWindow', one.owner);
+    await tick();
+    expect(one.destroyed).toBe(true);
+    expect(two.destroyed).toBe(false);
+    expect(w.m.registry.popped()).toEqual(['conv-2']);
+    expect(main.calls).toContain('focus');
+    expect(main.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
+    // No page saw the action: main did it.
+    expect([...main.sent, ...two.sent].filter((e) => e.type === 'menu')).toEqual([]);
+
+    w.m.moveBack(two.owner);
+    await tick();
+    expect(two.destroyed).toBe(true);
+    // The main window focused, or nothing: Move Back does nothing (never a pop-out, whatever the label said a moment ago).
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    w.m.moveBack(main.owner);
+    w.m.moveBack(null);
+    await tick();
+    expect(w.m.registry.popped()).toEqual(['conv-1']);
+    // In the main window, Open in New Window goes to its page (which hands its session over with its draft).
+    w.m.runMenuAction('toggleSessionWindow', main.owner);
+    expect(main.sent.filter((e) => e.type === 'menu')).toEqual([{ type: 'menu', action: 'toggleSessionWindow' }]);
+  });
+
+  it('menuKind: the focused window’s kind, main when none of the windows has the focus', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    expect(w.m.menuKind(main.owner)).toBe('main');
+    expect(w.m.menuKind(win.owner)).toBe('session');
+    expect(w.m.menuKind(null)).toBe('main');
+    expect(w.m.menuKind('9999')).toBe('main');
+    win.close();
+    expect(w.m.menuKind(win.owner)).toBe('main');
   });
 });
 

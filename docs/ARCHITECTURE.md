@@ -3821,13 +3821,24 @@ Window ⌘⇧W (role)) · **Edit** (roles: undo, redo, cut, copy, paste, pasteAn
 delete, selectAll; text inputs need them) · **View** (Toggle Sidebar, Toggle Right Panel ⌘⇧C, Toggle Terminal ⌘J, Mission Control ⌘O,
 Command Palette… ⌘K, Toggle Theme, Zoom In ⌘+, Zoom Out ⌘−, Actual Size ⌘0, then one hidden companion item per alternate accelerator;
 dev only: Reload, Force Reload, Toggle Developer Tools; Enter Full Screen) · **Session** (Open in New Window ⌘⇧O, Switch
-Account… ⌘⇧A, Interrupt, Rename…) · **Window** (role) · **Help** (Claude Code Documentation). Items that are app actions send one `menu`
-event (§4); the accelerators are `MENU_ACCELERATORS`, and every item carries its action as its `id`, which is how the zoom items are
-greyed at the ends of the ladder. **Open in New Window** (`toggleSessionWindow`) draws ⌘⇧O with `registerAccelerator: false`
-(`MENU_DISPLAY_ONLY`, §4): the page owns the key, so the Files editor keeps Go to Symbol. It is greyed unless
-`buildAppMenuTemplate({ sessionWindows: true })`, which says main can open session windows; `index.ts` does not pass it yet, and the
-renderer does nothing with the action yet. `MENU_ALT_ACCELERATORS` adds the companion items (`label: ''`, `visible: false`,
-`acceleratorWorksWhenHidden: true`, same `click`): a menu item holds exactly one accelerator, so ⌘= and the numpad keys need their own.
+Account… ⌘⇧A, Interrupt, Rename…) · **Window** (`role: 'window'`, so it is macOS's Window menu: Minimize ⌘M, Zoom, Main Window, in a
+session window Move Back to Main Window ⌘⇧O, Bring All to Front; macOS adds its own window items and lists every MuxCode window by
+title) · **Help** (Claude Code Documentation). Items that are app actions send one `menu` event (§4) through the window manager's
+routing (§5.10 session windows, `menuRoute`); the accelerators are `MENU_ACCELERATORS`, and every item carries its action as its `id`,
+which is how the zoom items are greyed at the ends of the ladder (`greyZoomItems`, again after every rebuild). Window's own items
+(`window:main`, `window:moveBack`) and the Dock's are not app actions: main does them (`showMainWindow`, `moveBack`).
+**The menu is built for the focused window's kind** (`buildAppMenuTemplate({ window: 'main' | 'session' })`): a built item's label
+cannot change, so `index.ts` rebuilds the menu (`syncMenuKind`) when `browser-window-focus` brings a window of the other kind forward,
+and a turn after `browser-window-blur` (a switch between windows blurs one and focuses the other; with nothing focused it is main's
+menu again). In a session window Session's first item reads **Move Back to Main Window** (always enabled: main does it), and **Toggle
+Sidebar** is greyed. In the main window it is **Open in New Window** (`toggleSessionWindow`), greyed unless
+`buildAppMenuTemplate({ sessionWindows: true })`, which says the main window's page can hand its session over; `index.ts` does not pass
+it yet, because the renderer does nothing with the action yet. Both draw ⌘⇧O with `registerAccelerator: false` (`MENU_DISPLAY_ONLY`,
+§4): the page owns the key, so the Files editor keeps Go to Symbol. **The Dock's menu** (`buildDockMenuTemplate`, set once at ready with
+`app.dock.setMenu`): macOS lists the windows by title, then **Main Window** (`showMainWindow`: made when closed, brought forward). It is
+invisible until the icon is right-clicked, so unlike the badge and the bounce the E2E harness needs no stub for it.
+`MENU_ALT_ACCELERATORS` adds the companion items (`label: ''`, `visible: false`, `acceleratorWorksWhenHidden: true`, same `click`): a
+menu item holds exactly one accelerator, so ⌘= and the numpad keys need their own.
 
 **UI scale** (`index.ts`, `uiScale.ts`): main owns it. `AppSettings.uiScale` is applied as the window's **Chromium page-zoom factor**
 (`webContents.setZoomFactor`), never as a CSS transform — the renderer states its sizes in px (arbitrary Tailwind values,
@@ -3964,6 +3975,8 @@ export interface WindowManagerDeps { createWindow(spec: WindowSpec, hooks: AppWi
 export const CLOSE_REFOCUS_DELAY_MS = 150;
 export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
 export function dockClickShowsMain(mainOpen: boolean, windows: { isVisible(); isMinimized() }[]): boolean;   // no main, or nothing on screen
+export const MAIN_WINDOW_ACTIONS: ReadonlySet<MenuAction>;       // settings, newProject, addProject, missionControl: a session window hands them to main
+export function menuRoute(action: MenuAction, focused: 'main' | 'session' | null): 'focused' | 'main' | 'moveBack' | 'none';
 export function createWindowManager(deps: WindowManagerDeps): WindowManager;
 export interface WindowManager { registry: WindowRegistry; binding: WindowsBinding /* ElectronBindings.windows */;
   main(): ManagedWindow | null; windows(): ManagedWindow[]; windowOf(owner): ManagedWindow | undefined; createMain(): ManagedWindow;
@@ -3974,7 +3987,10 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   saveFrames(): void;                            // before a quit asks: every window's frame, each kind into its own part
   openTarget(target: OpenTarget): void;          // a notification click, a launch click: the session's host raised, or Runs in main
   activate(): void;                              // a Dock click (dockClickShowsMain)
-  secondInstance(): void }                       // the window focused last, raised; else the main window
+  secondInstance(): void;                        // the window focused last, raised; else the main window
+  menuKind(focusedOwner): 'main' | 'session';    // the kind the native menu is built for: the focused window's, else main
+  runMenuAction(action: MenuAction, focusedOwner): void;   // menuRoute: the focused window, main (brought forward), a move back, or nothing
+  moveBack(focusedOwner): void }                 // Window › Move Back to Main Window: dock(id, { show: true }) for a focused session window
 ```
 - **One factory** (`createAppWindow`). The main window and a session window get the same hardening, so a session window can never miss a
   piece: the sandboxed preload (context isolation, no node integration, no spellcheck), the hidden-inset title bar with the traffic
@@ -4035,6 +4051,20 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   window is only shown inactive, never focused. The renderer follows `window.navigate` like any hash (lib/bootstrap.ts: the router parses
   it, and a route it does not know, or onboarding, is not followed); main has already checked it (`sessionRouteHash`, `assertAppRoute`).
 - **`setEdited`** marks the calling window's close button (`setDocumentEdited`); **`hostOwner`** is the registry's.
+- **The native menu knows which window it is in** (`menuRoute`, plan §4.7). `index.ts` passes the focused app window's owner
+  (`focusedOwner()`: never a snapshot or overlay window; always null under NEVER_ACTIVATE, so a test run's menu actions land on main as
+  before) and the manager routes each action:
+
+  | Action | Main window focused | Session window focused | Nothing focused |
+  |---|---|---|---|
+  | `settings`, `newProject`, `addProject`, `missionControl` (`MAIN_WINDOW_ACTIONS`) | main's page | main's page, main brought forward (an act of the owner: macOS may switch desktop) | main, shown |
+  | `toggleSidebar` | main's page | nothing (a session window has no sidebar; the item is greyed) | main, shown |
+  | `toggleSessionWindow` | main's page (Open in New Window: the page hands its session over, with its carry) | Move Back: `dock(id, { show: true })`, done by main | main, shown |
+  | every other action (`newSession`, `closeTab`, the panels, the palette, the theme, zoom, the account switcher, Interrupt, Rename) | main's page | the session window's page | main, shown |
+
+  A focused window's page gets the event without being raised; "shown" is `showMainWindow` (made when closed, `focus()` only outside
+  NEVER_ACTIVATE); an event for a page that has not loaded waits for it (`deliver`). `moveBack` does nothing for main or nothing
+  focused, so a menu built a moment earlier for a session window can never pop a session out.
 - **The Dock, a second launch, a notification and the tray** (`activate`, `secondInstance`, `openTarget`): see Bootstrap and §5.8b.
   `openTarget` raises the session's host (`focusHost`) for a session, and brings main forward with `routines.open` for a routine's
   notice. The tray's "Show session…" (§5.21) is `focusHost`.

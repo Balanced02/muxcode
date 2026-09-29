@@ -3,6 +3,11 @@
 // same handler); the renderer's keydown registry skips the combos listed in MENU_ACCELERATORS (src/shared/ipc.ts), so a shortcut never
 // runs twice. The accelerators MENU_DISPLAY_ONLY lists are shown and not registered: the page owns those keys.
 // The Edit menu uses Electron roles: text inputs need them for undo/redo/cut/copy/paste/select all on macOS.
+//
+// With session windows (§5.10) the menu is built for the kind of window that has the focus (index.ts rebuilds it when that kind changes):
+// in a session window Session's first item reads Move Back to Main Window, Toggle Sidebar is greyed (there is no sidebar), and the
+// Window menu adds Move Back to Main Window. Where each action goes is windows/manager.ts menuRoute. The Dock's menu is
+// buildDockMenuTemplate: macOS lists the windows by title above it.
 
 import type { MenuItemConstructorOptions } from 'electron';
 import { MENU_ACCELERATORS, MENU_ALT_ACCELERATORS, MENU_DISPLAY_ONLY, type MenuAction } from '@shared/ipc';
@@ -11,17 +16,30 @@ export { MENU_ACCELERATORS, MENU_ALT_ACCELERATORS, MENU_DISPLAY_ONLY };
 
 export const HELP_URL = 'https://docs.claude.com/en/docs/claude-code/overview';
 
+/** The kind of window the menu is built for: the focused one's, the main window's when no MuxCode window has the focus. */
+export type MenuWindowKind = 'main' | 'session';
+
 export interface AppMenuOptions {
   appName: string;
   /** Unpackaged build: adds Reload, Force Reload and Toggle Developer Tools. */
   dev: boolean;
   send(action: MenuAction): void;
   openExternal(url: string): void;
-  /** Main can open session windows (ElectronBindings.windows exists). Without it Session › Open in New Window is greyed. */
+  /**
+   * Session › Open in New Window can be used: the main window's page can hand its session over. Without it the item is greyed in the main
+   * window (in a session window the item is Move Back to Main Window, which main does by itself).
+   */
   sessionWindows?: boolean;
+  /** The focused window's kind (default: main). */
+  window?: MenuWindowKind;
+  /** Window › Main Window: the main window, brought forward (made when it was closed). */
+  showMainWindow(): void;
+  /** Window › Move Back to Main Window (a session window only): its session goes back to the main window, which comes forward at it. */
+  moveBack(): void;
 }
 
 export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOptions[] {
+  const inSession = o.window === 'session';
   const item = (label: string, action: MenuAction): MenuItemConstructorOptions => {
     const accelerator = MENU_ACCELERATORS[action];
     // `id` lets index.ts grey Zoom In / Zoom Out out at the ends of the ladder. A display-only accelerator is drawn beside the label and
@@ -84,7 +102,7 @@ export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOpti
     {
       label: 'View',
       submenu: [
-        item('Toggle Sidebar', 'toggleSidebar'),
+        { ...item('Toggle Sidebar', 'toggleSidebar'), enabled: !inSession },   // a session window has no sidebar
         item('Toggle Right Panel', 'toggleRightPanel'),
         item('Toggle Terminal', 'toggleTerminal'),
         sep,
@@ -107,7 +125,9 @@ export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOpti
     {
       label: 'Session',
       submenu: [
-        { ...item('Open in New Window', 'toggleSessionWindow'), enabled: o.sessionWindows === true },
+        inSession
+          ? item('Move Back to Main Window', 'toggleSessionWindow')
+          : { ...item('Open in New Window', 'toggleSessionWindow'), enabled: o.sessionWindows === true },
         sep,
         item('Switch Account…', 'switchAccount'),
         sep,
@@ -115,10 +135,32 @@ export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOpti
         item('Rename…', 'renameSession'),
       ],
     },
-    { role: 'windowMenu' },
+    {
+      // role 'window' makes it macOS's Window menu: macOS adds its own window items and lists every MuxCode window by title below.
+      role: 'window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        sep,
+        { id: 'window:main', label: 'Main Window', click: () => o.showMainWindow() },
+        ...(inSession
+          ? [{
+              id: 'window:moveBack', label: 'Move Back to Main Window', accelerator: MENU_ACCELERATORS.toggleSessionWindow,
+              registerAccelerator: false, click: () => o.moveBack(),
+            } satisfies MenuItemConstructorOptions]
+          : []),
+        sep,
+        { role: 'front' },
+      ],
+    },
     {
       role: 'help',
       submenu: [{ label: 'Claude Code Documentation', click: () => o.openExternal(HELP_URL) }],
     },
   ];
+}
+
+/** The Dock icon's menu (right-click): macOS lists the windows by title above it, then this. */
+export function buildDockMenuTemplate(o: Pick<AppMenuOptions, 'showMainWindow'>): MenuItemConstructorOptions[] {
+  return [{ id: 'dock:main', label: 'Main Window', click: () => o.showMainWindow() }];
 }

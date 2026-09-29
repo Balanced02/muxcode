@@ -54,6 +54,24 @@ describe('index.ts wires the session windows (§5.10)', () => {
     expect(source.match(/windows\.openTarget\(/g)).toHaveLength(3);   // the click, a launch click before and after the main window exists
   });
 
+  it('builds the menu for the focused window’s kind, routes every action through the window manager, and gives the Dock Main Window', () => {
+    const menu = block('function installMenu(): void {');
+    expect(menu).toMatch(/window: menuKind,/);
+    expect(menu).toMatch(/send: \(action: MenuAction\) => windows\.runMenuAction\(action, focusedOwner\(\)\),/);
+    expect(menu).toMatch(/showMainWindow: \(\) => void windows\.showMainWindow\(\),/);
+    expect(menu).toMatch(/moveBack: \(\) => windows\.moveBack\(focusedOwner\(\)\),/);
+    // A rebuild keeps Zoom In / Zoom Out greyed at the ends of the ladder.
+    expect(menu).toMatch(/greyZoomItems\(/);
+    // Rebuilt when the focused window's kind changes, and checked again a turn after a window loses the focus.
+    expect(block('function syncMenuKind(): void {')).toMatch(/windows\.menuKind\(focusedOwner\(\)\)[\s\S]*installMenu\(\)/);
+    expect(source).toMatch(/app\.on\('browser-window-focus', \(\) => syncMenuKind\(\)\);/);
+    expect(source).toMatch(/app\.on\('browser-window-blur', \(\) => void setImmediate\(syncMenuKind\)\);/);
+    // The focused window is never a snapshot or an overlay window (focusedAppWindow), and nothing sends a menu event around the manager.
+    expect(block('function focusedOwner(): string | null {')).toMatch(/focusedAppWindow\(\)/);
+    expect(source).not.toMatch(/type: 'menu'/);
+    expect(source).toMatch(/app\.dock\?\.setMenu\(Menu\.buildFromTemplate\(buildDockMenuTemplate\(\{ showMainWindow: \(\) => void windows\.showMainWindow\(\) \}\)\)\);/);
+  });
+
   it('sends every event to its audience, and the startup notices to the main window only', () => {
     const senders = [...source.matchAll(/createEventSender\(([^\n]*)/g)].map((m) => m[1]!);
     expect(senders).toHaveLength(1);

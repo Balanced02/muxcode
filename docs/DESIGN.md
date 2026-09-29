@@ -1761,6 +1761,13 @@ carries a line of explanation. This section grows as each part is built; what is
   there is none, or when no MuxCode window is on screen at all; otherwise it leaves every window where it is. **Opening MuxCode again**
   (a second launch) raises the window you used last. **Notifications** stay quiet about a session only while you are in the window that
   holds it (§6.16).
+- **The menus know which window you are in.** In a session window the Session menu's first item reads **Move Back to Main Window ⌘⇧O**
+  (in the main window, **Open in New Window ⌘⇧O**), View › Toggle Sidebar is greyed (there is no sidebar), and Settings…, New Project,
+  Add Project… and Mission Control open in the main window, which comes forward. Everything else (New Session, Close Tab, the panels,
+  the palette, the theme, zoom, Switch Account…, Interrupt, Rename…) acts in the window you are in. **Window** lists Minimize, Zoom,
+  **Main Window**, in a session window **Move Back to Main Window ⌘⇧O**, and Bring All to Front, then every MuxCode window by its title.
+  **Right-click the Dock icon** for every window by its title, then **Main Window**. (The in-app context menus with a line of explanation
+  under each item come with the ways to pop a session out.)
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

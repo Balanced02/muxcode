@@ -24,8 +24,12 @@
 // session…", "Show window", Move back). A Dock click makes or shows the main window only when no MuxCode window is on screen at all
 // (activate), and a second launch raises the window the owner used last (secondInstance): neither pulls anyone to another desktop for
 // nothing.
+//
+// The native menu knows which window it is in (menuRoute): an action goes to the focused window, except the app's own pages and dialogs
+// (Settings, New Project, Add Project…, Mission Control), which a session window hands to the main window, brought forward. In a session
+// window Toggle Sidebar does nothing (it has no sidebar) and Open in New Window is Move Back to Main Window, which main does by itself.
 
-import type { MuxEvent } from '@shared/ipc';
+import type { MenuAction, MuxEvent } from '@shared/ipc';
 import type { WindowsList } from '@shared/sessionWindows';
 import { sessionRouteHash } from '@shared/sessionWindows';
 import type { PageGoneReason } from '../pageLifecycle';
@@ -35,7 +39,7 @@ import type { MainWindowFrame, Rect, SessionWindowRecord, Size } from '../window
 import { APP_TITLE, type AppWindowHooks, type ShowMode } from './appWindow';
 import { createCarryStore } from './carry';
 import { pointerOutside, sessionWindowBounds, type Point } from './geometry';
-import { createWindowRegistry, type WindowRegistry } from './registry';
+import { createWindowRegistry, type WindowRegistry, type WindowRole } from './registry';
 
 /** A session window that has not loaded this long after it was made is given up: its session goes back to the main window. */
 export const LOAD_WATCHDOG_MS = 15_000;
@@ -60,6 +64,29 @@ export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: '
  */
 export function dockClickShowsMain(mainOpen: boolean, windows: readonly Pick<ManagedWindow, 'isVisible' | 'isMinimized'>[]): boolean {
   return !mainOpen || !windows.some((w) => w.isVisible() && !w.isMinimized());
+}
+
+/**
+ * The actions a session window hands to the main window (plan §4.7): the app's own pages and dialogs, which only the main window shows.
+ * The main window comes forward for them (an act of the owner: macOS may switch to its desktop).
+ */
+export const MAIN_WINDOW_ACTIONS: ReadonlySet<MenuAction> = new Set<MenuAction>(['settings', 'newProject', 'addProject', 'missionControl']);
+
+/**
+ * Where a native menu action goes, from the kind of window that has the focus (null: none of MuxCode's windows has it, which is always
+ * so for an isolated instance under NEVER_ACTIVATE):
+ *   focused   the focused window's page runs it;
+ *   main      the main window's page runs it, the main window brought forward (made when it was closed);
+ *   moveBack  the focused session window's session goes back to the main window (Open in New Window reads Move Back there);
+ *   none      nothing (Toggle Sidebar in a session window, which has none; the item is greyed).
+ */
+export function menuRoute(action: MenuAction, focused: WindowRole['kind'] | null): 'focused' | 'main' | 'moveBack' | 'none' {
+  if (focused === null) return 'main';
+  if (focused === 'main') return 'focused';
+  if (MAIN_WINDOW_ACTIONS.has(action)) return 'main';
+  if (action === 'toggleSidebar') return 'none';
+  if (action === 'toggleSessionWindow') return 'moveBack';
+  return 'focused';
 }
 
 /** The part of a BrowserWindow the manager uses (index.ts adapts Electron's). `owner` is String(webContents.id), HandlerScope's key. */
@@ -168,6 +195,12 @@ export interface WindowManager {
   activate(): void;
   /** A second launch of MuxCode: the window the owner used last is raised, else the main window (made when closed). */
   secondInstance(): void;
+  /** The kind of window the native menu is for: the focused window's (`focusedOwner`, an app window's owner key), else main. */
+  menuKind(focusedOwner: string | null): WindowRole['kind'];
+  /** A native menu action, routed by menuRoute from the focused window (`focusedOwner`); held for a page that has not loaded. */
+  runMenuAction(action: MenuAction, focusedOwner: string | null): void;
+  /** Window › Move Back to Main Window: the focused window's session goes back, and main comes forward at it. A no-op for main. */
+  moveBack(focusedOwner: string | null): void;
 }
 
 export function createWindowManager(deps: WindowManagerDeps): WindowManager {
@@ -602,10 +635,44 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     if (main) deliver(main, { type: 'routines.open', ...(target.routineId ? { routineId: target.routineId } : {}) });
   };
 
+  const roleOfFocused = (focusedOwner: string | null): { win: ManagedWindow; role: WindowRole } | undefined => {
+    const win = focusedOwner !== null ? windowOf(focusedOwner) : undefined;
+    const role = win ? registry.roleOf(win.owner) : undefined;
+    return win && role ? { win, role } : undefined;
+  };
+  const moveBack = (focusedOwner: string | null): void => {
+    const role = roleOfFocused(focusedOwner)?.role;
+    // The same guarded close as the red button (its page may still refuse), then main comes forward at the session.
+    if (role?.kind === 'session') void binding.dock(role.conversationId, { show: true });
+  };
+
   return {
     registry,
     binding,
     openTarget,
+    menuKind: (focusedOwner) => roleOfFocused(focusedOwner)?.role.kind ?? 'main',
+    moveBack,
+    runMenuAction(action, focusedOwner) {
+      const focused = roleOfFocused(focusedOwner);
+      switch (menuRoute(action, focused?.role.kind ?? null)) {
+        case 'none':
+          return;
+        case 'moveBack':
+          moveBack(focusedOwner);
+          return;
+        case 'focused':
+          if (focused) {
+            deliver(focused.win, { type: 'menu', action });
+            return;
+          }
+          break;
+        case 'main':
+          break;
+      }
+      // None once a quit is past asking (showMainWindow).
+      const main = showMainWindow();
+      if (main) deliver(main, { type: 'menu', action });
+    },
     activate() {
       if (dockClickShowsMain(alive(mainWin), windows())) showMainWindow();
     },
