@@ -161,6 +161,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     agents/readWindow.ts      a Read monitor's lines from disk, inside the conversation's cwd only; agents/secretFiles.ts what it never shows (§5.8f)
     terminal/TerminalManager.ts node-pty terminals: login shell (default) or interactive claude; transcript tail for limits
     terminal/mirror.ts        a terminal's screen in main: a headless xterm and its serialised snapshot (§5.9)
+    terminal/parking.ts       terminals no window holds, waiting for the window that next shows their session (§5.10)
     git/GitService.ts         git via execFile: status/diff/commit/branches, worktrees, clone, watch (§5.11)
     files/FileService.ts      Files tab list/read/search and editing (open/write/create/rename/remove) inside a cwd (§5.12)
     files/AttachmentStore.ts  dropped or pasted media with no path on disk, saved under <home>/.muxcode/attachments/<id>/ (§5.12b)
@@ -877,6 +878,7 @@ export interface PopOutOptions {                // at: a tear-off, placed under 
   near?: 'self'; carry?: SessionCarry;
 }
 export interface WindowsList { popped: string[]; handover: string[] }                                  // handover: terminals or a carry waiting for a window
+export const IDLE_TERMINAL_CLOSE_MS = 15 * 60_000;         // a shell nobody uses this long is closed: the renderer's sweep, and main's for parked shells (§5.10)
 
 export const SESSION_CARRY_MAX_CHARS = 1_048_576;          // the whole carry as JSON text (UTF-16 units)
 export const SESSION_CARRY_DRAFT_MAX_CHARS = 262_144;
@@ -1245,7 +1247,7 @@ export interface MuxApi {
     write(terminalId: string, data: string): Promise<void>;
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
-    adopt(conversationId: string): Promise<AdoptedTerminal[]>;        // §2d, §5.9: the session's terminals no window holds, to the window that shows it. Only that window (its host: its own window when it is out, else main) may call it; a second call returns []. `never` remotely
+    adopt(conversationId: string): Promise<AdoptedTerminal[]>;        // §2d, §5.10: the session's parked terminals and tombstones, to the window that shows it. Only that window (its host: its own window when it is out, else main) may call it; a second call returns []. `never` remotely
   };
   storage: {                                                           // §5.8c, DESIGN §6.16 — what MuxCode still holds on disk
     archived(): Promise<ArchivedSession[]>;                            // every archived session, newest archivedAt first: the ONLY list one appears in, and so the only way back. The record, its project's name, and one stat per segment transcript — no directory walk
@@ -1391,8 +1393,11 @@ anything else opens its chat), `showMain`'s hash is an app route (`#/…`, one l
 (`WindowsBinding.hostOwner`) — may `stash` a carry, `takeCarry` it or `terminal.adopt` its terminals ("This session is in another
 window"), so no window can take another's terminals, even while that one reloads. Without the binding (a headless graph: the integration
 tests, the preview mock) `popOut`, `dock`, `focus`, `showMain`, `stash` and `setEdited` reject with "Not available", `list` answers
-`{ popped: [], handover: [] }`, `takeCarry` null, and `terminal.adopt` []. No window parks a terminal yet, so `adopt` always returns [] to
-its host. Every channel of the group, and `terminal:adopt`, is `never` for a phone (REMOTE.md §1.4).
+`{ popped: [], handover: [] }` (plus any session with terminals parked), `takeCarry` null, and `terminal.adopt` what is parked. A window's
+`terminal.open` for a session another window holds is refused ("This session is in another window"); one that resolves after its session
+moved answers `{ terminalId, moved: true }` (the terminal waits parked for the window that holds the session now, and this one drops the
+tab). `terminal.adopt` hands the host the session's parked terminals and tombstones with their screens (§5.10 Per window). Every channel
+of the group, and `terminal:adopt`, is `never` for a phone (REMOTE.md §1.4).
 
 **cwd guard (defence in depth):** the IPC glue rejects `git.*` and `files.*` calls whose `cwd` is not exactly a known `Project.path`
 or `Conversation.cwd` (archived included), so a compromised renderer cannot read or commit anywhere on disk. `git.diff`/`git.commit`
@@ -3265,6 +3270,16 @@ export interface TerminalMirror { write(data: string): number /* the offset afte
   readonly rows: number; readonly backlog: number; resize(cols: number, rows: number): void; snapshot(): Promise<TerminalSnapshot>; dispose(): void }
 export function createTerminalMirror(cols: number, rows: number, o?: { scrollback?: number }): TerminalMirror;
 export function modesBeyondSerialize(term: HeadlessTerminal): string;   // what the serialize addon leaves out (below)
+// terminal/parking.ts: the terminals no window holds (§5.10 Parking)
+export const PARKED_OWNER = 'parked'; export const PARKED_SWEEP_MS = 60_000;
+export function isRemoteScope(scope: HandlerScope): boolean;                 // a phone's (`remote:`): never parked, moved or taken over
+export interface TerminalParking { readonly scope: HandlerScope; isParked(terminalId: string): boolean;
+  park(terminalId: string, conversationId: string, from?: HandlerScope): boolean;   // false: its close started, a phone's, or unknown
+  parkSession(conversationId: string): string[]; parkScope(scope: HandlerScope): string[];
+  take(scope: HandlerScope, conversationId: string): Promise<AdoptedTerminal[]>;    // all at once, synchronously; then their screens
+  handover(): string[]; sweep(now: number): Promise<string[]> }                     // sweep: idle parked shells closed, never a TUI
+export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isClosing' | 'info' | 'tombstone' | 'snapshot' | 'close'>;
+  owners: TerminalOwners; changed(): void; idleMs?: number }): TerminalParking;
 ```
 - `kind: 'shell'` (default for the Terminal tab and dock) runs the user's login shell (`$SHELL -l` from baseEnv, else `/bin/zsh`) in the
   conversation cwd. Env = `buildChildEnv(base, account)` minus `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_AGENT_SDK_CLIENT_APP` (an interactive
@@ -3338,7 +3353,9 @@ export function modesBeyondSerialize(term: HeadlessTerminal): string;   // what 
   when its session's terminals close (`closeTerminalsOf`: archive, remove, project removal, a worktree removed; `dropTombstones`), past
   `TERMINAL_TOMBSTONES_PER_SESSION` (8) for its session or `TERMINAL_TOMBSTONES_MAX` (32) in all (the oldest first), after
   `TERMINAL_TOMBSTONE_MS` (30 min; pruned on every read and by a timer every minute while any exist), and at `dispose`. Each one that
-  goes emits `'dropped'`. A terminal closed by its window, by a removal or by the quit leaves none.
+  goes emits `'dropped'`. A terminal closed by its window, by a removal or by the quit leaves none. Taking one over (`terminal.adopt`,
+  §5.10 Parking) does not let it go: like a live terminal it becomes the taking window's, so an exited tab survives a second move too
+  (the plan had it dropped at adoption, which would have lost it on the way back).
 - **`lastLimit`.** The last `terminal.limit` of a Claude terminal is remembered (`TerminalInfo.limit`, the tombstone's `limit`), so a tab
   that moves brings its "Switch account" banner back; a `switchAccount` that goes through clears it (the TUI no longer runs on the
   account that hit it).
@@ -3414,7 +3431,7 @@ export interface WindowsBinding {                                   // `owner`: 
   dock(conversationId: string, o: { show: boolean }): Promise<void>;
   focus(conversationId: string, o: { hash: string }): Promise<boolean>;
   showMain(o: { hash?: string; action?: MenuAction }): Promise<void>;
-  list(): WindowsList;
+  list(): WindowsList;                                              // popped, and the sessions whose carry waits: services adds the parked terminals' (windowsList)
   stash(conversationId: string, carry: SessionCarry): void;
   takeCarry(conversationId: string): SessionCarry | null;           // once
   setEdited(owner: string, edited: boolean): void;
@@ -3428,6 +3445,7 @@ export interface CreateServicesOptions {
   // test seams, never passed by index.ts:
   captureShellEnv?: (o: { shell: string; timeoutMs?: number }) => Promise<ShellEnvCaptureResult>; gitBinaryDeps?: GitBinaryDeps;
   gitWatch?: GitServiceOptions['watch']; ptySpawn?: PtySpawn; storeDebounceMs?: number;
+  parkedSweep?: { everyMs?: number /* PARKED_SWEEP_MS */; idleMs?: number /* IDLE_TERMINAL_CLOSE_MS */ };   // the parked-shell sweep (§5.10)
 }
 export interface Services {
   home; userData; settingsStore: JsonStore<AppSettings>; settings(): AppSettings; updateSettings(patch): Promise<AppSettings>;
@@ -3438,9 +3456,13 @@ export interface Services {
   onEvent(cb: (e: MuxEvent) => void): () => void;            // every MuxEvent for the renderer
   notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to each window load
   handlersFor(owner: string): MuxHandlers;                     // one handlers object per renderer webContents (owner = webContents id)
-  releaseOwner(owner: string): Promise<void>;                  // unwatch its git refs and agent watches, drop its browser surfaces
-                                                               //   and unwatch its browsers (unless another window still watches),
-                                                               //   close its terminals (reload / crash / destroy); idempotent
+  releaseOwner(owner: string, o?: { parkTerminals?: boolean }): Promise<void>;   // unwatch its git refs and agent watches, drop its browser
+                                                               //   surfaces and unwatch its browsers (unless another window still watches),
+                                                               //   close its terminals (reload / crash / destroy); idempotent. parkTerminals
+                                                               //   (a session window's page went): park them instead, first and synchronously
+  parkTerminals(conversationId: string): string[];             // a pop-out: the session's terminals and tombstones a window holds, parked
+  handover(): string[];                                        // the sessions with terminals parked
+  windowsList(): WindowsList;                                  // windows.list: the binding's popped, and its carries plus handover()
   start(): void;                                               // usage.start(), routines.start(), remote.start() (never awaited)
   dispose(): Promise<void>;                                    // quit sequence, only once the quit can no longer be called off (§5.10; remote first, so every phone gets a `bye`; the dock badge is cleared), idempotent
 }
@@ -3451,6 +3473,12 @@ export function backfillRoutineRuns(store: Pick<ConversationStore, 'tagRoutineRu
 
 // ipc/handlers.ts
 export function createHandlers(deps: HandlerDeps, scope: HandlerScope, terminalOwners: TerminalOwners): MuxHandlers;   // `satisfies MuxHandlers`
+// HandlerDeps: the services the handlers use, plus `parking: TerminalParking` and `windowsList(): WindowsList` (§5.10 Parking).
+// HandlerScope: what one owner holds (watch refs, browser watches and surfaces, terminal ids) and `parkOnRelease?` (its page went and
+// its terminals were parked: an open of its that resolves later parks too).
+export type TerminalOwners = Map<string, { scope: HandlerScope; conversationId: string;
+  parkedFrom?: HandlerScope;   // parked from this window, which may still close it while it waits
+  repaint?: boolean }>;        // taken over and not yet sized by its new window: its first resize nudges a repaint
 export const EXTERNAL_URL_PROTOCOLS: readonly string[];      // ['https:', 'http:', 'mailto:']
 export function assertExternalUrl(url: unknown): string; export function assertAbsolutePath(p: unknown, what?: string): string;
 export function assertAppRoute(hash: unknown): string;          // windows.showMain: a `#/…` hash, one line, ≤ ROUTE_HASH_MAX_CHARS ("Bad route")
@@ -3548,8 +3576,41 @@ guard answers first for a phone, REMOTE.md §3.3). `TerminalManager.isClosing(id
 SIGHUP), so a tab the owner has just closed is never handed to another window. `terminal.exit` forgets the id, unless the terminal left a tombstone (§5.9): then the window still
 holds it as the exited tab it shows, until the tab is closed, the window goes (its release closes it, which lets the tombstone go) or the
 tombstone ages out (TerminalManager's `'dropped'` forgets it). Archive, remove and project removal close every terminal of the
-conversation, whichever window opened it, and let its tombstones go; a non-`full_history` `continueOn` closes only its Claude terminal,
-after its checks passed.
+conversation, whichever window opened it (a parked one included), and let its tombstones go; a non-`full_history` `continueOn` closes
+only its Claude terminal, after its checks passed.
+
+**Parking** (`terminal/parking.ts`; session windows). A session's terminals follow it from window to window without their processes
+noticing: a terminal is never moved straight from one window to another, it is **parked** in a pseudo-scope that belongs to no window
+(`PARKED_OWNER` = `'parked'`: in no scope map, no handlers), and taken from there by whichever window next shows its session.
+- **Parked:** at a pop-out, `Services.parkTerminals(id)` (index.ts, right after its registry names the new window): every terminal and
+  tombstone of the session a window holds, each remembering that window (`parkedFrom`); when a session window's page goes (a close, a
+  crash, a reload, a close during a quit), `releaseOwner(owner, { parkTerminals: true })`: everything it held. That park is the release's
+  first, synchronous step, before any await (and before index.ts updates its registry), so an adopt issued right after always finds them,
+  even while the release still waits on a slow browser unwatch. Never parked: a terminal whose close has started (`isClosing`: a tab the
+  owner has just closed never comes back) and a phone's (a `remote:` scope: its terminals are its own, REMOTE.md §1.4).
+- **A `terminal.open` still in flight** (`openClaude` holds the Claude slot PENDING across the chat's release and the live-holder check)
+  is re-resolved after its await: if the calling window has meanwhile gone and its terminals were parked (`scope.parkOnRelease`), or the
+  session now has another host (`WindowsBinding.hostOwner`), the new terminal is parked and the call answers `{ terminalId, moved: true }`.
+  A pending Claude TUI so never ends up holding the session's lock with no window showing it. A window's `terminal.open` for a session
+  whose host is another window is refused up front; a phone's is not (its own rules, REMOTE.md §3).
+- **Taken, pulled not pushed:** `terminal.adopt(id)` from the session's host only (its own window, else main; `assertHost`) moves all of
+  the session's parked terminals and tombstones to the caller at once, synchronously, so a second adopt finds none; then it answers each
+  one's `AdoptedTerminal`: the mirror's snapshot (§5.9) and its offset, its kind and size, `exited` for a tombstone (one that ended while
+  its screen was read is handed over with its final screen), and `limit` (`lastLimit`). Every window adopts what it hosts at boot and on
+  every `windows.changed`, so a reload of either window, a main window re-created after it was closed, and a crashed main that reloads all
+  end the same way. A live terminal's first `terminal.resize` from the window that took it over nudges a repaint (§5.9 `repaint`).
+- **`handover`:** the sessions with terminals parked. Services sends `windows.changed { popped, handover }` (`windowsList()`: the binding's
+  popped sessions, its waiting carries and the parked sessions) once per turn whenever the parked sessions change, and `windows.list`
+  answers the same.
+- **The window it came from** may still close a parked terminal while it waits (`parkedFrom`: a close sent just before the move lands);
+  anyone else's `write`, `resize` and `close` stay no-ops, and once a window takes it over, the old window's close is a no-op again.
+- **The parked-shell sweep:** every `PARKED_SWEEP_MS` (1 min), a parked shell with no input or output for `IDLE_TERMINAL_CLOSE_MS`
+  (15 min, @shared, the renderer's own sweep uses the same) is closed. A parked Claude TUI never is: it keeps the session's lock until a
+  window takes it over (at worst the main window's next page) or the app quits.
+- **The lock never moves.** Parking and taking over change only the scope bookkeeping (`scope.terminals`, `terminalOwners`), never the
+  pty, the terminal id, the Claude slot or `LiveLock`, whose owners are `chat:<id>` and `terminal:<terminalId>` and name no window. So
+  one writer per session holds through a pop-out, a dock, a crash, a called-off quit and a dock while the main window was closed
+  (`tests/integration/main/terminalHandover.test.ts` pins `LiveLock.holder` through each, and a chat send refused meanwhile).
 
 **Handlers** (every MuxApi method; `satisfies MuxHandlers` makes the typecheck prove it, and `tests/integration/main/handlers.test.ts`
 walks `IPC_CHANNELS`):
@@ -6531,8 +6592,8 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
       automatic shell after `DOCK_SHELL_START_DELAY_MS` (400 ms) on screen with the window visible (a quiet placeholder meanwhile; clicking
       through sessions starts none); the Terminal tab and the Claude TUI start at once. `sweepIdleTerminals(now?)` (every
       `IDLE_SWEEP_INTERVAL_MS`, 1 min) closes the shells of conversations that no `TerminalView` shows, that are not the routed session, and
-      whose shells saw no input or output since max(opened, last shown, last activity) for `IDLE_TERMINAL_CLOSE_MS` (15 min). Claude TUI
-      terminals are never closed by it.
+      whose shells saw no input or output since max(opened, last shown, last activity) for `IDLE_TERMINAL_CLOSE_MS` (15 min, from
+      `@shared/sessionWindows`: main's parked-shell sweep uses the same, §5.10). Claude TUI terminals are never closed by it.
   - `DiffDrawer` shows a change's `git.diff` over the main column. Its "Open in Git tab" button navigates to `#/s/<id>/git?file=<repo-relative path>`.
 - **Session state (renderer-session, additive).**
   - `state/sessionStore.ts`: `useSessionStore` holds `sessions[conversationId] = { status, error?, conversation?, items, index, live?, earlier?, loadingEarlier?, answeredPermissions? }`, `drafts` and `sending`.

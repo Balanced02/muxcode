@@ -118,7 +118,7 @@ describe('without a windows binding (a headless graph)', () => {
     await expect(api.windows.setEdited(true)).rejects.toThrow('Not available');
     expect(await api.windows.list()).toEqual({ popped: [], handover: [] });
     expect(await api.windows.takeCarry(id)).toBeNull();
-    // No window parks a terminal yet, so there is never one to take over; an unknown session is still refused.
+    // Nothing is parked, so there is nothing to take over; an unknown session is still refused.
     expect(await api.terminal.adopt(id)).toEqual([]);
     await expect(api.terminal.adopt('conv-nope')).rejects.toThrow('Unknown session: conv-nope');
   });

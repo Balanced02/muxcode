@@ -11,6 +11,7 @@
 import { create } from 'zustand';
 import type { MuxEvent } from '@shared/ipc';
 import type { LimitBlock, TerminalKind } from '@shared/models';
+import { IDLE_TERMINAL_CLOSE_MS } from '@shared/sessionWindows';
 import { api, errorMessage } from '../lib/api';
 import { onMuxEvent } from '../lib/events';
 import { routeConversationId } from '../lib/router';
@@ -107,8 +108,8 @@ export interface TerminalState {
 export const DEFAULT_TERMINAL_SIZE = { cols: 80, rows: 24 } as const;
 /** Output kept for a session whose screen is not attached yet (bytes, oldest chunks dropped first). */
 export const PENDING_OUTPUT_LIMIT = 2 * 1024 * 1024;
-/** A shell of a session nobody looks at or uses for this long is closed (sweepIdleTerminals). */
-export const IDLE_TERMINAL_CLOSE_MS = 15 * 60_000;
+/** A shell of a session nobody looks at or uses for this long is closed (sweepIdleTerminals); main's parked-shell sweep uses the same. */
+export { IDLE_TERMINAL_CLOSE_MS };
 /** How often the idle sweep runs. */
 export const IDLE_SWEEP_INTERVAL_MS = 60_000;
 const ORPHAN_IDS_LIMIT = 32;

@@ -91,6 +91,9 @@ import type * as BackgroundDisk from '../../src/main/sessions/backgroundDisk';
 import type * as Sessions from '../../src/main/sessions/SessionManager';
 import type * as Terminal from '../../src/main/terminal/TerminalManager';
 import type * as Mirror from '../../src/main/terminal/mirror';
+import type * as Parking from '../../src/main/terminal/parking';
+import type * as Handlers from '../../src/main/ipc/handlers';
+import type * as ServicesMod from '../../src/main/services';
 import type * as Register from '../../src/main/ipc/register';
 import type * as Dispatch from '../../src/main/ipc/dispatch';
 import type * as Git from '../../src/main/git/GitService';
@@ -503,6 +506,27 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<Extract<MuxEvent, { type: 'notice' }>>().toEqualTypeOf<
       { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }>();
     expectTypeOf<Extract<MuxEvent, { type: 'terminal.data' }>>().toEqualTypeOf<{ type: 'terminal.data'; terminalId: string; data: string; offset?: number }>();
+  });
+
+  it('session windows in main: parking, the services that drive it, the shared idle time (§5.10)', async () => {
+    expectTypeOf<ServicesMod.Services['releaseOwner']>().toEqualTypeOf<(owner: string, o?: { parkTerminals?: boolean }) => Promise<void>>();
+    expectTypeOf<ServicesMod.Services['parkTerminals']>().toEqualTypeOf<(conversationId: string) => string[]>();
+    expectTypeOf<ServicesMod.Services['handover']>().toEqualTypeOf<() => string[]>();
+    expectTypeOf<ServicesMod.Services['windowsList']>().toEqualTypeOf<() => SessionWindows.WindowsList>();
+    expectTypeOf<ServicesMod.CreateServicesOptions['parkedSweep']>().toEqualTypeOf<{ everyMs?: number; idleMs?: number } | undefined>();
+    expectTypeOf<Terminal.TerminalInfo['lastActivityAt']>().toEqualTypeOf<number>();
+    expectTypeOf<Parking.TerminalParking>().toEqualTypeOf<{
+      readonly scope: Handlers.HandlerScope; isParked(terminalId: string): boolean;
+      park(terminalId: string, conversationId: string, from?: Handlers.HandlerScope): boolean;
+      parkSession(conversationId: string): string[]; parkScope(scope: Handlers.HandlerScope): string[];
+      take(scope: Handlers.HandlerScope, conversationId: string): Promise<SessionWindows.AdoptedTerminal[]>;
+      handover(): string[]; sweep(now: number): Promise<string[]> }>();
+    expectTypeOf<Handlers.TerminalOwners>().toEqualTypeOf<
+      Map<string, { scope: Handlers.HandlerScope; conversationId: string; parkedFrom?: Handlers.HandlerScope; repaint?: boolean }>>();
+    const parking = await import('../../src/main/terminal/parking');
+    expect([typeof parking.createTerminalParking, typeof parking.isRemoteScope]).toEqual(['function', 'function']);
+    expect([parking.PARKED_OWNER, parking.PARKED_SWEEP_MS]).toEqual(['parked', 60_000]);
+    expect((await import('@shared/sessionWindows')).IDLE_TERMINAL_CLOSE_MS).toBe(15 * 60_000);
   });
 });
 

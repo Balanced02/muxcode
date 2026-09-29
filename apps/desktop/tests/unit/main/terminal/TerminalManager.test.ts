@@ -836,7 +836,8 @@ describe('TerminalManager mirror (§5.9): the screen in main, offsets, snapshots
   it('snapshot is the screen exactly up to its offset while output still arrives: with the output after it, nothing twice or missing', async () => {
     const x = await setup();
     const { terminalId } = await x.tm.open(x.conv.id, { cols: 60, rows: 12 });
-    x.tm.write(terminalId, 'i=0; while [ $i -lt 2500 ]; do echo "row $i"; i=$((i+1)); done; echo done-marker\n');
+    // A pause in the middle, so there is always output after the snapshot however slow the machine is.
+    x.tm.write(terminalId, 'i=0; while [ $i -lt 2500 ]; do echo "row $i"; i=$((i+1)); [ $i -eq 1200 ] && sleep 1; done; echo done-marker\n');
     await waitFor(() => dataOf(x, terminalId).includes('row 300'), 'output under way');
     const snap = (await x.tm.snapshot(terminalId))!;
     await waitFor(() => dataOf(x, terminalId).includes('done-marker'), 'the loop ends');

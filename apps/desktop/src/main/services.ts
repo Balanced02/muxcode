@@ -38,7 +38,7 @@ import { ComputerRules } from './computer/rules';
 import { FileService } from './files/FileService';
 import { resolveGitBinary, type GitBinaryDeps } from './git/gitBinary';
 import { GitService, type GitServiceOptions } from './git/GitService';
-import { createHandlers, type HandlerScope, type TerminalOwners } from './ipc/handlers';
+import { createHandlers, type HandlerDeps, type HandlerScope, type TerminalOwners } from './ipc/handlers';
 import { loginDir as defaultLoginDir, osUser, probeDir as defaultProbeDir } from './paths';
 import { RecentRepos } from './repos/RecentRepos';
 import { ConversationStore } from './sessions/ConversationStore';
@@ -59,6 +59,7 @@ import { defaultSettings, migrateSettings } from './settings';
 import { JsonStore } from './store/jsonStore';
 import { RemoteService } from './remote/RemoteService';
 import { TerminalManager, type PtySpawn } from './terminal/TerminalManager';
+import { createTerminalParking, isRemoteScope, PARKED_SWEEP_MS } from './terminal/parking';
 import { snapshotFromCachedUsage, UsageMonitor } from './usage/UsageMonitor';
 
 type Env = Record<string, string | undefined>;
@@ -178,6 +179,8 @@ export interface CreateServicesOptions {
   ptySpawn?: PtySpawn;
   /** JsonStore debounce for the app's own stores (default 250 ms). */
   storeDebounceMs?: number;
+  /** The parked-shell sweep: how often it runs (default PARKED_SWEEP_MS) and how long a parked shell may idle (IDLE_TERMINAL_CLOSE_MS). */
+  parkedSweep?: { everyMs?: number; idleMs?: number };
 }
 
 export interface Services {
@@ -230,8 +233,18 @@ export interface Services {
   startupNotices(): Notice[];
   /** MuxHandlers for one sender (a webContents id): git.watch / watchAgents refs and terminal ids it opens are tracked per owner. */
   handlersFor(owner: string): MuxHandlers;
-  /** Releases everything an owner holds (its git and agent watch refs, its terminals): on reload, crash or destroy. Idempotent. */
-  releaseOwner(owner: string): Promise<void>;
+  /**
+   * Releases everything an owner holds (its git and agent watch refs, its browser watches, its terminals): on reload, crash or destroy.
+   * Idempotent. `parkTerminals` (a session window's page went, §5.10): its terminals and tombstones are parked instead of closed, as the
+   * first, synchronous step, before any await, so an adopt right after finds them; one of its terminal.open calls still in flight parks too.
+   */
+  releaseOwner(owner: string, o?: { parkTerminals?: boolean }): Promise<void>;
+  /** Parks every terminal and tombstone of a session that a window holds (it is leaving that window, §5.10). Returns their ids. */
+  parkTerminals(conversationId: string): string[];
+  /** The sessions whose terminals or tombstones are parked, waiting for a window (terminal.adopt). */
+  handover(): string[];
+  /** windows.list: the binding's popped sessions, and every session with terminals parked or a carry waiting. */
+  windowsList(): WindowsList;
   /** Starts usage polling (after the window and IPC exist). */
   start(): void;
   /** Quit sequence (§5.10): usage.stop → terminals/sessions/accounts dispose → git.dispose → flush stores. Idempotent. */
@@ -718,15 +731,35 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
 
   // handlers (per owner = per webContents, or `remote:<deviceId>` for a paired phone)
   const scopes = new Map<string, HandlerScope>();
-  const handlerDeps = {
-    home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
-    sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
-  };
   const terminalOwners: TerminalOwners = new Map();
-  const forgetTerminal = (terminalId: string) => {
-    terminalOwners.get(terminalId)?.scope.terminals.delete(terminalId);
-    terminalOwners.delete(terminalId);
+  // §5.10: windows.changed whenever the parked sessions change, once per turn however many terminals moved. It carries the whole list,
+  // so every window adopts what it hosts (the renderer), and index.ts sends the same list whenever its windows change.
+  const windowsList = (): WindowsList => {
+    const b = o.electron.windows?.list();
+    return { popped: b?.popped ?? [], handover: [...new Set([...(b?.handover ?? []), ...parking.handover()])] };
   };
+  let announcing = false;
+  const announceHandover = () => {
+    if (announcing) return;
+    announcing = true;
+    queueMicrotask(() => {
+      announcing = false;
+      if (!disposed) send({ type: 'windows.changed', ...windowsList() });
+    });
+  };
+  const parking = createTerminalParking({
+    terminals, owners: terminalOwners, changed: announceHandover,
+    ...(o.parkedSweep?.idleMs !== undefined ? { idleMs: o.parkedSweep.idleMs } : {}),
+  });
+  const forgetTerminal = (terminalId: string) => {
+    const entry = terminalOwners.get(terminalId);
+    entry?.scope.terminals.delete(terminalId);
+    terminalOwners.delete(terminalId);
+    if (entry?.scope === parking.scope) announceHandover();
+  };
+  // A parked shell nobody uses for IDLE_TERMINAL_CLOSE_MS is closed; a parked Claude TUI never is (parking.ts).
+  const parkedSweep = setInterval(() => void parking.sweep(Date.now()), o.parkedSweep?.everyMs ?? PARKED_SWEEP_MS);
+  parkedSweep.unref?.();
   terminals.on('event', (e: MuxEvent) => {
     // A terminal that ended by itself left a tombstone (§5.9): its window still holds it, as the exited tab it shows, until the tab
     // is closed or the tombstone ages out ('dropped').
@@ -734,6 +767,11 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     send(e);
   });
   terminals.on('dropped', (terminalId: string) => forgetTerminal(terminalId));
+  const handlerDeps: HandlerDeps = {
+    home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
+    sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
+    parking, windowsList,
+  };
 
   const scopeFor = (owner: string): HandlerScope => {
     let scope = scopes.get(owner);
@@ -748,11 +786,18 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     return scope;
   };
 
-  const releaseOwner = async (owner: string): Promise<void> => {
+  const releaseOwner = (owner: string, r: { parkTerminals?: boolean } = {}): Promise<void> => {
     const scope = scopes.get(owner);
-    if (!scope) return;
+    if (!scope) return Promise.resolve();
     scopes.delete(owner);
+    const parks = r.parkTerminals === true && !isRemoteScope(scope);
+    scope.parkOnRelease = parks;
     scope.released = true;
+    // §5.10: first, and synchronously. A session window's terminals wait for its session's next window; nothing may run in between.
+    if (parks) parking.parkScope(scope);
+    return releaseRest(scope, parks);
+  };
+  const releaseRest = async (scope: HandlerScope, parked: boolean): Promise<void> => {
     for (const [cwd, count] of scope.watches) for (let i = 0; i < count; i++) git.unwatch(cwd);
     scope.watches.clear();
     for (const [conversationId, count] of scope.agentWatches) for (let i = 0; i < count; i++) agentActivity.unwatch(conversationId);
@@ -764,6 +809,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     const browserWatches = [...scope.browserWatches].filter((id) => ![...scopes.values()].some((other) => other.browserWatches.has(id)));
     scope.browserWatches.clear();
     await Promise.allSettled(browserWatches.map((id) => agentBrowser.unwatch(id)));
+    // Parked, only the terminals whose close had started are left here, and they finish on their own.
+    if (parked) return;
     const ids = [...scope.terminals];
     scope.terminals.clear();
     await Promise.allSettled(ids.map((id) => terminals.close(id)));
@@ -791,6 +838,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     startupNotices: () => persistentNotices.map((n) => ({ ...n })),
     handlersFor: (owner) => scopeFor(owner).handlers!,
     releaseOwner,
+    parkTerminals: (conversationId) => parking.parkSession(conversationId),
+    handover: () => parking.handover(),
+    windowsList,
     start() {
       if (disposed) return;
       monitor.start();
@@ -801,6 +851,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     dispose() {
       disposing ??= (async () => {
         disposed = true;
+        clearInterval(parkedSweep);
         monitor.stop();
         routines.stop();
         // A probe still running (a usage wake-up that came due while the windows were being asked) must not outlive the app, and none

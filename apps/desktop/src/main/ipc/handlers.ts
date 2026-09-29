@@ -10,7 +10,7 @@ import {
 } from '@shared/browser';
 import path from 'node:path';
 import { MENU_ACTIONS, type MenuAction, type MuxHandlers } from '@shared/ipc';
-import { parseSessionCarry, ROUTE_HASH_MAX_CHARS, sessionRouteHash } from '@shared/sessionWindows';
+import { parseSessionCarry, ROUTE_HASH_MAX_CHARS, sessionRouteHash, type WindowsList } from '@shared/sessionWindows';
 import type { AppSettings, BinaryInfo, DiscoveredSession, RemoteCaps } from '@shared/models';
 import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
@@ -31,6 +31,7 @@ import type { SessionManager } from '../sessions/SessionManager';
 import type { TranscriptIndex } from '../sessions/TranscriptIndex';
 import type { StaleSessions } from '../sessions/StaleSessions';
 import type { TerminalManager } from '../terminal/TerminalManager';
+import { isRemoteScope, type TerminalParking } from '../terminal/parking';
 import type { UsageMonitor } from '../usage/UsageMonitor';
 
 export interface HandlerDeps {
@@ -66,6 +67,10 @@ export interface HandlerDeps {
   notifications?: NotificationService;
   /** Computer control (§5.21): the helper, the guard, rules and the audit log. */
   computer: ComputerService;
+  /** §5.10: the terminals no window holds, parked until the window that shows their session takes them (terminal.adopt). */
+  parking: TerminalParking;
+  /** windows.list: the binding's popped sessions, and the sessions whose parked terminals or carry wait. */
+  windowsList: () => WindowsList;
 }
 
 /** What one owner (window) holds. `released` is set when the owner went away; late results of its calls are undone. */
@@ -85,10 +90,16 @@ export interface HandlerScope {
   browserSurfaces: Map<string, Set<string>>;
   terminals: Set<string>;
   handlers: MuxHandlers | undefined;
+  /** Set when a session window's page went (releaseOwner `parkTerminals`): a terminal.open of its that resolves later is parked too. */
+  parkOnRelease?: boolean;
 }
 
-/** terminalId -> the owner scope that opened it and its conversation (shared by every owner). */
-export type TerminalOwners = Map<string, { scope: HandlerScope; conversationId: string }>;
+/**
+ * terminalId -> the scope that holds it (the window or phone that opened it or took it over, or the parked scope) and its conversation
+ * (shared by every owner). `parkedFrom`: the window a parked terminal was parked from, which may still close it while it waits (a close
+ * that crossed the move). `repaint`: taken over by this window and not yet sized by it (its first resize nudges a repaint, §5.9).
+ */
+export type TerminalOwners = Map<string, { scope: HandlerScope; conversationId: string; parkedFrom?: HandlerScope; repaint?: boolean }>;
 
 /** URL schemes app.openExternal may open (§5.10 guard): web pages (claude.ai / claude.com sign-in and docs) and mail links. */
 export const EXTERNAL_URL_PROTOCOLS: readonly string[] = ['https:', 'http:', 'mailto:'];
@@ -185,6 +196,13 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
    */
   const holds = (terminalId: unknown): terminalId is string =>
     typeof terminalId === 'string' && terminalOwners.get(terminalId)?.scope === scope;
+  /** The one exception: a window may still close a terminal it held that is parked, waiting for its session's new window (§5.10). */
+  const closesParked = (terminalId: unknown): terminalId is string => {
+    const entry = typeof terminalId === 'string' ? terminalOwners.get(terminalId) : undefined;
+    return entry !== undefined && entry.scope === d.parking.scope && entry.parkedFrom === scope;
+  };
+  /** A window's call (never a phone's): the session windows' rules apply to windows only. */
+  const windowCaller = !isRemoteScope(scope);
 
   /** Session windows (§5.10): the Electron half, or "Not available" in a graph without one (tests, the preview mock). */
   const windowsOrThrow = () => {
@@ -640,11 +658,22 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
 
     terminal: {
       async open(conversationId, opts) {
+        const w = d.electron.windows;
+        // §5.10: a session's terminals open in the window that shows it. A phone keeps its own rules (REMOTE.md §3).
+        if (windowCaller && w && w.hostOwner(conversationId) !== scope.owner) throw new Error('This session is in another window');
         const result = await terminals.open(conversationId, opts);
         if (scope.released) {
-          // The window reloaded or closed while the pty started: nobody will ever close it.
+          // The window went while the pty (or the TUI) started. A session window's terminals wait for the session's next window, and so
+          // does this one; any other window's would never be closed by anyone.
+          if (scope.parkOnRelease && d.parking.park(result.terminalId, conversationId, scope)) return { ...result, moved: true as const };
           void terminals.close(result.terminalId);
           return result;
+        }
+        if (windowCaller && w && w.hostOwner(conversationId) !== scope.owner) {
+          // The session moved to another window while the pty or the TUI started: that window takes it over (terminal.adopt, on the
+          // windows.changed parking announces), and this one drops the tab. A pending Claude TUI never holds the lock with no view.
+          d.parking.park(result.terminalId, conversationId, scope);
+          return { ...result, moved: true as const };
         }
         scope.terminals.add(result.terminalId);
         terminalOwners.set(result.terminalId, { scope, conversationId });
@@ -654,21 +683,26 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         if (holds(terminalId)) terminals.write(terminalId, data);
       },
       async resize(terminalId, cols, rows) {
-        if (holds(terminalId)) terminals.resize(terminalId, cols, rows);
+        if (!holds(terminalId)) return;
+        const entry = terminalOwners.get(terminalId)!;
+        const repaint = entry.repaint === true;
+        delete entry.repaint;
+        terminals.resize(terminalId, cols, rows, repaint ? { repaint } : undefined);
       },
       async close(terminalId) {
-        if (!holds(terminalId)) return;
+        if (!holds(terminalId) && !closesParked(terminalId)) return;
         await terminals.close(terminalId);
         const owner = terminalOwners.get(terminalId);
         owner?.scope.terminals.delete(terminalId);
         terminalOwners.delete(terminalId);
       },
-      // §5.9: the session's terminals that no window holds, to the window that shows the session. A terminal waits for a window only once
-      // a session window's page has gone; no window parks one yet, so the host always finds none.
+      // §5.10: the session's parked terminals and tombstones, to the window that shows it (its host only), each with its screen. Pulled,
+      // not pushed: every window adopts what it hosts at boot and on each windows.changed, so a second call finds nothing.
       async adopt(conversationId) {
         const c = conversationOrThrow(conversationId);
         assertHost(c.id);
-        return [];
+        if (scope.released || !windowCaller) return [];
+        return d.parking.take(scope, c.id);
       },
     },
 
@@ -746,7 +780,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
           ...(o.action !== undefined ? { action: o.action as MenuAction } : {}),
         });
       },
-      list: async () => d.electron.windows?.list() ?? { popped: [], handover: [] },
+      list: async () => d.windowsList(),
       async stash(conversationId, carry) {
         const w = windowsOrThrow();
         const c = conversationOrThrow(conversationId);

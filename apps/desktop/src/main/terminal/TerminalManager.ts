@@ -71,6 +71,8 @@ export interface TerminalInfo {
   sessionId?: string; segmentId?: string; transcriptPath?: string;
   /** The last usage limit the TUI reported (terminal.limit), until a switch to another account succeeds. */
   limit?: LimitBlock;
+  /** When it last printed anything or was typed into (epoch ms; its start before either): the parked-shell sweep reads it (§5.10). */
+  lastActivityAt: number;
 }
 
 /**
@@ -242,6 +244,7 @@ interface Terminal {
   seenUuids: Set<string>;
   seenLimits: Map<string, number>;     // reported block key -> record time; cleared by a later successful reply or a new segment
   lastLimit?: LimitBlock;              // the last terminal.limit, until a switch succeeds (a tombstone and an adopted tab keep it)
+  lastActivityAt: number;              // the last output or input (TerminalInfo.lastActivityAt)
 }
 
 const PENDING = Symbol('pending');
@@ -302,6 +305,7 @@ export class TerminalManager extends EventEmitter {
   write(id: string, data: string): void {
     const t = this.terms.get(id);
     if (!t || t.state !== 'running' || t.run.exited || typeof data !== 'string') return;   // typing after exit or during a switch
+    t.lastActivityAt = this.now();
     try {
       t.run.pty.write(data);
     } catch {
@@ -529,7 +533,7 @@ export class TerminalManager extends EventEmitter {
     const t = this.terms.get(terminalId);
     if (!t || t.state === 'closed') return undefined;
     return {
-      terminalId: t.id, conversationId: t.conversationId, kind: t.kind, accountId: t.accountId, pid: t.run.pty.pid,
+      terminalId: t.id, conversationId: t.conversationId, kind: t.kind, accountId: t.accountId, pid: t.run.pty.pid, lastActivityAt: t.lastActivityAt,
       ...(t.sessionId !== undefined ? { sessionId: t.sessionId } : {}),
       ...(t.segmentId !== undefined ? { segmentId: t.segmentId } : {}),
       ...(t.transcriptPath !== undefined ? { transcriptPath: t.transcriptPath } : {}),
@@ -679,7 +683,7 @@ export class TerminalManager extends EventEmitter {
       id: `term-${randomUUID()}`, conversationId, kind, cols, rows, accountId,
       run: undefined as unknown as PtyRun,   // set by startRun right after
       state: 'running', finalizing: false, closeRequested: false, queue: [], mirror: createTerminalMirror(cols, rows), closed, resolveClosed,
-      tailSince: 0, seenUuids: new Set(), seenLimits: new Map(),
+      tailSince: 0, seenUuids: new Set(), seenLimits: new Map(), lastActivityAt: this.now(),
     };
   }
 
@@ -858,6 +862,7 @@ export class TerminalManager extends EventEmitter {
    * merged in the queue keeps the later chunk's offset (the end of all the text it holds).
    */
   private send(t: Terminal, e: MuxEvent): void {
+    if (e.type === 'terminal.data') t.lastActivityAt = this.now();
     const event = e.type === 'terminal.data' ? { ...e, offset: t.mirror.write(e.data) } : e;
     if (t.queue) {
       const last = t.queue[t.queue.length - 1];

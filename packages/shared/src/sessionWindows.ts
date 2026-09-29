@@ -151,6 +151,13 @@ export interface PopOutOptions {
   carry?: SessionCarry;
 }
 
+/**
+ * A shell nobody uses for this long is closed: by the window that shows its session (the renderer's idle sweep, for a session that is
+ * not on screen), and by main while no window holds it (the parked-shell sweep, ARCHITECTURE §5.10). A Claude TUI is never closed for
+ * being idle: it holds its session, and closing it would end a conversation the owner may come back to.
+ */
+export const IDLE_TERMINAL_CLOSE_MS = 15 * 60_000;
+
 /** windows.list: the sessions in windows of their own, and the sessions whose terminals or carry wait for a window to take them. */
 export interface WindowsList {
   popped: string[];
