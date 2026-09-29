@@ -794,6 +794,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     // ends now, as when its app is taken back (the re-review: a click held while the owner switched to plan mode went once they were idle).
     if (mode === 'plan') {
       for (const c of rec.inflight) if (rec.targetOf.has(c.signal) && !c.signal.aborted) c.abort({ by: 'plan' } satisfies AbortWhy);
+      // It can no longer act, so it lets go of the Mac: its use ends (lockReleased), a look after makes it viewing, and another
+      // session may click (the re-review: it kept the lock, reading Controlling, for as long as it kept looking).
+      this.lock.release(conversationId);
     }
     this.pruneGrants(rec, mode);
   }
@@ -813,6 +816,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const tool: ComputerToolName = p.tool;
     const asked = p.tool === 'request_access' ? p.level : undefined;
     rec.mode = ctx.permissionMode;
+    // Plan mode heard from a call of the session (the belt beside permissionModeChanged): looking only, so it holds no lock.
+    if (rec.mode === 'plan') this.lock.release(rec.conversationId);
     // What bypass mode or a rule gave and no longer would goes before anything reads the grants (seeable() included).
     this.pruneGrants(rec, ctx.permissionMode);
     // Step 1–3 (guard.ts): the helper is started here on first use, when computer control is on and set up.
@@ -1512,20 +1517,21 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   }
 
   /**
-   * Right before an action goes to the helper, after the owner's rail (which may have held it up to 30 s): the session must still hold
-   * the lock, must not be in plan mode, and its grant for the app must still stand — with the session's permission mode and the rules
+   * Right before an action goes to the helper, after the owner's rail (which may have held it up to 30 s): the session must not be in
+   * plan mode, must still hold the lock, and its grant for the app must still stand — with the session's permission mode and the rules
    * as they are now —, or nothing is sent. Taking the app back aborts the call first (abortActingOn); this is the belt beside it (the review: a click held
    * while the owner took the app back used to go once they were idle, with no grant and no lock).
    */
   private stillAllowed(ctx: ComputerCallContext, rec: SessionRec, tool: ComputerToolName, app: TargetApp): { code: string; text: string; isError: boolean } | undefined {
+    const mode = rec.mode ?? ctx.permissionMode;
+    // Plan mode since (the guard's step 2 — decideUse knows only bypass mode): looking only. permissionModeChanged aborts the call first.
+    // Asked before the lock: plan mode lets go of it (the re-review), and PLAN_MODE is why.
+    if (mode === 'plan') return { code: 'PLAN_MODE', text: PLAN_MODE, isError: true };
     // The lock let go meanwhile (its turn ended, 60 s idle; a Stop, a release or the app taken back abort the call first).
     const holder = this.lock.holder()?.conversationId;
     if (holder !== rec.conversationId) {
       return holder === undefined ? { code: 'LOCK_LOST', text: CANCELLED, isError: true } : { code: 'LOCK_HELD', text: LOCK_HELD, isError: true };
     }
-    const mode = rec.mode ?? ctx.permissionMode;
-    // Plan mode since (the guard's step 2 — decideUse knows only bypass mode): looking only. permissionModeChanged aborts the call first.
-    if (mode === 'plan') return { code: 'PLAN_MODE', text: PLAN_MODE, isError: true };
     const d = decideUse(tool, 'click', { ...this.appFacts(ctx, rec, app), mode });
     if (!d.ok) return d;
     // The grant the call went ahead on (a rule's and bypass mode's were recorded then): gone since, it is not given again mid-action.
@@ -1884,11 +1890,17 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.lettingGo(rec);
   }
 
-  /** After grants were taken back: with none left the session stops using the Mac and lets go of the lock; then it is redrawn. */
+  /**
+   * After grants were taken back: with none left the session stops using the Mac and lets go of the lock; with only `see` left it can
+   * look but no longer act, so it lets go of the lock (lockReleased ends its use; a look after makes it viewing — the re-review: it kept
+   * the Mac, reading Controlling, for as long as it kept looking); then it is redrawn.
+   */
   private lettingGo(rec: SessionRec): void {
     if (!rec.grants.size) {
       this.lock.release(rec.conversationId);
       this.endUse(rec);
+    } else if (![...rec.grants.values()].some((g) => levelAtLeast(g.level, 'click'))) {
+      this.lock.release(rec.conversationId);
     }
     this.emitSession(rec);
     this.refreshOverlay();

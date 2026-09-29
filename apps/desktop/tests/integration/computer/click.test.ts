@@ -1370,6 +1370,85 @@ describe('the phase keeps in step with the lock (the re-review of the review’s
   });
 });
 
+describe('a session that can no longer act lets go of the lock (the re-review of the review’s fixes)', () => {
+  const PREVIEW = { bundleId: 'com.apple.Preview', teamId: null, name: 'Preview', signed: true, platform: true };
+
+  /** c1 clicks once and holds the lock; c2, of another account, is ready to click the same app. */
+  async function twoSessions(s: ComputerService) {
+    const a = ctx({ id: 'c1' });
+    const b = ctx({ id: 'c2', account: 'acc-work' });
+    await readyToClick(s, a.c);
+    expect(textOf(await s.call(a.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+    await readyToClick(s, b.c);
+    return { a, b };
+  }
+
+  it('switched to plan mode after a click: it lets go at once, looks on as viewing, and another session clicks', async () => {
+    const s = await make();
+    const { a, b } = await twoSessions(s);
+    s.permissionModeChanged('c1', 'plan');
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false, phase: 'idle' });
+    expect(s.getState().lock).toBeUndefined();
+    // It keeps looking in plan mode: viewing, and every look leaves the lock alone.
+    const planned: ComputerCallContext = { ...a.c, permissionMode: 'plan' };
+    expect(textOf(await s.call(planned, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot/);
+    await s.call(planned, 'list_windows', {});
+    await s.call(planned, 'wait', { seconds: 0.1 });
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false, phase: 'viewing' });
+    expect(textOf(await s.call(b.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    expect(s.sessionState('c2')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+    // Its grants stay (plan mode is looking only for now): it clicks again once back in default mode and the other lets go.
+    expect(s.sessionState('c1').grants).toEqual([expect.objectContaining({ level: 'click' })]);
+    s.turnEnded('c2');
+    s.permissionModeChanged('c1', 'default');
+    expect(textOf(await s.call(a.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+  });
+
+  it('plan mode heard from a call of the session (the belt beside permissionModeChanged): it lets go the same way', async () => {
+    const s = await make();
+    const { a, b } = await twoSessions(s);
+    expect(textOf(await s.call({ ...a.c, permissionMode: 'plan' }, 'list_windows', {}))).not.toBe(LOCK_HELD);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false });
+    expect(textOf(await s.call(b.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+  });
+
+  it('left with only see-level grants — the one app it may click taken back from the chip —: it lets go, and another session clicks', async () => {
+    const s = await make();
+    const a = ctx({ id: 'c1' });
+    await s.call(a.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    const { b } = await twoSessions(s);
+    s.revokeApp('c1', 'com.apple.Preview');
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false, phase: 'idle', grants: [expect.objectContaining({ level: 'see' })] });
+    expect(textOf(await s.call(a.c, 'screenshot', { app: 'Notes' }))).toMatch(/^Screenshot/);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false, phase: 'viewing' });
+    expect(textOf(await s.call(b.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+  });
+
+  it('left with only see-level grants by a never rule for the app it clicked: the same', async () => {
+    const s = await make();
+    const a = ctx({ id: 'c1' });
+    await s.call(a.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    const { b } = await twoSessions(s);
+    s.setRule(PREVIEW, { mode: 'never' });
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false, grants: [expect.objectContaining({ level: 'see' })] });
+    // The other session may still click another app it is allowed.
+    await s.call(b.c, 'request_access', { app: 'Notes', level: 'click', reason: 'r' });
+    expect(textOf(await s.call(b.c, 'screenshot', { app: 'Notes' }))).toMatch(/^Screenshot/);
+    expect(s.getState().lock).toBeUndefined();
+  });
+
+  it('a click-level grant left keeps the lock: taking back another app changes nothing', async () => {
+    const s = await make();
+    const a = ctx({ id: 'c1' });
+    await s.call(a.c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await twoSessions(s);
+    s.revokeApp('c1', 'com.apple.Notes');
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+  });
+});
+
 describe('a Stop for one session leaves another one clicking as it was (the re-review)', () => {
   it('the session still holding the lock keeps its owner and window watch: no helper-wide stop goes for a viewer', async () => {
     const ui = fakeUi();

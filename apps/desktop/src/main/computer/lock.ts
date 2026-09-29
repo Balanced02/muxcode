@@ -3,9 +3,10 @@
 // looks does not (owner decision 5), so several sessions may view at once.
 //
 // The holder lets go at the end of its turn, after 60 s with no computer call, and on Stop, exit, archive or turning computer control
-// off. EVERY computer call of the holder counts, not only its clicks (a screenshot, list_windows, wait, a menu list: ComputerService
-// touches the lock when one starts and when it ends), and a call still in flight when the 60 s run out keeps it (`busy`: a long wait, a
-// card the owner has not answered) — the review: a session that clicked and then only looked lost the lock mid-turn, still showing
+// off; and once it can no longer act — switched to plan mode, or left with no grant at click or above (ComputerService; the re-review).
+// EVERY computer call of the holder counts, not only its clicks (a screenshot, list_windows, wait, a menu list: ComputerService touches
+// the lock when one starts and when it ends), and a call still in flight when the 60 s run out keeps it (`busy`: a long wait, a card
+// the owner has not answered) — the review: a session that clicked and then only looked lost the lock mid-turn, still showing
 // Controlling, and another session clicked in between its steps. Pure bookkeeping with an injectable clock and timer: ComputerService
 // shows the overlay and arms the Stop key around it.
 

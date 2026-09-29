@@ -5544,7 +5544,8 @@ allows as much. ComputerService drops the ones that no longer stand — at the s
 change (`SessionComputerHost.permissionModeChanged`, from `emitState`, so the owner, a phone, the CLI's init and bypass switched off in
 Settings all count), and in every session when a rule is removed or changed — each audited "access taken back: the session left bypass
 mode" / "…: the user's rule changed"; the session's calls acting on that app are aborted with it (`ACCESS_TAKEN_BACK`, see "Taking an
-app back" under Stop), and with no grant left the session lets go of the lock. `request_access`: already covered → "Already allowed"; a rule or bypass → granted
+app back" under Stop), and with no grant left — or only `see` ones: it can look but no longer act (the re-review) — the session lets go
+of the lock. `request_access`: already covered → "Already allowed"; a rule or bypass → granted
 with no card; asked above the default ceiling with neither → `CEILING`; otherwise **the card**, offering from `see` up to the ceiling
 and `MAX_LEVEL` (see and click for an app with no default ceiling or a terminal/IDE's; see only for a browser). The owner's pick is
 checked again against the offered levels, and a phone's against `see`. Denied → `DENIED` (with the owner's note); no answer in 590 s →
@@ -5594,7 +5595,10 @@ this order — the first failure is the answer, every outcome audited with the t
 5. **The lock**: taken (or refreshed) here, so a refused try takes none. The session is `controlling`; the overlay says so; the helper's
    watch now asks for the owner (`watch {owner: true}`: the helper times the owner's mouse with its listen-only tap, which ignores its
    own tagged events). The turn's end, 60 s with no computer call, Stop, exit, archive or turning it off let go, and the session is idle
-   again. **Every computer call of the holder counts**, not only its clicks — a screenshot, `list_windows`, `wait`, a menu list: `call`
+   again; so do **a switch to plan mode** (`permissionModeChanged`, or plan mode heard from a call of the session: it can only look) and
+   **losing the last app it may click** — no grant left, or only `see` ones (`lettingGo`, after the chip's ✕, a phone, a rule lowered
+   or a never entry, leaving bypass mode) —: it looks on as `viewing` and another session may click (the re-review of the review's
+   fixes: such a session kept the lock by looking, reading Controlling, and every other session got `LOCK_HELD`). **Every computer call of the holder counts**, not only its clicks — a screenshot, `list_windows`, `wait`, a menu list: `call`
    touches the lock (`ComputerLock.touch(id)`, the holder's only) when one starts and again when it ends, so the 60 s run from the end of
    its last call — and a call still in flight when they run out keeps it (the lock's `busy`: a long `wait`, a card the owner has not
    answered). A session let go of the lock is never left `controlling` or `paused`, a call in flight or not (the review: a session
@@ -5620,9 +5624,10 @@ this order — the first failure is the answer, every outcome audited with the t
    only, so the session's input calls answer `PLAN_MODE`; a screenshot on its way goes on) end a hold at once (the call's signal; the
    audit's `held` entry says why it was not done); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch` moves
    whenever the helper stops or starts being ready — → `HELPER_RESTARTED`, and nothing is replayed on the new helper. **Right before the
-   action goes**, held or not (`stillAllowed`, the belt beside those aborts): the session must still hold the lock (another holder →
-   `LOCK_HELD`; none, its turn having ended meanwhile → `CANCELLED`, audited `LOCK_LOST`), must not be in plan mode since (`PLAN_MODE`,
-   the mode as last heard, from `permissionModeChanged` or a later call of the session: `decideUse` alone knows only bypass mode), and its
+   action goes**, held or not (`stillAllowed`, the belt beside those aborts): the session must not be in plan mode since (`PLAN_MODE`,
+   the mode as last heard, from `permissionModeChanged` or a later call of the session: `decideUse` alone knows only bypass mode; asked
+   first, since plan mode lets go of the lock), must still hold the lock (another holder → `LOCK_HELD`; none, its turn having ended
+   meanwhile → `CANCELLED`, audited `LOCK_LOST`), and its
    grant for the app must still stand with the session's permission mode and the rules as they are now (`decideUse`: the never list → `APP_NEVER`; a grant gone since →
    `ACCESS_TAKEN_BACK` — a rule or bypass mode does not give it again mid-action).
 7. **Do it**: the helper's `click` (`count` 1 or 2, the button, the modifiers), `drag` or `scroll` (`scrollDelta`: whole lines, positive
@@ -5853,7 +5858,7 @@ the session's calls acting on that app (`targetOf`: a click's target, the menu t
 reads "Not done: you took back access to Preview") — a click or a choice held for the owner never goes, one the helper already has is cut
 short —, and so are its calls showing that app (`lookingAt`: a screenshot or `list_windows` of it, alone or with other apps, once the
 call knows its apps — a held action's new picture too): no picture or window title of it comes after (the re-review); its other calls
-(a card, a look at other apps only) go on, and with no grant left the session lets go of the lock.
+(a card, a look at other apps only) go on, and with no grant left, or only `see` ones, the session lets go of the lock.
 Grants survive a restart of the session's process (like the agent browser's sites), never a Stop, an archive, turning it off or quitting.
 
 **Rules and the audit.** `rules.ts` (`<userData>/computer-rules.json`, `{version: 1, rules}` through a JsonStore): allow up to any level
@@ -8237,3 +8242,14 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   overlay still saying viewing (`takeLock` redrew only a lock newly taken). Now the view timer re-arms while the session holds the lock
   (its use ends when the lock lets go), it is armed again when a call ends, and `takeLock` redraws whenever the phase becomes
   `controlling`.
+- **A session that can no longer act lets go of the lock** (the re-review): `permissionModeChanged('plan')` aborted the session's
+  actions but kept the lock, and so did taking back the only app it could click while a `see` grant stayed (`lettingGo` let go only
+  with no grant left); since every call of the holder touches the lock (§9.36), a session the owner switched to plan mode — "stop
+  acting, just look" — kept the Mac for as long as it kept looking: it read Controlling, the owner watch stayed on, and every other
+  session's click or menu choice got `LOCK_HELD`. Now plan mode (from `permissionModeChanged`, or heard from a call of the session) lets
+  go of the lock, and so does `lettingGo` when no grant at `click` or above is left; `stillAllowed` asks about plan mode before the lock,
+  so a held action still answers `PLAN_MODE`.
+- Tests: `click.test.ts` (the corners, the view timer against the lock, plan mode and see-only grants), `overlay.test.ts`, `guard.test.ts`,
+  `messages.test.ts`, journey 26 (the overlays' own session and zoom), Swift `ClickMethodsTests` (the corner, the drag's way) and
+  `SourceRulesTests` (the way looked at before the owner and any event), the fake helper mirroring the helper's checks; each fix broken
+  on purpose, a test failed. `npm run test:helper`: 182 tests; the rebuilt dev helper answered the negative probe as before.
