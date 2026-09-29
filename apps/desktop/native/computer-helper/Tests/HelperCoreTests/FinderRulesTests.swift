@@ -321,13 +321,14 @@ final class FinderRulesTests: XCTestCase {
   /// The final review's re-check: a drag taken back or stopped is let go where it started, and the drag can bring another item under
   /// that point too (the list autoscrolling under a drop point near its edge, a folder spring-loading while it hovered): a release
   /// there moves the file into that folder or opens it with that app. So the start is read before the first event — only what can't be
-  /// read is refused: dragging an app moves it — and the release there goes only on the very item, holding still, or on no item.
+  /// read is refused, an item or a control with no address among it: dragging an app moves it — and the release there goes only on the
+  /// very item, holding still (or, where the drag started on no item, no item still).
   func testWhereADragLetsGoIsHeldToTheItemItStartedOn() {
     // Before the first event: anything readable goes, an app or a script included; what can't be read doesn't.
     XCTAssertNil(FinderRules.startRefusal(read(icon("file:///Users/alex/Downloads/setup.command"))))
     XCTAssertNil(FinderRules.startRefusal(read(icon("file:///Applications/Tempo.app/"))))
     XCTAssertNil(FinderRules.startRefusal(read([AXNode(role: .value("AXList"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)])))
-    XCTAssertNil(FinderRules.startRefusal(read([AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)])))
+    XCTAssertNil(FinderRules.startRefusal(read([AXNode(role: window)])))   // the window's own frame (a window dragged by it)
     XCTAssertEqual(FinderRules.startRefusal(nil), .unreadable)   // nothing of Finder's there
     var failed = icon("file:///Users/alex/Downloads/setup.command")
     failed[1].url = .failed
@@ -335,6 +336,33 @@ final class FinderRulesTests: XCTestCase {
     var placeless = icon("file:///Users/alex/Downloads/setup.command")
     placeless[1].frame = .absent
     XCTAssertEqual(FinderRules.startRefusal(read(placeless)), .unreadable)
+    // The final review's re-check: an item or a control with no address — a toolbar's button or the toolbar itself, the window's title,
+    // a tab, a sidebar row Finder names no address for, an icon with none — can't be held to anything where the drag lets go (it reads
+    // `unknown` there, every time: a take-back or a stop waited half a second over it and said it may have dropped), so it is refused
+    // before the first event, as what can't be read.
+    let toolbarButton = [AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]
+    let sidebarRow = [AXNode(role: text, parent: .value(1)), AXNode(role: cell, parent: .value(2)), AXNode(role: row, parent: .value(3)),
+                      AXNode(role: outline, parent: .value(4)), AXNode(role: scroll, parent: .value(5)), AXNode(role: window)]
+    for nodes in [toolbarButton, [AXNode(role: toolbar, parent: .value(1)), AXNode(role: window)],
+                  [AXNode(role: .value("AXStaticText"), parent: .value(1)), AXNode(role: window)],
+                  [AXNode(role: .value("AXRadioButton"), parent: .value(1)), AXNode(role: .value("AXTabGroup"), parent: .value(2)), AXNode(role: window)],
+                  sidebarRow, [AXNode(role: image, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: .value("AXList"), parent: .value(3)), AXNode(role: window)]] {
+      XCTAssertEqual(FinderRules.startRefusal(read(nodes)), .unreadable, "\(nodes.map(\.role))")
+      // …which is what the let-go would have found: never the same item.
+      XCTAssertEqual(FinderRules.lookAgain(first: read(nodes), now: read(nodes), after: read(nodes), describe: describe, never: never), .unknown)
+    }
+    // Another file manager's group is an item wherever it is (its layout isn't known): refused there too.
+    let cellGroup = [AXNode(role: group, parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    XCTAssertNil(FinderRules.startRefusal(read(cellGroup)))
+    XCTAssertEqual(FinderRules.startRefusal(FinderRules.readPoint(from: 0, knownLayout: false, role: { cellGroup[$0].role },
+                                                                   url: { cellGroup[$0].url }, frame: { cellGroup[$0].frame },
+                                                                   parent: { cellGroup[$0].parent })), .unreadable)
+    // Everything that does start goes where it lets go when nothing changed there: the very item, the view's empty area, the window.
+    let starts = [icon("file:///Users/alex/Downloads/setup.command"), [AXNode(role: .value("AXList"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)], [AXNode(role: window)]]
+    for nodes in starts {
+      XCTAssertNil(FinderRules.startRefusal(read(nodes)))
+      XCTAssertEqual(FinderRules.lookAgain(first: read(nodes), now: read(nodes), after: read(nodes), describe: describe, never: never), .same)
+    }
     // Where it lets go: the very item, holding still (or, where it started on no item, no item still) — nothing else.
     XCTAssertNil(FinderRules.lookAgainRefusal(.same, at: .letGo))
     // No item where the drag started on one (the final review's re-check: a folder that spring-loaded while the helper waited over it

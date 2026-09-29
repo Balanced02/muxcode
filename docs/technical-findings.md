@@ -2473,7 +2473,10 @@ against the fake helper — nothing posted, no file read):
   can move another item under the start — a list autoscrolling under a drop point near its edge moves every row, a folder
   spring-loading while the drag hovered opens in the window — and a release on it moves the file into that folder or opens it with
   that app, which was answered "taken back"). So in Finder the start is read before the first event (only one that can't be read is
-  refused, `FINDER_UNREADABLE` "…the item the drag starts on…"), and read again, as two reads a moment apart, right before the release
+  refused, `FINDER_UNREADABLE` "…the item the drag starts on…" — an item or a control with no address among it, a toolbar, the window's
+  title, a tab, a sidebar row Finder names no address for, since a second read there is `unknown` every time and no take-back could be
+  held to it [E: FinderRulesTests]; whether a Finder window can still be dragged by its frame — Accessibility answering the window
+  itself there — and whether its toolbar's empty area is refused, is to verify live [I]), and read again, as two reads a moment apart, right before the release
   there: the very item, holding still, goes (or, where the drag started on no item, no item still); anything else is waited out like a
   window over the start and released there all the same once the wait is up, answered `dropCovered` with `droppedOnItem` ("…another
   item had come under that point… may have been moved into it or opened with it") [E: InputRunTests, FinderRulesTests, fake]. No item

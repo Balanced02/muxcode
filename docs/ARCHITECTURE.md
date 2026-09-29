@@ -5467,7 +5467,10 @@ nothing here runs until main asks.
   autoscrolling under a drop point near its edge, a folder spring-loading while it hovered — can bring another item under the start
   as well, and a release on it moves the file into that folder or opens it with that app, where it used to be answered "taken back").
   The item a drag starts on is read before the first event, after the drop's (`FinderRules.startRefusal`: only what can't be read is
-  refused, `opens_item` with `e.data {item: 'unreadable', at: 'start'}` — dragging an app or a script moves it and opens nothing), and
+  refused, `opens_item` with `e.data {item: 'unreadable', at: 'start'}` — dragging an app or a script moves it and opens nothing —, an
+  item or a control with no address among it: a toolbar, the window's title, a tab, a sidebar row with no address, which a second read
+  answers `unknown` every time, so a take-back or a stop of it waited half a second and said it may have dropped; the final review's
+  re-check — `dragStartUnreadable` says where a drag in a file manager starts), and
   the release there goes only on the very item the drag started on, holding still (the two reads a moment apart agree), or — where the
   drag started on no item (a view's own empty area) — on no item still; anything else, another item, no item where the drag started on
   one (a folder that spring-loaded while the helper waited over it shows its own empty area there, and a release on it moves the file

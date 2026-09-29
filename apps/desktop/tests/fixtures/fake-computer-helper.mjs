@@ -57,7 +57,8 @@
 //   finderItemsAt {"x,y": 'app' | 'program' | 'never' | 'unreadable'} (in Finder — or another file manager, FILE_MANAGERS below; the
 //   final review's re-check —, the item a double click or a drag's drop at that exact
 //   global point would open: `opens_item` with e.data.item, nothing posted — HelperCore FinderRules, the review's finding 14; at a
-//   drag's start only 'unreadable' counts: `opens_item` with e.data {item: 'unreadable', at: 'start'} — FinderRules.startRefusal)
+//   drag's start only 'unreadable' counts — an item or a control with no address among it, the final review's re-check —: `opens_item`
+//   with e.data {item: 'unreadable', at: 'start'} — FinderRules.startRefusal)
 //   finderChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'} (in Finder, the item there changes once the
 //   action has begun — the first click opened a column, the drag scrolled the view — and the helper reads it again right before the
 //   press or release that opens it, HelperCore FinderRules.lookAgain: a double click's second press is refused, `opens_item` with

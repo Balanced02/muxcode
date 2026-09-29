@@ -44,7 +44,9 @@
 // (InputRun.letGo), and the drag itself — the list autoscrolling under a drop point near its edge, a folder spring-loading while it
 // hovered — can bring another item under the start as well: a release there then moves the file into that folder or opens it with
 // that app. So the item at the start is read before the first event (`startRefusal`: only what can't be read is refused — dragging
-// an app moves it, it doesn't open it), and read again before the release there: it goes only on the very item the drag started on,
+// an app moves it, it doesn't open it —, an item or a control with no address among it: a toolbar, a tab, a sidebar row Finder names no
+// address for, which no second read could hold the release to; the final review's re-check), and read again before the release there:
+// it goes only on the very item the drag started on,
 // holding still, or, where the drag started on no item, on no item still; anything else — another item, no item where the drag
 // started on one (a spring-loaded folder's empty area: the file would move into it), what can't be told — is waited out like a window
 // over the start, and released there all the same once the wait is up, and said (`dropCovered`, `droppedOnItem`, the item read
@@ -342,11 +344,15 @@ public enum FinderRules {
   }
 
   /// Why a drag in Finder is refused before its first event for what its start is (StepCheck.start): only what can't be read there —
-  /// nothing of Finder's there, a read cut short, an item whose place can't be read —, since the release where it started, if the drag
-  /// is taken back or stopped, is held to that very item (`lookAgainRefusal` at `letGo`). What the item is doesn't matter: dragging an
-  /// app or a script moves it, and opens nothing.
+  /// nothing of Finder's there, a read cut short, an item whose place can't be read, an item or a control with no address (a toolbar,
+  /// the window's title, a tab, a sidebar row with no address: `lookAgain` reads any of them again as `unknown`, so a take-back or a
+  /// stop would wait half a second over it and say it may have dropped; the final review's re-check) —, since the release where it
+  /// started, if the drag is taken back or stopped, is held to that very item (`lookAgainRefusal` at `letGo`). What the item is doesn't
+  /// matter: dragging an app or a script moves it, and opens nothing. A view's own empty area and the window's own frame go: a second
+  /// read tells them (`same`).
   public static func startRefusal(_ read: FinderRead?) -> FinderRefusal? {
     guard let read, read.complete, read.url == nil || read.frame != nil else { return .unreadable }
+    if read.url == nil && read.itemWithoutAddress { return .unreadable }
     return nil
   }
 
