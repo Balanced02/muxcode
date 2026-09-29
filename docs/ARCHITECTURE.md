@@ -5391,7 +5391,13 @@ nothing here runs until main asks.
   straight line between two ends clear of a corner can cut through it, from (10, 980) to (0, 970) on a 1512 × 982 display passes
   (5, 975)); then, **in Finder, the item a
   double click or a drag's drop would open** (the review's finding 14; HelperCore `FinderRules`, `AX.finderRefusal`: every Finder window
-  is Finder's, so the window checks can't tell a folder from an app's icon): the element under that point (a double click's, a drop's)
+  is Finder's, so the window checks can't tell a folder from an app's icon) — **and the same in another file manager**, which opens what
+  it shows just as Finder does (`FinderRules.applies`: `fileManagers` and `fileManagerPrefixes`, pinned to `@shared/computer`'s
+  `FILE_MANAGERS` and `FILE_MANAGER_PREFIXES` — ForkLift, Path Finder, Commander One, QSpace, Marta, Nimble Commander; the final
+  review's re-check: nothing read them before, and a card grant alone let a double-click launch an app, run a `.command` or open a
+  `.webloc`), with one rule stricter there: the helper knows Finder's layout, not theirs, so a group is an item wherever it is
+  (`FinderRules.knowsLayout`, `readPoint`'s `knownLayout`: a custom view's cell is often a bare group) and only a view's own area and
+  scroll or split layout count as no item — one that names no address fails closed, `unreadable` —: the element under that point (a double click's, a drop's)
   and its parents up to its window, for the first address (AXURL), decided from the address ALONE — its extension, the type Launch
   Services gives that extension and every type it conforms to, and the app that opens it by default (`Opening.describe`: the file is
   never opened, listed or even stat'ed, and the default app's bundle id comes from a running copy or from its Info.plist only in the
@@ -5563,7 +5569,8 @@ activation method yet) and typing (Phase D) are not offered. The instructions (`
 (`see`, `click`; not typing), that x and y are pixels of its latest screenshot, that an action is refused when a window in it moved,
 closed or is covered, how to use an app's own menus with `menu` (list, then choose by the whole path) and that an open menu's items may
 be clicked after a new screenshot, that the Apple menu, Services and Quick Actions, the menu bar itself and its status items, the Dock,
-the screen's corners (hot corners; the re-review) and MuxCode's Stop button are never used, that it never opens an app, a script, an installer or another program from Finder — by
+the screen's corners (hot corners; the re-review) and MuxCode's Stop button are never used, that it never opens an app, a script, an installer or another program from Finder
+or another file manager (ForkLift, Path Finder, Commander One…; the final review's re-check) — by
 double-clicking it, by dropping a file onto an app, or with File › Open or Open With — nor a file in an app it may not use (the helper
 refuses the double-click and the drop; the menus it can't tell apart, so the model is told plainly: the review's finding 14), that its
 action waits while the owner uses the Mac, and how the owner stops it.
@@ -5593,10 +5600,12 @@ and `MAX_LEVEL` (see and click for an app with no default ceiling or a terminal/
 checked again against the offered levels, and a phone's against `see`. Denied → `DENIED` (with the owner's note); no answer in 590 s →
 `NO_ANSWER`; Stop → `STOPPED`; the CLI's cancellation → "Not done: the call was cancelled." A click-level grant while the helper has no
 Accessibility yet says so in its answer (`ACCESSIBILITY_PENDING_NOTE`), so the model is not surprised by its first refusal.
-Warnings on the card: Finder "Can read, write or open any file, apps included." (its clicks open what it shows: Phase C refuses a
+Warnings on the card: Finder and the other file managers (`@shared/computer` `FILE_MANAGERS` and `FILE_MANAGER_PREFIXES`, `isFileManager`:
+ForkLift, Path Finder, Commander One, QSpace, Marta, Nimble Commander; the final review's re-check) "Can read, write or open any file,
+apps included." (their clicks open what they show: Phase C refuses a
 double-click or a drop that would open an app or run a program, an internet location file among them — the review's finding 14 and
 the final review — but not File › Open or Open With, so the
-warning says what a Finder grant can do), terminals/IDEs "Clicking in a terminal can run commands.", finance
+warning says what a grant of one can do), terminals/IDEs "Clicking in a terminal can run commands.", finance
 `FINANCE_WARNING` (also in `GRANTED` and on every audit entry, `warning: 'finance'`), an unsigned app "This app isn't signed by a
 developer…". The owner-activity pause and the click rails are Phase C's (next); the keyboard rails are Phase D's.
 
@@ -5689,8 +5698,8 @@ this order — the first failure is the answer, every outcome audited with the t
    → the messages above; `corner` → `DISPLAY_CORNER`, and with `e.data.path` (a point on a drag's way there or back, neither end in a
    corner) → `DRAG_PATH_CORNER`; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
    `menu_unreadable` → `MENU_UNREADABLE`; `password_manager` → `PASSWORD_MANAGER` (an error: never used), with `e.data.page:
-   'unreadable'` → `PAGE_UNREADABLE` (not done); in Finder `opens_item` → `OPENS_ITEM` (an error: never done), with `e.data.item:
-   'unreadable'` → `FINDER_UNREADABLE` (not done), and with `e.data.at: 'start'` (the item a drag starts on can't be read; the final
+   'unreadable'` → `PAGE_UNREADABLE` (not done); in Finder or another file manager `opens_item` → `OPENS_ITEM` (an error: never
+   done; `opensItem(app)`, naming it), with `e.data.item: 'unreadable'` → `FINDER_UNREADABLE` (not done; `itemUnreadable(app)`), and with `e.data.at: 'start'` (the item a drag starts on can't be read; the final
    review's re-check) → `FINDER_UNREADABLE` in words of its own, `dragStartUnreadable(app)`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
    'active'` (they moved the mouse or typed between the hold's last look and the helper's first event) → `OWNER_ACTIVE`, nothing sent;
    `stopped` (a `stop`, the

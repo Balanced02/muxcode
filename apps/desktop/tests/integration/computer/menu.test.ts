@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  BROWSER_PREFIXES, BROWSERS, computerPolicyDocument, MENU_QUICK_ACTIONS_TITLES, MENU_SERVICES_TITLES, PASSWORD_MANAGER_NAMES, type ComputerAccessRequest,
+  BROWSER_PREFIXES, BROWSERS, computerPolicyDocument, FILE_MANAGER_PREFIXES, FILE_MANAGERS, MENU_QUICK_ACTIONS_TITLES, MENU_SERVICES_TITLES, PASSWORD_MANAGER_NAMES, type ComputerAccessRequest,
   type FuseState, type OverlayView,
 } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
@@ -147,6 +147,9 @@ describe('the tool the model is offered', () => {
     expect(copy('PASSWORD_MANAGER_NAMES')).toEqual(PASSWORD_MANAGER_NAMES);
     expect(copy('BROWSERS')).toEqual(BROWSERS);
     expect(copy('BROWSER_PREFIXES')).toEqual(BROWSER_PREFIXES);
+    // The final review's re-check: Finder and the other file managers (the helper's FinderRules pins the same lists).
+    expect(copy('FILE_MANAGERS')).toEqual(FILE_MANAGERS);
+    expect(copy('FILE_MANAGER_PREFIXES')).toEqual(FILE_MANAGER_PREFIXES);
   });
 
   it('reads its arguments strictly: a choice names a menu and an item at least', async () => {

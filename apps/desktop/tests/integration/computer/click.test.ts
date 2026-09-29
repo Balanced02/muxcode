@@ -12,10 +12,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { computerNotice, computerPolicyDocument, type ComputerAccessRequest, type OverlayDisplay, type OverlayView, type FuseState } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import { ComputerAudit } from '../../../src/main/computer/audit';
-import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
+import { ComputerService, WARNING_SENTENCE, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, opensItem, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
   levelTooLow, notAllowed, outOfShot, scrolled, stopped,
@@ -863,9 +863,9 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(textOf(await s.call(c, 'screenshot', { app: 'Finder' }))).toMatch(/^Screenshot \d+ of Finder/);
     // A double click on an app's icon, a drop onto it: never, and nothing posted.
     const opened = await s.call(c, 'double_click', { x: 686, y: 491 });
-    expect([textOf(opened), opened.isError]).toEqual([OPENS_ITEM, true]);
+    expect([textOf(opened), opened.isError]).toEqual([opensItem('Finder'), true]);
     const dropped = await s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 });
-    expect([textOf(dropped), dropped.isError]).toEqual([OPENS_ITEM, true]);
+    expect([textOf(dropped), dropped.isError]).toEqual([opensItem('Finder'), true]);
     expect(posted()).toEqual([]);
     expect(s.auditLog(2).map((e) => e.detail)).toEqual(['OPENS_ITEM · drag (300, 300) → (686, 491)', 'OPENS_ITEM · double_click (686, 491)']);
     // A single click only selects it: it goes.
@@ -873,11 +873,42 @@ describe('the helper looks again before every press, a drop and each scroll even
     // An item the helper couldn't read: not done, in words of its own.
     h.setWorld(world({ [`${icon.x},${icon.y}`]: 'unreadable' }));
     const unread = await s.call(c, 'double_click', { x: 686, y: 491 });
-    expect([textOf(unread), unread.isError]).toEqual([FINDER_UNREADABLE, undefined]);
+    expect([textOf(unread), unread.isError]).toEqual([itemUnreadable('Finder'), undefined]);
     // A folder or a document there: it goes.
     h.setWorld(world({}));
     expect(textOf(await s.call(c, 'double_click', { x: 686, y: 491 }))).toMatch(/^Double-clicked (“Continue” )?in Finder/);
     expect(posted().map((l) => l.m)).toEqual(['click', 'click']);
+  });
+
+  it('another file manager is read like Finder (the final review’s re-check): a double-click or a drop there that would open an app is refused, its card warns about files, and its answers name it', async () => {
+    const FORKLIFT = { bundleId: 'com.binarynights.ForkLift', name: 'ForkLift', teamId: 'ABCDE12347', pid: 4120, category: null, signed: true, platform: false };
+    const icon = globalOf(686, 491), start = globalOf(300, 300);
+    const world = (extra: Partial<FakeWorld> = {}): FakeWorld => ({
+      ...WORLD, apps: [...APPS, FORKLIFT], windows: [{ id: 220, bundleId: 'com.binarynights.ForkLift', frame: PREVIEW_FRAME, displayId: 1, title: 'Downloads' }, ...WINDOWS],
+      ...extra,
+    });
+    h.setWorld(world({ finderItemsAt: { [`${icon.x},${icon.y}`]: 'program' } }));
+    const s = await make();
+    const { c, cards } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'ForkLift', level: 'click', reason: 'To file the report.' }))).toMatch(/^Allowed: ForkLift/);
+    expect(cards[0]!.warnings).toContain(WARNING_SENTENCE.files);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'ForkLift' }))).toMatch(/^Screenshot \d+ of ForkLift/);
+    // A double-click on setup.command, a drop onto it: never, and nothing posted.
+    const opened = await s.call(c, 'double_click', { x: 686, y: 491 });
+    expect([textOf(opened), opened.isError]).toEqual([opensItem('ForkLift'), true]);
+    const dropped = await s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 });
+    expect([textOf(dropped), dropped.isError]).toEqual([opensItem('ForkLift'), true]);
+    expect(s.auditLog(1)[0]).toMatchObject({ app: { bundleId: 'com.binarynights.ForkLift' }, detail: 'OPENS_ITEM · drag (300, 300) → (686, 491)' });
+    // What it can't read there (it names no address, or a bare group): not done, in words naming it.
+    h.setWorld(world({ finderItemsAt: { [`${icon.x},${icon.y}`]: 'unreadable' } }));
+    expect(textOf(await s.call(c, 'double_click', { x: 686, y: 491 }))).toBe(itemUnreadable('ForkLift'));
+    // Another item under a drag's start when it is let go there: said as in Finder, naming it.
+    h.setWorld(world({ finderChangesAt: { [`${icon.x},${icon.y}`]: 'other' }, finderStartChangesAt: { [`${start.x},${start.y}`]: 'app' } }));
+    expect(textOf(await s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 }))).toBe(dragLetGoOverItem('ForkLift'));
+    // A folder or a document there: it goes.
+    h.setWorld(world());
+    expect(textOf(await s.call(c, 'double_click', { x: 686, y: 491 }))).toMatch(/^Double-clicked (“Continue” )?in ForkLift/);
+    expect(posted().map((l) => [l.m, l.partial ?? false])).toEqual([['drag', true], ['click', false]]);
   });
 
   it('in Finder the item is read again right before the press or release that opens it (the final review): another item there cuts a double click short and takes a drop back', async () => {

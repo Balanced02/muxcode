@@ -2435,8 +2435,20 @@ against the fake helper — nothing posted, no file read):
   a query only, nothing opened], but it reads the item to do so, as `lstat` or
   Spotlight would, and in Downloads, Desktop or Documents that could raise the helper's files-and-folders prompt, so the helper never
   asks; left as it is, and said to the model (an alias or a link — Finder's small arrow on its icon — opens what it points to) [E: code];
+- **another file manager opens what it shows too** (the final review's re-check): ForkLift, Path Finder, Commander One, QSpace, Marta
+  and Nimble Commander launch an app, run a `.command` in Terminal or open a `.webloc` on a double-click, as Finder does, and nothing
+  read them: a card grant (no ceiling, no warning) was enough. Now `FinderRules.applies` covers `@shared/computer`'s `FILE_MANAGERS`
+  and `FILE_MANAGER_PREFIXES` (bundle ids from the vendors' own pages and app catalogues: `com.binarynights.ForkLift` and
+  `…ForkLift-3`, `com.cocoatech.PathFinder`, `com.eltima.cmd1` and `…cmd1.pro.mas`, `com.jinghaoshe.qspace` and `….pro`,
+  `org.yanex.marta`, `info.filesmanager.Files` and `…files-pro`; none is installed on this Mac, so no bundle was read), their card
+  warns "Can read, write or open any file, apps included", and the instructions name them [E: FinderRulesTests, fake, click.test.ts].
+  Their layout is not Finder's, so a group is an item wherever it is and only a view's own area and scroll or split layout count as no
+  item [E: FinderRulesTests]. To verify live, only on a Mac that has one (not this one): whether it names its items' addresses (AXURL)
+  as Finder does — if not, every double-click and drop on an item there is refused `FINDER_UNREADABLE` ("couldn't read the item at
+  that point in ForkLift"), failing closed [I]; a double-click on a scratch folder opens it, on a scratch `.command` is refused [I];
 - left as it is, and said to the model in the instructions ("never open an app, a script, an installer or another program from
-  Finder…"): a single click on an app the owner put in Finder's sidebar or toolbar; File › Open and Open With, through the menu tool or
+  Finder or another file manager…"): launchers (Raycast, Alfred, Spotlight's own results) whose whole purpose is opening apps, once
+  granted — the owner's decision on full control accepts any app that isn't never-listed; a single click on an app the owner put in Finder's sidebar or toolbar; File › Open and Open With, through the menu tool or
   a context menu; ⌘O and ⌘↓ once keys exist; a document whose type Launch Services would tell from its contents rather than its
   extension [I].
 

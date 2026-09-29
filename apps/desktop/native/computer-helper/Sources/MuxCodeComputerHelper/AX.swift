@@ -14,7 +14,8 @@
 //              its parents up to its window, each web area's address (AXURL: the page's, never what is typed in it) and, outside any
 //              web area, the first few elements' titles and descriptions — PageRules refuses a browser extension's own page, a page of
 //              saved passwords, a password manager's control, and what it can't read (the review's finding 15).
-//   the item under a point in Finder, before a double-click or a drag's drop there (Input.swift): the element, its parents up to its
+//   the item under a point in Finder (or another file manager: FinderRules.applies), before a double-click or a drag's drop there
+//              (Input.swift), and a drag's start: the element, its parents up to its
 //              window, and the first address among them (AXURL: the item's file) with that element's place (AXPosition, AXSize) —
 //              FinderRules refuses an app, a program, a document a never-listed app opens, and an item it can't read (the review's
 //              finding 14) —; and again, within 300 ms, right before the press or release that opens it (a double click's second
@@ -135,8 +136,9 @@ enum AX {
   /// the point, then its parents up to its window, for the first address (AXURL: the item's) and that element's frame (AXPosition and
   /// AXSize: the item's place); FinderRules.readPoint walks. nil: no grant, nothing there, or another process's element there. `within`: the seconds the whole read may take (the second read, right
   /// before the press or release that opens: each read gets what is left as its messaging timeout, and one past it fails, ending the
-  /// walk incomplete); nil, each read has the messaging timeout.
-  static func finderRead(at point: CGPoint, pid: pid_t, within seconds: Double? = nil) -> FinderRead? {
+  /// walk incomplete); nil, each read has the messaging timeout. `knownLayout`: Finder's (FinderRules.knowsLayout); in another file
+  /// manager a group is an item wherever it is.
+  static func finderRead(at point: CGPoint, pid: pid_t, knownLayout: Bool, within seconds: Double? = nil) -> FinderRead? {
     guard AXIsProcessTrusted() else { return nil }
     let deadline = seconds.map { ProcessInfo.processInfo.systemUptime + $0 }
     let timeout = { () -> Float? in
@@ -157,7 +159,7 @@ enum AX {
     guard AXUIElementCopyElementAtPosition(wide, Float(point.x), Float(point.y), &found) == .success, let start = found,
           self.pid(of: start) == pid else { return nil }
     return FinderRules.readPoint(
-      from: start,
+      from: start, knownLayout: knownLayout,
       role: { timed($0) { readString($0, kAXRoleAttribute) } },
       url: { timed($0) { read($0, kAXURLAttribute) { ($0 as? URL)?.absoluteString ?? ($0 as? String) } } },
       frame: { element in
@@ -183,11 +185,12 @@ enum AX {
   /// The item at an action's opening point in Finder read again right before the press or release that opens it (a double click's
   /// second press, a drag's drop; the final review), against the first read: FinderRules.lookAgain. Two reads `FinderRules.settleMs`
   /// apart, both within `seconds` (the final review's re-check: one read can't tell a view still moving from a settled one).
-  static func finderLookAgain(_ first: FinderRead, at point: CGPoint, pid: pid_t, policy: Policy, within seconds: Double) -> FinderLookAgain {
+  static func finderLookAgain(_ first: FinderRead, at point: CGPoint, pid: pid_t, knownLayout: Bool, policy: Policy,
+                              within seconds: Double) -> FinderLookAgain {
     let deadline = ProcessInfo.processInfo.systemUptime + seconds
-    let now = finderRead(at: point, pid: pid, within: seconds)
+    let now = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: seconds)
     usleep(useconds_t(FinderRules.settleMs * 1000))
-    let after = finderRead(at: point, pid: pid, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))
+    let after = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))
     return FinderRules.lookAgain(first: first, now: now, after: after, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
   }
 

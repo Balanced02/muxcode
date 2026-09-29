@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   appKey, appPolicy, appSignerLabel, COMPUTER_LEVELS, COMPUTER_TOOL_LEVEL, computerActionLabel, computerMeta, computerNotice, computerPolicyDocument,
   computerTarget, computerToolName, isRefusedMenuTitle, MENU_QUICK_ACTIONS_TITLES, MENU_SERVICES_TITLES, menuPathLabel, menuTitleKey,
-  namesPasswordManager, PASSWORD_MANAGER_NAMES,
+  namesPasswordManager, PASSWORD_MANAGER_NAMES, isFileManager,
   enclosingNeverReason, isComputerTool, levelAtLeast, neverReason, parseKeys, systemCombo, type KeyCombo, type NeverReason,
 } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
@@ -166,6 +166,17 @@ describe('default ceilings (owner decision 1: a rule or bypass lifts them)', () 
 
   it('warns about Finder and does not cap it', () => {
     expect(appPolicy('com.apple.finder', null, none)).toEqual({ warning: 'files' });
+  });
+
+  it('warns about the other file managers the same way (the final review’s re-check): they open what they show too', () => {
+    for (const id of ['com.binarynights.ForkLift', 'com.binarynights.ForkLift-3', 'com.cocoatech.PathFinder', 'com.eltima.cmd1', 'com.eltima.cmd1.pro.mas',
+      'com.jinghaoshe.qspace.pro', 'org.yanex.marta', 'info.filesmanager.Files']) {
+      expect(isFileManager(id), id).toBe(true);
+      expect(appPolicy(id, null, none), id).toEqual({ warning: 'files' });
+    }
+    expect(isFileManager('com.apple.Preview')).toBe(false);
+    expect(isFileManager('com.eltima.elmedia-video-player')).toBe(false);
+    expect(appPolicy('com.apple.Preview', null, none)).toEqual({});
   });
 });
 

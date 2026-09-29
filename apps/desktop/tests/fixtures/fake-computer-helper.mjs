@@ -54,7 +54,8 @@
 //   and each change of active, polled every 100 ms)   ownerButton true (the owner holds a mouse button: input is `owner_active`,
 //   e.data.owner 'pressing')   ownerActiveAtPost true (the owner moved the mouse or typed after main's hold last read `activity`, which
 //   still reads idle: input is `owner_active`, e.data.owner 'active' — the helper's own reading right before its first event)
-//   finderItemsAt {"x,y": 'app' | 'program' | 'never' | 'unreadable'} (in Finder, the item a double click or a drag's drop at that exact
+//   finderItemsAt {"x,y": 'app' | 'program' | 'never' | 'unreadable'} (in Finder — or another file manager, FILE_MANAGERS below; the
+//   final review's re-check —, the item a double click or a drag's drop at that exact
 //   global point would open: `opens_item` with e.data.item, nothing posted — HelperCore FinderRules, the review's finding 14; at a
 //   drag's start only 'unreadable' counts: `opens_item` with e.data {item: 'unreadable', at: 'start'} — FinderRules.startRefusal)
 //   finderChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'} (in Finder, the item there changes once the
@@ -467,8 +468,15 @@ const namesPasswordManager = (t) => {
   const have = nameWords(t);
   return PASSWORD_MANAGER_NAMES.map(nameWords).some((want) => want.length > 0 && have.some((_, i) => want.every((x, j) => have[i + j] === x)));
 };
-/** In Finder, the item that has come under a drag's start when it is let go there (`finderStartChangesAt`), or undefined. */
-const finderStartChanged = (w, p) => (isPoint(p.from) && lower(p.expect?.bundleId) === 'com.apple.finder' && w.finderStartChangesAt
+// @shared/computer FILE_MANAGERS and FILE_MANAGER_PREFIXES (= HelperCore FinderRules; menu.test.ts pins the copy): Finder and the
+// other file managers, whose double-click and drop the finderItemsAt, finderChangesAt and finderStartChangesAt worlds describe.
+const FILE_MANAGERS = ['com.apple.finder', 'org.yanex.marta'];
+const FILE_MANAGER_PREFIXES = [
+  'com.binarynights.', 'com.cocoatech.pathfinder', 'com.eltima.cmd1', 'com.jinghaoshe.qspace', 'info.filesmanager.',
+];
+const isFileManager = (id) => FILE_MANAGERS.includes(lower(id)) || FILE_MANAGER_PREFIXES.some((p) => lower(id).startsWith(p));
+/** In a file manager, the item that has come under a drag's start when it is let go there (`finderStartChangesAt`), or undefined. */
+const finderStartChanged = (w, p) => (isPoint(p.from) && isFileManager(p.expect?.bundleId) && w.finderStartChangesAt
   ? w.finderStartChangesAt[`${p.from.x},${p.from.y}`] : undefined);
 // @shared/computer BROWSERS and BROWSER_PREFIXES (= HelperCore PageRules; click.test.ts pins the copy).
 const BROWSERS = [
@@ -823,15 +831,15 @@ function answer(socket, state, frame) {
       }
       // HelperCore FinderRules (the review's finding 14): in Finder, the item a double click or a drag's drop would open.
       const opensAt = m === 'drag' ? p.to : m === 'click' && Number(p.count ?? 1) === 2 ? p : null;
-      const item = opensAt && lower(p.expect.bundleId) === 'com.apple.finder' && w.finderItemsAt ? w.finderItemsAt[`${opensAt.x},${opensAt.y}`] : undefined;
+      const item = opensAt && isFileManager(p.expect.bundleId) && w.finderItemsAt ? w.finderItemsAt[`${opensAt.x},${opensAt.y}`] : undefined;
       if (item) {
-        const message = item === 'unreadable' ? 'What is at that point in Finder could not be read, so the helper won\'t open it.'
-          : `That would open ${item === 'app' ? 'an application' : item === 'program' ? 'a program' : 'the item in a never-listed app'} from Finder: never done.`;
+        const message = item === 'unreadable' ? 'What is at that point in the file manager could not be read, so the helper won\'t open it.'
+          : `That would open ${item === 'app' ? 'an application' : item === 'program' ? 'a program' : 'the item in a never-listed app'} from a file manager: never done.`;
         return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item } } }));
       }
       // FinderRules.startRefusal (the final review's re-check): the item a drag starts on, where a take-back or a stop lets it go.
-      if (m === 'drag' && lower(p.expect.bundleId) === 'com.apple.finder' && w.finderItemsAt?.[`${p.from.x},${p.from.y}`] === 'unreadable') {
-        const message = 'What is at that point in Finder could not be read, so the helper won\'t open it.';
+      if (m === 'drag' && isFileManager(p.expect.bundleId) && w.finderItemsAt?.[`${p.from.x},${p.from.y}`] === 'unreadable') {
+        const message = 'What is at that point in the file manager could not be read, so the helper won\'t open it.';
         return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item: 'unreadable', at: 'start' } } }));
       }
       // Where a drag is let go if it is taken back: in Finder, another item under its start is said (InputRun.letGo).
@@ -841,13 +849,13 @@ function answer(socket, state, frame) {
         : m === 'scroll' ? { at: { x: p.x, y: p.y }, dx: Number(p.dx) || 0, dy: Number(p.dy) || 0 }
           : { at: { x: p.x, y: p.y }, button: p.button ?? 'left', count: p.count ?? 1, mods: p.mods ?? [] };
       // HelperCore FinderRules.lookAgain (the final review): the item read again right before the press or release that opens it.
-      const changed = opensAt && lower(p.expect.bundleId) === 'com.apple.finder' && w.finderChangesAt ? w.finderChangesAt[`${opensAt.x},${opensAt.y}`] : undefined;
+      const changed = opensAt && isFileManager(p.expect.bundleId) && w.finderChangesAt ? w.finderChangesAt[`${opensAt.x},${opensAt.y}`] : undefined;
       if (changed && !(m === 'drag' && changed === 'unreadable')) {
         log({ event: 'posted', m, ...posted, expect: p.expect, partial: true });
         const stale = changed === 'other' || changed === 'moving';
         const data = { partial: true, ...(m === 'drag' ? letGoStart : {}), ...(stale ? {} : { item: changed }) };
         const message = changed === 'moving' ? 'The view in Finder was still moving under the point after the first click.'
-          : changed === 'other' ? 'Another item in Finder came under the point after the first click.' : 'That would open it from Finder: never done.';
+          : changed === 'other' ? 'Another item in Finder came under the point after the first click.' : 'That would open it from a file manager: never done.';
         return socket.write(encode({ id, ok: false, e: { code: stale ? 'stale' : 'opens_item', message, data } }));
       }
       if (w.changesMidAction) {

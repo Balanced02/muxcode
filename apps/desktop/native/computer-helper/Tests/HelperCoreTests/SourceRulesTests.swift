@@ -304,26 +304,29 @@ final class SourceRulesTests: XCTestCase {
     let input = try file("MuxCodeComputerHelper/Input.swift")
     let targets = try XCTUnwrap(input.range(of: "if let (failure, data) = Targets.refusal("))
     let finder = try XCTUnwrap(input.range(of: "if let at = opensAt, FinderRules.applies(expect.bundleId) {"))
-    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid)\n        if let refused = AX.finderRefusal(first, policy: policy) {"))
+    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid, knownLayout: knownLayout)\n        if let refused = AX.finderRefusal(first, policy: policy) {"))
+    // Finder and the other file managers (the final review's re-check), each read with the layout rule that fits it.
+    XCTAssertTrue(input.contains("let knownLayout = FinderRules.knowsLayout(expect.bundleId)"))
+    XCTAssertTrue(ax.contains("from: start, knownLayout: knownLayout,"))
     // The final review: the item is read again right before the press or release that opens it — before the window list, which stays
     // the last look — and a second press goes only on the very item, a drop is taken back when another item is plainly there.
     let again = try XCTUnwrap(input.range(of: "let again = check.opens ? read.map {"))
     let recheck = try XCTUnwrap(input.range(of: "if let refused = Targets.refusal(points: check.points.map { points[$0] }"))
     XCTAssertLessThan(again.lowerBound, recheck.lowerBound)
-    XCTAssertTrue(input.contains("AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, policy: policy, within: Targeting.maxCheckMs / 1000)"))
+    XCTAssertTrue(input.contains("AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, knownLayout: knownLayout, policy: policy, within: Targeting.maxCheckMs / 1000)"))
     XCTAssertTrue(input.contains("guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, at: check.finderMoment) else { return nil }"))
     // The final review's re-check: the item a drag starts on is read before the first event too (after the targets, before the owner),
     // and where the drag lets go at its start is read against it.
     let start = try XCTUnwrap(input.range(of: "if let at = startsAt, FinderRules.applies(expect.bundleId) {"))
-    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid)\n        if let refused = FinderRules.startRefusal(first) {"))
+    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid, knownLayout: knownLayout)\n        if let refused = FinderRules.startRefusal(first) {"))
     XCTAssertTrue(input.contains("return reply(.failure(refused.failure), [\"item\": refused.rawValue, \"at\": \"start\"])"))
     XCTAssertTrue(input.contains("let read = check.start ? start : opening"))
     XCTAssertLessThan(finder.lowerBound, start.lowerBound)
     // Two reads a moment apart, both within the look's time, each with the item's place (the final review's re-check).
     let look = try XCTUnwrap(ax.range(of: "static func finderLookAgain("))
     let lookBody = String(ax[look.lowerBound...].prefix(900))
-    XCTAssertTrue(lookBody.contains("let now = finderRead(at: point, pid: pid, within: seconds)\n    usleep(useconds_t(FinderRules.settleMs * 1000))"))
-    XCTAssertTrue(lookBody.contains("let after = finderRead(at: point, pid: pid, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))"))
+    XCTAssertTrue(lookBody.contains("let now = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: seconds)\n    usleep(useconds_t(FinderRules.settleMs * 1000))"))
+    XCTAssertTrue(lookBody.contains("let after = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))"))
     XCTAssertTrue(lookBody.contains("return FinderRules.lookAgain(first: first, now: now, after: after, describe: Opening.describe,"))
     XCTAssertTrue(ax.contains("let origin = timed(element) { readValue($0, kAXPositionAttribute, .cgPoint, CGPoint.zero) }"))
     XCTAssertTrue(ax.contains("let size = timed(element) { readValue($0, kAXSizeAttribute, .cgSize, CGSize.zero) }"))

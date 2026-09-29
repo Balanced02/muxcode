@@ -5,7 +5,7 @@ import { computerNotice } from '@shared/computer';
 import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DISPLAY_CORNER, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, OPENS_ITEM, NOTHING_THERE,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DISPLAY_CORNER, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, opensItem, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, heldUsedApp, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
@@ -93,15 +93,18 @@ describe('the input tools and their arguments', () => {
     expect(COMPUTER_INSTRUCTIONS).toContain('(the Stop button, or Esc twice)');
     // Finder opens what it shows (the review's finding 14): the helper refuses a double-click or a drop on an app or a program, and the
     // model is told plainly not to open one any other way (File › Open, Open With) — the helper can't tell those apart.
-    expect(COMPUTER_INSTRUCTIONS).toContain('Never open an app, a script, an installer or another program from Finder — by double-clicking it, by dropping a file onto an app, or with File › Open or Open With —, and never open a file in an app you may not use: ask the user.');
+    // The final review's re-check: another file manager opens what it shows too, and is read the same way.
+    expect(COMPUTER_INSTRUCTIONS).toContain('Never open an app, a script, an installer or another program from Finder or another file manager (ForkLift, Path Finder, Commander One…) — by double-clicking it, by dropping a file onto an app, or with File › Open or Open With —, and never open a file in an app you may not use: ask the user.');
+    expect(COMPUTER_INSTRUCTIONS).toContain('A double-click or a drop in a file manager that would is refused; opening folders and documents works as usual.');
     // The final review: an internet location file opens the address inside with whatever app its scheme names; the helper refuses one
     // as a program, and the model is told what it is.
     expect(COMPUTER_INSTRUCTIONS).toContain('An internet location or bookmark file (.webloc, .inetloc, .url) counts as a program: it opens whatever address it holds, in whatever app that address names.');
     // The final review: the helper judges an item by its own name and can't tell a link from what it points to without reading the
     // file (which a folder's privacy prompt guards); the model is told what an alias or a link is.
     expect(COMPUTER_INSTRUCTIONS).toContain('An alias or a symbolic link (Finder draws a small arrow on its icon) opens what it points to, whatever its name says: never double-click one or drop anything onto one.');
-    expect(OPENS_ITEM).toBe("Not done: in Finder that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
-    expect(FINDER_UNREADABLE).toBe("Not done: MuxCode couldn't read the item at that point in Finder, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.");
+    expect(opensItem('Finder')).toBe("Not done: in Finder that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
+    expect(itemUnreadable('Finder')).toBe("Not done: MuxCode couldn't read the item at that point in Finder, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.");
+    expect(opensItem('ForkLift')).toBe("Not done: in ForkLift that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
   });
 
   it('are read strictly', () => {
@@ -154,8 +157,10 @@ describe('every answer a click can get reads in the owner’s words under its to
       [dragStartUnreadable('Finder'), 'Not done: MuxCode couldn’t read the item the drag starts on in Finder'],
       [PASSWORD_MANAGER, 'Not done: that was a password manager or a browser extension’s page, which Claude never uses'],
       [PAGE_UNREADABLE, 'Not done: MuxCode couldn’t read that part of the browser'],
-      [OPENS_ITEM, 'Not done: in Finder that would have opened an app or run a program'],
-      [FINDER_UNREADABLE, 'Not done: MuxCode couldn’t read that item in Finder'],
+      [opensItem('Finder'), 'Not done: in Finder that would have opened an app or run a program'],
+      [itemUnreadable('Finder'), 'Not done: MuxCode couldn’t read that item in Finder'],
+      [opensItem('ForkLift'), 'Not done: in ForkLift that would have opened an app or run a program'],
+      [itemUnreadable('Path Finder'), 'Not done: MuxCode couldn’t read that item in Path Finder'],
       [HELPER_RESTARTED, 'Not done: the computer helper restarted'],
       [SHOT_TOO_LARGE, 'Not done: the computer helper may be out of date (its screenshot was too large)'],
       [HELPER_REFUSED_INPUT, 'Not done: the helper refused to act for this MuxCode'],

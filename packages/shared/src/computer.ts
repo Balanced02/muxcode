@@ -214,15 +214,30 @@ export const IDES: readonly string[] = [
   'com.sublimetext.4', 'com.panic.nova', 'com.google.android.studio',
 ];
 export const IDE_PREFIXES: readonly string[] = ['com.jetbrains.'];
-/** Finder: allowed, with "Can read, write or open any file, apps included" (a double-click or a drop that opens an app or runs a program is refused: the review's finding 14). */
-export const FILES_WARNING_APPS: readonly string[] = ['com.apple.finder'];
+/**
+ * File managers: Finder and the others, whose double-click or drop opens what they show through Launch Services — an app, a script
+ * Terminal runs, an installer. Allowed, with "Can read, write or open any file, apps included"; a double-click or a drop that would open
+ * an app or run a program is refused by the helper, which reads the item there (HelperCore FinderRules holds the same lists: the review's
+ * finding 14, and the final review's re-check for the others). No comments with quotes inside these lists: the helper's tests read them.
+ */
+export const FILE_MANAGERS: readonly string[] = ['com.apple.finder', 'org.yanex.marta'];
+/** ForkLift (every version), Path Finder, Commander One (free and PRO), QSpace (and Pro), Nimble Commander (and Pro), by prefix. */
+export const FILE_MANAGER_PREFIXES: readonly string[] = [
+  'com.binarynights.', 'com.cocoatech.pathfinder', 'com.eltima.cmd1', 'com.jinghaoshe.qspace', 'info.filesmanager.',
+];
+
+/** Whether the app is a file manager (FILE_MANAGERS, FILE_MANAGER_PREFIXES; case-insensitive). */
+export function isFileManager(bundleId: string): boolean {
+  const id = bundleId.toLowerCase();
+  return FILE_MANAGERS.includes(id) || FILE_MANAGER_PREFIXES.some((p) => id.startsWith(p));
+}
 
 /**
  * The most a card offers for this kind of app by default, and the most a session gets without a standing rule or bypass mode. A rule
  * or bypass lifts it (owner decision 1); nothing lifts the never list.
  */
 export interface AppCeiling { level: ComputerLevel; category: 'browser' | 'terminal' | 'ide' }
-/** What the card and Settings warn about: any file (Finder), a shell (terminals and IDEs), money (finance and trading apps). */
+/** What the card and Settings warn about: any file (Finder and the other file managers), a shell (terminals and IDEs), money (finance and trading apps). */
 export type AppWarning = 'files' | 'shell' | 'finance';
 export interface AppPolicy { never?: NeverReason; ceiling?: AppCeiling; warning?: AppWarning }
 
@@ -267,7 +282,7 @@ export function appPolicy(bundleId: string, category: string | null, ownerNever:
   else if (IDES.includes(id) || IDE_PREFIXES.some((p) => id.startsWith(p))) policy.ceiling = { level: 'click', category: 'ide' };
   if (category !== null && lower(category) === FINANCE_CATEGORY) policy.warning = 'finance';
   else if (policy.ceiling?.category === 'terminal' || policy.ceiling?.category === 'ide') policy.warning = 'shell';
-  else if (FILES_WARNING_APPS.includes(id)) policy.warning = 'files';
+  else if (isFileManager(id)) policy.warning = 'files';
   return policy;
 }
 
@@ -799,9 +814,9 @@ export function computerNotice(resultText: string): string | undefined {
     return 'Not done: that was a password manager or a browser extension’s page, which Claude never uses';
   }
   if (m(/^Not done: MuxCode couldn't read what is at that point in the browser/)) return 'Not done: MuxCode couldn’t read that part of the browser';
-  // Finder opening what it shows (the review's finding 14).
-  if (m(/^Not done: in Finder that would open an app, run a program/)) return 'Not done: in Finder that would have opened an app or run a program';
-  if (m(/^Not done: MuxCode couldn't read the item at that point in Finder/)) return 'Not done: MuxCode couldn’t read that item in Finder';
+  // Finder, or another file manager, opening what it shows (the review's finding 14; the final review's re-check).
+  if ((x = m(/^Not done: in (.+?) that would open an app, run a program/))) return `Not done: in ${x[1]} that would have opened an app or run a program`;
+  if ((x = m(/^Not done: MuxCode couldn't read the item at that point in (.+?), so/))) return `Not done: MuxCode couldn’t read that item in ${x[1]}`;
   if ((x = m(/^Not done: MuxCode couldn't read the item the drag starts on in (.+?), so/))) return `Not done: MuxCode couldn’t read the item the drag starts on in ${x[1]}`;
   if ((x = m(/^Not done: (.+?) has no “(.+?)”\./))) return `Not done: ${x[1]} has no “${x[2]}”`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) is disabled/))) return `Not done: “${x[1]}” in ${x[2]} was greyed out`;

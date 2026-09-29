@@ -2,6 +2,10 @@
 // names apps by who owns the window under a point, and every Finder window is Finder's: once Finder may be clicked (the owner's standing
 // rule), a double-click on an item opens it through Launch Services — an app, an AppleScript applet, an Automator app, a script or a
 // .command file Terminal runs, an installer package, a document in an app Claude may never use — and so does a drop onto an app's icon.
+// Another file manager does the same (ForkLift, Path Finder, Commander One, QSpace, Marta, Nimble Commander: `fileManagers`, the same
+// lists as @shared/computer's FILE_MANAGERS; the final review's re-check), so everything below applies to them too, with one rule
+// stricter: the helper knows Finder's layout, not theirs, so in them a group is an item wherever it is (a custom view's cell is often a
+// bare group), and only a view's own area or scroll and split layout counts as no item (failing closed where they name no address).
 // So, before a double-click or a drag's drop in Finder, the helper reads the item under the point through Accessibility (AX.finderRefusal:
 // the element there, then its parents up to its window, for the first address, AXURL) and decides from that address ALONE — the file
 // itself is never opened, listed or even looked at (a folder a privacy prompt guards would raise one for the helper): its extension, the
@@ -45,8 +49,9 @@
 // item's address in each of its views, and whether each view's empty area is the view itself; an alias or a symbolic link, judged by
 // its own name — Finder opens what it points to, and telling a link from its target would mean reading the item itself, which a
 // folder's privacy prompt guards (Downloads, Desktop, Documents): unless Finder's AXURL names the target, a link renamed `Report.pdf`
-// to an app or a script goes as a PDF (the final review; to verify live which address Finder names). Pure: AX.swift reads, Opening.swift asks
-// Launch Services, Input.swift asks only in Finder.
+// to an app or a script goes as a PDF (the final review; to verify live which address Finder names); whether each other file manager
+// names its items' addresses at all (where one doesn't, its double-clicks and drops on items are refused `unreadable`). Pure: AX.swift
+// reads, Opening.swift asks Launch Services, Input.swift asks only in Finder and the other file managers.
 
 import CoreGraphics
 import Foundation
@@ -60,10 +65,10 @@ public enum FinderRefusal: String, Equatable, Sendable {
 
   public var failure: HelperFailure {
     switch self {
-    case .app: return HelperFailure(.opensItem, "That would open an application from Finder: never done.")
-    case .program: return HelperFailure(.opensItem, "That would run a program, a script or an installer from Finder: never done.")
+    case .app: return HelperFailure(.opensItem, "That would open an application from a file manager: never done.")
+    case .program: return HelperFailure(.opensItem, "That would run a program, a script or an installer from a file manager: never done.")
     case .never: return HelperFailure(.opensItem, "That would open the item in an app Claude may never use: never done.")
-    case .unreadable: return HelperFailure(.opensItem, "What is at that point in Finder could not be read, so the helper won't open it.")
+    case .unreadable: return HelperFailure(.opensItem, "What is at that point in the file manager could not be read, so the helper won't open it.")
     }
   }
 }
@@ -141,8 +146,22 @@ public struct FinderOpening: Equatable, Sendable {
 
 public enum FinderRules {
   public static let finder = "com.apple.finder"
+  /// @shared/computer's FILE_MANAGERS and FILE_MANAGER_PREFIXES, lowercased (FinderRulesTests compares the lists, as PageRulesTests
+  /// the browsers): the apps whose double-click and drop are read here.
+  public static let fileManagers: [String] = ["com.apple.finder", "org.yanex.marta"]
+  public static let fileManagerPrefixes: [String] = [
+    "com.binarynights.", "com.cocoatech.pathfinder", "com.eltima.cmd1", "com.jinghaoshe.qspace", "info.filesmanager.",
+  ]
 
-  public static func applies(_ bundleId: String) -> Bool { bundleId.lowercased() == finder }
+  /// Whether a double-click or a drop in this app is read (Finder and the other file managers).
+  public static func applies(_ bundleId: String) -> Bool {
+    let id = bundleId.lowercased()
+    return fileManagers.contains(id) || fileManagerPrefixes.contains { id.hasPrefix($0) }
+  }
+
+  /// Whether the helper knows the app's layout (Finder's: a group outside any view is layout). Another file manager's is read more
+  /// strictly: a group is an item wherever it is (`readPoint`, `knownLayout`).
+  public static func knowsLayout(_ bundleId: String) -> Bool { bundleId.lowercased() == finder }
 
   /// The walk goes at most this far up (an icon's image, its item, the list, the scroll area, the split view, the window).
   public static let maxSteps = 16
@@ -200,11 +219,12 @@ public enum FinderRules {
   /// element's role and address, then its parent, until an address — and that element's frame, the item's place — to its window,
   /// the application, or an element with nothing above it (`complete`); a failed read, or `maxSteps` run out, ends it incomplete.
   /// With no address, the point is on no item only when everything passed is a view's own area or layout (`viewRoles` — not reached
-  /// from below a group —, `layoutRoles`, a group outside any view); anything else is an item or a control the helper couldn't read
-  /// (`itemWithoutAddress`: failing closed — a toolbar's button, which may be an app, a tab, a role it doesn't know).
-  public static func readPoint<Element>(from start: Element, maxSteps: Int = maxSteps, role: (Element) -> AXRead<String>,
-                                        url: (Element) -> AXRead<String>, frame: (Element) -> AXRead<CGRect>,
-                                        parent: (Element) -> AXRead<Element>) -> FinderRead {
+  /// from below a group —, `layoutRoles`, a group outside any view — in Finder only, `knownLayout`: in another file manager a group is
+  /// an item wherever it is); anything else is an item or a control the helper couldn't read (`itemWithoutAddress`: failing closed — a
+  /// toolbar's button, which may be an app, a tab, a role it doesn't know).
+  public static func readPoint<Element>(from start: Element, maxSteps: Int = maxSteps, knownLayout: Bool = true,
+                                        role: (Element) -> AXRead<String>, url: (Element) -> AXRead<String>,
+                                        frame: (Element) -> AXRead<CGRect>, parent: (Element) -> AXRead<Element>) -> FinderRead {
     var read = FinderRead()
     var here = start
     // A group was passed: a view above it means the point was on one of its items.
@@ -237,6 +257,7 @@ public enum FinderRules {
         if passedGroup { read.itemWithoutAddress = true }
       } else if r == groupRole {
         passedGroup = true
+        if !knownLayout { read.itemWithoutAddress = true }
       } else if !layoutRoles.contains(r) {
         read.itemWithoutAddress = true
       }

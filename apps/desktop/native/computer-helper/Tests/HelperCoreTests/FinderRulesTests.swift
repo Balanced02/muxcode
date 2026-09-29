@@ -65,11 +65,57 @@ final class FinderRulesTests: XCTestCase {
      AXNode(role: .value("AXList"), parent: .value(3)), AXNode(role: scroll, parent: .value(4)), AXNode(role: window)]
   }
 
-  func testOnlyFinder() {
+  let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+  /// Finder and the other file managers (the final review's re-check: ForkLift, Path Finder, Commander One… open what they show on a
+  /// double-click too, and were read by nothing); nothing else.
+  func testFinderAndTheOtherFileManagers() {
     XCTAssertTrue(FinderRules.applies("com.apple.finder"))
     XCTAssertTrue(FinderRules.applies("com.apple.Finder"))
+    for id in ["com.binarynights.ForkLift", "com.binarynights.ForkLift-3", "com.cocoatech.PathFinder", "com.eltima.cmd1",
+               "com.eltima.cmd1.pro.mas", "com.jinghaoshe.qspace.pro", "org.yanex.marta", "info.filesmanager.Files"] {
+      XCTAssertTrue(FinderRules.applies(id), id)
+      XCTAssertFalse(FinderRules.knowsLayout(id), id)
+    }
+    XCTAssertTrue(FinderRules.knowsLayout("com.apple.Finder"))
     XCTAssertFalse(FinderRules.applies("com.apple.Preview"))
     XCTAssertFalse(FinderRules.applies("com.apple.finder.Open-iCloudDrive"))
+    XCTAssertFalse(FinderRules.applies("com.eltima.elmedia-video-player"))
+  }
+
+  /// The helper's file managers are @shared/computer's (main's card warns "Can read, write or open any file, apps included" for them).
+  func testTheFileManagersAreTheSameInMain() throws {
+    let shared = try String(contentsOf: repo.appendingPathComponent("packages/shared/src/computer.ts"), encoding: .utf8)
+    func list(_ name: String) throws -> [String] {
+      let from = try XCTUnwrap(shared.range(of: "export const \(name): readonly string[] = ["), name)
+      let to = try XCTUnwrap(shared.range(of: "];", range: from.upperBound..<shared.endIndex))
+      return shared[from.upperBound..<to.lowerBound].matches(of: /'([^']+)'/).map { String($0.output.1) }
+    }
+    XCTAssertEqual(try list("FILE_MANAGERS"), FinderRules.fileManagers)
+    XCTAssertEqual(try list("FILE_MANAGER_PREFIXES"), FinderRules.fileManagerPrefixes)
+  }
+
+  /// In another file manager the helper doesn't know the layout, so a group is an item wherever it is (a custom view's cell is often a
+  /// bare group with no address): refused `unreadable`, where Finder's group outside any view is layout. A view's own empty area goes.
+  func testAnotherFileManagersGroupIsAnItemWhereverItIs() {
+    let bare = [AXNode(role: group, parent: .value(1)), AXNode(role: window)]
+    let inScroll = [AXNode(role: group, parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    let tableArea = [AXNode(role: .value("AXTable"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    func other(_ nodes: [AXNode]) -> FinderRefusal? {
+      let read = FinderRules.readPoint(from: 0, knownLayout: false, role: { nodes[$0].role }, url: { nodes[$0].url }, frame: { nodes[$0].frame },
+                                       parent: { nodes[$0].parent })
+      return FinderRules.refusal(read, describe: describe, never: never)
+    }
+    XCTAssertNil(refusal(bare))
+    XCTAssertNil(refusal(inScroll))
+    XCTAssertEqual(other(bare), .unreadable)
+    XCTAssertEqual(other(inScroll), .unreadable)
+    XCTAssertNil(other(tableArea))
+    // With an address it is judged as in Finder: an app, a script, a folder.
+    XCTAssertEqual(other(icon("file:///Applications/Tempo.app/")), .app)
+    XCTAssertEqual(other(icon("file:///Users/alex/Downloads/setup.command")), .program)
+    XCTAssertNil(other(icon("file:///Users/alex/Documents/Harbor/")))
   }
 
   func testAnAppIsNeverOpened() {

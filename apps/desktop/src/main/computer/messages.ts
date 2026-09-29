@@ -71,14 +71,18 @@ export const MENU_UNREADABLE =
 export const PASSWORD_MANAGER =
   "Not done: that is a password manager's, a browser extension's own page or a page of saved passwords, which Claude never uses (the browser's password managers live there). Ask the user to do this part.";
 /**
- * Phase C (the review's finding 14): in Finder, a double-click or a drop that would open an app, run a program (a script, an installer,
- * a file with no extension) or open a document in an app Claude may never use (`opens_item`): never done, whatever lifted Finder to click.
+ * Phase C (the review's finding 14; OPENS_ITEM's code): in Finder or another file manager (`app`; the final review's re-check), a
+ * double-click or a drop that would open an app, run a program (a script, an installer, a file with no extension) or open a document in
+ * an app Claude may never use (`opens_item`): never done, whatever lifted the app to click.
  */
-export const OPENS_ITEM =
-  "Not done: in Finder that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.";
-/** Phase C (finding 14): in Finder, what is at that point couldn't be read, so the helper couldn't tell what a double-click or a drop would open. */
-export const FINDER_UNREADABLE =
-  "Not done: MuxCode couldn't read the item at that point in Finder, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.";
+export const opensItem = (app: string): string =>
+  `Not done: in ${app} that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.`;
+/**
+ * Phase C (finding 14; FINDER_UNREADABLE's code): in Finder or another file manager (`app`), what is at that point couldn't be read, so
+ * the helper couldn't tell what a double-click or a drop would open.
+ */
+export const itemUnreadable = (app: string): string =>
+  `Not done: MuxCode couldn't read the item at that point in ${app}, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.`;
 /** Phase C (finding 15): in a browser, what is at that point couldn't be read, so the helper couldn't rule out a password manager. */
 export const PAGE_UNREADABLE =
   "Not done: MuxCode couldn't read what is at that point in the browser, so it didn't act there (it checks first for password managers and extensions' pages). Take a new screenshot and try again, or ask the user.";
@@ -119,7 +123,7 @@ export const dragLetGoCovered = (over?: string): string =>
 export const dragLetGoOverItem = (app: string): string =>
   `Not done: the drag was taken back to where it started, but in ${app} another item had come under that point (the view moved, or what is there couldn't be read), so the helper let go over it: what was dragged may have been moved into it or opened with it. Take a new screenshot to see what happened, and tell the user.`;
 /**
- * Phase C (the final review's re-check; FINDER_UNREADABLE's code): the item a drag starts on in Finder couldn't be read (`opens_item`,
+ * Phase C (the final review's re-check; FINDER_UNREADABLE's code): the item a drag starts on in a file manager couldn't be read (`opens_item`,
  * `e.data.item: 'unreadable'`, `e.data.at: 'start'`), so the helper couldn't hold a take-back or a stop to it: nothing was done.
  */
 export const dragStartUnreadable = (app: string): string =>

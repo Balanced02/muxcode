@@ -15,7 +15,8 @@
 //      what couldn't be read there (AX.pageRefusal, HelperCore PageRules; the review's finding 15) — at a drag's drop no page is read
 //      (the press looked at both ends' pages; Accessibility there could answer through the drag's image);
 //      every other point the pointer will be put on — a drag's moves and the way back of a take-back — on a display and out of its
-//      corners too (Targeting.pathRefusal: `e.data.path`); then, in Finder, the item a double-click or a drag's drop would open (AX.finderRead and
+//      corners too (Targeting.pathRefusal: `e.data.path`); then, in Finder or another file manager (FinderRules.applies; the final
+//      review's re-check), the item a double-click or a drag's drop would open (AX.finderRead and
 //      AX.finderRefusal, HelperCore FinderRules: never an app, a program — an internet location file among them —, a document a
 //      never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14), and the item a drag
 //      starts on, where a take-back or a stop lets it go (only one it can't read is refused: `opens_item`, `e.data` {item:
@@ -94,9 +95,11 @@ final class InputPoster: @unchecked Sendable {
       // 3b. In Finder, what a double-click or a drag's drop would open there: never an app, a program, a document a never-listed app
       //     opens, nor an item it can't read (AX.finderRefusal, HelperCore FinderRules; the review's finding 14). The window list is
       //     looked at again right before the first press (step 5), and the item right before the press or release that opens it.
+      // Finder and the other file managers (FinderRules.applies; the final review's re-check); their layout is read more strictly.
+      let knownLayout = FinderRules.knowsLayout(expect.bundleId)
       var opening: (at: CGPoint, first: FinderRead)?
       if let at = opensAt, FinderRules.applies(expect.bundleId) {
-        let first = AX.finderRead(at: at, pid: expect.pid)
+        let first = AX.finderRead(at: at, pid: expect.pid, knownLayout: knownLayout)
         if let refused = AX.finderRefusal(first, policy: policy) {
           return reply(.failure(refused.failure), ["item": refused.rawValue])
         }
@@ -107,7 +110,7 @@ final class InputPoster: @unchecked Sendable {
       //     can't be read is refused now: dragging an app or a script moves it, and opens nothing.
       var start: (at: CGPoint, first: FinderRead)?
       if let at = startsAt, FinderRules.applies(expect.bundleId) {
-        let first = AX.finderRead(at: at, pid: expect.pid)
+        let first = AX.finderRead(at: at, pid: expect.pid, knownLayout: knownLayout)
         if let refused = FinderRules.startRefusal(first) {
           return reply(.failure(refused.failure), ["item": refused.rawValue, "at": "start"])
         }
@@ -133,7 +136,7 @@ final class InputPoster: @unchecked Sendable {
           // before the event. A drop reads no menu (a drop onto one is refused) and no page.
           let read = check.start ? start : opening
           let again = check.opens ? read.map {
-            AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, policy: policy, within: Targeting.maxCheckMs / 1000)
+            AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, knownLayout: knownLayout, policy: policy, within: Targeting.maxCheckMs / 1000)
           } : nil
           if let refused = Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check),
                                            context: context, policy: policy, menu: check.drop ? { _, _ in .unreadable } : AX.menuItemRefusal,
