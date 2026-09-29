@@ -31,13 +31,22 @@ public enum ActivityRules {
     sourceUserData != KeyRules.ownEventTag
   }
 
-  /// The owner's mouse idle time. With the tap: since the last owner event it saw — or, before it saw one, at least since it started,
-  /// and no less than the HID state says (anything the HID state saw after the tap started was the helper's own, or the tap would
-  /// have seen it). Without the tap: the HID state's.
-  public static func mouseIdleMs(tapStartedAt: Double?, lastOwnerEventAt: Double?, now: Double, hidIdleMs: Double) -> Double {
+  /// The owner's mouse idle time. With the tap: since the last owner event it saw — or, before it saw one, the HID state's idle time
+  /// when the tap started (`hidIdleAtStartMs`: everything before the tap) plus the time since. Anything the HID state saw after the
+  /// tap started was the helper's own, or the tap would have seen it: the HID state NOW is never read then (the review's finding 22 —
+  /// it made the helper's own click, posted after the tap started, the owner's for up to 2 s). Without the tap: the HID state's.
+  public static func mouseIdleMs(tapStartedAt: Double?, hidIdleAtStartMs: Double, lastOwnerEventAt: Double?, now: Double,
+                                 hidIdleMs: Double) -> Double {
     guard let started = tapStartedAt else { return max(hidIdleMs, 0) }
     if let last = lastOwnerEventAt { return max(now - last, 0) * 1000 }
-    return max(hidIdleMs, (now - started) * 1000, 0)
+    return max(hidIdleAtStartMs, 0) + max(now - started, 0) * 1000
+  }
+
+  /// A `watch {owner: true}` while the tap runs keeps it (main asks for the watch again whenever the apps it watches change): a new
+  /// tap would know nothing of the owner before it, and would read the helper's own clicks of the last 2 s as theirs (finding 22). A
+  /// peer that may not have the tap gets none.
+  public static func keepsTap(running: Bool, useTap: Bool) -> Bool {
+    running && useTap
   }
 
   public static func isActive(mouseIdleMs: Double, keyIdleMs: Double) -> Bool {

@@ -5402,9 +5402,13 @@ nothing here runs until main asks.
   theirs), polled at 10 Hz. The mouse comes from a **listen-only tap for mouse and trackpad events only** (never a keyboard event, so no
   Input Monitoring), created only while the helper holds Accessibility and for a peer the exec screen passed, which ignores events
   carrying the helper's tag and is turned back on when macOS disables it (`source: 'tap'`); otherwise from the HID state's idle time
-  (`'hid'` — an unpermitted helper posts nothing, so it is the owner's alone). The keyboard comes from the HID state (key-down and
-  modifier changes). Main holds a click while the owner is active (the owner's rail: 2 s idle, ≤ 30 s held), and the helper reads the
-  same once more right before an action's first event (step 4 above).
+  (`'hid'` — an unpermitted helper posts nothing, so it is the owner's alone). Until the tap has seen an owner event, the mouse's idle
+  time is the HID state's **when the tap started** plus the time since — never the HID state now, which holds the helper's own clicks
+  (`ActivityRules.mouseIdleMs`) —, and **a watch asked for again while the tap runs keeps it** (main asks whenever the apps it watches
+  change; only `watch {owner: false}`, `unwatch`, `stop`, a disconnect and the dead-man switch end it: `ActivityRules.keepsTap`; the
+  review's finding 22). The keyboard comes from the HID state (key-down and modifier changes). Main holds a click while the owner is
+  active (the owner's rail: 2 s idle, ≤ 30 s held), and the helper reads the same once more right before an action's first event (step 4
+  above).
 - **The source scan now** (SourceRulesTests): `CGEvent(` only in HelperCore/InputEvents.swift, which never posts; `.post(`,
   `CGEventSource(stateID` and `buttonState(` only in Input.swift, where the preflight, the targets' check and the owner's press come
   before the one posting function, each returning; `tapCreate` only in Keys.swift and Activity.swift (listen-only, the mouse mask,
@@ -7938,3 +7942,15 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   action cancelled before it starts; the wait bounded), `SourceRulesTests` (the exit drains before `exit(0)`, every way out goes through
   it, the lanes are HelperCore's); each rule broken on purpose, a test failed. A SIGKILL still can't be answered from inside: TF 5.17's
   `kill -9` check (checklist C3).
+- **The owner's mouse is timed from the tap's start, and a watch asked again keeps the tap** (the review's finding 22): until the tap
+  had seen an owner event, the mouse's idle time was the larger of the HID state's now and the time since the tap started — and the HID
+  state holds the helper's own clicks, so for 2 s after every tap start a click of Claude's read as the owner's; and every `watch
+  {owner: true}` started a new tap, which main sends whenever the apps it watches change and when a session takes the Mac. A held
+  action then waited up to 2 s with the overlay saying "Paused — you're using the Mac", the audit said so, and a changed patch could
+  drop it (`HELD_CHANGED`). Now the reading is the HID state's idle time when the tap started (sampled once the tap is on) plus the
+  time since, and a watch asked again while the tap runs keeps it (`ActivityRules.keepsTap`); the tap still starts afresh when the
+  watch was ended (`owner: false` at a turn's end, `unwatch`, `stop`, a disconnect, the dead-man switch), and a click of the helper's
+  in the 2 s before such a start still reads as the owner's (failing safe: held, never sent sooner). Tests: Swift `ClickMethodsTests`
+  (the reading from the tap's start, an owner event before it still counting, keeping the tap), `SourceRulesTests` (the start stamped
+  once the tap is on; a watch asked again stops no tap); each rule broken on purpose, a test failed. Whether posted events reach the
+  HID state's idle times at all is TF 5.17's "to verify live".

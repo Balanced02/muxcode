@@ -2229,7 +2229,10 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
 - whether `CGPreflightPostEventAccess` reads granted once Accessibility is (the helper requires both before it posts; `status.postEvents`
   shows it) [I];
 - whether events posted at the HID level reset the HID state's idle times and its button state — why the owner's mouse is timed by the
-  tap, not the HID state, once the helper can post [I];
+  tap, not the HID state, once the helper can post [I]; the tap's reading before it has seen an owner event is the HID state's idle
+  time when it started plus the time since, and a watch asked again keeps the tap (the review's finding 22) [E: ClickMethodsTests] —
+  live: two clicks of Claude's a second apart right after it takes the Mac, the second one not held "Paused — you're using the Mac"
+  while the owner's hands are off (checklist C2b.9) [I];
 - that the Accessibility prompt names the helper, and only the helper is listed under Accessibility (as B1 for Screen Recording) — raised
   from MuxCode's own "Grant Accessibility to the helper" (the card, Settings, setup), the one path that asks (C1);
 - that the paused overlay's held target (a 20 px ring and a one-line label, click-through) sits over the exact point on a Retina display,

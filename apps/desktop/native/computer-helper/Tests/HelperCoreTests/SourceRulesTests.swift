@@ -147,6 +147,16 @@ final class SourceRulesTests: XCTestCase {
     // A flagged peer's owner watch gets no tap (Server.swift), and the tap starts only from the owner watch.
     let server = try file("MuxCodeComputerHelper/Server.swift")
     XCTAssertTrue(server.contains("let useTap = connection.peer.execScreen == nil"))
+    // The review's finding 22: a watch asked for again keeps a running tap, and the tap's start is when it is on, with the HID state's
+    // idle time then; the reading never mixes in the HID state now once the tap runs (ActivityRules.mouseIdleMs).
+    let start = try XCTUnwrap(text.range(of: "func start(queue: DispatchQueue, useTap: Bool, emit: @escaping @Sendable ([String: Any]) -> Void) {"))
+    let startBody = String(text[start.upperBound...].prefix(400))
+    XCTAssertTrue(startBody.contains("if !ActivityRules.keepsTap(running: monitor.tapRunning, useTap: useTap) { monitor.stop() }"))
+    XCTAssertFalse(startBody.contains("    stop()\n"), "a watch asked again must not stop the tap")
+    let ready = try XCTUnwrap(text.range(of: "    ready.wait()\n"))
+    let stamped = try XCTUnwrap(text.range(of: "    session.startedAt = ProcessInfo.processInfo.systemUptime\n    session.hidIdleAtStartMs = Self.hidMouseIdleSeconds() * 1000\n    self.session = session"))
+    XCTAssertLessThan(ready.lowerBound, stamped.lowerBound)
+    XCTAssertTrue(text.contains("ActivityRules.mouseIdleMs(tapStartedAt: session?.startedAt, hidIdleAtStartMs: session?.hidIdleAtStartMs ?? 0,"))
   }
 
   /// Phase C: posting has one door, and nothing reaches it before the preflight, the targets looked at again, and the owner's press.

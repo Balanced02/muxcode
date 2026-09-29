@@ -348,12 +348,27 @@ final class ClickMethodsTests: XCTestCase {
 
   func testTheOwnersMouseIdleTime() {
     // No tap: the HID state's.
-    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: nil, lastOwnerEventAt: nil, now: 100, hidIdleMs: 750), 750)
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: nil, hidIdleAtStartMs: 0, lastOwnerEventAt: nil, now: 100, hidIdleMs: 750), 750)
     // With the tap: since the owner's last event, whatever the HID state says (the helper's own clicks reset it).
-    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 90, lastOwnerEventAt: 97, now: 100, hidIdleMs: 5), 3_000)
-    // Before the tap saw one: at least since it started, and no less than the HID state (from before it started).
-    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 99, lastOwnerEventAt: nil, now: 100, hidIdleMs: 5), 1_000)
-    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 99, lastOwnerEventAt: nil, now: 100, hidIdleMs: 30_000), 30_000)
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 90, hidIdleAtStartMs: 0, lastOwnerEventAt: 97, now: 100, hidIdleMs: 5), 3_000)
+    // Before the tap saw one: the HID state's when it started, plus the time since — an owner idle for a minute when the tap started,
+    // the helper clicking once a second later, is still idle (the review's finding 22: the HID state now read that click as theirs).
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 99, hidIdleAtStartMs: 60_000, lastOwnerEventAt: nil, now: 100, hidIdleMs: 5), 61_000)
+    XCTAssertFalse(ActivityRules.isActive(mouseIdleMs: ActivityRules.mouseIdleMs(tapStartedAt: 99.95, hidIdleAtStartMs: 60_000,
+                                                                                  lastOwnerEventAt: nil, now: 100, hidIdleMs: 20),
+                                          keyIdleMs: 60_000))
+    // An event of theirs from before the tap still counts: half a second before it started, and 1 s since, is 1.5 s — active.
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 99, hidIdleAtStartMs: 500, lastOwnerEventAt: nil, now: 100, hidIdleMs: 1_500), 1_500)
+    XCTAssertTrue(ActivityRules.isActive(mouseIdleMs: 1_500, keyIdleMs: 60_000))
+    XCTAssertEqual(ActivityRules.mouseIdleMs(tapStartedAt: 99, hidIdleAtStartMs: 29_000, lastOwnerEventAt: nil, now: 100, hidIdleMs: 30_000), 30_000)
+  }
+
+  /// A watch asked for again while the tap runs keeps it (main asks whenever the apps it watches change): a new tap would read the
+  /// helper's own clicks of the last 2 s as the owner's (the review's finding 22). A peer that may not have the tap gets none.
+  func testAWatchAskedAgainKeepsTheTap() {
+    XCTAssertTrue(ActivityRules.keepsTap(running: true, useTap: true))
+    XCTAssertFalse(ActivityRules.keepsTap(running: true, useTap: false))
+    XCTAssertFalse(ActivityRules.keepsTap(running: false, useTap: true))
   }
 
   // MARK: the hit test (fixture window lists, front to back)

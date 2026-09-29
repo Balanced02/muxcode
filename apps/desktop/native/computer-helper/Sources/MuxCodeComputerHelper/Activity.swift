@@ -10,7 +10,10 @@
 // key-down or modifier change: no tap, no grant, TF 5.17 P3c).
 //
 // `activity` answers what it is now; `watch {owner: true}` sends an `owner` event with the first reading and whenever the owner turns
-// active or idle (2 s), with the front app. Main holds a click while the owner is active (the owner's rail).
+// active or idle (2 s), with the front app. Main holds a click while the owner is active (the owner's rail). A watch asked for again
+// while the tap runs keeps it: only `watch {owner: false}`, `unwatch`, `stop`, a disconnect and the dead-man switch end it. Until the
+// tap has seen an owner event, the mouse's idle time is the HID state's when the tap started plus the time since (never the HID state
+// now, which holds the helper's own clicks: the review's finding 22).
 
 import AppKit
 import ApplicationServices
@@ -25,7 +28,10 @@ private final class MouseTapSession: @unchecked Sendable {
   var port: CFMachPort?          // set before the thread starts
   var source: CFRunLoopSource?   // set before the thread starts
   var runLoop: CFRunLoop?        // set by the thread before `ready`
-  let startedAt = ProcessInfo.processInfo.systemUptime
+  /// When the tap started seeing events, and the HID state's mouse idle time then: both set once the tap is on, before the session is
+  /// published (ActivityRules.mouseIdleMs).
+  var startedAt = ProcessInfo.processInfo.systemUptime
+  var hidIdleAtStartMs = 0.0
   private var lastOwnerEvent: Double?
 
   func ownerEvent() {
@@ -101,6 +107,9 @@ final class ActivityMonitor: @unchecked Sendable {
     thread.name = "app.muxcode.computer.activity"
     thread.start()
     ready.wait()
+    // From now on the tap sees the owner's events; what the HID state saw before is theirs or the helper's, and counts as theirs.
+    session.startedAt = ProcessInfo.processInfo.systemUptime
+    session.hidIdleAtStartMs = Self.hidMouseIdleSeconds() * 1000
     self.session = session
     log.info("watching the owner's mouse (listen-only tap)")
     return true
@@ -124,15 +133,21 @@ final class ActivityMonitor: @unchecked Sendable {
     return session != nil
   }
 
+  /// The HID state's time since its last mouse event, in seconds (infinity: none).
+  private static func hidMouseIdleSeconds() -> Double {
+    mouseTypes.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
+  }
+
   /// The owner's idle times now, in milliseconds.
   func snapshot() -> (mouseIdleMs: Double, keyIdleMs: Double, source: String) {
     lock.lock()
     let session = self.session
     lock.unlock()
-    let hidMouse = Self.mouseTypes.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
+    let hidMouse = Self.hidMouseIdleSeconds()
     let keys = [CGEventType.keyDown, .flagsChanged].map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
-    let mouse = ActivityRules.mouseIdleMs(tapStartedAt: session?.startedAt, lastOwnerEventAt: session?.lastOwnerEventAt,
-                                          now: ProcessInfo.processInfo.systemUptime, hidIdleMs: hidMouse * 1000)
+    let mouse = ActivityRules.mouseIdleMs(tapStartedAt: session?.startedAt, hidIdleAtStartMs: session?.hidIdleAtStartMs ?? 0,
+                                          lastOwnerEventAt: session?.lastOwnerEventAt, now: ProcessInfo.processInfo.systemUptime,
+                                          hidIdleMs: hidMouse * 1000)
     return (Self.finite(mouse), Self.finite(keys * 1000), session == nil ? "hid" : "tap")
   }
 
@@ -171,7 +186,9 @@ final class OwnerWatch: @unchecked Sendable {
   var isRunning: Bool { timer != nil }
 
   func start(queue: DispatchQueue, useTap: Bool, emit: @escaping @Sendable ([String: Any]) -> Void) {
-    stop()
+    // Asked again (main does whenever the apps it watches change): the readings start over, the tap goes on (ActivityRules.keepsTap).
+    stopReadings()
+    if !ActivityRules.keepsTap(running: monitor.tapRunning, useTap: useTap) { monitor.stop() }
     monitor.start(useTap: useTap)
     let timer = DispatchSource.makeTimerSource(queue: queue)
     timer.schedule(deadline: .now(), repeating: Self.interval, leeway: .milliseconds(20))
@@ -188,9 +205,13 @@ final class OwnerWatch: @unchecked Sendable {
   }
 
   func stop() {
+    stopReadings()
+    monitor.stop()
+  }
+
+  private func stopReadings() {
     timer?.cancel()
     timer = nil
     last = nil
-    monitor.stop()
   }
 }
