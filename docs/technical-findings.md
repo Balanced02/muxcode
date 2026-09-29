@@ -2480,7 +2480,7 @@ against the fake helper — nothing posted, no file read):
   there: the very item, holding still, goes (or, where the drag started on no item, no item still); anything else is waited out like a
   window over the start and released there all the same once the wait is up, answered `dropCovered` with `droppedOnItem` ("…another
   item had come under that point… may have been moved into it or opened with it") [E: InputRunTests, FinderRulesTests, fake]. No item
-  where the drag started on one (a view's own empty area or layout) is another target too, 'other' (the final review's re-check: it let
+  where the drag started on one (a view's own empty area or layout) is another target too, 'other' (the re-check's review: it let
   the release go, answered "taken back", so a folder that spring-loaded while the helper waited over it — its own empty area now under
   the start — took the file), and so is what can't be told, Finder's own window or application element as the very element under the
   point included ('unreadable'; `FinderRead.windowItself`: it had counted as no item) [E: FinderRulesTests, InputRunTests — the whole
@@ -2499,7 +2499,7 @@ against the fake helper — nothing posted, no file read):
   its title bar (C2b.2), a file dragged between two Finder windows (C2b.3) and a drop onto a Finder window's empty area (C8.3) still go,
   and what a browser tab dragged out of its window does now (its new window is under the drop point: taken back) [I]; in Finder the
   item at the drop is read again right before the release, and taken back when another item is plainly there (an address other than
-  the first read's) [E: FinderRulesTests, fake], and — since the final review's re-check — when no item is where the first read found one
+  the first read's) [E: FinderRulesTests, fake], and — since the re-check's review — when no item is where the first read found one
   (the view scrolled or a folder spring-loaded, and the drop would move the file into the folder shown, answered as dragged) [E:
   FinderRulesTests] — **whether Accessibility at a drop point answers Finder's item under the drag's own image** (if it does, a drop it
   can't read there could fail closed too; if it answers the image — another process's element, or Finder's own window or application
@@ -2512,7 +2512,7 @@ against the fake helper — nothing posted, no file read):
   again, up to 300 ms, then the window list — used to let that event go, asked about only before the look; now `InputRun` asks again
   once the look has passed, so the drop is let go where the drag started and the second press never goes [E: InputRunTests]. Hard to
   time by hand: a Stop pressed as the pointer reaches the drop point in C8.1 leaves the file where it was [I];
-- **a drag never starts on a control that tracks the mouse** (the final review's re-check; HelperCore `ControlRules`, `AX.startControl`):
+- **a drag never starts on a control that tracks the mouse** (the re-check's review; HelperCore `ControlRules`, `AX.startControl`):
   a take-back or a Stop lets a drag go where it started, and a button, a checkbox, a pop-up… there takes the press, the move out and
   back and that release as a click — AppKit's cell tracking sends the action on a mouse-up inside the control [I: documented AppKit
   behaviour, not posted here], and a page element given both the mousedown and the mouseup gets a `click` [I] —, so a Stop meant to
@@ -2530,7 +2530,7 @@ against the fake helper — nothing posted, no file read):
   drag's straight line … passes through a corner…" [E: ClickMethodsTests, fake]; whether the region the Dock watches lies within 8 pt
   of the corner — a click 9 pt in from both edges sets off nothing — and whether a hot corner fires on a posted move at all (the
   pointer jumps there; nothing moves along the way) [I] (checklist C8.6);
-- **a display's outer edges are never reached** (the final review's re-check; `Targeting.edgeMargin`, 2 pt; an edge another display
+- **a display's outer edges are never reached** (the re-check's review; `Targeting.edgeMargin`, 2 pt; an edge another display
   continues past is no edge): the Dock — auto-hidden (as on this Mac), or over a full-screen space — comes up when the pointer reaches
   the edge it sits on, and a full-screen space's menu bar at the top. A drag whose start lay in a zoomed window's last point row pressed
   before the Dock came; taken back or stopped, the pointer went back to that edge, the Dock came up over the start, and the release —
@@ -2583,6 +2583,16 @@ the same features, `status` Accessibility and posting `denied`, `hitTest` (a poi
 `stopBar`), `activity` from the HID state, a stranger refused, a helper started the wrong way not used, and `click`, `drag`, `scroll`,
 `elementAt`, `focused`, `menuList` and `menuChoose` all `no_accessibility` [E]: every one of those reads comes after the Accessibility
 preflight, so without the grant none runs.
+
+**The re-check's review, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 198 tests; `npm run helper:dev`;
+`npm run helper:probe -- --negative`): the rebuilt, signed dev helper — taking no item where the first read found one for another
+target, Finder's own window or application under the point for what can't be told, refusing a Finder drag's start with no address,
+reading the roles under a drag's start and refusing a control there, and refusing a display's outer edges — answered the negative
+probe as before: hello with the same features, `status` Accessibility, Screen Recording and posting `denied`, `hitTest` (a point on no
+display still `offDisplay`, the Stop pill still `stopBar`, the front app's window its own at all nine of its points), `activity` from
+the HID state, a stranger refused, a helper started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`,
+`menuList` and `menuChoose` all `no_accessibility` [E]: every new read and check comes after the Accessibility preflight, so without
+the grant none runs. The build warned only in Windows.swift (`String(cString:)`, deprecated; untouched here).
 
 **The overlay's zoom** (the re-review of the review's fixes, 2026-09-29; the dev Electron 44.4.1, a throwaway script with hidden,
 unfocusable windows, the accessory activation policy and its own userData in /tmp, loading only a loopback page; nothing posted, no
