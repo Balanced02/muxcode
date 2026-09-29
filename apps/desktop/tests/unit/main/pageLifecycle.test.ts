@@ -3,13 +3,20 @@
 // did-start-navigation first, and the page stays.
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import { ERR_ABORTED, trackPageLifecycle } from '../../../src/main/pageLifecycle';
+import { ERR_ABORTED, trackPageLifecycle, type PageGoneReason } from '../../../src/main/pageLifecycle';
 
 function contents() {
   const c = new EventEmitter();
   const log: string[] = [];
-  trackPageLifecycle(c, { onPageGone: () => log.push('gone'), onLoaded: () => log.push('loaded'), onDestroyed: () => log.push('destroyed') });
-  return { c, log };
+  const reasons: PageGoneReason[] = [];
+  trackPageLifecycle(c, {
+    onPageGone: (reason) => {
+      log.push('gone');
+      reasons.push(reason);
+    },
+    onLoaded: () => log.push('loaded'), onDestroyed: () => log.push('destroyed'),
+  });
+  return { c, log, reasons };
 }
 
 describe('trackPageLifecycle', () => {
@@ -48,5 +55,14 @@ describe('trackPageLifecycle', () => {
     c.emit('destroyed');
     c.emit('destroyed');
     expect(log).toEqual(['gone', 'gone', 'destroyed']);
+  });
+
+  it('says why the page went, so a session window tells a reload from a crash from a close (§5.10)', () => {
+    const { c, reasons } = contents();
+    c.emit('did-navigate', {}, 'file:///app/index.html', 200, 'OK');
+    c.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', 'file:///app/missing.html', true);
+    c.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 11 });
+    c.emit('destroyed');
+    expect(reasons).toEqual(['navigate', 'failLoad', 'crash', 'destroyed']);
   });
 });

@@ -1,0 +1,468 @@
+// MuxCode's windows (docs/ARCHITECTURE.md §5.10 session windows, DESIGN §6.20): the main window and a window per session taken out of
+// it. index.ts makes the BrowserWindows (windows/appWindow.ts) and hands them over here; this module decides everything else — which
+// window holds which session, when a session window opens and what goes with it, when one gives its session back, which window an event
+// meant for one window goes to — so all of it is unit-tested against fake windows (tests/unit/main/windows/manager.test.ts).
+//
+// Pop out (windows.popOut), synchronously and in this order: the carry is held; the window is made and starts loading; the registry names
+// it the session's host (from here on a terminal.open that resolves lands with it, §5.10 Parking); the session's terminals are parked for
+// it; its frame is saved; every window hears windows.changed. The new window takes its carry and terminals over at boot (they are pulled).
+// A window that has not loaded LOAD_WATCHDOG_MS later, or whose first load fails, is destroyed and its session goes back.
+//
+// A session window's page going: a reload keeps the window and its session (its terminals are parked, and it takes them back at boot);
+// the window being destroyed gives the session back to the main window: its terminals are parked first, synchronously, then the registry
+// drops it, its frame is saved and every window hears windows.changed. The main window takes over what waits for it; it never comes
+// forward for a plain close.
+
+import type { MuxEvent } from '@shared/ipc';
+import type { WindowsList } from '@shared/sessionWindows';
+import { sessionRouteHash } from '@shared/sessionWindows';
+import type { PageGoneReason } from '../pageLifecycle';
+import type { QuitPhase } from '../quitSequence';
+import type { WindowsBinding } from '../services';
+import type { MainWindowFrame, Rect, SessionWindowRecord, Size } from '../windowState';
+import { APP_TITLE, type AppWindowHooks, type ShowMode } from './appWindow';
+import { createCarryStore } from './carry';
+import { pointerOutside, sessionWindowBounds, type Point } from './geometry';
+import { createWindowRegistry, type WindowRegistry } from './registry';
+
+/** A session window that has not loaded this long after it was made is given up: its session goes back to the main window. */
+export const LOAD_WATCHDOG_MS = 15_000;
+/** A session window's frame is saved this long after it last moved or was resized (as the main window's is, on every change). */
+export const RECORD_SAVE_DEBOUNCE_MS = 500;
+
+/** The part of a BrowserWindow the manager uses (index.ts adapts Electron's). `owner` is String(webContents.id), HandlerScope's key. */
+export interface ManagedWindow {
+  readonly owner: string;
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  isMinimized(): boolean;
+  isMaximized(): boolean;
+  isFullScreen(): boolean;
+  show(): void;
+  showInactive(): void;
+  focus(): void;
+  restore(): void;
+  close(): void;
+  destroy(): void;
+  getBounds(): Rect;
+  getNormalBounds(): Rect;
+  setDocumentEdited(edited: boolean): void;
+  /** One MuxEvent to its page (the manager only calls it once the page has loaded). */
+  send(e: MuxEvent): void;
+}
+
+/** What the manager asks index.ts to make. index.ts adds the main window's saved frame. */
+export type WindowSpec =
+  | { kind: 'main'; show: ShowMode }
+  | { kind: 'session'; conversationId: string; hash: string; bounds: Partial<Rect> & Size; maximized: boolean; title: string; show: ShowMode };
+
+/** The services' part (services.ts). */
+export interface ManagerServices {
+  releaseOwner(owner: string, o?: { parkTerminals?: boolean }): Promise<void>;
+  parkTerminals(conversationId: string): string[];
+  windowsList(): WindowsList;
+}
+
+export interface WindowManagerDeps {
+  createWindow(spec: WindowSpec, hooks: AppWindowHooks): ManagedWindow;
+  /** NEVER_ACTIVATE (index.ts): an isolated instance never activates MuxCode, and never focuses a window. */
+  neverActivate: boolean;
+  quitPhase(): QuitPhase;
+  /** The services once they exist (undefined before, and on the preview mock). */
+  services(): ManagerServices | undefined;
+  /** A session's title and its project's name (a session window's title is "<session> · <project>"); undefined for an unknown id. */
+  describe(conversationId: string): { title: string; project?: string } | undefined;
+  /** The pointer, in DIP (screen.getCursorScreenPoint). */
+  cursor(): Point;
+  /** Every display's work area, in DIP. */
+  workAreas(): Rect[];
+  /** window-state.json: each kind of window writes only its own part (windowState.ts). */
+  records: {
+    session(conversationId: string): SessionWindowRecord | undefined;
+    lastSize(): Size | undefined;
+    saveSession(record: SessionWindowRecord): void;
+    saveMain(frame: MainWindowFrame): void;
+  };
+  /** The main window's page finished loading (the startup notices go to it). */
+  mainLoaded?(win: ManagedWindow): void;
+  now?(): number;
+  timers?: { set(fn: () => void, ms: number): unknown; clear(timer: unknown): void };
+  log?(message: string, err?: unknown): void;
+}
+
+export interface WindowManager {
+  readonly registry: WindowRegistry;
+  /** ElectronBindings.windows. */
+  readonly binding: WindowsBinding;
+  /** The main window; null while it is closed. */
+  main(): ManagedWindow | null;
+  /** Every window the manager made that is still open: the main window first, then the session windows in the order they opened. */
+  windows(): ManagedWindow[];
+  windowOf(owner: string): ManagedWindow | undefined;
+  /** The main window at launch (shown as the owner launched the app). */
+  createMain(): ManagedWindow;
+  /**
+   * Shows the main window, re-created after it was closed (macOS keeps the app running), and brings it forward: an act of the owner. None
+   * once a quit is past asking: every window has closed and the services are stopping.
+   */
+  showMainWindow(): ManagedWindow | undefined;
+  /** One event to a window, held until its page has loaded (a window made a moment ago is empty). */
+  deliver(win: ManagedWindow, e: MuxEvent): void;
+  /** The window's page has loaded (and not gone since). */
+  isLoaded(win: ManagedWindow): boolean;
+  /**
+   * An explicit act of the owner: raises the window that holds the session (its own, else the main window, re-created when closed) and
+   * shows it at `hash` (a route of that session). False when no window could show it (a quit is past asking).
+   */
+  focusHost(conversationId: string, hash?: string): boolean;
+  /** Before a quit asks the windows: every window's frame, each kind into its own part of window-state.json. */
+  saveFrames(): void;
+}
+
+export function createWindowManager(deps: WindowManagerDeps): WindowManager {
+  const registry = createWindowRegistry();
+  const carries = createCarryStore();
+  const now = deps.now ?? (() => Date.now());
+  const timers = deps.timers ?? {
+    set: (fn: () => void, ms: number) => setTimeout(fn, ms),
+    clear: (t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>),
+  };
+  const log = deps.log ?? ((message: string, err?: unknown) => console.error(message, err));
+
+  let mainWin: ManagedWindow | null = null;
+  /** Session windows by owner, in the order they opened. */
+  const sessionWins = new Map<string, ManagedWindow>();
+  /** Owners whose page has loaded (events can be sent). */
+  const loaded = new Set<string>();
+  /** Events for a window whose page has not loaded yet. */
+  const pending = new Map<string, MuxEvent[]>();
+  /** A session window's load watchdog, until its first load. */
+  const watchdogs = new Map<string, unknown>();
+  /** A session window's debounced frame save. */
+  const recordSaves = new Map<string, unknown>();
+  /** Session windows whose page has loaded once (a later failed load is a reload's, not the window failing to open). */
+  const everLoaded = new Set<string>();
+  /** Session windows given up (their load failed or timed out): their session goes back with a notice. */
+  const failed = new Set<string>();
+
+  const alive = (w: ManagedWindow | null | undefined): w is ManagedWindow => !!w && !w.isDestroyed();
+
+  // ---- events to one window, and windows.changed to all of them ----
+
+  const deliver = (win: ManagedWindow, e: MuxEvent): void => {
+    if (!alive(win)) return;
+    if (loaded.has(win.owner)) win.send(e);
+    else pending.set(win.owner, [...(pending.get(win.owner) ?? []), e]);
+  };
+  const flush = (win: ManagedWindow): void => {
+    const queued = pending.get(win.owner) ?? [];
+    pending.delete(win.owner);
+    for (const e of queued) if (alive(win)) win.send(e);
+  };
+
+  const list = (): WindowsList => ({ popped: registry.popped(), handover: carries.waiting((id) => registry.hostOwner(id)) });
+  const waiting = (conversationId: string): boolean => list().handover.includes(conversationId);
+  let announcing = false;
+  /** windows.changed once per turn, with the whole list (the services add the parked terminals'); only to pages that have loaded. */
+  const announce = (): void => {
+    if (announcing) return;
+    announcing = true;
+    queueMicrotask(() => {
+      announcing = false;
+      const e: MuxEvent = { type: 'windows.changed', ...(deps.services()?.windowsList() ?? list()) };
+      for (const win of windows()) if (loaded.has(win.owner)) win.send(e);
+    });
+  };
+  registry.onChange(announce);
+
+  const windows = (): ManagedWindow[] => [...(alive(mainWin) ? [mainWin] : []), ...[...sessionWins.values()].filter(alive)];
+  const windowOf = (owner: string): ManagedWindow | undefined => {
+    if (alive(mainWin) && mainWin.owner === owner) return mainWin;
+    const w = sessionWins.get(owner);
+    return alive(w) ? w : undefined;
+  };
+
+  // ---- frames ----
+
+  const frameOf = (win: ManagedWindow): MainWindowFrame => {
+    const maximized = win.isMaximized();
+    const fullScreen = win.isFullScreen();
+    return { bounds: maximized || fullScreen ? win.getNormalBounds() : win.getBounds(), maximized, fullScreen };
+  };
+  const saveMain = (win: ManagedWindow): void => {
+    if (alive(win)) deps.records.saveMain(frameOf(win));
+  };
+  const saveSession = (win: ManagedWindow, conversationId: string, maximized?: boolean): void => {
+    const saved = recordSaves.get(win.owner);
+    if (saved !== undefined) timers.clear(saved);
+    recordSaves.delete(win.owner);
+    if (!alive(win)) return;
+    const frame = frameOf(win);
+    deps.records.saveSession({ conversationId, bounds: frame.bounds, ...((maximized ?? frame.maximized) ? { maximized: true as const } : {}), at: now() });
+  };
+  const saveSessionSoon = (win: ManagedWindow, conversationId: string): void => {
+    const saved = recordSaves.get(win.owner);
+    if (saved !== undefined) timers.clear(saved);
+    recordSaves.set(win.owner, timers.set(() => {
+      recordSaves.delete(win.owner);
+      saveSession(win, conversationId);
+    }, RECORD_SAVE_DEBOUNCE_MS));
+  };
+
+  // ---- the main window ----
+
+  const makeMain = (show: ShowMode): ManagedWindow => {
+    let win!: ManagedWindow;
+    const owner = () => win.owner;
+    const hooks: AppWindowHooks = {
+      loaded: () => {
+        loaded.add(owner());
+        deps.mainLoaded?.(win);
+        flush(win);
+      },
+      pageGone: () => {
+        loaded.delete(owner());
+        // Main's own terminals close with its page, as they always have; a session's parked terminals are not main's.
+        void deps.services()?.releaseOwner(owner());
+      },
+      destroyed: () => void pending.delete(owner()),
+      closing: () => saveMain(win),
+      closed: () => {
+        if (mainWin === win) mainWin = null;
+        registry.remove(owner());   // a no-op once a newer main window has taken its place
+      },
+      refused: () => {},
+      focused: () => registry.noteFocus(owner()),
+      frameChanged: () => saveMain(win),
+    };
+    win = deps.createWindow({ kind: 'main', show }, hooks);
+    mainWin = win;
+    registry.setMain(win.owner);
+    return win;
+  };
+
+  const showMainWindow = (): ManagedWindow | undefined => {
+    if (!alive(mainWin)) {
+      if (deps.quitPhase() === 'stopping' || deps.quitPhase() === 'exiting') return undefined;
+      return makeMain('active');
+    }
+    raise(mainWin);
+    return mainWin;
+  };
+
+  /** Brings a window forward; under NEVER_ACTIVATE only shows it, inactive. */
+  const raise = (win: ManagedWindow): void => {
+    if (deps.neverActivate) {
+      // A test run never takes the keyboard (§5.10): shown, never focused.
+      if (!win.isVisible()) win.showInactive();
+      return;
+    }
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+  };
+
+  // ---- session windows ----
+
+  /** A session goes back to the main window: its window was destroyed (closed, or given up). Runs once per window. */
+  const returnSession = (win: ManagedWindow): void => {
+    const owner = win.owner;
+    // First, and synchronously: the terminals wait parked for the session's next window (§5.10 Parking), before anything else moves.
+    void deps.services()?.releaseOwner(owner, { parkTerminals: true });
+    const watchdog = watchdogs.get(owner);
+    if (watchdog !== undefined) timers.clear(watchdog);
+    watchdogs.delete(owner);
+    const save = recordSaves.get(owner);
+    if (save !== undefined) timers.clear(save);
+    recordSaves.delete(owner);
+    loaded.delete(owner);
+    sessionWins.delete(owner);
+    everLoaded.delete(owner);
+    const gaveUp = failed.delete(owner);
+    const role = registry.remove(owner);   // windows.changed: the main window takes over what waits
+    if (role?.kind !== 'session') return;
+    if (deps.quitPhase() !== 'idle') return;
+    if (gaveUp) {
+      const main = mainWin;
+      if (alive(main)) deliver(main, { type: 'notice', level: 'error', message: `Couldn’t open “${titleOf(role.conversationId)}” in its own window.` });
+    }
+  };
+
+  /** The session's name in a notice: its title, else "the session". */
+  const titleOf = (conversationId: string): string => deps.describe(conversationId)?.title.trim() || 'the session';
+  /** A session window's title: "<session> · <project>" (the Window menu, the Dock, macOS Mission Control). */
+  const windowTitle = (conversationId: string): string => {
+    const d = deps.describe(conversationId);
+    const title = d?.title.trim();
+    if (!title) return APP_TITLE;
+    return d?.project ? `${title} · ${d.project}` : title;
+  };
+
+  /** Gives up a session window that did not load: it is destroyed, and its session goes back with a notice. */
+  const giveUp = (win: ManagedWindow): void => {
+    if (!sessionWins.has(win.owner) || !alive(win)) return;
+    failed.add(win.owner);
+    win.destroy();
+  };
+
+  const makeSession = (conversationId: string, spec: Omit<Extract<WindowSpec, { kind: 'session' }>, 'kind' | 'conversationId'>): ManagedWindow => {
+    let win!: ManagedWindow;
+    const owner = () => win.owner;
+    let returned = false;
+    const hooks: AppWindowHooks = {
+      loaded: () => {
+        const watchdog = watchdogs.get(owner());
+        if (watchdog !== undefined) timers.clear(watchdog);
+        watchdogs.delete(owner());
+        everLoaded.add(owner());
+        loaded.add(owner());
+        flush(win);
+      },
+      pageGone: (reason: PageGoneReason) => {
+        loaded.delete(owner());
+        if (reason === 'destroyed') {
+          if (!returned) {
+            returned = true;
+            returnSession(win);
+          }
+          return;
+        }
+        if (reason === 'failLoad' && !everLoaded.has(owner())) {
+          giveUp(win);   // its first load failed: the session never left
+          return;
+        }
+        // A reload or a navigation: the window keeps its session, and takes its terminals back at boot.
+        void deps.services()?.releaseOwner(owner(), { parkTerminals: true });
+      },
+      destroyed: () => void pending.delete(owner()),
+      closing: () => {
+        const role = registry.roleOf(owner());
+        if (role?.kind === 'session') saveSession(win, role.conversationId);
+      },
+      closed: () => {},
+      refused: () => {},
+      focused: () => registry.noteFocus(owner()),
+      frameChanged: () => {
+        const role = registry.roleOf(owner());
+        if (role?.kind === 'session') saveSessionSoon(win, role.conversationId);
+      },
+    };
+    win = deps.createWindow({ kind: 'session', conversationId, ...spec }, hooks);
+    return win;
+  };
+
+  const popOut: WindowsBinding['popOut'] = async (caller, conversationId, o) => {
+    if (deps.quitPhase() !== 'idle') throw new Error('MuxCode is quitting');
+    if (registry.hostOf(conversationId) !== undefined) {
+      focusHost(conversationId, o.hash);
+      return { opened: false, focused: true };
+    }
+    const from = windowOf(caller);
+    // A drag let go where nothing took it: only when the pointer really is outside the window it started in (never another window's
+    // bounds: it may be on another desktop, or minimised, §5.10 Placement).
+    if (o.outside && (!from || !pointerOutside(deps.cursor(), from.getBounds()))) return { opened: false };
+    const cascade = o.near === 'self' ? from : alive(mainWin) ? mainWin : from;
+    const placement = sessionWindowBounds({
+      record: deps.records.session(conversationId), lastSize: deps.records.lastSize(), workAreas: deps.workAreas(),
+      ...(o.at === 'cursor' ? { at: 'cursor' as const, cursor: deps.cursor() } : {}),
+      ...(cascade ? { from: cascade.getBounds() } : {}),
+    });
+    if (o.carry) carries.set(conversationId, o.carry);
+    let win: ManagedWindow;
+    try {
+      win = makeSession(conversationId, {
+        hash: sessionRouteHash(conversationId, o.hash), bounds: placement.bounds, maximized: placement.maximized,
+        title: windowTitle(conversationId), show: 'active',
+      });
+    } catch (err) {
+      if (o.carry) carries.drop(conversationId);
+      throw err;
+    }
+    sessionWins.set(win.owner, win);
+    // From here on the session's host is the new window: a terminal.open that resolves later lands with it (§5.10 Parking).
+    registry.addSession(win.owner, conversationId);
+    deps.services()?.parkTerminals(conversationId);
+    saveSession(win, conversationId, placement.maximized);
+    watchdogs.set(win.owner, timers.set(() => {
+      watchdogs.delete(win.owner);
+      if (!everLoaded.has(win.owner)) giveUp(win);
+    }, LOAD_WATCHDOG_MS));
+    return { opened: true };
+  };
+
+  const focusHost = (conversationId: string, hash?: string): boolean => {
+    const host = registry.hostOf(conversationId);
+    const own = host !== undefined ? sessionWins.get(host) : undefined;
+    if (alive(own)) {
+      raise(own);
+      if (hash !== undefined) deliver(own, { type: 'window.navigate', hash: sessionRouteHash(conversationId, hash) });
+      return true;
+    }
+    const main = showMainWindow();
+    if (!main) return false;
+    const route = hash === undefined ? undefined : sessionRouteHash(conversationId, hash);
+    deliver(main, route === undefined || route === sessionRouteHash(conversationId)
+      ? { type: 'session.open', conversationId }
+      : { type: 'window.navigate', hash: route });
+    return true;
+  };
+
+  const binding: WindowsBinding = {
+    popOut,
+    async dock(conversationId) {
+      const host = registry.hostOf(conversationId);
+      const win = host !== undefined ? sessionWins.get(host) : undefined;
+      if (alive(win)) win.close();   // the same guarded path as the red button: the page may still refuse (unsaved edits)
+    },
+    async focus(conversationId, o) {
+      return focusHost(conversationId, o.hash);
+    },
+    async showMain(o) {
+      const main = showMainWindow();
+      if (!main) return;
+      if (o.hash !== undefined) deliver(main, { type: 'window.navigate', hash: o.hash });
+      if (o.action !== undefined) deliver(main, { type: 'menu', action: o.action });
+    },
+    list,
+    stash(conversationId, carry) {
+      // Only the session's host stashes (the handler checked it): its carry is its own until its page goes, and waits for nobody.
+      const before = waiting(conversationId);
+      carries.set(conversationId, carry, registry.hostOwner(conversationId) ?? undefined);
+      if (waiting(conversationId) !== before) announce();
+    },
+    takeCarry(conversationId) {
+      const before = waiting(conversationId);
+      const carry = carries.take(conversationId);
+      if (before) announce();
+      return carry;
+    },
+    setEdited(owner, edited) {
+      windowOf(owner)?.setDocumentEdited(edited);
+    },
+    hostOwner: (conversationId) => registry.hostOwner(conversationId),
+  };
+
+  return {
+    registry,
+    binding,
+    main: () => (alive(mainWin) ? mainWin : null),
+    windows,
+    windowOf,
+    createMain: () => makeMain('active'),
+    showMainWindow,
+    deliver,
+    isLoaded: (win) => alive(win) && loaded.has(win.owner),
+    focusHost,
+    saveFrames() {
+      try {
+        if (alive(mainWin)) saveMain(mainWin);
+        for (const [owner, win] of sessionWins) {
+          const role = registry.roleOf(owner);
+          if (role?.kind === 'session') saveSession(win, role.conversationId);
+        }
+      } catch (err) {
+        log('[muxcode] saving the window frames failed', err);
+      }
+    },
+  };
+}

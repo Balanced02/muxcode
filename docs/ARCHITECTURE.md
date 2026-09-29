@@ -896,7 +896,8 @@ export function parseSessionCarry(v: unknown): SessionCarry | null;
   4,096 characters, labels 256, messages 65,536, account and terminal ids 256. `preview` is kept as it came (main never reads it; the
   window it goes back to built it), bounded by the handoff's own cap.
 - **`sessionRoute`** is how main keeps a session window on its session: `windows.popOut` and `windows.focus` pass their `hash` through
-  `sessionRouteHash`, so another session's route, an app page or junk opens the session's chat instead. The canonical form is the
+  `sessionRouteHash`, so another session's route, an app page or junk opens the session's chat instead (`windows.focus` without a hash
+  leaves the window where it is). The canonical form is the
   router's own (`formatRoute`, §6: the chat tab is the bare `#/s/<id>`), and the router takes `SESSION_TABS` from here.
 
 ## 3. Chat items (`src/shared/chat.ts`)
@@ -1276,7 +1277,7 @@ export interface MuxApi {
   windows: {                                                           // §5.10, DESIGN §6.20 (windows 8): session windows — every channel is `never` remotely
     popOut(conversationId: string, opts?: PopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // a window of its own at `hash` (a route of that session, else its chat); already out: raised, { opened: false, focused: true }. Refused before onboarding, for an unknown or archived session, and without the Electron half ("Not available")
     dock(conversationId: string, opts?: { show?: boolean }): Promise<void>;          // "Move back to main window": closes its window, which gives the session back; show: main comes forward at it
-    focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session at `hash`; for an explicit act of the owner only (raising a window on another desktop switches to it)
+    focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session, at `hash` when given (else it stays where it is); for an explicit act of the owner only (raising a window on another desktop switches to it)
     showMain(opts?: { hash?: string; action?: MenuAction }): Promise<void>;          // a session window hands an app route (a `#/…` hash, ≤ 2,048 characters, one line) or an app-level menu action to the main window
     list(): Promise<WindowsList>;                                                    // popped: out in windows of their own; handover: terminals or a carry waiting for a window
     stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the session's host only; parseSessionCarry first (§2d)
@@ -3446,7 +3447,7 @@ export interface ElectronBindings { appVersion: string; platform: string; openEx
 export interface WindowsBinding {                                   // `owner`: the calling window's owner key (HandlerScope.owner). The handlers check the session, the arguments and the caller first (§4)
   popOut(owner: string, conversationId: string, o: { hash: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionCarry }): Promise<{ opened: boolean; focused?: boolean }>;   // outside: { opened: false } unless the pointer is outside owner's window
   dock(conversationId: string, o: { show: boolean }): Promise<void>;
-  focus(conversationId: string, o: { hash: string }): Promise<boolean>;
+  focus(conversationId: string, o: { hash?: string }): Promise<boolean>;   // hash only when the caller asked for a route
   showMain(o: { hash?: string; action?: MenuAction }): Promise<void>;
   list(): WindowsList;                                              // popped, and the sessions whose carry waits: services adds the parked terminals' (windowsList)
   stash(conversationId: string, carry: SessionCarry): void;
@@ -3710,7 +3711,7 @@ walks `IPC_CHANNELS`):
   its message, which the renderer's "couldn't reach its backend" screen shows. Then events are forwarded (to their audience), startup
   notices are sent to the main window if its page has loaded (`startupAudience`) and `usage.start()` runs.
 - Window: 1360×860 default, `minWidth` 1002 / `minHeight` 640, `titleBarStyle: 'hiddenInset'`, `trafficLightPosition { x: 14, y: 13 }`,
-  sandboxed preload. Bounds (normal bounds when maximized or full screen, plus the maximized flag) are saved on move/resize/close and
+  sandboxed preload; made, like every session window, by `createAppWindow` and kept by the window manager (session windows below). Bounds (normal bounds when maximized or full screen, plus the maximized flag) are saved on move/resize/close and
   restored only when the title bar is visible on a connected display (else just the size). `window-state.json` has two parts, and each
   kind of window writes only its own: main's frame at the top level (`withMainFrame`, the only way `index.ts` saves it — a unit test
   reads `index.ts` to hold that), and `sessions`, one `SessionWindowRecord` per session window (`withSessionRecord`), where that
@@ -3735,7 +3736,7 @@ walks `IPC_CHANNELS`):
     asking calls the quit off: back to `idle`, the bound cleared. Nothing was stopped, nothing armed, no timer is left, and the next quit
     asks again. It is read in a microtask, after every listener: a later listener that overrides the refusal (`preventDefault`, as
     journey 11's `afterAll` does) lets the quit go on. A window whose page agreed has closed by then, as for any window closed by hand
-    (its terminals and watches released); MuxCode itself only ever has one window. **A renderer that never answers:** Chromium goes on
+    (its terminals and watches released); a session window that closed then has given its session back to the main window (§5.10 session windows). **A renderer that never answers:** Chromium goes on
     with the close after about a second by itself, but waits forever while a debugger is attached (DevTools, Playwright), and Electron
     only emits `unresponsive` 5 s in. When the bound runs out, the windows still open are destroyed (no `beforeunload`), which lets the
     quit go on: a Mac shutting down never waits on a hung renderer.
@@ -3783,7 +3784,8 @@ walks `IPC_CHANNELS`):
   `MUXCODE_COMPUTER_HELPER=fake:<path>` with `MUXCODE_COMPUTER_SOCKET`, `FAKE_HELPER_WORLD`, `FAKE_HELPER_LOG` (the fake helper, which
   main spawns), and `MUXCODE_COMPUTER_OVERLAY=hidden` (the overlay windows paint but never go on screen; E2E sets it for every journey).
 - **An isolated instance never activates MuxCode** (`NEVER_ACTIVATE`: `MUXCODE_HOME` in an unpackaged build, which every E2E launch is):
-  the window is shown with `showInactive()` rather than `show()` (on macOS `show()` activates the app and the window takes the keyboard),
+  every window — the main window and each session window, all made by `createAppWindow` — is shown with `showInactive()` rather than
+  `show()` (on macOS `show()` activates the app and the window takes the keyboard), a raised window (`focusHost`) is only shown inactive,
   and `showMainWindow` — `activate`, a second instance, a notification click, and a menu action with no focused window, which in a test
   run is every one — shows a hidden window inactive and never calls `focus()`. So a test run never takes the keyboard from the app the
   owner is typing in (it was the frontmost app in 14 of 27 samples of journey 22 before). Nothing in a journey needs the OS focus:
@@ -3814,8 +3816,8 @@ renderer does nothing with the action yet. `MENU_ALT_ACCELERATORS` adds the comp
 `--mux-titlebar-height`, `--mux-sidebar-width`, icon sizes), and page zoom is the only mechanism that moves all of them together.
 `applyUiScale(win, scale)` zooms one window; `applyUiScaleEverywhere(raw)` snaps with `nearestZoomStep` first (`setZoomFactor` takes
 whatever it is given, so an unsnapped value would leave the window and `AppSettings` disagreeing), applies it to every window, and
-greys **Zoom In** / **Zoom Out** at the ends of the ladder (`Menu.getApplicationMenu()` by item id). Three call sites: `createMainWindow`
-through `holdUiScale(win, currentUiScale)` — **before the page loads, and again at every committed navigation of its page**
+greys **Zoom In** / **Zoom Out** at the ends of the ladder (`Menu.getApplicationMenu()` by item id). Three call sites: `createAppWindow`
+(every window, the main window and each session window) through `holdUiScale(win, currentUiScale)` — **before the page loads, and again at every committed navigation of its page**
 (`did-navigate`: the first load and a reload), because Chromium drops a zoom set on a new window before its first navigation (verified
 on Electron 44: journey 17's relaunch otherwise came up at 100 %); `currentUiScale()` uses `services.settings()` when they exist and
 otherwise `savedUiScale()`, which reads `<userData>/settings.json` straight off disk, because `startServices` probes the CLI binary
@@ -3829,11 +3831,11 @@ existing `app.updateSettings`, and main reacts to it like any other settings cha
 
 **Session windows: the pure core** (`windows/registry.ts`, `windows/geometry.ts`, `windows/audience.ts`, `windows/carry.ts`; DESIGN
 §6.20). A session can leave the main window for a macOS window of its own. These four modules are the parts of that with no Electron in
-them, unit-tested on their own; `index.ts` wires them to the BrowserWindows (`ElectronBindings.windows`, §4). Wired so far: the registry
-names the main window (`setMain` at its creation, `remove` when it closes), every event goes through `eventAudience`, a settings change
-reaches every window (`settings.changed`), and the open panels are sheets on the window that asked or the one holding the session
-(`pickDirectory(owner)`, `pickFiles({ conversationId })` through `appWindowOf`, never the focused window: with session windows it may be on
-another desktop; a unit test reads index.ts to hold both wirings); the rest comes with the windows themselves.
+them, unit-tested on their own; the window model below (`windows/manager.ts`) drives them, and `index.ts` wires that to the
+BrowserWindows (`ElectronBindings.windows`, §4). Every event goes through `eventAudience`, a settings change reaches every window
+(`settings.changed`), and the open panels are sheets on the window that asked or the one holding the session (`pickDirectory(owner)`,
+`pickFiles({ conversationId })` through `appWindowOf`, never the focused window: with session windows it may be on another desktop; a
+unit test reads index.ts to hold both wirings).
 ```ts
 // windows/registry.ts: which window hosts which session. Owners are String(webContents.id), HandlerScope's key.
 export type WindowRole = { kind: 'main' } | { kind: 'session'; conversationId: string };
@@ -3871,9 +3873,11 @@ export function hears(audience: Audience, owner: string): boolean;
 // windows/carry.ts: the carries waiting between windows, in memory only
 export const CARRY_STORE_MAX = 64;
 export function createCarryStore(max?: number): CarryStore;
-export interface CarryStore { set(conversationId: string, carry: unknown): boolean;   // parseSessionCarry first; false keeps the one that waited
+export interface CarryStore { set(conversationId: string, carry: unknown, from?: string): boolean;   // parseSessionCarry first; false keeps the one that waited
   take(conversationId: string): SessionCarry | null;   // once
-  has(conversationId: string): boolean; ids(): string[]; drop(conversationId: string): void }
+  has(conversationId: string): boolean; ids(): string[]; drop(conversationId: string): void;
+  from(conversationId: string): string | undefined;    // the window that stashed it while holding the session; none for a pop-out's
+  waiting(hostOf: (id: string) => string | null): string[] }   // handover: every carry but a stash whose window still holds its session
 ```
 - **One host per session.** At most one main window and one window per session. A session with no window of its own is hosted by
   main, so `hostOwner` is the single answer to "which window may take this session's terminals and carry" (§4: `terminal.adopt`,
@@ -3906,7 +3910,87 @@ export interface CarryStore { set(conversationId: string, carry: unknown): boole
   so it reaches the window that held it. A phone is unaffected: RemoteSession reads the stream itself (REMOTE.md §2.4).
 - **The carry** (§2d) is held in main's memory only, never on disk (a unit test reads `carry.ts` to hold that it imports nothing but
   `@shared/sessionWindows`), goes through `parseSessionCarry` on the way in, is read once, and at most `CARRY_STORE_MAX` sessions' worth
-  is held (setting one more drops the one that waited longest).
+  is held (setting one more drops the one that waited longest). A carry remembers the window that stashed it while holding its session
+  (`from`): a session window stashes as it goes (`windows.stash`), so its carry is ready the moment its page goes, and until then it
+  waits for nobody. `waiting` (the carries in `windows.list`'s `handover`) is every carry but such a stash; a pop-out's carry has no
+  `from` and waits for whichever window holds the session next, so one whose window failed to open waits for main again.
+
+**Session windows: the window model** (`windows/appWindow.ts`, `windows/manager.ts`; DESIGN §6.20). `index.ts` makes the BrowserWindows
+through one factory and hands them to one manager, which decides the rest against a narrow window interface, so every rule below is
+unit-tested with fake windows (`tests/unit/main/windows/manager.test.ts`, `appWindow.test.ts`).
+```ts
+// windows/appWindow.ts: one factory for both kinds (type-only electron import; tests pass a fake BrowserWindow constructor)
+export const APP_TITLE = 'MuxCode';
+export type ShowMode = 'active' | 'inactive';                  // active: an act of the owner (takes the keyboard); inactive: leaves the focus alone
+export type AppWindowSpec = { kind: 'main'; bounds; maximized?; show: ShowMode }
+  | { kind: 'session'; conversationId; hash; bounds; maximized?; title: string; show: ShowMode };
+export interface AppWindowHooks { loaded(); pageGone(reason: PageGoneReason); destroyed(); closing() /* 'close' */; closed();
+  refused() /* its page refused to close and the refusal stands */; focused(); frameChanged() /* move, resize, zoom, full screen */ }
+export interface AppWindowEnv { BrowserWindow; preload; rendererIndex; devUrl?; previewMock?; neverActivate: boolean; background(): string;
+  holdUiScale(win): void; openLink(url: string): void /* scheme-checked */; pageRefused(event): void /* quitSequence.pageRefused */ }
+export function createAppWindow(env: AppWindowEnv, spec: AppWindowSpec, hooks: AppWindowHooks): BrowserWindow;
+export function pageSearch(spec, previewMock?: string): string;   // popout=<id> for a session window; mock=<scenario> on the preview mock
+// pageLifecycle.ts (additive): onPageGone(reason), reason: 'navigate' | 'failLoad' | 'crash' | 'destroyed'
+// windows/manager.ts
+export const LOAD_WATCHDOG_MS = 15_000; export const RECORD_SAVE_DEBOUNCE_MS = 500;
+export interface ManagedWindow { owner: string /* String(webContents.id) */; isDestroyed; isVisible; isMinimized; isMaximized; isFullScreen;
+  show; showInactive; focus; restore; close; destroy; getBounds; getNormalBounds; setDocumentEdited(edited); send(e: MuxEvent) }
+export type WindowSpec = { kind: 'main'; show: ShowMode } | { kind: 'session'; conversationId; hash; bounds; maximized; title; show };
+export interface WindowManagerDeps { createWindow(spec: WindowSpec, hooks: AppWindowHooks): ManagedWindow; neverActivate: boolean;
+  quitPhase(): QuitPhase; services(): { releaseOwner; parkTerminals; windowsList } | undefined;
+  describe(id): { title: string; project?: string } | undefined; cursor(): Point; workAreas(): Rect[];
+  records: { session(id); lastSize(); saveSession(record); saveMain(frame) };   // window-state.json, each kind its own part
+  mainLoaded?(win): void /* the startup notices */; now?; timers?; log? }
+export function createWindowManager(deps: WindowManagerDeps): WindowManager;
+export interface WindowManager { registry: WindowRegistry; binding: WindowsBinding /* ElectronBindings.windows */;
+  main(): ManagedWindow | null; windows(): ManagedWindow[]; windowOf(owner): ManagedWindow | undefined; createMain(): ManagedWindow;
+  showMainWindow(): ManagedWindow | undefined;   // re-created when closed, brought forward (an act of the owner); none once a quit is committed
+  deliver(win, e: MuxEvent): void;               // held until the window's page has loaded; dropped with the window
+  isLoaded(win): boolean;
+  focusHost(conversationId, hash?): boolean;     // an explicit act: raise the session's host at `hash`
+  saveFrames(): void }                           // before a quit asks: every window's frame, each kind into its own part
+```
+- **One factory** (`createAppWindow`). The main window and a session window get the same hardening, so a session window can never miss a
+  piece: the sandboxed preload (context isolation, no node integration, no spellcheck), the hidden-inset title bar with the traffic
+  lights centred on it, the theme's background, the UI scale before the page loads and at every committed navigation, links opened
+  outside (`setWindowOpenHandler` denies, `openLink` scheme-checks), no navigation away from the app (`will-navigate`), a page's refusal
+  to close handed to the quit sequence (`will-prevent-unload`), and the page lifecycle. **NEVER_ACTIVATE** shows every kind with
+  `showInactive()`, as does `show: 'inactive'`; otherwise `show()`. The minimum is `MIN_WINDOW_SIZE` (1002×640) for main and
+  `MIN_SESSION_WINDOW_SIZE` (560×480) for a session window. A session window never has a `parent` (a child window follows its parent's
+  desktop), is never visible on all workspaces, and never gets a `tabbingIdentifier` (macOS "Prefer tabs" would merge it into main). It
+  loads the app page with `?popout=<id>` (and `mock=` on the preview mock) and its route as the hash; `isAppUrl` ignores both, so it is
+  trusted like main. Its title is "<session> · <project>" (the Window menu, the Dock's list, macOS Mission Control): the page's static
+  `<title>MuxCode</title>` never replaces it (`page-title-updated` is prevented for exactly that title); a title of the page's own is
+  taken. A unit test reads index.ts to hold that it makes no BrowserWindow of its own (`new BrowserWindow` appears nowhere; the one
+  `createAppWindow` call is the manager's `createWindow`) and passes `neverActivate: NEVER_ACTIVATE`.
+- **Pop out** (`windows.popOut`, after the handlers' checks). Refused while a quit is under way ("MuxCode is quitting"). A session
+  already out is raised (`focusHost`, at `hash`) and answers `{ opened: false, focused: true }`. With `outside` (a drag let go where
+  nothing took it) the window opens only when `pointerOutside(cursor, the calling window's bounds)`, else `{ opened: false }`. Then,
+  synchronously and in this order: the carry is held (no `from`); the window is made (`show: 'active'`) and starts loading; the registry
+  names it the session's host, so a `terminal.open` that resolves from here on lands with it (Parking); `services.parkTerminals(id)`;
+  its record is saved (its frame, `at` now); every loaded window hears `windows.changed` (once per turn, the whole list:
+  `services.windowsList()`). Placement (`sessionWindowBounds`): under the pointer for `at: 'cursor'`; else the session's own record; else
+  cascaded from the main window, or from the calling window for `near: 'self'` (a new session beside the session window it was started
+  in); the size is its own last, else the last session window's, else 1100×760.
+- **The load watchdog.** A session window whose page has not loaded `LOAD_WATCHDOG_MS` after it was made, or whose first main-frame load
+  fails, is destroyed, and its session goes back to main with an error notice there: "Couldn’t open “<title>” in its own window." Its
+  carry waits for main again. A failed load after the first is a reload's and keeps the window.
+- **A session window's page going.** A reload or navigation (`navigate`, `failLoad` after the first load): its terminals are parked
+  (`releaseOwner(owner, { parkTerminals: true })`) and the window keeps its session (same webContents id); it takes them back at boot.
+  The window destroyed (closed): the session goes back, once per window — **first, synchronously, its terminals are parked**, then its
+  watchdog and pending frame save are dropped, the registry drops it (`windows.changed`: main takes over what waits for it) — and main
+  does not come forward: a close is quiet. Its record was saved at `close` (before the window is gone), and 500 ms after each move or
+  resize (`RECORD_SAVE_DEBOUNCE_MS`); main's frame is saved on every change, as always, and only ever into main's part.
+- **Events for one window** (`deliver`) wait until its page has loaded (a window made a moment ago is empty) and are flushed in order
+  on its `did-finish-load`; a page that goes stops receiving until it loads again, and a window's queue dies with it. The main window's
+  loads, and only its, call `mainLoaded` (the startup notices).
+- **Raising a window is an act of the owner** (`focusHost`: `windows.focus`, and a popped session asked for again). The session's own
+  window: restored if minimised, shown, focused; with a hash, `window.navigate` to it (without one it stays where it is). A session in
+  main: `showMainWindow()`, then `session.open` for its chat or `window.navigate` for any other route of it (a tab, its handoff).
+  `windows.showMain({ hash, action })` brings main forward and hands it `window.navigate` and a `menu` action. Under NEVER_ACTIVATE a
+  window is only shown inactive, never focused. The renderer follows `window.navigate` like any hash (lib/bootstrap.ts: the router parses
+  it, and a route it does not know, or onboarding, is not followed); main has already checked it (`sessionRouteHash`, `assertAppRoute`).
+- **`setEdited`** marks the calling window's close button (`setDocumentEdited`); **`hostOwner`** is the registry's.
 
 **Git binary** (`git/gitBinary.ts`): candidates are the captured login-shell `PATH` entries in order, then `/opt/homebrew/bin`,
 `/usr/local/bin`, `/usr/bin`; the first executable `git` that is not Apple's `/usr/bin/git` stub (also through a symlink) wins. With only
@@ -6577,7 +6661,7 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id: settings, newSession, newProject → newWorkspace, toggleRightPanel → rightPanel, toggleTerminal → terminal, missionControl → mission, commandPalette → palette, switchAccount → switcher, and `zoomIn` / `zoomOut` / `zoomReset` → the shortcut ids of the same name), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, `toggleSidebar`, `toggleTheme`, `interruptSession` (session/handoff route), `renameSession` → `uiStore.requestRename`, `closeTab` → with the keyboard in an in-app browser (`activeBrowserSurface()`), its viewed tab — never the window — unless ⌘W already ran there within 500 ms (§5.19a, the native menu's backstop); else the Files tab's active file (`editorStore.requestClose`, which asks about unsaved edits) or `window.close()`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
 | `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else family + `[1m]` suffix, else family), `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), `DEFAULT_MODEL_VALUE` |
 | `lib/back.ts` | R3: `goBack()` = `uiStore.back(routeUsable)`; `routeUsable(route)` (false for a session no longer in `summaries` or a removed project, once those lists loaded); `backTarget()` (the route goBack opens, undefined = home) |
-| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)`. `browser.frame` and `browser.cursor` go past the stores to `lib/browserFrames.ts`; `browser.view`, `browser.favicon` and `browser.activity` to `browserStore` (`applyView` / `applyFavicon` / `applyActivity`). `settings.changed` → `appStore.applySettings` (the theme re-resolves at once). A `notice` becomes a toast through `noticeMessage(e, route, summaries)`: one with a `conversationId` starts with that session's title, “Fix flaky login test”: …, unless the route is that session's (a tab or its handoff); an unknown id, or none, leaves the message as it is |
+| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)`. `browser.frame` and `browser.cursor` go past the stores to `lib/browserFrames.ts`; `browser.view`, `browser.favicon` and `browser.activity` to `browserStore` (`applyView` / `applyFavicon` / `applyActivity`). `settings.changed` → `appStore.applySettings` (the theme re-resolves at once). `window.navigate` (§5.10: main shows this window a route, a session's own or an app page a session window handed over) → parsed by the router and navigated like a notification's `session.open` (the palette, the switcher and the New session popover close first); a route the router does not know, and onboarding, are not followed. A `notice` becomes a toast through `noticeMessage(e, route, summaries)`: one with a `conversationId` starts with that session's title, “Fix flaky login test”: …, unless the route is that session's (a tab or its handoff); an unknown id, or none, leaves the message as it is |
 | `lib/browserFrames.ts` | The in-app browser's frames and page cursor (§5.19a), deliberately NOT a store (up to 60 frames a second through zustand would re-render the session on each): `onBrowserFrame(conversationId, cb)` / `pushBrowserFrame`, `onBrowserCursor(conversationId, cb)` / `pushBrowserCursor`; the surface paints the canvas and sets its cursor itself |
 | `lib/browserSurfaces.ts` | The mounted browser surfaces (§5.19a): `registerBrowserSurface(el, run)` → `{ handle, unregister }` (`handle.run(command)`, `noteRan(action)`, `ranRecently(action, ms)`), `activeBrowserSurface()` (the one containing `document.activeElement`), `BrowserCommand` (`focusAddress` · `reload` · `hardReload` · `newTab` · `closeTab` · `back` · `forward`). The native menu's Close Tab and the sink's Edit-menu clipboard events use it to act once, never twice within 500 ms of the key |
 | `lib/format.ts`, `lib/diff.ts`, `lib/highlight.ts`, `lib/accountColor.ts`, `lib/cn.ts` | display formatters (`timeAgo`, `formatLineStats`, …; `formatResetTime` / `formatDuration` / `formatPct` delegate to `shared/usage/format`, `windowPct(w, now)` = `effectiveUsedPct`), patch/string diff rows (hunks read by their declared line counts; the patch parser itself is `@shared/diff`, only `diffStrings` needs the `diff` package), lazy shiki tokens (CodeBlock skips > `MAX_HIGHLIGHT_CHARS`), account tints, `cn` |

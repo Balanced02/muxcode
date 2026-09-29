@@ -1,0 +1,470 @@
+// MuxCode's windows (main/windows/manager.ts, ARCHITECTURE §5.10 session windows) against fake windows, fake services and a hand-driven
+// clock: what a pop-out does and in which order, where the window opens, the load watchdog, a session window's page going (a reload keeps
+// it, a close gives the session back), the carries, events for one window, and raising a window only for an act of the owner.
+import { describe, expect, it } from 'vitest';
+import type { MuxEvent } from '@shared/ipc';
+import type { SessionCarry } from '@shared/sessionWindows';
+import type { PageGoneReason } from '../../../../src/main/pageLifecycle';
+import type { QuitPhase } from '../../../../src/main/quitSequence';
+import type { MainWindowFrame, Rect, SessionWindowRecord } from '../../../../src/main/windowState';
+import type { AppWindowHooks } from '../../../../src/main/windows/appWindow';
+import {
+  createWindowManager, LOAD_WATCHDOG_MS, RECORD_SAVE_DEBOUNCE_MS, type ManagedWindow, type WindowManager, type WindowSpec,
+} from '../../../../src/main/windows/manager';
+
+const DISPLAY: Rect = { x: 0, y: 25, width: 1728, height: 1080 };
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+class FakeWin implements ManagedWindow {
+  static next = 10;
+  readonly owner = String(FakeWin.next++);
+  destroyed = false;
+  visible = false;
+  minimized = false;
+  maximized = false;
+  fullScreen = false;
+  /** The page refuses to close (unsaved edits). */
+  refuse = false;
+  readonly calls: string[] = [];
+  readonly sent: MuxEvent[] = [];
+  constructor(readonly spec: WindowSpec, readonly hooks: AppWindowHooks, public bounds: Rect) {}
+  isDestroyed() { return this.destroyed; }
+  isVisible() { return this.visible; }
+  isMinimized() { return this.minimized; }
+  isMaximized() { return this.maximized; }
+  isFullScreen() { return this.fullScreen; }
+  show() { this.calls.push('show'); this.visible = true; }
+  showInactive() { this.calls.push('showInactive'); this.visible = true; }
+  focus() { this.calls.push('focus'); }
+  restore() { this.calls.push('restore'); this.minimized = false; }
+  getBounds() { return { ...this.bounds }; }
+  getNormalBounds() { return { ...this.bounds }; }
+  setDocumentEdited(edited: boolean) { this.calls.push(`edited:${edited}`); }
+  send(e: MuxEvent) { this.sent.push(e); }
+  /** The red button: close, then the page's beforeunload, then (unless it refuses) the window goes. */
+  close() {
+    this.calls.push('close');
+    this.hooks.closing();
+    if (this.refuse) {
+      this.hooks.refused();
+      return;
+    }
+    this.gone();
+  }
+  /** Forced: no close event, no beforeunload. */
+  destroy() {
+    this.calls.push('destroy');
+    this.gone();
+  }
+  private gone() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.visible = false;
+    this.hooks.pageGone('destroyed');
+    this.hooks.destroyed();
+    this.hooks.closed();
+  }
+  load() { this.hooks.loaded(); }
+  page(reason: PageGoneReason) { this.hooks.pageGone(reason); }
+}
+
+function world(o: { neverActivate?: boolean; records?: SessionWindowRecord[]; cursor?: { x: number; y: number } } = {}) {
+  const made: FakeWin[] = [];
+  const log: string[] = [];
+  const saved: { main: MainWindowFrame[]; sessions: SessionWindowRecord[] } = { main: [], sessions: [] };
+  const records = new Map((o.records ?? []).map((r) => [r.conversationId, r]));
+  let phase: QuitPhase = 'idle';
+  let clock = 1_000;
+  const timers: { at: number; fn: () => void; id: number }[] = [];
+  let timerId = 0;
+  const state = { cursor: o.cursor ?? { x: 900, y: 500 }, services: true };
+  let m!: WindowManager;
+  const services = {
+    releaseOwner: async (owner: string, r?: { parkTerminals?: boolean }) => {
+      const role = m.registry.roleOf(owner);
+      log.push(`release ${owner}${r?.parkTerminals ? ' park' : ''} (registry: ${role ? role.kind : 'none'})`);
+    },
+    parkTerminals: (id: string) => {
+      log.push(`park ${id} (host: ${m.registry.hostOwner(id)})`);
+      return [];
+    },
+    windowsList: () => m.binding.list(),
+  };
+  m = createWindowManager({
+    createWindow(spec, hooks) {
+      const bounds = spec.kind === 'session'
+        ? { x: spec.bounds.x ?? 100, y: spec.bounds.y ?? 100, width: spec.bounds.width, height: spec.bounds.height }
+        : { x: 60, y: 80, width: 1360, height: 860 };
+      const win = new FakeWin(spec, hooks, bounds);
+      log.push(`make ${spec.kind}${spec.kind === 'session' ? ` ${spec.conversationId}` : ''} ${spec.show}`);
+      made.push(win);
+      // ready-to-show, as appWindow.ts does it
+      if (o.neverActivate || spec.show === 'inactive') win.showInactive();
+      else win.show();
+      return win;
+    },
+    neverActivate: o.neverActivate ?? false,
+    quitPhase: () => phase,
+    services: () => (state.services ? services : undefined),
+    describe: (id) => (id === 'conv-1' ? { title: 'Fix flaky login test', project: 'Harbor' } : id === 'conv-2' ? { title: 'Berth booking' } : undefined),
+    cursor: () => state.cursor,
+    workAreas: () => [DISPLAY],
+    records: {
+      session: (id) => records.get(id),
+      lastSize: () => undefined,
+      saveSession: (r) => {
+        saved.sessions.push(r);
+        records.set(r.conversationId, r);
+        log.push(`record ${r.conversationId}`);
+      },
+      saveMain: (f) => void saved.main.push(f),
+    },
+    now: () => clock,
+    timers: {
+      set: (fn, ms) => {
+        const id = ++timerId;
+        timers.push({ at: clock + ms, fn, id });
+        return id;
+      },
+      clear: (id) => {
+        const i = timers.findIndex((t) => t.id === id);
+        if (i >= 0) timers.splice(i, 1);
+      },
+    },
+  });
+  m.registry.onChange(() => log.push('registry changed'));
+  const advance = (ms: number) => {
+    clock += ms;
+    for (;;) {
+      const due = timers.filter((t) => t.at <= clock).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      timers.splice(timers.indexOf(due), 1);
+      due.fn();
+    }
+  };
+  const main = () => {
+    const w = m.createMain() as FakeWin;
+    w.load();
+    return w;
+  };
+  const session = (id: string) => made.find((w) => w.spec.kind === 'session' && w.spec.conversationId === id && !w.destroyed)!;
+  return { m, made, log, saved, records, advance, main, session, state, setPhase: (p: QuitPhase) => (phase = p) };
+}
+
+const carry = (draft: string): SessionCarry => ({ v: 1, draft, attachments: [] });
+const changed = (w: FakeWin) => w.sent.filter((e) => e.type === 'windows.changed');
+
+describe('pop out', () => {
+  it('holds the carry, makes the window, names it the host, parks the terminals, saves its frame, then tells every window', async () => {
+    const w = world();
+    const main = w.main();
+    w.log.length = 0;
+    const r = await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1/terminal', carry: carry('half a thought') });
+    expect(r).toEqual({ opened: true });
+    const win = w.session('conv-1');
+    expect(w.log).toEqual(['make session conv-1 active', 'registry changed', `park conv-1 (host: ${win.owner})`, 'record conv-1']);
+    expect(win.spec).toMatchObject({ kind: 'session', hash: '#/s/conv-1/terminal', title: 'Fix flaky login test · Harbor', show: 'active' });
+    // Cascaded 28 right and down from the main window, the default size.
+    expect(win.bounds).toEqual({ x: 88, y: 108, width: 1100, height: 760 });
+    expect(w.m.registry.hostOwner('conv-1')).toBe(win.owner);
+    expect(w.m.binding.list()).toEqual({ popped: ['conv-1'], handover: ['conv-1'] });
+    await tick();
+    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: ['conv-1'], handover: ['conv-1'] }]);
+    // The new window's page has not loaded: it reads the list itself at boot, then hears every change.
+    expect(win.sent).toEqual([]);
+    // Its carry, once, and only for it (the handlers check the caller).
+    expect(w.m.binding.takeCarry('conv-1')).toEqual(carry('half a thought'));
+    expect(w.m.binding.takeCarry('conv-1')).toBeNull();
+  });
+
+  it('a session already out is raised, never opened twice', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.calls.length = 0;
+    expect(await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1/git' })).toEqual({ opened: false, focused: true });
+    expect(w.made.filter((x) => x.spec.kind === 'session')).toHaveLength(1);
+    expect(win.calls).toEqual(['focus']);
+  });
+
+  it('is refused while a quit is under way', async () => {
+    const w = world();
+    const main = w.main();
+    w.setPhase('asking');
+    await expect(w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' })).rejects.toThrow('MuxCode is quitting');
+    expect(w.made).toHaveLength(1);
+  });
+
+  it('a drag let go where nothing took it opens a window only with the pointer outside the window it started in, under the pointer', async () => {
+    const w = world({ cursor: { x: 300, y: 300 } });   // inside main (60,80 1360×860)
+    const main = w.main();
+    expect(await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1', at: 'cursor', outside: true })).toEqual({ opened: false });
+    expect(w.made).toHaveLength(1);
+    expect(w.m.registry.popped()).toEqual([]);
+    w.state.cursor = { x: 1600, y: 400 };
+    expect(await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1', at: 'cursor', outside: true })).toEqual({ opened: true });
+    // Its title bar centred under the pointer, kept on the display (here: its bottom edge on the display's).
+    expect(w.session('conv-1').bounds).toEqual({ x: 628, y: 345, width: 1100, height: 760 });
+    // A drop on the in-window zone skips the check: under the pointer, wherever it is.
+    w.state.cursor = { x: 700, y: 200 };
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2', at: 'cursor' });
+    expect(w.session('conv-2').bounds).toEqual({ x: 150, y: 180, width: 1100, height: 760 });
+  });
+
+  it('opens where the session’s window last was; a new session beside the window that asked', async () => {
+    const w = world({ records: [{ conversationId: 'conv-1', bounds: { x: 200, y: 150, width: 900, height: 700 }, at: 5 }] });
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const first = w.session('conv-1');
+    expect(first.bounds).toEqual({ x: 200, y: 150, width: 900, height: 700 });
+    await w.m.binding.popOut(first.owner, 'conv-2', { hash: '#/s/conv-2', near: 'self' });
+    expect(w.session('conv-2').bounds).toEqual({ x: 228, y: 178, width: 1100, height: 760 });
+  });
+});
+
+describe('the load watchdog', () => {
+  it('gives up a window that has not loaded in 15 s: destroyed, its terminals parked, its session back in main with a notice', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1', carry: carry('kept') });
+    const win = w.session('conv-1');
+    w.log.length = 0;
+    w.advance(LOAD_WATCHDOG_MS - 1);
+    expect(win.destroyed).toBe(false);
+    w.advance(1);
+    expect(win.calls).toContain('destroy');
+    expect(w.log.slice(0, 2)).toEqual([`release ${win.owner} park (registry: session)`, 'registry changed']);
+    expect(w.m.registry.hostOwner('conv-1')).toBe(main.owner);
+    expect(main.sent).toContainEqual({ type: 'notice', level: 'error', message: 'Couldn’t open “Fix flaky login test” in its own window.' });
+    // Its carry waits for main now: the session never left.
+    expect(w.m.binding.list()).toEqual({ popped: [], handover: ['conv-1'] });
+    expect(main.calls).not.toContain('focus');
+  });
+
+  it('gives up a window whose first load fails, and keeps one that loaded (a later failed load is a reload)', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    w.session('conv-1').page('failLoad');
+    expect(w.m.registry.popped()).toEqual([]);
+
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    const loaded = w.session('conv-2');
+    loaded.load();
+    w.advance(LOAD_WATCHDOG_MS * 2);
+    loaded.page('failLoad');
+    expect(loaded.destroyed).toBe(false);
+    expect(w.m.registry.popped()).toEqual(['conv-2']);
+  });
+});
+
+describe("a session window's page going", () => {
+  it('a close gives the session back: terminals parked before the registry lets go, the frame saved, main not raised', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.bounds = { x: 400, y: 300, width: 800, height: 600 };
+    main.calls.length = 0;
+    main.sent.length = 0;
+    w.log.length = 0;
+    win.close();
+    expect(w.log).toEqual(['record conv-1', `release ${win.owner} park (registry: session)`, 'registry changed']);
+    expect(w.saved.sessions.at(-1)).toMatchObject({ conversationId: 'conv-1', bounds: { x: 400, y: 300, width: 800, height: 600 } });
+    expect(w.m.registry.hostOwner('conv-1')).toBe(main.owner);
+    await tick();
+    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: [], handover: [] }]);
+    // A plain close is quiet: you stay where you are.
+    expect(main.calls).toEqual([]);
+  });
+
+  it('a reload keeps the window and its session: its terminals are parked, and it takes them back at boot', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    w.log.length = 0;
+    win.page('navigate');
+    expect(w.log).toEqual([`release ${win.owner} park (registry: session)`]);
+    expect(w.m.registry.hostOwner('conv-1')).toBe(win.owner);
+    // Until its page loads again, an event for it waits.
+    w.m.deliver(win, { type: 'window.navigate', hash: '#/s/conv-1/git' });
+    expect(win.sent).toEqual([]);
+    win.load();
+    expect(win.sent).toEqual([{ type: 'window.navigate', hash: '#/s/conv-1/git' }]);
+  });
+
+  it("saves a session window's frame 500 ms after it last moved, into its own record, never main's", () => {
+    const w = world();
+    const main = w.main();
+    void w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    const before = w.saved.sessions.length;
+    win.bounds = { x: 10, y: 40, width: 700, height: 500 };
+    win.hooks.frameChanged();
+    w.advance(RECORD_SAVE_DEBOUNCE_MS - 1);
+    win.hooks.frameChanged();
+    w.advance(RECORD_SAVE_DEBOUNCE_MS - 1);
+    expect(w.saved.sessions.length).toBe(before);
+    w.advance(1);
+    expect(w.saved.sessions.length).toBe(before + 1);
+    expect(w.saved.sessions.at(-1)).toMatchObject({ conversationId: 'conv-1', bounds: { x: 10, y: 40, width: 700, height: 500 } });
+    expect(w.saved.main).toEqual([]);
+    // Main's frame is saved on every change, into main's part.
+    main.hooks.frameChanged();
+    expect(w.saved.main).toEqual([{ bounds: { x: 60, y: 80, width: 1360, height: 860 }, maximized: false, fullScreen: false }]);
+  });
+});
+
+describe('carries', () => {
+  it("a session window's own stash waits for nobody until its window goes; then main takes it", async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    await tick();
+    win.sent.length = 0;
+    w.m.binding.stash('conv-1', carry('typing'));
+    expect(w.m.binding.list().handover).toEqual([]);
+    await tick();
+    expect(changed(win)).toEqual([]);   // nothing waits for anyone: nothing to hear
+    win.close();
+    expect(w.m.binding.list()).toEqual({ popped: [], handover: ['conv-1'] });
+    expect(w.m.binding.takeCarry('conv-1')).toEqual(carry('typing'));
+    await tick();
+    expect(changed(main).at(-1)).toEqual({ type: 'windows.changed', popped: [], handover: [] });
+  });
+});
+
+describe('raising a window: only for an act of the owner', () => {
+  it('raises the session’s own window, and moves it only when a route was asked for', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.minimized = true;
+    win.calls.length = 0;
+    win.sent.length = 0;
+    expect(await w.m.binding.focus('conv-1', {})).toBe(true);
+    expect(win.calls).toEqual(['restore', 'focus']);
+    expect(win.sent).toEqual([]);
+    await w.m.binding.focus('conv-1', { hash: '#/s/conv-1/handoff/acct-work' });
+    expect(win.sent).toEqual([{ type: 'window.navigate', hash: '#/s/conv-1/handoff/acct-work' }]);
+    expect(main.calls).not.toContain('focus');
+  });
+
+  it('a session in the main window: main comes forward at it (its chat as session.open, any other route as window.navigate)', async () => {
+    const w = world();
+    const main = w.main();
+    main.calls.length = 0;
+    expect(w.m.focusHost('conv-2')).toBe(true);
+    expect(main.calls).toEqual(['focus']);
+    await w.m.binding.focus('conv-2', { hash: '#/s/conv-2/git' });
+    expect(main.sent.filter((e) => e.type !== 'windows.changed')).toEqual([
+      { type: 'session.open', conversationId: 'conv-2' }, { type: 'window.navigate', hash: '#/s/conv-2/git' },
+    ]);
+  });
+
+  it('NEVER_ACTIVATE: shown inactive, never focused, never activating', async () => {
+    const w = world({ neverActivate: true });
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    expect(win.calls).toEqual(['showInactive']);
+    win.visible = false;
+    await w.m.binding.focus('conv-1', {});
+    await w.m.binding.showMain({});
+    for (const x of w.made) {
+      expect(x.calls.every((c) => c === 'showInactive')).toBe(true);
+    }
+  });
+
+  it('showMain brings main forward and hands it the route and the menu action, held until its page loads', async () => {
+    const w = world();
+    const main = w.m.createMain() as FakeWin;
+    await w.m.binding.showMain({ hash: '#/settings', action: 'missionControl' });
+    expect(main.sent).toEqual([]);
+    main.load();
+    expect(main.sent).toEqual([{ type: 'window.navigate', hash: '#/settings' }, { type: 'menu', action: 'missionControl' }]);
+  });
+
+  it('a closed main window is made again (active) for an act of the owner; none once a quit is committed', () => {
+    const w = world();
+    const main = w.main();
+    main.close();
+    expect(w.m.main()).toBeNull();
+    expect(w.m.registry.mainOwner()).toBeNull();
+    const again = w.m.showMainWindow() as FakeWin;
+    expect(again).not.toBe(main);
+    expect(again.spec).toEqual({ kind: 'main', show: 'active' });
+    expect(w.m.registry.mainOwner()).toBe(again.owner);
+    again.close();
+    w.setPhase('stopping');
+    expect(w.m.showMainWindow()).toBeUndefined();
+  });
+});
+
+describe('everything else', () => {
+  it('marks unsaved edits on the window that asked', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    w.m.binding.setEdited(win.owner, true);
+    w.m.binding.setEdited('999', true);
+    expect(win.calls).toContain('edited:true');
+    expect(main.calls).not.toContain('edited:true');
+  });
+
+  it('saves each kind of window into its own part before a quit asks', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    w.session('conv-1').maximized = true;
+    const before = w.saved.sessions.length;
+    w.m.saveFrames();
+    expect(w.saved.main).toEqual([{ bounds: { x: 60, y: 80, width: 1360, height: 860 }, maximized: false, fullScreen: false }]);
+    expect(w.saved.sessions.slice(before)).toEqual([{ conversationId: 'conv-1', bounds: { x: 88, y: 108, width: 1100, height: 760 }, maximized: true, at: 1_000 }]);
+  });
+
+  it("tells index.ts of the main window's loads only (the startup notices), never a session window's", async () => {
+    const loads: string[] = [];
+    const w = world();
+    // world() has no mainLoaded; a manager of its own with one.
+    const m = createWindowManager({
+      createWindow: (spec, hooks) => new FakeWin(spec, hooks, { x: 0, y: 25, width: 1360, height: 860 }),
+      neverActivate: false, quitPhase: () => 'idle', services: () => undefined, describe: () => undefined, cursor: () => ({ x: 0, y: 0 }),
+      workAreas: () => [DISPLAY], records: { session: () => undefined, lastSize: () => undefined, saveSession: () => {}, saveMain: () => {} },
+      mainLoaded: (win) => void loads.push(win.owner),
+    });
+    void w;
+    const main = m.createMain() as FakeWin;
+    main.load();
+    await m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = m.windows().find((x) => x !== main) as FakeWin;
+    win.load();
+    main.page('navigate');
+    main.load();
+    expect(loads).toEqual([main.owner, main.owner]);
+  });
+
+  it('events for one window wait for its page, and die with it', () => {
+    const w = world();
+    const main = w.m.createMain() as FakeWin;
+    w.m.deliver(main, { type: 'menu', action: 'settings' });
+    expect(main.sent).toEqual([]);
+    expect(w.m.isLoaded(main)).toBe(false);
+    main.load();
+    expect(w.m.isLoaded(main)).toBe(true);
+    expect(main.sent).toEqual([{ type: 'menu', action: 'settings' }]);
+    main.page('navigate');
+    w.m.deliver(main, { type: 'menu', action: 'settings' });
+    main.close();
+    expect(main.sent).toHaveLength(1);
+  });
+});

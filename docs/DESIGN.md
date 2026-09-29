@@ -1725,6 +1725,25 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   lives in ~/Applications: setup says where, its footnote ends "an app of its own", and Settings has "Where the helper lives" with
   Remove the helper.
 
+### 6.20 Session windows (MuxCode addition; ARCHITECTURE §4 `windows` · §5.10)
+A session can leave the main window for a macOS window of its own and come back, so different pieces of work can live on different
+desktops. The owner chose direction **B · Explicit** from three drawn directions (`designs/exports/popout/samples/png/b-*`, gitignored like
+every export): the row says "In its own window" with its status, the main window shows a card with the session's live status and
+[Show window] / [Move back here], the session window has a labelled **Move back** button and a "2 need you" pill, and each menu item
+carries a line of explanation. This section grows as each part is built; what is below is what MuxCode does today.
+
+- **The window.** Its own macOS window, titled "<session> · <project>" (the Window menu, the Dock's window list and macOS Mission Control
+  all name it so), at least **560 × 480** (the main column and its margins: two tile side by side on a 13-inch display). It opens where
+  that session's window last was; a session that never had one opens 28 px right of and below the main window (a new session started
+  in a session window: beside that window instead), at the size of the session window used last, else 1100 × 760. A window dragged out
+  opens with its title bar centred under the pointer, on that display. It is an ordinary top-level window: never a child of the main
+  window, never on every desktop, never merged into tabs by macOS "Prefer tabs", so it can go to any desktop, any display, or full screen.
+- **One window per session.** Asking again for a session that is already out raises its window instead of opening a second.
+- **Closing it gives the session back, quietly.** The red button, ⌘W with no open file and ⌘⇧W close the window; its session is back in
+  the main window with its terminals, and the main window does **not** come forward: you stay on the desktop you are on.
+- **When it cannot open.** A window whose page has not loaded after 15 seconds, or fails its first load, is closed, the session stays in
+  the main window, and the main window says so in an error toast: "Couldn’t open “Fix flaky login test” in its own window."
+
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
 - Streaming text appears without layout jumps. Tool rows show a small spinner while running.

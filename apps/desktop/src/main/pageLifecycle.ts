@@ -14,9 +14,16 @@ export interface PageEvents {
   once(event: string, listener: (...args: any[]) => void): unknown;
 }
 
+/**
+ * Why the page went: a committed navigation or reload (`navigate`), an error page for the main frame (`failLoad`), its renderer died
+ * (`crash`), or the webContents was destroyed (`destroyed`: the window closed). A session window tells them apart (§5.10: a reload keeps
+ * the window and its session, a crash returns the session to the main window); everything else releases the same way for each.
+ */
+export type PageGoneReason = 'navigate' | 'failLoad' | 'crash' | 'destroyed';
+
 export interface PageLifecycleHandlers {
   /** The document this window showed is gone (navigated away, reloaded, error page, renderer crash, destroyed). May run more than once. */
-  onPageGone(): void;
+  onPageGone(reason: PageGoneReason): void;
   /** A document finished loading (menu actions and startup notices can be delivered). */
   onLoaded(): void;
   /** The webContents was destroyed (after onPageGone). */
@@ -24,13 +31,13 @@ export interface PageLifecycleHandlers {
 }
 
 export function trackPageLifecycle(contents: PageEvents, h: PageLifecycleHandlers): void {
-  contents.on('did-navigate', () => h.onPageGone());
+  contents.on('did-navigate', () => h.onPageGone('navigate'));
   contents.on('did-fail-load', (_event: unknown, errorCode: number, _description: string, _url: string, isMainFrame: boolean) => {
-    if (isMainFrame && errorCode !== ERR_ABORTED) h.onPageGone();
+    if (isMainFrame && errorCode !== ERR_ABORTED) h.onPageGone('failLoad');
   });
-  contents.on('render-process-gone', () => h.onPageGone());
+  contents.on('render-process-gone', () => h.onPageGone('crash'));
   contents.once('destroyed', () => {
-    h.onPageGone();
+    h.onPageGone('destroyed');
     h.onDestroyed?.();
   });
   contents.on('did-finish-load', () => h.onLoaded());

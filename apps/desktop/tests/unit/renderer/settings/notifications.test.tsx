@@ -186,6 +186,29 @@ describe('a clicked notification', () => {
     }
   });
 
+  it('window.navigate shows the route main sent this window, and nothing it does not know (§5.10 session windows)', () => {
+    window.location.hash = '#/';
+    act(() => {
+      useUiStore.getState().setPaletteOpen(true);
+    });
+    act(() => {
+      applyEventToStores({ type: 'window.navigate', hash: '#/s/conv-berth-desk/handoff/acct-work' });
+    });
+    expect(window.location.hash).toMatch(/^#\/s\/conv-berth-desk\/handoff\/acct-work/);
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+    act(() => {
+      applyEventToStores({ type: 'window.navigate', hash: '#/settings/computer-control' });
+    });
+    expect(window.location.hash).toMatch(/^#\/settings\/computer-control/);
+    // A route the router does not know, and onboarding, are not followed.
+    for (const hash of ['#/nowhere/at/all', '#/onboarding']) {
+      act(() => {
+        applyEventToStores({ type: 'window.navigate', hash });
+      });
+      expect(window.location.hash).toMatch(/^#\/settings\/computer-control/);
+    }
+  });
+
   it("opens Routines › Runs showing that routine's runs for one that never started (a filter left from earlier must not hide it)", () => {
     window.location.hash = '#/';
     useRoutinesStore.getState().setRunsFilter('routine-other');

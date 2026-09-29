@@ -126,8 +126,11 @@ export interface WindowsBinding {
   popOut(owner: string, conversationId: string, o: { hash: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionCarry }): Promise<{ opened: boolean; focused?: boolean }>;
   /** Closes the session's window, which gives the session back to the main window; `show` then brings main forward at it. */
   dock(conversationId: string, o: { show: boolean }): Promise<void>;
-  /** Raises the window that holds the session at `hash` (an explicit act of the owner only). False when no window could show it. */
-  focus(conversationId: string, o: { hash: string }): Promise<boolean>;
+  /**
+   * Raises the window that holds the session (an explicit act of the owner only), at `hash` when one is given (else it stays where it
+   * is). False when no window could show it.
+   */
+  focus(conversationId: string, o: { hash?: string }): Promise<boolean>;
   /** Shows the main window (re-created when closed) at an app route, or runs an app-level menu action there. */
   showMain(o: { hash?: string; action?: MenuAction }): Promise<void>;
   list(): WindowsList;

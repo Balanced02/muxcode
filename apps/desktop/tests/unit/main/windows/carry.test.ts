@@ -48,6 +48,27 @@ describe('carry store', () => {
     expect(store.has('conv-3')).toBe(false);
   });
 
+  it('a stash waits for nobody while the window that left it still holds the session (§5.10)', () => {
+    const store = createCarryStore();
+    const hosts = new Map<string, string | null>([['conv-1', 'win-7'], ['conv-2', 'win-8']]);
+    const hostOf = (id: string) => hosts.get(id) ?? 'win-main';
+    store.set('conv-1', carry('stashed'), 'win-7');   // the session window's own stash, as it types
+    store.set('conv-2', carry('popped'));              // a pop-out's: for the session's next window
+    expect(store.from('conv-1')).toBe('win-7');
+    expect(store.from('conv-2')).toBeUndefined();
+    expect(store.waiting(hostOf)).toEqual(['conv-2']);
+    // The window closes: the session is main's again, and the stash waits for it.
+    hosts.delete('conv-1');
+    expect(store.waiting(hostOf)).toEqual(['conv-1', 'conv-2']);
+    // A pop-out's carry waits whoever holds the session, even the window that popped it out (its window failed to open).
+    hosts.delete('conv-2');
+    expect(store.waiting(hostOf)).toEqual(['conv-1', 'conv-2']);
+    // The owner key is what counts: a set without `from` forgets the stash's window.
+    store.set('conv-1', carry('again'));
+    expect(store.from('conv-1')).toBeUndefined();
+    expect(store.take('conv-1')!.draft).toBe('again');
+  });
+
   it('is never written to disk: the module imports nothing that could', () => {
     const source = fs.readFileSync(path.join(__dirname, '../../../../src/main/windows/carry.ts'), 'utf8');
     const imports = [...source.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);

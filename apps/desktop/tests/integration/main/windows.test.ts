@@ -176,7 +176,8 @@ describe('with a windows binding', () => {
     expect(await api.windows.focus(id, { hash: `#/s/${id}/terminal` })).toBe(true);
     await api.windows.focus(id, { hash: '#/mission' });
     await api.windows.focus(id);
-    expect(w.calls.map((c) => c.args)).toEqual([[id, { hash: `#/s/${id}/terminal` }], [id, { hash: `#/s/${id}` }], [id, { hash: `#/s/${id}` }]]);
+    // A route that is not the session's becomes its chat; no route at all leaves the window where it is ("Show window").
+    expect(w.calls.map((c) => c.args)).toEqual([[id, { hash: `#/s/${id}/terminal` }], [id, { hash: `#/s/${id}` }], [id, {}]]);
 
     w.calls.length = 0;
     await api.windows.showMain({ hash: '#/settings/computer-control', action: 'missionControl' });

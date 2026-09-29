@@ -32,13 +32,26 @@ describe('index.ts wires the session windows (§5.10)', () => {
     expect(block('function appWindowOf(')).toMatch(/appWindows\(\)\.includes\(win\)/);
   });
 
+  it('makes every app window through the one factory (the main window and the session windows alike), and hands the windows to the services', () => {
+    expect(source).not.toMatch(/new BrowserWindow\(/);
+    expect(source.match(/createAppWindow\(/g)).toHaveLength(1);
+    expect(block('const windows = createWindowManager({')).toMatch(/createWindow: \(spec, hooks\) => managed\(createAppWindow\(appWindowEnv, /);
+    expect(block('const appWindowEnv: AppWindowEnv = {')).toMatch(/neverActivate: NEVER_ACTIVATE,/);
+    expect(source).toMatch(/^      windows: windows\.binding,$/m);
+  });
+
   it('sends every event to its audience, and the startup notices to the main window only', () => {
     const senders = [...source.matchAll(/createEventSender\(([^\n]*)/g)].map((m) => m[1]!);
     expect(senders).toHaveLength(1);
     expect(senders[0]).toMatch(/\(e\) => s\.eventAudience\(e, windowsAudience\)\)/);
     const startups = source.split('\n').filter((line) => /sendStartupNotices\(win, /.test(line));
     expect(startups).toHaveLength(2);
-    for (const line of startups) expect(line).toMatch(/hears\(startup, ownerOf\(win\)\)|windowRegistry\.roleOf\(owner\)\?\.kind === 'main'/);
+    // When the services start: to the windows whose page has loaded and that hear the startup audience (main only). At each later load
+    // of a page: from the manager's mainLoaded, which only the main window's loads call (manager.test.ts).
+    const atStart = startups.filter((line) => /if \(windows\.isLoaded\(win\) && hears\(startup, win\.owner\)\) sendStartupNotices\(win, s\);/.test(line));
+    const atLoad = startups.filter((line) => /^\s*if \(services\) sendStartupNotices\(win, services\);/.test(line));
+    expect([atStart.length, atLoad.length]).toEqual([1, 1]);
+    expect(block('mainLoaded: (win) => {')).toContain(atLoad[0]!.trim());
     expect(source).toMatch(/const startup = startupAudience\(\{ main: windowRegistry\.mainOwner\(\) \}\);/);
   });
 });

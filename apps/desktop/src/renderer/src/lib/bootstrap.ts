@@ -17,7 +17,7 @@ import { onMuxEvent } from './events';
 import { hasBridge } from './api';
 import { installDropGuard } from './dropGuard';
 import { connectMenuActions } from './menuActions';
-import { routeConversationId, routeProjectId, subscribeLocation, type Route } from './router';
+import { parseHash, routeConversationId, routeProjectId, subscribeLocation, type Route } from './router';
 import { installGlobalShortcuts, setNativeMenuShortcuts } from './shortcuts';
 
 /** Apply one MuxEvent to the foundation stores. Session/git/terminal events are handled by their own views/stores. */
@@ -85,6 +85,14 @@ export function applyEventToStores(e: MuxEvent): void {
         return;
       }
       openFromNotification({ name: 'session', conversationId: e.conversationId, tab: 'chat' });
+      return;
+    }
+    case 'window.navigate': {
+      // Main shows this window a route (§5.10 session windows): a session's own when the owner asked for it from elsewhere ("Show
+      // window" at its handoff, a notification), or an app page a session window handed over (windows.showMain). Main checked it; the
+      // router parses it like any hash, and a route it does not know, or onboarding, is not followed.
+      const { route } = parseHash(e.hash);
+      if (route.name !== 'notFound' && route.name !== 'onboarding') openFromNotification(route);
       return;
     }
     case 'routines.open':

@@ -779,7 +779,8 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       async focus(conversationId, opts) {
         const w = windowsOrThrow();
         const c = conversationOrThrow(conversationId);
-        return w.focus(c.id, { hash: sessionRouteHash(c.id, isPlainPatch(opts) ? opts.hash : undefined) });
+        const hash = isPlainPatch(opts) ? opts.hash : undefined;
+        return w.focus(c.id, hash === undefined ? {} : { hash: sessionRouteHash(c.id, hash) });
       },
       async showMain(opts) {
         const w = windowsOrThrow();

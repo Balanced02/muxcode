@@ -1,5 +1,6 @@
-// MuxCode main process bootstrap (docs/ARCHITECTURE.md §1, §5.10): single instance, the window (bounds persisted), the
-// application menu, the service graph (src/main/services.ts) behind IPC, and the quit sequence.
+// MuxCode main process bootstrap (docs/ARCHITECTURE.md §1, §5.10): single instance, the windows (the main window and the session windows,
+// made by windows/appWindow.ts and kept by windows/manager.ts; frames persisted), the application menu, the service graph
+// (src/main/services.ts) behind IPC, and the quit sequence.
 
 // FIRST, before any other module of main runs: a packaged MuxCode started with a switch or variable that would run someone else's code
 // in it exits here, and a clean one ignores SIGUSR1 (launchGuard.ts, §5.21 "The Electron fuses", TF 5.17 F8–F9). Keep it the first import.
@@ -25,17 +26,19 @@ import { armExitWatchdog } from './exitWatchdog';
 import { assertExternalUrl } from './ipc/handlers';
 import { createEventSender, registerIpc } from './ipc/register';
 import { buildAppMenuTemplate } from './menu';
-import { trackPageLifecycle } from './pageLifecycle';
 import { homeDir, userDataDir } from './paths';
 import { createQuitSequence } from './quitSequence';
 import { createServices, type Services, type WindowsAudience } from './services';
 import { electronNotificationHost, launchNotificationTarget, type NotificationTarget } from './sessions/notifier';
 import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
 import { JsonStore } from './store/jsonStore';
-import { applyUiScale, holdUiScale, trafficLightPosition } from './uiScale';
-import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, withMainFrame, type WindowStateFile } from './windowState';
+import { applyUiScale, holdUiScale } from './uiScale';
+import {
+  lastSessionWindowSize, migrateWindowState, restoreBounds, sessionWindowRecord, withMainFrame, withSessionRecord, type WindowStateFile,
+} from './windowState';
+import { createAppWindow, type AppWindowEnv, type AppWindowSpec, type ShowMode } from './windows/appWindow';
 import { hears, startupAudience } from './windows/audience';
-import { createWindowRegistry } from './windows/registry';
+import { createWindowManager, type ManagedWindow } from './windows/manager';
 
 app.setName('MuxCode');
 
@@ -88,22 +91,12 @@ const QUIT_ANSWER_TIMEOUT_MS = 5_000;
 /** Once every window has closed, Electron's own shutdown gets this long before the exit watchdog ends the process (exitWatchdog.ts). */
 const EXIT_GRACE_MS = 5_000;
 
-let mainWindow: BrowserWindow | null = null;
-/**
- * Which window hosts which session (windows/registry.ts, §5.10 session windows). The main window is named in it for as long as it is
- * open; the events' audience asks it who is main and which window a session is out in.
- */
-const windowRegistry = createWindowRegistry();
 /** The notification whose click launched the app, until the main window exists (app 'ready' launchInfo, §5.8b). */
 let launchTarget: NotificationTarget | undefined;
 let services: Services | undefined;
 /** Set in whenReady: resolves with the services (undefined on the preview mock); rejects with a startup failure. */
 let servicesReady: Promise<Services | undefined> | undefined;
 let windowState: JsonStore<WindowStateFile> | undefined;
-/** webContents ids whose page finished loading (menu actions, notification clicks and startup notices can be delivered). */
-const loadedContents = new Set<number>();
-/** Events aimed at a window whose page has not loaded yet (a menu action, or the session a notification click asks for). */
-const pendingEvents = new Map<number, MuxEvent[]>();
 
 /**
  * Quit sequence (§5.10, quitSequence.ts): the windows are asked first — each page's beforeunload, where unsaved edits call the quit off —
@@ -113,9 +106,8 @@ const pendingEvents = new Map<number, MuxEvent[]>();
 const quitSequence = createQuitSequence({
   quit: () => app.quit(),
   windows: () => BrowserWindow.getAllWindows(),   // all of them, snapshot windows too: a window that never answers is destroyed
-  onAsk: () => {
-    for (const w of appWindows()) saveWindowState(w);   // not the off-screen page-snapshot windows (§5.8f)
-  },
+  // Every app window's frame, each kind into its own part of the file (never the off-screen page-snapshot windows, §5.8f).
+  onAsk: () => windows.saveFrames(),
   async stop() {
     const s = services ?? (servicesReady ? await Promise.race([servicesReady.catch(() => undefined), delay(QUIT_TIMEOUT_MS / 2)]) : undefined);
     await Promise.allSettled([s?.dispose(), windowState?.flush()]);
@@ -135,6 +127,96 @@ const quitSequence = createQuitSequence({
   stopTimeoutMs: QUIT_TIMEOUT_MS,
   log: (message, err) => console.error(message, err),
 });
+
+/**
+ * How a window is made (windows/appWindow.ts): one factory for the main window and the session windows, so a session window has every
+ * piece of the main window's hardening, NEVER_ACTIVATE included.
+ */
+const appWindowEnv: AppWindowEnv = {
+  BrowserWindow,
+  preload: path.join(__dirname, '../preload/index.js'),
+  rendererIndex,
+  ...(devUrl ? { devUrl } : {}),
+  ...(previewMock ? { previewMock } : {}),
+  neverActivate: NEVER_ACTIVATE,
+  background: windowBackground,
+  // The saved scale now, and again when the page commits: Chromium drops a zoom set before the first navigation (uiScale.ts), and the
+  // services may have started — with the setting then — in between.
+  holdUiScale: (win) => holdUiScale(win, currentUiScale),
+  openLink(url) {
+    try {
+      void shell.openExternal(assertExternalUrl(url));
+    } catch {
+      /* refused scheme */
+    }
+  },
+  // The page refused to close (unsaved edits): during a quit, that calls the quit off (quitSequence.ts).
+  pageRefused: (event) => quitSequence.pageRefused(event),
+};
+
+/** A BrowserWindow as the window manager sees it. */
+function managed(win: BrowserWindow): ManagedWindow {
+  const owner = String(win.webContents.id);
+  return {
+    owner,
+    isDestroyed: () => win.isDestroyed(),
+    isVisible: () => win.isVisible(),
+    isMinimized: () => win.isMinimized(),
+    isMaximized: () => win.isMaximized(),
+    isFullScreen: () => win.isFullScreen(),
+    show: () => win.show(),
+    showInactive: () => win.showInactive(),
+    focus: () => win.focus(),
+    restore: () => win.restore(),
+    close: () => win.close(),
+    destroy: () => win.destroy(),
+    getBounds: () => win.getBounds(),
+    getNormalBounds: () => win.getNormalBounds(),
+    setDocumentEdited: (edited) => win.setDocumentEdited(edited),
+    send: (e) => sendEvent(win, e),
+  };
+}
+
+/** The main window's frame as it was saved: its bounds while a display still shows its title bar (else only its size), and zoomed. */
+function mainWindowSpec(show: ShowMode): AppWindowSpec {
+  const saved = windowState?.get();
+  const bounds = restoreBounds(saved?.bounds, screen.getAllDisplays().map((d) => d.workArea));
+  return { kind: 'main', bounds, ...(saved?.maximized ? { maximized: true } : {}), show };
+}
+
+/**
+ * The windows (windows/manager.ts, §5.10 session windows): the main window and each session's own window, which window holds which
+ * session, where a new one opens, and what happens when one closes, crashes or fails to load.
+ */
+const windows = createWindowManager({
+  createWindow: (spec, hooks) => managed(createAppWindow(appWindowEnv, spec.kind === 'main' ? mainWindowSpec(spec.show) : spec, hooks)),
+  neverActivate: NEVER_ACTIVATE,
+  quitPhase: () => quitSequence.phase(),
+  services: () => services,
+  describe(conversationId) {
+    const c = services?.store.getConversation(conversationId);
+    if (!c) return undefined;
+    const project = services?.store.getProject(c.projectId)?.name;
+    return { title: c.title, ...(project ? { project } : {}) };
+  },
+  cursor: () => screen.getCursorScreenPoint(),
+  workAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+  // Each kind of window writes only its own part of window-state.json (windowState.ts).
+  records: {
+    session: (conversationId) => (windowState ? sessionWindowRecord(windowState.get(), conversationId) : undefined),
+    lastSize: () => (windowState ? lastSessionWindowSize(windowState.get()) : undefined),
+    saveSession: (record) => windowState?.update((file) => withSessionRecord(file, record)),
+    saveMain: (frame) => windowState?.update((file) => withMainFrame(file, frame)),
+  },
+  mainLoaded: (win) => {
+    if (services) sendStartupNotices(win, services);   // the main window only (startupAudience), at every load of its page
+  },
+});
+/**
+ * Which window hosts which session (windows/registry.ts, §5.10 session windows). The events' audience asks it who is main and which window
+ * a session is out in.
+ */
+const windowRegistry = windows.registry;
 
 /** Renderer permissions (Electron session permission handlers) the app grants: everything else is denied. */
 const ALLOWED_PERMISSIONS: ReadonlySet<string> = new Set(['clipboard-sanitized-write']);
@@ -363,6 +445,8 @@ async function startServices(): Promise<Services> {
         if (!safeStorage.isEncryptionAvailable()) throw new Error('This Mac cannot read its stored remote-control keys.');
         return safeStorage.decryptString(Buffer.from(cipher, 'base64'));
       },
+      // Session windows (§5.10): the BrowserWindows, where they open, which one holds a session, and the carries between them.
+      windows: windows.binding,
     },
     ...(isolated ? { baseEnv: { ...process.env } } : {}),
     ...(keychainFile ? { keychain: createJsonFileKeychain(keychainFile) } : {}),
@@ -379,8 +463,8 @@ async function startServices(): Promise<Services> {
         rendererDir: path.dirname(rendererIndex),
         hidden: DEV && process.env.MUXCODE_COMPUTER_OVERLAY === 'hidden',
         showSession: (conversationId) => {
-          const win = showMainWindow();
-          if (win) deliver(win, { type: 'session.open', conversationId });
+          const win = windows.showMainWindow();
+          if (win) windows.deliver(win, { type: 'session.open', conversationId });
         },
         log: (line) => console.warn(line),
       }),
@@ -407,8 +491,8 @@ async function startServices(): Promise<Services> {
   s.onEvent(createEventSender(() => appWindows().map((w) => ({ owner: ownerOf(w), contents: w.webContents })), (e) => s.eventAudience(e, windowsAudience)));
   // The startup notices (the binary, git) go to the main window only, never again to each session window.
   const startup = startupAudience({ main: windowRegistry.mainOwner() });
-  for (const win of appWindows()) {
-    if (!win.isDestroyed() && loadedContents.has(win.webContents.id) && hears(startup, ownerOf(win))) sendStartupNotices(win, s);
+  for (const win of windows.windows()) {
+    if (windows.isLoaded(win) && hears(startup, win.owner)) sendStartupNotices(win, s);
   }
   // Notifications Notification Center still shows from before this launch open their sessions too. Only once onboarding is done:
   // reading them is what first asks macOS for notification permission, which must not interrupt setup (§5.8b).
@@ -422,150 +506,27 @@ async function startServices(): Promise<Services> {
  * page has loaded (a window re-created by the click starts empty).
  */
 function openNotificationTarget(target: NotificationTarget): void {
-  const win = showMainWindow();
+  const win = windows.showMainWindow();
   if (!win) return;
-  deliver(win, target.kind === 'session'
+  windows.deliver(win, target.kind === 'session'
     ? { type: 'session.open', conversationId: target.conversationId }
     : { type: 'routines.open', ...(target.routineId ? { routineId: target.routineId } : {}) });
 }
 
-function sendStartupNotices(win: BrowserWindow, s: Services): void {
-  for (const n of s.startupNotices()) sendEvent(win, n);
+function sendStartupNotices(win: Pick<ManagedWindow, 'send'>, s: Services): void {
+  for (const n of s.startupNotices()) win.send(n);
 }
 
 function sendEvent(win: BrowserWindow, e: MuxEvent): void {
   if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(EVENT_CHANNEL, e);
 }
 
-function saveWindowState(win: BrowserWindow): void {
-  if (!windowState || win.isDestroyed()) return;
-  const maximized = win.isMaximized();
-  const fullScreen = win.isFullScreen();
-  // Main's frame only: the session window records beside it stay as they are (windowState.ts).
-  windowState.update((file) => withMainFrame(file, { bounds: maximized || fullScreen ? win.getNormalBounds() : win.getBounds(), maximized, fullScreen }));
-}
-
-function createMainWindow(): BrowserWindow {
-  const saved = windowState?.get();
-  const bounds = restoreBounds(saved?.bounds, screen.getAllDisplays().map((d) => d.workArea));
-  const win = new BrowserWindow({
-    title: 'MuxCode',
-    ...bounds,
-    minWidth: MIN_WINDOW_SIZE.width,
-    minHeight: MIN_WINDOW_SIZE.height,
-    show: false,
-    titleBarStyle: 'hiddenInset',
-    // Native buttons are ~14 px tall: y = (40 px title bar - 14) / 2 centres them on the title-bar controls (DESIGN §0 R1).
-    // holdUiScale() below re-centres them whenever the zoomed title bar changes height (uiScale.ts).
-    trafficLightPosition: trafficLightPosition(1),
-    backgroundColor: windowBackground(),
-    webPreferences: {
-      preload: path.join(__dirname, '../preload/index.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      spellcheck: false,
-    },
-  });
-
-  // The saved scale now, and again when the page commits: Chromium drops a zoom set before the first navigation (uiScale.ts), and the
-  // services may have started — with the setting then — in between.
-  holdUiScale(win, currentUiScale);
-
-  win.once('ready-to-show', () => {
-    if (saved?.maximized) win.maximize();
-    // show() activates the app on macOS (the window takes the keyboard); showInactive() puts it on screen and leaves the focus alone.
-    if (NEVER_ACTIVATE) win.showInactive();
-    else win.show();
-  });
-
-  for (const event of ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const) {
-    win.on(event as 'resize', () => saveWindowState(win));
-  }
-  win.on('close', () => saveWindowState(win));
-
-  const contents = win.webContents;
-  const contentsId = contents.id;
-  const owner = String(contentsId);
-  windowRegistry.setMain(owner);
-
-  // Links open in the default browser (http/https/mailto only); the window itself never navigates away from the app.
-  contents.setWindowOpenHandler(({ url }) => {
-    try {
-      void shell.openExternal(assertExternalUrl(url));
-    } catch {
-      /* refused scheme */
-    }
-    return { action: 'deny' };
-  });
-  contents.on('will-navigate', (event, url) => {
-    if (url !== contents.getURL()) event.preventDefault();
-  });
-  // The page refused to close (unsaved edits): during a quit, that calls the quit off (quitSequence.ts).
-  contents.on('will-prevent-unload', (event) => quitSequence.pageRefused(event));
-
-  // Per-window resources (git watch refs, terminals) are released when the page really goes away: a committed navigation or reload, an
-  // error page, a crash or close (§5.10). Not on did-start-navigation: it also fires for a navigation will-navigate cancels (a file
-  // dropped outside a drop zone), which would kill the window's terminals while the page stays (pageLifecycle.ts).
-  trackPageLifecycle(contents, {
-    onPageGone: () => {
-      loadedContents.delete(contentsId);
-      void services?.releaseOwner(owner);
-    },
-    onLoaded: () => {
-      loadedContents.add(contentsId);
-      if (services && windowRegistry.roleOf(owner)?.kind === 'main') sendStartupNotices(win, services);
-      const queued = pendingEvents.get(contentsId) ?? [];
-      pendingEvents.delete(contentsId);
-      for (const queuedEvent of queued) sendEvent(win, queuedEvent);
-    },
-    onDestroyed: () => pendingEvents.delete(contentsId),
-  });
-
-  if (devUrl) {
-    void win.loadURL(previewMock ? `${devUrl}?mock=${encodeURIComponent(previewMock)}` : devUrl);
-  } else {
-    void win.loadFile(rendererIndex, previewMock ? { search: `mock=${previewMock}` } : undefined);
-  }
-
-  win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
-    windowRegistry.remove(owner);   // a no-op once a newer main window has taken its place
-  });
-  return win;
-}
-
-/**
- * Shows the main window (re-creating it after it was closed, macOS keeps the app running). None once a quit is past asking: every window
- * has closed and the services are stopping, and a window opened now would show them gone (or call off the final pass).
- */
-function showMainWindow(): BrowserWindow | undefined {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    if (quitSequence.committed()) return undefined;
-    mainWindow = createMainWindow();
-  } else if (NEVER_ACTIVATE) {
-    // A menu action with no focused window (every one, in a test run: the app is never active) lands here: shown, never focused.
-    if (!mainWindow.isVisible()) mainWindow.showInactive();
-  } else {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
-  }
-  return mainWindow;
-}
-
-/** One event to a window, held until its page has loaded (a window re-created by a menu action or a notification click is empty). */
-function deliver(win: BrowserWindow, event: MuxEvent): void {
-  const id = win.webContents.id;
-  if (loadedContents.has(id)) sendEvent(win, event);
-  else pendingEvents.set(id, [...(pendingEvents.get(id) ?? []), event]);
-}
-
 /** One `menu` event to the focused window (or the main window, re-created when needed); delivered once the page has loaded. */
 function sendMenuAction(action: MenuAction): void {
   // The focused app window, never an off-screen snapshot window (§5.8f); none once a quit is past asking (showMainWindow).
-  const win = focusedAppWindow() ?? showMainWindow();
-  if (win) deliver(win, { type: 'menu', action });
+  const focused = focusedAppWindow();
+  const win = (focused ? windows.windowOf(ownerOf(focused)) : undefined) ?? windows.showMainWindow();
+  if (win) windows.deliver(win, { type: 'menu', action });
 }
 
 function installMenu(): void {
@@ -586,7 +547,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (app.isReady()) showMainWindow();
+    if (app.isReady()) windows.showMainWindow();
   });
 
   // A click on one of MuxCode's notifications that LAUNCHED the app: Electron hands it over only here, as 'ready's launchInfo, not as a
@@ -594,7 +555,7 @@ if (!app.requestSingleInstanceLock()) {
   app.once('ready', (_event, launchInfo) => {
     const target = launchNotificationTarget(launchInfo);
     if (!target) return;
-    if (mainWindow) openNotificationTarget(target);
+    if (windows.main()) openNotificationTarget(target);
     else launchTarget = target;
   });
 
@@ -637,7 +598,7 @@ if (!app.requestSingleInstanceLock()) {
       });
     }
 
-    mainWindow = createMainWindow();
+    windows.createMain();
     if (launchTarget) {
       openNotificationTarget(launchTarget);
       launchTarget = undefined;
@@ -655,7 +616,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Clicking the Dock icon with no window open (macOS keeps the app running after the last window closes) opens a new one.
     app.on('activate', () => {
-      showMainWindow();
+      windows.showMainWindow();
     });
   });
 
