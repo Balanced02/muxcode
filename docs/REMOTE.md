@@ -142,6 +142,7 @@ failing a call:
 | `computer:startHelper`, `installHelper`, `removeHelper`, `restartHelper`, `requestPermission`, `apps`, `icons`, `rules`, `setRule`, `auditLog`, `revealAuditLog` | Computer control (ARCHITECTURE §5.21) is set up, widened and audited only at the Mac: the helper — installing it in ~/Applications, removing it (which clears the permissions macOS gave it) — and its permission prompts, the standing per-app rules, the app list and the log. Reason shipped: "Computer control is set up and changed only at your Mac." (`NEVER.computerSetup`). `computer:getState`, `computer:stop` and `computer:revokeApp` are `allow` at no capability (2/s each): taking access away is always safe. |
 | `computer:testCapture` | A picture of the Mac's screen. Reason shipped: "Pictures of your Mac's screen never go to the phone." (`NEVER.computerPixels`). |
 | `storage:scan`, `storage:remove` | The scan reads every profile MuxCode manages, which is materially wider than one session's footprint; the removal then unlinks files no MuxCode record claims, permanently. Both stay at the Mac, where every path can be seen first (§3.3). `storage:archived` is `allow` — see below. |
+| the whole `windows:*` group (`popOut`, `dock`, `focus`, `showMain`, `list`, `stash`, `takeCarry`, `setEdited`), `terminal:adopt` | Session windows (ARCHITECTURE §5.10): a session taken out of the main window into a macOS window of its own. Which window holds a session, where it opens, what it carries to the next one and which window takes over the terminals it left are the Mac's own screen, arranged at the Mac. Reason shipped: "Windows are arranged at your Mac: a phone never opens or moves them." (`NEVER.desktopWindows`). A phone reads and prompts a session the same way whichever window shows it, and its own terminals (`remote:` scope) are never parked, moved or taken over by a window. The events that go with them — `windows.changed`, `window.navigate` and `settings.changed` (one Mac window telling the others; a phone reads settings with `app:getInfo`) — are dropped in the coalescer. |
 
 ---
 
@@ -277,9 +278,10 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
 `services.onEvent` and the socket:
 
 1. **Filter.** Drop `menu` (meaningless remotely), `session.open` and `routines.open` (a notification clicked on the Mac is the Mac's own
-   navigation), `login.changed` (it carries a sign-in URL the phone may never act on), and the in-app browser's `browser.view`,
+   navigation), `login.changed` (it carries a sign-in URL the phone may never act on), the in-app browser's `browser.view`,
    `browser.frame`, `browser.cursor`, `browser.favicon` and `browser.activity` (§1.4: pixels and state of pages signed in to the owner's
-   sites, and the site the agent is on). Scope
+   sites, and the site the agent is on), and the session windows' `windows.changed`, `window.navigate` and `settings.changed` (§1.4:
+   the Mac's own window arrangement). Scope
    `terminal.*` to ids this device opened, `session.items` / `session.background` to the focused conversation plus one previous,
    `git.changed` to the cwds this device watches, and `session.agentActivity` (ARCHITECTURE §5.8e) to the conversations the device names in
    `sub.agents` — and never in low-data mode. Being focused on a conversation is not enough: a Mac window watching its agents would otherwise
@@ -323,7 +325,9 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
    and can resolve after a change that happened while it ran, and the live lane replaces by type, so an unguarded snapshot would
    overwrite the newer reading with its own older one.
    `session.items` merges by item id, `removedIds` fold in first and never reorder, and a `reset` is a barrier that discards pending
-   items. A flush drains only the lanes it was asked for and leaves the rest pending, so releasing the live lane early cannot disturb a
+   items. `terminal.data` for one terminal is concatenated, and the merged frame carries the **later** chunk's `offset` (the end of the
+   output it holds, ARCHITECTURE §4), never the first's: nothing on the phone reads the field yet, but a reader that skips what a
+   snapshot already holds must never skip bytes a merge added. A flush drains only the lanes it was asked for and leaves the rest pending, so releasing the live lane early cannot disturb a
    merged transcript or re-trip its overflow test.
 3. **Delta-encode, with a prefix guard.** A streaming `assistant_text` resends its whole text each flush, which is quadratic in bytes
    even on a fast link and quadratic in the phone's own JSON work. Per connection, remember the last text sent per item and emit

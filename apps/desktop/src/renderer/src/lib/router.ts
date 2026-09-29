@@ -2,8 +2,10 @@
 // Query params live after '?' inside the hash (`#/home?mock=limited&theme=light`); a plain `?mock=` in location.search is read too.
 // `mock` and `theme` are sticky: navigate() keeps them so a reload stays on the same scenario/theme.
 
-export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'agents', 'terminal', 'browser'] as const;
-export type SessionTab = (typeof SESSION_TABS)[number];
+import { SESSION_TABS, type SessionTab } from '@shared/sessionWindows';
+
+// A session's tabs live in @shared, so main checks a session window's route against the same list (windows.popOut, §4).
+export { SESSION_TABS, type SessionTab };
 
 export type Route =
   | { name: 'onboarding' }

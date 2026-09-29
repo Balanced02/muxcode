@@ -32,6 +32,8 @@ export interface MockMuxOptions {
   agents?: 'crowd';
   /** `?computer=<variant>`: the state computer control opens in (computerMock.ts). Default 'idle'. */
   computer?: ComputerMockVariant;
+  /** Opens a session window's URL (windowsMock.ts). lib/api.ts passes one in a plain browser only; without it nothing opens. */
+  openWindow?: (url: string) => void;
 }
 
 export interface MockContext {

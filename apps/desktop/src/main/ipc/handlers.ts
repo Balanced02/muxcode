@@ -9,7 +9,8 @@ import {
   BROWSER_ADDRESS_MAX, isBrowserClipboardAction, isBrowserInputEvent, isBrowserNavAction, isBrowserPromptAnswer, isBrowserSurfaceSize,
 } from '@shared/browser';
 import path from 'node:path';
-import type { MuxHandlers } from '@shared/ipc';
+import { MENU_ACTIONS, type MenuAction, type MuxHandlers } from '@shared/ipc';
+import { parseSessionCarry, ROUTE_HASH_MAX_CHARS, sessionRouteHash } from '@shared/sessionWindows';
 import type { AppSettings, BinaryInfo, DiscoveredSession, RemoteCaps } from '@shared/models';
 import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
@@ -116,6 +117,12 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 const isPlainPatch = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** An app route a session window hands to the main window (windows.showMain): a hash path, short, one line. The main window's own router checks the route itself. */
+export function assertAppRoute(hash: unknown): string {
+  if (typeof hash !== 'string' || !hash.startsWith('#/') || hash.length > ROUTE_HASH_MAX_CHARS || /[\u0000-\u001f\u007f]/.test(hash)) throw new Error('Bad route');
+  return hash;
+}
+
 /** A Chrome target id, a prompt id or a surface id from the renderer: a short non-empty string. */
 const isTabId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 128;
 const isSurfaceId = isTabId;
@@ -165,6 +172,22 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     const c = store.getConversation(id);
     if (!c) throw new Error(`Unknown session: ${id}`);
     return c;
+  };
+
+  /** Session windows (§5.10): the Electron half, or "Not available" in a graph without one (tests, the preview mock). */
+  const windowsOrThrow = () => {
+    const w = d.electron.windows;
+    if (!w) throw new Error('Not available');
+    return w;
+  };
+  /**
+   * Only the window that holds a session takes over what waits for it (terminal.adopt, windows.takeCarry) or leaves something for the
+   * next one (windows.stash): its own window when it is out, else the main window. So no window can take another's terminals, even
+   * while that one reloads.
+   */
+  const assertHost = (conversationId: string) => {
+    const w = d.electron.windows;
+    if (w && w.hostOwner(conversationId) !== scope.owner) throw new Error('This session is in another window');
   };
 
   const handlers = {
@@ -623,6 +646,13 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         owner?.scope.terminals.delete(terminalId);
         terminalOwners.delete(terminalId);
       },
+      // §5.9: the session's terminals that no window holds, to the window that shows the session. A terminal waits for a window only once
+      // a session window's page has gone; no window parks one yet, so the host always finds none.
+      async adopt(conversationId) {
+        const c = conversationOrThrow(conversationId);
+        assertHost(c.id);
+        return [];
+      },
     },
 
     // docs/REMOTE.md §1.4: the whole group is `never` in REMOTE_POLICY, so a paired phone is refused here before a handler is
@@ -661,6 +691,63 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       },
       auditLog: async (limit) => d.computer.auditLog(typeof limit === 'number' ? limit : undefined),
       revealAuditLog: async () => d.computer.revealAuditLog(),
+    },
+    // §5.10, DESIGN §6.20. The whole group is `never` in REMOTE_POLICY: a window on the Mac is the only caller. What needs no Electron is
+    // checked here (the session, onboarding, the arguments, the caller); the binding does the rest (the quit, the windows themselves).
+    windows: {
+      async popOut(conversationId, opts) {
+        const w = windowsOrThrow();
+        const c = conversationOrThrow(conversationId);
+        if (!d.settings().onboardingComplete) throw new Error('Finish setting up MuxCode first');
+        if (c.archived) throw new Error('An archived session cannot open in a window of its own');
+        const o = isPlainPatch(opts) ? opts : {};
+        const carry = o.carry === undefined ? undefined : parseSessionCarry(o.carry);
+        if (carry === null) throw new Error('Bad session carry');
+        return w.popOut(scope.owner, c.id, {
+          hash: sessionRouteHash(c.id, o.hash),
+          ...(o.at === 'cursor' ? { at: 'cursor' as const } : {}),
+          ...(o.outside === true ? { outside: true as const } : {}),
+          ...(o.near === 'self' ? { near: 'self' as const } : {}),
+          ...(carry ? { carry } : {}),
+        });
+      },
+      async dock(conversationId, opts) {
+        const w = windowsOrThrow();
+        await w.dock(conversationOrThrow(conversationId).id, { show: isPlainPatch(opts) && opts.show === true });
+      },
+      async focus(conversationId, opts) {
+        const w = windowsOrThrow();
+        const c = conversationOrThrow(conversationId);
+        return w.focus(c.id, { hash: sessionRouteHash(c.id, isPlainPatch(opts) ? opts.hash : undefined) });
+      },
+      async showMain(opts) {
+        const w = windowsOrThrow();
+        const o = isPlainPatch(opts) ? opts : {};
+        if (o.action !== undefined && !(MENU_ACTIONS as readonly unknown[]).includes(o.action)) throw new Error('Unknown menu action');
+        await w.showMain({
+          ...(o.hash !== undefined ? { hash: assertAppRoute(o.hash) } : {}),
+          ...(o.action !== undefined ? { action: o.action as MenuAction } : {}),
+        });
+      },
+      list: async () => d.electron.windows?.list() ?? { popped: [], handover: [] },
+      async stash(conversationId, carry) {
+        const w = windowsOrThrow();
+        const c = conversationOrThrow(conversationId);
+        assertHost(c.id);
+        const parsed = parseSessionCarry(carry);
+        if (!parsed) throw new Error('Bad session carry');
+        w.stash(c.id, parsed);
+      },
+      async takeCarry(conversationId) {
+        const w = d.electron.windows;
+        if (!w) return null;
+        const c = conversationOrThrow(conversationId);
+        assertHost(c.id);
+        return w.takeCarry(c.id);
+      },
+      async setEdited(edited) {
+        windowsOrThrow().setEdited(scope.owner, edited === true);
+      },
     },
     remote: {
       getState: async () => d.remote.state(),

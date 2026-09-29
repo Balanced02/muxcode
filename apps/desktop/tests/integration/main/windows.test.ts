@@ -1,0 +1,227 @@
+// The session windows' handlers through the real service graph (ARCHITECTURE §4 `windows`, `terminal.adopt`; §5.10). The handlers check
+// what needs no Electron — the session, onboarding, the arguments, the carry's guard, which window may take what — and hand the rest to
+// ElectronBindings.windows. Without a binding (a headless graph) the acts refuse and the reads answer that nothing is out.
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { MuxHandlers } from '@shared/ipc';
+import type { SessionCarry } from '@shared/sessionWindows';
+import type { KeychainProbe } from '../../../src/main/claude/keychain';
+import { createServices, type ElectronBindings, type Services, type WindowsBinding } from '../../../src/main/services';
+import { fakeSecretCrypto } from '../../setup/fakeSecrets';
+import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
+import { FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, writeDefaultProfile, type TempHome } from '../../fixtures/home.mjs';
+import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
+
+const keychain: KeychainProbe = { itemExists: async () => false, listServices: async () => [] };
+const savedMuxHome = process.env.MUXCODE_HOME;
+
+/** A binding that records every call and says which window holds a session (`hosts`, else the main window, `window-main`). */
+function recordingWindows() {
+  const calls: { method: string; args: unknown[] }[] = [];
+  const hosts = new Map<string, string>();
+  const carries = new Map<string, SessionCarry>();
+  const record = (method: string, ...args: unknown[]) => void calls.push({ method, args });
+  const binding: WindowsBinding = {
+    popOut: async (...a) => (record('popOut', ...a), { opened: true }),
+    dock: async (...a) => record('dock', ...a),
+    focus: async (...a) => (record('focus', ...a), true),
+    showMain: async (...a) => record('showMain', ...a),
+    list: () => ({ popped: [...hosts.keys()], handover: [...carries.keys()] }),
+    stash: (id, carry) => (record('stash', id, carry), void carries.set(id, carry)),
+    takeCarry: (id) => {
+      const c = carries.get(id) ?? null;
+      carries.delete(id);
+      return c;
+    },
+    setEdited: (...a) => record('setEdited', ...a),
+    hostOwner: (id) => hosts.get(id) ?? 'window-main',
+  };
+  return { binding, calls, hosts, carries };
+}
+
+let h: TempHome;
+let outside: string;
+let gitFx: GitFixture;
+let repo: string;
+let s: Services;
+let windows: ReturnType<typeof recordingWindows> | undefined;
+
+function electron(): ElectronBindings {
+  return {
+    appVersion: '0.1.0-test', platform: 'darwin',
+    openExternal: async () => {}, pickDirectory: async () => repo, revealPath: () => {}, copyText: () => {},
+    trashItem: async (p) => fs.rmSync(p, { recursive: true, force: true }),
+    ...fakeSecretCrypto(),
+    ...fakeBrowserBindings(),
+    ...(windows ? { windows: windows.binding } : {}),
+  };
+}
+
+async function start(withWindows: boolean): Promise<void> {
+  windows = withWindows ? recordingWindows() : undefined;
+  const userData = path.join(outside, 'userData');
+  fs.mkdirSync(path.join(userData, 'probe'), { recursive: true });
+  s = await createServices({
+    home: h.home, userData, user: 'alex', electron: electron(), keychain,
+    baseEnv: { ...fakeClaudeEnv(h.home), SHELL: '/bin/sh', GIT_CONFIG_GLOBAL: gitFx.gitconfig, GIT_CONFIG_NOSYSTEM: '1' },
+    resolveBinary: async () => ({ path: FAKE_CLAUDE_BIN, version: '2.1.273', source: 'env' }),
+    gitBinaryDeps: { developerToolsInstalled: async () => true },
+    probeDir: path.join(userData, 'probe'), loginDir: path.join(userData, 'login'),
+    gitWatch: () => () => {}, storeDebounceMs: 5,
+  });
+}
+
+/** The main window's handlers, onboarded, with one session. */
+async function session(api: MuxHandlers): Promise<string> {
+  const scan = await api.setup.scan();
+  const def = scan.candidates.find((c) => c.configDir === null)!;
+  const [personal] = await api.setup.importCandidates([{ key: def.key, alias: def.proposedAlias }]);
+  await api.setup.completeOnboarding();
+  const project = await api.projects.add(repo);
+  return (await api.conversations.create(project.id, { accountId: personal!.id })).id;
+}
+
+const carry = (draft = 'Look at the token refresh'): SessionCarry => ({
+  v: 1, draft, attachments: [{ path: 'src/auth/session.ts', kind: 'file' }], commitMessage: 'Wait for the form',
+  terminal: { tabs: [{ ref: { terminalId: 'term-1' }, label: 'zsh' }], active: 0, dockOpen: true },
+});
+
+beforeEach(() => {
+  h = makeTempHome({ prefix: 'muxcode-windows-' });
+  outside = makeTempDir('muxcode-windows-out-');
+  process.env.MUXCODE_HOME = h.home;
+  writeDefaultProfile(h.home, { account: { email: 'alex@example.com', orgType: 'claude_max' }, usage: makeUsage({ fiveHour: 12, sevenDay: 40 }) });
+  gitFx = makeGitFixture('muxcode-windows-git-');
+  repo = gitFx.initRepo('harbor', { 'README.md': '# Harbor\n' });
+});
+
+afterEach(async () => {
+  await s?.dispose();
+  gitFx?.cleanup();
+  h?.cleanup();
+  fs.rmSync(outside, { recursive: true, force: true });
+  if (savedMuxHome === undefined) delete process.env.MUXCODE_HOME;
+  else process.env.MUXCODE_HOME = savedMuxHome;
+});
+
+describe('without a windows binding (a headless graph)', () => {
+  it('refuses every act, and says nothing is out and nothing waits', async () => {
+    await start(false);
+    const api = s.handlersFor('window-main');
+    const id = await session(api);
+    await expect(api.windows.popOut(id)).rejects.toThrow('Not available');
+    await expect(api.windows.dock(id)).rejects.toThrow('Not available');
+    await expect(api.windows.focus(id)).rejects.toThrow('Not available');
+    await expect(api.windows.showMain({ hash: '#/settings' })).rejects.toThrow('Not available');
+    await expect(api.windows.stash(id, carry())).rejects.toThrow('Not available');
+    await expect(api.windows.setEdited(true)).rejects.toThrow('Not available');
+    expect(await api.windows.list()).toEqual({ popped: [], handover: [] });
+    expect(await api.windows.takeCarry(id)).toBeNull();
+    // No window parks a terminal yet, so there is never one to take over; an unknown session is still refused.
+    expect(await api.terminal.adopt(id)).toEqual([]);
+    await expect(api.terminal.adopt('conv-nope')).rejects.toThrow('Unknown session: conv-nope');
+  });
+});
+
+describe('with a windows binding', () => {
+  it('popOut: the session, onboarding and an archive are checked here; the route, the options and the carry are cleaned', async () => {
+    await start(true);
+    const api = s.handlersFor('window-main');
+    const id = await session(api);
+    const w = windows!;
+
+    await expect(api.windows.popOut('conv-nope')).rejects.toThrow('Unknown session: conv-nope');
+    await expect(api.windows.popOut(id, { carry: { v: 1, draft: 7 } as never })).rejects.toThrow('Bad session carry');
+    await expect(api.windows.popOut(id, { carry: { ...carry(), draft: 'x'.repeat(300_000) } })).rejects.toThrow('Bad session carry');
+    expect(w.calls).toEqual([]);
+
+    expect(await api.windows.popOut(id, {
+      hash: `#/s/${id}/git`, at: 'cursor', outside: true, near: 'self', carry: { ...carry(), extra: true } as SessionCarry,
+    })).toEqual({ opened: true });
+    expect(w.calls.at(-1)).toEqual({
+      method: 'popOut', args: ['window-main', id, { hash: `#/s/${id}/git`, at: 'cursor', outside: true, near: 'self', carry: carry() }],
+    });
+
+    // Another session's route, an app page, junk: the window opens on the session's chat. Unknown option values are dropped.
+    for (const hash of ['#/s/conv-other/git', '#/settings', 42]) {
+      await api.windows.popOut(id, { hash, at: 'somewhere', outside: 'yes', near: 'far' } as never);
+      expect(w.calls.at(-1)).toEqual({ method: 'popOut', args: ['window-main', id, { hash: `#/s/${id}` }] });
+    }
+    await api.windows.popOut(id, { hash: `#/s/${id}/handoff/acc-tempo` });
+    expect(w.calls.at(-1)!.args[2]).toEqual({ hash: `#/s/${id}/handoff/acc-tempo` });
+
+    await api.conversations.archive(id);
+    const before = w.calls.length;
+    await expect(api.windows.popOut(id)).rejects.toThrow('An archived session cannot open in a window of its own');
+    await api.conversations.unarchive(id);
+    await api.app.updateSettings({ onboardingComplete: false });
+    await expect(api.windows.popOut(id)).rejects.toThrow('Finish setting up MuxCode first');
+    expect(w.calls.length).toBe(before);
+  });
+
+  it('dock, focus and showMain pass only clean arguments', async () => {
+    await start(true);
+    const api = s.handlersFor('window-main');
+    const id = await session(api);
+    const w = windows!;
+
+    await api.windows.dock(id, { show: 'yes' } as never);
+    await api.windows.dock(id, { show: true });
+    await api.windows.dock(id);
+    expect(w.calls.map((c) => c.args)).toEqual([[id, { show: false }], [id, { show: true }], [id, { show: false }]]);
+    await expect(api.windows.dock('conv-nope')).rejects.toThrow('Unknown session');
+
+    w.calls.length = 0;
+    expect(await api.windows.focus(id, { hash: `#/s/${id}/terminal` })).toBe(true);
+    await api.windows.focus(id, { hash: '#/mission' });
+    await api.windows.focus(id);
+    expect(w.calls.map((c) => c.args)).toEqual([[id, { hash: `#/s/${id}/terminal` }], [id, { hash: `#/s/${id}` }], [id, { hash: `#/s/${id}` }]]);
+
+    w.calls.length = 0;
+    await api.windows.showMain({ hash: '#/settings/computer-control', action: 'missionControl' });
+    await api.windows.showMain();
+    expect(w.calls.map((c) => c.args)).toEqual([[{ hash: '#/settings/computer-control', action: 'missionControl' }], [{}]]);
+    for (const hash of ['settings', '#/a\nb', `#/${'x'.repeat(3000)}`, 7]) {
+      await expect(api.windows.showMain({ hash } as never), String(hash)).rejects.toThrow('Bad route');
+    }
+    await expect(api.windows.showMain({ action: 'formatDisk' } as never)).rejects.toThrow('Unknown menu action');
+    expect(w.calls).toHaveLength(2);
+  });
+
+  it('only the window that holds a session stashes its carry, takes it (once) or takes over its terminals', async () => {
+    await start(true);
+    const main = s.handlersFor('window-main');
+    const id = await session(main);
+    const popped = s.handlersFor('window-7');
+    const w = windows!;
+
+    // In the main window: main is its host, a session window is not.
+    await main.windows.stash(id, carry('from main'));
+    await expect(popped.windows.stash(id, carry('from elsewhere'))).rejects.toThrow('This session is in another window');
+    await expect(popped.windows.takeCarry(id)).rejects.toThrow('This session is in another window');
+    await expect(popped.terminal.adopt(id)).rejects.toThrow('This session is in another window');
+
+    // Out in window-7: the tables turn, and main may no longer take what waits for it.
+    w.hosts.set(id, 'window-7');
+    await expect(main.windows.takeCarry(id)).rejects.toThrow('This session is in another window');
+    await expect(main.terminal.adopt(id)).rejects.toThrow('This session is in another window');
+    await expect(main.windows.stash(id, carry())).rejects.toThrow('This session is in another window');
+    expect(await popped.windows.takeCarry(id)).toEqual(carry('from main'));
+    expect(await popped.windows.takeCarry(id)).toBeNull();
+    expect(await popped.terminal.adopt(id)).toEqual([]);
+
+    // The carry goes through the guard: junk is refused, unknown fields are dropped.
+    await expect(popped.windows.stash(id, { v: 1, draft: '', attachments: 'x' } as never)).rejects.toThrow('Bad session carry');
+    await popped.windows.stash(id, { ...carry(), extra: 1 } as SessionCarry);
+    expect(w.calls.filter((c) => c.method === 'stash').map((c) => c.args)).toEqual([[id, carry('from main')], [id, carry()]]);
+    expect(await main.windows.list()).toEqual({ popped: [id], handover: [id] });
+  });
+
+  it('setEdited names the calling window', async () => {
+    await start(true);
+    await s.handlersFor('window-7').windows.setEdited(true);
+    await s.handlersFor('window-main').windows.setEdited('yes' as never);
+    expect(windows!.calls).toEqual([{ method: 'setEdited', args: ['window-7', true] }, { method: 'setEdited', args: ['window-main', false] }]);
+  });
+});

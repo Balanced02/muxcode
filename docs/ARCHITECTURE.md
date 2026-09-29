@@ -829,6 +829,73 @@ export function describeSchedule(schedule: RoutineSchedule): string;
   a cron as CLI 2.1.273 words it ("Every minute", "Every 30 minutes", "Every hour at :07", "Every 2 hours at :30", "Every day at …",
   "Every Monday at …", "Weekdays at …"; TF 5.11), else "Cron <expression>".
 
+### 2d. Session windows (`src/shared/sessionWindows.ts`, pure)
+
+A session can leave the main window for a macOS window of its own and come back (§4 `windows`, §5.10, DESIGN §6.20). These are the
+types both sides of that move share, the carry's guard, and the routes a session window may show. Nothing here is persisted: the carry
+lives in main's memory only, from the moment one window leaves it until the next one takes it.
+```ts
+export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'agents', 'terminal', 'browser'] as const;   // the router's list (§6), shared so main checks routes against it
+export type SessionTab = (typeof SESSION_TABS)[number];
+export const ROUTE_HASH_MAX_CHARS = 2_048;
+export function sessionRoute(conversationId: string, hash: unknown): string | undefined;   // that session's own route as the router writes it (#/s/<id>, #/s/<id>/<tab>, #/s/<id>/handoff/<acct>); undefined for anything else. The hash's query is ignored
+export function sessionRouteHash(conversationId: string, hash?: unknown): string;          // the same, falling back to #/s/<id> (its chat)
+
+export interface HandoffDraftCarry {            // a handoff in progress (DESIGN §6.3) without regenerating / submit / submitError; the renderer's HandoffDraft extends it
+  toAccountId: string; status: 'idle' | 'loading' | 'ready' | 'error'; error?: string;
+  preview?: HandoffPreview;                    // travels as built, so the window it lands in asks for no new preview
+  mode: HandoffMode; modeTouched: boolean; included: Record<ContextItemKey, boolean>;
+  sections: HandoffSections; sectionsEdited: boolean; generatedBy: 'local' | 'claude'; generatedAt: number; regenerateError?: string;
+  undoSections?: HandoffSections; undoGeneratedBy?: 'local' | 'claude'; undoGeneratedAt?: number;
+  acknowledgeCrossOrg: boolean; contextOpen: boolean;
+}
+export interface CarriedTerminalTab {           // a terminal tab by reference: a pty main holds, or a tab whose open failed
+  ref: { terminalId: string } | { local: { label: string; error?: string } };
+  label?: string; limitDismissed?: boolean;     // the "Switch account" banner the owner dismissed stays dismissed
+}
+export interface SessionCarry {                 // what goes with a session between windows; terminal OUTPUT is not in it (main keeps that)
+  v: 1;
+  hash?: string;                                // the session or handoff route it was on
+  draft: string; attachments: PromptAttachment[];
+  commitMessage?: string;                       // the Git tab's commit message
+  handoff?: HandoffDraftCarry;
+  terminal?: { tabs: CarriedTerminalTab[]; active?: number; split?: number; dockOpen?: boolean };   // active / split index `tabs`
+  browserDockOpen?: boolean;
+  editor?: { openPaths: string[]; active?: string };   // the Files tab's files open WITHOUT unsaved edits (cwd-relative)
+}
+export interface AdoptedTerminal {              // terminal.adopt: a terminal a window takes over
+  terminalId: string; kind: TerminalKind; label?: string; cols: number; rows: number;
+  snapshot: string;                             // main's mirror of the screen, serialised: modes, alternate screen and scrollback, never raw pty bytes
+  offset: number;                               // UTF-16 units of output the snapshot holds; terminal.data with a higher offset comes after it
+  exited?: { exitCode: number | null };         // it ended; this is its last screen
+  limit?: LimitBlock;                           // the TUI's account hit a usage limit (the "Switch account" banner)
+}
+export interface PopOutOptions {                // at: a tear-off, placed under the pointer; near: beside the calling window
+  hash?: string; at?: 'cursor';
+  outside?: true;                               // a drag let go where nothing took it (dragend, dropEffect 'none'): opened only when the pointer is outside the calling window. A drop on the in-window zone does not set it
+  near?: 'self'; carry?: SessionCarry;
+}
+export interface WindowsList { popped: string[]; handover: string[] }                                  // handover: terminals or a carry waiting for a window
+
+export const SESSION_CARRY_MAX_CHARS = 1_048_576;          // the whole carry as JSON text (UTF-16 units)
+export const SESSION_CARRY_DRAFT_MAX_CHARS = 262_144;
+export const SESSION_CARRY_HANDOFF_MAX_CHARS = 524_288;    // a handoff draft, preview included, as JSON text
+export const SESSION_CARRY_ATTACHMENTS_MAX = 32;
+export const SESSION_CARRY_TABS_MAX = 16;
+export const SESSION_CARRY_OPEN_PATHS_MAX = 32;
+export function parseSessionCarry(v: unknown): SessionCarry | null;
+```
+- **`parseSessionCarry` is the carry's one guard.** Main runs it on every carry a window hands over (`windows.popOut`, `windows.stash`),
+  so a renderer cannot park an unbounded or malformed blob in main's memory. It returns a copy with only the known fields: a field this
+  build does not know is dropped, never fatal; a known field of the wrong shape, or any bound exceeded (the whole, the draft, the chips,
+  the tabs, the open files, a handoff draft), rejects the whole carry, because half a draft is worse than none. A carry that JSON cannot
+  hold (a cycle, a BigInt, both of which structured clone carries) is refused too. Each bound is a constant above; paths are at most
+  4,096 characters, labels 256, messages 65,536, account and terminal ids 256. `preview` is kept as it came (main never reads it; the
+  window it goes back to built it), bounded by the handoff's own cap.
+- **`sessionRoute`** is how main keeps a session window on its session: `windows.popOut` and `windows.focus` pass their `hash` through
+  `sessionRouteHash`, so another session's route, an app page or junk opens the session's chat instead. The canonical form is the
+  router's own (`formatRoute`, §6: the chat tab is the bare `#/s/<id>`), and the router takes `SESSION_TABS` from here.
+
 ## 3. Chat items (`src/shared/chat.ts`)
 
 ```ts
@@ -1172,11 +1239,12 @@ export interface MuxApi {
     answer(conversationId: string, tabId: string, promptId: string, answer: BrowserPromptAnswer): Promise<void>;   // a dialog, file chooser or <select> the page opened; a stale id or a kind mismatch is a no-op
     activities(): Promise<BrowserActivity[]>;                                                                  // B9: every session with tabs, a running browser tool or a page waiting for the owner (idle ones are absent); never rejects
   };
-  terminal: {
-    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
+  terminal: {                                                          // terminal 5
+    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string; moved?: true }>;   // moved (additive): the session went to another window while the pty started; that window takes the terminal over and this one drops the tab (§5.9)
     write(terminalId: string, data: string): Promise<void>;
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
+    adopt(conversationId: string): Promise<AdoptedTerminal[]>;        // §2d, §5.9: the session's terminals no window holds, to the window that shows it. Only that window (its host: its own window when it is out, else main) may call it; a second call returns []. `never` remotely
   };
   storage: {                                                           // §5.8c, DESIGN §6.16 — what MuxCode still holds on disk
     archived(): Promise<ArchivedSession[]>;                            // every archived session, newest archivedAt first: the ONLY list one appears in, and so the only way back. The record, its project's name, and one stat per segment transcript — no directory walk
@@ -1202,6 +1270,17 @@ export interface MuxApi {
     revealAuditLog(): Promise<void>;
   };
 
+  windows: {                                                           // §5.10, DESIGN §6.20 (windows 8): session windows — every channel is `never` remotely
+    popOut(conversationId: string, opts?: PopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // a window of its own at `hash` (a route of that session, else its chat); already out: raised, { opened: false, focused: true }. Refused before onboarding, for an unknown or archived session, and without the Electron half ("Not available")
+    dock(conversationId: string, opts?: { show?: boolean }): Promise<void>;          // "Move back to main window": closes its window, which gives the session back; show: main comes forward at it
+    focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session at `hash`; for an explicit act of the owner only (raising a window on another desktop switches to it)
+    showMain(opts?: { hash?: string; action?: MenuAction }): Promise<void>;          // a session window hands an app route (a `#/…` hash, ≤ 2,048 characters, one line) or an app-level menu action to the main window
+    list(): Promise<WindowsList>;                                                    // popped: out in windows of their own; handover: terminals or a carry waiting for a window
+    stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the session's host only; parseSessionCarry first (§2d)
+    takeCarry(conversationId: string): Promise<SessionCarry | null>;                 // the session's host only; read once
+    setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
+  };
+
   remote: {                                                            // §5.20, docs/REMOTE.md — every channel is `never` remotely
     getState(): Promise<RemoteState>;
     setEnabled(on: boolean): Promise<RemoteState>;                     // the master switch: binds or unbinds the listening socket
@@ -1225,10 +1304,10 @@ export type MuxEvent =
   | { type: 'usage.changed'; states: AccountUsageState[] }
   | { type: 'accounts.changed'; accounts: Account[] }
   | { type: 'login.changed'; attempt: LoginAttemptInfo }
-  | { type: 'terminal.data'; terminalId: string; data: string }
+  | { type: 'terminal.data'; terminalId: string; data: string; offset?: number }   // offset (additive): UTF-16 units of the pty's output up to the end of this chunk (§2d AdoptedTerminal.offset); any merge of two chunks keeps the LATER one's
   | { type: 'terminal.exit'; terminalId: string; exitCode: number | null }
   | { type: 'terminal.limit'; terminalId: string; conversationId: string; block: LimitBlock }
-  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string }
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }   // conversationId (additive): a notice about one session, for the window that holds it
   | { type: 'activity.added'; entry: ActivityEntry }
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
@@ -1246,16 +1325,24 @@ export type MuxEvent =
   | { type: 'computer.state'; state: ComputerState }                    // §5.21: the helper, permissions, fuses, the lock holder; desktop only (coalesce.ts drops it)
   | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
   | { type: 'routines.open'; routineId?: string }                      // a routine's notification with no session was clicked: show Routines › Runs, that routine's runs (§5.8b)
-  | { type: 'menu'; action: MenuAction };                                // native application menu item (§5.10)
+  | { type: 'menu'; action: MenuAction }                                 // native application menu item (§5.10)
+  | { type: 'windows.changed'; popped: string[]; handover: string[] }  // session windows (§5.10): WindowsList, after every change
+  | { type: 'window.navigate'; hash: string }                           // to one window only: show this route (its router checks it like any navigation)
+  | { type: 'settings.changed'; settings: AppSettings };                // settings changed in one window: every window applies them
+                                                                         // (all three are desktop only: coalesce.ts drops them before a paired device)
 
 // native application menu (§5.10)
 export type MenuAction =
   | 'settings' | 'newSession' | 'newProject' | 'addProject' | 'closeTab'
   | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl' | 'commandPalette' | 'toggleTheme'
   | 'zoomIn' | 'zoomOut' | 'zoomReset'
-  | 'switchAccount' | 'interruptSession' | 'renameSession';
+  | 'switchAccount' | 'interruptSession' | 'renameSession' | 'toggleSessionWindow';
 export const MENU_ACTIONS: readonly MenuAction[];              // every action; a compile-time check fails if one is missing
-export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>>;   // accelerators the menu owns (⌘, ⌘⇧N ⌘N ⌘W ⌘⇧C ⌘J ⌘O ⌘K ⌘+ ⌘− ⌘0 ⌘⇧A)
+export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>>;   // accelerators the menu draws (⌘, ⌘⇧N ⌘N ⌘W ⌘⇧C ⌘J ⌘O ⌘K ⌘+ ⌘− ⌘0 ⌘⇧A ⌘⇧O)
+// Drawn beside the item and NOT registered (`registerAccelerator: false`): the page owns the key. ⌘⇧O is Open in New Window / Move Back to
+// Main Window everywhere except the Files tab's code editor, where it stays Monaco's Go to Symbol; a registered accelerator fires before the
+// page sees the key. So the renderer's registry never lists these in MENU_OWNED_SHORTCUTS (a test holds it).
+export const MENU_DISPLAY_ONLY: ReadonlySet<MenuAction>;       // { 'toggleSessionWindow' }
 // A second accelerator for the same action needs a second (hidden) menu item, because Electron's `Plus` token is the *shifted* `=`
 // key: `CmdOrCtrl+Plus` alone would miss a plain ⌘=, which is how most people press "zoom in". The numpad keys are separate physical
 // keys again. zoomIn ⌘= ⌘numadd · zoomOut ⌘numsub · zoomReset ⌘0 on the numpad (§5.10 builds the companion items).
@@ -1275,7 +1362,10 @@ The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a met
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
 (`MuxLocalKey`) needs preload code. Channel counts, pinned by `tests/unit/contracts.test.ts` (which fails before this line can drift again):
 app 7, setup 3, accounts 14, usage 3, projects 8, conversations 40, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
-terminal 4, storage 3, remote 7, computer 15. (`conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21, which then
+terminal 5, storage 3, remote 7, computer 15, windows 8 — 159 channels. (The `windows` group and `terminal.adopt` are the session windows,
+§2d, §5.10; with them came three events, `windows.changed`, `window.navigate` and `settings.changed`, three additive fields,
+`notice.conversationId`, `terminal.data.offset` and `terminal.open`'s `moved`, and one menu action, `toggleSessionWindow`, 32 event types and
+18 actions in all. `conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21, which then
 gained `installHelper`/`removeHelper` when the helper moved out of MuxCode.app into ~/Applications. `conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`,
 §5.8, `listModels`, §5.5/§5.8, `watchAgents`/`unwatchAgents`, §5.8e, and `saveAttachment`, §5.12b. `browser` gained `watch`/`unwatch`
 and then the in-app browser's `setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`
@@ -1289,7 +1379,19 @@ renderer got from a `Project` or `Conversation`; main rejects `files.*` paths th
 **Menu events.** `menu` is the only event not produced by a service: main sends one per click or accelerator of a native menu item to the
 focused window (queued until a re-created window has loaded). The renderer runs it through the same path as the keyboard shortcut
 (§6.1 `lib/menuActions.ts`), and with the Electron bridge its keydown registry lets the `MENU_ACCELERATORS` combos pass to the menu, so a
-shortcut never runs twice.
+shortcut never runs twice — except the `MENU_DISPLAY_ONLY` ones, which the menu only draws and the page handles.
+
+**Session windows (the `windows` group, `terminal.adopt`).** The handlers check what needs no Electron and hand the rest to
+`ElectronBindings.windows` (§5.10), which only `index.ts` implements: the session exists (else "Unknown session: <id>"), onboarding is
+complete ("Finish setting up MuxCode first"), the session is not archived, a `hash` is a route of that session (`sessionRouteHash`, §2d:
+anything else opens its chat), `showMain`'s hash is an app route (`#/…`, one line, ≤ 2,048 characters: else "Bad route") and its action a
+`MenuAction` ("Unknown menu action"), `at`, `outside` and `near` are exactly `'cursor'`, `true` and `'self'` (anything else is dropped), and every carry passes
+`parseSessionCarry` ("Bad session carry"). **Only the session's host** — its own window when it is out, else the main window
+(`WindowsBinding.hostOwner`) — may `stash` a carry, `takeCarry` it or `terminal.adopt` its terminals ("This session is in another
+window"), so no window can take another's terminals, even while that one reloads. Without the binding (a headless graph: the integration
+tests, the preview mock) `popOut`, `dock`, `focus`, `showMain`, `stash` and `setEdited` reject with "Not available", `list` answers
+`{ popped: [], handover: [] }`, `takeCarry` null, and `terminal.adopt` []. No window parks a terminal yet, so `adopt` always returns [] to
+its host. Every channel of the group, and `terminal:adopt`, is `never` for a phone (REMOTE.md §1.4).
 
 **cwd guard (defence in depth):** the IPC glue rejects `git.*` and `files.*` calls whose `cwd` is not exactly a known `Project.path`
 or `Conversation.cwd` (archived included), so a compromised renderer cannot read or commit anywhere on disk. `git.diff`/`git.commit`
@@ -3240,7 +3342,18 @@ export interface ElectronBindings { appVersion: string; platform: string; openEx
   readClipboard(): Promise<{ text: string; html: string }>;
   writeClipboard(c: { text: string; html?: string }): Promise<void>;
   pickFiles(o: { multiple: boolean }): Promise<string[] | null>;   // a page's file chooser: showOpenDialog as a sheet on the focused window ('openFile', + 'multiSelections'); cancel → null
-  displayScale(): number }                                          // max screen.getAllDisplays() scaleFactor, rounded, clamped [1, 2]: the headless Chrome's --force-device-scale-factor (TF 5.14)
+  displayScale(): number;                                           // max screen.getAllDisplays() scaleFactor, rounded, clamped [1, 2]: the headless Chrome's --force-device-scale-factor (TF 5.14)
+  windows?: WindowsBinding }                                        // session windows (§4 `windows`): only index.ts has one; absent, the acts refuse "Not available"
+export interface WindowsBinding {                                   // `owner`: the calling window's owner key (HandlerScope.owner). The handlers check the session, the arguments and the caller first (§4)
+  popOut(owner: string, conversationId: string, o: { hash: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionCarry }): Promise<{ opened: boolean; focused?: boolean }>;   // outside: { opened: false } unless the pointer is outside owner's window
+  dock(conversationId: string, o: { show: boolean }): Promise<void>;
+  focus(conversationId: string, o: { hash: string }): Promise<boolean>;
+  showMain(o: { hash?: string; action?: MenuAction }): Promise<void>;
+  list(): WindowsList;
+  stash(conversationId: string, carry: SessionCarry): void;
+  takeCarry(conversationId: string): SessionCarry | null;           // once
+  setEdited(owner: string, edited: boolean): void;
+  hostOwner(conversationId: string): string | null }                // the window that holds the session: its own, else main; null when neither exists
 export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
@@ -3278,7 +3391,7 @@ export function assertExternalUrl(url: unknown): string; export function assertA
 
 // git/gitBinary.ts, menu.ts, windowState.ts, claude/keychain.ts (additive)
 export async function resolveGitBinary(pathValue: string | undefined, deps?: GitBinaryDeps): Promise<{ path: string; notice?: string }>;
-export function buildAppMenuTemplate(o: { appName: string; dev: boolean; send(action: MenuAction): void; openExternal(url: string): void }): MenuItemConstructorOptions[];
+export function buildAppMenuTemplate(o: { appName: string; dev: boolean; send(action: MenuAction): void; openExternal(url: string): void; sessionWindows?: boolean }): MenuItemConstructorOptions[];
 export function restoreBounds(saved: Rect | undefined, workAreas: Rect[]): Partial<Rect> & { width: number; height: number };
 export function createJsonFileKeychain(file: string): KeychainProbe;   // { items: [{ service, account }] }, re-read per call (test seam)
 ```
@@ -3513,10 +3626,13 @@ walks `IPC_CHANNELS`):
 Window ⌘⇧W (role)) · **Edit** (roles: undo, redo, cut, copy, paste, pasteAndMatchStyle,
 delete, selectAll; text inputs need them) · **View** (Toggle Sidebar, Toggle Right Panel ⌘⇧C, Toggle Terminal ⌘J, Mission Control ⌘O,
 Command Palette… ⌘K, Toggle Theme, Zoom In ⌘+, Zoom Out ⌘−, Actual Size ⌘0, then one hidden companion item per alternate accelerator;
-dev only: Reload, Force Reload, Toggle Developer Tools; Enter Full Screen) · **Session** (Switch
+dev only: Reload, Force Reload, Toggle Developer Tools; Enter Full Screen) · **Session** (Open in New Window ⌘⇧O, Switch
 Account… ⌘⇧A, Interrupt, Rename…) · **Window** (role) · **Help** (Claude Code Documentation). Items that are app actions send one `menu`
 event (§4); the accelerators are `MENU_ACCELERATORS`, and every item carries its action as its `id`, which is how the zoom items are
-greyed at the ends of the ladder. `MENU_ALT_ACCELERATORS` adds the companion items (`label: ''`, `visible: false`,
+greyed at the ends of the ladder. **Open in New Window** (`toggleSessionWindow`) draws ⌘⇧O with `registerAccelerator: false`
+(`MENU_DISPLAY_ONLY`, §4): the page owns the key, so the Files editor keeps Go to Symbol. It is greyed unless
+`buildAppMenuTemplate({ sessionWindows: true })`, which says main can open session windows; `index.ts` does not pass it yet, and the
+renderer does nothing with the action yet. `MENU_ALT_ACCELERATORS` adds the companion items (`label: ''`, `visible: false`,
 `acceleratorWorksWhenHidden: true`, same `click`): a menu item holds exactly one accelerator, so ⌘= and the numpad keys need their own.
 
 **UI scale** (`index.ts`, `uiScale.ts`): main owns it. `AppSettings.uiScale` is applied as the window's **Chromium page-zoom factor**
@@ -6896,7 +7012,10 @@ settings load (R3).
 Mock ownership (`src/renderer/src/mock/`, composed by `mockMux.ts` over `context.ts` + `data.ts`, all renderer-foundation; `createMockMux` wraps every group method so it always returns a promise, like `ipcRenderer.invoke`, and a synchronous throw in a slice becomes a rejection): `setupMock.ts`
 (setup.*, login, shell aliases) renderer-onboarding · `sessionMock.ts` (conversations.* except handoff, files.*) renderer-session ·
 `gitMock.ts` + `terminalMock.ts` renderer-panels · `handoffMock.ts` (previewSwitch, handoffPreview, regenerateHandoffSummary, continueOn,
-usage.rankFor) renderer-switching.
+usage.rankFor) renderer-switching · `windowsMock.ts` (windows.*: main's bookkeeping of which sessions are out and which carry waits, with
+`windows.changed`; in a plain browser `popOut` opens `?popout=<id>&mock=<scenario>#/s/<id>` in a tab of its own through
+`MockMuxOptions.openWindow`, which `lib/api.ts` passes only without the Electron bridge — a separate mock world, enough to see a session
+window's layout). `terminal.adopt` answers [] there: no mock window ever leaves a terminal for another.
 
 ---
 

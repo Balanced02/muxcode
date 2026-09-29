@@ -7,6 +7,7 @@
 //   handoffMock.ts  previewSwitch/handoffPreview/regenerate/continueOn, usage.rankFor (renderer-switching)
 //   remoteMock.ts   remote.*                                       (renderer-settings)
 //   computerMock.ts computer.*, conversations.setComputer, computer card answers (`?computer=<variant>`)
+//   windowsMock.ts  windows.* (session windows: the bookkeeping, and a tab of its own in a plain browser)
 //   mockMux.ts      app.*, accounts list/update/refresh/forget/default/mcp, usage.getAll/refresh, projects.*, activity.*, events
 // Scenarios (`?mock=` in the URL, see lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running | plan | inbox
 // (Mission Control's inbox story, inboxScenario.ts).
@@ -27,6 +28,7 @@ import { createBrowserMock } from './browserMock';
 import { createRemoteMock } from './remoteMock';
 import { createStorageMock } from './storageMock';
 import { createComputerMock } from './computerMock';
+import { createWindowsMock } from './windowsMock';
 
 export type { MockMuxOptions } from './context';
 export {
@@ -197,6 +199,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
     storage: createStorageMock(ctx),
     remote: createRemoteMock(ctx),
     computer: computerMock.computer,
+    windows: createWindowsMock(ctx),
 
     onEvent: (cb) => ctx.addListener(cb),
     pathForFile: (file) => (file as File & { path?: string }).path ?? '',

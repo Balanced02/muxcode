@@ -1,16 +1,18 @@
 // Native application menu template (ARCHITECTURE §5.10): structure, owned accelerators, Edit roles, dev-only items.
 import type { MenuItemConstructorOptions } from 'electron';
 import { describe, expect, it } from 'vitest';
-import { MENU_ACCELERATORS, MENU_ACTIONS, MENU_ALT_ACCELERATORS, type MenuAction } from '@shared/ipc';
+import { MENU_ACCELERATORS, MENU_ACTIONS, MENU_ALT_ACCELERATORS, MENU_DISPLAY_ONLY, type MenuAction } from '@shared/ipc';
 import { buildAppMenuTemplate, HELP_URL } from '../../../src/main/menu';
 
 type Item = MenuItemConstructorOptions;
 const submenu = (item: Item | undefined) => (item?.submenu ?? []) as Item[];
 
-function build(dev = false) {
+function build(dev = false, sessionWindows?: boolean) {
   const sent: MenuAction[] = [];
   const opened: string[] = [];
-  const template = buildAppMenuTemplate({ appName: 'MuxCode', dev, send: (a) => sent.push(a), openExternal: (u) => opened.push(u) });
+  const template = buildAppMenuTemplate({
+    appName: 'MuxCode', dev, send: (a) => sent.push(a), openExternal: (u) => opened.push(u), ...(sessionWindows !== undefined ? { sessionWindows } : {}),
+  });
   const top = (label: string) => template.find((t) => t.label === label || t.role === label);
   const click = (item: Item) => (item.click as unknown as () => void)();
   return { template, top, sent, opened, click };
@@ -63,8 +65,28 @@ describe('application menu', () => {
       ['Zoom In', 'CmdOrCtrl+Plus'], ['Zoom Out', 'CmdOrCtrl+-'], ['Actual Size', 'CmdOrCtrl+0'],
     ]);
     expect(submenu(top('Session')).filter((i) => i.label).map((i) => [i.label, i.accelerator])).toEqual([
-      ['Switch Account…', 'CmdOrCtrl+Shift+A'], ['Interrupt', undefined], ['Rename…', undefined],
+      ['Open in New Window', 'CmdOrCtrl+Shift+O'], ['Switch Account…', 'CmdOrCtrl+Shift+A'], ['Interrupt', undefined], ['Rename…', undefined],
     ]);
+  });
+
+  it('⌘⇧O is drawn beside Open in New Window and never registered, so the Files editor keeps Go to Symbol (§5.10)', () => {
+    const { template } = build();
+    const all: Item[] = [];
+    const walk = (items: Item[]) => items.forEach((i) => { all.push(i); walk(submenu(i)); });
+    walk(template);
+    expect([...MENU_DISPLAY_ONLY]).toEqual(['toggleSessionWindow']);
+    const open = all.find((i) => i.id === 'toggleSessionWindow')!;
+    expect(open.accelerator).toBe('CmdOrCtrl+Shift+O');
+    expect(open.registerAccelerator).toBe(false);
+    // Every other accelerator is the menu's own, registered as before.
+    expect(all.filter((i) => i.accelerator && i.id !== 'toggleSessionWindow').every((i) => i.registerAccelerator === undefined)).toBe(true);
+  });
+
+  it('Open in New Window is greyed until main can open session windows', () => {
+    const item = (sessionWindows?: boolean) => submenu(build(false, sessionWindows).top('Session')).find((i) => i.id === 'toggleSessionWindow')!;
+    expect(item().enabled).toBe(false);
+    expect(item(false).enabled).toBe(false);
+    expect(item(true).enabled).toBe(true);
   });
 
   it('alternate zoom accelerators ride on hidden companion items and send the same action', () => {

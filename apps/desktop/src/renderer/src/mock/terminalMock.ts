@@ -153,5 +153,10 @@ export function createTerminalMock(ctx: MockContext): MuxApi['terminal'] {
       if (terminals.delete(terminalId)) ctx.emit({ type: 'terminal.exit', terminalId, exitCode: null });
       return ctx.reply(undefined);
     },
+    // Every mock window is its own world (windowsMock.ts): no terminal is ever left for another one to take over.
+    adopt: (conversationId) => {
+      ctx.findConversation(conversationId);
+      return ctx.reply([]);
+    },
   };
 }

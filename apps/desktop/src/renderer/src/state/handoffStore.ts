@@ -7,6 +7,7 @@ import type {
   Account, AccountUsageState, AppSettings, ContextItemKey, HandoffMode, HandoffPackage, HandoffPreview, HandoffSections, Project,
 } from '@shared/models';
 import type { ContinueOnOptions } from '@shared/ipc';
+import type { HandoffDraftCarry } from '@shared/sessionWindows';
 import { accountAvailability } from '@shared/accounts';
 import { api, errorMessage } from '../lib/api';
 import { useAccountsStore } from './accountsStore';
@@ -45,28 +46,14 @@ export function sectionInclusion(key: SectionKey, included: Readonly<Record<Cont
 
 export type SubmitPhase = 'idle' | 'submitting' | 'done' | 'error';
 
-export interface HandoffDraft {
+/**
+ * The draft is HandoffDraftCarry (@shared/sessionWindows: what goes with the session to another window) plus what only means something
+ * while it runs here: the session, a regenerate in flight, and the submit.
+ */
+export interface HandoffDraft extends HandoffDraftCarry {
   conversationId: string;
-  toAccountId: string;
   status: LoadStatus;
-  error?: string;
-  preview?: HandoffPreview;
-  mode: HandoffMode;
-  /** The user picked a mode; a reloaded preview no longer moves the selection to its recommendation. */
-  modeTouched: boolean;
-  included: Record<ContextItemKey, boolean>;
-  sections: HandoffSections;
-  sectionsEdited: boolean;
-  generatedBy: HandoffPackage['generatedBy'];
-  generatedAt: number;
   regenerating: boolean;
-  regenerateError?: string;
-  /** Sections before the last regenerate (Undo), with where they came from. */
-  undoSections?: HandoffSections;
-  undoGeneratedBy?: HandoffPackage['generatedBy'];
-  undoGeneratedAt?: number;
-  acknowledgeCrossOrg: boolean;
-  contextOpen: boolean;
   submit: SubmitPhase;
   submitError?: string;
 }

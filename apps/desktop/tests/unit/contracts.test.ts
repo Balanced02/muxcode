@@ -49,6 +49,7 @@ import type * as SharedAccounts from '@shared/accounts';
 import type * as SharedRoutines from '@shared/routines';
 import type * as SharedPrompts from '@shared/promptHistory';
 import type * as SharedBrowser from '@shared/browser';
+import type * as SessionWindows from '@shared/sessionWindows';
 import type { Routine, RoutineInput, RoutineRun, RoutineSchedule, RoutineView } from '@shared/routines';
 import type * as Tasks from '@shared/transcript/tasks';
 import type * as Mission from '@shared/transcript/mission';
@@ -263,7 +264,8 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 40, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 4, storage: 3, remote: 7, computer: 15 });
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 40, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 7, computer: 15, windows: 8 });
+    expect(IPC_CHANNELS).toHaveLength(159);
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -459,7 +461,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<SharedRoutines.DueDecision>().toEqualTypeOf<
       { kind: 'wait' } | { kind: 'run'; slot: number; trigger: 'schedule' | 'catchup' } | { kind: 'drop'; slot: number }>();
     expectTypeOf<TerminalOpenOptions>().toEqualTypeOf<{ cols: number; rows: number; kind?: 'shell' | 'claude' }>();
-    expectTypeOf<MuxApi['terminal']['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string }>>();
+    expectTypeOf<MuxApi['terminal']['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string; moved?: true }>>();
     expectTypeOf<Extract<MuxEvent, { type: 'activity.added' }>>().toEqualTypeOf<{ type: 'activity.added'; entry: ActivityEntry }>();
     expectTypeOf<Extract<MuxEvent, { type: 'git.changed' }>>().toEqualTypeOf<{ type: 'git.changed'; cwd: string }>();
     expectTypeOf<Extract<MuxEvent, { type: 'summaries.changed' }>>().toEqualTypeOf<{ type: 'summaries.changed'; summaries: SessionSummary[] }>();
@@ -468,7 +470,38 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<Extract<MuxEvent, { type: 'menu' }>>().toEqualTypeOf<{ type: 'menu'; action: MenuAction }>();
     expectTypeOf<MenuAction>().toEqualTypeOf<
       'settings' | 'newSession' | 'newProject' | 'addProject' | 'closeTab' | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl'
-      | 'commandPalette' | 'toggleTheme' | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'switchAccount' | 'interruptSession' | 'renameSession'>();
+      | 'commandPalette' | 'toggleTheme' | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'switchAccount' | 'interruptSession' | 'renameSession'
+      | 'toggleSessionWindow'>();
+  });
+
+  it('session windows: the windows group, terminal.adopt, three events, the additive fields (§4, §2)', () => {
+    type W = MuxApi['windows'];
+    expectTypeOf<W['popOut']>().toEqualTypeOf<(conversationId: string, opts?: SessionWindows.PopOutOptions) => Promise<{ opened: boolean; focused?: boolean }>>();
+    expectTypeOf<SessionWindows.PopOutOptions>().toEqualTypeOf<{ hash?: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionWindows.SessionCarry }>();
+    expectTypeOf<W['dock']>().toEqualTypeOf<(conversationId: string, opts?: { show?: boolean }) => Promise<void>>();
+    expectTypeOf<W['focus']>().toEqualTypeOf<(conversationId: string, opts?: { hash?: string }) => Promise<boolean>>();
+    expectTypeOf<W['showMain']>().toEqualTypeOf<(opts?: { hash?: string; action?: MenuAction }) => Promise<void>>();
+    expectTypeOf<W['list']>().toEqualTypeOf<() => Promise<{ popped: string[]; handover: string[] }>>();
+    expectTypeOf<W['stash']>().toEqualTypeOf<(conversationId: string, carry: SessionWindows.SessionCarry) => Promise<void>>();
+    expectTypeOf<W['takeCarry']>().toEqualTypeOf<(conversationId: string) => Promise<SessionWindows.SessionCarry | null>>();
+    expectTypeOf<W['setEdited']>().toEqualTypeOf<(edited: boolean) => Promise<void>>();
+    expectTypeOf<MuxApi['terminal']['adopt']>().toEqualTypeOf<(conversationId: string) => Promise<SessionWindows.AdoptedTerminal[]>>();
+    expectTypeOf<SessionWindows.AdoptedTerminal>().toEqualTypeOf<{
+      terminalId: string; kind: 'shell' | 'claude'; label?: string; cols: number; rows: number; snapshot: string; offset: number;
+      exited?: { exitCode: number | null }; limit?: LimitBlock }>();
+    expectTypeOf<SessionWindows.SessionCarry>().toEqualTypeOf<{
+      v: 1; hash?: string; draft: string; attachments: { path: string; kind: 'file' | 'image' }[]; commitMessage?: string;
+      handoff?: SessionWindows.HandoffDraftCarry;
+      terminal?: { tabs: SessionWindows.CarriedTerminalTab[]; active?: number; split?: number; dockOpen?: boolean };
+      browserDockOpen?: boolean; editor?: { openPaths: string[]; active?: string } }>();
+    expectTypeOf<SessionWindows.CarriedTerminalTab>().toEqualTypeOf<{
+      ref: { terminalId: string } | { local: { label: string; error?: string } }; label?: string; limitDismissed?: boolean }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'windows.changed' }>>().toEqualTypeOf<{ type: 'windows.changed'; popped: string[]; handover: string[] }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'window.navigate' }>>().toEqualTypeOf<{ type: 'window.navigate'; hash: string }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'settings.changed' }>>().toEqualTypeOf<{ type: 'settings.changed'; settings: AppSettings }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'notice' }>>().toEqualTypeOf<
+      { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'terminal.data' }>>().toEqualTypeOf<{ type: 'terminal.data'; terminalId: string; data: string; offset?: number }>();
   });
 });
 

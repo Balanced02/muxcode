@@ -12,7 +12,7 @@ describe('shared contracts', () => {
     expect(EVENT_CHANNEL).toBe('mux:event');
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     for (const channel of IPC_CHANNELS) {
-      expect(channel).toMatch(/^(app|setup|accounts|usage|projects|conversations|git|files|activity|routines|prompts|browser|terminal|storage|remote|computer):[A-Za-z]+$/);
+      expect(channel).toMatch(/^(app|setup|accounts|usage|projects|conversations|git|files|activity|routines|prompts|browser|terminal|storage|remote|computer|windows):[A-Za-z]+$/);
     }
     expect(splitChannel('accounts:beginLogin')).toEqual({ group: 'accounts', method: 'beginLogin' });
     expect(IPC_CHANNELS).toContain('conversations:continueOn');

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Native menu → renderer (lib/menuActions.ts) and the keydown registry skipping the combos the menu owns (lib/shortcuts.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MENU_ACCELERATORS, MENU_ACTIONS, type MenuAction, type MuxEvent } from '@shared/ipc';
+import { MENU_ACCELERATORS, MENU_ACTIONS, MENU_DISPLAY_ONLY, type MenuAction, type MuxEvent } from '@shared/ipc';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { connectMenuActions, MENU_SHORTCUT, runMenuAction } from '../../../../src/renderer/src/lib/menuActions';
 import { parseHash } from '../../../../src/renderer/src/lib/router';
@@ -27,9 +27,16 @@ afterEach(() => {
 
 describe('menu-owned shortcuts', () => {
   it('the registry skips exactly the combos the native menu has accelerators for', () => {
-    const owned = new Set(Object.keys(MENU_ACCELERATORS).map((a) => MENU_SHORTCUT[a as MenuAction]).filter(Boolean));   // closeTab is the menu's own
+    // closeTab is the menu's own; a display-only accelerator (⌘⇧O) is drawn by the menu but the page keeps the key (MENU_DISPLAY_ONLY).
+    const registered = Object.keys(MENU_ACCELERATORS).filter((a) => !MENU_DISPLAY_ONLY.has(a as MenuAction));
+    const owned = new Set(registered.map((a) => MENU_SHORTCUT[a as MenuAction]).filter(Boolean));
     expect(owned).toEqual(MENU_OWNED_SHORTCUTS);
     expect(Object.keys(MENU_SHORTCUT).every((a) => (MENU_ACTIONS as readonly string[]).includes(a))).toBe(true);
+    expect([...MENU_DISPLAY_ONLY].every((a) => MENU_ACCELERATORS[a] !== undefined)).toBe(true);
+    for (const a of MENU_DISPLAY_ONLY) {
+      const shortcut = MENU_SHORTCUT[a];
+      if (shortcut) expect(MENU_OWNED_SHORTCUTS.has(shortcut), a).toBe(false);
+    }
   });
 
   it('with the native menu a menu-owned combo passes through once (the menu runs it); repeats are swallowed', () => {

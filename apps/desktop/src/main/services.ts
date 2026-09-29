@@ -7,11 +7,12 @@ import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { MuxEvent, MuxHandlers } from '@shared/ipc';
+import type { MenuAction, MuxEvent, MuxHandlers } from '@shared/ipc';
 import type { ActivityEntry, AppSettings, BinaryInfo } from '@shared/models';
 import type { Routine } from '@shared/routines';
 import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import type { FuseState } from '@shared/computer';
+import type { SessionCarry, WindowsList } from '@shared/sessionWindows';
 import { AccountService, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
@@ -92,6 +93,36 @@ export interface ElectronBindings {
   pickFiles(o: { multiple: boolean }): Promise<string[] | null>;
   /** The largest display's scale factor, rounded and clamped to [1, 2]: the headless Chrome renders at it (TF 5.14). */
   displayScale(): number;
+  /**
+   * Session windows (§5.10): the part only index.ts can do — the BrowserWindows, where they open, which one holds a session, and the
+   * carry held in its memory. Absent in a headless graph (tests, the preview mock): the `windows` handlers then refuse the acts ("Not
+   * available"), and `list` and `takeCarry` answer that nothing is out and nothing waits. The handlers check the arguments, the session
+   * and the caller before they call it.
+   */
+  windows?: WindowsBinding;
+}
+
+/** ElectronBindings.windows. `owner` is the calling window's owner key (its webContents id, as HandlerScope.owner). */
+export interface WindowsBinding {
+  /**
+   * Opens the session in a window of its own, or raises the one it is in ({ opened: false, focused: true }). `hash` is a route of it.
+   * `outside`: a drag let go where nothing took it; open only when the pointer is outside `owner`'s window (else { opened: false }).
+   */
+  popOut(owner: string, conversationId: string, o: { hash: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionCarry }): Promise<{ opened: boolean; focused?: boolean }>;
+  /** Closes the session's window, which gives the session back to the main window; `show` then brings main forward at it. */
+  dock(conversationId: string, o: { show: boolean }): Promise<void>;
+  /** Raises the window that holds the session at `hash` (an explicit act of the owner only). False when no window could show it. */
+  focus(conversationId: string, o: { hash: string }): Promise<boolean>;
+  /** Shows the main window (re-created when closed) at an app route, or runs an app-level menu action there. */
+  showMain(o: { hash?: string; action?: MenuAction }): Promise<void>;
+  list(): WindowsList;
+  stash(conversationId: string, carry: SessionCarry): void;
+  /** The carry waiting for the session, once; null when none. */
+  takeCarry(conversationId: string): SessionCarry | null;
+  /** The owner's window shows unsaved edits in its close button. */
+  setEdited(owner: string, edited: boolean): void;
+  /** The owner key of the window that holds the session: its own window, else the main window; null when neither exists. */
+  hostOwner(conversationId: string): string | null;
 }
 
 export interface CreateServicesOptions {

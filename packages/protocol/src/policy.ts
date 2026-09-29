@@ -73,6 +73,9 @@ const NEVER = {
   // and looked at only at the Mac.
   computerSetup: 'Computer control is set up and changed only at your Mac.',
   computerPixels: "Pictures of your Mac's screen never go to the phone.",
+  // Session windows (ARCHITECTURE §5.10): a phone never opens, raises, moves or closes a window on the Mac, and never takes over the
+  // terminals a window left; `terminal:adopt` hands them to a window, and a phone's own terminals are never parked for one.
+  desktopWindows: 'Windows are arranged at your Mac: a phone never opens or moves them.',
 } as const;
 
 /**
@@ -254,6 +257,8 @@ export const REMOTE_POLICY = {
   'terminal:write': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
   'terminal:resize': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
   'terminal:close': { mode: 'cap', cap: 'shell', guard: 'terminalOwned' },
+  // Taking over the terminals a closed session window left (ARCHITECTURE §5.9): a window's act. A phone opens its own shells.
+  'terminal:adopt': { mode: 'never', reason: NEVER.desktopWindows },
 
   // ---- storage -------------------------------------------------------------------------------------------------------------------
   // A record read no wider than `projects:summaries`, and the pair of `conversations:unarchive`: a phone that can archive a session
@@ -283,6 +288,18 @@ export const REMOTE_POLICY = {
   'computer:auditLog': { mode: 'never', reason: NEVER.computerSetup },
   'computer:revealAuditLog': { mode: 'never', reason: NEVER.computerSetup },
   'computer:testCapture': { mode: 'never', reason: NEVER.computerPixels },
+
+  // ---- windows -----------------------------------------------------------------------------------------------------------------
+  // Session windows (ARCHITECTURE §5.10): which window holds a session, where it opens, what it carries. All of it is the Mac's own
+  // screen, and a phone reads and prompts a session the same way whichever window shows it.
+  'windows:popOut': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:dock': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:focus': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:showMain': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:list': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:stash': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:takeCarry': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:setEdited': { mode: 'never', reason: NEVER.desktopWindows },
 
   // ---- remote ------------------------------------------------------------------------------------------------------------------
   // The whole group, at any capability. A device that could reach any of these could pair a second device or arm its own `shell`

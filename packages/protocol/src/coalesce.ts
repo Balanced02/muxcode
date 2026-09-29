@@ -49,7 +49,9 @@ function subscribed(sub: Subscription, conversationId: string): boolean {
  *
  * Four events are dropped for every device, always: `menu` (a native menu click means nothing remotely), `session.open` and
  * `routines.open` (a notification clicked on the Mac is the Mac's own navigation — the phone shows what its owner is holding) and
- * `login.changed` (it carries a sign-in URL a phone may never act on — sign-in is `never` in the policy).
+ * `login.changed` (it carries a sign-in URL a phone may never act on — sign-in is `never` in the policy). So are the session windows'
+ * three (ARCHITECTURE §5.10): `windows.changed` and `window.navigate` are the Mac's own window arrangement, and `settings.changed` is
+ * how one Mac window tells the others; a phone reads settings with `app:getInfo`.
  */
 export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefined {
   const low = sub.lowData === true;
@@ -58,6 +60,9 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
     case 'session.open':
     case 'routines.open':
     case 'login.changed':
+    case 'windows.changed':
+    case 'window.navigate':
+    case 'settings.changed':
       return undefined;
     // The listener's own state — which devices are paired, what they may do, whether a pairing window is open. The whole `remote`
     // group is `never` in the policy, so a phone can neither read nor change any of it (REMOTE.md §1.4).
@@ -275,7 +280,11 @@ export class EventCoalescer {
     if (e.type === 'terminal.data') {
       const pending = this.keyed.get(key);
       if (pending && pending.type === 'terminal.data') {
-        this.keyed.set(key, { ...pending, data: pending.data + e.data });
+        // The merged chunk ends where the later one does, so it carries the later offset (ARCHITECTURE §4 `terminal.data`): a reader
+        // that skips what a snapshot already holds must never skip bytes this frame adds.
+        const { offset: _first, ...rest } = pending;
+        void _first;
+        this.keyed.set(key, { ...rest, data: pending.data + e.data, ...(e.offset !== undefined ? { offset: e.offset } : {}) });
         return;
       }
     }

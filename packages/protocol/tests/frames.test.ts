@@ -145,6 +145,11 @@ describe('lanes and limits', () => {
     expect(new Set(MUX_EVENT_TYPES).size).toBe(MUX_EVENT_TYPES.length);
   });
 
+  it("lists the session windows' events (the coalescer drops them all before the socket)", () => {
+    for (const t of ['windows.changed', 'window.navigate', 'settings.changed'] as const) expect(MUX_EVENT_TYPES, t).toContain(t);
+    expect(MUX_EVENT_TYPES).toHaveLength(32);
+  });
+
   it("lists the in-app browser's events (the coalescer drops them all before the socket)", () => {
     for (const t of ['browser.view', 'browser.frame', 'browser.cursor', 'browser.favicon', 'browser.activity'] as const) {
       expect(MUX_EVENT_TYPES, t).toContain(t);

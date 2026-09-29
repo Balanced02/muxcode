@@ -30,6 +30,18 @@ describe('filterEvent', () => {
     expect(filterEvent({ type: 'login.changed', attempt: { attemptId: 'a1', configDir: '/Users/alex/.claude-tempo', state: 'awaiting_browser', url: 'https://claude.ai/x' } }, sub)).toBeUndefined();
   });
 
+  it("keeps the session windows' arrangement and one window's word to the others on the Mac (ARCHITECTURE §5.10)", () => {
+    const events: MuxEvent[] = [
+      { type: 'windows.changed', popped: ['conv-1'], handover: [] },
+      { type: 'window.navigate', hash: '#/s/conv-1/git' },
+      { type: 'settings.changed', settings: {} as Extract<MuxEvent, { type: 'settings.changed' }>['settings'] },
+    ];
+    for (const e of events) {
+      expect(filterEvent(e, sub), e.type).toBeUndefined();
+      expect(filterEvent(e, { ...sub, lowData: true }), e.type).toBeUndefined();
+    }
+  });
+
   it('keeps computer control\'s helper, permissions and lock on the Mac (ARCHITECTURE §5.21)', () => {
     const e: MuxEvent = {
       type: 'computer.state',
@@ -179,6 +191,23 @@ describe('EventCoalescer', () => {
       { type: 'terminal.data', terminalId: 'term-mine', data: 'ls -la\r\n' },
       { type: 'terminal.data', terminalId: 'term-other', data: 'htop' },
     ]);
+  });
+
+  it('a merged terminal chunk carries the later offset: it ends where the later chunk ends (ARCHITECTURE §4)', () => {
+    const c = new EventCoalescer();
+    c.add({ type: 'terminal.data', terminalId: 'term-mine', data: 'ls', offset: 102 });
+    c.add({ type: 'terminal.data', terminalId: 'term-mine', data: ' -la\r\n', offset: 108 });
+    c.add({ type: 'terminal.data', terminalId: 'term-other', data: 'htop', offset: 4 });
+    expect(c.flush()).toEqual([
+      { type: 'terminal.data', terminalId: 'term-mine', data: 'ls -la\r\n', offset: 108 },
+      { type: 'terminal.data', terminalId: 'term-other', data: 'htop', offset: 4 },
+    ]);
+    // A chunk with no offset never passes off the earlier chunk's as its own end.
+    c.add({ type: 'terminal.data', terminalId: 'term-mine', data: 'a', offset: 1 });
+    c.add({ type: 'terminal.data', terminalId: 'term-mine', data: 'b' });
+    const [merged] = c.flush();
+    expect(merged).toEqual({ type: 'terminal.data', terminalId: 'term-mine', data: 'ab' });
+    expect(merged && 'offset' in merged).toBe(false);
   });
 
   it('never merges a notice or an activity entry away', () => {

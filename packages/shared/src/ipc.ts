@@ -20,8 +20,10 @@ import type { AgentActivity } from './transcript/agentActivity';
 import type { AttachmentUpload } from './attachments';
 import type { BackgroundTask } from './transcript/background';
 import type { AppRef, ComputerApp, ComputerAuditEntry, ComputerRule, ComputerRuleInput, ComputerState, ComputerTestCapture } from './computer';
+import type { AdoptedTerminal, PopOutOptions, SessionCarry, WindowsList } from './sessionWindows';
 
 export type { AttachmentUpload } from './attachments';
+export type { AdoptedTerminal, CarriedTerminalTab, HandoffDraftCarry, PopOutOptions, SessionCarry, WindowsList } from './sessionWindows';
 
 export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
 
@@ -223,10 +225,11 @@ export interface MuxApi {
     record(conversationId: string, entry: PromptHistoryInput): Promise<void>;   // a message sent from the composer
   };
   terminal: {
-    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;
+    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string; moved?: true }>;   // moved: the session went to another window while the pty started; that window takes it over, and this one drops the tab
     write(terminalId: string, data: string): Promise<void>;
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
+    adopt(conversationId: string): Promise<AdoptedTerminal[]>;         // the session's terminals no window holds, to the window that shows it (its host only); a second call returns []
   };
   /**
    * What MuxCode still holds on disk (§5.8c). Archiving keeps everything and shows nothing, so this is where an archived session is
@@ -256,6 +259,23 @@ export interface MuxApi {
     revealAuditLog(): Promise<void>;
   };
 
+  /**
+   * Session windows (§5.10, DESIGN §6.20): a session taken out of the main window into a macOS window of its own, and back. Desktop only:
+   * every channel is `never` for a phone (REMOTE.md §1.4) — windows are arranged at the Mac. `hash` is always a route of that session (a
+   * tab or its handoff route); anything else opens its chat. Only an explicit act of the owner calls `focus`, since raising a window on
+   * another desktop switches to that desktop.
+   */
+  windows: {
+    popOut(conversationId: string, opts?: PopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // already in a window: raises it ({ opened: false, focused: true })
+    dock(conversationId: string, opts?: { show?: boolean }): Promise<void>;          // "Move back to main window": closes its window; show: the main window comes forward at the session
+    focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session (its own, else main) at `hash`
+    showMain(opts?: { hash?: string; action?: MenuAction }): Promise<void>;          // a session window hands an app page or an app-level menu action to the main window
+    list(): Promise<WindowsList>;                                                    // popped: in windows of their own; handover: terminals or a carry waiting for a window
+    stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the window that holds the session only: its carry, for whichever window holds it next
+    takeCarry(conversationId: string): Promise<SessionCarry | null>;                 // the window that holds the session only; read once
+    setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
+  };
+
   remote: {                                                            // docs/REMOTE.md: the LAN listener, pairing and paired devices
     // Every channel of this group is `never` in REMOTE_POLICY (REMOTE.md §1.4): a stolen phone must never pair a second device or
     // grant itself a capability, so this group only ever runs for a window on the Mac.
@@ -281,10 +301,10 @@ export type MuxEvent =
   | { type: 'usage.changed'; states: AccountUsageState[] }
   | { type: 'accounts.changed'; accounts: Account[] }
   | { type: 'login.changed'; attempt: LoginAttemptInfo }
-  | { type: 'terminal.data'; terminalId: string; data: string }
+  | { type: 'terminal.data'; terminalId: string; data: string; offset?: number }   // offset: UTF-16 units of the pty's output up to the end of this chunk (AdoptedTerminal.offset); a merge of two chunks keeps the later one's
   | { type: 'terminal.exit'; terminalId: string; exitCode: number | null }
   | { type: 'terminal.limit'; terminalId: string; conversationId: string; block: LimitBlock }
-  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string }
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }   // conversationId: a notice about one session goes to the window that holds it
   | { type: 'activity.added'; entry: ActivityEntry }
   | { type: 'routines.changed'; routines: RoutineView[] }
   | { type: 'browser.profiles'; profiles: BrowserProfile[] }             // §5.19: the profile list changed
@@ -301,7 +321,10 @@ export type MuxEvent =
   | { type: 'computer.state'; state: ComputerState }                    // §5.21: the helper, permissions, fuses, the lock holder; desktop only (coalesce.ts drops it)
   | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
   | { type: 'routines.open'; routineId?: string }                      // a routine's notification with no session was clicked: show Routines › Runs, that routine's runs (§5.8b)
-  | { type: 'menu'; action: MenuAction };                                // native application menu item (src/main/menu.ts)
+  | { type: 'menu'; action: MenuAction }                                 // native application menu item (src/main/menu.ts)
+  | { type: 'windows.changed'; popped: string[]; handover: string[] }  // session windows (§5.10): which sessions are in windows of their own, and which wait to be taken over
+  | { type: 'window.navigate'; hash: string }                           // sent to one window only: show this route (checked there like any navigation)
+  | { type: 'settings.changed'; settings: AppSettings };                // settings changed in some window: every window applies them (theme, notifications, zoom)
 
 /**
  * Actions of the native macOS application menu (§5.10). The menu owns these accelerators; the renderer maps each action to the
@@ -312,17 +335,18 @@ export type MenuAction =
   | 'settings' | 'newSession' | 'newProject' | 'addProject' | 'closeTab'
   | 'toggleSidebar' | 'toggleRightPanel' | 'toggleTerminal' | 'missionControl' | 'commandPalette' | 'toggleTheme'
   | 'zoomIn' | 'zoomOut' | 'zoomReset'
-  | 'switchAccount' | 'interruptSession' | 'renameSession';
+  | 'switchAccount' | 'interruptSession' | 'renameSession' | 'toggleSessionWindow';
 
 export const MENU_ACTIONS = [
   'settings', 'newSession', 'newProject', 'addProject', 'closeTab',
   'toggleSidebar', 'toggleRightPanel', 'toggleTerminal', 'missionControl', 'commandPalette', 'toggleTheme',
   'zoomIn', 'zoomOut', 'zoomReset',
-  'switchAccount', 'interruptSession', 'renameSession',
+  'switchAccount', 'interruptSession', 'renameSession', 'toggleSessionWindow',
 ] as const satisfies readonly MenuAction[];
 /**
  * Accelerators the native menu owns (Electron accelerator syntax; DESIGN §7). The renderer's keydown registry skips the matching
- * shortcuts (MENU_OWNED_SHORTCUTS in src/renderer/src/lib/shortcuts.ts, kept equal by a test).
+ * shortcuts (MENU_OWNED_SHORTCUTS in src/renderer/src/lib/shortcuts.ts, kept equal by a test), except the ones MENU_DISPLAY_ONLY lists:
+ * the menu shows those without registering them, and the page handles the key.
  */
 export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>> = {
   settings: 'CmdOrCtrl+,',
@@ -339,7 +363,15 @@ export const MENU_ACCELERATORS: Readonly<Partial<Record<MenuAction, string>>> = 
   zoomOut: 'CmdOrCtrl+-',
   zoomReset: 'CmdOrCtrl+0',
   switchAccount: 'CmdOrCtrl+Shift+A',
+  toggleSessionWindow: 'CmdOrCtrl+Shift+O',   // shown only (MENU_DISPLAY_ONLY)
 };
+
+/**
+ * Accelerators the menu shows but does not register (`registerAccelerator: false`): the page owns the key. ⌘⇧O is "Open in New Window"
+ * / "Move Back to Main Window" everywhere except in the Files tab's code editor, where it stays Monaco's Go to Symbol. A registered
+ * accelerator fires before the page sees the key and would take it from the editor (§5.10).
+ */
+export const MENU_DISPLAY_ONLY: ReadonlySet<MenuAction> = new Set<MenuAction>(['toggleSessionWindow']);
 
 /**
  * Second accelerators for the same action, carried by hidden companion menu items (src/main/menu.ts). Electron's `Plus` token is
@@ -512,6 +544,7 @@ export const IPC_CHANNELS = [
   'terminal:write',
   'terminal:resize',
   'terminal:close',
+  'terminal:adopt',
 
   'storage:archived',
   'storage:scan',
@@ -532,6 +565,15 @@ export const IPC_CHANNELS = [
   'computer:revokeApp',
   'computer:auditLog',
   'computer:revealAuditLog',
+  'windows:popOut',
+  'windows:dock',
+  'windows:focus',
+  'windows:showMain',
+  'windows:list',
+  'windows:stash',
+  'windows:takeCarry',
+  'windows:setEdited',
+
   'remote:getState',
   'remote:setEnabled',
   'remote:beginPairing',

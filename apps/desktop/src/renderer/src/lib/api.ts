@@ -36,7 +36,11 @@ function createApi(): MuxApi {
   const agents = readParam('agents') === 'crowd' ? 'crowd' : undefined;   // `?agents=crowd`: the Agents views' 30-agent workflow
   const computerParam = readParam('computer');                             // `?computer=<variant>`: computer control's state (computerMock.ts)
   const computer = computerParam && isComputerMockVariant(computerParam) ? computerParam : undefined;
-  return createMockMux({ scenario: mockScenario, latencyMs: Number.isFinite(latency) && latency > 0 ? latency : 0, agents, computer });
+  // A session window of the mock opens in a tab of its own, and only in a plain browser: the Electron preview mock has no second window.
+  const openWindow = !hasBridge && typeof window !== 'undefined' ? (url: string) => void window.open(url, '_blank') : undefined;
+  return createMockMux({
+    scenario: mockScenario, latencyMs: Number.isFinite(latency) && latency > 0 ? latency : 0, agents, computer, ...(openWindow ? { openWindow } : {}),
+  });
 }
 
 export const api: MuxApi = createApi();
