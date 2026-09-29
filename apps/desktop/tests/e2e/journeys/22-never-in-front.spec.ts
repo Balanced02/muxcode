@@ -11,7 +11,12 @@
 // click-through panels over every display with a Stop pill — small, in the bottom-right corner of its display's work area, where main told
 // the helper it is. While Claude looks at an app, and through a click on the pill, the app under test is never frontmost and no overlay
 // window ever has the focus. The border shows on the screen for a few seconds.
-import { expect, test } from '@playwright/test';
+//
+// The third case does the same for session windows (§5.10), a second kind of window made by the same factory: opened, raised, asked for
+// again, closed natively, moved back, crashed, and closed after the main window was closed (which makes a main window again), plus a
+// Dock click and a second launch. No MuxCode window is ever focused, and the app under test is never frontmost. Each window shows on the
+// screen for a moment (inactive). Session windows are opened through window.mux here: the ways to pop one out come with the renderer.
+import { expect, test, type Page } from '@playwright/test';
 import {
   accountsByAlias, addProjectViaApi, assistantReply, clickMenu, composer, computerRequests, createSessionViaApi, createWorld, disposeWorld, launch, mux,
   overlayPage, relaunch, sendMessage, setComputerWorld, setupAccountsViaApi, waitIdle, watchFront, type Launched, type World,
@@ -133,6 +138,94 @@ test('computer control\'s overlays, really shown, never bring MuxCode forward: v
   s = undefined;
 
   const seen = await front.stop();
+  expect(seen.samples).toBeGreaterThan(10);
+  expect(seen.appInFront, 'samples in which the app under test was the frontmost app').toBe(0);
+});
+
+test('a session window never brings MuxCode forward: opened, raised, closed, moved back, crashed, and main made again (§5.10)', async () => {
+  test.setTimeout(120_000);
+  const front = watchFront(100);
+  disposeWorld(w);   // the previous case's world (afterAll disposes the last one)
+  w = await createWorld('never-in-front-windows');
+  s = await launch(w);
+  await front.track(s.app);
+  const { app } = s;
+  let page = s.page;
+  await setupAccountsViaApi(page);   // reloads the renderer
+  const project = await addProjectViaApi(page, w.repo);
+  const accounts = await accountsByAlias(page);
+  const session = await createSessionViaApi(page, project.id, { accountId: accounts.claude!.id, title: 'Berth window' });
+  const popout = `popout=${session.id}`;
+
+  /** Every app window (the overlays stay hidden in a test run), the session window last: none may ever have the focus. */
+  const shown = () => app.evaluate(({ BrowserWindow }, key) => BrowserWindow.getAllWindows()
+    .filter((x) => !x.isDestroyed() && !x.webContents.isDestroyed())   // one closing right now
+    .map((x) => ({ session: x.webContents.getURL().includes(key), focused: x.isFocused(), visible: x.isVisible() }))
+    .sort((a, b) => Number(a.session) - Number(b.session)), popout);
+  const mainOnly = [{ session: false, focused: false, visible: true }];
+  const both = [...mainOnly, { session: true, focused: false, visible: true }];
+  /** The session window's page, once it exists and has loaded. */
+  const sessionPage = async (): Promise<Page> => {
+    for (let i = 0; i < 200; i++) {
+      const p = app.windows().find((x) => x.url().includes(popout));
+      if (p) {
+        await p.waitForLoadState('domcontentloaded');
+        return p;
+      }
+      await page.waitForTimeout(50);
+    }
+    throw new Error('the session window never appeared');
+  };
+  const popOut = async (from: Page = page) => {
+    expect(await mux(from, 'windows.popOut', session.id)).toEqual({ opened: true });
+    const p = await sessionPage();
+    await expect.poll(shown, { timeout: 15_000 }).toEqual(both);
+    return p;
+  };
+  const closeNatively = (key: string) => app.evaluate(({ BrowserWindow }, k) => BrowserWindow.getAllWindows()
+    .find((x) => !x.isDestroyed() && !x.webContents.isDestroyed() && x.webContents.getURL().includes(k))?.close(), key);
+
+  // Opened, raised, and asked for again (raised, never a second window).
+  await popOut();
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [session.id], handover: [] });
+  expect(await mux(page, 'windows.focus', session.id)).toBe(true);
+  expect(await mux(page, 'windows.popOut', session.id)).toEqual({ opened: false, focused: true });
+  // A Dock click with windows on screen does nothing; a second launch raises the window used last (none was ever focused: main).
+  await app.evaluate(({ app: a }) => void a.emit('activate'));
+  await app.evaluate(({ app: a }) => void a.emit('second-instance'));
+  expect(await shown()).toEqual(both);
+
+  // Closed natively (the red button's path), then moved back, then crashed: each time the session is back in main, which never takes
+  // the focus.
+  await closeNatively(popout);
+  await expect.poll(shown, { timeout: 15_000 }).toEqual(mainOnly);
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [] });
+  await popOut();
+  await mux(page, 'windows.dock', session.id, { show: true });
+  await expect.poll(shown, { timeout: 15_000 }).toEqual(mainOnly);
+  await popOut();
+  await app.evaluate(({ BrowserWindow }, k) => BrowserWindow.getAllWindows()
+    .find((x) => !x.isDestroyed() && !x.webContents.isDestroyed() && x.webContents.getURL().includes(k))?.webContents.forcefullyCrashRenderer(), popout);
+  await expect.poll(shown, { timeout: 15_000 }).toEqual(mainOnly);
+  await expect(page.getByText('The window for “Berth window” stopped. The session is back in the main window.')).toBeVisible({ timeout: 15_000 });
+
+  // The main window closed while the session is out; closing the session window makes a main window again, at the session, inactive.
+  const out = await popOut();
+  const mainUrl = page.url();
+  await app.evaluate(({ BrowserWindow }, k) => BrowserWindow.getAllWindows()
+    .find((x) => !x.isDestroyed() && !x.webContents.isDestroyed() && !x.webContents.getURL().includes(k))?.close(), popout);
+  await expect.poll(shown, { timeout: 15_000 }).toEqual([{ session: true, focused: false, visible: true }]);
+  expect(await mux(out, 'windows.list')).toEqual({ popped: [session.id], handover: [] });
+  await closeNatively(popout);
+  await expect.poll(shown, { timeout: 15_000 }).toEqual(mainOnly);
+  page = app.windows().find((x) => !x.url().includes('popout=') && x.url().startsWith(mainUrl.split('#')[0]!))!;
+  await expect(page.getByTestId('session-view')).toBeVisible({ timeout: 20_000 });
+  expect(page.url()).toContain(`#/s/${session.id}`);
+
+  await app.close();
+  s = undefined;
+  const seen = await front.stop();
+  console.log(`[e2e] frontmost apps while session windows came and went: ${seen.fronts.length} (${seen.samples} samples)`);
   expect(seen.samples).toBeGreaterThan(10);
   expect(seen.appInFront, 'samples in which the app under test was the frontmost app').toBe(0);
 });

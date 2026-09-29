@@ -3816,7 +3816,11 @@ walks `IPC_CHANNELS`):
   put in front of other windows (`orderFrontRegardless`), so it can cover the owner's; it just never takes their keyboard. A normal
   launch (packaged, or `npm run dev` without `MUXCODE_HOME`) shows and focuses exactly as before. Journey 22 samples `lsappinfo front`
   every 100 ms from before a launch to after a relaunch and asserts the app under test is never in front (`watchFront` in the harness);
-  other apps coming to the front meanwhile are the owner's doing and only logged.
+  other apps coming to the front meanwhile are the owner's doing and only logged. Its third case does the same for session windows: one
+  is opened (`windows.popOut`), raised (`windows.focus`, and asked for again), closed natively (`BrowserWindow.close()`, the red
+  button's path), moved back (`windows.dock` with `show`), crashed (`forcefullyCrashRenderer`: the session is back with its toast), and
+  closed after the main window was closed (a main window is made again, at the session), with a Dock click (`activate`) and a second
+  launch (`second-instance`) on the way; no window is ever focused, and the app under test is never in front.
 
 **Application menu** (`menu.ts`, macOS): **MuxCode** (About, Settings… ⌘,, Services, Hide ⌘H, Hide Others, Show All, Quit ⌘Q) ·
 **File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Tab ⌘W (`closeTab`: the Files tab's active file, else the window), Close
