@@ -161,13 +161,16 @@ test('Stop from the chip ends the turn, takes the grants back and is audited; Se
   await waitIdle(page, 30_000);
   await sendMessage(page, 'Keep looking');
   await expect(page.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'viewing', { timeout: 15_000 });
+  const helperStops = computerRequests(w, 'stop').length;
   await page.getByTestId('computer-chip-stop').click();
   await waitIdle(page, 30_000);
   await expect(page.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'idle');
   await expect.poll(async () => (await liveComputer(page, sessionA.id))?.grants.length, { timeout: 10_000 }).toBe(0);
   const log = await mux<{ outcome: string; detail: string; conversationId?: string }[]>(page, 'computer.auditLog', 100);
   expect(log.some((e) => e.outcome === 'stopped' && e.detail === 'stopped by chip' && e.conversationId === sessionA.id)).toBe(true);
-  expect(computerRequests(w, 'stop').length).toBeGreaterThanOrEqual(1);
+  // A viewing session has nothing at the helper: its Stop sends no helper-wide `stop`, which would cut short another session's action
+  // (the review's finding 11); main takes back what it has itself.
+  expect(computerRequests(w, 'stop')).toHaveLength(helperStops);
   await shoot(page, w, '04-stopped');
 
   await gotoHash(page, '#/settings/computer-control');
