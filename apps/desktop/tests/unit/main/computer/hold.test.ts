@@ -105,6 +105,48 @@ describe('holdForOwner', () => {
     await expect(done).resolves.toMatchObject({ kind: 'changed', what: 'front' });
   });
 
+  it('the owner used the app acted on while it waited — in front at any reading, even with the same app at both ends: not done (finding 10)', async () => {
+    const PREVIEW = { bundleId: 'com.apple.Preview', name: 'Preview' };
+    // Notes → Preview → Notes, then idle: the two ends agree, the reading in between does not.
+    const w = world({ owner: (t) => (t < 500 ? active() : t < 1_000 ? active(PREVIEW) : t < 1_500 ? active() : idle()) });
+    const done = holdForOwner({ ...w.deps, target: 'com.apple.preview' });
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(done).resolves.toMatchObject({ kind: 'changed', what: 'target' });
+    expect(w.calls.patch).toBe(1);   // before the patch is taken again
+    // The target in front all along: the owner's keys and clicks went to it.
+    const all = world({ owner: (t) => (t < 500 ? active(PREVIEW) : idle(PREVIEW)) });
+    const along = holdForOwner({ ...all.deps, target: 'com.apple.Preview' });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(along).resolves.toMatchObject({ kind: 'changed', what: 'target' });
+    // Another app throughout: it goes. So does one with no target named (the rule is the caller's to ask for).
+    const other = world({ owner: (t) => (t < 500 ? active() : idle()) });
+    const goes = holdForOwner({ ...other.deps, target: 'com.apple.Preview' });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(goes).resolves.toMatchObject({ kind: 'resumed' });
+  });
+
+  it('the pointer resting on the Stop pill alone is not using the app in front: it holds, and then the action goes', async () => {
+    const PREVIEW = { bundleId: 'com.apple.Preview', name: 'Preview' };
+    const onStop = { ...idle(PREVIEW), active: true, pointerOnStop: true };
+    const w = world({ owner: (t) => (t < 1_000 ? onStop : idle(PREVIEW)) });
+    const done = holdForOwner({ ...w.deps, target: 'com.apple.Preview' });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(w.calls.paused).toEqual([PREVIEW]);
+    await expect(done).resolves.toMatchObject({ kind: 'resumed' });
+  });
+
+  it('with no picture (a menu choice), the app’s own windows are held to themselves: changed, not done; the same, it goes', async () => {
+    const shots = ['[[201,"Report.pdf"]]', '[[201,"Other.pdf"]]'];
+    const w = world({ owner: (t) => (t < 500 ? active() : idle()) });
+    const done = holdForOwner({ ...w.deps, appWindows: async () => shots.shift() ?? 'end' });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(done).resolves.toMatchObject({ kind: 'changed', what: 'windows' });
+    const same = world({ owner: (t) => (t < 500 ? active() : idle()) });
+    const goes = holdForOwner({ ...same.deps, appWindows: async () => '[[201,"Report.pdf"]]' });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(goes).resolves.toMatchObject({ kind: 'resumed' });
+  });
+
   it('still active after 30 s: not done, and it asked no more', async () => {
     expect(MAX_HOLD_MS).toBe(30_000);
     const w = world({ owner: () => active() });

@@ -800,6 +800,11 @@ export function computerNotice(resultText: string): string | undefined {
   if (m(/^Not done: the user was using the Mac, so the menu choice in .+? waited, and another app came to the front/)) {
     return 'Not done: you were using the Mac, and another app came to the front while the menu choice waited';
   }
+  // The owner used the very app the action was for while it waited, or (a menu choice) its windows changed (the review's finding 10).
+  if ((x = m(/^Not done: the user was using (.+?) while the (.+?) waited, so what it would act on/))) return `Not done: you used ${x[1]} while the ${x[2]} waited`;
+  if ((x = m(/^Not done: the user was using the Mac, so the menu choice in (.+?) waited, and .+?'s windows changed meanwhile/))) {
+    return `Not done: ${x[1]}’s windows changed while the menu choice waited`;
+  }
   if (m(/^Not done: the helper refused an app that is never available/)) return 'Not done: the helper refused an app Claude may never use';
   if (m(/^Not done: the computer helper refused to act for this MuxCode/)) return 'Not done: the helper refused to act for this MuxCode';
   if (m(/^Not done: the call was cancelled/)) return 'Not done: cancelled';

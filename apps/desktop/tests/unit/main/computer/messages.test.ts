@@ -7,7 +7,7 @@ import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
-  covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
+  covered, dragAcross, dragged, heldChanged, heldChangedNoShot, heldUsedApp, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
   PAGE_UNREADABLE, PASSWORD_MANAGER, SHOT_TOO_LARGE,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, accessTakenBack, DONE_BEFORE_CANCEL,
@@ -32,6 +32,9 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(OWNER_STILL_ACTIVE).toBe("Not done: the user has been using the Mac for 30 seconds. Try again later; don't retry in a tight loop.");
     expect(heldChanged('click')).toBe('Not done: the user was using the Mac, so the click waited, and the screen changed meanwhile. Here is a new screenshot; call the tool again if the target is still right.');
     expect(heldChangedNoShot('drag')).toBe('Not done: the user was using the Mac, so the drag waited, and the screen changed meanwhile. Take a new screenshot, then call the tool again if the target is still right.');
+    expect(heldUsedApp('click', 'Preview', true)).toBe('Not done: the user was using Preview while the click waited, so what it would act on (what is selected, the window in front) may have changed. Here is a new screenshot; call the tool again if the target is still right.');
+    expect(heldChangedMenu('Finder', 'target')).toBe('Not done: the user was using Finder while the menu choice waited, so what it would act on (what is selected, the window in front) may have changed. Take a screenshot to check, then call menu again if it is still right.');
+    expect(heldChangedMenu('Finder', 'windows')).toBe("Not done: the user was using the Mac, so the menu choice in Finder waited, and Finder's windows changed meanwhile. Take a screenshot to check, then call menu again if the choice is still right.");
     expect(ACTION_CUT_SHORT).toBe('Not done: the action was cut short before it finished (part of it may have happened). Take a new screenshot before acting again.');
     expect(CHANGED_MIDWAY).toBe('Not done: what was at that point changed partway through the action, so the helper stopped there (part of it may have happened). Take a new screenshot before acting again.');
     expect(DRAG_TAKEN_BACK).toBe('Not done: where the drag was to end changed before the drop, so the helper dragged back to where it started and let go there (usually nothing is dropped then). Take a new screenshot before acting again.');
@@ -118,6 +121,11 @@ describe('every answer a click can get reads in the owner’s words under its to
       [OWNER_STILL_ACTIVE, 'Not done: you were using the Mac for 30 seconds'],
       [heldChanged('click'), 'Not done: you were using the Mac, and the screen changed while the click waited'],
       [heldChangedNoShot('drag'), 'Not done: you were using the Mac, and the screen changed while the drag waited'],
+      [heldUsedApp('click', 'Preview', true), 'Not done: you used Preview while the click waited'],
+      [heldUsedApp('drag', 'Finder', false), 'Not done: you used Finder while the drag waited'],
+      [heldChangedMenu('Finder', 'target'), 'Not done: you used Finder while the menu choice waited'],
+      [heldChangedMenu('Finder', 'windows'), 'Not done: Finder’s windows changed while the menu choice waited'],
+      [heldChangedMenu('Finder'), 'Not done: you were using the Mac, and another app came to the front while the menu choice waited'],
       [ACTION_CUT_SHORT, 'Not done: it was cut short before it finished'],
       [CHANGED_MIDWAY, 'Not done: the screen changed partway through, so it was stopped'],
       [DRAG_TAKEN_BACK, 'Not done: where the drag was to end changed, so it was taken back'],

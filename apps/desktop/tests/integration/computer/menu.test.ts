@@ -19,7 +19,7 @@ import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/compu
 import {
   ACTION_CUT_SHORT, APPLE_MENU, DONE_BEFORE_CANCEL, FUSES_OPEN, HELPER_REFUSED_INPUT, accessTakenBack, HELPER_TOO_OLD, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NO_ACCESSIBILITY, OWNER_STILL_ACTIVE,
   PASSWORD_MANAGER,
-  PLAN_MODE, RATE, SERVICES_MENU, STALE_SHOT, appNever, chose, clicked, heldChangedMenu, levelTooLow, menuDisabled, menuIsSubmenu,
+  PLAN_MODE, RATE, SERVICES_MENU, STALE_SHOT, appNever, chose, clicked, heldChangedMenu, heldUsedApp, levelTooLow, menuDisabled, menuIsSubmenu,
   menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, notAllowed, stopped,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
@@ -379,6 +379,35 @@ describe('the same rails as a click', () => {
     expect(pressed()).toHaveLength(1);
   });
 
+  it('a held choice is not done when the owner used the app itself meanwhile, or its windows changed — the same app in front at both ends (the review’s finding 10)', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await allowClick(s, c);
+    const notes = { bundleId: 'com.apple.Notes', name: 'Notes' };
+    const preview = { bundleId: 'com.apple.Preview', name: 'Preview' };
+    // Notes → Preview (the owner selects their own file there, say) → Notes, then idle: File › Move to Trash would act on their selection.
+    h.setWorld({ ...WORLD, owner: { active: true, front: notes } });
+    const pending = s.call(c, 'menu', { app: 'Preview', action: 'choose', path: ['File', 'Export as PDF…'] });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    const reads = h.requests('activity').length;
+    h.setWorld({ ...WORLD, owner: { active: true, front: preview } });
+    await waitFor(() => h.requests('activity').length >= reads + 2, 'the hold read Preview in front');
+    h.setWorld({ ...WORLD, owner: { active: false, front: notes } });
+    expect(textOf(await pending)).toBe(heldChangedMenu('Preview', 'target'));
+    expect(heldChangedMenu('Preview', 'target')).toBe(heldUsedApp('menu choice', 'Preview', false));
+    expect(pressed()).toEqual([]);
+    expect(s.auditLog(5).some((e) => e.outcome === 'held' && e.detail === 'menu choose File › Export as PDF…: not done: the user used Preview while it waited')).toBe(true);
+
+    // The owner in Notes all along, but Preview's window changed meanwhile (closed with its button, another document: its title).
+    h.setWorld({ ...WORLD, owner: { active: true, front: notes } });
+    const again = s.call(c, 'menu', { app: 'Preview', action: 'choose', path: ['File', 'Export as PDF…'] });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'paused again');
+    await waitFor(() => h.requests('windows').some((l) => (l.p as { titles?: boolean }).titles === true), 'the app’s windows read when the hold began');
+    h.setWorld({ ...WORLD, owner: { active: false, front: notes }, windows: WINDOWS.map((w) => (w.id === 201 ? { ...w, title: 'Other.pdf' } : w)) });
+    expect(textOf(await again)).toBe(heldChangedMenu('Preview', 'windows'));
+    expect(pressed()).toEqual([]);
+  });
+
   it('still in use after the longest hold: not done, nothing pressed', async () => {
     const s = await make({ holdTiming: { pollMs: 40, maxHoldMs: 300 } });
     const { c } = ctx();
@@ -501,12 +530,14 @@ describe('pointer clicks and menus', () => {
     const { c } = ctx();
     await allowClick(s, c);
     await s.call(c, 'screenshot', { app: 'Preview' });
-    // Held for the owner; meanwhile the menu bar strip (a status item's menu, say) comes over the point main already judged.
-    h.setWorld({ ...WORLD, owner: { active: true, front: null } });
+    // Held for the owner (in another app: using Preview itself meanwhile would end the click there); meanwhile the menu bar strip (a
+    // status item's menu, say) comes over the point main already judged.
+    const notes = { bundleId: 'com.apple.Notes', name: 'Notes' };
+    h.setWorld({ ...WORLD, owner: { active: true, front: notes } });
     const pending = s.call(c, 'click', { x: 686, y: 491 });
     await waitFor(() => s.sessionState('c1').phase === 'paused', 'paused');
     const g = { x: 599.11, y: 430.65 };
-    h.setWorld({ ...WORLD, owner: { active: false, front: null }, windows: [{ ...MENU_BAR_WINDOW, frame: { x: g.x - 20, y: g.y - 10, w: 40, h: 20 } }, ...WINDOWS] });
+    h.setWorld({ ...WORLD, owner: { active: false, front: notes }, windows: [{ ...MENU_BAR_WINDOW, frame: { x: g.x - 20, y: g.y - 10, w: 40, h: 20 } }, ...WINDOWS] });
     expect(textOf(await pending)).toBe(MENU_BAR);
     expect(posted()).toEqual([]);
   });

@@ -260,6 +260,19 @@ export const menuNoAnswer = (app: string): string =>
 /** The app quit between being named and its menus being read, or has no menu bar the helper can read. */
 export const menuAppGone = (app: string): string =>
   `Not done: MuxCode couldn't read ${app}'s menu bar (it may have quit). Call list_apps to see what is running.`;
-/** A menu choice waited for the owner, and another app came to the front meanwhile. */
-export const heldChangedMenu = (app: string): string =>
-  `Not done: the user was using the Mac, so the menu choice in ${app} waited, and another app came to the front meanwhile. Call menu again if the choice is still right.`;
+/**
+ * A menu choice waited for the owner, and something changed meanwhile (hold.ts): another app came to the front (`front`); the owner used
+ * the app itself (`target`: what is selected in it may have changed — the review's finding 10); its windows changed (`windows`).
+ */
+export const heldChangedMenu = (app: string, what: 'front' | 'target' | 'windows' = 'front'): string =>
+  what === 'target' ? heldUsedApp('menu choice', app, false)
+    : what === 'windows'
+      ? `Not done: the user was using the Mac, so the menu choice in ${app} waited, and ${app}'s windows changed meanwhile. Take a screenshot to check, then call menu again if the choice is still right.`
+      : `Not done: the user was using the Mac, so the menu choice in ${app} waited, and another app came to the front meanwhile. Call menu again if the choice is still right.`;
+/**
+ * HELD_CHANGED when the owner used the very app the action was for while it waited (hold.ts `target`, the review's finding 10): what is
+ * selected in it, its window in front, may have changed anywhere, not only around the point. `shot`: a new screenshot comes with it.
+ */
+export const heldUsedApp = (action: string, app: string, shot: boolean): string =>
+  `Not done: the user was using ${app} while the ${action} waited, so what it would act on (what is selected, the window in front) may have changed. ${
+    shot ? 'Here is a new screenshot; call the tool again if the target is still right.' : `Take a screenshot to check, then call ${action === 'menu choice' ? 'menu' : 'the tool'} again if it is still right.`}`;

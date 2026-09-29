@@ -17,7 +17,7 @@ import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/compu
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
-  OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
+  OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
   levelTooLow, outOfShot, scrolled, stopped,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
@@ -592,6 +592,7 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
 
   it('the owner’s pointer on the Stop pill holds every action, and the helper refuses all of the open card (the review’s finding 7)', async () => {
     const ui = fakeUi();
+    // Preview, the target, is in front all along (the fake's front app): the pointer on the pill alone is not the owner using it.
     h.setWorld({ ...WORLD, windows: [{ id: 201, bundleId: 'com.apple.Preview', frame: { x: 0, y: 0, w: 1512, h: 982 }, displayId: 1 }] });
     const s = await make({ ui: ui.ui });
     const { c } = ctx();
@@ -633,6 +634,46 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
     expect(r.content[1]).toMatchObject({ type: 'text', text: expect.stringMatching(/^Screenshot 2 of Preview/) });
     expect(r.content[2]).toMatchObject({ type: 'image', mimeType: 'image/png' });
     expect(posted()).toEqual([]);
+  });
+
+  it('a held drag checks the pixels at its drop as well as its start: only the drop changed, not done (the review’s finding 19)', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    // The drop, far outside the 96 pt square around the start: the owner scrolled what is under it while the drag waited.
+    const drop = globalOf(1100, 800);
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER }, patchChangesAt: [drop] });
+    const pending = s.call(c, 'drag', { from_x: 686, from_y: 491, to_x: 1100, to_y: 800 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER }, patchChangesAt: [drop] });
+    const r = await pending;
+    expect(r.content[0]).toEqual({ type: 'text', text: heldChanged('drag') });
+    expect(r.content[2]).toMatchObject({ type: 'image' });
+    expect(posted()).toEqual([]);
+    // Both ends were hashed, when the hold began and again before it would have gone.
+    expect(h.requests('patch').map((l) => (l.p as { at: unknown }).at)).toEqual([globalOf(686, 491), drop, globalOf(686, 491), drop]);
+    expect(s.auditLog(5).some((e) => e.outcome === 'held' && e.detail === 'drag (686, 491) → (1100, 800): not done: the pixels around the target changed while it waited')).toBe(true);
+  });
+
+  it('the owner used the very app the click was for while it waited — in front at a reading, then back — : not done (the review’s finding 10)', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    const PREVIEW = { bundleId: 'com.apple.Preview', name: 'Preview' };
+    h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+    // The owner goes to Preview (changes what is selected there, say), then back to Notes, and stops: the pixels at the point are the same.
+    const reads = h.requests('activity').length;
+    h.setWorld({ ...WORLD, owner: { active: true, front: PREVIEW } });
+    await waitFor(() => h.requests('activity').length >= reads + 2, 'the hold read Preview in front');
+    h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+    const r = await pending;
+    expect(r.content[0]).toEqual({ type: 'text', text: heldUsedApp('click', 'Preview', true) });
+    expect(r.content[1]).toMatchObject({ type: 'text', text: expect.stringMatching(/^Screenshot 2 of Preview/) });
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(5).some((e) => e.outcome === 'held' && e.detail === 'click (686, 491): not done: the user used Preview while it waited')).toBe(true);
+    // (The pointer resting on the Stop pill alone is not using the app in front: the finding 7 test above holds with Preview in front.)
   });
 
   it('the owner kept using the Mac for the longest hold: not done, nothing posted', async () => {

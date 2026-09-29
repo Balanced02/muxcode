@@ -31,7 +31,7 @@ import {
   MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, expectedWindows, fusesAllowInput, grantStands, isInputTool, judgePoints, menuPathRefusal,
   withinRate, type FeatureFacts, type GuardRefusal, type TargetApp,
 } from './guard';
-import { PATCH_PT, abortableSleep, holdForOwner, type HoldOutcome, type HoldTiming } from './hold';
+import { PATCH_PT, abortableSleep, holdForOwner, ownerActive, type HoldOutcome, type HoldTiming } from './hold';
 import { HelperClient, HelperRequestError, type HelperClientOptions, type HelperClientState, type HelperTarget, type HelperTiming } from './HelperClient';
 import { HelperInstaller, InstallError, installMessages, tildePath, type HelperInstallPlan, type InstallCheck, type InstallerDeps } from './helperInstall';
 import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helperPaths';
@@ -43,7 +43,7 @@ import {
   PAGE_UNREADABLE, PASSWORD_MANAGER,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
   OWNER_STILL_ACTIVE, PLAN_MODE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
-  appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, menuAppGone,
+  appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, heldUsedApp, menuAppGone,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, noAnswer, noWindow, noWindowOnDisplay, outOfShot,
   screenshotCaption, scrolled, SHOT_TOO_LARGE, stopped, unknownDisplay, unsignedNotRunning,
 } from './messages';
@@ -1271,7 +1271,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     };
     const verb = INPUT_VERB[tool];
     const epoch = this.helperEpoch;
-    const held = await this.holdForOwner(ctx, rec, { tool, app, expect, at: globals[0]!, verb, shot, where }, signal, epoch);
+    const held = await this.holdForOwner(ctx, rec, { tool, app, expect, at: globals[0]!, points: globals, verb, shot, where }, signal, epoch);
     if (held) return held;
     if (this.helperEpoch !== epoch) return refused({ code: 'HELPER_RESTARTED', text: HELPER_RESTARTED, isError: true }, app);
     // The hold may have taken up to 30 s: the lock and the grant are looked at again, with the session's mode and the rules now.
@@ -1455,6 +1455,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     }
   }
 
+  /** An app's windows as the helper lists them now — front to back, each one's id, frame and title (when it gives titles) —, as one string. */
+  private async appWindowsNow(identity: HelperAppIdentity, signal: AbortSignal): Promise<string> {
+    const now = await this.ask(signal, 'windows', { apps: [identity], titles: true });
+    return JSON.stringify(now.map((w) => [w.id, w.frame.x, w.frame.y, w.frame.w, w.frame.h, w.onScreen, w.title ?? null]));
+  }
+
   /** Whether every window of the picture is still on screen where it saw it (geometry.ts shotStale), read from the helper now. */
   private async shotStands(shot: LastShot, signal: AbortSignal): Promise<boolean> {
     const now = await this.ask(signal, 'windows', { apps: shot.scope.map(identityOf), titles: false });
@@ -1567,9 +1573,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   /**
    * The owner's rail (hold.ts) around one action. Undefined: act now. Otherwise the call's answer: HELD_CHANGED with a new picture,
    * OWNER_STILL_ACTIVE, or HELPER_RESTARTED. While it holds, the session is `paused` with the held target and what the owner is using.
+   * `at`: the point the overlay marks (a drag's start); `points`: every point of the action, each one's pixels checked again (a drag's
+   * drop too: the review's finding 19). A menu choice has neither, nor a picture: its app's own windows are held to themselves instead.
    */
   private async holdForOwner(ctx: ComputerCallContext, rec: SessionRec,
-    t: { tool: InputArgs['tool'] | 'menu'; app: TargetApp; expect: Expect; at?: Pt; verb: string; shot?: LastShot; where: string },
+    t: { tool: InputArgs['tool'] | 'menu'; app: TargetApp; expect: Expect; at?: Pt; points?: readonly Pt[]; verb: string; shot?: LastShot; where: string },
     signal: AbortSignal, epoch: number): Promise<McpToolResult | undefined> {
     const identity = identityOf(t.app.ref);
     const audit = (detail: string) => this.audit(ctx, {
@@ -1589,11 +1597,21 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         // (overlay.ts; the review's finding 7).
         activity: async () => {
           const a = await this.ask(signal, 'activity', {});
-          return this.overlay?.pointerOnPill() ? { ...a, active: true } : a;
+          // On the pill alone the owner is reaching for Stop, not using the app in front (hold.ts `target` doesn't count it).
+          return this.overlay?.pointerOnPill() && !ownerActive(a) ? { ...a, active: true, pointerOnStop: true } : a;
         },
-        // A menu choice has no point and no picture: only the front app is checked again (a pointer action checks all three).
-        patch: async () => (t.at ? (await this.ask(signal, 'patch', { apps: [identity], at: t.at, size: PATCH_PT })).sha256 : ''),
+        // The owner using the app acted on while the action waited is a change (the review's finding 10).
+        target: t.app.ref.bundleId,
+        // Every point of the action, one patch each (a drag's drop as well as its start: the review's finding 19). A menu choice has none.
+        patch: async () => {
+          const hashes: string[] = [];
+          for (const at of t.points ?? (t.at ? [t.at] : [])) hashes.push((await this.ask(signal, 'patch', { apps: [identity], at, size: PATCH_PT })).sha256);
+          return hashes.join(' ');
+        },
         framesStand: () => (t.shot ? this.shotStands(t.shot, signal) : Promise.resolve(true)),
+        // No picture to hold the windows to (a menu choice): the app's own, as they were when the hold began — which window is in front,
+        // where, and its title (another folder, another document) —, read again before it goes.
+        ...(t.shot ? {} : { appWindows: () => this.appWindowsNow(identity, signal) }),
         sameHelper: () => this.helperEpoch === epoch && this.helperReady(),
         paused: (front) => {
           paused = true;
@@ -1645,10 +1663,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         audit('not done: the user kept using the Mac for 30 s');
         return text(OWNER_STILL_ACTIVE);
       case 'changed': {
-        audit(`not done: the ${outcome.what === 'patch' ? 'pixels around the target' : outcome.what === 'front' ? 'front app' : 'windows'} changed while it waited`);
-        if (t.tool === 'menu') return text(heldChangedMenu(t.app.ref.name));
+        const name = t.app.ref.name;
+        audit(outcome.what === 'target' ? `not done: the user used ${name} while it waited`
+          : `not done: the ${outcome.what === 'patch' ? 'pixels around the target' : outcome.what === 'front' ? 'front app' : 'windows'} changed while it waited`);
+        if (t.tool === 'menu') return text(heldChangedMenu(name, outcome.what === 'patch' ? 'windows' : outcome.what));
         const picture = await this.reshoot(ctx, rec, signal);
-        return { content: picture ? [{ type: 'text', text: heldChanged(t.verb) }, ...picture] : [{ type: 'text', text: heldChangedNoShot(t.verb) }] };
+        const said = outcome.what === 'target' ? heldUsedApp(t.verb, name, !!picture) : picture ? heldChanged(t.verb) : heldChangedNoShot(t.verb);
+        return { content: [{ type: 'text', text: said }, ...(picture ?? [])] };
       }
     }
   }

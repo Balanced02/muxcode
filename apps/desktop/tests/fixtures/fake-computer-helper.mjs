@@ -52,7 +52,8 @@
 //   and each change of active, polled every 100 ms)   ownerButton true (the owner holds a mouse button: input is `owner_active`,
 //   e.data.owner 'pressing')   ownerActiveAtPost true (the owner moved the mouse or typed after main's hold last read `activity`, which
 //   still reads idle: input is `owner_active`, e.data.owner 'active' — the helper's own reading right before its first event)
-//   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)
+//   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)   patchChangesAt [{x, y}] (only a
+//   patch whose square holds one of these global points hashes differently each time: the content there changed, as a scrolled list)
 //   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
 //   focused {pid, bundleId, role, subrole, secure}   postEvents 'granted' | 'denied' (status)
 //   FAKE_HELPER_LOG gets one {event: 'posted', m, …} line per input action that went through, with its exact global points
@@ -739,7 +740,9 @@ function answer(socket, state, frame) {
       if (!isPoint(p.at)) return fail('bad_request', 'patch needs at, {x, y} in global points.');
       const size = Math.min(Math.max(Number(p.size) || 96, 16), 256);
       view.patches += 1;
-      const basis = JSON.stringify({ windows: helperWindows(w, scope), at: p.at, size, n: w.patchChanges === true ? view.patches : 0 });
+      const changingHere = Array.isArray(w.patchChangesAt)
+        && w.patchChangesAt.some((pt) => Math.abs(pt.x - p.at.x) <= size / 2 && Math.abs(pt.y - p.at.y) <= size / 2);
+      const basis = JSON.stringify({ windows: helperWindows(w, scope), at: p.at, size, n: w.patchChanges === true || changingHere ? view.patches : 0 });
       const rect = { x: Math.round(p.at.x - size / 2), y: Math.round(p.at.y - size / 2), w: size, h: size };
       return ok({ sha256: createHash('sha256').update(basis).digest('hex'), width: size * 2, height: size * 2, rect });
     }

@@ -2365,6 +2365,20 @@ HID state, a stranger refused, a helper started the wrong way not used, and `cli
 the two Services folders (no symbolic link followed), none of them a folder a privacy prompt guards [E: SourceRulesTests]; its `quit`
 answered and it exited [E].
 
+**The owner's rail, to verify live** (the review's findings 10 and 19; the same grant; checklist C7.1–C7.2; everything below is covered
+against the fake helper by `hold.test.ts`, `click.test.ts` and `menu.test.ts`, which post nothing):
+- a held action is not done when the owner used the app it is for while it waited — that app in front at any reading at which they
+  were active, even with the same app in front at both ends — (C7.1: in a scratch Finder window, a held "File › New Folder" while you
+  select another scratch file there → "Not done: you used Finder while the menu choice waited") [E: fake]; a menu choice is not done
+  either when the app's own windows changed meanwhile (ids, frames, order, titles: a window closed with its button, another folder)
+  [E: fake]; a held drag between two scratch Finder windows is not done when you scroll the destination while it waits — both ends'
+  pixels are hashed (C7.2) [E: fake];
+- what the rail can't see, left as it is: the owner's readings are 250 ms apart, so a visit to the target app shorter than that
+  between two readings is missed [I]; working in a background window of the target without bringing it to the front (⌘-click, a
+  scroll) is seen only as a change of its windows (a menu choice) or of the pixels around the points (a pointer action) [I]; an action
+  that was never held — the owner idle for 2 s before the call — is not checked against what the owner did earlier, by design (plan
+  §5.3 step 8) [E: code].
+
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
 the Screen Recording prompt names the helper and only the helper is listed (B1 — **failed on 2026-09-27 with the nested helper, N1; to run

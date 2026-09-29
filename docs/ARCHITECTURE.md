@@ -5559,11 +5559,15 @@ this order — the first failure is the answer, every outcome audited with the t
 6. **The owner's rail** (`hold.ts` `holdForOwner`, plan §5.3 step 8): the helper's `activity` — the owner active (`active`, or either
    idle time under 2 s) → **held**: the session is `paused` (`ComputerSessionState.phase`), the overlay model carries `pausedFront` (the
    app the owner is using) and `held {at, label}` ("Held: click", then "Held: click “Continue”" once the helper's `elementAt` reads a
-   label), the audit says `held`, and a 96 pt `patch` of the target is hashed; then `activity` every 250 ms until the owner has been idle
-   2 s, at most 30 s. Before it goes it is **checked again**: the picture still stands, the same app is in front as when the hold began,
-   and a new patch hashes the same — all three: it goes (and the session is `controlling` again); anything changed → `HELD_CHANGED` with
-   **a new screenshot** of the same apps on the same display (it becomes the latest; without one, `heldChangedNoShot`); still active at
-   30 s → `OWNER_STILL_ACTIVE`. Stop, the double Esc, the CLI's cancellation and **the app taken back** (the chip's ✕, a phone, leaving
+   label), the audit says `held`, and a 96 pt `patch` around **every point of the action** is hashed (a drag's drop as well as its start:
+   the review's finding 19); then `activity` every 250 ms until the owner has been idle 2 s, at most 30 s. Before it goes it is **checked
+   again**: the picture still stands, the same app is in front as when the hold began, **the target app was never in front at a reading
+   at which the owner was active** (the first or any poll: the owner used the app itself meanwhile — keys and clicks go to the app in
+   front —, so what is selected in it or its window in front may have changed anywhere, not only around the point; the pointer resting
+   on the Stop pill alone doesn't count: `pointerOnStop`; the review's finding 10), and new patches hash the same — all of them: it goes
+   (and the session is `controlling` again); anything changed → `HELD_CHANGED` with **a new screenshot** of the same apps on the same
+   display (it becomes the latest; without one, `heldChangedNoShot`) — `heldUsedApp` when it was the owner using the target —; still
+   active at 30 s → `OWNER_STILL_ACTIVE`. Stop, the double Esc, the CLI's cancellation and **the app taken back** (the chip's ✕, a phone, leaving
    bypass mode, a rule lowered or a never entry: `ACCESS_TAKEN_BACK`) and **a switch to plan mode** (`permissionModeChanged`: looking
    only, so the session's input calls answer `PLAN_MODE`; a screenshot on its way goes on) end a hold at once (the call's signal; the
    audit's `held` entry says why it was not done); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch` moves
@@ -5655,8 +5659,12 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   both errors, the helper never asked); the app, running (bundle id or exact name, as the other tools; the frontmost copy when several
   run), which must hold `click` (`decideUse`: a grant, a rule, bypass mode; the never list at every setting); the one-session lock
   (the session is `controlling`); for a choice, **the owner's rail** (`holdForOwner` with no point and no picture: held while the owner
-  is active — `paused`, `pausedFront`, and no held marker —, at most 30 s, then only the front app is checked again: another app in front
-  → `heldChangedMenu`, not done; still active → `OWNER_STILL_ACTIVE`; Stop, the double Esc, the CLI's cancellation, the app taken back,
+  is active — `paused`, `pausedFront`, and no held marker —, at most 30 s, then checked again: another app in front →
+  `heldChangedMenu(app, 'front')`; the app itself in front at a reading at which the owner was active (they used it: its selection may
+  have changed — File › Move to Trash would trash theirs; the review's finding 10) → `heldChangedMenu(app, 'target')`; the app's own
+  windows changed since the hold began (`windows {titles: true}` of the app at both ends — ids, frames, order, on screen, titles:
+  another folder, another document, a window closed with its button) → `heldChangedMenu(app, 'windows')`; all three not done; still
+  active → `OWNER_STILL_ACTIVE`; Stop, the double Esc, the CLI's cancellation, the app taken back,
   plan mode and a helper restart as for a click; then `stillAllowed` as for a click); then the helper, told `expect {pid, bundleId}` — a choice through
   `act`, as a click (cut short with `stop` on an abort or main's timeout, audited as the helper answers, the Mac kept until it does).
 - **The helper** (Menu.swift, the ONLY file that acts through Accessibility; the pure rules in HelperCore MenuRules.swift): the gate
