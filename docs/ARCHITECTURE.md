@@ -8273,7 +8273,9 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   (`dropCovered`, `droppedOn`), which main answers `dragLetGoCovered` and audits "· let go where it started, over <app>". The exit's
   drain is 1.5 s. Left as it is (TF 5.17): a window that outlasts the wait gets the release; another window of the target app itself
   over the start or the drop takes it (both are looked at by owner only), in Finder the item at the drop is read only before the first
-  event.
+  event. (Changed in §9.39: the start and the drop are now held to the window the shot showed there, Finder's item is read again right
+  before the drop, and the wait is bounded by the clock; and in §9.40: in Finder the item at the start is read too, and the release
+  there is held to it.)
 - **In Finder, a view's empty area takes a drop, and a control or an unknown element with no address doesn't** (the re-review's two
   Finder findings): every element with no address whose role was not an item's went, so a file dropped onto an app the owner put in
   Finder's toolbar (a button with no AXURL) opened in it; and a view itself (the list, the outline) counted as an item, so a file
