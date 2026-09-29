@@ -2317,6 +2317,15 @@ against the fake helper by `click.test.ts` and `menu.test.ts`, which post nothin
 - that the browser's own password pages (chrome://password-manager, about:logins) are refused, and that other pages and the browser's
   own settings still click.
 
+**The review's helper-side findings 12, 13, 15, 21 and 22, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 164
+tests; `npm run helper:dev`; `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — its menu walk now refusing a walk a
+failed read cut short, its services known by name, its browser pages read before a click, its exit draining the input, its owner tap
+kept across a watch asked again — answered the negative probe as before: hello with the same features, `hitTest`, `activity` from the
+HID state, a stranger refused, a helper started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`,
+`menuList` and `menuChoose` all `no_accessibility` [E]. At launch it reads the services' names from pbs's cache in ~/Library/Caches and
+the two Services folders (no symbolic link followed), none of them a folder a privacy prompt guards [E: SourceRulesTests]; its `quit`
+answered and it exited [E].
+
 **Still open, and needs the owner at the Mac** (grants to the helper only; the checklist is
 `designs/exports/computer-control-manual-checklist.md`): the plan's §1 list — whether SCK honours content protection on 27 (B3); whether
 the Screen Recording prompt names the helper and only the helper is listed (B1 — **failed on 2026-09-27 with the nested helper, N1; to run
