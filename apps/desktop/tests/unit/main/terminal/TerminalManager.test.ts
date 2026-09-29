@@ -9,7 +9,7 @@ import { ConversationStore } from '../../../../src/main/sessions/ConversationSto
 import { LiveLock } from '../../../../src/main/sessions/liveLock';
 import type { SessionManager } from '../../../../src/main/sessions/SessionManager';
 import {
-  TerminalManager, crossesOrgBoundary, endReasonForBlock, type PtySpawn, type TerminalManagerOptions,
+  TERMINAL_TOMBSTONE_MS, TerminalManager, crossesOrgBoundary, endReasonForBlock, type PtySpawn, type TerminalManagerOptions,
 } from '../../../../src/main/terminal/TerminalManager';
 import {
   FAKE_CLAUDE_BIN, addProfile, fakeClaudeEnv, makeTempHome, projectSlug, readInvocationLog, readJsonl, setScenario, setUsage,
@@ -466,7 +466,13 @@ describe('TerminalManager transcript tail', () => {
     expect(limitsOf(x)).toHaveLength(1);   // same kind + resetsAt
     expect(limitsOf(x)[0].block).toMatchObject({ accountId: 'acc-claude', kind: 'five_hour' });
     expect(x.store.getConversation(x.conv.id)!.segments[0].endReason).toBe('limit_5h');
+    // The terminal remembers the limit (the "Switch account" banner a moved tab brings back), and so does its tombstone.
+    expect(x.tm.info(terminalId)!.limit).toEqual(limitsOf(x)[0].block);
+    x.tm.write(terminalId, 'exit\n');
+    await waitFor(() => exitsOf(x, terminalId).length === 1, 'the TUI exits by itself');
+    expect(x.tm.tombstone(terminalId)).toMatchObject({ kind: 'claude', exitCode: 0, limit: limitsOf(x)[0].block });
     await x.tm.close(terminalId);
+    expect(x.tm.tombstone(terminalId)).toBeUndefined();
   });
 });
 
@@ -548,7 +554,9 @@ describe('TerminalManager switchAccount', () => {
     await waitFor(() => limitsOf(x).length === 1, 'terminal.limit');
     const source = x.store.latestSegment(x.conv.id)!;
 
+    expect(x.tm.info(terminalId)!.limit).toMatchObject({ accountId: 'acc-claude' });
     await x.tm.switchAccount(terminalId, 'acc-ops');   // same kind + organization: no acknowledgement needed
+    expect(x.tm.info(terminalId)!.limit).toBeUndefined();   // a switch that went through clears it
     const segments = x.store.getConversation(x.conv.id)!.segments;
     expect(segments[0]).toMatchObject({ id: source.id, endReason: 'limit_5h' });
     expect(segments[1]).toMatchObject({ accountId: 'acc-ops', handoffMode: 'full_history', forkedFromSegmentId: source.id });
@@ -887,6 +895,84 @@ describe('TerminalManager mirror (§5.9): the screen in main, offsets, snapshots
     await sleep(120);
     expect(resizes.slice(5)).toEqual([[90, 20], [90, 1], [90, 2], [90, 1]]);
     await x.tm.close(terminalId);
+  });
+});
+
+describe('TerminalManager tombstones (§5.9): a terminal that ended by itself keeps its last screen for a while', () => {
+  const endedShell = async (x: Harness, conversationId: string, script = 'exit 0') => {
+    const { terminalId } = await x.tm.open(conversationId, { cols: 70, rows: 20 });
+    x.tm.write(terminalId, `${script}\n`);
+    await waitFor(() => exitsOf(x, terminalId).length === 1, 'the shell exits');
+    return terminalId;
+  };
+
+  it('keeps the screen, the exit code and the kind; terminal.exit finds it; closing its tab lets it go', async () => {
+    const x = await setup();
+    const dropped: string[] = [];
+    x.tm.on('dropped', (terminalId: string) => dropped.push(terminalId));
+    const atExit: (number | null | undefined)[] = [];
+    x.tm.on('event', (e: MuxEvent) => {
+      if (e.type === 'terminal.exit') atExit.push(x.tm.tombstone(e.terminalId)?.exitCode);
+    });
+    const terminalId = await endedShell(x, x.conv.id, 'echo "last words before the exit"; exit 3');
+    expect(atExit).toEqual([3]);
+    const g = x.tm.tombstone(terminalId)!;
+    expect(g).toMatchObject({ terminalId, conversationId: x.conv.id, kind: 'shell', exitCode: 3 });
+    expect(g.limit).toBeUndefined();
+    expect(g.snapshot.snapshot).toContain('last words before the exit');
+    expect(g.snapshot.offset).toBe(offsetsOf(x, terminalId).at(-1));
+    expect([g.snapshot.cols, g.snapshot.rows]).toEqual([70, 20]);
+    expect(await x.tm.snapshot(terminalId)).toEqual(g.snapshot);
+    expect(x.tm.info(terminalId)).toBeUndefined();
+    expect(x.tm.tombstones(x.conv.id)).toEqual([g]);
+    x.tm.write(terminalId, 'ignored\n');   // nothing to write to
+    x.tm.resize(terminalId, 100, 30);
+    await x.tm.close(terminalId);
+    expect(x.tm.tombstone(terminalId)).toBeUndefined();
+    expect(dropped).toEqual([terminalId]);
+    await x.tm.close(terminalId);
+    expect(dropped).toEqual([terminalId]);
+  });
+
+  it('a terminal its window closed, or one stopped by a shutdown, leaves none', async () => {
+    const x = await setup();
+    const a = await x.tm.open(x.conv.id);
+    x.tm.write(a.terminalId, 'echo up\n');
+    await waitFor(() => dataOf(x, a.terminalId).includes('up'), 'output');
+    await x.tm.close(a.terminalId);
+    expect(x.tm.tombstone(a.terminalId)).toBeUndefined();
+    const b = await x.tm.open(x.conv.id);
+    const c = await endedShell(x, x.conv.id);
+    expect(x.tm.tombstone(c)).toBeDefined();
+    await x.tm.dispose();
+    expect(x.tm.tombstone(b.terminalId)).toBeUndefined();
+    expect(x.tm.tombstones(x.conv.id)).toEqual([]);   // a shutdown lets every one go
+  });
+
+  it('keeps the newest per session and in all, each for TERMINAL_TOMBSTONE_MS; a session\'s go together', async () => {
+    let now = Date.now();
+    const x = await setup({ tm: { now: () => now, tombstones: { perSession: 3, max: 4 } } });
+    const other = x.store.createConversation({ projectId: x.conv.projectId, permissionMode: 'default', origin: 'app', initialAccountId: 'acc-claude' });
+    const dropped: string[] = [];
+    x.tm.on('dropped', (terminalId: string) => dropped.push(terminalId));
+    const a: string[] = [];
+    for (let i = 0; i < 4; i++) a.push(await endedShell(x, x.conv.id));
+    expect(x.tm.tombstones(x.conv.id).map((g) => g.terminalId)).toEqual(a.slice(1));
+    expect(dropped).toEqual([a[0]]);
+    const b = [await endedShell(x, other.id), await endedShell(x, other.id)];
+    expect(dropped).toEqual([a[0], a[1]]);   // four in all: the oldest went
+    expect(x.tm.tombstones(x.conv.id).map((g) => g.terminalId)).toEqual([a[2], a[3]]);
+    expect(x.tm.tombstones(other.id).map((g) => g.terminalId)).toEqual(b);
+    x.tm.dropTombstones(other.id);
+    expect(x.tm.tombstones(other.id)).toEqual([]);
+    expect(dropped.slice(2)).toEqual(b);
+    now += TERMINAL_TOMBSTONE_MS - 1;
+    x.tm.pruneTombstones();
+    expect(x.tm.tombstones(x.conv.id)).toHaveLength(2);
+    now += 1;
+    expect(x.tm.tombstone(a[2]!)).toBeUndefined();   // any read lets the old ones go
+    expect(x.tm.tombstones(x.conv.id)).toEqual([]);
+    expect(dropped.slice(4)).toEqual([a[2], a[3]]);
   });
 });
 

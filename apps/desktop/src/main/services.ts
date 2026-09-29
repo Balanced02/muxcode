@@ -38,7 +38,7 @@ import { ComputerRules } from './computer/rules';
 import { FileService } from './files/FileService';
 import { resolveGitBinary, type GitBinaryDeps } from './git/gitBinary';
 import { GitService, type GitServiceOptions } from './git/GitService';
-import { createHandlers, type HandlerScope } from './ipc/handlers';
+import { createHandlers, type HandlerScope, type TerminalOwners } from './ipc/handlers';
 import { loginDir as defaultLoginDir, osUser, probeDir as defaultProbeDir } from './paths';
 import { RecentRepos } from './repos/RecentRepos';
 import { ConversationStore } from './sessions/ConversationStore';
@@ -722,15 +722,18 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
     sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
   };
-  const terminalOwners = new Map<string, { scope: HandlerScope; conversationId: string }>();
+  const terminalOwners: TerminalOwners = new Map();
+  const forgetTerminal = (terminalId: string) => {
+    terminalOwners.get(terminalId)?.scope.terminals.delete(terminalId);
+    terminalOwners.delete(terminalId);
+  };
   terminals.on('event', (e: MuxEvent) => {
-    if (e.type === 'terminal.exit') {
-      const owner = terminalOwners.get(e.terminalId);
-      owner?.scope.terminals.delete(e.terminalId);
-      terminalOwners.delete(e.terminalId);
-    }
+    // A terminal that ended by itself left a tombstone (§5.9): its window still holds it, as the exited tab it shows, until the tab
+    // is closed or the tombstone ages out ('dropped').
+    if (e.type === 'terminal.exit' && !terminals.tombstone(e.terminalId)) forgetTerminal(e.terminalId);
     send(e);
   });
+  terminals.on('dropped', (terminalId: string) => forgetTerminal(terminalId));
 
   const scopeFor = (owner: string): HandlerScope => {
     let scope = scopes.get(owner);

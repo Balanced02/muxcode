@@ -62,11 +62,29 @@ export interface TerminalManagerOptions {
   newId?: () => string;                              // uuid v4 for --session-id
   killGraceMs?: number;                              // SIGHUP -> SIGKILL delay (2000)
   pollMs?: number;                                   // transcript poll interval (1000)
+  /** The tombstones' bounds (default TERMINAL_TOMBSTONES_PER_SESSION, TERMINAL_TOMBSTONES_MAX, TERMINAL_TOMBSTONE_MS). */
+  tombstones?: { perSession?: number; max?: number; ttlMs?: number };
 }
 
 export interface TerminalInfo {
   terminalId: string; conversationId: string; kind: TerminalKind; accountId: string; pid: number;
   sessionId?: string; segmentId?: string; transcriptPath?: string;
+  /** The last usage limit the TUI reported (terminal.limit), until a switch to another account succeeds. */
+  limit?: LimitBlock;
+}
+
+/**
+ * A terminal whose process ended by itself (not closed by its window), kept so its tab can still say why after its session moves to
+ * another window (§5.9 Tombstones): its last screen, its exit code and a limit it reported.
+ */
+export interface TerminalTombstone {
+  terminalId: string;
+  conversationId: string;
+  kind: TerminalKind;
+  exitCode: number | null;
+  snapshot: TerminalSnapshot;
+  limit?: LimitBlock;
+  exitedAt: number;
 }
 
 export const DEFAULT_COLS = 80;
@@ -77,6 +95,12 @@ export const TERMINAL_NAME = 'xterm-256color';
 export const DEFAULT_SHELL = '/bin/zsh';
 /** A repaint nudge (resize `{ repaint }` at an unchanged size): one row fewer, then the real size this much later. */
 export const REPAINT_NUDGE_MS = 80;
+/** Tombstones kept per session (the oldest goes first), in all, and for how long after the exit. */
+export const TERMINAL_TOMBSTONES_PER_SESSION = 8;
+export const TERMINAL_TOMBSTONES_MAX = 32;
+export const TERMINAL_TOMBSTONE_MS = 30 * 60_000;
+/** How often tombstones past TERMINAL_TOMBSTONE_MS are let go while there are any. */
+const TOMBSTONE_PRUNE_MS = 60_000;
 
 /** Removed from every terminal env on top of buildChildEnv's own drops. */
 export const TERMINAL_DROPPED_KEYS: readonly string[] = [
@@ -217,11 +241,16 @@ interface Terminal {
   tailSince: number;                   // records timestamped before this are history (fork copies, rewrites)
   seenUuids: Set<string>;
   seenLimits: Map<string, number>;     // reported block key -> record time; cleared by a later successful reply or a new segment
+  lastLimit?: LimitBlock;              // the last terminal.limit, until a switch succeeds (a tombstone and an adopted tab keep it)
 }
 
 const PENDING = Symbol('pending');
 
-export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent: terminal.data / terminal.exit / terminal.limit)
+/**
+ * Emits 'event' (MuxEvent: terminal.data / terminal.exit / terminal.limit), and 'dropped' (terminalId) when a tombstone is let go: its
+ * tab was closed, it aged out, or it was past a bound.
+ */
+export class TerminalManager extends EventEmitter {
   private readonly o: TerminalManagerOptions;
   private readonly spawnPty: PtySpawn;
   private readonly now: () => number;
@@ -230,6 +259,10 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
   private readonly terms = new Map<string, Terminal>();
   /** conversationId -> its claude terminal id (or PENDING while one starts): at most one TUI per session. */
   private readonly claudeSlots = new Map<string, string | typeof PENDING>();
+  /** Terminals that ended by themselves, oldest first (§5.9 Tombstones). */
+  private readonly graves = new Map<string, TerminalTombstone>();
+  private readonly tombstoneBounds: { perSession: number; max: number; ttlMs: number };
+  private pruneTimer: ReturnType<typeof setInterval> | undefined;
   private disposed = false;
 
   constructor(o: TerminalManagerOptions) {
@@ -239,6 +272,11 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     this.now = o.now ?? Date.now;
     this.newId = o.newId ?? randomUUID;
     this.killGraceMs = o.killGraceMs !== undefined && Number.isFinite(o.killGraceMs) && o.killGraceMs >= 0 ? o.killGraceMs : KILL_GRACE_MS;
+    this.tombstoneBounds = {
+      perSession: o.tombstones?.perSession ?? TERMINAL_TOMBSTONES_PER_SESSION,
+      max: o.tombstones?.max ?? TERMINAL_TOMBSTONES_MAX,
+      ttlMs: o.tombstones?.ttlMs ?? TERMINAL_TOMBSTONE_MS,
+    };
   }
 
   /**
@@ -307,14 +345,43 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
    */
   snapshot(id: string): Promise<TerminalSnapshot | undefined> {
     const t = this.terms.get(id);
-    if (!t || t.state === 'closed') return Promise.resolve(undefined);
+    if (!t || t.state === 'closed') return Promise.resolve(this.tombstone(id)?.snapshot);
     return t.mirror.snapshot();
   }
 
-  /** SIGHUP, then SIGKILL after 2 s; stops the transcript watchers and releases the lock. Resolves after terminal.exit. Idempotent. */
+  /** The tombstone of a terminal that ended by itself less than TERMINAL_TOMBSTONE_MS ago; undefined otherwise. */
+  tombstone(id: string): TerminalTombstone | undefined {
+    this.pruneTombstones();
+    return this.graves.get(id);
+  }
+
+  /** A session's tombstones, oldest first. */
+  tombstones(conversationId: string): TerminalTombstone[] {
+    this.pruneTombstones();
+    return [...this.graves.values()].filter((g) => g.conversationId === conversationId);
+  }
+
+  /** Lets a session's tombstones go (it was archived, removed, or its folder is going away). */
+  dropTombstones(conversationId: string): void {
+    for (const g of [...this.graves.values()]) if (g.conversationId === conversationId) this.dropTombstone(g.terminalId);
+  }
+
+  /** Lets the tombstones older than TERMINAL_TOMBSTONE_MS go. Runs by itself every minute while there are any. */
+  pruneTombstones(): void {
+    const now = this.now();
+    for (const g of [...this.graves.values()]) if (now - g.exitedAt >= this.tombstoneBounds.ttlMs) this.dropTombstone(g.terminalId);
+  }
+
+  /**
+   * SIGHUP, then SIGKILL after 2 s; stops the transcript watchers and releases the lock. Resolves after terminal.exit. Idempotent.
+   * For a terminal that already ended by itself, lets its tombstone go (its tab was closed).
+   */
   async close(id: string): Promise<void> {
     const t = this.terms.get(id);
-    if (!t) return;
+    if (!t) {
+      this.dropTombstone(id);
+      return;
+    }
     t.closeRequested = true;
     if (t.state === 'running') {
       t.state = 'closing';
@@ -428,6 +495,7 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
       t.sessionId = sessionId;
       t.segmentId = segment.id;
       t.transcriptPath = transcriptPath;
+      t.lastLimit = undefined;         // the account that hit it is no longer the one this TUI runs on
       t.state = 'running';
       return { terminalId: t.id };
     } catch (err) {
@@ -440,10 +508,11 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     }
   }
 
-  /** Kills every pty (SIGHUP, SIGKILL after 2 s) and refuses new terminals. */
+  /** Kills every pty (SIGHUP, SIGKILL after 2 s), lets every tombstone go and refuses new terminals. */
   async dispose(): Promise<void> {
     this.disposed = true;
     await Promise.all([...this.terms.keys()].map((id) => this.close(id)));
+    for (const id of [...this.graves.keys()]) this.dropTombstone(id);
   }
 
   /** Snapshot of one terminal (undefined once it has exited). */
@@ -455,6 +524,7 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
       ...(t.sessionId !== undefined ? { sessionId: t.sessionId } : {}),
       ...(t.segmentId !== undefined ? { segmentId: t.segmentId } : {}),
       ...(t.transcriptPath !== undefined ? { transcriptPath: t.transcriptPath } : {}),
+      ...(t.lastLimit !== undefined ? { limit: t.lastLimit } : {}),
     };
   }
 
@@ -655,7 +725,10 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     run.forceExit();                   // no exit notification even after SIGKILL: stop waiting for it
   }
 
-  /** The terminal's process is gone: last transcript pass, stop watchers, release the lock, emit terminal.exit once. */
+  /**
+   * The terminal's process is gone: last transcript pass, stop watchers, release the lock, emit terminal.exit once. A terminal that
+   * ended by itself (nobody asked it to close, and the app is not shutting down) leaves a tombstone first, so that terminal.exit finds it.
+   */
   private async finalize(t: Terminal, exitCode: number | null): Promise<void> {
     if (t.finalizing || t.state === 'closed') return;
     t.finalizing = true;
@@ -663,10 +736,17 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     this.releaseLock(t);
     this.disposeRun(t.run);
     this.stopNudge(t);
+    const last = !t.closeRequested && !this.disposed ? await t.mirror.snapshot() : undefined;
     t.mirror.dispose();
     t.state = 'closed';
     if (this.terms.get(t.id) === t) this.terms.delete(t.id);
     if (this.claudeSlots.get(t.conversationId) === t.id) this.claudeSlots.delete(t.conversationId);
+    if (last && !t.closeRequested && !this.disposed) {
+      this.addTombstone({
+        terminalId: t.id, conversationId: t.conversationId, kind: t.kind, exitCode, snapshot: last, exitedAt: this.now(),
+        ...(t.lastLimit !== undefined ? { limit: t.lastLimit } : {}),
+      });
+    }
     this.send(t, { type: 'terminal.exit', terminalId: t.id, exitCode });
     t.resolveClosed();
     if (t.kind === 'claude') {
@@ -719,6 +799,7 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     const key = JSON.stringify([block.accountId, block.kind, block.resetsAt]);   // TF 4.2: dedupe by uuid and by (account, type, resetsAt)
     if (t.seenLimits.has(key)) return;
     t.seenLimits.set(key, Number.isFinite(ts) ? ts : this.now());
+    t.lastLimit = block;
     this.send(t, { type: 'terminal.limit', terminalId: t.id, conversationId: t.conversationId, block });
     if (t.segmentId) {
       try {
@@ -731,6 +812,33 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
       this.o.onBlock?.(block, { terminalId: t.id, conversationId: t.conversationId });
     } catch (err) {
       console.error('[terminal] onBlock failed:', err);
+    }
+  }
+
+  // ---- tombstones ----
+
+  private addTombstone(g: TerminalTombstone): void {
+    this.pruneTombstones();
+    this.graves.set(g.terminalId, g);
+    const ofSession = [...this.graves.values()].filter((x) => x.conversationId === g.conversationId);
+    for (const old of ofSession.slice(0, Math.max(0, ofSession.length - this.tombstoneBounds.perSession))) this.dropTombstone(old.terminalId);
+    for (const old of [...this.graves.values()].slice(0, Math.max(0, this.graves.size - this.tombstoneBounds.max))) this.dropTombstone(old.terminalId);
+    if (!this.pruneTimer && this.graves.size > 0) {
+      this.pruneTimer = setInterval(() => this.pruneTombstones(), TOMBSTONE_PRUNE_MS);
+      this.pruneTimer.unref?.();
+    }
+  }
+
+  private dropTombstone(id: string): void {
+    if (!this.graves.delete(id)) return;
+    if (this.graves.size === 0 && this.pruneTimer) {
+      clearInterval(this.pruneTimer);
+      this.pruneTimer = undefined;
+    }
+    try {
+      this.emit('dropped', id);
+    } catch (err) {
+      console.error('[terminal] dropped listener failed:', err);
     }
   }
 

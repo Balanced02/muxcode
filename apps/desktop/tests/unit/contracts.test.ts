@@ -18,7 +18,7 @@ import type {
 } from '@shared/models';
 import type {
   AccountModel, ChromeBrowser, ChromeSessionState, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
-  SlashCommandInfo, SwitchEffort, SwitchWarningKind,
+  SlashCommandInfo, SwitchEffort, SwitchWarningKind, TerminalKind,
 } from '@shared/models';
 import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
@@ -902,12 +902,21 @@ describe('ARCHITECTURE §5.9 terminal / §5.10 IPC glue', () => {
       settings?: () => AppSettings; lock?: Lock.LiveLock; index?: Pick<Index.TranscriptIndex, 'findLiveHolders'>;
       onBlock?: (block: LimitBlock, o: { terminalId: string; conversationId: string }) => void;
       usage?: { getAll(): AccountUsageState[] };
-      now?: () => number; newId?: () => string; killGraceMs?: number; pollMs?: number }>();
+      now?: () => number; newId?: () => string; killGraceMs?: number; pollMs?: number;
+      tombstones?: { perSession?: number; max?: number; ttlMs?: number } }>();
     expectTypeOf<ConstructorParameters<typeof Terminal.TerminalManager>>().toEqualTypeOf<[o: Terminal.TerminalManagerOptions]>();
     expectTypeOf<T['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string }>>();
     expectTypeOf<T['write']>().toEqualTypeOf<(id: string, data: string) => void>();
     expectTypeOf<T['resize']>().toEqualTypeOf<(id: string, cols: number, rows: number, o?: { repaint?: boolean }) => void>();
     expectTypeOf<T['snapshot']>().toEqualTypeOf<(id: string) => Promise<Mirror.TerminalSnapshot | undefined>>();
+    expectTypeOf<Terminal.TerminalTombstone>().toEqualTypeOf<{
+      terminalId: string; conversationId: string; kind: TerminalKind; exitCode: number | null; snapshot: Mirror.TerminalSnapshot;
+      limit?: LimitBlock; exitedAt: number }>();
+    expectTypeOf<T['tombstone']>().toEqualTypeOf<(id: string) => Terminal.TerminalTombstone | undefined>();
+    expectTypeOf<T['tombstones']>().toEqualTypeOf<(conversationId: string) => Terminal.TerminalTombstone[]>();
+    expectTypeOf<T['dropTombstones']>().toEqualTypeOf<(conversationId: string) => void>();
+    expectTypeOf<T['pruneTombstones']>().toEqualTypeOf<() => void>();
+    expectTypeOf<Terminal.TerminalInfo['limit']>().toEqualTypeOf<LimitBlock | undefined>();
     expectTypeOf<Mirror.TerminalSnapshot>().toEqualTypeOf<{ snapshot: string; offset: number; cols: number; rows: number }>();
     expectTypeOf<Mirror.TerminalMirror>().toEqualTypeOf<{
       write(data: string): number; readonly offset: number; readonly cols: number; readonly rows: number; readonly backlog: number;
@@ -1497,7 +1506,9 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
       'latestSlotAtOrBefore', 'dueDecision', 'formatTimeOfDay', 'describeSchedule'])).toEqual([]);
     expect([sharedRoutines.ROUTINE_RUNS_KEPT, sharedRoutines.CATCH_UP_WINDOW_MS, sharedRoutines.ON_TIME_GRACE_MS]).toEqual([20, 7 * 24 * 3600_000, 120_000]);
     expect(fnNames(await import('../../src/main/terminal/TerminalManager'), ['TerminalManager'])).toEqual([]);
-    expect((await import('../../src/main/terminal/TerminalManager')).REPAINT_NUDGE_MS).toBe(80);
+    const terminalMod = await import('../../src/main/terminal/TerminalManager');
+    expect([terminalMod.REPAINT_NUDGE_MS, terminalMod.TERMINAL_TOMBSTONES_PER_SESSION, terminalMod.TERMINAL_TOMBSTONES_MAX, terminalMod.TERMINAL_TOMBSTONE_MS])
+      .toEqual([80, 8, 32, 30 * 60_000]);
     // §5.9 the mirror: a window that takes a terminal over gets its serialised screen, parsed at main's pace
     const mirror = await import('../../src/main/terminal/mirror');
     expect(fnNames(mirror, ['createTerminalMirror', 'modesBeyondSerialize'])).toEqual([]);

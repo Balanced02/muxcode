@@ -3237,16 +3237,23 @@ export interface TerminalManagerOptions { sessions: SessionManager; store: Conve
   index?: Pick<TranscriptIndex, 'findLiveHolders'>;  // refuse a claude terminal while another process writes the session (§0 rule 6)
   onBlock?: (block: LimitBlock, o: { terminalId: string; conversationId: string }) => void;   // e.g. usage ingest + activity limit_hit
   usage?: { getAll(): AccountUsageState[] };         // switchAccount refuses a limited target (UsageMonitor), like SessionManager.continueOn
-  now?: () => number; newId?: () => string /* uuid v4 for --session-id */; killGraceMs?: number /* 2000 */; pollMs?: number /* 1000 */ }
-export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent: terminal.data / terminal.exit / terminal.limit)
+  now?: () => number; newId?: () => string /* uuid v4 for --session-id */; killGraceMs?: number /* 2000 */; pollMs?: number /* 1000 */;
+  tombstones?: { perSession?: number /* 8 */; max?: number /* 32 */; ttlMs?: number /* 30 min */ } }
+export interface TerminalTombstone { terminalId: string; conversationId: string; kind: TerminalKind; exitCode: number | null;
+  snapshot: TerminalSnapshot; limit?: LimitBlock; exitedAt: number }   // a terminal that ended by itself (below)
+export const TERMINAL_TOMBSTONES_PER_SESSION = 8; export const TERMINAL_TOMBSTONES_MAX = 32; export const TERMINAL_TOMBSTONE_MS = 30 * 60_000;
+export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent: terminal.data / terminal.exit / terminal.limit) and 'dropped' (terminalId: a tombstone let go)
   constructor(o: TerminalManagerOptions);
   open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;   // default 80×24, kind 'shell'
   write(id: string, data: string): void; close(id: string): Promise<void>;
   resize(id: string, cols: number, rows: number, o?: { repaint?: boolean }): void;   // repaint: an unchanged size goes one row shorter and back REPAINT_NUDGE_MS (80) later
-  snapshot(id: string): Promise<TerminalSnapshot | undefined>;                      // the screen up to the latest terminal.data offset; undefined for an id it does not hold
+  snapshot(id: string): Promise<TerminalSnapshot | undefined>;                      // the screen up to the latest terminal.data offset (a tombstone's last one); undefined for an id it does not hold
+  tombstone(id: string): TerminalTombstone | undefined; tombstones(conversationId: string): TerminalTombstone[];   // oldest first; both let the aged ones go first
+  dropTombstones(conversationId: string): void; pruneTombstones(): void;                                          // prune: past TERMINAL_TOMBSTONE_MS (also every minute while any exist)
   switchAccount(terminalId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }): Promise<{ terminalId: string }>;  // kind 'claude': kill pty -> new pty with --resume <abs> --fork-session --session-id
   dispose(): Promise<void>;                                                                  // kill every pty
-  // additive: info(terminalId): TerminalInfo | undefined; claudeTerminalFor(conversationId): string | undefined
+  // additive: info(terminalId): TerminalInfo | undefined (TerminalInfo.limit: the last terminal.limit, until a switch succeeds);
+  // claudeTerminalFor(conversationId): string | undefined
 }
 // terminal/ptyFactory.ts: nodePtySpawn (node-pty required on first spawn only, wrapped by withGroupKill(pty): kill('SIGKILL') kills the
 // pty's process group, other signals go to the pty). terminal/transcriptTail.ts: TranscriptTail.
@@ -3324,6 +3331,17 @@ export function modesBeyondSerialize(term: HeadlessTerminal): string;   // what 
     mirror keeps the real size throughout, like the window's xterm; a resize meanwhile replaces the restore. A new size is one change.
   - **`switchAccount`** keeps the terminal id and so its mirror and its offsets: the old TUI's screen, the switch line, then the new one.
   - The mirror is disposed when its terminal is finalised.
+- **Tombstones** (a moved session keeps its exited and failed tabs, §5.10). A terminal whose process ended by itself — nobody asked it to
+  close and the app is not shutting down — leaves `{ terminalId, conversationId, kind, exitCode, snapshot, limit?, exitedAt }` before its
+  `terminal.exit` goes out (so the exit finds it): its mirror serialised once, then disposed. `snapshot(id)` answers from it; `write` and
+  `resize` do nothing. It goes when its tab is closed (`close(id)` on an ended terminal lets its tombstone go instead of doing nothing),
+  when its session's terminals close (`closeTerminalsOf`: archive, remove, project removal, a worktree removed; `dropTombstones`), past
+  `TERMINAL_TOMBSTONES_PER_SESSION` (8) for its session or `TERMINAL_TOMBSTONES_MAX` (32) in all (the oldest first), after
+  `TERMINAL_TOMBSTONE_MS` (30 min; pruned on every read and by a timer every minute while any exist), and at `dispose`. Each one that
+  goes emits `'dropped'`. A terminal closed by its window, by a removal or by the quit leaves none.
+- **`lastLimit`.** The last `terminal.limit` of a Claude terminal is remembered (`TerminalInfo.limit`, the tombstone's `limit`), so a tab
+  that moves brings its "Switch account" banner back; a `switchAccount` that goes through clears it (the TUI no longer runs on the
+  account that hit it).
 - **close/dispose:** SIGHUP, SIGKILL after `killGraceMs` (2 s; node-pty children lead their own session and group, and `withGroupKill` sends
   the SIGKILL to the group, so MCP servers and tool commands of a TUI that ignores SIGHUP die too), then a last transcript pass, watchers and poll timer stopped, lock released,
   `terminal.exit`. Idempotent; `close` resolves after the exit event. `dispose` also refuses new terminals.
@@ -3522,8 +3540,11 @@ by `releaseOwner` when the page really went away (`pageLifecycle.ts`): `did-navi
 `did-fail-load` for the main frame other than ERR_ABORTED (an error page), `render-process-gone` and `destroyed`. Never on
 `did-start-navigation`: Electron also emits it, before `will-navigate`, for a navigation `will-navigate` cancels (a file dropped outside a
 drop zone), and the page stays. The renderer also cancels unhandled drops (`lib/dropGuard.ts`). A `terminal.open` that resolves after its
-window went away closes the new pty. `terminal.exit` forgets the id. Archive, remove and project removal close every terminal of the
-conversation, whichever window opened it; a non-`full_history` `continueOn` closes only its Claude terminal, after its checks passed.
+window went away closes the new pty. `terminal.exit` forgets the id, unless the terminal left a tombstone (§5.9): then the window still
+holds it as the exited tab it shows, until the tab is closed, the window goes (its release closes it, which lets the tombstone go) or the
+tombstone ages out (TerminalManager's `'dropped'` forgets it). Archive, remove and project removal close every terminal of the
+conversation, whichever window opened it, and let its tombstones go; a non-`full_history` `continueOn` closes only its Claude terminal,
+after its checks passed.
 
 **Handlers** (every MuxApi method; `satisfies MuxHandlers` makes the typecheck prove it, and `tests/integration/main/handlers.test.ts`
 walks `IPC_CHANNELS`):

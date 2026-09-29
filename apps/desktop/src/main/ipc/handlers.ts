@@ -155,13 +155,17 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     return undefined;
   };
 
-  /** Closes every terminal of a conversation (claude and shell), whoever opened it: the chat or a removal must be the single writer. */
+  /**
+   * Closes every terminal of a conversation (claude and shell), whoever opened it: the chat or a removal must be the single writer. Its
+   * tombstones go with them (§5.9): the session is going away or starting over.
+   */
   const closeTerminalsOf = async (conversationId: string): Promise<void> => {
     const ids = new Set<string>();
     for (const [id, t] of terminalOwners) if (t.conversationId === conversationId) ids.add(id);
     const claude = terminals.claudeTerminalFor(conversationId);
     if (claude) ids.add(claude);
     await Promise.allSettled([...ids].map((id) => terminals.close(id)));
+    terminals.dropTombstones(conversationId);
     for (const id of ids) {
       terminalOwners.get(id)?.scope.terminals.delete(id);
       terminalOwners.delete(id);
