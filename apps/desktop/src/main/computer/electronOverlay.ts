@@ -12,8 +12,9 @@
 // The pages are drawn at 100 % whatever the UI scale: the windows have a session of their own (OVERLAY_PARTITION). Chromium keeps page
 // zoom per host within a session (Electron's same-origin zoom policy), and in dev the overlay page comes from the main window's own host,
 // so the main window's zoom (uiScale.ts) zoomed the overlays too — the Stop pill and the outlines, placed in CSS px at global points,
-// were drawn off screen at 125 % and about 10 % towards the top-left at 90 %, away from the rect the helper refuses (the re-review of
-// the review's fixes; TF 5.17 "The overlay's zoom"). A packaged build's file:// pages were never shared (Chromium keys them by the
+// were pushed towards the bottom-right and off screen at 110 % and above, and drawn about 10 % towards the top-left at 90 %, away from
+// the rect the helper refuses (the re-review of the review's fixes; TF 5.17 "The overlay's zoom", measured at a raw zoom factor of
+// 1.25; the app's own scale moves in ZOOM_STEPS, 90 % to 150 % in tens). A packaged build's file:// pages were never shared (Chromium keys them by the
 // whole address), but the partition holds for both.
 
 import path from 'node:path';

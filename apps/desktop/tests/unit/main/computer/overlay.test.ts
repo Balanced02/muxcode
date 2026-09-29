@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { stopPillOpenRect, stopPillRect, type ComputerRect, type OverlayDisplay, type OverlayView } from '@shared/computer';
+import { ZOOM_STEPS } from '@shared/zoom';
 import { OVERLAY_PARTITION, isOverlayUrl, overlayUrl, overlayWindowOptions, windowNumberOf } from '../../../../src/main/computer/electronOverlay';
 import {
   OFF_INPUT, OverlayManager, STOP_PILL, TRAY_TITLE, stopBarRect, type ComputerUiBindings, type OverlayInput, type OverlayWindowHandle,
@@ -255,7 +256,8 @@ describe('the overlay windows (electronOverlay.ts)', () => {
 
   it('have a session of their own, so the main window’s UI scale never zooms them (the re-review; TF 5.17)', () => {
     // Chromium keeps page zoom per host within a session: in dev the overlay page shares the main window's host, so without its own
-    // partition a 125 % UI scale drew the Stop pill off screen, and 90 % drew it away from where the helper refuses.
+    // partition a UI scale of 110 % or more pushed the Stop pill towards the bottom-right, off screen, and 90 % drew it away from where
+    // the helper refuses.
     const o = overlayWindowOptions('/app/out/preload/overlay.js', { x: 0, y: 0, w: 1512, h: 982 });
     expect(OVERLAY_PARTITION).toBe('muxcode-overlay');
     expect(o.webPreferences?.partition).toBe(OVERLAY_PARTITION);
@@ -263,6 +265,11 @@ describe('the overlay windows (electronOverlay.ts)', () => {
     // The zoom is the main window's alone (uiScale.ts): nothing in computer control sets one on an overlay.
     const src = fs.readFileSync(path.resolve(__dirname, '../../../../src/main/computer/electronOverlay.ts'), 'utf8');
     expect(src).not.toMatch(/setZoom(Factor|Level)\(/);
+    // The scales its header names are ones the app can be set to (ZOOM_STEPS, 90 % to 150 % in tens; the final review: it named 125 %,
+    // a raw zoom factor the checklist then asked the owner to set).
+    const named = [...src.slice(0, src.indexOf('\nimport ')).matchAll(/(\d+) %/g)].map((m) => Number(m[1]) / 100).filter((v) => v >= 0.5);   // "10 % towards…" is no scale
+    expect(named).toContain(0.9);
+    for (const scale of named) expect(ZOOM_STEPS, `${scale * 100} %`).toContain(scale);
     // A new session grants a page's permission requests by default: the overlay's refuses them all.
     expect(src).toContain('win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));');
     expect(src).toContain('win.webContents.session.setPermissionCheckHandler(() => false);');

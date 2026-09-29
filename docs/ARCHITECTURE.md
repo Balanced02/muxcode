@@ -5811,8 +5811,8 @@ session is viewing or controlling and is about one session (the lock holder, els
 (`electronOverlay.ts`: `type: 'panel'`, transparent, frameless, `focusable: false`, `paintWhenInitiallyHidden`, sandboxed preload
 `preload/overlay.js`, **a session of its own** — `OVERLAY_PARTITION`, in memory, every permission request refused: Chromium keeps page
 zoom per host within a session, and in dev the overlay page is on the main window's host, so the UI scale zoomed the overlays too and
-drew the Stop pill off screen at 125 %, or away from the rect the helper refuses at 90 % (the re-review of the review's fixes; TF 5.17
-"The overlay's zoom") —; then `setAlwaysOnTop(true, 'screen-saver', 1)`, `setVisibleOnAllWorkspaces(true, {visibleOnFullScreen: true,
+pushed the Stop pill towards the bottom-right, off screen, at 110 % and above, or away from the rect the helper refuses at 90 % (the
+UI scale's steps, `ZOOM_STEPS`: 90 % to 150 % in tens; the re-review of the review's fixes; TF 5.17 "The overlay's zoom") —; then `setAlwaysOnTop(true, 'screen-saver', 1)`, `setVisibleOnAllWorkspaces(true, {visibleOnFullScreen: true,
 skipTransformProcessType: true})`, `setHiddenInMissionControl(true)`, `setContentProtection(true)`, `setIgnoreMouseEvents(true, {forward:
 true})`, and only ever `showInactive()`), rebuilt on display changes, hidden (not destroyed) when Claude stops, each sent
 `OverlayView {model, display, theme}` on `mux:computer-overlay` at most 20 a second. The model (`OverlayModel`, `@shared/computer`) carries
@@ -8240,8 +8240,9 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   watches lies within 8 pt.
 - **The overlay is drawn at 100 % whatever the UI scale** (the re-review): Chromium keeps page zoom per host within a session, and in dev
   the overlay page comes from the main window's own host, so since the saved scale is applied at every launch (§9.37) a scale other
-  than 100 % zoomed every overlay too — the Stop pill, placed in CSS px at global points, drawn off screen at 125 % and about 10 % towards
-  the top-left at 90 %, where the helper doesn't refuse Claude's clicks. Now the overlay windows have a session of their own
+  than 100 % zoomed every overlay too — the Stop pill, placed in CSS px at global points, pushed towards the bottom-right and off screen
+  at 110 % and above (the scale's steps run from 90 % to 150 % in tens; measured at a raw zoom factor of 1.25, TF 5.17) and drawn
+  about 10 % towards the top-left at 90 %, where the helper doesn't refuse Claude's clicks. Now the overlay windows have a session of their own
   (`OVERLAY_PARTITION`, in memory, every permission refused). A packaged build's file:// pages were never shared (TF 5.17).
 - **A session holding the lock never reads idle or viewing** (the re-review): the lock's 60 s start again when a call ends (§9.36), but
   the view's own 60 s were armed only when a call began, so after any call that lasted (a `wait`, a held click, an open card) the view
@@ -8273,3 +8274,7 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   bypass grant again ("auto-granted (bypass mode)" after "access taken back: the session left bypass mode"). Now `modeOf` (the mode as
   last heard, else the call's) feeds `appFacts`, `run`'s checks and `stillAllowed`, and `input` and `menu` refuse `PLAN_MODE` before
   `decideUse`, so no grant is recorded and no lock taken; nothing is awaited from there to the lock.
+- **The overlay's zoom fix names scales the app has** (the final review): §5.21, §9.38, `electronOverlay.ts` and its test said the UI
+  scale drew the Stop pill off screen "at 125 %", the raw zoom factor TF 5.17's script set; the UI scale moves only in `ZOOM_STEPS`
+  (90 % to 150 % in tens), so the owner's checklist step "125 % (⌘+)" could not be followed. They now say 110 % and above (and 90 %),
+  keeping 1.25 as the measurement's raw factor; `overlay.test.ts` holds the header to real steps.
