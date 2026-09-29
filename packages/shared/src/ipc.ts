@@ -244,7 +244,7 @@ export interface MuxApi {
     installHelper(): Promise<ComputerState>;                            // setup step 1: install the helper in ~/Applications from MuxCode's payload (verified, atomic), then start it
     removeHelper(): Promise<ComputerState>;                             // Settings: stop every session using the Mac, quit the helper, clear the permissions macOS gave it (its own id only), move it to the Trash; computer control off
     restartHelper(): Promise<ComputerState>;                            // quit, then launch again (Screen Recording may need it)
-    requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState>;   // the prompt names the helper and the pane opens; Phase B: Screen Recording only
+    requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState>;   // the prompt names the helper and the pane opens; only on the owner's click. Accessibility (Phase C) only of a helper that clicks (else HELPER_CANT_CLICK)
     testCapture(bundleId: string): Promise<ComputerTestCapture>;        // setup step 3: exactly what Claude would see of that app; never stored
     apps(): Promise<ComputerApp[]>;                                     // running apps (and those with a rule), with policy and rule
     icons(bundleIds: string[]): Promise<Record<string, string>>;        // data:image/png ≤ 16 KB each, cached in main

@@ -1190,7 +1190,7 @@ export interface MuxApi {
     installHelper(): Promise<ComputerState>;                            // setup step 1: install the helper in ~/Applications from MuxCode's payload (verified, atomic; a current copy is kept), then start it
     removeHelper(): Promise<ComputerState>;                             // Settings: stop every session using the Mac, quit the helper, `tccutil reset All app.muxcode.computer` (its own id only, before the Trash), move it to the Trash; computer control off and not set up
     restartHelper(): Promise<ComputerState>;                            // quit, then launch again (Screen Recording may need it)
-    requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState>;   // the prompt names the helper; the pane opens. Phase B: Screen Recording only
+    requestPermission(kind: 'screenRecording' | 'accessibility'): Promise<ComputerState>;   // the prompt names the helper; the pane opens. Only on the owner's click; Accessibility (Phase C) only of a helper that clicks (else HELPER_CANT_CLICK), §5.21
     testCapture(bundleId: string): Promise<ComputerTestCapture>;        // { dataUrl, width, height, app, display: {w, h} }: exactly what Claude would see of one app; never stored
     apps(): Promise<ComputerApp[]>;                                     // running apps and apps with a rule, each with its policy and rule
     icons(bundleIds: string[]): Promise<Record<string, string>>;        // data:image/png ≤ 16 KB each, cached in main
