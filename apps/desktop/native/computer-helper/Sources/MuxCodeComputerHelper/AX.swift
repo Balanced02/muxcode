@@ -76,12 +76,21 @@ enum AX {
     read(element, attribute) { CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeDowncast($0, to: AXUIElement.self) : nil }
   }
 
-  /// An AXValue attribute (a position, a size), as `type` reads it.
-  private static func readValue<Value>(_ element: AXUIElement, _ attribute: String, _ type: AXValueType, _ empty: Value) -> AXRead<Value> {
-    read(element, attribute) { raw in
+  /// An element's position (AXPosition: an AXValue holding a CGPoint).
+  private static func readPosition(_ element: AXUIElement) -> AXRead<CGPoint> {
+    read(element, kAXPositionAttribute) { raw in
       guard CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
-      var value = empty
-      return AXValueGetValue(unsafeDowncast(raw, to: AXValue.self), type, &value) ? value : nil
+      var point = CGPoint.zero
+      return AXValueGetValue(unsafeDowncast(raw, to: AXValue.self), .cgPoint, &point) ? point : nil
+    }
+  }
+
+  /// An element's size (AXSize: an AXValue holding a CGSize).
+  private static func readSize(_ element: AXUIElement) -> AXRead<CGSize> {
+    read(element, kAXSizeAttribute) { raw in
+      guard CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+      var size = CGSize.zero
+      return AXValueGetValue(unsafeDowncast(raw, to: AXValue.self), .cgSize, &size) ? size : nil
     }
   }
 
@@ -163,8 +172,8 @@ enum AX {
       role: { timed($0) { readString($0, kAXRoleAttribute) } },
       url: { timed($0) { read($0, kAXURLAttribute) { ($0 as? URL)?.absoluteString ?? ($0 as? String) } } },
       frame: { element in
-        let origin = timed(element) { readValue($0, kAXPositionAttribute, .cgPoint, CGPoint.zero) }
-        let size = timed(element) { readValue($0, kAXSizeAttribute, .cgSize, CGSize.zero) }
+        let origin = timed(element) { readPosition($0) }
+        let size = timed(element) { readSize($0) }
         switch (origin, size) {
         case (.value(let o), .value(let s)): return .value(CGRect(origin: o, size: s))
         case (.failed, _), (_, .failed): return .failed
