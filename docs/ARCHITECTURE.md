@@ -8123,3 +8123,34 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   plan), `ViewMethodsTests` (the parameter), `SourceRulesTests` (the capture sized by it); `geometry.test.ts`, `click.test.ts` (the
   request, a square window's size and its click at the centre, an older helper's picture refused and never kept), `messages.test.ts`;
   the fake helper fits as the helper does (`ignoreMaxTokens` models an older one); each rule broken on purpose, a test failed.
+
+### 9.37 Computer control, Phase C: the review's findings on the owner's rail, Finder, many windows, malformed calls and Settings
+
+- **A held action is not done when the owner used its app meanwhile** (the review's finding 10): a menu choice held for the owner was
+  checked again only for the same front app at both ends of the hold — no point, no picture —, so an owner who selected their own file
+  in Finder while File › Move to Trash waited had theirs trashed. Now the hold notes every front app it reads while the owner is active,
+  and the app acted on in front at any of them is a change (`what: 'target'`: `heldUsedApp`, `heldChangedMenu(app, 'target')`), for a
+  click as for a menu choice; the pointer resting on the Stop pill alone is not using it (`pointerOnStop`). A menu choice also holds the
+  app's own windows to themselves (`windows {titles: true}` at both ends: `heldChangedMenu(app, 'windows')`). Left as it is (TF 5.17):
+  readings 250 ms apart; work in a background window of the app that doesn't bring it to the front; an action never held.
+- **A held drag checks its drop too** (the review's finding 19): only the start point's 96 pt patch was hashed, so a destination the
+  owner scrolled while the drag waited took the drop. Now every point of the action is hashed at both ends of the hold.
+- **Finder never opens an app or runs a program by a double-click or a drop** (the review's finding 14): every Finder window is
+  Finder's, so a Finder grant (the owner's standing rule) could launch an app, an applet, a script or an installer by double-clicking it,
+  or by dropping a file onto an app's icon. Now the helper reads the item's address there (AXURL) and refuses `opens_item` from the
+  address alone — never the file (`FinderRules`, `Opening.describe`); an item it can't read is refused too. Left as it is, and said to
+  the model: File › Open and Open With, a single click on an app in the sidebar or toolbar. Finder's warning reads "Can read, write or
+  open any file, apps included".
+- **An app with more than 64 windows still clicks** (the review's finding 25): main sent every window of the app in the picture, the
+  helper takes at most 64 (`bad_request`, whose raw sentence the model got). Now `expectedWindows` sends those in front at the points
+  first, at most `EXPECT_MAX_WINDOWS`, and `bad_request` answers `HELPER_BAD_REQUEST`.
+- **Malformed calls are audited** (the review's finding 23): `refused`, `BAD_ARGS · <tool>`, none of the arguments copied.
+- **Settings never offers Accessibility while the fuses stop clicking** (the review's finding 17): the cell says the fuses' sentence with
+  no button, and the fuses cell is not green on the helper's reading alone. **The IPC contract** says `requestPermission` takes
+  Accessibility too (the review's finding 24).
+- **The saved UI scale survives a relaunch** (journey 17, not the review's): Chromium drops a zoom set on a new window before its first
+  navigation, so the window came up at 100 %; `holdUiScale` applies it again at every committed navigation (`uiScale.ts`).
+- Tests: `hold.test.ts`, `click.test.ts`, `menu.test.ts`, `guard.test.ts`, `messages.test.ts`, `computerSettings.test.tsx`,
+  `uiScale.test.ts`, Swift `FinderRulesTests` and `SourceRulesTests`, the fake helper mirroring each (`patchChangesAt`, `finderItemsAt`,
+  `expectRejected`, the 64-window cap); each rule broken on purpose, a test failed. `npm run test:helper`: 176 tests; the rebuilt dev
+  helper answered the negative probe as before.
