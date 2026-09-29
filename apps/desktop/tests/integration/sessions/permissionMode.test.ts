@@ -49,7 +49,7 @@ describe('the stored mode + bypass gate flag on spawn', () => {
     expect(H.log()[0]!.argv).not.toContain(GATE);
     expect(argAfter(H.log()[0]!.argv, '--permission-mode')).toBe('default');
     expect(H.store.getConversation(conv.id)!.permissionMode).toBe('default');   // persisted
-    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && /Bypass permissions is off/i.test(e.message))).toBe(true);
+    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && /Bypass permissions is off/i.test(e.message) && e.conversationId === conv.id)).toBe(true);
   });
 });
 
@@ -181,7 +181,7 @@ describe('a set_permission_mode rejection reverts and notifies', () => {
     await H.sm.setPermissionMode(conv.id, 'acceptEdits');          // sent live -> the fake rejects -> revert
     expect(H.state(conv.id)!.permissionMode).toBe('default');      // reverted
     expect(H.store.getConversation(conv.id)!.permissionMode).toBe('default');
-    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message.includes(message))).toBe(true);
+    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message.includes(message) && e.conversationId === conv.id)).toBe(true);
   });
 });
 

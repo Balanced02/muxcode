@@ -248,7 +248,24 @@ describe('control protocol edges (TF 5.5, 5.6)', () => {
     expect(path.basename(seg.transcriptPath)).toBe('00000000-0000-4000-8000-00000000abcd.jsonl');
     expect(H.sm.lock.holder(seg.claudeSessionId)).toBe(`chat:${conv.id}`);
     expect(H.sm.lock.holder(argAfter(H.log()[0]!.argv, '--session-id')!)).toBeUndefined();
-    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn')).toBe(true);
+    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && /started session/.test(e.message) && e.conversationId === conv.id)).toBe(true);
+  });
+
+  it('a mode the CLI declines at launch (bypass, auto) is followed, and the notice names the session it is about (§5.10)', async () => {
+    H.settings.allowBypassPermissions = true;
+    const declined = [stateFrame('running'), initFrame({ permissionMode: 'default' }), textFrame('Hi.'), resultFrame(), stateFrame('idle')];
+    script([declined]);
+    const bypass = await H.sm.create(H.project.id, { accountId: H.personal.id, permissionMode: 'bypassPermissions' });
+    await H.sm.send(bypass.id, 'Hello');
+    await settled(bypass.id, 1);
+    expect(H.store.getConversation(bypass.id)!.permissionMode).toBe('default');
+    expect(H.events.some((e) => e.type === 'notice' && /declined at launch/.test(e.message) && e.conversationId === bypass.id)).toBe(true);
+
+    const auto = await H.sm.create(H.project.id, { accountId: H.personal.id, permissionMode: 'auto' });
+    await H.sm.send(auto.id, 'Hello');
+    await settled(auto.id, 1);
+    expect(H.store.getConversation(auto.id)!.permissionMode).toBe('default');
+    expect(H.events.some((e) => e.type === 'notice' && /Auto mode isn't available/.test(e.message) && e.conversationId === auto.id)).toBe(true);
   });
 });
 
@@ -506,7 +523,7 @@ describe('regenerateHandoffSummary', () => {
     setScenario(H.defaultProfile.dir, 'auth_failed');                   // the target's one-shot turn fails
     const pkg = await H.sm.regenerateHandoffSummary(conv.id, H.personal.id, { acknowledgeCrossOrg: true });
     expect(pkg.generatedBy).toBe('local');
-    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && /regenerate the summary on claude/.test(e.message))).toBe(true);
+    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && /regenerate the summary on claude/.test(e.message) && e.conversationId === conv.id)).toBe(true);
     expect(H.activity.list().some((e) => e.kind === 'handoff_summarised')).toBe(false);
     const line = H.log()[1]!;
     expect(line.CLAUDE_CONFIG_DIR).toBeNull();

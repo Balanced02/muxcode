@@ -698,7 +698,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.enqueue(live, text, opts.interrupt === true);
       if (opts.interrupt) {
         await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS).catch((e) => {
-          this.notice('warn', `Couldn't interrupt the running turn (${errorMessage(e)}); the message is sent when it ends`);
+          this.notice('warn', `Couldn't interrupt the running turn (${errorMessage(e)}); the message is sent when it ends`, live.id);
         });
       }
       return;
@@ -1395,7 +1395,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         const remediation = mode === 'bypassPermissions' && /not launched with --dangerously-skip-permissions/i.test(msg)
           ? ' — run `claude --dangerously-skip-permissions` once in a terminal to accept the disclaimer'
           : '';
-        this.notice('warn', `${msg}${remediation}`);
+        this.notice('warn', `${msg}${remediation}`, conversationId);
         return;
       }
       throw e;
@@ -1469,7 +1469,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.emitState(live);
       await this.ensureProcess(live, () => this.startForSend(live));
     })().catch((e) => {
-      this.notice('error', `Couldn't restart the session: ${errorMessage(e)}`);
+      this.notice('error', `Couldn't restart the session: ${errorMessage(e)}`, live.id);
       // A failed respawn must not leave the session pinned at 'starting' (a permanent spinner, and a contradictory idle). Land it in a
       // real resting state (like continueOn's failure recovery) so the next send can retry.
       if (!live.switching && live.state.phase === 'starting') {
@@ -1669,7 +1669,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.o.activity.add({ kind: 'handoff_summarised', text: 'Summarised session for handoff', projectId: conv.projectId, conversationId, accountId: to.id });
       return pkg;
     } catch (e) {
-      this.notice('warn', `Couldn't regenerate the summary on ${to.alias}: ${errorMessage(e)}. The local summary is kept.`);
+      this.notice('warn', `Couldn't regenerate the summary on ${to.alias}: ${errorMessage(e)}. The local summary is kept.`, conversationId);
       return local;
     }
   }
@@ -2796,8 +2796,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
   }
 
-  private notice(level: 'info' | 'warn' | 'error', message: string): void {
-    this.emitEvent({ type: 'notice', level, message });
+  /**
+   * A notice for the owner. `conversationId` (required, so a new call site has to choose) names the session it is about: the window that
+   * holds that session shows it, prefixed with the session's title wherever that session is not what the window shows (§5.10 session
+   * windows). null: about MuxCode itself (every notice here today is about one session).
+   */
+  private notice(level: 'info' | 'warn' | 'error', message: string, conversationId: string | null): void {
+    this.emitEvent({ type: 'notice', level, message, ...(conversationId !== null ? { conversationId } : {}) });
   }
 
   private emitState(live: Live, o: { summaries?: boolean } = {}): void {
@@ -3253,7 +3258,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (mode === 'bypassPermissions' && !allowBypass) {
       this.o.store.updateConversation(live.id, { permissionMode: 'default' });
       live.state.permissionMode = 'default';
-      this.notice('warn', 'Bypass permissions is off in Settings, so this session dropped to Ask.');
+      this.notice('warn', 'Bypass permissions is off in Settings, so this session dropped to Ask.', live.id);
       return { permissionMode: 'default', allowBypass };
     }
     return { permissionMode: mode, allowBypass };
@@ -3483,7 +3488,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
             // The user just toggled ultracode on and the model/workflows don't allow it: undo the optimistic store + live requested and warn (§A3).
             this.o.store.updateConversation(live.id, { ultracode: prev });
             live.state.ultracode = { ...live.state.ultracode, requested: prev };
-            this.notice('warn', ULTRACODE_UNAVAILABLE_NOTE);
+            this.notice('warn', ULTRACODE_UNAVAILABLE_NOTE, live.id);
           } else {
             // Re-applying a STORED preference on spawn (resume/continue) onto an account that can't run ultracode: keep the
             // preference (a capable account will apply it later), just mark it inactive here. No notice — the picker's model
@@ -3593,7 +3598,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         live.queue.unshift(m);
         this.syncQueueState(live);
         this.emitState(live, { summaries: false });
-        this.notice('error', `Couldn't send a queued message: ${errorMessage(e)}`);
+        this.notice('error', `Couldn't send a queued message: ${errorMessage(e)}`, live.id);
         return;
       }
     }
@@ -4002,7 +4007,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.segment = this.o.store.updateSegment(live.id, seg.id, {
         claudeSessionId: sid, transcriptPath: path.join(path.dirname(seg.transcriptPath), `${sid}.jsonl`),
       });
-      this.notice('warn', `Claude Code started session ${sid} instead of ${seg.claudeSessionId}`);
+      this.notice('warn', `Claude Code started session ${sid} instead of ${seg.claudeSessionId}`, live.id);
     }
     if (typeof frame.model === 'string' && frame.model) live.state.model = frame.model;
     if (isPermissionMode(frame.permissionMode)) {
@@ -4016,9 +4021,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (launched !== undefined && frame.permissionMode !== launched && this.o.store.getConversation(live.id)?.permissionMode === launched) {
         this.o.store.updateConversation(live.id, { permissionMode: frame.permissionMode });
         if (launched === 'bypassPermissions') {
-          this.notice('warn', `Bypass permissions was declined at launch; the session is running in ${modeLabel(frame.permissionMode)}. Run \`claude --dangerously-skip-permissions\` once in a terminal to accept the disclaimer, then switch to Bypass again.`);
+          this.notice('warn', `Bypass permissions was declined at launch; the session is running in ${modeLabel(frame.permissionMode)}. Run \`claude --dangerously-skip-permissions\` once in a terminal to accept the disclaimer, then switch to Bypass again.`, live.id);
         } else if (launched === 'auto') {
-          this.notice('warn', `Auto mode isn't available here; the session is running in ${modeLabel(frame.permissionMode)}.`);
+          this.notice('warn', `Auto mode isn't available here; the session is running in ${modeLabel(frame.permissionMode)}.`, live.id);
         }
       }
     }
@@ -4169,7 +4174,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.cancelComputerAsks(live);
     live.state.pendingPermissions = [];
     if (live.segment) live.segment = this.o.store.endSegment(live.id, live.segment.id, 'auth');
-    this.notice('warn', `${alias} needs to sign in again. Reconnect it in Accounts, or continue this session with another account.`);
+    this.notice('warn', `${alias} needs to sign in again. Reconnect it in Accounts, or continue this session with another account.`, live.id);
     live.turnNotify = false;
     this.notify('alert', live.id, `${alias} needs to sign in again`);
     try {
@@ -4272,7 +4277,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     delete live.state.limit;
     if (live.state.phase === 'limited') live.state.phase = this.procAlive(live) ? 'idle' : 'closed';
     this.emitState(live);
-    this.send(live.id, CONTINUE_PROMPT).catch((e) => this.notice('error', `Couldn't resume the session: ${errorMessage(e)}`));
+    this.send(live.id, CONTINUE_PROMPT).catch((e) => this.notice('error', `Couldn't resume the session: ${errorMessage(e)}`, live.id));
   }
 
   private async switchPreview(conversationId: string, toAccountId: string): Promise<{

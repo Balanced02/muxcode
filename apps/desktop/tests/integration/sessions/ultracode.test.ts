@@ -121,7 +121,7 @@ describe('setUltracode over the control protocol', () => {
     await H.sm.setUltracode(conv.id, true);          // sent live -> the fake rejects -> revert (no throw)
     expect(H.store.getConversation(conv.id)!.ultracode).toBeFalsy();   // reverted (off = absent)
     expect(H.state(conv.id)!.ultracode?.requested).toBe(false);
-    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message === ULTRACODE_UNAVAILABLE_NOTE)).toBe(true);
+    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message === ULTRACODE_UNAVAILABLE_NOTE && e.conversationId === conv.id)).toBe(true);
   });
 
   it('a SPAWN onto an unavailable account keeps the stored preference (no interactive revert, no notice)', async () => {

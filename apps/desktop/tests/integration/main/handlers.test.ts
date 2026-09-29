@@ -319,6 +319,17 @@ describe('handlers', () => {
     expect(events.some((e) => e.type === 'accounts.changed' && e.accounts.find((a) => a.id === team.id)?.models?.length === 3)).toBe(true);
   });
 
+  it('a notice about a session reaches the windows with its conversationId: the relay passes it on (§5.10 session windows)', async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id, permissionMode: 'bypassPermissions' });
+    await api.conversations.send(conv.id, 'Plan the routine editor');   // bypass is off in Settings: the session drops to Ask
+    const notice = await waitFor(() => events.find((e) => e.type === 'notice' && /dropped to Ask/.test(e.message)), 'the notice');
+    expect(notice).toEqual({ type: 'notice', level: 'warn', message: 'Bypass permissions is off in Settings, so this session dropped to Ask.', conversationId: conv.id });
+    s.notice('info', 'About MuxCode itself');
+    expect(events.at(-1)).toEqual({ type: 'notice', level: 'info', message: 'About MuxCode itself' });   // app-level: no id
+  });
+
   it("a live session's initialize keeps the models the last probe merged from list_models (SPEC FEATURE 2)", async () => {
     const { team } = await onboard();
     await api.usage.refresh(team.id);   // the probe merges list_models: the fake's synthetic claude-opus-4-8 joins the lineup

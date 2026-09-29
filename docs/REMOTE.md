@@ -290,7 +290,8 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
    `projectAgentActivity`'s copy (`@protocol/project`), for the events and for the `watchAgents` reply alike: **never a page picture**
    (a WebFetch monitor's `snapshot`, a `muxcode-image://snapshot/…` URL of a page the Mac loaded on its own) **and never a file's lines**
    (a Read monitor's `content`, read from the Mac's disk; ARCHITECTURE §5.8f). The URL, the prompt, the result's text, the search results
-   and the read's path and range stay. Always send `session.state` (small, and it drives every badge and the Inbox), `notice`,
+   and the read's path and range stay. Always send `session.state` (small, and it drives every badge and the Inbox), `notice` (with
+   the `conversationId` of the session it is about, when it is about one: ARCHITECTURE §5.8; a phone may ignore it),
    `summaries.changed`, `conversation.updated`, and the list events.
 2. **Coalesce.** A keyed pending map drained by **two clocks, one per urgency**, because the traffic has two urgencies and they do not
    line up with the focus.

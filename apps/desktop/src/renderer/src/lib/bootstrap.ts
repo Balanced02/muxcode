@@ -66,7 +66,7 @@ export function applyEventToStores(e: MuxEvent): void {
     case 'conversation.updated':
       return useProjectsStore.getState().applyConversation(e.conversation);
     case 'notice':
-      void useAppStore.getState().pushNotice({ level: e.level, message: e.message });
+      void useAppStore.getState().pushNotice({ level: e.level, message: noticeMessage(e, useUiStore.getState().route, useProjectsStore.getState().summaries) });
       return;
     case 'session.open': {
       // A clicked notification (§5.8b). Main has already focused the window; this is the half that puts the session on screen, which
@@ -93,6 +93,19 @@ export function applyEventToStores(e: MuxEvent): void {
     default:
       return;
   }
+}
+
+/**
+ * What a notice says. One about a session (`conversationId`, §5.10 session windows) starts with that session's title, “Fix flaky login
+ * test”: …, unless this window is showing that session (its tabs or its handoff): a notice elsewhere must say which session it means.
+ */
+export function noticeMessage(
+  e: Extract<MuxEvent, { type: 'notice' }>, route: Route, summaries: readonly { conversation: { id: string; title: string } }[],
+): string {
+  const id = e.conversationId;
+  if (id === undefined || routeConversationId(route) === id) return e.message;
+  const title = summaries.find((s) => s.conversation.id === id)?.conversation.title.trim();
+  return title ? `“${title}”: ${e.message}` : e.message;
 }
 
 /**

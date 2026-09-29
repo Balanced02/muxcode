@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { accountAvailability } from '@shared/accounts';
 import { api, isMock, mockScenario } from '../../../../src/renderer/src/lib/api';
-import { applyEventToStores, connectStoreEvents, loadInitialData } from '../../../../src/renderer/src/lib/bootstrap';
+import { applyEventToStores, connectStoreEvents, loadInitialData, noticeMessage } from '../../../../src/renderer/src/lib/bootstrap';
 import { emitLocalMuxEvent } from '../../../../src/renderer/src/lib/events';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { resolveTheme, useAppStore } from '../../../../src/renderer/src/state/appStore';
@@ -127,6 +127,27 @@ describe('bootstrap + stores with the mock', () => {
     expect(useProjectsStore.getState().projects.find((p) => p.id === 'proj-nimbus')?.name).toBe('Nimbus Core');
     useProjectsStore.getState().select({ conversationId: 'conv-pr-review' });
     expect(useProjectsStore.getState().selectedProjectId).toBe('proj-lumen');
+  });
+
+  it('starts a notice about a session with its title, unless the window shows that session (§5.10 session windows)', () => {
+    const summaries = useProjectsStore.getState().summaries;
+    const target = summaries.find((x) => x.conversation.id === 'conv-pr-review')!.conversation;
+    const about = { type: 'notice', level: 'warn', message: 'Bypass permissions is off in Settings, so this session dropped to Ask.', conversationId: target.id } as const;
+    const prefixed = `“${target.title}”: ${about.message}`;
+    expect(noticeMessage(about, { name: 'home' }, summaries)).toBe(prefixed);
+    expect(noticeMessage(about, { name: 'session', conversationId: 'conv-other', tab: 'chat' }, summaries)).toBe(prefixed);
+    expect(noticeMessage(about, { name: 'session', conversationId: target.id, tab: 'files' }, summaries)).toBe(about.message);
+    expect(noticeMessage(about, { name: 'handoff', conversationId: target.id, toAccountId: 'acct-x' }, summaries)).toBe(about.message);
+    expect(noticeMessage({ ...about, conversationId: 'conv-gone' }, { name: 'home' }, summaries)).toBe(about.message);   // no title known
+    const { conversationId: _, ...appLevel } = about;
+    expect(noticeMessage(appLevel, { name: 'home' }, summaries)).toBe(about.message);
+
+    // Through the event: the toast says which session.
+    useUiStore.getState().navigate({ name: 'home' });
+    emitLocalMuxEvent(about);
+    const n = useAppStore.getState().notices.at(-1)!;
+    expect(n).toMatchObject({ level: 'warn', message: prefixed });
+    useAppStore.getState().dismissNotice(n.id);
   });
 
   it('turns notice events into toasts', () => {

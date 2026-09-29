@@ -1001,7 +1001,7 @@ describe('auth failure and scheduled resume', () => {
     expect(state.lastError).toBe('claude-work needs to sign in again');
     expect(H.store.latestSegment(conv.id)).toMatchObject({ endReason: 'auth' });
     expect(failed).toEqual([{ accountId: H.work.id, conversationId: conv.id }]);
-    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message.startsWith('claude-work needs to sign in again'))).toBe(true);
+    expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message.startsWith('claude-work needs to sign in again') && e.conversationId === conv.id)).toBe(true);
     await new Promise((r) => setTimeout(r, 30));
     expect(H.state(conv.id)!.phase).toBe('error');                      // the idle frame after the result does not hide it
 
