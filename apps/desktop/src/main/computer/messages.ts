@@ -110,6 +110,20 @@ export const DRAG_TAKEN_BACK =
  */
 export const dragLetGoCovered = (over?: string): string =>
   `Not done: the drag was taken back to where it started, but ${over ?? 'another window'} had come over that point too, so the helper let go over it: what was dragged may have been dropped there. Take a new screenshot to see what happened, and tell the user.`;
+/**
+ * Phase C (the final review's re-check; ACTION_CUT_SHORT's code): a drag in Finder the helper let go where it started — taken back, or
+ * cut short by a stop — while another item lay under that point (`e.data.dropCovered` with `e.data.droppedOnItem`): the drag had
+ * scrolled the view or spring-loaded a folder, or what is there couldn't be read. It waited half a second, then let go there, since it
+ * never leaves a button down: the file may have been moved into that item, or opened with it. `app` names the app (Finder).
+ */
+export const dragLetGoOverItem = (app: string): string =>
+  `Not done: the drag was taken back to where it started, but in ${app} another item had come under that point (the view moved, or what is there couldn't be read), so the helper let go over it: what was dragged may have been moved into it or opened with it. Take a new screenshot to see what happened, and tell the user.`;
+/**
+ * Phase C (the final review's re-check; FINDER_UNREADABLE's code): the item a drag starts on in Finder couldn't be read (`opens_item`,
+ * `e.data.item: 'unreadable'`, `e.data.at: 'start'`), so the helper couldn't hold a take-back or a stop to it: nothing was done.
+ */
+export const dragStartUnreadable = (app: string): string =>
+  `Not done: MuxCode couldn't read the item the drag starts on in ${app}, so it didn't drag it. Take a new screenshot and try again, or ask the user.`;
 /** Phase C: a packaged MuxCode whose own Electron fuses don't read closed never clicks or types (owner decision 3's belt and braces). */
 export const FUSES_OPEN =
   "This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.";

@@ -75,7 +75,9 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * only at its drop or where it started, looked at again first (the re-review): a stopped drag's `stopped` carries `{dragReturned: true}`
  * too, and either answer carries `{dropCovered: true, dragReturned: false, droppedOn: HelperHit}` instead when a window lay over the
  * start as well and was still there after the helper's half-second wait (by the clock) — it let go there all the same, never leaving a
- * button down.
+ * button down — or, in Finder, `{dropCovered: true, dragReturned: false, droppedOnItem: 'app' | 'program' | 'never' | 'unreadable' |
+ * 'other'}` when another item lay under the start (the drag scrolled the view or spring-loaded a folder; the final review's re-check).
+ * A drag in Finder whose start can't be read is refused before anything moves: `opens_item` with `{item: 'unreadable', at: 'start'}`.
  * The menu methods' refusals: `apple_menu` (the menu bar's first menu, whatever its title, or one called "Apple"), `services` (the
  * Services submenu or anything in it, or Quick Actions), `not_found` (no such item, an item that opens no submenu, a choice of one that
  * only opens a submenu, or a pid that isn't the app: `e.data.items` lists the titles there), `disabled` (greyed out: `e.data.items`),

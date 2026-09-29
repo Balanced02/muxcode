@@ -307,11 +307,18 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid)\n        if let refused = AX.finderRefusal(first, policy: policy) {"))
     // The final review: the item is read again right before the press or release that opens it — before the window list, which stays
     // the last look — and a second press goes only on the very item, a drop is taken back when another item is plainly there.
-    let again = try XCTUnwrap(input.range(of: "let again = check.opens ? opening.map {"))
+    let again = try XCTUnwrap(input.range(of: "let again = check.opens ? read.map {"))
     let recheck = try XCTUnwrap(input.range(of: "if let refused = Targets.refusal(points: check.points.map { points[$0] }"))
     XCTAssertLessThan(again.lowerBound, recheck.lowerBound)
     XCTAssertTrue(input.contains("AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, policy: policy, within: Targeting.maxCheckMs / 1000)"))
-    XCTAssertTrue(input.contains("guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, drop: check.drop) else { return nil }"))
+    XCTAssertTrue(input.contains("guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, at: check.finderMoment) else { return nil }"))
+    // The final review's re-check: the item a drag starts on is read before the first event too (after the targets, before the owner),
+    // and where the drag lets go at its start is read against it.
+    let start = try XCTUnwrap(input.range(of: "if let at = startsAt, FinderRules.applies(expect.bundleId) {"))
+    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid)\n        if let refused = FinderRules.startRefusal(first) {"))
+    XCTAssertTrue(input.contains("return reply(.failure(refused.failure), [\"item\": refused.rawValue, \"at\": \"start\"])"))
+    XCTAssertTrue(input.contains("let read = check.start ? start : opening"))
+    XCTAssertLessThan(finder.lowerBound, start.lowerBound)
     // Two reads a moment apart, both within the look's time, each with the item's place (the final review's re-check).
     let look = try XCTUnwrap(ax.range(of: "static func finderLookAgain("))
     let lookBody = String(ax[look.lowerBound...].prefix(900))
@@ -324,11 +331,12 @@ final class SourceRulesTests: XCTestCase {
     let post = try XCTUnwrap(input.range(of: "send: { step, release in post("))
     XCTAssertLessThan(targets.lowerBound, finder.lowerBound)
     XCTAssertLessThan(finder.lowerBound, owner.lowerBound)
+    XCTAssertLessThan(start.lowerBound, owner.lowerBound)
     XCTAssertLessThan(owner.lowerBound, post.lowerBound)
     XCTAssertTrue(input.contains("return reply(.failure(refused.failure), [\"item\": refused.rawValue])"))
     let server = try file("MuxCodeComputerHelper/Server.swift")
     XCTAssertTrue(server.contains("$0.count == 2 ? $0.point : nil"))
-    XCTAssertTrue(server.contains("CGEventFlags(), $0.expect, nil, Optional($0.to))"))
+    XCTAssertTrue(server.contains("CGEventFlags(), $0.expect, nil, Optional($0.to), Optional($0.from))"))
     let opening = try file("MuxCodeComputerHelper/Opening.swift")
     for token in ["FileManager", "resourceValues", "contentsOf", "fileExists", "attributesOfItem", "Data(", "open(", "stat(", "fopen"] {
       XCTAssertFalse(opening.contains(token), "Opening.swift reads the file itself: \(token)")

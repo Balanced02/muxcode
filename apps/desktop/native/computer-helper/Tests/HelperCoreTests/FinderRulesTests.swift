@@ -215,7 +215,7 @@ final class FinderRulesTests: XCTestCase {
     XCTAssertEqual(again(tools, setup), .changed(.program))
     XCTAssertEqual(again(tools, report), .changed(nil))
     XCTAssertEqual(again(empty, report), .changed(nil))
-    XCTAssertEqual(again(tools, empty), .unknown)   // no item where there was one
+    XCTAssertEqual(again(tools, empty), .noItem)    // no item where there was one
     XCTAssertEqual(again(tools, nil), .unknown)     // another process's element there (the drag's own image), or no hit
     var failed = tools
     failed[1].url = .failed
@@ -223,18 +223,50 @@ final class FinderRulesTests: XCTestCase {
     XCTAssertEqual(again(empty, [AXNode(role: image, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: window)]), .unknown)
 
     // A double click's second press only on the very item; anything else is refused (its first click went: `partial`).
-    XCTAssertNil(FinderRules.lookAgainRefusal(.same, drop: false))
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.program), drop: false)?.failure.code, .opensItem)
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.program), drop: false)?.item, "program")
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), drop: false)?.failure.code, .stale)
-    XCTAssertNil(FinderRules.lookAgainRefusal(.changed(nil), drop: false)?.item)
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, drop: false)?.failure.code, .opensItem)
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, drop: false)?.item, "unreadable")
+    XCTAssertNil(FinderRules.lookAgainRefusal(.same, at: .secondPress))
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.program), at: .secondPress)?.failure.code, .opensItem)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.program), at: .secondPress)?.item, "program")
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), at: .secondPress)?.failure.code, .stale)
+    XCTAssertNil(FinderRules.lookAgainRefusal(.changed(nil), at: .secondPress)?.item)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, at: .secondPress)?.failure.code, .opensItem)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, at: .secondPress)?.item, "unreadable")
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.noItem, at: .secondPress)?.item, "unreadable")
     // A drop, taken back only when another item is plainly there.
-    XCTAssertNil(FinderRules.lookAgainRefusal(.same, drop: true))
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.app), drop: true)?.item, "app")
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), drop: true)?.failure.code, .stale)
-    XCTAssertNil(FinderRules.lookAgainRefusal(.unknown, drop: true))
+    XCTAssertNil(FinderRules.lookAgainRefusal(.same, at: .drop))
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.app), at: .drop)?.item, "app")
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), at: .drop)?.failure.code, .stale)
+    XCTAssertNil(FinderRules.lookAgainRefusal(.unknown, at: .drop))
+    XCTAssertNil(FinderRules.lookAgainRefusal(.noItem, at: .drop))   // the view's empty area: a move into the folder shown
+  }
+
+  /// The final review's re-check: a drag taken back or stopped is let go where it started, and the drag can bring another item under
+  /// that point too (the list autoscrolling under a drop point near its edge, a folder spring-loading while it hovered): a release
+  /// there moves the file into that folder or opens it with that app. So the start is read before the first event — only what can't be
+  /// read is refused: dragging an app moves it — and the release there goes only on the very item, holding still, or on no item.
+  func testWhereADragLetsGoIsHeldToTheItemItStartedOn() {
+    // Before the first event: anything readable goes, an app or a script included; what can't be read doesn't.
+    XCTAssertNil(FinderRules.startRefusal(read(icon("file:///Users/alex/Downloads/setup.command"))))
+    XCTAssertNil(FinderRules.startRefusal(read(icon("file:///Applications/Tempo.app/"))))
+    XCTAssertNil(FinderRules.startRefusal(read([AXNode(role: .value("AXList"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)])))
+    XCTAssertNil(FinderRules.startRefusal(read([AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)])))
+    XCTAssertEqual(FinderRules.startRefusal(nil), .unreadable)   // nothing of Finder's there
+    var failed = icon("file:///Users/alex/Downloads/setup.command")
+    failed[1].url = .failed
+    XCTAssertEqual(FinderRules.startRefusal(read(failed)), .unreadable)
+    var placeless = icon("file:///Users/alex/Downloads/setup.command")
+    placeless[1].frame = .absent
+    XCTAssertEqual(FinderRules.startRefusal(read(placeless)), .unreadable)
+    // Where it lets go: the very item, holding still, or no item (the view's own empty area) — nothing else.
+    XCTAssertNil(FinderRules.lookAgainRefusal(.same, at: .letGo))
+    XCTAssertNil(FinderRules.lookAgainRefusal(.noItem, at: .letGo))
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.app), at: .letGo)?.item, "app")
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.program), at: .letGo)?.item, "program")
+    // A folder there would take the file: refused too, and named.
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), at: .letGo)?.failure.code, .stale)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), at: .letGo)?.item, FinderRules.otherItem)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.moved, at: .letGo)?.item, FinderRules.otherItem)
+    // What can't be told there is not taken for the item (at the start the drag's image may answer too): refused, and named.
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, at: .letGo)?.item, "unreadable")
   }
 
   /// The final review's re-check: one read right before the second press can't tell a view still moving from a settled one — the
@@ -266,8 +298,8 @@ final class FinderRulesTests: XCTestCase {
     failed[1].frame = .failed
     XCTAssertEqual(again(tools, tools, failed), .unknown)      // a place that couldn't be read is a read cut short
     // Moving refuses the second press (its first click went: `partial`, main's CHANGED_MIDWAY) and takes a drop back.
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.moved, drop: false)?.failure.code, .stale)
-    XCTAssertEqual(FinderRules.lookAgainRefusal(.moved, drop: true)?.failure.code, .stale)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.moved, at: .secondPress)?.failure.code, .stale)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.moved, at: .drop)?.failure.code, .stale)
     // An item whose place can't be read is refused before the first event: nothing could tell it holds still.
     var placeless = tools
     placeless[1].frame = .absent

@@ -26,7 +26,9 @@ final class InputRunTests: XCTestCase {
   }
 
   /// `stopDuring`: a stop comes while this check is being made (main's `stop` during a look that takes a while), and stays.
+  /// `found`: what a refused check says is there (a window's `hit`, or in Finder an `item`).
   func run(_ steps: [InputStep], points: [CGPoint], refuse: (Int, StepCheck) -> Bool = { _, _ in false },
+           found: (StepCheck) -> [String: Any] = { _ in ["hit": ["kind": "window"]] },
            stopAfterSent: Int? = nil, stopDuring: (StepCheck) -> Bool = { _ in false }, lookMs: Double = 0) -> (InputRunResult, Trace) {
     var trace = Trace()
     var stopCame = false
@@ -38,7 +40,7 @@ final class InputRunTests: XCTestCase {
         if stopDuring(check) { stopCame = true }
         if check == InputRun.startCheck { trace.startLooks.append(trace.elapsed) }
         trace.elapsed += lookMs
-        return refuse(trace.checks.count, check) ? (self.covered, ["hit": ["kind": "window"]]) : nil
+        return refuse(trace.checks.count, check) ? (self.covered, found(check)) : nil
       },
       send: { step, release in
         trace.sent.append(step)
@@ -154,9 +156,9 @@ final class InputRunTests: XCTestCase {
     XCTAssertFalse(trace.sent.contains(.up(.left, to, clickState: 1)))
     XCTAssertEqual(trace.released, [.up(.left, from, clickState: 1)], "the helper's own release: no modifiers")
     // The way back is not looked at again, but where it lets go is: the press, the drop, then the start (as a drop is: the window in
-    // front there, whatever its frame, past the drag's image — and nothing opens there).
+    // front there, whatever its frame, past the drag's image — and in Finder the item there, which must be the one it started on).
     XCTAssertEqual(trace.checks, [StepCheck(points: [0, 1]), dropCheck, InputRun.startCheck])
-    XCTAssertEqual(InputRun.startCheck, StepCheck(points: [0], anyFrame: true, drop: true))
+    XCTAssertEqual(InputRun.startCheck, StepCheck(points: [0], anyFrame: true, drop: true, opens: true, start: true))
     XCTAssertFalse(InputPlan.dragBack(from: to, to: from).contains { if case .up = $0 { return true } else { return false } })
   }
 
@@ -300,11 +302,54 @@ final class InputRunTests: XCTestCase {
     XCTAssertEqual(doubleTrace.sent, [.move(p), .down(.left, p, clickState: 1), .up(.left, p, clickState: 1)])
     XCTAssertEqual(double.data?["partial"] as? Bool, true)
     XCTAssertEqual(doubleTrace.checks.filter(\.opens).count, 1)
-    let (drop, dropTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.opens })
+    let (drop, dropTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.opens && !check.start })
     XCTAssertEqual(drop.data?["dragReturned"] as? Bool, true)
     XCTAssertFalse(dropTrace.sent.contains(.up(.left, to, clickState: 1)))
     XCTAssertEqual(dropTrace.released, [.up(.left, from, clickState: 1)])
-    XCTAssertFalse(InputRun.startCheck.opens, "letting go where it started opens nothing: no second look there")
+    // Where a drag lets go at its start is an opening point too (the final review's re-check): another item may have come under it.
+    XCTAssertTrue(InputRun.startCheck.opens && InputRun.startCheck.start)
+    XCTAssertEqual(InputRun.startCheck.finderMoment, .letGo)
+    XCTAssertEqual(dropCheck.finderMoment, .drop)
+    XCTAssertEqual(StepCheck(points: [0], opens: true).finderMoment, .secondPress)
+  }
+
+  /// The final review's re-check: a drag taken back (or stopped) is let go where it started, and in Finder the drag itself can bring
+  /// another item under that point too — the list autoscrolling under a drop point near its edge, a folder spring-loading while it
+  /// hovered — so a release there moved the file into that folder or opened it with that app, answered "taken back". Now the start's
+  /// look reads the item there (`opens`, `start`): another one is waited out like a window over the start, the button still down, and
+  /// once the wait is up it is let go there all the same (the helper never leaves a button down) and said: `dropCovered` with the item
+  /// (`droppedOnItem`), never `dragReturned`.
+  func testWhereADragLetsGoAnotherItemInFinderIsWaitedOutAndSaid() {
+    let items = { (check: StepCheck) -> [String: Any] in check.start ? ["item": "app"] : ["item": "other"] }
+    // The drop point got another item (the view scrolled), and so did the start: an app's icon there now.
+    let (back, backTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.opens }, found: items)
+    XCTAssertEqual(back.kind, .refused(covered))
+    XCTAssertEqual(back.data?["partial"] as? Bool, true)
+    XCTAssertEqual(back.data?["dragReturned"] as? Bool, false)
+    XCTAssertEqual(back.data?["dropCovered"] as? Bool, true)
+    XCTAssertEqual(back.data?["droppedOnItem"] as? String, "app")
+    XCTAssertNil(back.data?["droppedOn"], "no window lay over it: an item of the target's own did")
+    XCTAssertEqual(back.data?["item"] as? String, "other", "the drop's own refusal is kept")
+    XCTAssertEqual(backTrace.checks.filter(\.start).count, 1 + InputPlan.coveredWaitMs / InputPlan.coveredRecheckMs, "waited out, bounded")
+    XCTAssertEqual(backTrace.released, [.up(.left, from, clickState: 1)])
+    XCTAssertEqual(backTrace.sent.filter { if case .up = $0 { return true } else { return false } }.count, 1, "released once, never left down")
+    XCTAssertFalse(backTrace.sent.contains(.up(.left, to, clickState: 1)))
+    // Another item only for a moment (the view still settling): the next look finds the very item, and it is taken back as before.
+    var looks = 0
+    let (settled, _) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in
+      guard check.start else { return check.opens }
+      looks += 1
+      return looks == 1
+    }, found: items)
+    XCTAssertEqual(settled.data?["dragReturned"] as? Bool, true)
+    XCTAssertNil(settled.data?["droppedOnItem"])
+    // A stop mid-drag lets go there too, and says the same.
+    let (stopped, stoppedTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.start }, found: items,
+                                      stopAfterSent: 4)
+    XCTAssertEqual(stopped.kind, .stopped)
+    XCTAssertEqual(stopped.data?["dropCovered"] as? Bool, true)
+    XCTAssertEqual(stopped.data?["droppedOnItem"] as? String, "app")
+    XCTAssertEqual(stoppedTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
   }
 
   /// The re-review's wait over a covered start counted its looks, not time: six looks, each of which may read the window list — and a

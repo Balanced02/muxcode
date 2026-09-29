@@ -15,12 +15,16 @@
 // review's fixes: a stop used to let go wherever the pointer was on the straight path between the two ends, which nothing checks — over
 // another app's window lying between them, or one step short of a drop point just refused). Letting go where it started (`letGo`):
 // straight there from wherever the pointer is (one move, no pause, so a Stop stays immediate), then that point looked at again as a
-// drop is — the window the shot showed there, whatever its frame, past the drag's own image — and released there, which apps take as
-// no drop (`dragReturned`). A window that came over the start as well (the owner raised one over both ends, or another of the app's)
-// is waited out, the button still down, looking again every `InputPlan.coveredRecheckMs` for at most `InputPlan.coveredWaitMs` BY THE
-// CLOCK from the first look (the final review: it counted looks, and six slow ones could outlast the helper's exit drain; a look there
-// is only the window list, a drop's never reading a menu); still there then, it is released there all the same — the helper never
-// leaves a button down — and said: `dropCovered`, with what was there (`droppedOn`), never `dragReturned`.
+// drop is — the window the shot showed there, whatever its frame, past the drag's own image, and in Finder the item there, which must
+// be the very one the drag started on, holding still, or no item (the final review's re-check: a drag that scrolled the view or
+// spring-loaded a folder moves another item under the start as well, and a release on it moves the file into it or opens it with it)
+// — and released there, which apps take as no drop (`dragReturned`). A window that came over the start as well (the owner raised one
+// over both ends, or another of the app's), or another item there, is waited out, the button still down, looking again every
+// `InputPlan.coveredRecheckMs` for at most `InputPlan.coveredWaitMs` BY THE CLOCK from the first look (the final review: it counted
+// looks, and six slow ones could outlast the helper's exit drain; a look there is the window list, never a menu, and in Finder the item
+// read again within 300 ms); still there then, it is released there all the same — the helper never leaves a button down, and knows no
+// other point of that window it has read — and said: `dropCovered`, with what was there (`droppedOn`, a window; `droppedOnItem`, the
+// item in Finder), never `dragReturned`.
 
 import CoreGraphics
 import Foundation
@@ -121,9 +125,9 @@ public enum InputRun {
   }
 
   /// What a drag's start is looked at again with before its button is let go there: the drop's own check at the action's first point
-  /// (`from`) — the window the shot showed there, whatever its frame, past the drag's own image; nothing opens there, so Finder's item
-  /// is not read again.
-  public static let startCheck = StepCheck(points: [0], anyFrame: true, drop: true)
+  /// (`from`) — the window the shot showed there, whatever its frame, past the drag's own image — and, since a release on another item
+  /// there opens it or drops into it, Finder's item there read again (`opens`, `start`: the very item the drag started on, or none).
+  public static let startCheck = StepCheck(points: [0], anyFrame: true, drop: true, opens: true, start: true)
 
   /// The pause before the next look at a covered start: `coveredRecheckMs`, never past the wait's end (`deadline`, ms).
   public static func coveredPause(now: Double, deadline: Double) -> Int {
@@ -135,7 +139,8 @@ public enum InputRun {
   /// button stays down and the start is looked at again every `coveredRecheckMs` until `coveredWaitMs` have gone by on `clock` since
   /// the first look (no stop cuts that short: it is bounded, and a release now would drop onto what came over it) — so the button is
   /// let go at most the wait and one look after that first look, however long a look takes; still covered, it is released all the
-  /// same. Answers what happened, for `e.data`: `dragReturned` — or `dropCovered` with what was there (`droppedOn`, the check's `hit`).
+  /// same. Answers what happened, for `e.data`: `dragReturned` — or `dropCovered` with what was there (`droppedOn`, the check's `hit`:
+  /// a window; `droppedOnItem`, its `item`: another item in Finder, or one it couldn't read).
   static func letGo(_ button: MouseButton, at start: CGPoint, from at: CGPoint, check: (StepCheck) -> (HelperFailure, [String: Any]?)?,
                     send: (_ step: InputStep, _ release: Bool) -> Void, pause: (Int) -> Void, clock: () -> Double) -> [String: Any] {
     if at != start { send(.dragged(button, start), true) }
@@ -149,6 +154,7 @@ public enum InputRun {
     guard let found else { return ["dragReturned": true] }
     var data: [String: Any] = ["dragReturned": false, "dropCovered": true]
     if let hit = found.1?["hit"] { data["droppedOn"] = hit }
+    if let item = found.1?["item"] { data["droppedOnItem"] = item }
     return data
   }
 }

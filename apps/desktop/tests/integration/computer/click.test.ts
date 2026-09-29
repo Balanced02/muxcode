@@ -15,7 +15,7 @@ import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
   levelTooLow, notAllowed, outOfShot, scrolled, stopped,
@@ -914,6 +914,46 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(posted().map((l) => [l.m, l.partial ?? false])).toEqual([['click', true], ['click', true], ['click', true], ['click', true], ['drag', true], ['drag', true], ['drag', false]]);
   });
 
+  it('in Finder a drag let go where it started is held to the item it started on (the final review’s re-check): another item there is said, never “taken back”, and a start the helper can’t read is refused', async () => {
+    const FINDER = { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4110, category: null, signed: true, platform: true };
+    const icon = globalOf(686, 491), start = globalOf(300, 300);
+    const world = (extra: Partial<FakeWorld> = {}): FakeWorld => ({
+      ...WORLD, apps: [...APPS, FINDER], windows: [{ id: 210, bundleId: 'com.apple.finder', frame: PREVIEW_FRAME, displayId: 1, title: 'Downloads' }, ...WINDOWS],
+      ...extra,
+    });
+    h.setWorld(world());
+    const s = await make();
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Finder', level: 'click', reason: 'To file the report.' }))).toMatch(/^Allowed: Finder/);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Finder' }))).toMatch(/^Screenshot \d+ of Finder/);
+    const drag = { from_x: 300, from_y: 300, to_x: 686, to_y: 491 };
+    // The drag scrolled the list under its drop point (taken back), and under its start too: an app's icon there now. Let go over it.
+    h.setWorld(world({ finderChangesAt: { [`${icon.x},${icon.y}`]: 'other' }, finderStartChangesAt: { [`${start.x},${start.y}`]: 'app' } }));
+    const r = await s.call(c, 'drag', drag);
+    expect([textOf(r), r.isError]).toEqual([dragLetGoOverItem('Finder'), undefined]);
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'drag', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it started, over an app in Finder',
+    });
+    expect(computerNotice(textOf(r))).toBe('Not done: the drag was let go over another item in Finder, which had come under where it started');
+    // Taken back from a window over the drop point, a folder under the start: the same words, the item named in the log.
+    h.setWorld(world({ changesMidAction: true, finderStartChangesAt: { [`${start.x},${start.y}`]: 'other' } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toBe(dragLetGoOverItem('Finder'));
+    expect(s.auditLog(1)[0]!.detail).toBe('ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it started, over another item in Finder');
+    // Nothing came under the start: taken back, as before.
+    h.setWorld(world({ finderChangesAt: { [`${icon.x},${icon.y}`]: 'other' } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toBe(DRAG_TAKEN_BACK);
+    // A start the helper can't read: refused before anything moves.
+    h.setWorld(world({ finderItemsAt: { [`${start.x},${start.y}`]: 'unreadable' } }));
+    const unread = await s.call(c, 'drag', drag);
+    expect([textOf(unread), unread.isError]).toEqual([dragStartUnreadable('Finder'), undefined]);
+    expect(s.auditLog(1)[0]!.detail).toBe('FINDER_UNREADABLE · drag (300, 300) → (686, 491)');
+    expect(computerNotice(textOf(unread))).toBe('Not done: MuxCode couldn’t read the item the drag starts on in Finder');
+    // An app's icon at the start is only moved by a drag: it goes.
+    h.setWorld(world({ finderItemsAt: { [`${start.x},${start.y}`]: 'app' } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toMatch(/^Dragged in Finder/);
+    expect(posted().map((l) => [l.m, l.partial ?? false])).toEqual([['drag', true], ['drag', true], ['drag', true], ['drag', false]]);
+  });
+
   it('a helper that reads the action otherwise (bad_request) is said in plain words, nothing posted', async () => {
     const s = await make();
     const { c } = ctx();
@@ -1215,6 +1255,30 @@ describe('a call aborted while the helper has its click (the review): the helper
     await s.stop('c1', 'chip');
     expect(textOf(await next)).toBe(stopped('the Stop button'));
     expect(s.auditLog(5).map((e) => e.detail)).toContain('ACTION_CUT_SHORT · drag (686, 491) → (700, 500) · let go where it started, over Safari');
+  });
+
+  it('a drag in Finder cut short and let go where it started over another item (the final review’s re-check): the answer and the audit say it may have dropped there', async () => {
+    const FINDER = { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4110, category: null, signed: true, platform: true };
+    const start = globalOf(300, 300);
+    const world = (extra: Partial<FakeWorld> = {}): FakeWorld => ({
+      ...WORLD, apps: [...APPS, FINDER], windows: [{ id: 210, bundleId: 'com.apple.finder', frame: PREVIEW_FRAME, displayId: 1, title: 'Downloads' }, ...WINDOWS],
+      ...extra,
+    });
+    h.setWorld(world());
+    const s = await make();
+    const { c, cancel } = cancellable();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Finder', level: 'click', reason: 'To file the report.' }))).toMatch(/^Allowed: Finder/);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Finder' }))).toMatch(/^Screenshot \d+ of Finder/);
+    h.setWorld(world({ delay: { drag: 400 }, finderStartChangesAt: { [`${start.x},${start.y}`]: 'program' } }));
+    const pending = s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 });
+    await waitFor(() => h.requests('drag').length === 1, 'the drag to reach the helper');
+    cancel.abort();
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([dragLetGoOverItem('Finder'), undefined]);
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'drag', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it started, over a program in Finder',
+    });
   });
 
   it('the helper had already done it when the cancel came: the answer and the audit say it was done', async () => {

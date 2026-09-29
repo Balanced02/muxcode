@@ -19,7 +19,8 @@
 // a drag lets go are held to the window the shot showed in front there, whatever its frame (the drag may move or resize the target's
 // windows), and a drop also to the window the drag started on once the drag has moved it there — never another window of the app
 // raised over either (the final review). The press or release that opens what is at its point (a double click's second press, a
-// drag's drop) is marked `opens`: in Finder the item there is read again right before it (Input.swift, FinderRules.lookAgain).
+// drag's drop, and where a drag lets go at its start: another item may have come under it) is marked `opens`: in Finder the item there
+// is read again right before it (Input.swift, FinderRules.lookAgain).
 
 import CoreGraphics
 import Foundation
@@ -179,19 +180,27 @@ public struct StepCheck: Equatable, Sendable {
   /// they were looked at by owner only, and a Finder window raised with an app's icon at the drop took the file).
   public let anyFrame: Bool
   /// A drop: the drag's image (a window at the dragging layer of the target's, or the Window Server's) is not what takes it, and a menu
-  /// there is not read (a drop onto a menu is refused: a look there is only the window list, so the wait over a covered start is
-  /// bounded).
+  /// there is not read (a drop onto a menu is refused: a look there is the window list, and in Finder the item read within 300 ms, so
+  /// the wait over a covered start is bounded).
   public let drop: Bool
-  /// The press or release that opens what is at the action's opening point — a double click's second press, a drag's drop —: in
-  /// Finder the item there is read again right before it goes (Input.swift, FinderRules.lookAgain; the final review).
+  /// The press or release that opens what is at its point — a double click's second press, a drag's drop, where a drag lets go at
+  /// its start —: in Finder the item there is read again right before it goes (Input.swift, FinderRules.lookAgain; the final review).
   public let opens: Bool
+  /// Where a drag lets go at its start (InputRun.startCheck): in Finder the release there goes only on the very item the drag started
+  /// on, holding still, or on no item (the final review's re-check: a drag that scrolled the view, or a folder spring-loaded while it
+  /// hovered, moves another item under the start too).
+  public let start: Bool
 
-  public init(points: [Int], anyFrame: Bool = false, drop: Bool = false, opens: Bool = false) {
+  public init(points: [Int], anyFrame: Bool = false, drop: Bool = false, opens: Bool = false, start: Bool = false) {
     self.points = points
     self.anyFrame = anyFrame
     self.drop = drop
     self.opens = opens
+    self.start = start
   }
+
+  /// Which release or press Finder's second read is for (FinderRules.lookAgainRefusal).
+  public var finderMoment: FinderMoment { start ? .letGo : drop ? .drop : .secondPress }
 }
 
 public enum InputChecks {

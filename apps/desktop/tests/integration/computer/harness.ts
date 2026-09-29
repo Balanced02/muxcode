@@ -61,6 +61,8 @@ export interface FakeWorld {
   finderItemsAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable'>;
   /** The final review: in Finder, the item at that point changes once the action began (FinderRules.lookAgain); 'other': allowed but not the same. */
   finderChangesAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'>;
+  /** The final review's re-check: in Finder, another item under a drag's start when it is let go there (InputRun.letGo). */
+  finderStartChangesAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable' | 'other'>;
   focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
   // Phase C, menus
   menus?: Record<string, FakeMenu[]>;

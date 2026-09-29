@@ -773,6 +773,9 @@ export function computerNotice(resultText: string): string | undefined {
   if (m(/^Not done: the action was cut short/)) return 'Not done: it was cut short before it finished';
   if (m(/^Not done: what was at that point changed partway through the action/)) return 'Not done: the screen changed partway through, so it was stopped';
   if (m(/^Not done: where the drag was to end changed before the drop/)) return 'Not done: where the drag was to end changed, so it was taken back';
+  if ((x = m(/^Not done: the drag was taken back to where it started, but in (.+?) another item had come under that point/))) {
+    return `Not done: the drag was let go over another item in ${x[1]}, which had come under where it started`;
+  }
   if ((x = m(/^Not done: the drag was taken back to where it started, but (.+?) had come over that point too/))) {
     return `Not done: the drag was let go over ${x[1]}, which had come over where it started`;
   }
@@ -799,6 +802,7 @@ export function computerNotice(resultText: string): string | undefined {
   // Finder opening what it shows (the review's finding 14).
   if (m(/^Not done: in Finder that would open an app, run a program/)) return 'Not done: in Finder that would have opened an app or run a program';
   if (m(/^Not done: MuxCode couldn't read the item at that point in Finder/)) return 'Not done: MuxCode couldn’t read that item in Finder';
+  if ((x = m(/^Not done: MuxCode couldn't read the item the drag starts on in (.+?), so/))) return `Not done: MuxCode couldn’t read the item the drag starts on in ${x[1]}`;
   if ((x = m(/^Not done: (.+?) has no “(.+?)”\./))) return `Not done: ${x[1]} has no “${x[2]}”`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) is disabled/))) return `Not done: “${x[1]}” in ${x[2]} was greyed out`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) opens no submenu/))) return `Not done: “${x[1]}” in ${x[2]} opens no submenu`;

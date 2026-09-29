@@ -5,7 +5,7 @@ import { computerNotice } from '@shared/computer';
 import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DISPLAY_CORNER, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, OPENS_ITEM, NOTHING_THERE,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DISPLAY_CORNER, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, OPENS_ITEM, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, heldUsedApp, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
@@ -41,6 +41,9 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(DISPLAY_CORNER).toBe('Not done: that point is in a corner of the screen, where moving the pointer can set off a hot corner (Mission Control, Quick Note, the screen saver, locking the screen). Pick a point a little further in.');
     expect(DRAG_PATH_CORNER).toBe("Not done: the drag's straight line from start to end passes through a corner of the screen, where moving the pointer can set off a hot corner. Pick points that keep the line further from the corner.");
     expect(dragLetGoCovered('Safari')).toBe('Not done: the drag was taken back to where it started, but Safari had come over that point too, so the helper let go over it: what was dragged may have been dropped there. Take a new screenshot to see what happened, and tell the user.');
+    // The final review's re-check: in Finder, another item under where the drag started; a start the helper can't read.
+    expect(dragLetGoOverItem('Finder')).toBe("Not done: the drag was taken back to where it started, but in Finder another item had come under that point (the view moved, or what is there couldn't be read), so the helper let go over it: what was dragged may have been moved into it or opened with it. Take a new screenshot to see what happened, and tell the user.");
+    expect(dragStartUnreadable('Finder')).toBe("Not done: MuxCode couldn't read the item the drag starts on in Finder, so it didn't drag it. Take a new screenshot and try again, or ask the user.");
     expect(RATE).toBe('Slow down: at most 8 actions a second.');
     expect(FUSES_OPEN).toBe("This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.");
     expect(HELPER_REFUSED_INPUT).toBe('Not done: the computer helper refused to act for this MuxCode. Tell the user; Settings › Computer control says why.');
@@ -147,6 +150,8 @@ describe('every answer a click can get reads in the owner’s words under its to
       [DRAG_TAKEN_BACK, 'Not done: where the drag was to end changed, so it was taken back'],
       [dragLetGoCovered('Safari'), 'Not done: the drag was let go over Safari, which had come over where it started'],
       [dragLetGoCovered(), 'Not done: the drag was let go over another window, which had come over where it started'],
+      [dragLetGoOverItem('Finder'), 'Not done: the drag was let go over another item in Finder, which had come under where it started'],
+      [dragStartUnreadable('Finder'), 'Not done: MuxCode couldn’t read the item the drag starts on in Finder'],
       [PASSWORD_MANAGER, 'Not done: that was a password manager or a browser extension’s page, which Claude never uses'],
       [PAGE_UNREADABLE, 'Not done: MuxCode couldn’t read that part of the browser'],
       [OPENS_ITEM, 'Not done: in Finder that would have opened an app or run a program'],

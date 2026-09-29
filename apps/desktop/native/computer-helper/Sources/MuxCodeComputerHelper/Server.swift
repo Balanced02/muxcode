@@ -449,12 +449,13 @@ final class Server: @unchecked Sendable {
         Capture.patch(patch, policy: policy, peerPid: connection.peer.pid) { result in connection.send(Self.response(id, result)) }
       }
     case "click":
-      // A double click opens what is at its point, a drag's drop what is at its end (checked in Finder: the review's finding 14).
-      perform(id, connection, ClickParams.parse(p).map { ($0.steps, [$0.point], $0.flags, $0.expect, Optional($0.point), $0.count == 2 ? $0.point : nil) })
+      // A double click opens what is at its point, a drag's drop what is at its end (checked in Finder: the review's finding 14), and a
+      // drag let go where it started what came under its start (the final review's re-check).
+      perform(id, connection, ClickParams.parse(p).map { ($0.steps, [$0.point], $0.flags, $0.expect, Optional($0.point), $0.count == 2 ? $0.point : nil, nil) })
     case "drag":
-      perform(id, connection, DragParams.parse(p).map { ($0.steps, [$0.from, $0.to], CGEventFlags(), $0.expect, nil, Optional($0.to)) })
+      perform(id, connection, DragParams.parse(p).map { ($0.steps, [$0.from, $0.to], CGEventFlags(), $0.expect, nil, Optional($0.to), Optional($0.from)) })
     case "scroll":
-      perform(id, connection, ScrollParams.parse(p).map { ($0.steps, [$0.point], CGEventFlags(), $0.expect, nil, nil) })
+      perform(id, connection, ScrollParams.parse(p).map { ($0.steps, [$0.point], CGEventFlags(), $0.expect, nil, nil, nil) })
     case "menuList", "menuChoose":
       // The target's own menus (Menu.swift): read, or one item pressed through Accessibility — never a pointer event.
       switch MenuParams.parse(p, action: request.method == "menuList" ? .list : .choose) {
@@ -475,7 +476,8 @@ final class Server: @unchecked Sendable {
     }
   }
 
-  private typealias Action = (steps: [InputStep], points: [CGPoint], flags: CGEventFlags, expect: ExpectedTarget, labelAt: CGPoint?, opensAt: CGPoint?)
+  private typealias Action = (steps: [InputStep], points: [CGPoint], flags: CGEventFlags, expect: ExpectedTarget, labelAt: CGPoint?, opensAt: CGPoint?,
+                              startsAt: CGPoint?)
 
   /// An input action: parameters, the sealed policy (fail closed), then Input.swift's own checks and the events.
   private func perform(_ id: Int, _ connection: Connection, _ parsed: Result<Action, HelperFailure>) {
@@ -486,7 +488,7 @@ final class Server: @unchecked Sendable {
     }
     guard let policy else { return connection.send(errorResponse(id: id, code: .internalError, message: Policy.missingForInputMessage)) }
     input.perform(steps: action.steps, points: action.points, flags: action.flags, expect: action.expect, labelAt: action.labelAt, opensAt: action.opensAt,
-                  context: targetContext(connection), policy: policy, owner: ownerWatch.monitor) { result, data in
+                  startsAt: action.startsAt, context: targetContext(connection), policy: policy, owner: ownerWatch.monitor) { result, data in
       switch result {
       case .success(let value): connection.send(okResponse(id: id, result: value))
       case .failure(let failure):

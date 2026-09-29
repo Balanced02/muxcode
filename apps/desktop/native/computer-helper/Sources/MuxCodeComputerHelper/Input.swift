@@ -17,7 +17,9 @@
 //      every other point the pointer will be put on — a drag's moves and the way back of a take-back — on a display and out of its
 //      corners too (Targeting.pathRefusal: `e.data.path`); then, in Finder, the item a double-click or a drag's drop would open (AX.finderRead and
 //      AX.finderRefusal, HelperCore FinderRules: never an app, a program — an internet location file among them —, a document a
-//      never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14);
+//      never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14), and the item a drag
+//      starts on, where a take-back or a stop lets it go (only one it can't read is refused: `opens_item`, `e.data` {item:
+//      'unreadable', at: 'start'}; the final review's re-check);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
 //      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
 //      Activity.swift): `owner_active`, with `e.data.owner` "pressing" or "active";
@@ -30,8 +32,9 @@
 //      plainly there or the view under it is still moving; the final review and its re-check): refused there, the action stops with
 //      that refusal and what is there, `partial` when a press or a scroll already
 //      went; a drop refused is taken back — dragged back to where the drag started and released there once that point is looked at
-//      again (InputPlan.dragBack, InputRun.letGo), never released onto what came over the drop point — and answers its refusal with
-//      `partial` and `dragReturned` (`dropCovered` and `droppedOn` when a window lay over the start too and outlasted the wait).
+//      again (InputPlan.dragBack, InputRun.letGo; in Finder only on the very item it started on, or on none), never released onto what
+//      came over the drop point — and answers its refusal with `partial` and `dragReturned` (`dropCovered` and `droppedOn` when a window
+//      lay over the start too and outlasted the wait; `dropCovered` and `droppedOnItem` when another item in Finder did).
 // `cancel` (the `stop` method, the controller's disconnect, the dead-man switch) stops an action between two events and releases any
 // button it holds with the helper's own tagged events: a click's where it pressed, a drag's where the drag started (straight there,
 // looked at again, as above — never on its unchecked path; the re-review of the review's fixes); the action answers `stopped`, a
@@ -63,10 +66,11 @@ final class InputPoster: @unchecked Sendable {
 
   /// Runs one action: `steps` (InputPlan), `points` the ones that must be the expected app's, `flags` the modifiers on presses.
   /// `labelAt`: read the label under this point first (click). `opensAt`: the point where the action opens what is there — a double
-  /// click's, a drag's drop — checked in Finder (AX.finderRefusal). `context` and `policy` are what the server knew when it was asked.
-  /// `owner`: the owner watch's monitor (the reading main's hold takes through `activity`).
+  /// click's, a drag's drop — checked in Finder (AX.finderRefusal). `startsAt`: a drag's start, where a take-back or a stop lets it go
+  /// — in Finder read too, and held to that item then. `context` and `policy` are what the server knew when it was asked. `owner`: the
+  /// owner watch's monitor (the reading main's hold takes through `activity`).
   func perform(steps: [InputStep], points: [CGPoint], flags: CGEventFlags, expect: ExpectedTarget, labelAt: CGPoint?, opensAt: CGPoint?,
-               context: TargetContext, policy: Policy, owner: ActivityMonitor, reply: @escaping Reply) {
+               startsAt: CGPoint?, context: TargetContext, policy: Policy, owner: ActivityMonitor, reply: @escaping Reply) {
     lane.run({ [self] stopped in
       // 1. No grant, no event: nothing below runs.
       guard AXIsProcessTrusted() && CGPreflightPostEventAccess() else {
@@ -98,6 +102,17 @@ final class InputPoster: @unchecked Sendable {
         }
         opening = first.map { (at, $0) }
       }
+      // 3c. In Finder, the item a drag starts on (the final review's re-check): a take-back or a stop lets the drag go there, and the drag
+      //     can bring another item under that point too — the release there is held to this very item (InputRun.letGo). Only what
+      //     can't be read is refused now: dragging an app or a script moves it, and opens nothing.
+      var start: (at: CGPoint, first: FinderRead)?
+      if let at = startsAt, FinderRules.applies(expect.bundleId) {
+        let first = AX.finderRead(at: at, pid: expect.pid)
+        if let refused = FinderRules.startRefusal(first) {
+          return reply(.failure(refused.failure), ["item": refused.rawValue, "at": "start"])
+        }
+        start = first.map { (at, $0) }
+      }
       // 4. The owner's own press, and their use of the Mac since main last looked.
       let buttons: [CGMouseButton] = [.left, .right, .center]
       if let failure = Targeting.ownerRefusal(buttonsDown: buttons.map { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
@@ -114,8 +129,10 @@ final class InputPoster: @unchecked Sendable {
         steps: steps, points: points, stopped: stopped,
         check: { check in
           // In Finder, the item at the opening point read again first, right before the press or release that opens it (the final
-          // review); then the window list, the last look before the event. A drop reads no menu (a drop onto one is refused) and no page.
-          let again = check.opens ? opening.map {
+          // review) — where a drag lets go at its start, the item it started on (its re-check); then the window list, the last look
+          // before the event. A drop reads no menu (a drop onto one is refused) and no page.
+          let read = check.start ? start : opening
+          let again = check.opens ? read.map {
             AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, policy: policy, within: Targeting.maxCheckMs / 1000)
           } : nil
           if let refused = Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check),
@@ -123,7 +140,7 @@ final class InputPoster: @unchecked Sendable {
                                            page: check.drop ? { _, _ in nil } : page, dragImagesOf: check.drop ? expect.pid : nil) {
             return refused
           }
-          guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, drop: check.drop) else { return nil }
+          guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, at: check.finderMoment) else { return nil }
           return (failure, item.map { ["item": $0] })
         },
         send: { step, release in post(step, flags: release ? [] : flags, source: source) },
@@ -135,7 +152,7 @@ final class InputPoster: @unchecked Sendable {
         reply(.failure(HelperFailure(.stopped, stoppedMessage)), run.data)
       case .refused(let failure):
         if run.data?["partial"] as? Bool == true { log.info("an action was stopped partway: what is at its point changed") }
-        if run.data?["dropCovered"] as? Bool == true { log.notice("a drag was let go where it started with another window over it") }
+        if run.data?["dropCovered"] as? Bool == true { log.notice("a drag was let go where it started with another window or item there") }
         reply(.failure(failure), run.data)
       case .done:
         var result: [String: Any] = [:]

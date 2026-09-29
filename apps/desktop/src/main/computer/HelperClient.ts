@@ -87,7 +87,7 @@ export const versionMessage = (helper: string, app: string): string => `The comp
 /**
  * Why a request failed: a helper error code (`not_authorized`, `busy`, Phase C's `covered`, `stale`…), or `timeout`, `restarted`,
  * `stopped`, `unavailable`. `data` is what the helper found, when it says (Phase C's input refusals: `{hit: HelperHit, partial?, dragReturned?,
- * dropCovered?, droppedOn?}`; a stopped drag's `{dragReturned}` or `{dropCovered, droppedOn}`).
+ * dropCovered?, droppedOn?, droppedOnItem?}`; a stopped drag's `{dragReturned}` or `{dropCovered, droppedOn | droppedOnItem}`).
  */
 export class HelperRequestError extends Error {
   readonly code: string;

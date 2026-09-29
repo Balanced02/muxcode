@@ -55,13 +55,19 @@
 //   e.data.owner 'pressing')   ownerActiveAtPost true (the owner moved the mouse or typed after main's hold last read `activity`, which
 //   still reads idle: input is `owner_active`, e.data.owner 'active' — the helper's own reading right before its first event)
 //   finderItemsAt {"x,y": 'app' | 'program' | 'never' | 'unreadable'} (in Finder, the item a double click or a drag's drop at that exact
-//   global point would open: `opens_item` with e.data.item, nothing posted — HelperCore FinderRules, the review's finding 14)
+//   global point would open: `opens_item` with e.data.item, nothing posted — HelperCore FinderRules, the review's finding 14; at a
+//   drag's start only 'unreadable' counts: `opens_item` with e.data {item: 'unreadable', at: 'start'} — FinderRules.startRefusal)
 //   finderChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'} (in Finder, the item there changes once the
 //   action has begun — the first click opened a column, the drag scrolled the view — and the helper reads it again right before the
 //   press or release that opens it, HelperCore FinderRules.lookAgain: a double click's second press is refused, `opens_item` with
 //   e.data.item ('other', and 'moving' — the view still moving between its two reads a moment apart, the final review's re-check —:
 //   `stale`) and partial; a drag's drop is taken back the same way with dragReturned — except 'unreadable', which at a drop goes on
 //   the first read — each logged {event: 'posted', partial: true}; the final review)
+//   finderStartChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other'} (in Finder, another item has come under a drag's
+//   start — the drag scrolled the view, a folder spring-loaded — when the helper lets the drag go there: a take-back (finderChangesAt,
+//   changesMidAction) or a stop cutting it short (`delay`) answers e.data {dropCovered: true, dragReturned: false, droppedOnItem}
+//   instead of dragReturned, and is logged {event: 'posted', partial: true}: HelperCore InputRun.letGo held to the item it started on,
+//   FinderRules.lookAgainRefusal at letGo; the final review's re-check)
 //   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)   patchChangesAt [{x, y}] (only a
 //   patch whose square holds one of these global points hashes differently each time: the content there changed, as a scrolled list)
 //   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
@@ -461,6 +467,9 @@ const namesPasswordManager = (t) => {
   const have = nameWords(t);
   return PASSWORD_MANAGER_NAMES.map(nameWords).some((want) => want.length > 0 && have.some((_, i) => want.every((x, j) => have[i + j] === x)));
 };
+/** In Finder, the item that has come under a drag's start when it is let go there (`finderStartChangesAt`), or undefined. */
+const finderStartChanged = (w, p) => (isPoint(p.from) && lower(p.expect?.bundleId) === 'com.apple.finder' && w.finderStartChangesAt
+  ? w.finderStartChangesAt[`${p.from.x},${p.from.y}`] : undefined);
 // @shared/computer BROWSERS and BROWSER_PREFIXES (= HelperCore PageRules; click.test.ts pins the copy).
 const BROWSERS = [
   'com.apple.safari', 'com.google.chrome', 'org.mozilla.firefox', 'company.thebrowser.browser', 'com.brave.browser',
@@ -638,6 +647,13 @@ function answer(socket, state, frame) {
   // An action still waiting when a `stop` came (InputPoster.cancel, MenuActor.cancel): cut short, nothing posted or pressed.
   if (frame.delayed && INPUT.has(m) && frame.inputGen !== view.inputGen) {
     log({ event: 'cut', m });
+    const startItem = m === 'drag' ? finderStartChanged(w, p) : undefined;
+    if (startItem && isPoint(p.from)) {
+      // A drag cut short on its way, let go where it started with another item of Finder's there (HelperCore InputRun.letGo).
+      log({ event: 'posted', m, from: p.from, to: p.to, expect: p.expect, partial: true });
+      const data = { dropCovered: true, dragReturned: false, droppedOnItem: startItem };
+      return socket.write(encode({ id, ok: false, e: { code: 'stopped', message: 'Stopped: MuxCode told the helper to stop.', data } }));
+    }
     const over = m === 'drag' && w.stopLetsGoOver && typeof w.stopLetsGoOver === 'object' ? w.stopLetsGoOver : undefined;
     if (over && isPoint(p.from)) {
       // A drag cut short on its way, let go where it started with another app's window there (HelperCore InputRun.letGo).
@@ -813,6 +829,14 @@ function answer(socket, state, frame) {
           : `That would open ${item === 'app' ? 'an application' : item === 'program' ? 'a program' : 'the item in a never-listed app'} from Finder: never done.`;
         return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item } } }));
       }
+      // FinderRules.startRefusal (the final review's re-check): the item a drag starts on, where a take-back or a stop lets it go.
+      if (m === 'drag' && lower(p.expect.bundleId) === 'com.apple.finder' && w.finderItemsAt?.[`${p.from.x},${p.from.y}`] === 'unreadable') {
+        const message = 'What is at that point in Finder could not be read, so the helper won\'t open it.';
+        return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item: 'unreadable', at: 'start' } } }));
+      }
+      // Where a drag is let go if it is taken back: in Finder, another item under its start is said (InputRun.letGo).
+      const startItem = m === 'drag' ? finderStartChanged(w, p) : undefined;
+      const letGoStart = startItem ? { dragReturned: false, dropCovered: true, droppedOnItem: startItem } : { dragReturned: true };
       const posted = m === 'drag' ? { from: p.from, to: p.to }
         : m === 'scroll' ? { at: { x: p.x, y: p.y }, dx: Number(p.dx) || 0, dy: Number(p.dy) || 0 }
           : { at: { x: p.x, y: p.y }, button: p.button ?? 'left', count: p.count ?? 1, mods: p.mods ?? [] };
@@ -821,7 +845,7 @@ function answer(socket, state, frame) {
       if (changed && !(m === 'drag' && changed === 'unreadable')) {
         log({ event: 'posted', m, ...posted, expect: p.expect, partial: true });
         const stale = changed === 'other' || changed === 'moving';
-        const data = { partial: true, ...(m === 'drag' ? { dragReturned: true } : {}), ...(stale ? {} : { item: changed }) };
+        const data = { partial: true, ...(m === 'drag' ? letGoStart : {}), ...(stale ? {} : { item: changed }) };
         const message = changed === 'moving' ? 'The view in Finder was still moving under the point after the first click.'
           : changed === 'other' ? 'Another item in Finder came under the point after the first click.' : 'That would open it from Finder: never done.';
         return socket.write(encode({ id, ok: false, e: { code: stale ? 'stale' : 'opens_item', message, data } }));
@@ -836,7 +860,7 @@ function answer(socket, state, frame) {
         const partial = m === 'drag' || (m === 'click' && (p.count ?? 1) >= 2) || (m === 'scroll' && scrollEvents > 1);
         // A drag taken back is let go where it started, looked at again first (InputRun.letGo): over the start too, it says so.
         const letGo = m !== 'drag' ? {} : c.overStart === true
-          ? { dragReturned: false, dropCovered: true, droppedOn: coveringHit(c, p.from) } : { dragReturned: true };
+          ? { dragReturned: false, dropCovered: true, droppedOn: coveringHit(c, p.from) } : letGoStart;
         const data = { hit, ...(partial ? { partial: true } : {}), ...letGo };
         if (partial) log({ event: 'posted', m, ...posted, expect: p.expect, partial: true });
         const message = `${c.bundleId} is on top at (${at.x}, ${at.y}), not ${p.expect.bundleId}.`;

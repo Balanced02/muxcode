@@ -33,6 +33,13 @@
 // off, which one read can't tell from a settled one, and which can bring another item under the point between the read and the press
 // — reads `moved`, never `same` (the final review's re-check), and refuses the second press or takes the drop back. An item whose
 // place can't be read is refused before the first event (`unreadable`), since nothing could then tell it holds still.
+// A drag's start is an opening point too (the final review's re-check): a drag taken back, or stopped, is let go where it started
+// (InputRun.letGo), and the drag itself — the list autoscrolling under a drop point near its edge, a folder spring-loading while it
+// hovered — can bring another item under the start as well: a release there then moves the file into that folder or opens it with
+// that app. So the item at the start is read before the first event (`startRefusal`: only what can't be read is refused — dragging
+// an app moves it, it doesn't open it), and read again before the release there: it goes only on the very item the drag started on,
+// holding still, or on no item (a view's own empty area); anything else is waited out like a window over the start, and released
+// there all the same once the wait is up, and said (`dropCovered`, `droppedOnItem`), never as taken back.
 // Left as it is (TF 5.17 "to verify live", the instructions say it to the model): a single click on an app the owner put in Finder's
 // sidebar or toolbar; File › Open and Open With (the menu tool, a context menu); ⌘O and ⌘↓ once keys exist; whether Finder names every
 // item's address in each of its views, and whether each view's empty area is the view itself; an alias or a symbolic link, judged by
@@ -69,12 +76,21 @@ public enum FinderLookAgain: Equatable, Sendable {
   case same
   /// What is under the point is moving: the two reads a moment apart disagree — the item's place, or which item (a view scrolling).
   case moved
+  /// No item now where the first read found one: a view's own empty area, or layout (the item moved away).
+  case noItem
   /// Another item, by its address (an address other than the first read's, or one where there was none); with why it would be
   /// refused on its own (nil: a folder or a document an app Claude may use opens).
   case changed(FinderRefusal?)
   /// Nothing that says which item is there now: a read that failed or was cut short, another process's element under the point (at a
-  /// drop, the drag's own image), an item or a control with no address, or no item where there was one.
+  /// drop, the drag's own image), or an item or a control with no address.
   case unknown
+}
+
+/// Which release or press a second read is for: a double click's second press, a drag's drop, or where a drag lets go at its start.
+public enum FinderMoment: Equatable, Sendable {
+  case secondPress
+  case drop
+  case letGo
 }
 
 /// What the walk up from the element under a point in Finder found.
@@ -281,14 +297,40 @@ public enum FinderRules {
     if let url = after.url {
       return url == first.url ? .same : .changed(refusal(after, describe: describe, never: never))
     }
-    return first.url == nil && !after.itemWithoutAddress ? .same : .unknown
+    if after.itemWithoutAddress { return .unknown }
+    return first.url == nil ? .same : .noItem
+  }
+
+  /// Why a drag in Finder is refused before its first event for what its start is (StepCheck.start): only what can't be read there —
+  /// nothing of Finder's there, a read cut short, an item whose place can't be read —, since the release where it started, if the drag
+  /// is taken back or stopped, is held to that very item (`lookAgainRefusal` at `letGo`). What the item is doesn't matter: dragging an
+  /// app or a script moves it, and opens nothing.
+  public static func startRefusal(_ read: FinderRead?) -> FinderRefusal? {
+    guard let read, read.complete, read.url == nil || read.frame != nil else { return .unreadable }
+    return nil
   }
 
   /// Whether the press or release that opens goes, from the second read: nil, it goes. A double click's second press only on the very
   /// item, holding still (another one: why it would be refused on its own, else `stale`; a view still moving: `stale`; what can't be
-  /// told: `unreadable`). A drop (`drop`) is taken back when another item is plainly there or the view under it is still moving; what
-  /// can't be told goes on the first read and the window check. `item` is `e.data.item`.
-  public static func lookAgainRefusal(_ look: FinderLookAgain, drop: Bool) -> (failure: HelperFailure, item: String?)? {
+  /// told: `unreadable`). A drop is taken back when another item is plainly there or the view under it is still moving; what can't be
+  /// told goes on the first read and the window check. Where a drag lets go at its start (`letGo`), only on the very item the drag
+  /// started on, holding still, or on no item: anything else is refused with what it is (`item` always named there — 'other' for
+  /// another item that would be allowed on its own, or one still moving —, InputRun.letGo's `droppedOnItem` once the wait is up).
+  /// `item` is `e.data.item`.
+  public static func lookAgainRefusal(_ look: FinderLookAgain, at moment: FinderMoment) -> (failure: HelperFailure, item: String?)? {
+    if moment == .letGo {
+      switch look {
+      case .same, .noItem:
+        return nil
+      case .changed(let refused):
+        return (HelperFailure(.stale, "Another item in Finder came under where the drag started."), refused?.rawValue ?? otherItem)
+      case .moved:
+        return (HelperFailure(.stale, "The view in Finder was still moving under where the drag started."), otherItem)
+      case .unknown:
+        return (FinderRefusal.unreadable.failure, FinderRefusal.unreadable.rawValue)
+      }
+    }
+    let drop = moment == .drop
     switch look {
     case .same:
       return nil
@@ -300,8 +342,12 @@ public enum FinderRules {
     case .moved:
       return (HelperFailure(.stale, drop ? "The view in Finder was still moving under the drop point."
                                          : "The view in Finder was still moving under the point after the first click."), nil)
-    case .unknown:
+    case .unknown, .noItem:
       return drop ? nil : (FinderRefusal.unreadable.failure, FinderRefusal.unreadable.rawValue)
     }
   }
+
+  /// `e.data.droppedOnItem` for another item where a drag let go at its start that would be allowed on its own (a folder, a document),
+  /// or one still moving.
+  public static let otherItem = "other"
 }

@@ -38,7 +38,7 @@ import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helpe
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, dragLetGoCovered, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
   FINDER_UNREADABLE, HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT, OPENS_ITEM,
   PAGE_UNREADABLE, PASSWORD_MANAGER,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, DISPLAY_CORNER, DRAG_PATH_CORNER, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
@@ -270,6 +270,11 @@ function menuDataOf(data: Record<string, unknown> | undefined): { why?: string; 
     name: typeof data?.name === 'string' ? data.name : '', items: strings(data?.items), at: strings(data?.at),
   };
 }
+
+/** What a drag was let go over where it started, in the owner's log (`e.data.droppedOnItem`; the final review's re-check). */
+const LET_GO_ITEM: Readonly<Record<string, string>> = {
+  app: 'an app', program: 'a program', never: 'an item an app Claude may never use opens', unreadable: 'an item it couldn’t read', other: 'another item',
+};
 
 /** How an input action is named where it waits or changed ("the click waited", "Held: double-click"). */
 const INPUT_VERB: Readonly<Record<InputArgs['tool'], string>> = { click: 'click', double_click: 'double-click', drag: 'drag', scroll: 'scroll' };
@@ -1732,6 +1737,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     // the helper says, what was dragged may have been dropped into that window — the model and the owner's log say so.
     if (e.data?.dropCovered === true) {
       const w = hitOf({ hit: e.data.droppedOn })?.window;
+      // In Finder, another item of its own under the start (the final review's re-check): the file may have gone into it or opened.
+      const item = typeof e.data.droppedOnItem === 'string' ? e.data.droppedOnItem : undefined;
+      if (!w && item) {
+        const what = LET_GO_ITEM[item] ?? 'another item';
+        return { ...notDone('ACTION_CUT_SHORT', dragLetGoOverItem(app.ref.name)), note: `let go where it started, over ${what} in ${app.ref.name}` };
+      }
       const over = w ? (w.bundleId ? w.name ?? w.bundleId : 'a system window') : undefined;
       return { ...notDone('ACTION_CUT_SHORT', dragLetGoCovered(over)), note: `let go where it started, over ${over ?? 'another window'}` };
     }
@@ -1764,6 +1775,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       // In Finder, what a double-click or a drop would open there (the review's finding 14): an app, a program, a document a never-listed
       // app opens — or an item the helper couldn't read.
       case 'opens_item':
+        // The item a drag starts on, which a take-back or a stop would let go over (the final review's re-check): only unreadable.
+        if (e.data?.at === 'start') return notDone('FINDER_UNREADABLE', dragStartUnreadable(app.ref.name));
         return e.data?.item === 'unreadable' ? notDone('FINDER_UNREADABLE', FINDER_UNREADABLE) : { code: 'OPENS_ITEM', text: OPENS_ITEM, isError: true };
       case 'covered':
       case 'never_app': {

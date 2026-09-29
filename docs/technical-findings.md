@@ -2446,7 +2446,18 @@ against the fake helper — nothing posted, no file read):
   helper's exit mid-drag moves the pointer straight back to the drag's start in one event and releases there once that point is looked
   at again — never on the unchecked path between the two ends. Whether Finder (and a browser, a text view) takes one `leftMouseDragged`
   jump back to the start plus a release there as no drop, the file where it was [I: AppKit's drag session follows the last dragged
-  event]; and, with another app's window raised over both ends while Claude drags (C2b.4 with a window big enough to cover the start
+  event] — **only while the item under the start is still the one the drag started on** (the final review's re-check: the drag itself
+  can move another item under the start — a list autoscrolling under a drop point near its edge moves every row, a folder
+  spring-loading while the drag hovered opens in the window — and a release on it moves the file into that folder or opens it with
+  that app, which was answered "taken back"). So in Finder the start is read before the first event (only one that can't be read is
+  refused, `FINDER_UNREADABLE` "…the item the drag starts on…"), and read again, as two reads a moment apart, right before the release
+  there: the very item, holding still, or no item (a view's own empty area) goes; anything else is waited out like a window over the
+  start and released there all the same once the wait is up, answered `dropCovered` with `droppedOnItem` ("…another item had come
+  under that point… may have been moved into it or opened with it") [E: InputRunTests, FinderRulesTests, fake]. To verify live
+  (checklist C8.12): **whether Accessibility at the start answers Finder's item under the drag's own image** — if it answers the image
+  (nothing of Finder's, or an element with no address), every take-back or stop of a Finder drag waits half a second and says it may
+  have dropped, failing closed [I]; and **whether half a second over a folder at the start spring-loads it** (the owner's
+  spring-loading delay): the release then goes into what that folder shows, and the answer names the item read last [I]; and, with another app's window raised over both ends while Claude drags (C2b.4 with a window big enough to cover the start
   too), that the button stays down for at most half a second and the row reads "…what was dragged may have been dropped there" — and
   whether that window took the drop [I]. Left as it is: a window over the start that outlasts the half-second wait gets the release (the
   helper never leaves a button down; a posted Esc to cancel the drag session would be a key event, Phase D's) [E: code]. **Changed by
@@ -2459,7 +2470,8 @@ against the fake helper — nothing posted, no file read):
   the first read's) [E: FinderRulesTests, fake] — **whether Accessibility at a drop point answers Finder's item under the drag's own
   image** (if it does, a drop it can't read there could fail closed too; if it answers the image, the second read tells nothing and
   the first read and the window check stand) [I]; and the wait over a covered start is bounded by the clock, 0.5 s from the first look
-  and one look past it, each look only the window list (a drop's look reads no menu) [E: InputRunTests];
+  and one look past it, each look only the window list (a drop's look reads no menu; in Finder, since the re-check, the item at the
+  start read again too, within 300 ms) [E: InputRunTests];
 - **a stop during a look stops the step it was for** (the final review's re-check): a Stop (double Esc, the pill), a switch to plan mode
   or a take-back that reaches the helper while it looks again before a drop or a double click's second press — in Finder the item read
   again, up to 300 ms, then the window list — used to let that event go, asked about only before the look; now `InputRun` asks again

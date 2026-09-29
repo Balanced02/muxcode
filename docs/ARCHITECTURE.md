@@ -5408,7 +5408,8 @@ nothing here runs until main asks.
   inside a view, a toolbar's button (an app the owner put in the toolbar opens what is dropped on it), a tab, a role the helper doesn't
   know: failing closed; the re-review); a folder, a document an app Claude may use opens, and a point on no item — a view's own empty
   area (the outline, list, browser, table or grid itself under the point: a drop there moves the item into the folder shown), a scroll
-  area, a split group, a group outside any view — go. The window
+  area, a split group, a group outside any view — go. A drag's start is read too, right after, and only what can't be read there is
+  refused (`FinderRules.startRefusal`; the final review's re-check: see where a drag lets go, step 5). The window
   list is looked at again right before the first press (step 5), and **the item is read again right before the press or release that
   opens it** (step 5; the final review: a double click's first click can bring another item under the point — a column view opening
   the folder's column and scrolling left, a gallery's strip —, and a drag can scroll the view under its drop point). Left as it is: a single click on an app the owner put in Finder's
@@ -5451,12 +5452,22 @@ nothing here runs until main asks.
   there, which apps take as no drop (a file back on its own place, a window back where it was), never released onto whatever came over
   `to`; it answers the refusal with `partial` and `dragReturned`. **A drag is let go only at its checked drop or where it started**
   (HelperCore `InputRun.letGo`; the re-review of the review's fixes): before that release `from` is looked at again as a drop is (the
-  window the shot showed in front there, whatever its frame, past the drag's own image, no menu read); another window over it too
-  (another app's raised over both ends, or another of the target's) is waited out with the button still down, looked at again every
-  100 ms for at most 0.5 s **by the clock** from the first look, and one look past it (`InputPlan.coveredRecheckMs`, `coveredWaitMs`,
-  `InputRun.coveredPause`; the final review: it counted looks, and six slow ones could outlast the exit's drain), and if it is
-  still there the button is released there all the same — the helper never leaves a button down — and the answer says so:
-  `dropCovered: true` with what was there (`droppedOn`), never `dragReturned`.
+  window the shot showed in front there, whatever its frame, past the drag's own image, no menu read) — **and in Finder the item
+  there is read again** (`InputRun.startCheck` is `opens` and `start`; the final review's re-check: the drag itself — a list
+  autoscrolling under a drop point near its edge, a folder spring-loading while it hovered — can bring another item under the start
+  as well, and a release on it moves the file into that folder or opens it with that app, where it used to be answered "taken back").
+  The item a drag starts on is read before the first event, after the drop's (`FinderRules.startRefusal`: only what can't be read is
+  refused, `opens_item` with `e.data {item: 'unreadable', at: 'start'}` — dragging an app or a script moves it and opens nothing), and
+  the release there goes only on the very item the drag started on, holding still (the two reads a moment apart agree), or on no item
+  (a view's own empty area: a move into the folder shown) — anything else, another item, one still moving or what the read can't tell
+  (at the start, too, Accessibility may answer through the drag's own image; TF 5.17 "to verify live"), is refused
+  (`FinderRules.lookAgainRefusal` at `letGo`). Another window over it too (another app's raised over both ends, or another of the
+  target's), or another item there, is waited out with the button still down, looked at again every 100 ms for at most 0.5 s **by the
+  clock** from the first look, and one look past it (`InputPlan.coveredRecheckMs`, `coveredWaitMs`, `InputRun.coveredPause`; the final
+  review: it counted looks, and six slow ones could outlast the exit's drain), and if it is still there the button is released there
+  all the same — the helper never leaves a button down, and knows no other point of that window it has read — and the answer says
+  so: `dropCovered: true` with what was there (`droppedOn`, a window; `droppedOnItem` — 'app', 'program', 'never', 'unreadable' or
+  'other' —, another item in Finder), never `dragReturned`.
 - **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
   holds, with the helper's own tagged events. `InputRun` asks about a stop before each step **and again once a step's look has passed,
   right before it goes** (a look can take up to 300 ms — in Finder the item read again, then the window list —, and a stop that came
@@ -5468,7 +5479,8 @@ nothing here runs until main asks.
   pings every 2 s). **The helper's exit** — `quit`, SIGTERM (main's restart of an unhealthy helper) and the idle exit — cancels the input
   and a menu choice the same way and waits for them to let go, at most 1.5 s (`Server.exitDrainSeconds`: a drag's button is released
   within one pause, 80 ms at most, or a look in progress — a drop's, in Finder its item read again within 300 ms —, plus the move back
-  and a look at `from`, the window list alone — up to 0.5 s by the clock and one look more while a window lies over it), before the
+  and a look at `from`, the window list and in Finder its item read again within 300 ms — up to 0.5 s by the clock and one look more
+  while a window or another item lies there), before the
   process ends (HelperCore `ActionLane`, the review's finding 21); only a SIGKILL can still
   end it with a button down (a helper launched after one reads the button state before it acts: `owner_active` while one reads down,
   if a posted press shows there — TF 5.17 "to verify live").
@@ -5678,7 +5690,8 @@ this order — the first failure is the answer, every outcome audited with the t
    corner) → `DRAG_PATH_CORNER`; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
    `menu_unreadable` → `MENU_UNREADABLE`; `password_manager` → `PASSWORD_MANAGER` (an error: never used), with `e.data.page:
    'unreadable'` → `PAGE_UNREADABLE` (not done); in Finder `opens_item` → `OPENS_ITEM` (an error: never done), with `e.data.item:
-   'unreadable'` → `FINDER_UNREADABLE` (not done); `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
+   'unreadable'` → `FINDER_UNREADABLE` (not done), and with `e.data.at: 'start'` (the item a drag starts on can't be read; the final
+   review's re-check) → `FINDER_UNREADABLE` in words of its own, `dragStartUnreadable(app)`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
    'active'` (they moved the mouse or typed between the hold's last look and the helper's first event) → `OWNER_ACTIVE`, nothing sent;
    `stopped` (a `stop`, the
    dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; any refusal
@@ -5687,7 +5700,10 @@ this order — the first failure is the answer, every outcome audited with the t
    `DRAG_TAKEN_BACK` with `dragReturned` ("…dragged back to where it started and let go there…"); a drag let go where it started
    with another window over that point too (`e.data.dropCovered`, on a refusal or a `stopped`) → `ACTION_CUT_SHORT`, audited `stopped`
    with "· let go where it started, over <app>", in words of its own: `dragLetGoCovered(app)` ("…what was dragged may have been dropped
-   there… tell the user"; a call aborted meanwhile answers it too, unless a Stop's STOPPED says more); `not_authorized`
+   there… tell the user"; a call aborted meanwhile answers it too, unless a Stop's STOPPED says more); in Finder, another item under
+   that point (`e.data.dropCovered` with `e.data.droppedOnItem` and no window: the final review's re-check) → the same, audited "· let
+   go where it started, over an app / a program / another item… in Finder", in words of its own: `dragLetGoOverItem(app)` ("…another
+   item had come under that point… what was dragged may have been moved into it or opened with it… tell the user"); `not_authorized`
    (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`;
    `bad_request` (main and the helper read the wire differently) → `HELPER_BAD_REQUEST`, an error, never the helper's raw sentence.
    **The action is sent with `act`, never given up on** (the review: an abort used to answer "cancelled" at once while the helper still
