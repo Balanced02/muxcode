@@ -1286,6 +1286,90 @@ describe('the lock stays with a session that only looks after its click (the rev
   });
 });
 
+describe('the phase keeps in step with the lock (the re-review of the review’s fixes)', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('the view timer never ends a holder’s use: it stays controlling, with no activity entry, until the lock lets go', async () => {
+    const ui = fakeUi();
+    const activity: string[] = [];
+    const s = await make({ ui: ui.ui, viewIdleMs: 150, lockIdleMs: 400, activity: (e) => void activity.push(e.text) });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    await s.call(c, 'wait', { seconds: 0.1 });
+    await sleep(250);   // past the view's 150 ms, within the lock's 400
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+    expect(ui.last()?.phase).toBe('controlling');
+    expect(activity).toEqual([]);
+    // No call for 400 ms: the lock lets go, and only then does its use end — one activity entry.
+    await waitFor(() => !s.sessionState('c1').holdsLock, 'the idle release');
+    expect(s.sessionState('c1').phase).toBe('idle');
+    expect(activity).toEqual([expect.stringMatching(/^Claude used your Mac in Harbor report · Preview \(click\) · \d+ actions?$/)]);
+  });
+
+  it('the view’s and the lock’s idle time equal, as in production: a call that lasted never leaves the holder idle, and its next click goes out with the overlay saying controlling', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui, viewIdleMs: 300, lockIdleMs: 300 });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    const phases: string[] = [];
+    s.on('session', (e: { conversationId: string; state: { phase: string } }) => void (e.conversationId === 'c1' && phases.push(e.state.phase)));
+    // A call of 250 ms: a view timer armed only when it began runs out 50 ms after it ends; the lock's 300 ms start again at its end.
+    await s.call(c, 'wait', { seconds: 0.25 });
+    await sleep(120);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+    h.setWorld({ ...WORLD, lateAnswer: { click: 400 } });
+    let answered = false;
+    const pending = s.call(c, 'click', { x: 686, y: 491 }).then((r) => {
+      answered = true;
+      return r;
+    });
+    await waitFor(() => posted().length === 2, 'the click to be at the helper');
+    expect(s.sessionState('c1').phase).toBe('controlling');
+    await waitFor(() => ui.last()?.phase === 'controlling', 'the overlay to say controlling while the helper has the click', 300);
+    expect(answered).toBe(false);
+    expect(textOf(await pending)).toMatch(/^Clicked/);
+    expect(phases).not.toContain('idle');
+  });
+
+  it('a session that only looks stays viewing for the view’s whole idle time after its last call ends, a long call included', async () => {
+    const s = await make({ viewIdleMs: 300 });
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+    await s.call(c, 'screenshot', { app: 'Notes' });
+    expect(s.sessionState('c1').phase).toBe('viewing');
+    await s.call(c, 'wait', { seconds: 0.25 });
+    await sleep(150);   // 400 ms since the wait began, 150 since it ended
+    expect(s.sessionState('c1')).toMatchObject({ phase: 'viewing', holdsLock: false });
+    await waitFor(() => s.sessionState('c1').phase === 'idle', 'the view to end');
+  });
+
+  it('the belt: a holder whose phase is not controlling is redrawn controlling the moment it takes the lock again, before its action goes', async () => {
+    const ui = fakeUi();
+    const s = await make({ ui: ui.ui });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    // Nothing leaves a holder idle now (armViewIdle waits for the lock to go); force it, as the view timer used to, and let a look
+    // draw it viewing.
+    (s as unknown as { sessions: Map<string, { phase: string }> }).sessions.get('c1')!.phase = 'idle';
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => ui.last()?.phase === 'viewing', 'the overlay to say viewing');
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'viewing' });
+    h.setWorld({ ...WORLD, lateAnswer: { click: 400 } });
+    let answered = false;
+    const pending = s.call(c, 'click', { x: 686, y: 491 }).then((r) => {
+      answered = true;
+      return r;
+    });
+    await waitFor(() => posted().length === 2, 'the click to be at the helper');
+    await waitFor(() => ui.last()?.phase === 'controlling', 'the overlay to say controlling while the helper has the click', 300);
+    expect(answered).toBe(false);
+    expect(textOf(await pending)).toMatch(/^Clicked/);
+  });
+});
+
 describe('a Stop for one session leaves another one clicking as it was (the re-review)', () => {
   it('the session still holding the lock keeps its owner and window watch: no helper-wide stop goes for a viewer', async () => {
     const ui = fakeUi();

@@ -5599,7 +5599,11 @@ this order — the first failure is the answer, every outcome audited with the t
    its last call — and a call still in flight when they run out keeps it (the lock's `busy`: a long `wait`, a card the owner has not
    answered). A session let go of the lock is never left `controlling` or `paused`, a call in flight or not (the review: a session
    that clicked and then only looked lost the lock mid-turn, its chip still reading Controlling, and another session clicked in between
-   its steps).
+   its steps); and **a session holding it is never idle or viewing**: the view's own 60 s (below) never end the holder's use — that ends
+   when the lock lets go (`lockReleased`) —, and taking the lock with the phase anything but `controlling` redraws the chip and the
+   overlay before the action goes (the re-review of the review's fixes: the view timer, armed when a call began, ran out before the
+   lock's, which start again when it ends — the holder read idle with the lock, the overlay said viewing, the activity entry was written
+   mid-turn, and its next click went out so).
 6. **The owner's rail** (`hold.ts` `holdForOwner`, plan §5.3 step 8): the helper's `activity` — the owner active (`active`, or either
    idle time under 2 s) → **held**: the session is `paused` (`ComputerSessionState.phase`), the overlay model carries `pausedFront` (the
    app the owner is using) and `held {at, label}` ("Held: click", then "Held: click “Continue”" once the helper's `elementAt` reads a
@@ -5787,7 +5791,8 @@ ScreenCaptureKit's list by CGWindowList, `Geometry.frontToBack`: ScreenCaptureKi
 holding a point is what the picture showed there. The audit keeps its sha256.
 
 **State and the overlay.** A session is `viewing` from its first look (screenshot, list_windows) until its turn ends, 60 s pass with no
-computer call, Stop, or its grants go; a session that clicks is `controlling` while it holds the lock (from its first input action until
+computer call (armed when a call starts and again when it ends, so they run from the end of its last call, as the lock's do: the
+re-review), Stop, or its grants go; a session that clicks is `controlling` while it holds the lock (from its first input action until
 its turn ends, 60 s idle, or Stop), and `paused` while an action is held for the owner. `ComputerSessionState` (grants, phase, action line,
 actions, since, `holdsLock`, refused apps; no pixels) rides on `LiveSessionState.computer`. When a session stops using the Mac, one
 `computer_used` activity entry: "Claude used your Mac in <session> · Preview (see) · 2 actions". The overlay (`overlay.ts`) shows while any
@@ -8225,3 +8230,10 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   than 100 % zoomed every overlay too — the Stop pill, placed in CSS px at global points, drawn off screen at 125 % and about 10 % towards
   the top-left at 90 %, where the helper doesn't refuse Claude's clicks. Now the overlay windows have a session of their own
   (`OVERLAY_PARTITION`, in memory, every permission refused). A packaged build's file:// pages were never shared (TF 5.17).
+- **A session holding the lock never reads idle or viewing** (the re-review): the lock's 60 s start again when a call ends (§9.36), but
+  the view's own 60 s were armed only when a call began, so after any call that lasted (a `wait`, a held click, an open card) the view
+  timer ran out first and ended the holder's use while it kept the lock: its chip read idle, the overlay said viewing, the "Claude used
+  your Mac" entry was written mid-turn, other sessions got `LOCK_HELD` while none read Controlling, and its next click went out with the
+  overlay still saying viewing (`takeLock` redrew only a lock newly taken). Now the view timer re-arms while the session holds the lock
+  (its use ends when the lock lets go), it is armed again when a call ends, and `takeLock` redraws whenever the phase becomes
+  `controlling`.

@@ -757,6 +757,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       ctx.signal.removeEventListener('abort', onAbort);
       rec.inflight.delete(controller);
       this.lock.touch(rec.conversationId);
+      // The view's 60 s run from the end of the session's last call too, as the lock's do (the re-review of the review's fixes).
+      if (!this.disposed) this.armViewIdle(rec);
     }
   }
 
@@ -1486,12 +1488,15 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const other = this.holderNow();
     if (other !== undefined && other !== rec.conversationId) return false;
     if (!this.lock.acquire(rec.conversationId)) return false;
+    const was = rec.phase;
     if (rec.phase === 'idle' || rec.phase === 'viewing') {
       rec.phase = 'controlling';
       rec.since ??= this.now();
     }
-    if (!had) {
-      this.emitState();
+    if (!had) this.emitState();
+    // Newly taken, or the phase just became controlling: the chip and the overlay say so before the action goes (the re-review: a
+    // holder left idle by the view timer clicked while both still said viewing).
+    if (!had || rec.phase !== was) {
       this.emitSession(rec);
       this.refreshOverlay(displayId);
     }
@@ -1815,11 +1820,18 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (looking) this.refreshOverlay();
   }
 
+  /**
+   * The view's own idle end: 60 s after the session's last call (armed when a call starts and again when it ends) with none in flight,
+   * a session that only looked is idle again. The lock's holder is not: its use ends when the lock lets go (lockReleased) — the re-review
+   * of the review's fixes: the lock's 60 s start again when a call ends, and this timer, armed when it began, ran out first, leaving the
+   * holder idle with the lock (the overlay said viewing, the activity entry was written mid-turn, and its next click went so).
+   */
   private armViewIdle(rec: SessionRec): void {
     if (rec.viewTimer) clearTimeout(rec.viewTimer);
     rec.viewTimer = setTimeout(() => {
       rec.viewTimer = undefined;
       if (rec.inflight.size > 0) return this.armViewIdle(rec);
+      if (this.lock.holder()?.conversationId === rec.conversationId) return this.armViewIdle(rec);
       if (rec.phase !== 'idle') {
         this.endUse(rec);
         this.emitSession(rec);
