@@ -12,13 +12,18 @@
 //                  workflow, a Terminal file, an installer package, a Java archive, a configuration profile, a Shortcut; a file with no
 //                  extension (an executable usually has none, and Terminal runs one); a document a terminal or a script runner opens;
 //   - `never`      a document whose default app the never list names (Script Editor, Installer, System Settings, a password manager);
-//   - `unreadable` a read that failed on the way up, an address that isn't a file's, or an item — an icon, a row, a cell, the list they
-//                  are in — with no address the helper could read (failing closed).
+//   - `unreadable` a read that failed on the way up, an address that isn't a file's, or — with no address anywhere up to the window —
+//                  anything but a view's own empty area: an item (an icon, a row, a cell, a group inside a view), a control (a toolbar
+//                  button, which may be an app the owner put there and opens what is dropped on it; a tab, the path bar), or a role
+//                  the helper doesn't know (failing closed; the re-review of the review's fixes).
 // A folder (an address that ends in "/" and isn't a package) goes, and so does a document an app Claude may use opens by default, and a
-// point on no item at all (the toolbar, the path bar, the window's own background).
+// point on no item at all: a view's own empty area (the outline, list, browser, table or grid itself is what is under the point — a drop
+// there moves the item into the folder shown, a double-click opens nothing; the re-review), or only layout around it (a scroll area, a
+// split group, a group outside any view), up to the window.
 // Left as it is (TF 5.17 "to verify live", the instructions say it to the model): a single click on an app the owner put in Finder's
 // sidebar or toolbar; File › Open and Open With (the menu tool, a context menu); ⌘O and ⌘↓ once keys exist; whether Finder names every
-// item's address in each of its views. Pure: AX.swift reads, Opening.swift asks Launch Services, Input.swift asks only in Finder.
+// item's address in each of its views, and whether each view's empty area is the view itself. Pure: AX.swift reads, Opening.swift asks
+// Launch Services, Input.swift asks only in Finder.
 
 import Foundation
 
@@ -43,7 +48,8 @@ public enum FinderRefusal: String, Equatable, Sendable {
 public struct FinderRead: Equatable, Sendable {
   /// The first address on the way up (the item's), if any.
   public var url: String?
-  /// An item element — an icon, a row, a cell, the list they are in — was passed with no address.
+  /// Something that may be an item or a control was passed with no address: anything but a view's own empty area and the layout
+  /// around it (FinderRules.readPoint).
   public var itemWithoutAddress = false
   /// It found an address, or reached the window, the application or an element with nothing above it, every read on the way answered.
   public var complete = false
@@ -90,9 +96,14 @@ public enum FinderRules {
 
   public static let windowRole = "AXWindow"
   public static let applicationRole = "AXApplication"
-  /// What an item is, or holds items, in Finder's views (icon, list, column, gallery; the sidebar is an outline): passing one of these
-  /// without an address is an item the helper couldn't read.
-  public static let itemRoles: Set<String> = ["AXImage", "AXRow", "AXCell", "AXOutline", "AXList", "AXBrowser", "AXTable", "AXGrid"]
+  /// A view that holds Finder's items (icon, list, column, gallery; the sidebar is an outline). Under the point itself, or above only
+  /// other views and layout, it is the view's own empty area: no item. Reached from below an item's element (an icon's group, a row, a
+  /// cell) it means the point was on an item with no address.
+  public static let viewRoles: Set<String> = ["AXOutline", "AXList", "AXBrowser", "AXTable", "AXGrid"]
+  /// What only lays a window out, never an item or a control, even inside a view.
+  public static let layoutRoles: Set<String> = ["AXScrollArea", "AXSplitGroup"]
+  /// Layout outside a view, but what an icon's item is inside one (icon view's items are groups).
+  public static let groupRole = "AXGroup"
 
   /// The types (and every type conforming to one) that are an application.
   public static let appTypes: Set<String> = ["com.apple.application", "com.apple.application-bundle", "com.apple.application-file"]
@@ -125,11 +136,16 @@ public enum FinderRules {
 
   /// The walk up from the element under a point in Finder (AX.finderRefusal hands it the live reads; FinderRulesTests a tree): each
   /// element's role and address, then its parent, until an address — to its window, the application, or an element with nothing
-  /// above it (`complete`); a failed read, or `maxSteps` run out, ends it incomplete.
+  /// above it (`complete`); a failed read, or `maxSteps` run out, ends it incomplete. With no address, the point is on no item only
+  /// when everything passed is a view's own area or layout (`viewRoles` — not reached from below a group —, `layoutRoles`, a group
+  /// outside any view); anything else is an item or a control the helper couldn't read (`itemWithoutAddress`: failing closed — a
+  /// toolbar's button, which may be an app, a tab, a role it doesn't know).
   public static func readPoint<Element>(from start: Element, maxSteps: Int = maxSteps, role: (Element) -> AXRead<String>,
                                         url: (Element) -> AXRead<String>, parent: (Element) -> AXRead<Element>) -> FinderRead {
     var read = FinderRead()
     var here = start
+    // A group was passed: a view above it means the point was on one of its items.
+    var passedGroup = false
     for _ in 0..<maxSteps {
       let r: String
       switch role(here) {
@@ -149,7 +165,13 @@ public enum FinderRules {
       case .value, .absent: break
       case .failed: return read
       }
-      if itemRoles.contains(r) { read.itemWithoutAddress = true }
+      if viewRoles.contains(r) {
+        if passedGroup { read.itemWithoutAddress = true }
+      } else if r == groupRole {
+        passedGroup = true
+      } else if !layoutRoles.contains(r) {
+        read.itemWithoutAddress = true
+      }
       switch parent(here) {
       case .value(let up): here = up
       case .absent:
@@ -162,8 +184,8 @@ public enum FinderRules {
   }
 
   /// Why a double-click or a drop at the point is refused, from what the walk read and what `describe` (Launch Services, by the address
-  /// alone) says of the item there; `never` is the sealed policy's never list. Nil: no item there, a folder, or a document an app Claude
-  /// may use opens.
+  /// alone) says of the item there; `never` is the sealed policy's never list. Nil: no item there (a view's empty area), a folder, or a
+  /// document an app Claude may use opens.
   public static func refusal(_ read: FinderRead, describe: (FinderAddress) -> FinderOpening?, never: (String) -> String?) -> FinderRefusal? {
     guard read.complete else { return .unreadable }
     guard let url = read.url else { return read.itemWithoutAddress ? .unreadable : nil }

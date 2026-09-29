@@ -99,10 +99,40 @@ final class FinderRulesTests: XCTestCase {
   }
 
   func testNoItemThereGoes() {
-    // The toolbar, the window's own background: nothing is opened there.
-    XCTAssertNil(refusal([AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]))
+    // The window's own background, and layout with nothing above it: nothing is opened there.
     XCTAssertNil(refusal([AXNode(role: scroll, parent: .value(1)), AXNode(role: window)]))
+    XCTAssertNil(refusal([AXNode(role: .value("AXSplitGroup"), parent: .value(1)), AXNode(role: window)]))
     XCTAssertNil(refusal([AXNode(role: group)]))   // nothing above it, no item on the way
+    XCTAssertNil(refusal([AXNode(role: group, parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]))
+  }
+
+  /// The re-review: a drop (or a double-click) on a view's own empty area — the list, the outline, the column — is under the view
+  /// itself, with no address: it moves the item into the folder shown, and opens nothing. It goes.
+  func testAViewsOwnEmptyAreaGoes() {
+    for view in ["AXOutline", "AXList", "AXBrowser", "AXTable", "AXGrid"] {
+      XCTAssertNil(refusal([AXNode(role: .value(view), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]), view)
+      XCTAssertNil(refusal([AXNode(role: .value(view), parent: .value(1)), AXNode(role: scroll, parent: .value(2)),
+                            AXNode(role: .value("AXSplitGroup"), parent: .value(3)), AXNode(role: window)]), view)
+    }
+    // A column view's column: its list inside the browser, with only a scroll area between them.
+    XCTAssertNil(refusal([AXNode(role: .value("AXList"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)),
+                          AXNode(role: .value("AXBrowser"), parent: .value(3)), AXNode(role: scroll, parent: .value(4)), AXNode(role: window)]))
+    // The same view reached from one of its items with no address is not its empty area.
+    XCTAssertEqual(refusal([AXNode(role: group, parent: .value(1)), AXNode(role: .value("AXList"), parent: .value(2)),
+                            AXNode(role: scroll, parent: .value(3)), AXNode(role: window)]), .unreadable)
+  }
+
+  /// The re-review: anything with no address that isn't a view's empty area or layout is refused — a toolbar's button (an app the owner
+  /// put in Finder's toolbar opens what is dropped on it), a tab, a role the helper doesn't know.
+  func testAControlOrAnUnknownRoleWithNoAddressIsNotOpened() {
+    XCTAssertEqual(refusal([AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]), .unreadable)
+    XCTAssertEqual(refusal([AXNode(role: group, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]), .unreadable)
+    XCTAssertEqual(refusal([AXNode(role: .value("AXRadioButton"), parent: .value(1)), AXNode(role: .value("AXTabGroup"), parent: .value(2)), AXNode(role: window)]), .unreadable)
+    XCTAssertEqual(refusal([AXNode(role: .value("AXUnknown"), parent: .value(1)), AXNode(role: window)]), .unreadable)
+    XCTAssertEqual(refusal([AXNode(role: .absent, parent: .value(1)), AXNode(role: window)]), .unreadable)
+    // A toolbar app that does name its address is refused as the app it is.
+    XCTAssertEqual(refusal([AXNode(role: button, url: .value("file:///Applications/Utilities/Terminal.app/"), parent: .value(1)),
+                            AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]), .app)
   }
 
   func testWhatCantBeReadIsNotOpened() {

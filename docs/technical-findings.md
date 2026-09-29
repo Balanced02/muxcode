@@ -2385,6 +2385,13 @@ against the fake helper — nothing posted, no file read):
 - whether Finder names each item's address (AXURL) on the item or an element above the one under the point, in its icon, list, column
   and gallery views and its sidebar, as `FinderRules.readPoint` expects: a double-click on a scratch folder opens it in every view; a
   view that names none refuses its double-clicks `FINDER_UNREADABLE` (failing closed) [I];
+- **what Finder's views answer for their own empty area** (the re-review): `FinderRules.readPoint` lets a drop or a double-click go on
+  a view's own area with no address — the AXOutline, AXList, AXBrowser, AXTable or AXGrid itself under the point, with only scroll
+  areas, split groups and other views above it — and refuses everything else with no address (a group inside a view, a toolbar's
+  button, a tab, a role it doesn't know): a scratch file dropped onto an empty spot of another Finder window moves there in the icon,
+  list, column and gallery views; a view whose empty area answers otherwise (a group, say) refuses it `FINDER_UNREADABLE` (failing
+  closed) — record the role chain [I]; and a file dropped onto an app the owner put in Finder's toolbar is refused, whatever the
+  button names [E: FinderRulesTests; I: live];
 - whether a folder's address ends in "/" (NSURL's directory form): FinderRules takes a file address with no extension that doesn't
   for a possible executable and refuses it (`program`) [I];
 - a double-click on a scratch `.command` file or on an app in /Applications, and a drop of a scratch file onto an app's icon, are

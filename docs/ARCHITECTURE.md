@@ -5388,8 +5388,12 @@ nothing here runs until main asks.
   never opened, listed or even stat'ed, so no folder a privacy prompt guards is touched) — and refused `opens_item`, `e.data.item`:
   `app` (an application, an applet, an Automator app), `program` (an executable, a script, an AppleScript, a workflow, a Terminal file,
   an installer package, a Java archive, a profile, a Shortcut, a file with no extension, a document a terminal or a script runner opens),
-  `never` (a document a never-listed app opens by default), `unreadable` (a failed read, an address that isn't a file's, an icon, row,
-  cell or list with no address: failing closed); a folder, a document an app Claude may use opens, and a point on no item go. The window
+  `never` (a document a never-listed app opens by default), `unreadable` (a failed read, an address that isn't a file's, or — with no
+  address anywhere up to the window — anything but a view's own empty area and the layout around it: an icon, a row, a cell, a group
+  inside a view, a toolbar's button (an app the owner put in the toolbar opens what is dropped on it), a tab, a role the helper doesn't
+  know: failing closed; the re-review); a folder, a document an app Claude may use opens, and a point on no item — a view's own empty
+  area (the outline, list, browser, table or grid itself under the point: a drop there moves the item into the folder shown), a scroll
+  area, a split group, a group outside any view — go. The window
   list is looked at again right before the first press (step 5). Left as it is: a single click on an app the owner put in Finder's
   sidebar or toolbar, File › Open and Open With (the menu tool, a context menu) — the instructions tell the model never to open an app or
   a program from Finder any way —, and whether each of Finder's views names its items' addresses (TF 5.17 "to verify live");
@@ -8180,3 +8184,10 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   it for at most 0.5 s with the button down, and releases there; still covered, it releases there all the same and says so
   (`dropCovered`, `droppedOn`), which main answers `dragLetGoCovered` and audits "· let go where it started, over <app>". The exit's
   drain is 1.5 s. Left as it is (TF 5.17): a window that outlasts the wait gets the release.
+- **In Finder, a view's empty area takes a drop, and a control or an unknown element with no address doesn't** (the re-review's two
+  Finder findings): every element with no address whose role was not an item's went, so a file dropped onto an app the owner put in
+  Finder's toolbar (a button with no AXURL) opened in it; and a view itself (the list, the outline) counted as an item, so a file
+  dropped onto a folder window's empty area — a plain move — was refused FINDER_UNREADABLE. Now, with no address, only a view's own
+  area (the view under the point, or above only layout and other views) and layout (a scroll area, a split group, a group outside any
+  view) go; anything else is `unreadable`. Left as it is (TF 5.17): whether each of Finder's views answers its empty area with the view
+  itself.
