@@ -31,6 +31,7 @@
     "build:web": "npm run build:web -w apps/desktop",
     "check:native": "npm run check:native -w apps/desktop",
     "check:terminal": "npm run check:terminal -w apps/desktop",
+    "bench:terminal": "npm run bench:terminal -w apps/desktop",
     "check:privacy": "node scripts/check-privacy.mjs",
     "check:privacy:worktree": "node scripts/check-privacy.mjs --worktree-only",
     "postinstall": "npm run postinstall -w apps/desktop --if-present",

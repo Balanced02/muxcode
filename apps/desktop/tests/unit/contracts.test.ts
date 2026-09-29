@@ -90,6 +90,7 @@ import type * as Lock from '../../src/main/sessions/liveLock';
 import type * as BackgroundDisk from '../../src/main/sessions/backgroundDisk';
 import type * as Sessions from '../../src/main/sessions/SessionManager';
 import type * as Terminal from '../../src/main/terminal/TerminalManager';
+import type * as Mirror from '../../src/main/terminal/mirror';
 import type * as Register from '../../src/main/ipc/register';
 import type * as Dispatch from '../../src/main/ipc/dispatch';
 import type * as Git from '../../src/main/git/GitService';
@@ -905,7 +906,13 @@ describe('ARCHITECTURE §5.9 terminal / §5.10 IPC glue', () => {
     expectTypeOf<ConstructorParameters<typeof Terminal.TerminalManager>>().toEqualTypeOf<[o: Terminal.TerminalManagerOptions]>();
     expectTypeOf<T['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string }>>();
     expectTypeOf<T['write']>().toEqualTypeOf<(id: string, data: string) => void>();
-    expectTypeOf<T['resize']>().toEqualTypeOf<(id: string, cols: number, rows: number) => void>();
+    expectTypeOf<T['resize']>().toEqualTypeOf<(id: string, cols: number, rows: number, o?: { repaint?: boolean }) => void>();
+    expectTypeOf<T['snapshot']>().toEqualTypeOf<(id: string) => Promise<Mirror.TerminalSnapshot | undefined>>();
+    expectTypeOf<Mirror.TerminalSnapshot>().toEqualTypeOf<{ snapshot: string; offset: number; cols: number; rows: number }>();
+    expectTypeOf<Mirror.TerminalMirror>().toEqualTypeOf<{
+      write(data: string): number; readonly offset: number; readonly cols: number; readonly rows: number; readonly backlog: number;
+      resize(cols: number, rows: number): void; snapshot(): Promise<Mirror.TerminalSnapshot>; dispose(): void }>();
+    expectTypeOf<typeof Mirror.createTerminalMirror>().toEqualTypeOf<(cols: number, rows: number, o?: { scrollback?: number }) => Mirror.TerminalMirror>();
     expectTypeOf<T['close']>().toEqualTypeOf<(id: string) => Promise<void>>();
     expectTypeOf<T['switchAccount']>().toEqualTypeOf<(terminalId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }) => Promise<{ terminalId: string }>>();
     expectTypeOf<T['dispose']>().toEqualTypeOf<() => Promise<void>>();
@@ -1490,6 +1497,12 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
       'latestSlotAtOrBefore', 'dueDecision', 'formatTimeOfDay', 'describeSchedule'])).toEqual([]);
     expect([sharedRoutines.ROUTINE_RUNS_KEPT, sharedRoutines.CATCH_UP_WINDOW_MS, sharedRoutines.ON_TIME_GRACE_MS]).toEqual([20, 7 * 24 * 3600_000, 120_000]);
     expect(fnNames(await import('../../src/main/terminal/TerminalManager'), ['TerminalManager'])).toEqual([]);
+    expect((await import('../../src/main/terminal/TerminalManager')).REPAINT_NUDGE_MS).toBe(80);
+    // §5.9 the mirror: a window that takes a terminal over gets its serialised screen, parsed at main's pace
+    const mirror = await import('../../src/main/terminal/mirror');
+    expect(fnNames(mirror, ['createTerminalMirror', 'modesBeyondSerialize'])).toEqual([]);
+    expect([mirror.TERMINAL_MIRROR_SCROLLBACK, mirror.MIRROR_SLICE_CHARS, mirror.MIRROR_TURN_MS, mirror.MIRROR_BACKLOG_MAX_CHARS])
+      .toEqual([1500, 16 * 1024, 4, 32 * 1024 * 1024]);
     // live agent activity (§5.8): only while a view watches, ≤ 4 events a second, seeded from a bounded tail of recent transcripts
     const agentWatch = await import('../../src/main/sessions/agentActivity');
     expect(fnNames(agentWatch, ['AgentActivityWatcher', 'isAgentLine', 'agentOfFile', 'mainStringDiff'])).toEqual([]);

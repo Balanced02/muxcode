@@ -6,6 +6,8 @@
 // first, the session id is locked, the TUI resumes the latest segment (or starts one with --session-id), and the segment
 // transcript is tailed for limit records (TF 4.2) -> terminal.limit. switchAccount continues it on another account by forking
 // the transcript into the target profile (TF 3.5).
+// Both kinds: every chunk of output also goes through the terminal's mirror (mirror.ts), a headless xterm of the pty's size, and carries
+// its offset; snapshot() is the screen up to that offset, which a window that takes the terminal over starts from (§5.9, §5.10).
 
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -27,6 +29,7 @@ import { buildChildEnv } from '../env/childEnv';
 import { terminalArgs } from '../claude/args';
 import { TranscriptTail } from './transcriptTail';
 import { nodePtySpawn } from './ptyFactory';
+import { createTerminalMirror, type TerminalMirror, type TerminalSnapshot } from './mirror';
 import { crossesOrgBoundary } from '@shared/accounts';
 
 /** The subset of a node-pty IPty the manager uses. */
@@ -72,6 +75,8 @@ const MAX_DIMENSION = 2000;
 export const KILL_GRACE_MS = 2000;
 export const TERMINAL_NAME = 'xterm-256color';
 export const DEFAULT_SHELL = '/bin/zsh';
+/** A repaint nudge (resize `{ repaint }` at an unchanged size): one row fewer, then the real size this much later. */
+export const REPAINT_NUDGE_MS = 80;
 
 /** Removed from every terminal env on top of buildChildEnv's own drops. */
 export const TERMINAL_DROPPED_KEYS: readonly string[] = [
@@ -199,6 +204,8 @@ interface Terminal {
   finalizing: boolean;
   closeRequested: boolean;
   queue: MuxEvent[] | null;            // events held until open() has returned, so the renderer knows the id first
+  mirror: TerminalMirror;              // the screen in main (§5.9): every chunk of terminal.data goes through it, and sets its offset
+  nudge?: ReturnType<typeof setTimeout>;   // a repaint nudge's restore, pending
   closed: Promise<void>;
   resolveClosed(): void;
   // kind 'claude'
@@ -264,20 +271,44 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     }
   }
 
-  resize(id: string, cols: number, rows: number): void {
+  /**
+   * The pty's size, and the mirror's. `repaint` (a window that has just taken the terminal over, §5.10): when the size is unchanged,
+   * the pty is made one row shorter and put back REPAINT_NUDGE_MS later, so the program gets two real SIGWINCHes and redraws (TIOCSWINSZ
+   * raises SIGWINCH only for a size that differs, and two changes too close together can reach a program as none). The mirror keeps the
+   * real size throughout, like the window's xterm. A resize while a nudge is pending replaces its restore.
+   */
+  resize(id: string, cols: number, rows: number, o?: { repaint?: boolean }): void {
     const t = this.terms.get(id);
     if (!t || t.state === 'closed') return;
     const c = dimension(cols, 0);
     const r = dimension(rows, 0);
     if (!c || !r) return;
+    const same = c === t.cols && r === t.rows;
+    const nudging = t.nudge !== undefined;
+    this.stopNudge(t);
     t.cols = c;
     t.rows = r;                        // a pty started by switchAccount uses the latest size
+    t.mirror.resize(c, r);
     if (t.run.exited) return;
-    try {
-      t.run.pty.resize(c, r);
-    } catch {
-      /* the pty is closing */
+    if (o?.repaint === true && same && !nudging) {
+      this.resizePty(t, c, r > 1 ? r - 1 : r + 1);
+      t.nudge = setTimeout(() => {
+        t.nudge = undefined;
+        if (t.state !== 'closed' && !t.run.exited) this.resizePty(t, t.cols, t.rows);
+      }, REPAINT_NUDGE_MS);
+      return;
     }
+    this.resizePty(t, c, r);
+  }
+
+  /**
+   * The terminal's screen exactly up to its latest `terminal.data.offset` (TerminalMirror.snapshot): what a window that takes it over
+   * writes into a fresh xterm before the output that follows. undefined for an id this manager does not hold.
+   */
+  snapshot(id: string): Promise<TerminalSnapshot | undefined> {
+    const t = this.terms.get(id);
+    if (!t || t.state === 'closed') return Promise.resolve(undefined);
+    return t.mirror.snapshot();
   }
 
   /** SIGHUP, then SIGKILL after 2 s; stops the transcript watchers and releases the lock. Resolves after terminal.exit. Idempotent. */
@@ -446,7 +477,12 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     const env = buildTerminalEnv(base, account, conversationId);
     const shell = typeof base.SHELL === 'string' && path.isAbsolute(base.SHELL) ? base.SHELL : DEFAULT_SHELL;
     const t = this.newTerminal(conversationId, 'shell', cols, rows, account.id);
-    t.run = this.startRun(t, shell, ['-l'], cwd, env);
+    try {
+      t.run = this.startRun(t, shell, ['-l'], cwd, env);
+    } catch (err) {
+      t.mirror.dispose();
+      throw err;
+    }
     this.terms.set(t.id, t);
     return t;
   }
@@ -527,6 +563,7 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
         this.releaseLock(t);
         this.terms.delete(t.id);
         if (t.run) t.run.replaced = true;   // its exit (if it started) must not emit for a terminal the caller never got
+        t.mirror.dispose();
       }
       if (this.claudeSlots.get(conversationId) === PENDING) this.claudeSlots.delete(conversationId);
       throw err;
@@ -562,7 +599,7 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     return {
       id: `term-${randomUUID()}`, conversationId, kind, cols, rows, accountId,
       run: undefined as unknown as PtyRun,   // set by startRun right after
-      state: 'running', finalizing: false, closeRequested: false, queue: [], closed, resolveClosed,
+      state: 'running', finalizing: false, closeRequested: false, queue: [], mirror: createTerminalMirror(cols, rows), closed, resolveClosed,
       tailSince: 0, seenUuids: new Set(), seenLimits: new Map(),
     };
   }
@@ -625,6 +662,8 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
     await this.stopTail(t);
     this.releaseLock(t);
     this.disposeRun(t.run);
+    this.stopNudge(t);
+    t.mirror.dispose();
     t.state = 'closed';
     if (this.terms.get(t.id) === t) this.terms.delete(t.id);
     if (this.claudeSlots.get(t.conversationId) === t.id) this.claudeSlots.delete(t.conversationId);
@@ -697,14 +736,23 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
 
   // ---- events ----
 
+  /**
+   * Every event of a terminal goes out here. Output goes through the mirror first and carries the mirror's offset after it, so an event
+   * merged in the queue keeps the later chunk's offset (the end of all the text it holds).
+   */
   private send(t: Terminal, e: MuxEvent): void {
+    const event = e.type === 'terminal.data' ? { ...e, offset: t.mirror.write(e.data) } : e;
     if (t.queue) {
       const last = t.queue[t.queue.length - 1];
-      if (e.type === 'terminal.data' && last?.type === 'terminal.data') last.data += e.data;
-      else t.queue.push(e);
+      if (event.type === 'terminal.data' && last?.type === 'terminal.data') {
+        last.data += event.data;
+        last.offset = event.offset;
+      } else {
+        t.queue.push(event);
+      }
       return;
     }
-    this.emitEvent(e);
+    this.emitEvent(event);
   }
 
   private flushQueue(t: Terminal): void {
@@ -722,6 +770,20 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
   }
 
   // ---- helpers ----
+
+  private resizePty(t: Terminal, cols: number, rows: number): void {
+    try {
+      t.run.pty.resize(cols, rows);
+    } catch {
+      /* the pty is closing */
+    }
+  }
+
+  private stopNudge(t: Terminal): void {
+    if (t.nudge === undefined) return;
+    clearTimeout(t.nudge);
+    t.nudge = undefined;
+  }
 
   private conversation(conversationId: string) {
     const c = this.o.store.getConversation(conversationId);

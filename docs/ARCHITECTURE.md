@@ -51,7 +51,7 @@ conversation hits a usage limit, the user picks another account and the conversa
 
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
-- Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit`.
+- Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit` in the renderer, and `@xterm/headless` with `@xterm/addon-serialize` in main (the mirror a window takes a terminal over from, §5.9).
 - CLI: `@anthropic-ai/claude-agent-sdk@0.3.280` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.280) and the types.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
@@ -160,6 +160,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     agents/snapshotProtocol.ts muxcode-image://snapshot/<id>.jpg answers, readable (CORS) by the app's own origin only (§5.8f)
     agents/readWindow.ts      a Read monitor's lines from disk, inside the conversation's cwd only; agents/secretFiles.ts what it never shows (§5.8f)
     terminal/TerminalManager.ts node-pty terminals: login shell (default) or interactive claude; transcript tail for limits
+    terminal/mirror.ts        a terminal's screen in main: a headless xterm and its serialised snapshot (§5.9)
     git/GitService.ts         git via execFile: status/diff/commit/branches, worktrees, clone, watch (§5.11)
     files/FileService.ts      Files tab list/read/search and editing (open/write/create/rename/remove) inside a cwd (§5.12)
     files/AttachmentStore.ts  dropped or pasted media with no path on disk, saved under <home>/.muxcode/attachments/<id>/ (§5.12b)
@@ -3240,13 +3241,23 @@ export interface TerminalManagerOptions { sessions: SessionManager; store: Conve
 export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent: terminal.data / terminal.exit / terminal.limit)
   constructor(o: TerminalManagerOptions);
   open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;   // default 80×24, kind 'shell'
-  write(id: string, data: string): void; resize(id: string, cols: number, rows: number): void; close(id: string): Promise<void>;
+  write(id: string, data: string): void; close(id: string): Promise<void>;
+  resize(id: string, cols: number, rows: number, o?: { repaint?: boolean }): void;   // repaint: an unchanged size goes one row shorter and back REPAINT_NUDGE_MS (80) later
+  snapshot(id: string): Promise<TerminalSnapshot | undefined>;                      // the screen up to the latest terminal.data offset; undefined for an id it does not hold
   switchAccount(terminalId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }): Promise<{ terminalId: string }>;  // kind 'claude': kill pty -> new pty with --resume <abs> --fork-session --session-id
   dispose(): Promise<void>;                                                                  // kill every pty
   // additive: info(terminalId): TerminalInfo | undefined; claudeTerminalFor(conversationId): string | undefined
 }
 // terminal/ptyFactory.ts: nodePtySpawn (node-pty required on first spawn only, wrapped by withGroupKill(pty): kill('SIGKILL') kills the
 // pty's process group, other signals go to the pty). terminal/transcriptTail.ts: TranscriptTail.
+// terminal/mirror.ts: a terminal's screen in main (@xterm/headless + @xterm/addon-serialize, required on first use like node-pty)
+export const TERMINAL_MIRROR_SCROLLBACK = 1500; export const MIRROR_SLICE_CHARS = 16 * 1024; export const MIRROR_TURN_MS = 4;
+export const MIRROR_BACKLOG_MAX_CHARS = 32 * 1024 * 1024;
+export interface TerminalSnapshot { snapshot: string; offset: number; cols: number; rows: number }   // serialised screen up to `offset`
+export interface TerminalMirror { write(data: string): number /* the offset after it */; readonly offset: number; readonly cols: number;
+  readonly rows: number; readonly backlog: number; resize(cols: number, rows: number): void; snapshot(): Promise<TerminalSnapshot>; dispose(): void }
+export function createTerminalMirror(cols: number, rows: number, o?: { scrollback?: number }): TerminalMirror;
+export function modesBeyondSerialize(term: HeadlessTerminal): string;   // what the serialize addon leaves out (below)
 ```
 - `kind: 'shell'` (default for the Terminal tab and dock) runs the user's login shell (`$SHELL -l` from baseEnv, else `/bin/zsh`) in the
   conversation cwd. Env = `buildChildEnv(base, account)` minus `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_AGENT_SDK_CLIENT_APP` (an interactive
@@ -3274,9 +3285,45 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
   whose transcript file does not exist yet (nothing was ever sent) is started with `--session-id <its sid>` instead of `--resume`. The
   segment stays open when the TUI exits (the session goes on). `--permission-mode` is always passed (conversation, else
   `settings().defaultPermissionMode`, else `default`). A `dispose` during any await makes the open reject without spawning.
-- **Events:** output produced before `open` resolves is delivered right after it (so the renderer knows the id first). `terminal.exit` is
-  emitted once per terminal; its `exitCode` is `null` when the process died from a signal. `write`/`resize` after the exit or during a switch
-  are ignored; sizes are clamped to 1–2000.
+- **Events:** output produced before `open` resolves is delivered right after it (so the renderer knows the id first), merged into one
+  `terminal.data` that carries the later chunk's `offset`. `terminal.exit` is emitted once per terminal; its `exitCode` is `null` when the
+  process died from a signal. `write`/`resize` after the exit or during a switch are ignored; sizes are clamped to 1–2000.
+- **The mirror** (`terminal/mirror.ts`, session windows §5.10). A window that takes a terminal over (`terminal.adopt`) needs its screen
+  as it is now, not bytes to replay: a replay loses every mode a program turned on before its first byte (a multi-line paste into the
+  Claude TUI without bracketed paste submits it line by line; arrow keys break in vim or less without application cursor keys), and the
+  DA, DSR and OSC colour queries in it make the new window's xterm answer stale replies into a live pty. So every terminal has a headless
+  xterm in main of the pty's size, fed every chunk of `terminal.data` as it is sent (the "Continuing on" line of a switch included), with
+  `TERMINAL_MIRROR_SCROLLBACK` = 1500 lines. `terminal.data.offset` is the count of UTF-16 units fed to it up to the end of that chunk.
+  - **`snapshot(id)`** takes the offset now and answers when the mirror's queue reaches that point: `@xterm/addon-serialize`'s
+    `serialize({ scrollback })` (the normal buffer's scrollback and screen, the alternate screen when it is active, the cursor, the
+    attributes at the cursor, and `?1`, `?6`, `?7`, `?9`/`?1000`/`?1002`/`?1003`, `?45`, `?66`, `?1004`, `?2004`, `4h`) plus
+    `modesBeyondSerialize`, what the addon 0.14 leaves out: the scroll region (DECSTBM, then the cursor put back, since DECSTBM and the
+    addon's own `?6h` both home it), a hidden cursor (`?25l`), the SGR mouse encodings (`?1006h`, `?1016h`), the cursor style (DECSCUSR)
+    and a blink turned off (`?12l`; the mirror starts with a blinking block cursor, as the renderer's xterm does). Those are read from
+    xterm's own services (`_core`, as the addon itself reads the cursor's attributes), and `tests/unit/main/terminal/mirror.test.ts`
+    round-trips each mode into a fresh xterm and throws when a field it reads has moved, so an xterm upgrade fails there. Not carried:
+    the character sets (`ESC ( 0`), tab stops and the window title. The size is the mirror's at that moment. The output with a higher
+    offset is exactly what follows the snapshot, so a window writes the snapshot, then only the `terminal.data` above its offset.
+  - **It never answers.** xterm's `onData` (its replies to queries) is never listened to on a mirror: only the window that owns a
+    terminal ever writes to its pty.
+  - **Pace.** Main's event loop serves every window and phone, so the mirror parses slices of `MIRROR_SLICE_CHARS` (16 Ki) at once,
+    the way xterm parses right after a keystroke (its write buffer's `handleUserInput`), for at most `MIRROR_TURN_MS` (4 ms) per turn of
+    the loop; the rest waits in its own queue for a later turn (`setImmediate`). Left to itself xterm parses in 12 ms slices back to
+    back, which a burst turns into main being busy 12 ms of every 13. More than `MIRROR_BACKLOG_MAX_CHARS` waiting (a program printing
+    far faster than any xterm reads): a chunk is left out of the mirror only, logged once; the offset still counts it.
+  - **Budget** (`npm run bench:terminal`, `tests/bench/terminal.bench.test.ts`, never part of `npm test`: `vitest.bench.config.ts`
+    runs it alone in a fork with the GC exposed). 50 MB of build-log-like output through a real TerminalManager from a fake pty that
+    hands over 64 KiB every turn (a `cat` of a big file): main's event-loop lag p99 under 20 ms, and under 4 MiB per mirror at 120
+    columns filled past its scrollback. Measured on the development Mac (16 cores, 2026-09-29): about 72 MB/s, lag p99 1.8 ms (max
+    5–11 ms), 3.98 MB per mirror, 5.6 ms to serialise a full one (194 K characters). Before the pace, xterm's own 12 ms slices gave a
+    p99 of 19 ms on a quiet machine and 25–46 ms under load. 2000 lines of scrollback measured 5.1 MB (xterm 6 holds about 2.2 KB per
+    120-column line), over the budget, so the mirror keeps 1500 (the renderer's xterm keeps 5000).
+  - **`resize`** resizes the mirror too. **`repaint`** (the window that has just taken a terminal over): at an unchanged size the pty is
+    made one row shorter (one taller at a single row) and put back 80 ms later, so a shell redraws its prompt and Ink, vim or less their
+    screen: TIOCSWINSZ raises SIGWINCH only for a size that differs, and two changes too close together can reach a program as none. The
+    mirror keeps the real size throughout, like the window's xterm; a resize meanwhile replaces the restore. A new size is one change.
+  - **`switchAccount`** keeps the terminal id and so its mirror and its offsets: the old TUI's screen, the switch line, then the new one.
+  - The mirror is disposed when its terminal is finalised.
 - **close/dispose:** SIGHUP, SIGKILL after `killGraceMs` (2 s; node-pty children lead their own session and group, and `withGroupKill` sends
   the SIGKILL to the group, so MCP servers and tool commands of a TUI that ignores SIGHUP die too), then a last transcript pass, watchers and poll timer stopped, lock released,
   `terminal.exit`. Idempotent; `close` resolves after the exit event. `dispose` also refuses new terminals.
@@ -7222,6 +7269,7 @@ npm run dev:web      vite --config vite.renderer.config.ts   (renderer in a plai
 npm run build:web    vite build --config vite.renderer.config.ts   (-> out/renderer-web, not packaged)
 npm run check:native ELECTRON_RUN_AS_NODE=1 electron scripts/check-native.cjs   (node-pty under Electron's ABI)
 npm run check:terminal ELECTRON_RUN_AS_NODE=1 electron scripts/check-terminal.cjs   (fake claude TUI through real node-pty, resume + fork)
+npm run bench:terminal vitest run --config vitest.bench.config.ts   (the terminal mirror's budget, §5.9; not part of npm test)
 node tests/fixtures/fake-claude.smoke.mjs   self-test of the fake CLI (plain node, temp HOMEs only)
 pretest:e2e, predist electron-vite build   (so e2e and dist always use a fresh out/; predist also runs build:helper)
 postinstall          electron-builder install-app-deps   (rebuild node-pty for Electron)

@@ -124,6 +124,13 @@ const dataOf = (x: Harness, terminalId: string) =>
   x.events.filter((e): e is Extract<MuxEvent, { type: 'terminal.data' }> => e.type === 'terminal.data' && e.terminalId === terminalId).map((e) => e.data).join('');
 const exitsOf = (x: Harness, terminalId: string) =>
   x.events.filter((e): e is Extract<MuxEvent, { type: 'terminal.exit' }> => e.type === 'terminal.exit' && e.terminalId === terminalId);
+/** The offset every terminal.data of a terminal carried, and the running length of its output, which they must equal. */
+const offsetsOf = (x: Harness, terminalId: string) =>
+  x.events.filter((e): e is Extract<MuxEvent, { type: 'terminal.data' }> => e.type === 'terminal.data' && e.terminalId === terminalId).map((e) => e.offset);
+const runningLengths = (x: Harness, terminalId: string) => {
+  let n = 0;
+  return x.events.filter((e): e is Extract<MuxEvent, { type: 'terminal.data' }> => e.type === 'terminal.data' && e.terminalId === terminalId).map((e) => (n += e.data.length));
+};
 const limitsOf = (x: Harness) => x.events.filter((e): e is Extract<MuxEvent, { type: 'terminal.limit' }> => e.type === 'terminal.limit');
 
 function limitRecord(o: { uuid: string; resetsAt: number; rateLimitType?: string; sessionId?: string }) {
@@ -513,6 +520,12 @@ describe('TerminalManager switchAccount', () => {
     await waitFor(() => dataOf(x, terminalId).includes(`session ${id(2)}`), 'target banner');
     const out = dataOf(x, terminalId);
     expect(out).toContain('Continuing on claude-work');
+    // The terminal keeps its id and its mirror: the screen before the switch, the switch line and the new TUI, one offset count.
+    const snap = (await x.tm.snapshot(terminalId))!;
+    expect(snap.snapshot).toContain('Echo: the codeword is lighthouse');
+    expect(snap.snapshot).toContain('Continuing on claude-work');
+    expect(snap.offset).toBe(offsetsOf(x, terminalId).at(-1));
+    expect(offsetsOf(x, terminalId)).toEqual(runningLengths(x, terminalId));
     expect(out).toContain(`config: CLAUDE_CONFIG_DIR=${workDir}`);
     expect(out).toContain(`resume: ${source.transcriptPath} (fork)`);
     x.tm.write(terminalId, 'what was the codeword?\n');
@@ -761,6 +774,119 @@ describe('TerminalManager close / dispose', () => {
     await waitFor(() => seen.length > 0, 'queued output');
     expect(seen[0]).toEqual({ known: true, data: 'early-1 early-2' });
     await y.tm.close(terminalId);
+  });
+});
+
+describe('TerminalManager mirror (§5.9): the screen in main, offsets, snapshots and the repaint nudge', () => {
+  const req = createRequire(import.meta.url);
+  const { Terminal } = req('@xterm/headless') as typeof import('@xterm/headless');
+  const xterm = (cols: number, rows: number) => new Terminal({ cols, rows, scrollback: 5000, allowProposedApi: true, logLevel: 'off' });
+  const feed = (t: InstanceType<typeof Terminal>, data: string) => new Promise<void>((resolve) => t.write(data, resolve));
+  const screen = (t: InstanceType<typeof Terminal>) => {
+    const b = t.buffer.active;
+    const lines: string[] = [];
+    for (let i = 0; i < b.length; i++) lines.push(b.getLine(i)!.translateToString(true));
+    while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return lines;
+  };
+
+  it('every chunk carries its offset, the running length of the output; chunks merged before open() returned carry the later one', async () => {
+    const x = await setup();
+    const early = x.factory.spawn;
+    const spawn: TerminalManagerOptions['spawn'] = (file, args, o) => {
+      const pty = early(file, args, o);
+      return {
+        get pid() {
+          return pty.pid;
+        },
+        onData(cb) {
+          queueMicrotask(() => {
+            cb('early-1 ');
+            cb('early-2');
+          });
+          return pty.onData(cb);
+        },
+        onExit: (cb) => pty.onExit(cb),
+        write: (d) => pty.write(d),
+        resize: (c, r) => pty.resize(c, r),
+        kill: (s) => pty.kill(s),
+      };
+    };
+    const y = await setup({ tm: { spawn } });
+    const { terminalId } = await y.tm.open(y.conv.id);
+    await waitFor(() => offsetsOf(y, terminalId).length > 0, 'queued output');
+    expect(y.events.find((e) => e.type === 'terminal.data')).toEqual({ type: 'terminal.data', terminalId, data: 'early-1 early-2', offset: 15 });
+    y.tm.write(terminalId, 'echo one; echo two; echo three\n');
+    await waitFor(() => dataOf(y, terminalId).includes('three\n'), 'later output');
+    const offsets = offsetsOf(y, terminalId);
+    expect(offsets).toEqual(runningLengths(y, terminalId));
+    expect(offsets.every((n, i) => i === 0 || n! > offsets[i - 1]!)).toBe(true);
+    await y.tm.close(terminalId);
+    void x;
+  });
+
+  it('snapshot is the screen exactly up to its offset while output still arrives: with the output after it, nothing twice or missing', async () => {
+    const x = await setup();
+    const { terminalId } = await x.tm.open(x.conv.id, { cols: 60, rows: 12 });
+    x.tm.write(terminalId, 'i=0; while [ $i -lt 2500 ]; do echo "row $i"; i=$((i+1)); done; echo done-marker\n');
+    await waitFor(() => dataOf(x, terminalId).includes('row 300'), 'output under way');
+    const snap = (await x.tm.snapshot(terminalId))!;
+    await waitFor(() => dataOf(x, terminalId).includes('done-marker'), 'the loop ends');
+    const events = x.events.filter((e): e is Extract<MuxEvent, { type: 'terminal.data' }> => e.type === 'terminal.data' && e.terminalId === terminalId);
+    expect(events.some((e) => e.offset! <= snap.offset)).toBe(true);
+    expect(events.some((e) => e.offset! > snap.offset)).toBe(true);
+    // The offset falls on a chunk boundary: the snapshot never holds part of a chunk.
+    expect(events.some((e) => e.offset === snap.offset)).toBe(true);
+    const adopted = xterm(snap.cols, snap.rows);
+    await feed(adopted, snap.snapshot);
+    for (const e of events) if (e.offset! > snap.offset) await feed(adopted, e.data);
+    const reference = xterm(60, 12);
+    for (const e of events) await feed(reference, e.data);
+    expect(screen(adopted).slice(-1500)).toEqual(screen(reference).slice(-1500));
+    expect(await x.tm.snapshot('term-nope')).toBeUndefined();
+    await x.tm.close(terminalId);
+    expect(await x.tm.snapshot(terminalId)).toBeUndefined();
+  });
+
+  it('never answers for the window: a DA or DSR query in the output writes nothing into the pty', async () => {
+    const x = await setup();
+    const { terminalId } = await x.tm.open(x.conv.id);
+    const command = "printf '\\033[c\\033[>c\\033[6n\\033[5n'; echo asked\n";
+    x.tm.write(terminalId, command);
+    await waitFor(() => dataOf(x, terminalId).includes('asked'), 'the queries printed');
+    await x.tm.snapshot(terminalId);   // everything parsed by the mirror
+    await sleep(50);
+    expect(x.factory.calls[0].pty.writes).toEqual([command]);
+    await x.tm.close(terminalId);
+  });
+
+  it('repaint: an unchanged size becomes two real changes 80 ms apart; a new size is one; a resize meanwhile replaces the restore', async () => {
+    const x = await setup();
+    const { terminalId } = await x.tm.open(x.conv.id, { cols: 80, rows: 24 });
+    const resizes = x.factory.calls[0].pty.resizes;
+    x.tm.resize(terminalId, 80, 24, { repaint: true });
+    expect(resizes).toEqual([[80, 23]]);
+    expect((await x.tm.snapshot(terminalId))!.rows).toBe(24);   // the mirror keeps the real size, like the window's xterm
+    await sleep(40);
+    expect(resizes).toEqual([[80, 23]]);
+    await waitFor(() => resizes.length === 2, 'the restore');
+    expect(resizes).toEqual([[80, 23], [80, 24]]);
+
+    x.tm.resize(terminalId, 100, 30, { repaint: true });
+    await sleep(120);
+    expect(resizes.slice(2)).toEqual([[100, 30]]);
+
+    x.tm.resize(terminalId, 100, 30, { repaint: true });
+    x.tm.resize(terminalId, 90, 20);
+    await sleep(120);
+    expect(resizes.slice(3)).toEqual([[100, 29], [90, 20]]);
+
+    x.tm.resize(terminalId, 90, 20);   // a plain resize to the same size is passed on once, as before
+    x.tm.resize(terminalId, 90, 1);
+    x.tm.resize(terminalId, 90, 1, { repaint: true });   // one row: the nudge goes up
+    await sleep(120);
+    expect(resizes.slice(5)).toEqual([[90, 20], [90, 1], [90, 2], [90, 1]]);
+    await x.tm.close(terminalId);
   });
 });
 
