@@ -7,7 +7,9 @@
 // below), never on the unchecked path (`stopped`); a pause pauses; a step InputChecks names is looked at again right before it goes —
 // refused, the action ends with that refusal and what is there, `partial` when a press or a scroll already went; a drop refused is
 // taken back instead: dragged back to where the drag started (InputPlan.dragBack; unchecked, and still stoppable) and let go there,
-// then answered with its refusal and `partial`. The helper never leaves a button down.
+// then answered with its refusal and `partial`. A stop is asked about again once a look has passed, right before its step goes: a look
+// can take up to 300 ms (in Finder the item read again, then the window list), and a stop that came meanwhile stops that step — a drop
+// or a double click's second press — rather than the next one (the final review's re-check). The helper never leaves a button down.
 //
 // A drag is only ever let go at its drop point, once that is looked at again (the drop), or where it started (the re-review of the
 // review's fixes: a stop used to let go wherever the pointer was on the straight path between the two ends, which nothing checks — over
@@ -57,17 +59,19 @@ public enum InputRun {
     var acted = false
     var takenBack: (failure: HelperFailure, data: [String: Any])?
     var next = 0
+    // A stop ends the action where it is: a drag's button let go where the drag started, a click's where it pressed.
+    func stop() -> InputRunResult {
+      guard let held else { return InputRunResult(kind: .stopped) }
+      if dragging, let start = points.first {
+        return InputRunResult(kind: .stopped, data: letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause, clock: clock))
+      }
+      send(.up(held.button, held.at, clickState: 1), true)
+      return InputRunResult(kind: .stopped)
+    }
     while next < plan.count {
       let (named, step) = plan[next]
       next += 1
-      if stopped() {
-        guard let held else { return InputRunResult(kind: .stopped) }
-        if dragging, let start = points.first {
-          return InputRunResult(kind: .stopped, data: letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause, clock: clock))
-        }
-        send(.up(held.button, held.at, clickState: 1), true)
-        return InputRunResult(kind: .stopped)
-      }
+      if stopped() { return stop() }
       if case .pause(let ms) = step {
         pause(ms)
         continue
@@ -86,6 +90,10 @@ public enum InputRun {
         if let held { send(.up(held.button, held.at, clickState: 1), true) }
         return InputRunResult(kind: .refused(failure), data: data)
       }
+      // A check can take a while (in Finder the item read again, up to 300 ms, then the window list): a stop that came meanwhile stops
+      // the step it was for — a drop is let go where the drag started instead, a double click's second press never goes (the final
+      // review's re-check).
+      if named != nil, stopped() { return stop() }
       switch step {
       case .down(let button, let p, _):
         held = (button, p)

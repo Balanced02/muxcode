@@ -5454,7 +5454,10 @@ nothing here runs until main asks.
   still there the button is released there all the same — the helper never leaves a button down — and the answer says so:
   `dropCovered: true` with what was there (`droppedOn`), never `dragReturned`.
 - **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
-  holds, with the helper's own tagged events: a click's press where it pressed; **a drag's where the drag started** — straight back to
+  holds, with the helper's own tagged events. `InputRun` asks about a stop before each step **and again once a step's look has passed,
+  right before it goes** (a look can take up to 300 ms — in Finder the item read again, then the window list —, and a stop that came
+  meanwhile stops that step: a drop is let go where the drag started instead, a double click's second press never goes; the final
+  review's re-check). What is held is let go: a click's press where it pressed; **a drag's where the drag started** — straight back to
   `from` (one move, no pause), looked at again and released as above (`{dragReturned}` or `{dropCovered, droppedOn}` on the `stopped`
   answer), never on the straight path between the two ends, which nothing checks and another app's window may lie across, nor one step
   short of a drop point just refused (the re-review); the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main

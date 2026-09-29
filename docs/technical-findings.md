@@ -2451,6 +2451,11 @@ against the fake helper — nothing posted, no file read):
   image** (if it does, a drop it can't read there could fail closed too; if it answers the image, the second read tells nothing and
   the first read and the window check stand) [I]; and the wait over a covered start is bounded by the clock, 0.5 s from the first look
   and one look past it, each look only the window list (a drop's look reads no menu) [E: InputRunTests];
+- **a stop during a look stops the step it was for** (the final review's re-check): a Stop (double Esc, the pill), a switch to plan mode
+  or a take-back that reaches the helper while it looks again before a drop or a double click's second press — in Finder the item read
+  again, up to 300 ms, then the window list — used to let that event go, asked about only before the look; now `InputRun` asks again
+  once the look has passed, so the drop is let go where the drag started and the second press never goes [E: InputRunTests]. Hard to
+  time by hand: a Stop pressed as the pointer reaches the drop point in C8.1 leaves the file where it was [I];
 - **a display's corners are never reached** (`Targeting.cornerMargin`, 8 pt along both edges; `Targeting.pathRefusal`): every action
   begins with a move to its point, and the Dock sets off a hot corner (Quick Note, Mission Control, the screen saver, the lock screen)
   on the move alone, before any press is looked at again. With a harmless hot corner set (bottom-left → Mission Control) and a zoomed

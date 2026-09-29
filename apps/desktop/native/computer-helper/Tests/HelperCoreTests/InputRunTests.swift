@@ -25,14 +25,17 @@ final class InputRunTests: XCTestCase {
     var startLooks: [Double] = []
   }
 
+  /// `stopDuring`: a stop comes while this check is being made (main's `stop` during a look that takes a while), and stays.
   func run(_ steps: [InputStep], points: [CGPoint], refuse: (Int, StepCheck) -> Bool = { _, _ in false },
-           stopAfterSent: Int? = nil, lookMs: Double = 0) -> (InputRunResult, Trace) {
+           stopAfterSent: Int? = nil, stopDuring: (StepCheck) -> Bool = { _ in false }, lookMs: Double = 0) -> (InputRunResult, Trace) {
     var trace = Trace()
+    var stopCame = false
     let result = InputRun.run(
       steps: steps, points: points,
-      stopped: { stopAfterSent.map { trace.sent.count >= $0 } ?? false },
+      stopped: { stopCame || (stopAfterSent.map { trace.sent.count >= $0 } ?? false) },
       check: { check in
         trace.checks.append(check)
+        if stopDuring(check) { stopCame = true }
         if check == InputRun.startCheck { trace.startLooks.append(trace.elapsed) }
         trace.elapsed += lookMs
         return refuse(trace.checks.count, check) ? (self.covered, ["hit": ["kind": "window"]]) : nil
@@ -237,6 +240,33 @@ final class InputRunTests: XCTestCase {
     let (between, betweenTrace) = run(InputPlan.click(at: p, button: .left, count: 2), points: [p], stopAfterSent: 3)
     XCTAssertEqual(between.kind, .stopped)
     XCTAssertTrue(betweenTrace.released.isEmpty)
+  }
+
+  /// The final review's re-check: a look can take up to 300 ms (in Finder the item read again, then the window list), and `stopped` was
+  /// asked only before it — so a Stop that came during the drop's look still dropped, and one during the second press's look still
+  /// pressed. Now a stop that came during a look stops the step it was for.
+  func testAStopThatComesDuringALookStopsTheStepItWasFor() {
+    // During the drop's look: no drop; the drag is let go where it started, as any stop mid-drag is.
+    let (drop, dropTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], stopDuring: { $0 == self.dropCheck })
+    XCTAssertEqual(drop.kind, .stopped)
+    XCTAssertFalse(dropTrace.sent.contains(.up(.left, to, clickState: 1)), "the drop never goes")
+    XCTAssertEqual(dropTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
+    XCTAssertEqual(drop.data?["dragReturned"] as? Bool, true)
+    XCTAssertEqual(dropTrace.checks, [StepCheck(points: [0, 1]), dropCheck, InputRun.startCheck])
+    // During a double click's second press's look: the second press never goes; the first click had let go already.
+    let (double, doubleTrace) = run(InputPlan.click(at: p, button: .left, count: 2), points: [p], stopDuring: \.opens)
+    XCTAssertEqual(double.kind, .stopped)
+    XCTAssertEqual(doubleTrace.sent, [.move(p), .down(.left, p, clickState: 1), .up(.left, p, clickState: 1)])
+    XCTAssertTrue(doubleTrace.released.isEmpty)
+    XCTAssertNil(double.data)
+    // During the first press's look: nothing is pressed at all.
+    let (press, pressTrace) = run(InputPlan.click(at: p, button: .left, count: 1), points: [p], stopDuring: { _ in true })
+    XCTAssertEqual(press.kind, .stopped)
+    XCTAssertEqual(pressTrace.sent, [.move(p)])
+    // During a scroll event's look: that event never goes.
+    let (scroll, scrollTrace) = run(InputPlan.scroll(at: p, dx: 0, dy: 12), points: [p], stopDuring: { _ in true })
+    XCTAssertEqual(scroll.kind, .stopped)
+    XCTAssertEqual(scrollTrace.sent, [.move(p)])
   }
 
   // MARK: a drop's own image
