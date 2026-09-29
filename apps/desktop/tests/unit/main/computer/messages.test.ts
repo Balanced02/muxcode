@@ -5,7 +5,7 @@ import { computerNotice } from '@shared/computer';
 import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, FUSES_OPEN, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, NOTHING_THERE,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
@@ -32,6 +32,8 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(heldChanged('click')).toBe('Not done: the user was using the Mac, so the click waited, and the screen changed meanwhile. Here is a new screenshot; call the tool again if the target is still right.');
     expect(heldChangedNoShot('drag')).toBe('Not done: the user was using the Mac, so the drag waited, and the screen changed meanwhile. Take a new screenshot, then call the tool again if the target is still right.');
     expect(ACTION_CUT_SHORT).toBe('Not done: the action was cut short before it finished (part of it may have happened). Take a new screenshot before acting again.');
+    expect(CHANGED_MIDWAY).toBe('Not done: what was at that point changed partway through the action, so the helper stopped there (part of it may have happened). Take a new screenshot before acting again.');
+    expect(DRAG_TAKEN_BACK).toBe('Not done: where the drag was to end changed before the drop, so the helper dragged back to where it started and let go there (usually nothing is dropped then). Take a new screenshot before acting again.');
     expect(RATE).toBe('Slow down: at most 8 actions a second.');
     expect(FUSES_OPEN).toBe("This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.");
     expect(HELPER_REFUSED_INPUT).toBe('Not done: the computer helper refused to act for this MuxCode. Tell the user; Settings › Computer control says why.');
@@ -111,6 +113,8 @@ describe('every answer a click can get reads in the owner’s words under its to
       [heldChanged('click'), 'Not done: you were using the Mac, and the screen changed while the click waited'],
       [heldChangedNoShot('drag'), 'Not done: you were using the Mac, and the screen changed while the drag waited'],
       [ACTION_CUT_SHORT, 'Not done: it was cut short before it finished'],
+      [CHANGED_MIDWAY, 'Not done: the screen changed partway through, so it was stopped'],
+      [DRAG_TAKEN_BACK, 'Not done: where the drag was to end changed, so it was taken back'],
       [HELPER_RESTARTED, 'Not done: the computer helper restarted'],
       [HELPER_REFUSED_INPUT, 'Not done: the helper refused to act for this MuxCode'],
       [HELPER_REFUSED_NEVER, 'Not done: the helper refused an app Claude may never use'],

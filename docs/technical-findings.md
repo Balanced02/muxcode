@@ -2250,7 +2250,13 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
   Electron's windows live in its browser process];
 - how long the Accessibility walk of a real context menu's item takes (TextEdit, Finder, a browser): a check that reads one must end
   within `Targeting.maxCheckMs` (300 ms) of its window list, and one that doesn't is refused `stale` [I: a few reads to a responsive
-  app take milliseconds].
+  app take milliseconds];
+- the looks again while an action goes (the review's finding 8): a double click in TextEdit still selects a word — the check before its
+  second press must not push the two presses past the double-click interval [I: a few ms against 100 ms of pauses]; a drag of a
+  window by its title bar ends where asked (its drop is checked by owner only); a file dragged onto a Finder folder drops — **who owns
+  the drag's image window and at which layer** (the drop's check looks past a window at layer 500 of the target's or the Window
+  Server's; anyone else's there refuses the drop, and every such drag would be taken back) [I]; and a drop point covered on purpose
+  (a window of another app raised over it mid-drag) is taken back: the file is back where it was, nothing dropped [I].
 
 **An app's own menus, to verify live** (C-e; the same grant; checklist C4; everything below is covered against the fake helper by
 `menu.test.ts` and journey 27b, which press nothing):

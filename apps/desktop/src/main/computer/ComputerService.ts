@@ -38,7 +38,7 @@ import { HELPER_APP_NAME, HELPER_BUNDLE_ID, type HelperSelection } from './helpe
 import { INSPECTOR_OPENED_NOTICE, watchInspector } from './inspectorWatch';
 import { ComputerLock } from './lock';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_CANT_CLICK,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_TAKEN_BACK, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_CANT_CLICK,
   HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT,
   NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
   OWNER_STILL_ACTIVE, PLAN_MODE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
@@ -1637,6 +1637,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (!(e instanceof HelperRequestError)) return undefined;
     const notDone = (code: string, t: string) => ({ code, text: t, isError: false });
     const hit = hitOf(e.data);
+    // Refused after part of the action went (the helper looks again before every press, drop and scroll event: the review's finding
+    // 8): cut short, audited `stopped` — a drop point that changed was taken back to where the drag started.
+    if (e.data?.partial === true) return notDone('ACTION_CUT_SHORT', e.data.dragReturned === true ? DRAG_TAKEN_BACK : CHANGED_MIDWAY);
     switch (e.code) {
       case 'no_accessibility':
         void this.refreshStatus();

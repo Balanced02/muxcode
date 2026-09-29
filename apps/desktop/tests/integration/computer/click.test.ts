@@ -9,13 +9,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { computerPolicyDocument, type ComputerAccessRequest, type OverlayDisplay, type OverlayView, type FuseState } from '@shared/computer';
+import { computerNotice, computerPolicyDocument, type ComputerAccessRequest, type OverlayDisplay, type OverlayView, type FuseState } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, DONE_BEFORE_CANCEL, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PLAN_MODE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
   levelTooLow, outOfShot, scrolled, stopped,
@@ -601,6 +601,47 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
     expect(posted()).toEqual([]);
     expect(h.requests('activity').length).toBeGreaterThan(0);
     expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'refused', detail: 'OWNER_ACTIVE · drag (686, 491) → (700, 500)' });
+  });
+});
+
+describe('the helper looks again before every press, a drop and each scroll event (the review\'s finding 8)', () => {
+  it('a double click whose second press finds another window there: cut short, audited stopped, in words of its own', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, changesMidAction: true });
+    const r = await s.call(c, 'double_click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([CHANGED_MIDWAY, undefined]);
+    expect(posted()).toEqual([expect.objectContaining({ m: 'click', count: 2, partial: true })]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'double_click', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · double_click (686, 491)' });
+    expect(computerNotice(textOf(r))).toBe('Not done: the screen changed partway through, so it was stopped');
+  });
+
+  it('a drag whose drop point changed: taken back to where it started, and the model and the owner are told so', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, changesMidAction: true });
+    const r = await s.call(c, 'drag', { from_x: 686, from_y: 491, to_x: 700, to_y: 500 });
+    expect([textOf(r), r.isError]).toEqual([DRAG_TAKEN_BACK, undefined]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · drag (686, 491) → (700, 500)' });
+    expect(computerNotice(textOf(r))).toBe('Not done: where the drag was to end changed, so it was taken back');
+  });
+
+  it('a press refused after the move, or a one-event scroll: nothing went, so it is the plain refusal', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await readyToClick(s, c);
+    h.setWorld({ ...WORLD, changesMidAction: true });
+    const r = await s.call(c, 'click', { x: 686, y: 491 });
+    expect([textOf(r), r.isError]).toEqual([covered('Notes', 'Preview'), undefined]);
+    const scroll = await s.call(c, 'scroll', { x: 686, y: 491, direction: 'down', amount: 3 });
+    expect(textOf(scroll)).toBe(covered('Notes', 'Preview'));
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'scroll', outcome: 'refused', detail: 'COVERED · scroll (686, 491)' });
+    // A longer scroll had gone partway.
+    const long = await s.call(c, 'scroll', { x: 686, y: 491, direction: 'down', amount: 12 });
+    expect(textOf(long)).toBe(CHANGED_MIDWAY);
   });
 });
 

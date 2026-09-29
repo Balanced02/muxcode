@@ -63,6 +63,15 @@ export const OWNER_ACTIVE =
   'Not done: the user started using the Mac just before the action went, so nothing was sent. Take a new screenshot and try again; MuxCode waits until they stop.';
 /** Phase C: the helper stopped an action between two of its events (the dead-man switch); part of a drag may have happened. */
 export const ACTION_CUT_SHORT = 'Not done: the action was cut short before it finished (part of it may have happened). Take a new screenshot before acting again.';
+/**
+ * Phase C (the review's finding 8; ACTION_CUT_SHORT's code): the helper looks again before every press and scroll event, and what was
+ * at the point changed after part of the action went (`e.data.partial`) — a double click's first click, some of a scroll.
+ */
+export const CHANGED_MIDWAY =
+  'Not done: what was at that point changed partway through the action, so the helper stopped there (part of it may have happened). Take a new screenshot before acting again.';
+/** Phase C (finding 8; ACTION_CUT_SHORT's code): a drag's drop point was no longer the app's, so the helper took it back (`e.data.dragReturned`). */
+export const DRAG_TAKEN_BACK =
+  'Not done: where the drag was to end changed before the drop, so the helper dragged back to where it started and let go there (usually nothing is dropped then). Take a new screenshot before acting again.';
 /** Phase C: a packaged MuxCode whose own Electron fuses don't read closed never clicks or types (owner decision 3's belt and braces). */
 export const FUSES_OPEN =
   "This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.";

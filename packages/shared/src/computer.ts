@@ -740,6 +740,8 @@ export function computerNotice(resultText: string): string | undefined {
   if (m(/^Not done: the user was pressing the mouse button/)) return 'Not done: you were pressing the mouse button';
   if (m(/^Not done: the user started using the Mac just before the action went/)) return 'Not done: you started using the Mac just before it went';
   if (m(/^Not done: the action was cut short/)) return 'Not done: it was cut short before it finished';
+  if (m(/^Not done: what was at that point changed partway through the action/)) return 'Not done: the screen changed partway through, so it was stopped';
+  if (m(/^Not done: where the drag was to end changed before the drop/)) return 'Not done: where the drag was to end changed, so it was taken back';
   if ((x = m(/^Not done: the user was using the Mac, so the (.+?) waited, and the screen changed meanwhile/))) {
     return `Not done: you were using the Mac, and the screen changed while the ${x[1]} waited`;
   }

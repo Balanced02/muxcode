@@ -51,7 +51,10 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * inside a menu the target has open: the Apple menu, Services or Quick Actions, or an item the helper can't read), `owner_active` (the
  * owner is holding a mouse button: `e.data.owner` 'pressing'; or moved the mouse or typed in the last 2 s, read right before the first
  * event: 'active'), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a
- * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed.
+ * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed. An input refusal's `e.data` is
+ * `{hit}` (what is at the point), plus `partial: true` when the helper refused partway through the action — it looks again before each
+ * press, a drag's drop and each scroll event, and a press or a scroll event had already gone — and `dragReturned: true` when a drop
+ * point that changed made it take the drag back to where it started and let go there; `owner_active`'s is `{owner}`.
  * The menu methods' refusals: `apple_menu` (the menu bar's first menu, whatever its title, or one called "Apple"), `services` (the
  * Services submenu or anything in it, or Quick Actions), `not_found` (no such item, an item that opens no submenu, a choice of one that
  * only opens a submenu, or a pid that isn't the app: `e.data.items` lists the titles there), `disabled` (greyed out: `e.data.items`),

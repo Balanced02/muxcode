@@ -53,6 +53,11 @@
 //   focused {pid, bundleId, role, subrole, secure}   postEvents 'granted' | 'denied' (status)
 //   FAKE_HELPER_LOG gets one {event: 'posted', m, …} line per input action that went through, with its exact global points
 //   (at, or from/to), button, count, mods, dx/dy and expect — what the real helper would have posted; a refused action gets none.
+//   changesMidAction true | {bundleId, name?, pid?} (another app's window comes over the point once the action has begun: the helper
+//   looks again before every press, a drag's drop and each scroll event — HelperCore InputRun. A click's press is refused after the
+//   move: `covered`, nothing pressed; a double click's second press, or a scroll's second event: `covered` with e.data.partial, and a
+//   drag's drop: taken back to where it started, `covered` with e.data.partial and dragReturned — each logged {event: 'posted',
+//   partial: true, …} since part of it went)
 //   Like InputPoster.cancel: a `stop` (or a disconnect) cuts short every input action or menu choice still waiting on `delay` — it
 //   answers `stopped`, posts and presses nothing, and logs {event: 'cut', m} — as the real helper stops one between two of its events.
 //   lateAnswer {"<method>": ms}: the action is done at once (posted, or pressed) but answered ms later — an action the helper finished
@@ -675,6 +680,20 @@ function answer(socket, state, frame) {
       const posted = m === 'drag' ? { from: p.from, to: p.to }
         : m === 'scroll' ? { at: { x: p.x, y: p.y }, dx: Number(p.dx) || 0, dy: Number(p.dy) || 0 }
           : { at: { x: p.x, y: p.y }, button: p.button ?? 'left', count: p.count ?? 1, mods: p.mods ?? [] };
+      if (w.changesMidAction) {
+        // HelperCore InputRun: refused at the first step looked at again once the action began; partial when a press or a scroll
+        // event had already gone; a drop refused is taken back.
+        const c = typeof w.changesMidAction === 'object' ? w.changesMidAction : { bundleId: 'com.apple.Notes', name: 'Notes', pid: 4999 };
+        const at = m === 'drag' ? p.to : p;
+        const hit = { kind: 'window', displayId: 1, window: { id: 9998, pid: c.pid ?? 4999, bundleId: c.bundleId, name: c.name ?? null,
+          frame: { x: at.x - 50, y: at.y - 50, w: 100, h: 100 }, layer: 0 }, muxcode: false, never: null };
+        const scrollEvents = Math.ceil(Math.max(Math.abs(Number(p.dx) || 0), Math.abs(Number(p.dy) || 0)) / 5);
+        const partial = m === 'drag' || (m === 'click' && (p.count ?? 1) >= 2) || (m === 'scroll' && scrollEvents > 1);
+        const data = { hit, ...(partial ? { partial: true } : {}), ...(m === 'drag' ? { dragReturned: true } : {}) };
+        if (partial) log({ event: 'posted', m, ...posted, expect: p.expect, partial: true });
+        const message = `${c.bundleId} is on top at (${at.x}, ${at.y}), not ${p.expect.bundleId}.`;
+        return socket.write(encode({ id, ok: false, e: { code: 'covered', message, data } }));
+      }
       log({ event: 'posted', m, ...posted, expect: p.expect });
       const label = m === 'click' ? labelAt(w, p) : undefined;
       return done(label ? { label } : {});

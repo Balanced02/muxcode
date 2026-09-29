@@ -1,7 +1,8 @@
 // What is at a point right now, and whether the helper may act there (docs/ARCHITECTURE.md §5.21, Phase C). The live half of
 // HelperCore's Targeting: the window list as CGWindowList has it at this moment (Windows.entries, no grant), each owner's bundle id
 // from its running process, and the sealed policy's never list (its own id, or an app its bundle sits inside). `hitTest` answers with
-// it, Input.swift runs `refusal` for every point of an action immediately before it posts anything, and Menu.swift runs
+// it, Input.swift runs `refusal` for every point of an action immediately before it posts anything — and again right before each press,
+// a drag's drop and each scroll event (a drop by owner only, past the drag's own image) —, and Menu.swift runs
 // `menuTargetRefusal` before it reads an app's menus.
 
 import AppKit
@@ -50,8 +51,9 @@ enum Targets {
   /// target has open, `menuItem`'s verdict on the item there (AX.menuItemRefusal: never the Apple menu, never Services, never an item
   /// it can't read), after which the list is read again (Targeting.pointsRefusal decides). With the refusal, what was found at the
   /// point (`{hit}`, for main's message); nil when every point is the expected app's, as Claude's screenshot showed it.
+  /// `dragImagesOf`: a drop's check (Input.swift) — the drag's own image is not what takes it (Targeting.isDragImage).
   static func refusal(points: [CGPoint], expect: ExpectedTarget, context: TargetContext, policy: Policy,
-                      menu menuItem: (CGPoint, pid_t) -> MenuRefusal?) -> (HelperFailure, [String: Any]?)? {
+                      menu menuItem: (CGPoint, pid_t) -> MenuRefusal?, dragImagesOf: pid_t? = nil) -> (HelperFailure, [String: Any]?)? {
     let expectNever = policy.neverReason(bundleId: expect.bundleId) ?? policy.enclosingReason(Apps.enclosing(pid: expect.pid))
     if let failure = Targeting.refusal(expect: expect, context: context, never: expectNever) { return (failure, nil) }
     let fronts: [UInt32?]
@@ -61,7 +63,7 @@ enum Targets {
     }
     guard let found = Targeting.pointsRefusal(points: points, fronts: fronts, expect: expect, context: context, windows: Windows.entries,
                                               owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem,
-                                              clock: { ProcessInfo.processInfo.systemUptime }) else { return nil }
+                                              clock: { ProcessInfo.processInfo.systemUptime }, dragImagesOf: dragImagesOf) else { return nil }
     let name = found.hit.window.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.localizedName }
     return (found.failure, ["hit": Targeting.json(found.hit, owner: found.owner, name: name, context: context)])
   }

@@ -13,7 +13,11 @@
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
 //      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
 //      Activity.swift): `owner_active`, with `e.data.owner` "pressing" or "active";
-//   5. then the events, from a private event source, each tagged "MUXCC" (InputEvents.tag), posted at the HID level with short pauses.
+//   5. then the events, from a private event source, each tagged "MUXCC" (InputEvents.tag), posted at the HID level with short pauses —
+//      and every press, a drag's drop and each scroll event looked at again right before it goes (HelperCore InputRun over
+//      InputChecks, through Targets.refusal again; the review's finding 8): refused there, the action stops with that refusal and what is there, `partial` when a press or a scroll already
+//      went; a drop refused is taken back — dragged back to where the drag started and released there (InputPlan.dragBack), never
+//      released onto what came over the drop point — and answers its refusal with `partial` and `dragReturned`.
 // `cancel` (the `stop` method, the controller's disconnect, the dead-man switch) stops an action between two events and releases any
 // button it holds, with a tagged release where the pointer is; the action answers `stopped`.
 
@@ -74,34 +78,29 @@ final class InputPoster: @unchecked Sendable {
       if let failure = Targeting.ownerActivityRefusal(mouseIdleMs: idle.mouseIdleMs, keyIdleMs: idle.keyIdleMs) {
         return reply(.failure(failure), ["owner": Targeting.ownerUsing])
       }
-      // 5. The events.
+      // 5. The events, each press, drop and scroll event looked at again right before it goes (HelperCore InputRun and InputChecks).
       let source = CGEventSource(stateID: .privateState)
       source?.userData = InputEvents.tag
-      var held: (button: MouseButton, at: CGPoint)?
-      for step in steps {
-        if currentGeneration != asked {
-          if let held { post(.up(held.button, held.at, clickState: 1), flags: [], source: source) }
-          log.info("an action was stopped between two events")
-          return reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil)
-        }
-        switch step {
-        case .pause(let ms):
-          usleep(useconds_t(max(ms, 0) * 1000))
-          continue
-        case .down(let button, let p, _):
-          held = (button, p)
-        case .dragged(let button, let p):
-          held = (button, p)
-        case .up:
-          held = nil
-        case .move, .scroll:
-          break
-        }
-        post(step, flags: flags, source: source)
+      let run = InputRun.run(
+        steps: steps, points: points, stopped: { currentGeneration != asked },
+        check: { check in
+          Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
+                          policy: policy, menu: AX.menuItemRefusal, dragImagesOf: check.drop ? expect.pid : nil)
+        },
+        send: { step, release in post(step, flags: release ? [] : flags, source: source) },
+        pause: { usleep(useconds_t(max($0, 0) * 1000)) })
+      switch run.kind {
+      case .stopped:
+        log.info("an action was stopped between two events")
+        reply(.failure(HelperFailure(.stopped, stoppedMessage)), nil)
+      case .refused(let failure):
+        if run.data?["partial"] as? Bool == true { log.info("an action was stopped partway: what is at its point changed") }
+        reply(.failure(failure), run.data)
+      case .done:
+        var result: [String: Any] = [:]
+        if let label { result["label"] = label }
+        reply(.success(result), nil)
       }
-      var result: [String: Any] = [:]
-      if let label { result["label"] = label }
-      reply(.success(result), nil)
     }
   }
 

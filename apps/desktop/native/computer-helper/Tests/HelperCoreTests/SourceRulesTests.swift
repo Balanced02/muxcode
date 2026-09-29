@@ -182,6 +182,15 @@ final class SourceRulesTests: XCTestCase {
             }
       """))
     XCTAssertTrue(text.contains("let buttons: [CGMouseButton] = [.left, .right, .center]"))
+    // Every press, drop and scroll event is looked at again right before it goes, through the same door as the check before the first
+    // event (the review's finding 8: HelperCore InputRun and InputChecks, which InputRunTests drive).
+    let run = try XCTUnwrap(text.range(of: "let run = InputRun.run("))
+    XCTAssertLessThan(source.lowerBound, run.lowerBound)
+    XCTAssertTrue(text.contains("""
+                Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
+                                policy: policy, menu: AX.menuItemRefusal, dragImagesOf: check.drop ? expect.pid : nil)
+      """))
+    XCTAssertFalse(try file("HelperCore/InputRun.swift").contains(".post("))
     // One `.post(`, in the one function that posts, and every call of that function after the checks.
     XCTAssertEqual(text.components(separatedBy: ".post(").count - 1, 1)
     XCTAssertTrue(text.contains("InputEvents.event(for: step, flags: flags, source: source)?.post(tap: .cghidEventTap)"))
@@ -319,7 +328,7 @@ final class SourceRulesTests: XCTestCase {
     // live list, the Accessibility read and the clock to Targeting.pointsRefusal, which MenuRulesTests drives: the list read again after).
     let targets = try file("MuxCodeComputerHelper/Targets.swift")
     XCTAssertTrue(targets.contains("owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem,"))
-    XCTAssertTrue(targets.contains("clock: { ProcessInfo.processInfo.systemUptime }) else { return nil }"))
+    XCTAssertTrue(targets.contains("clock: { ProcessInfo.processInfo.systemUptime }, dragImagesOf: dragImagesOf) else { return nil }"))
     // The server hands it the two methods, and a stop, a disconnect and the dead-man switch cancel it.
     let server = try file("MuxCodeComputerHelper/Server.swift")
     XCTAssertTrue(server.contains("menus.perform(menu, context: targetContext(connection), policy: policy) { result, data in"))
@@ -345,8 +354,11 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(server.contains("static let deadManSeconds = 6.0"))
     // Every request re-arms it, so a second silence after a recovery stops an action again.
     XCTAssertTrue(server.contains("self.lastRequestAt = ProcessInfo.processInfo.systemUptime\n      self.deadManFired = false"))
-    // A stopped action lets go of the button it holds.
-    XCTAssertTrue(try file("MuxCodeComputerHelper/Input.swift").contains(
-      "if let held { post(.up(held.button, held.at, clickState: 1), flags: [], source: source) }"))
+    // A stopped action lets go of the button it holds (HelperCore InputRun, which InputRunTests drive), as the helper's own release:
+    // no modifiers.
+    let input = try file("MuxCodeComputerHelper/Input.swift")
+    XCTAssertTrue(input.contains("steps: steps, points: points, stopped: { currentGeneration != asked },"))
+    XCTAssertTrue(input.contains("send: { step, release in post(step, flags: release ? [] : flags, source: source) },"))
+    XCTAssertTrue(try file("HelperCore/InputRun.swift").contains("if let held { send(.up(held.button, held.at, clickState: 1), true) }"))
   }
 }

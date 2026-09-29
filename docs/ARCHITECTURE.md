@@ -5019,7 +5019,8 @@ apps/desktop/native/computer-helper/          SwiftPM package (swift-tools 6.0, 
                           Placement.swift (is this bundle inside another app's? then it refuses all work, TF 5.17); Phase C:
                           Targeting.swift (what a click at a point would reach, and whether the helper may send it), InputEvents.swift
                           (the steps of a click, drag or scroll and their tagged CGEvents: the ONLY file that constructs one, and it
-                          posts none), ActivityRules.swift (the owner tap's mask and rules, idle), AXRules.swift (an element's label),
+                          posts none; which steps are looked at again, a drag taken back), InputRun.swift (how the steps go out:
+                          the looks again, the take-back, a stop's release — through closures; it posts nothing), ActivityRules.swift (the owner tap's mask and rules, idle), AXRules.swift (an element's label),
                           MenuRules.swift (an app's own menus: a path of titles resolved, the Apple menu, Services and Quick Actions
                           refused, a point inside an open menu)
   Sources/CodeIdentity/   audit token of a socket peer (LOCAL_PEERTOKEN) -> SecCode -> requirement check / signing info; this process's own
@@ -5037,7 +5038,8 @@ apps/desktop/native/computer-helper/          SwiftPM package (swift-tools 6.0, 
                           (parity with gen-computer-policy.ts), geometry, the view methods' parameters, the source-rule scan; Phase C
                           (ClickMethodsTests): the gate's order, the input parameters, events built and read (never posted), their tag,
                           the owner tap's rules, hit tests on fixture window lists, the label; MenuRulesTests: the menu methods, paths
-                          on fixture menu trees, AppKit's own Services strings, a point inside an open menu, the menu bar strip
+                          on fixture menu trees, AppKit's own Services strings, a point inside an open menu (looked at again after
+                          its read), the menu bar strip; InputRunTests: the looks again while an action goes, a drop taken back
   Resources/Info.plist.template
 apps/desktop/src/main/computer/
   wire.ts                 schema v1 (below), the frame codec, per-method timeouts, REQUIRED_FEATURES, VIEW_FEATURES, CLICK_FEATURES,
@@ -5285,8 +5287,9 @@ hour after the build) into its Info.plist (`build/helper-dev-keys.cjs`): it answ
 the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper and every release helper call it unknown. **Phase C adds
 `CLICK_FEATURES`**: `hitTest`, `elementAt`, `focused`, `patch`, `activity`, `click`, `drag`, `scroll` (below), `watch {owner: true}`
 (`owner` events), `requestPermission {kind: 'accessibility'}`, `status.postEvents` (CGPreflightPostEventAccess), and an optional
-`e.data` on an error (an input refusal's `{hit}`, what is at the point; HelperClient keeps it as `HelperRequestError.data`, and keeps a
-`null` result as `null`). The protocol stays 1: each addition is a method a helper lists in `features`, or a field an older reader
+`e.data` on an error (an input refusal's `{hit}`, what is at the point, with `partial: true` when a press or a scroll event had already
+gone and `dragReturned: true` for a drag taken back, and `owner_active`'s `{owner}`; HelperClient keeps it as `HelperRequestError.data`,
+and keeps a `null` result as `null`). The protocol stays 1: each addition is a method a helper lists in `features`, or a field an older reader
 ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`, `menuList`, `menuChoose`) are the ones a helper
 without Accessibility answers `no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`.
 **The menus add `MENU_FEATURES`** (the owner's decision of 2026-09-28): `menuList {path, expect: {pid, bundleId}}` → `{path, items:
@@ -5366,7 +5369,17 @@ nothing here runs until main asks.
   only then the events: a private event source, every event tagged `eventSourceUserData = 0x4D55584343` ("MUXCC"), posted at the HID
   level — a move to the point, then press/release (clickState 1, and 2 for a double click, 100 ms apart); a drag presses at `from`,
   moves through 4-24 evenly spaced points (≤ 24 pt apart) ending exactly on `to`, and releases there; a scroll moves to the point and
-  sends line events of at most 5 lines. `click` answers `{label?}`.
+  sends line events of at most 5 lines. `click` answers `{label?}`. **Each press, a drag's drop and each scroll event is looked at
+  again right before it goes** (HelperCore `InputRun` over `InputChecks`; the review's finding 8), through step 3's door: a press
+  against every point of the action as in step 3 (a drag's press against both ends: it commits the drag), a scroll event against its
+  point, and a drop against its point **by owner only** — whose window it is, not the shot's frames or the window in front (the drag may
+  itself move or resize the target's window, one dragged by its title bar), and past the drag's own image (a window at the dragging
+  layer, 500, of the target's or the Window Server's). The move, a click's release and a drag's moves are not looked at again: they go to
+  the window that took the press. Refused there, the action stops with that refusal and its `e.data.hit`, plus `partial: true` when a
+  press or a scroll event had already gone (a double click's first click, part of a scroll); **a drop refused is taken back**:
+  dragged back along the same even steps to `from` — the last point found to be the target's, right before the press — and released
+  there, which apps take as no drop (a file back on its own place, a window back where it was), never released onto whatever came over
+  `to`; it answers the refusal with `partial` and `dragReturned` (still stoppable on the way back: a stop releases where it is).
 - **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
   holds, with a tagged release; the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
   pings every 2 s).
@@ -5538,7 +5551,10 @@ this order — the first failure is the answer, every outcome audited with the t
    `menu_unreadable` → `MENU_UNREADABLE`; `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
    'active'` (they moved the mouse or typed between the hold's last look and the helper's first event) → `OWNER_ACTIVE`, nothing sent;
    `stopped` (a `stop`, the
-   dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; `not_authorized`
+   dead-man switch) or `timeout` → `ACTION_CUT_SHORT`, **audited `stopped`** (part of it may have happened), not `refused`; any refusal
+   with `e.data.partial` (the helper looked again partway through the action and stopped it there) → `ACTION_CUT_SHORT` too, audited
+   `stopped`, in words of its own: `CHANGED_MIDWAY` ("what was at that point changed partway through the action…"), or
+   `DRAG_TAKEN_BACK` with `dragReturned` ("…dragged back to where it started and let go there…"); `not_authorized`
    (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`.
    **The action is sent with `act`, never given up on** (the review: an abort used to answer "cancelled" at once while the helper still
    posted, unaudited, with the lock already free): an abort while the helper has it — Stop, a release, the CLI's cancellation, the app
@@ -5771,10 +5787,13 @@ against `wire.ts`, the gate's order — Accessibility first, then the flagged pe
 parameters, a click's, a drag's and a scroll's events built and read, never posted, each tagged, the drag's interpolation, the owner
 tap's mouse-only mask and own-event rule, hit tests on fixture window lists — covered, MuxCode's own, the Stop pill and its margin, off
 every display, another Space, stale, the pointer skipped (the Window Server's only, pointer-sized only), an overlay skipped only while
-MuxCode owns it —, and the label; `MenuRulesTests`: MENU_FEATURES and the codes against `wire.ts`,
+MuxCode owns it —, the owner's rail read again before the first event, and the label; `InputRunTests`: the steps looked at again
+while an action goes and against what, a refusal partway, a drop taken back and released where the drag started, a stop's release on
+the way out and back, a drop past the drag's own image — driven with fakes, nothing posted; `MenuRulesTests`: MENU_FEATURES and the codes against `wire.ts`,
 the refused titles against `@shared/computer`, AppKit's own Services strings on this Mac, the menu parameters and gate, paths on fixture
 menu trees — the Apple menu by place and by name, Services and Quick Actions in other languages, missing, disabled, separators,
-submenus, cut labels, where a refusal happened —, a point inside an open menu, the menu bar strip, the app a menu method names).
+submenus, cut labels, where a refusal happened —, a point inside an open menu and the second look after its read, the menu bar strip,
+the app a menu method names).
 Node (CI needs no Swift and no TCC): `tests/unit/shared/computer.test.ts`,
 `tests/unit/main/computer/*` (the guard's decision table — Phase C's rows: click readiness in its order, the fuse rule, the rate, the
 click level with grants, rules, bypass and a browser's ceiling, every `judgePoint` answer and a drag across apps —; `geometry.test.ts`:
@@ -7866,3 +7885,19 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `ClickMethodsTests` (the reading's line, the data), `SourceRulesTests` (the check after the button check, before any event; the owner
   watch's monitor passed in); `clickWire.test.ts` and `click.test.ts` (the fake's `ownerActiveAtPost`: nothing posted, audited
   refused), `messages.test.ts` (the wording, the owner's words); each rule broken on purpose, a test failed.
+- **Looked at again before every press, a drop and each scroll event** (the review's finding 8): the helper checked an action's points
+  once, before its first event, and then posted all of it — a double click's second press 100 ms later, a drag's drop up to half a
+  second later, a scroll's later events — so a banner, a dialog, a window the first press opened, or the Dock the move revealed got
+  the rest. Now `InputRun` (pure, driven by `InputRunTests` with fakes) looks again, through the same door as the first check, right
+  before each press (every point: a drag's press commits it), each scroll event (its point) and a drag's drop (its point, owner only —
+  a window dragged by its title bar has moved by then —, past the drag's own image). Refused partway, the action stops there with
+  `e.data.partial`; **a drop refused is taken back**: dragged back to where it started and released there (decided while fixing: the
+  last point found to be the target's, and a drop where the drag began is no drop in the apps that matter — a file back on its own
+  place, a window back where it was; releasing in place would drop onto whatever came over the point, the Dock's Trash included).
+  Main answers such a refusal `ACTION_CUT_SHORT`, audited `stopped`, as `CHANGED_MIDWAY` or `DRAG_TAKEN_BACK` (the owner reads "the
+  screen changed partway through, so it was stopped" / "where the drag was to end changed, so it was taken back"); the fake helper's
+  `changesMidAction` models it. Tests: Swift `InputRunTests` (which steps are looked at again and against what; a double click's second
+  press, a scroll's second event, a press after the move; a drop taken back along the same steps and released where it started, a drag
+  refused before its press, a stop on the way out and on the way back, a drop past the drag's own image), `SourceRulesTests`;
+  `click.test.ts` (the fake: the answers, the audit, the owner's words), `messages.test.ts`; each rule broken on purpose, a test
+  failed. What needs the owner's Mac is in TF 5.17 "to verify live".

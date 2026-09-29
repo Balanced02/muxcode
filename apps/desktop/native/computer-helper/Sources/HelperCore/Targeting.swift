@@ -158,6 +158,9 @@ public enum Targeting {
   public static let stopBarMargin: CGFloat = 4
   /// How far a window may have moved or grown since the shot, in points, and still be the one Claude saw (rounding only).
   public static let frameTolerance: CGFloat = 0.5
+  /// kCGDraggingWindowLevel: a drag's image, under the pointer while a drag is on its way (a drop's check skips the target's and the
+  /// Window Server's there: StepCheck.drop).
+  public static let draggingLayer = 500
   /// kCGMainMenuWindowLevel (the menu bar, Window Server's: TF 5.17 C-a) and kCGStatusWindowLevel (status items and menu extras).
   public static let menuBarLayers: Set<Int> = [24, 25]
 
@@ -198,17 +201,26 @@ public enum Targeting {
 
   /// What a click at `point` would reach: off every display; inside the Stop pill (with its margin); else the frontmost on-screen window
   /// whose frame contains the point — skipping MuxCode's click-through overlays and the pointer's own window —; else nothing.
-  public static func hit(_ point: CGPoint, windows: [WindowEntry], context: TargetContext) -> Hit {
+  /// `dragImagesOf`: a drop's check (StepCheck.drop) — the drag's own image, a window at the dragging layer of that pid's (the drag's
+  /// source, the target) or the Window Server's, is not what takes the drop, and is skipped too.
+  public static func hit(_ point: CGPoint, windows: [WindowEntry], context: TargetContext, dragImagesOf: Int32? = nil) -> Hit {
     guard let display = context.displays.first(where: { $0.frame.contains(point) }) else {
       return Hit(kind: .offDisplay, displayId: nil, window: nil)
     }
     if let bar = context.stopBar, !bar.isNull, bar.insetBy(dx: -stopBarMargin, dy: -stopBarMargin).contains(point) {
       return Hit(kind: .stopBar, displayId: display.id, window: nil)
     }
-    for window in windows where window.onScreen && !isPointer(window, context: context) && !isOverlay(window, context: context) {
+    for window in windows where window.onScreen && !isPointer(window, context: context) && !isOverlay(window, context: context)
+      && !isDragImage(window, of: dragImagesOf, context: context) {
       if window.frame.contains(point) { return Hit(kind: .window, displayId: display.id, window: window) }
     }
     return Hit(kind: .none, displayId: display.id, window: nil)
+  }
+
+  /// A drag's image while a drop is checked: at the dragging layer, the drag's source's (`pid`) or the Window Server's.
+  public static func isDragImage(_ window: WindowEntry, of pid: Int32?, context: TargetContext) -> Bool {
+    guard let pid, window.layer == draggingLayer else { return false }
+    return window.pid == pid || (context.windowServerPid != nil && window.pid == context.windowServerPid)
   }
 
   /// Whether a window is MuxCode's or this helper's own: by process, or by bundle id (`app.muxcode` and its family, which the sealed
@@ -262,13 +274,14 @@ public enum Targeting {
   /// is the expected app's, as Claude's screenshot showed it, now.
   public static func pointsRefusal(points: [CGPoint], fronts: [UInt32?], expect: ExpectedTarget, context: TargetContext,
                                    windows: () -> [WindowEntry], owner: (Int32) -> OwnerInfo,
-                                   menuItem: (CGPoint, Int32) -> MenuRefusal?, clock: () -> Double) -> PointRefusal? {
+                                   menuItem: (CGPoint, Int32) -> MenuRefusal?, clock: () -> Double, dragImagesOf: Int32? = nil) -> PointRefusal? {
     let started = clock()
     let list = windows()
     var hits: [Hit] = []
     var readAMenu = false
+    let look = { (point: CGPoint, list: [WindowEntry]) in hit(point, windows: list, context: context, dragImagesOf: dragImagesOf) }
     for (point, front) in zip(points, fronts) {
-      let hit = hit(point, windows: list, context: context)
+      let hit = look(point, list)
       let who = hit.window.map { owner($0.pid) }
       if let failure = refusal(at: point, hit: hit, owner: who, expect: expect, context: context, front: front) {
         return PointRefusal(failure: failure, hit: hit, owner: who)
@@ -282,7 +295,7 @@ public enum Targeting {
     if readAMenu {
       let again = windows()
       for (point, before) in zip(points, hits) {
-        let now = hit(point, windows: again, context: context)
+        let now = look(point, again)
         if now != before {
           return PointRefusal(failure: HelperFailure(.stale, "What is at \(format(point)) changed while the helper read the menu there."),
                               hit: now, owner: now.window.map { owner($0.pid) })
@@ -291,7 +304,7 @@ public enum Targeting {
     }
     if (clock() - started) * 1000 > maxCheckMs, let point = points.first {
       return PointRefusal(failure: HelperFailure(.stale, "The helper took too long reading what is at \(format(point)) to be sure of it now."),
-                          hit: hits.first ?? hit(point, windows: list, context: context), owner: hits.first?.window.map { owner($0.pid) })
+                          hit: hits.first ?? look(point, list), owner: hits.first?.window.map { owner($0.pid) })
     }
     return nil
   }

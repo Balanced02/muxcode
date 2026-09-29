@@ -8,6 +8,13 @@
 //   scroll  move to the point, then line-unit wheel events of at most `maxLinesPerEvent` lines each
 // Every event carries eventSourceUserData = "MUXCC" (KeyRules.ownEventTag), so the helper's own taps (the owner-activity mouse tap,
 // the Stop key's Esc watch) can tell its events from the owner's, whatever source state macOS gives them.
+//
+// Looking again while an action goes (the review's finding 8; plan §3.5): every press, a drag's release and each scroll event is
+// checked right before it is posted (InputChecks), not only the whole action before its first event — a double click's second press
+// comes 100 ms after its first, a drag's drop up to half a second after its press, and a banner, a dialog, a window the first press
+// opened or the Dock the move revealed would otherwise get the rest. A drag whose drop point is no longer the target's is taken back:
+// dragged back to where it started — the last point found to be the target's, right before the press — and released there, which
+// apps take as no drop (InputPlan.dragBack); releasing where it is would drop onto whatever came over the point.
 
 import CoreGraphics
 import Foundation
@@ -118,6 +125,17 @@ public enum InputPlan {
     return steps
   }
 
+  /// A drag taken back (InputChecks): from where the pointer is (`at`, the drop point that was refused) back to where the drag started,
+  /// through the same even steps, and released there — never where it is. The button stays down until that release.
+  public static func dragBack(from at: CGPoint, to start: CGPoint) -> [InputStep] {
+    var steps: [InputStep] = []
+    for point in dragPath(from: at, to: start) {
+      steps += [.dragged(.left, point), .pause(ms: dragStepMs)]
+    }
+    steps += [.pause(ms: pressMs), .up(.left, start, clickState: 1)]
+    return steps
+  }
+
   /// The points an action's steps put the pointer on, in order (what the helper re-hit-tests before it posts anything).
   public static func points(_ steps: [InputStep]) -> [CGPoint] {
     steps.compactMap { step in
@@ -125,6 +143,69 @@ public enum InputPlan {
       case .move(let p), .down(_, let p, _), .up(_, let p, _), .dragged(_, let p), .scroll(let p, _, _): return p
       case .pause: return nil
       }
+    }
+  }
+}
+
+/// What the helper looks at again right before one step of an action goes (the review's finding 8).
+public struct StepCheck: Equatable, Sendable {
+  /// The action's points (indices into its `points`) that must still be the expected app's.
+  public let points: [Int]
+  /// Only whose window it is — on a display, not the Stop pill, the desktop, MuxCode's, the menu bar, another app's or a never-listed
+  /// one —, not the screenshot's frames or the window in front: the drop at the end of a drag, which may itself have moved or resized
+  /// the target's window (a window dragged by its title bar) or put the drag's own image under the pointer.
+  public let ownerOnly: Bool
+  /// A drop: the drag's image (a window at the dragging layer of the target's, or the Window Server's) is not what takes it.
+  public let drop: Bool
+
+  public init(points: [Int], ownerOnly: Bool = false, drop: Bool = false) {
+    self.points = points
+    self.ownerOnly = ownerOnly
+    self.drop = drop
+  }
+}
+
+public enum InputChecks {
+  /// Which steps are checked right before they go, by index into `steps`, and against which of the action's `points`: every press
+  /// (all the points: a drag's press commits it to its drop, so both ends are looked at again then), each scroll event (its point), and
+  /// a release after drags — the drop — (its point, owner only). Unchecked: the move (the whole check before the first event covered
+  /// it), a click's release (it goes to the window that took the press, whatever is there then), a drag's moves (the same).
+  public static func checks(_ steps: [InputStep], points: [CGPoint]) -> [Int: StepCheck] {
+    var out: [Int: StepCheck] = [:]
+    var dragged = false
+    let all = Array(points.indices)
+    let at = { (p: CGPoint) in points.indices.filter { points[$0] == p } }
+    for (i, step) in steps.enumerated() {
+      switch step {
+      case .down:
+        out[i] = StepCheck(points: all)
+      case .scroll(let p, _, _):
+        out[i] = StepCheck(points: at(p))
+      case .dragged:
+        dragged = true
+      case .up(_, let p, _) where dragged:
+        out[i] = StepCheck(points: at(p), ownerOnly: true, drop: true)
+      case .up, .move, .pause:
+        break
+      }
+    }
+    return out
+  }
+
+  /// The expected target for a check: the action's own, held to the check's points (`front` one per point, in order), or — owner
+  /// only — its pid and bundle id alone.
+  public static func expect(_ expect: ExpectedTarget, for check: StepCheck) -> ExpectedTarget {
+    if check.ownerOnly { return ExpectedTarget(pid: expect.pid, bundleId: expect.bundleId) }
+    let front = expect.front.map { front in check.points.compactMap { $0 < front.count ? front[$0] : nil } }
+    return ExpectedTarget(pid: expect.pid, bundleId: expect.bundleId, windows: expect.windows, front: front)
+  }
+
+  /// Whether a step that already went did something beyond moving the pointer (a press, a scroll): a refusal after it is partial, and
+  /// main says part of the action may have happened (`e.data.partial`).
+  public static func acted(_ step: InputStep) -> Bool {
+    switch step {
+    case .down, .scroll: return true
+    case .up, .dragged, .move, .pause: return false
     }
   }
 }
